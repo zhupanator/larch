@@ -240,7 +240,10 @@ mod tests {
             CheckState::Done(Conclusion::Skipped),
         ] {
             let open = check("build", open, 9);
-            assert_eq!(state(&[&[open.clone()]], false), BranchState::Open);
+            assert_eq!(
+                state(&[std::slice::from_ref(&open)], false),
+                BranchState::Open
+            );
             // An older result stands meanwhile.
             let red = state(&[&[open], &[done("build", BAD, 3)]], false);
             assert_eq!(known(red), ("c1".to_owned(), 3, vec!["build".to_owned()]));
@@ -255,7 +258,10 @@ mod tests {
         let (lint, fixed) = (done("lint", GOOD, 9), done("build", GOOD, 8));
         let red = done("build", BAD, 4);
         // A filter by path kept the build from the newest commit.
-        let states = state(&[&[lint.clone()], &[red.clone(), lint.clone()]], false);
+        let states = state(
+            &[std::slice::from_ref(&lint), &[red.clone(), lint.clone()]],
+            false,
+        );
         assert_eq!(
             known(states),
             ("c1".to_owned(), 4, vec!["build".to_owned()])

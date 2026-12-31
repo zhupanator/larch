@@ -3674,21 +3674,29 @@ async fn post_merge_look(
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
     };
-    let (status, url) = status_and_url(verdict, &read);
+    let at = (project, commit, branch.as_str());
+    let judged = (verdict, &read, &retries);
+    let settled = settled_by(forge, pace, (limit_at, late), &mut notes, at, judged).await?;
+    let at = (project, commit);
+    with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+}
+
+/// What the `verdict` on a landed commit's CI leaves, with the causes of a red one.
+async fn settled_by(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    (limit_at, late): (i64, bool),
+    notes: &mut Vec<String>,
+    at: (&str, &str, &str),
+    (verdict, read, retries): (CiVerdict, &DefaultCi, &BTreeMap<String, u32>),
+) -> Result<Settled, PostMergeStop> {
+    let (status, url) = status_and_url(verdict, read);
     let fetches: Vec<&ci::Check> = read
         .checks
         .iter()
-        .filter(|check| verdict == CiVerdict::Red && ci::diagnosable(check, &retries))
+        .filter(|check| verdict == CiVerdict::Red && ci::diagnosable(check, retries))
         .collect();
-    let diagnosed = diagnosed(
-        forge,
-        pace,
-        limit_at,
-        &mut notes,
-        (project, commit, &branch),
-        &fetches,
-    )
-    .await;
+    let diagnosed = diagnosed(forge, pace, limit_at, notes, at, &fetches).await;
     let mut unread = false;
     let diagnosed = match diagnosed {
         // The red is known, and stays: the session looks for what caused it.
@@ -3709,9 +3717,7 @@ async fn post_merge_look(
     } else {
         Ends::Judged
     };
-    let settled = Settled { lines, ends };
-    let at = (project, commit);
-    with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+    Ok(Settled { lines, ends })
 }
 
 /// What one `read` of a default branch's CI says, by what this wait has seen

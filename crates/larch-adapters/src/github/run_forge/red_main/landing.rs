@@ -181,7 +181,7 @@ fn merge_of(answer: MergeResult) -> Merge {
     }
 }
 
-fn is_bare(gate: &Gate) -> bool {
+const fn is_bare(gate: &Gate) -> bool {
     match gate {
         Gate::Ours { checks, .. } => checks.is_empty(),
         gate => matches!(gate, Gate::Absent(_)),

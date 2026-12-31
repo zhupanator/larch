@@ -81,8 +81,9 @@ struct Waiter<'a> {
     retries: BTreeMap<String, u32>,
     rerun: Vec<Check>,
     configured: Option<bool>,
-    /// What of another provider's CI the target shows (GitLab), once read.
-    elsewhere: Option<Option<String>>,
+    /// What of another provider's CI the target shows (GitLab), once read; empty
+    /// for nothing.
+    elsewhere: Option<String>,
     /// What showed no CI at a head before this wait (GitHub): at the same
     /// head and target it needs no second look.
     prior: Option<&'a Evidence>,
@@ -516,9 +517,9 @@ impl<'a> Waiter<'a> {
                     Box::pin(async move { ci_on(forge, &project, &target).await })
                 })
                 .await?;
-            self.elsewhere = Some(read);
+            self.elsewhere = Some(read.unwrap_or_default());
         }
-        let Some(what) = self.elsewhere.clone().flatten() else {
+        let Some(what) = self.elsewhere.clone().filter(|what| !what.is_empty()) else {
             return Ok(Some(self.result(CiVerdict::None, vec![none_line()])));
         };
         if self.shown_for() < limits::CI_REGISTER_SECONDS {

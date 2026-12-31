@@ -337,7 +337,7 @@ mod gating_tests {
                 if has_ci {
                     let pipeline = FakePipeline {
                         change: pr.clone(),
-                        project: project.clone(),
+                        project,
                         sha: Some("9".repeat(40)),
                         ..FakePipeline::default()
                     };

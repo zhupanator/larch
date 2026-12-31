@@ -11,6 +11,7 @@ use super::{
     grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
     phases::{LIMIT, Phase, Position},
     repair_children::{Left, left, moved_defects, repaired_by},
+    sorting::record::is_private,
     table::{StateTable, Step},
 };
 use crate::review_engine::{
@@ -61,7 +62,8 @@ pub struct Repaired {
     /// The PRs that it landed. One that was dropped has none.
     pub prs: Vec<String>,
     /// The shared contracts, stored formats, trust boundaries and recovery that it
-    /// changed, or why nobody can tell: see [`boundaries`].
+    /// changed, or why nobody can tell: see [`boundaries`]. A checker's words are
+    /// among them, so they stay on this machine.
     pub boundaries: Vec<String>,
 }
 
@@ -188,8 +190,13 @@ pub struct Harm {
     /// Under its first name.
     pub defect: ItemId,
     pub severity: Severity,
-    /// What each project that it is still open in was told last.
+    /// Its text is about security and stays out of public places.
+    pub private: bool,
+    /// What each project that it is still open in was told last. None for what a
+    /// focused check found: `why` has it whole.
     pub findings: Vec<Reference>,
+    /// In words for the whole epic. They can name any of its projects, so none is
+    /// told them as they are.
     pub why: String,
 }
 
@@ -271,6 +278,18 @@ pub fn check_place(epic: &str, cycle: u8) -> Place {
     }
 }
 
+/// The place of the focused check `number` of late work, from 1.
+#[must_use]
+pub fn late_place(epic: &str, number: usize) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Closing {
+            check: format!("late-{number}"),
+        },
+        round: 1,
+    }
+}
+
 /// Whether the round or check at `one` comes before that at `other`.
 fn is_before(one: &Place, other: &Place) -> bool {
     let at = |it: &Place| {
@@ -286,6 +305,8 @@ fn is_before(one: &Place, other: &Place) -> bool {
 const fn cycle_of(place: &Place) -> u8 {
     match place.unit {
         Unit::Epic { cycle } | Unit::Repairs { cycle, .. } => cycle,
+        // After every cycle.
+        Unit::Resolution { .. } => u8::MAX,
         _ => 0,
     }
 }
@@ -546,7 +567,9 @@ impl Review<'_> {
                 verdicts.insert((finding.known_as(), &one.finding.project), one);
             }
         }
-        let mut records: Vec<&Findings> = self.findings.iter().collect();
+        // What the resolution did about a harm is in its own record.
+        let of_a_cycle = |it: &&Findings| !matches!(it.place.unit, Unit::Resolution { .. });
+        let mut records: Vec<&Findings> = self.findings.iter().filter(of_a_cycle).collect();
         records.sort_by_key(|it| it.reference(1).order());
         let mut last: BTreeMap<(&ItemId, &str), (Reference, &Finding)> = BTreeMap::new();
         for record in records {
@@ -573,13 +596,17 @@ impl Review<'_> {
                 None if open => "no repair was possible".to_owned(),
                 None => "nobody has repaired it".to_owned(),
             };
+            // A checker's reason was never told as a finding's text is.
+            let private = finding.private || is_private(&why, []);
             if let Some(known) = harms.iter_mut().find(|it| it.defect == *defect) {
                 known.severity = known.severity.max(finding.severity);
+                known.private |= private;
                 known.findings.push(reference);
             } else {
                 harms.push(Harm {
                     defect: defect.clone(),
                     severity: finding.severity,
+                    private,
                     findings: vec![reference],
                     why,
                 });
@@ -667,16 +694,16 @@ impl Review<'_> {
             last = cycle;
             self.has_all(&one.place, one.new)?;
             for failed in one.conditions.iter().filter(|it| !it.done) {
-                let known = named(self.findings, &failed.finding).map(Finding::known_as);
+                let was = named(self.findings, &failed.finding);
                 let mut own = self
                     .findings
                     .iter()
                     .filter(|it| it.place == one.place && it.project == failed.finding.project);
                 let is_kept = own.any(|it| {
                     let mut all = it.findings.iter();
-                    all.any(|it| Some(it.known_as()) == known)
+                    was.is_some_and(|was| all.any(|it| it.goes_on_as(was)))
                 });
-                if known.is_none() || !is_kept {
+                if !is_kept {
                     return Err(format!("{} failed and is kept nowhere", failed.finding));
                 }
             }

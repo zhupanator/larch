@@ -428,10 +428,50 @@ impl<'a> Table<'a> {
                 ));
             }
         }
+        self.admit_same(&positions.items)?;
         if positions.exchange == 1 {
             self.admit_first(role, positions)
         } else {
             self.admit_second(role, positions)
+        }
+    }
+
+    /// Refuse `items` unless each says of every claim beside it whether it is one
+    /// defect with it, and beyond that speaks only of items that may be the same.
+    /// All that is wrong is named at once: who is refused twice is replaced.
+    fn admit_same(&self, items: &[Position]) -> Result<(), String> {
+        let mut faults = Vec::new();
+        for one in items {
+            let of = self.of(one)?;
+            let said: BTreeSet<ClaimRef> = one.same.iter().map(|it| it.claim.clone()).collect();
+            let beside: BTreeSet<ClaimRef> = self.beside(&of).into_iter().collect();
+            let named = |claims: &BTreeSet<ClaimRef>| {
+                let lines: Vec<_> = (claims.iter())
+                    .map(|it| format!("`same as {}`", it.claim))
+                    .collect();
+                lines.join(", ")
+            };
+            let missing = &beside - &said;
+            if !missing.is_empty() {
+                faults.push(format!(
+                    "{} needs, with yes or no: {}",
+                    one.item,
+                    named(&missing)
+                ));
+            }
+            let unknown = &(&said - &beside) - &self.hinted(&of);
+            if !unknown.is_empty() {
+                faults.push(format!(
+                    "{} takes no {}: the request names no such claim or item there",
+                    one.item,
+                    named(&unknown)
+                ));
+            }
+        }
+        if faults.is_empty() {
+            Ok(())
+        } else {
+            Err(faults.join("; "))
         }
     }
 
@@ -468,11 +508,12 @@ impl<'a> Table<'a> {
             self.admit_view(one, &joint.of, Some(joint))?;
             let before = self.firsts(role, joint);
             let asks = |it: &Position| (Asks::of(&it.view), changes_contract(self, it));
+            let beside = self.beside(&joint.of);
             // Of a joined item it may have said different things before.
             let kept = before
                 .iter()
                 .all(|(_, it)| asks(it) == asks(one) && it.known == one.known)
-                && one.same.iter().all(|own| {
+                && (one.same.iter().filter(|it| beside.contains(&it.claim))).all(|own| {
                     let earlier = before.iter().flat_map(|(_, it)| &it.same);
                     let mut earlier = earlier.filter(|it| it.claim == own.claim).peekable();
                     earlier.peek().is_some() && earlier.all(|it| it == own)
@@ -515,12 +556,6 @@ impl<'a> Table<'a> {
             && !self.discussion.earlier.iter().any(|it| it.id == *known)
         {
             return Err(format!("{id}: no earlier defect {known} was shown"));
-        }
-        let beside: BTreeSet<ClaimRef> = self.beside(of).into_iter().collect();
-        if (one.same.iter().map(|it| it.claim.clone())).collect::<BTreeSet<_>>() != beside {
-            return Err(format!(
-                "{id} has to say of each claim beside it whether it is one defect with it"
-            ));
         }
         match &one.view {
             View::NotNeeded {
@@ -587,6 +622,17 @@ impl<'a> Table<'a> {
             }
         }
         all
+    }
+
+    /// The first claim of each other item that may be one defect with the items
+    /// `of`. What a position says of it is kept and decides nothing: only the
+    /// lead joins items.
+    fn hinted(&self, of: &[usize]) -> BTreeSet<ClaimRef> {
+        let kin = |id: &ItemId| self.kept.iter().find(|it| it.id == *id);
+        (of.iter().flat_map(|at| &self.kept[*at].kin))
+            .filter_map(kin)
+            .map(|it| self.claim(it.claims[0]))
+            .collect()
     }
 
     /// The kept items that `one` is about: the one it names or is a part of, or
@@ -751,6 +797,7 @@ impl<'a> Table<'a> {
     pub(super) fn disputed(&self) -> Result<Vec<Joint<'a>>, String> {
         let mut joints = self.joints()?;
         joints.retain(|joint| {
+            let beside = self.beside(&joint.of);
             let all: Vec<Vec<&Position>> = (self.discussion.roles())
                 .map(|role| {
                     let firsts = self.firsts(role, joint);
@@ -771,7 +818,7 @@ impl<'a> Table<'a> {
                 || !alike(all.iter().flatten().map(|it| changes_contract(self, it)))
                 || !alike(all.iter().map(|own| {
                     let same = own.iter().flat_map(|it| &it.same);
-                    same.filter(|it| it.one_defect)
+                    same.filter(|it| it.one_defect && beside.contains(&it.claim))
                         .map(|it| &it.claim)
                         .collect::<BTreeSet<_>>()
                 }))

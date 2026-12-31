@@ -64,6 +64,15 @@ impl Request {
     fn binding(&self) -> &str {
         self.text.lines().next().unwrap_or_default()
     }
+
+    /// The claim that `id` names, by its own id or by that of the item it leads:
+    /// `B026` for `C1-R1-B026`. All items of a request are of one round.
+    fn claim_id<'i>(&self, id: &'i str) -> &'i str {
+        let round = (self.items.first())
+            .and_then(|it| it.as_str().rsplit_once('B'))
+            .map_or("", |(round, _)| round);
+        id.strip_prefix(round).unwrap_or(id)
+    }
 }
 
 /// The request's file beside a reviewer's brief.
@@ -482,7 +491,7 @@ impl Table<'_> {
             read
         };
         let refutations = fields.refutations(&what, faults);
-        let same = self.same(&what, fields, faults);
+        let same = self.same(request, &what, fields, faults);
         let repairs = self.repairs(request, &item, fields, faults);
         let known = fields.one("known", &what, faults).and_then(|id| {
             let read = ItemId::new(&id).ok();
@@ -602,19 +611,31 @@ impl Table<'_> {
         })
     }
 
-    /// The answers on the claims beside the item.
-    fn same(&self, what: &str, fields: &Fields, faults: &mut Vec<String>) -> Vec<Same> {
+    /// The answers on what may be one defect with the item.
+    fn same(
+        &self,
+        request: &Request,
+        what: &str,
+        fields: &Fields,
+        faults: &mut Vec<String>,
+    ) -> Vec<Same> {
         let mut same = Vec::new();
         for (label, answer) in &fields.0 {
             let Some(id) = label.strip_prefix("same as ") else {
                 continue;
             };
-            match (ClaimId::new(id), answer.trim()) {
+            match (ClaimId::new(request.claim_id(id)), answer.trim()) {
                 (Ok(id), "yes" | "no") => same.push(Same {
                     claim: self.named(&id),
                     one_defect: answer.trim() == "yes",
                 }),
-                _ => faults.push(format!("{what}: `same as {id}` is neither yes nor no")),
+                (Ok(id), _) => {
+                    faults.push(format!("{what}: `same as {id}` is neither yes nor no"));
+                }
+                (Err(_), _) => faults.push(format!(
+                    "{what}: `same as {}` names no claim and no item",
+                    quoted(id)
+                )),
             }
         }
         same
@@ -760,7 +781,10 @@ pub(super) fn sections<'a>(
     answer: &'a str,
 ) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
     let known = |label: &str| {
-        LABELS.contains(&label) || REPAIRS.contains(&label) || label.starts_with("same as B")
+        LABELS.contains(&label)
+            || REPAIRS.contains(&label)
+            || (label.strip_prefix("same as "))
+                .is_some_and(|id| request.claim_id(id).starts_with('B'))
     };
     labelled(request, answer, &known)
 }
@@ -926,13 +950,16 @@ fn claims(text: &mut String, item: &Kept<'_>) {
         proposals(text, &format!("Claim {}", claim.id), claim);
     }
     for other in &item.kin {
-        let _ = writeln!(text, "It may be the same defect as {other}.\n");
+        let _ = writeln!(
+            text,
+            "It may be the same defect as {other}. That is a hint, and needs no answer.\n"
+        );
     }
     for group in &item.beside {
         let head = &group[0].id;
         let _ = writeln!(
             text,
-            "Claim {head} goes to an issue of its own, unless it is this very defect. Answer that with `same as {head}: yes` or `no`, and judge nothing else about it.\n"
+            "Claim {head} goes to an issue of its own, unless it is this very defect. That needs an answer: say `same as {head}: yes` or `no`, and judge nothing else about it.\n"
         );
         for claim in group {
             let _ = writeln!(text, "Claim {}, {}:\n", claim.id, one_line(&claim.at));

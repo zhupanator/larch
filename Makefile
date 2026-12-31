@@ -273,7 +273,7 @@ VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$files,--all-files)
 VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
 	unset SKIP $$(env | sed -n 's/^\(PRE_COMMIT[A-Za-z0-9_]*\)=.*/\1/p'); \
 	if ! test -x "$(VALIDATE_TOOLS)/bin/pre-commit"; then echo "FAIL $@: pinned tools are missing. Run 'make validate-tools' once."; exit 127; fi; \
-	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else code=$$?; printf 'FAIL %s\n%s\n' "$@" "$$out"; exit "$$code"; fi
+	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else code=$$?; said=FAIL; [ "$$code" -lt 128 ] || said='no result of'; printf '%s %s\n%s\n' "$$said" "$@" "$$out"; exit "$$code"; fi
 
 $(VALIDATE_HOOK_TARGETS): validate-hook-%:
 	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))

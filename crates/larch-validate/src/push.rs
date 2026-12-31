@@ -1,28 +1,33 @@
 //! `make push-check`: what a free Mac finds in a short time, before a push. It takes no
 //! turn in the queue. CI judges everything before the merge.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread::ScopedJoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::checks::{KEPT, Places, linters};
+use crate::children;
 use crate::compile;
 use crate::host::{Host, Step};
+use crate::pins::MEMORY_LIMIT_KIB;
 use crate::publish::closed;
+use crate::queue::try_lock;
+use crate::run::{Report, Run, tell};
 use crate::trees;
 
-/// How long either part may take.
+/// How long the linters and the policy scan may take.
 const LIMIT: Duration = Duration::from_secs(60);
+/// So many lines of each fault are shown.
+const SHOWN: usize = 150;
 
 /// Whether the larch `$2` was built from the rules that the working directory has. `$1`
 /// is the root of the files that it was built from. Git gives a file that it changes the
 /// present time, so a doubtful case is a no.
 const SAME_RULES: &str = r#"newer="$(find "$1/crates/larch-lint" -newer "$2" -print -quit)" \
     && [ -z "$newer" ] && diff -rq "$1/crates/larch-lint" crates/larch-lint > /dev/null"#;
-
-type Said = Result<(Option<i32>, String), String>;
 
 /// Run the linters on the changed files, larch's own rules with a larch that is there
 /// already, and what compiles, all beside each other. Each part goes to its end, so that
@@ -33,96 +38,164 @@ pub fn check(
     state: &Path,
     wanted: &(impl Fn() -> bool + Sync),
 ) -> Result<(), String> {
-    let request = root.join(format!("target/validate/push-{}", std::process::id()));
-    let places = Places {
+    let directory = root.join("target/validate/push");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let alone = try_lock(&directory.join("lock"))?;
+    let _alone = alone.ok_or("another push-check runs in this clone")?;
+    // What one that was killed has left would hold Cargo's lock.
+    for one in fs::read_dir(&directory).into_iter().flatten().flatten() {
+        if one.path().is_dir() {
+            children::stop(host, &one.path())?;
+        }
+    }
+    let parts = Parts {
+        host,
         root,
-        request: &request,
+        directory: &directory,
+        wanted,
     };
     let faults = std::thread::scope(|scope| {
-        let scan = scope.spawn(|| policy(host, root, state));
-        let compile = scope.spawn(|| compile::faults(host, root, state, wanted));
-        let linted = judged("linters", run(host, &linters(&places, true)), linter_fault);
+        let scan = scope.spawn(|| policy(&parts, state));
+        let compile = scope.spawn(|| compile::faults(&parts, state));
         let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
             part.join()
                 .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
         };
-        let scan = ended(scan);
-        linted
-            .into_iter()
-            .chain(scan)
-            .chain(ended(compile))
-            .collect::<Vec<_>>()
+        let linted = lint(&parts);
+        [linted, ended(scan), ended(compile)].concat()
     });
-    let _ = fs::remove_dir_all(&request);
     if faults.is_empty() {
-        println!("push-check has found nothing against a push. CI judges the rest");
+        tell("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
     }
     for fault in &faults {
-        println!("\nFAIL {fault}");
+        tell(&format!("\nFAIL {fault}"));
     }
-    let names: Vec<&str> = faults
-        .iter()
-        .filter_map(|fault| fault.lines().next())
-        .collect();
-    Err(format!(
-        "repair all of this before the push: {}",
-        names.join(", ")
-    ))
+    let names = faults.iter().filter_map(|fault| fault.lines().next());
+    let names = names.collect::<Vec<_>>().join(", ");
+    Err(format!("repair all of this before the push: {names}"))
 }
 
-/// Closed off from the logins, as the steps of a validation.
-fn run(host: &impl Host, step: &Step) -> Said {
-    let mut step = closed(step)?;
-    step.within = Some(LIMIT);
-    host.capture(&step)
+/// What the parts of a check have in common.
+pub struct Parts<'a, H, W> {
+    pub host: &'a H,
+    pub root: &'a Path,
+    directory: &'a Path,
+    wanted: &'a W,
 }
 
-/// What a part has found wrong, whose exit code is a `fault` or not. One without a result
-/// is no fault of the code.
-fn judged(name: &str, said: Said, fault: impl Fn(i32) -> bool) -> Option<String> {
-    let why = match said {
-        Ok((Some(0), _)) => {
-            println!("ok {name}");
-            return None;
+/// What came of a command. A pass has no faults, but so has one without a result.
+#[derive(Default)]
+pub struct Ended {
+    pub passed: bool,
+    pub faults: Vec<String>,
+}
+
+impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
+    /// Run a command, and stop it `at` that time with all that it has started, or when
+    /// nobody waits any more. `is_fault` judges its exit code, if it ended by itself, and
+    /// its output, which can show a fault before the end.
+    pub fn run(&self, step: &Step, at: Instant, is_fault: fn(Option<i32>, &str) -> bool) -> Ended {
+        let name = &step.name;
+        let limit_s = at.saturating_duration_since(Instant::now()).as_secs();
+        if limit_s == 0 || !(self.wanted)() {
+            tell(&format!("{name} not started, the time is up. CI runs it"));
+            return Ended::default();
         }
-        Ok((Some(code), said)) if fault(code) => {
-            return Some(format!("{name}\n{}", said.trim_end()));
+        // Each has its own record of the programs that it has started.
+        let logs = self.directory.join(name);
+        if let Err(why) = fs::create_dir_all(&logs) {
+            tell(&format!("no result of {name}, which CI runs too: {why}"));
+            return Ended::default();
         }
-        Ok((code, said)) => format!("exit {code:?}\n{}", said.trim_end()),
-        Err(why) => why,
+        let Report {
+            failures,
+            end,
+            left,
+        } = Run {
+            host: self.host,
+            directory: &logs,
+            logs: logs.clone(),
+            memory_limit_kib: MEMORY_LIMIT_KIB,
+            limit_s,
+            say: &|_| (),
+            programs: &|_| Err("no step here lists test programs".to_owned().into()),
+            places: &Cell::new(0),
+            goes_on: &|_| (self.wanted)(),
+            has_turn: &|| Ok(true),
+        }
+        .all(std::slice::from_ref(step));
+        if failures.is_empty() && end.is_none() && left.is_none() {
+            tell(&format!("ok {name}"));
+            return Ended {
+                passed: true,
+                faults: Vec::new(),
+            };
+        }
+        let log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log);
+        let lines: Vec<&str> = log.trim_end().lines().collect();
+        let shown = lines[lines.len().saturating_sub(SHOWN)..].join("\n");
+        if is_fault(failures.first().and_then(|one| one.code), &log) {
+            return Ended {
+                passed: false,
+                faults: vec![format!("{name}\n{shown}")],
+            };
+        }
+        let why = match (end, left) {
+            (Some(end), _) => format!("{end:?}"),
+            (_, Some(left)) => left,
+            _ => shown,
+        };
+        tell(&format!("no result of {name}, which CI runs too: {why}"));
+        Ended::default()
+    }
+
+    /// The same, closed off from the logins, as the steps of a validation.
+    fn closed(&self, step: &Step, is_fault: fn(Option<i32>, &str) -> bool) -> Ended {
+        match closed(step) {
+            Ok(step) => self.run(&step, Instant::now() + LIMIT, is_fault),
+            Err(why) => {
+                tell(&format!("{} left out: {why}", step.name));
+                Ended::default()
+            }
+        }
+    }
+}
+
+fn lint<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) -> Vec<String> {
+    let places = Places {
+        root: parts.root,
+        request: parts.directory,
     };
-    println!("no result of the {name}, which CI runs too: {why}");
-    None
+    parts.closed(&linters(&places, true), is_lint_fault).faults
 }
 
 /// 127 is a missing tool, which `make validate-tools` repairs. Above it a signal has ended a
-/// linter.
-const fn linter_fault(code: i32) -> bool {
-    code <= 127
+/// linter, but another can have found something: its line says `FAIL`.
+fn is_lint_fault(code: Option<i32>, log: &str) -> bool {
+    code.is_some_and(|code| code <= 127) || log.lines().any(|line| line.starts_with("FAIL "))
 }
 
 /// larch's own rules. Only a larch that has them judges.
-fn policy(host: &impl Host, root: &Path, state: &Path) -> Vec<String> {
+fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Vec<String> {
+    let (host, root) = (parts.host, parts.root);
     let Some((from, larch, chosen_as_same)) = larch(host, root, state) else {
-        println!("policy scan left out: there is no built larch. CI runs it");
+        tell("policy-scan left out: there is no built larch. CI runs it");
         return Vec::new();
     };
     // With another code it has no reliable result.
-    let found = judged("policy scan", run(host, &scan(root, &larch)), |code| {
-        code == 1
-    });
-    let Some(fault) = found else {
-        return Vec::new();
-    };
+    let faults = parts
+        .closed(&scan(root, &larch), |code, _| code == Some(1))
+        .faults;
     // A validation can have replaced it since it was chosen.
-    if chosen_as_same && same_rules(host, root, &from, &larch) {
-        return vec![fault];
+    if faults.is_empty() || chosen_as_same && same_rules(host, root, &from, &larch) {
+        return faults;
     }
-    println!(
-        "advice only, since this larch was built from other rules than this clone has: \
-         {fault}"
-    );
+    tell(&format!(
+        "advice only, since this larch was built from other rules than this clone has: {}",
+        faults.join("\n")
+    ));
     Vec::new()
 }
 
@@ -236,12 +309,10 @@ mod tests {
     }
 
     #[test]
-    fn a_part_without_a_result_is_no_fault() {
-        let scan = |code: Option<i32>| judged("scan", Ok((code, String::new())), |code| code == 1);
-        assert_eq!([Some(0), Some(2), None].map(scan), [None, None, None]);
-        assert_eq!(scan(Some(1)).as_deref(), Some("scan\n"));
-        assert_eq!(judged("scan", Err("late".to_owned()), |_| true), None);
-        assert!(linter_fault(2) && linter_fault(127) && !linter_fault(137));
+    fn a_killed_linter_hides_no_fault_of_another() {
+        assert!(is_lint_fault(Some(2), "") && is_lint_fault(Some(127), ""));
+        assert!(!is_lint_fault(Some(137), "no result of a") && !is_lint_fault(None, ""));
+        assert!(is_lint_fault(Some(137), "ok a\nFAIL b\nwhy"));
     }
 
     #[test]
@@ -279,7 +350,5 @@ mod tests {
         fs::remove_file(root.join("target/debug/larch")).expect("gone");
         file(&root.join("fault"), "");
         assert!(!checked(), "a fault of the linters fails");
-        let left = fs::read_dir(root.join("target/validate")).map_or(0, Iterator::count);
-        assert_eq!(left, 0);
     }
 }

@@ -173,7 +173,9 @@ fn push_worker(root: &Path) -> Result<(), String> {
         own_groups: true,
         answer_within: host::CALL,
     };
-    push::check(&host, root, &state()?, &asker())
+    let (state, wanted) = (state()?, asker());
+    end_worker(push::check(&host, root, &state, &wanted), &wanted);
+    Ok(())
 }
 
 /// The worker of `shared [--repair] [--asap] -- PROGRAM...`, in its own process group.

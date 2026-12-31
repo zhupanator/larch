@@ -10,6 +10,8 @@ use super::{
     ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional},
     forge::{JobStep, StepEnd},
     settings::limits,
+    settle,
+    table::project_of,
 };
 use crate::{
     ci_faults::{FaultKind, JobFaults},
@@ -193,6 +195,8 @@ pub struct Look<'a> {
     /// The change touches how sources are fetched, so a failure of the
     /// infrastructure may be its own, as in the CI wait.
     pub fetch_changed: bool,
+    /// A wait for this run has reached its limit already.
+    pub waited_out: bool,
     /// Now, in seconds.
     pub now: i64,
 }
@@ -258,6 +262,16 @@ fn awaited(check: &Check, waited: i64) -> bool {
     check.optional == Optional::No || waited < limits::CI_OPTIONAL_SECONDS
 }
 
+/// The name of a job, by which it is known again at another head.
+fn name_of(check: &Check) -> String {
+    let name = if check.workflow.is_empty() {
+        check.name.clone()
+    } else {
+        format!("{}/{}", check.workflow, check.name)
+    };
+    one_line(&clean(&name))
+}
+
 impl Steps {
     /// Steps of one name are told apart by their place among them.
     fn of(steps: &[JobStep]) -> Self {
@@ -287,7 +301,7 @@ impl Job {
         let log = found.map(|found| &found.log);
         let mut job = Self {
             id: check.job.clone(),
-            name: clean(&check.label()),
+            name: name_of(check),
             url: clean(&check.url),
             faults: Vec::new(),
             unread: Vec::new(),
@@ -346,7 +360,11 @@ impl Job {
         Unchecked {
             name: self.name.clone(),
             url: self.url.clone(),
-            why: format!("{} read", plural(self.faults.len(), "fault")),
+            why: if self.read {
+                format!("{} read", plural(self.faults.len(), "fault"))
+            } else {
+                "its log could not be read, so its faults are unknown".to_owned()
+            },
             failed: true,
         }
     }
@@ -357,8 +375,8 @@ impl Job {
 
     /// Whether `fault` of `later`, the same job at a later head, comes from a check
     /// that never ran in this one. A job that was stopped, and a compile error, hide
-    /// what stands behind them in the same step. Without the steps of both, only
-    /// those two tell.
+    /// what stands behind them in the same step, which is known where one step failed.
+    /// Without the steps of both, only those two tell.
     fn hid(&self, later: &Self, fault: &Fault) -> bool {
         let behind =
             self.stopped || (self.has(FaultKind::Compile) && !fault.is(FaultKind::Compile));
@@ -367,7 +385,7 @@ impl Job {
             return behind;
         }
         let hidden = |step: &String| {
-            self.steps.unrun.contains(step) || (behind && self.steps.failed.contains(step))
+            self.steps.unrun.contains(step) || (behind && self.steps.failed == [step.as_str()])
         };
         if later.steps.failed.contains(&fault.step) {
             hidden(&fault.step)
@@ -426,7 +444,12 @@ impl RedRound {
             last.is_of(look.subject, look.head)?;
         }
         let first_read = last.map_or(look.now, |last| last.first_read);
-        let waited = look.now - first_read;
+        let limit = i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX);
+        let waited = if look.waited_out {
+            limit
+        } else {
+            look.now - first_read
+        };
         let mut round = Self {
             version: VERSION,
             round: look.round,
@@ -454,7 +477,6 @@ impl RedRound {
                 look.head, look.subject
             ));
         }
-        let limit = i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX);
         if round.jobs.is_empty() && (look.fetch_changed || !ci::is_all_infra(look.checks)) {
             // Not one job shows a fault, so each is one to look into.
             for check in look.checks.iter().filter(|check| check.failed()) {
@@ -484,7 +506,7 @@ impl RedRound {
         stopped: Option<String>,
     ) {
         let gave_none = |why: &str| Unchecked {
-            name: clean(&check.label()),
+            name: name_of(check),
             url: clean(&check.url),
             why: why.to_owned(),
             failed: check.failed(),
@@ -531,8 +553,8 @@ impl RedRound {
     }
 
     /// The rounds of `all`, the oldest first, that came before one of `subject` at
-    /// `head`: its own, and those of another that a commit of its own was to repair,
-    /// as a change does for a red default branch.
+    /// `head`: its own, and those of its project's default branch that a commit of its
+    /// own was to repair.
     #[must_use]
     pub fn history(mut all: Vec<Self>, subject: &str, head: &str) -> Vec<Self> {
         let own = all.iter().filter(|round| round.subject == subject);
@@ -540,8 +562,11 @@ impl RedRound {
         heads.insert(head.to_ascii_lowercase());
         all.retain(|round| {
             let repair = round.repair.as_ref();
+            let branch = round.subject.split_once('@').map(|(project, _)| project);
             round.subject == subject
-                || repair.is_some_and(|it| heads.contains(&it.head.to_ascii_lowercase()))
+                || (branch.is_some()
+                    && branch == project_of(subject)
+                    && repair.is_some_and(|it| heads.contains(&it.head.to_ascii_lowercase())))
         });
         all
     }
@@ -557,15 +582,22 @@ impl RedRound {
             let old = last.jobs.iter().find(|old| old.name == job.name);
             let missed = last.missed(&job.name);
             let own = Some(job.name.as_str());
-            let before = |fault: &Fault| {
-                let held = |of| earlier.iter().rev().find_map(|it| it.held(fault, of));
+            let before = |(at, fault): (usize, &Fault)| {
+                // Which of the faults that look the same it is, in the job's order.
+                let nth = job.faults[..at].iter().filter(|it| it.same(fault)).count();
+                let held = |of| {
+                    earlier
+                        .iter()
+                        .rev()
+                        .find_map(|it| it.held((nth, fault), of))
+                };
                 let hidden = missed || old.is_some_and(|old| old.hid(job, fault));
-                last.held(fault, own)
+                last.held((nth, fault), own)
                     .or_else(|| hidden.then_some(first))
                     .or_else(|| held(own))
                     .or_else(|| held(None))
             };
-            let before: Vec<Option<Before>> = job.faults.iter().map(before).collect();
+            let before: Vec<Option<Before>> = job.faults.iter().enumerate().map(before).collect();
             for (fault, before) in job.faults.iter_mut().zip(before) {
                 fault.before = before;
             }
@@ -574,20 +606,26 @@ impl RedRound {
     }
 
     /// What became of `fault` where this round had it too, in the job of the name
-    /// `of` or, without one, in any.
-    fn held(&self, fault: &Fault, of: Option<&str>) -> Option<Before> {
-        let (group, number) = self.groups().into_iter().find_map(|group| {
-            let same =
-                |(job, old): &(&Job, &Fault)| of.is_none_or(|of| job.name == of) && old.same(fault);
-            let at = group.faults.iter().position(same)?;
-            Some((group.name, at + 1))
-        })?;
+    /// `of` or, without one, in any. Of several that look the same it is the one at the
+    /// same place or, since lines move, the `nth`.
+    fn held(&self, (nth, fault): (usize, &Fault), of: Option<&str>) -> Option<Before> {
+        let mut same = Vec::new();
+        for group in self.groups() {
+            for (number, (job, old)) in (1..).zip(&group.faults) {
+                if of.is_none_or(|of| job.name == of) && old.same(fault) {
+                    same.push((old.place.clone(), group.name.clone(), number));
+                }
+            }
+        }
+        let at = same.iter().position(|(place, ..)| *place == fault.place);
+        let at = at.unwrap_or_else(|| nth.min(same.len().saturating_sub(1)));
+        let (_, group, number) = same.get(at)?;
         let Some(repair) = &self.repair else {
             return Some(Before::Left(self.round));
         };
-        let left = repair.left.get(&group);
+        let left = repair.left.get(group);
         Some(
-            if left.is_some_and(|left| left.whole || left.faults.contains(&number)) {
+            if left.is_some_and(|left| left.whole || left.faults.contains(number)) {
                 Before::Left(self.round)
             } else {
                 Before::RepairFailed(self.round)
@@ -680,6 +718,14 @@ impl RedRound {
         // The sort is stable, so equal counts stay in the order of their keys.
         groups.sort_by_key(|group| std::cmp::Reverse(group.faults.len()));
         groups
+    }
+
+    /// How many failed jobs have a log that isn't read in full. While there is one, the
+    /// list of the faults is not complete.
+    #[must_use]
+    pub fn unread(&self) -> usize {
+        let unread = |job: &&Job| !job.unread.is_empty();
+        self.jobs.iter().filter(unread).count()
     }
 
     /// Whether every failed job failed for the infrastructure, so that nothing of
@@ -879,6 +925,13 @@ impl RedRound {
             End::Open => "Not ended yet, so it may fail too",
             End::All | End::Limit => "Not ended at the limit, so without a result",
         };
+        if self.unread() > 0 {
+            let _ = writeln!(
+                text,
+                "\nThis list is not complete: the logs of {} are not read in full. Read each at its address.",
+                plural(self.unread(), "failed job")
+            );
+        }
         let failed: Vec<Unchecked> = self.jobs.iter().map(Job::to_look_at).collect();
         let sorts = [
             (UNKNOWN, &failed),
@@ -905,10 +958,12 @@ impl RedRound {
             }
         }
         let unknown = self.jobs.iter().filter(|job| job.steps.failed.is_empty());
-        let unknown: Vec<String> = unknown
-            .take(shown)
-            .map(|job| bound(&job.name, SHOWN_NAME))
-            .collect();
+        let mut unknown: Vec<String> = unknown.map(|job| bound(&job.name, SHOWN_NAME)).collect();
+        let more = unknown.len().saturating_sub(shown);
+        if more > 0 {
+            unknown.truncate(shown);
+            unknown.push(format!("{more} more in the file of the round"));
+        }
         if !unknown.is_empty() {
             let _ = writeln!(
                 text,
@@ -931,15 +986,15 @@ const RED: &str = "blocking: the red group ";
 /// writes.
 #[must_use]
 pub fn is_heading(rest: &str) -> bool {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|it| it.is_ascii_digit());
     let name = |text: &str| {
-        let parts = text.strip_prefix('r').and_then(|it| it.split_once("-g"));
-        parts.is_some_and(|(round, group)| number(round) && number(group))
+        let (round, group) = text.strip_prefix('r')?.split_once("-g")?;
+        Some((settle::number(round)?, settle::number(group)?))
     };
     let own = rest.strip_prefix(RED).and_then(|it| it.split_once(": "));
     own.is_some_and(|(names, what)| {
         let (first, last) = names.split_once(" to ").unwrap_or((names, names));
-        name(first) && name(last) && !what.is_empty()
+        let ends = name(first).zip(name(last));
+        ends.is_some_and(|(first, last)| first.0 == last.0 && first.1 <= last.1) && !what.is_empty()
     })
 }
 

@@ -291,7 +291,8 @@ mod red_round_tests {
                 [
                     "wrote findings-4.md",
                     "blocking: 4   not blocking: 0",
-                    "all that was read: red-4.md"
+                    "all that was read: red-4.md",
+                    "not complete: 1 not read in full"
                 ]
             );
             let full = red.text("red-4.md");
@@ -312,7 +313,8 @@ mod red_round_tests {
                     "Look at the raw log of each failed job before the push",
                     "- ci/unit: 40 faults read, https://ci/unit",
                     "- ci/build: 1 fault read, https://ci/build",
-                    "- ci/lost: 0 faults read, https://ci/lost",
+                    "- ci/lost: its log could not be read, so its faults are unknown, https://ci/lost",
+                    "This list is not complete: the logs of 1 failed job are not read in full.",
                     "Not checked yet (3):",
                     "- ci/build: behind its compile errors, so its tests too, https://ci/build",
                     "- ci/deploy: skipped, https://ci/deploy",
@@ -354,7 +356,7 @@ mod red_round_tests {
             block_on(red.world.pace.sleep(1));
             let done = red.red(4, RED);
             assert_eq!(done.code, 0);
-            assert_eq!(done.lines[3], "limit: 1 without a result");
+            assert_eq!(done.lines[4], "limit: 1 without a result");
             assert_eq!(red.record(4).end, End::Limit);
             let short = red.text("findings-4.md");
             let named = "Not ended at the limit, so without a result (1):\n- ci/slow: still running, https://ci/slow";
@@ -576,6 +578,40 @@ mod red_round_tests {
         let text = red.text("findings-1.md");
         for part in ["the log of child-pipelines isn't read", "t::x"] {
             assert!(text.contains(part), "{part}: {text}");
+        }
+
+        let red = Red::new(ForgeKind::GitLab);
+        let green = CheckState::Done(Conclusion::Success);
+        red.at(RED, vec![job(11, "unit", green)]);
+        let below = "checks_below".to_owned();
+        red.world.forge.state().failing.insert(below);
+        let why = red.read(1, &["--pr", &red.pr, "--head", RED]);
+        let why = why.map(|outcome| outcome.lines).expect_err("a green run");
+        assert!(why.contains("no job failed"), "{why}");
+    }
+
+    /// Each read of a log ends with an error, as every one on GitHub did once.
+    #[test]
+    fn logs_that_cannot_be_read_are_never_a_list_without_faults() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let jobs = ["unit", "lint", "docs"];
+            let checks = (11..).zip(jobs).map(|(id, name)| failed(id, name));
+            red.at(RED, checks.collect());
+            red.world.forge.state().failing.insert("job_log".to_owned());
+            let done = red.red(1, RED);
+            assert_eq!(done.lines[1], "blocking: 3   not blocking: 0");
+            assert_eq!(done.lines[3], "not complete: 3 not read in full");
+            for text in [red.text("findings-1.md"), red.text("red-1.md")] {
+                for name in jobs {
+                    let named = format!("- ci/{name}: its log could not be read");
+                    assert!(text.contains(&named), "{named}: {text}");
+                    assert!(text.contains(&format!("the log of ci/{name} isn't read")));
+                }
+                assert!(text.contains("This list is not complete"), "{text}");
+            }
+            let missing = red.repair(1, NEXT, "").expect_err("each needs an answer");
+            assert!(missing.contains("r1-g1, r1-g2, r1-g3"), "{missing}");
         }
     }
 

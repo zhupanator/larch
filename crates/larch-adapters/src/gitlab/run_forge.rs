@@ -2916,28 +2916,22 @@ impl GitLabRunForge<'_> {
         let Some(top) = top.and_then(|(_, id)| id.parse::<u64>().ok()) else {
             return Ok(Vec::new());
         };
-        let own = self.client.pipeline(&home, top, self.cancellation).await;
-        let own = own.map_err(|error| failure(&error))?;
+        let run = self.client.pipeline(&home, top, self.cancellation).await;
+        let run = run.map_err(|error| failure(&error))?;
         let mut below = Vec::new();
         let mut seen = BTreeSet::from([top]);
-        let mut next = vec![(top, String::new())];
-        while let Some((pipeline, path)) = next.pop() {
-            let bridges = self
-                .client
-                .pipeline_bridges(&home, pipeline, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            for bridge in &bridges {
-                let check = bridge_check(bridge, &self.origin(), home.as_str());
+        let mut next = vec![(self.bridges_of(&home, top).await?, String::new())];
+        while let Some((bridges, path)) = next.pop() {
+            for (bridge, check) in &bridges {
                 let Some(child) = &bridge.downstream_pipeline else {
                     continue;
                 };
                 if bridge.allow_failure || !(check.failed() || check.running()) {
                     continue;
                 }
-                if child.project_id.is_none() || child.project_id != own.project_id {
+                if child.project_id.is_none() || child.project_id != run.project_id {
                     below.push(BelowBridge {
-                        bridge: check.job,
+                        bridge: check.job.clone(),
                         checks: None,
                     });
                     continue;
@@ -2947,18 +2941,39 @@ impl GitLabRunForge<'_> {
                 }
                 let name = format!("{path}{}", check.label());
                 let (mut checks, _) = self.job_checks(&home, child.id).await?;
+                let own = self.bridges_of(&home, child.id).await?;
+                checks.extend(own.iter().map(|(_, check)| check.clone()));
                 for check in &mut checks {
                     check.workflow = format!("{name}/{}", check.workflow);
                     check.state = gating_state(check.state, check.required);
                 }
                 below.push(BelowBridge {
-                    bridge: check.job,
+                    bridge: check.job.clone(),
                     checks: Some(checks),
                 });
-                next.push((child.id, format!("{name}/")));
+                next.push((own, format!("{name}/")));
             }
         }
         Ok(below)
+    }
+
+    /// The bridges of a pipeline, each with its check.
+    async fn bridges_of(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+    ) -> Result<Vec<(GitLabBridge, Check)>, Failure> {
+        let bridges = self
+            .client
+            .pipeline_bridges(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let origin = self.origin();
+        let check = |bridge: GitLabBridge| {
+            let check = bridge_check(&bridge, &origin, project.as_str());
+            (bridge, check)
+        };
+        Ok(bridges.into_iter().map(check).collect())
     }
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {

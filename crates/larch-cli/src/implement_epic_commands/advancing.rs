@@ -689,6 +689,12 @@ enum Halt {
 }
 
 /// An owner that starts at the first review, told why.
+/// Whether a job had yet to end when the wait that gave `result` did.
+fn still_runs(result: &CiResult) -> bool {
+    let mut lines = result.lines.iter();
+    lines.any(|line| line.starts_with("running "))
+}
+
 fn again(why: &str) -> Ending {
     Ending::More(format!("first review: {}", one_line(why)))
 }
@@ -778,10 +784,9 @@ impl Operation<'_> {
                 step: Some(self.kept.transfer.step.clone()),
             };
             let mut waited = ci_wait_at(&words)?;
-            let runs = |line: &String| line.starts_with("running ");
             if let Ok(result) = &waited
                 && result.verdict == CiVerdict::Red
-                && result.lines.iter().any(runs)
+                && still_runs(result)
             {
                 if let Some(halt) = self.stopped()? {
                     return Ok(Some(halt));
@@ -831,7 +836,8 @@ impl Operation<'_> {
                 )))
             }
             CiVerdict::Red if protocol::reads_every_fault(self.run.protocol()?) => {
-                Some(self.red(&Red::of_change(pr, head))?)
+                // Only a wait that reached its limit ends beside a job that runs.
+                Some(self.red(&Red::waited(pr, head, still_runs(result)))?)
             }
             CiVerdict::Red => match checks::red(&result.lines.join("\n"))? {
                 checks::Red::Infra(url) => Some(Ending::Escalate(format!("infra {url}"))),

@@ -146,7 +146,10 @@ mod pipeline_gate_tests {
             ),
             (
                 "pipelines/60/bridges",
-                json!([bridge(3, "failed", false, &pipeline(61, 42, "failed"))]),
+                json!([
+                    bridge(3, "failed", false, &pipeline(61, 42, "failed")),
+                    bridge(10, "failed", false, &pipeline(62, 43, "failed"))
+                ]),
             ),
             ("pipelines/61/jobs", json!([job(4, "failed", false)])),
             ("pipelines/61/bridges", json!([])),
@@ -175,8 +178,17 @@ mod pipeline_gate_tests {
             found,
             [
                 ("7", None),
-                ("8", names(&["ci/job-8/ci/job-1", "ci/job-8/ci/job-2"])),
+                (
+                    "8",
+                    names(&[
+                        "ci/job-8/ci/job-1",
+                        "ci/job-8/ci/job-2",
+                        "ci/job-8/ci/job-3",
+                        "ci/job-8/ci/job-10"
+                    ])
+                ),
                 ("3", names(&["ci/job-8/ci/job-3/ci/job-4"])),
+                ("10", None),
             ]
         );
         let none = forge.checks_below("g/p", "https://gl/g/p/-/merge_requests/7");

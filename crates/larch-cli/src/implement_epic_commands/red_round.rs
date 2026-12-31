@@ -73,14 +73,18 @@ enum Target<'a> {
 pub(super) struct Red<'a> {
     target: Target<'a>,
     head: &'a str,
+    /// A wait for the run has reached its limit already.
+    waited_out: bool,
 }
 
 impl<'a> Red<'a> {
-    /// The run of the change `pr` at `head`.
-    pub(super) const fn of_change(pr: &'a str, head: &'a str) -> Self {
+    /// The run of the change `pr` at `head`, which was waited for to its end or, with
+    /// `waited_out`, to the wait's limit.
+    pub(super) const fn waited(pr: &'a str, head: &'a str, waited_out: bool) -> Self {
         Self {
             target: Target::Change(pr),
             head,
+            waited_out,
         }
     }
 }
@@ -95,7 +99,11 @@ impl TargetArgs {
         };
         let head = self.head.as_deref().unwrap_or_default();
         ci::full_sha(head)?;
-        Ok(Some(Red { target, head }))
+        Ok(Some(Red {
+            target,
+            head,
+            waited_out: false,
+        }))
     }
 }
 
@@ -127,6 +135,8 @@ impl Pipeline {
         let ask = || forge.checks_below(&self.project, &self.url);
         let found = match patient(pace, end, what, &mut Vec::new(), ask).await {
             Ok(found) => found,
+            // What can't be read makes no run red that shows no failed job.
+            Err(_) if !self.checks.iter().any(Check::failed) => return,
             Err(why) => {
                 let id = "below".to_owned();
                 self.checks.push(Check {
@@ -177,7 +187,7 @@ impl Red<'_> {
 
     async fn look(&self, forge: &dyn RunForge, pace: &Pace, end: i64) -> Result<Pipeline, String> {
         let (notes, head) = (&mut Vec::new(), self.head);
-        let mut fetches = false;
+        let mut base = None;
         let none = || format!("the forge shows no CI of {} at {head}", self.subject());
         let mut read = match self.target {
             Target::Change(pr) => {
@@ -194,9 +204,9 @@ impl Red<'_> {
                         project,
                         ..
                     } => {
-                        let own = project_of(pr).unwrap_or_default();
-                        fetches = fetch_changed(forge, own, &change.base, head, &checks).await;
-                        let project = project.unwrap_or_else(|| own.to_owned());
+                        base = Some((project_of(pr).unwrap_or_default(), change.base));
+                        let own = || project_of(pr).unwrap_or_default().to_owned();
+                        let project = project.unwrap_or_else(own);
                         Pipeline::new(checks, project, url.unwrap_or(change.url))
                     }
                     Gate::NotYet | Gate::NoHead | Gate::Absent(_) => return Err(none()),
@@ -210,8 +220,10 @@ impl Red<'_> {
                 Pipeline::new(found.checks, project.to_owned(), found.url)
             }
         };
-        read.fetch_changed = fetches;
         read.below(forge, pace, end).await;
+        if let Some((own, base)) = base {
+            read.fetch_changed = fetch_changed(forge, own, &base, head, &read.checks).await;
+        }
         Ok(read)
     }
 }
@@ -338,6 +350,7 @@ pub(super) async fn red(
                 url: &run.url,
                 checks: &run.checks,
                 fetch_changed: run.fetch_changed,
+                waited_out: red.waited_out,
                 now: pace.now(),
             };
             let earlier = earlier(dir, round, &subject, red.head)?;
@@ -371,6 +384,9 @@ pub(super) async fn red(
         format!("blocking: {}   not blocking: 0", now.groups().len()),
         format!("all that was read: {file}"),
     ];
+    if now.unread() > 0 {
+        lines.push(format!("not complete: {} not read in full", now.unread()));
+    }
     if now.end == End::Limit {
         lines.push(format!("limit: {} without a result", now.running.len()));
     }

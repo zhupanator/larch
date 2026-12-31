@@ -871,6 +871,8 @@ fn steps_of(job: &Value) -> Vec<JobStep> {
             "success" | "neutral" => StepEnd::Passed,
             "failure" | "timed_out" => StepEnd::Failed,
             _ if stopped == Some(index) => StepEnd::Failed,
+            // Such as a cleanup that was stopped too.
+            "cancelled" if step.get("started_at").is_some_and(Value::is_string) => StepEnd::Failed,
             _ if stopped.is_some_and(|stopped| stopped < index) => StepEnd::NotRun,
             _ => StepEnd::NotDue,
         },

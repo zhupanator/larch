@@ -61,6 +61,7 @@ mod red_round_tests {
             url: "",
             checks,
             fetch_changed: false,
+            waited_out: false,
             now: 0,
         };
         RedRound::read(&look, logs, None, earlier).expect("a red")
@@ -122,6 +123,7 @@ mod red_round_tests {
             ("clean", Passed),
         ];
         let compile = [("build", Passed), ("test", Failed), ("clean", Passed)];
+        let both = [("build", Failed), ("lint", Failed)];
         let hidden = Some(Before::FirstResult(1));
         for (kind, old, new, before) in [
             (FaultKind::Lint, &lint[..], [("test", Failed)], hidden),
@@ -130,6 +132,8 @@ mod red_round_tests {
             (FaultKind::Lint, &lint, [("lint", Failed)], None),
             (FaultKind::Compile, &compile, [("test", Failed)], hidden),
             (FaultKind::Compile, &compile, [("build", Failed)], None),
+            // Nobody knows which of the two the compile error stopped.
+            (FaultKind::Compile, &both, [("lint", Failed)], None),
             // Without the steps only a compile error tells.
             (FaultKind::Lint, &[], [("test", Failed)], None),
             (FaultKind::Compile, &[], [("test", Failed)], hidden),
@@ -190,6 +194,7 @@ mod red_round_tests {
                 url: "",
                 checks: &checks,
                 fetch_changed: false,
+                waited_out: false,
                 now: 0,
             };
             let mut red = RedRound::read(&look, &logs(&[("1", &own)]), None, &[]).expect("a red");
@@ -213,7 +218,11 @@ mod red_round_tests {
             rounds(&all, "a/b#9", HEAD).is_empty(),
             "an unrelated change"
         );
-        assert_eq!(rounds(&all, "a/b@main", third), [1, 2]);
+        for (subject, why) in [("c/d#1", "another project"), ("a/b#9", "a change's own")] {
+            assert!(!rounds(&all, subject, third).contains(&2), "{why}");
+        }
+        assert!(!rounds(&all, "c/d#1", NEXT).contains(&1), "another project");
+        assert_eq!(rounds(&all, "a/b@main", third), [1]);
         let red = round((2, NEXT), &checks, &logs(&[("1", &own)]), &[main]);
         assert_eq!(all_before(&red), [Some(Before::RepairFailed(1))]);
     }
@@ -233,6 +242,7 @@ mod red_round_tests {
                 url: "",
                 checks: &checks,
                 fetch_changed,
+                waited_out: false,
                 now: 0,
             };
             let red = RedRound::read(&look, &BTreeMap::new(), None, &[]).expect("a red");
@@ -273,6 +283,82 @@ mod red_round_tests {
             all_before(&new),
             [Some(Before::RepairFailed(1)), left, left]
         );
+    }
+
+    #[test]
+    fn equal_faults_at_two_places_keep_what_was_decided_of_each() {
+        let checks = [check("1", FAILED)];
+        let read = |lines: [&str; 2]| {
+            let of = |line: &str| ci_faults::Fault {
+                place: format!("src/a.rs:{line}:5"),
+                ..fault(FaultKind::Compile, "", "E0425", "gone")
+            };
+            logs(&[("1", &lines.map(of))])
+        };
+        let mut old = round((1, HEAD), &checks, &read(["10", "40"]), &[]);
+        let text = "## job r1-g1. fixed in x\nleft: f2: needs #12\n";
+        let answers = Answers::parse(text).expect("answers");
+        old.take_repair(NEXT, &answers, false).expect("repair");
+        let decided = [Some(Before::RepairFailed(1)), Some(Before::Left(1))];
+        for lines in [["10", "40"], ["13", "43"]] {
+            let logs = read(lines);
+            let new = round((2, NEXT), &checks, &logs, std::slice::from_ref(&old));
+            assert_eq!(all_before(&new), decided, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn names_that_differ_in_a_space_are_two_jobs() {
+        let named = |id, name: &str, state| Check {
+            name: name.to_owned(),
+            ..check(id, state)
+        };
+        let own = [fault(FaultKind::Test, "", "t", "boom")];
+        let skipped = CheckState::Done(Conclusion::Skipped);
+        let checks = [
+            named("1", "unit linux", FAILED),
+            named("2", "unit_linux", skipped),
+        ];
+        let old = round((1, HEAD), &checks, &logs(&[("1", &own)]), &[]);
+        let checks = [named("2", "unit_linux", FAILED)];
+        let new = round((2, NEXT), &checks, &logs(&[("2", &own)]), &[old]);
+        assert_eq!(all_before(&new), [Some(Before::FirstResult(1))]);
+    }
+
+    #[test]
+    fn a_wait_that_reached_its_limit_closes_the_round_at_once() {
+        let checks = [check("1", FAILED), check("2", CheckState::Running)];
+        for (waited_out, end) in [(false, End::Open), (true, End::Limit)] {
+            let look = Look {
+                round: 1,
+                subject: "a/b#1",
+                head: HEAD,
+                url: "",
+                checks: &checks,
+                fetch_changed: false,
+                waited_out,
+                now: 9,
+            };
+            let red = RedRound::read(&look, &BTreeMap::new(), None, &[]).expect("a red");
+            assert_eq!((red.end, red.running.len()), (end, 1));
+        }
+    }
+
+    /// Those beyond the limit of the text count too.
+    #[test]
+    fn a_list_with_logs_that_are_not_read_is_not_complete() {
+        let checks: Vec<Check> = (0..12).map(|id| check(&id.to_string(), FAILED)).collect();
+        let many = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
+        assert_eq!(many.unread(), 12);
+        let text = many.short("red-1.md");
+        for part in [
+            "job-9, 2 more in the file of the round",
+            "This list is not complete: the logs of 12 failed jobs are not read in full.",
+            "- job-0: its log could not be read, so its faults are unknown, https://ci/0",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("0 faults"), "{text}");
     }
 
     #[test]
@@ -319,12 +405,18 @@ mod red_round_tests {
         let short = round((1, HEAD), &[check("1", FAILED)], &logs, &[]).short("red-1.md");
         let said = "| left: 1\n- f1 job-1: a at src/a.rs:4:2\n- f2 job-1: b at src/a.rs:4:2\n- 1 other message in red-1.md, under r1-g1\n";
         assert!(short.contains(said), "{short}");
+        assert!(!short.contains("not complete"), "{short}");
         let headings = short.lines().filter_map(|line| line.strip_prefix("## "));
         for heading in headings {
             let (_, rest) = heading.split_once(". ").expect("numbered");
             assert!(is_heading(rest), "{rest}");
         }
         for other in [
+            "blocking: the red group r0-g1: x",
+            "blocking: the red group r1-g0: x",
+            "blocking: the red group r01-g1: x",
+            "blocking: the red group r1-g2 to r2-g3: x",
+            "blocking: the red group r1-g3 to r1-g2: x",
             "blocking: the red group",
             "blocking: the red group r1: x",
             "blocking: the red group r1-g1: ",
@@ -376,6 +468,7 @@ mod red_round_tests {
                 url: "",
                 checks: &checks,
                 fetch_changed: false,
+                waited_out: false,
                 now,
             };
             let later = RedRound::read(&look, &BTreeMap::new(), Some(&first), &[]).expect("a red");

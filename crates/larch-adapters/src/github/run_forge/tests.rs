@@ -257,6 +257,10 @@ pub(super) mod github_run_forge_tests {
                 named("upload", StepEnd::NotRun)
             ]
         );
+        let started = json!({"name": "clean", "conclusion": "cancelled", "started_at": "t"});
+        let steps = json!([{"name": "test", "conclusion": "cancelled"}, started]);
+        let ends = steps_of(&json!({ "steps": steps }));
+        assert_eq!(ends[1].end, StepEnd::Failed, "it had begun");
         assert_eq!(steps_of(&json!({})), Vec::new());
     }
 

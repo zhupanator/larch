@@ -924,11 +924,14 @@ pub fn name_root(text: &str, root: &str) -> String {
 /// Lint a shipped template filled under protocol 2: it holds no [`PLUGIN_ROOT`].
 #[must_use]
 pub fn lint_filled(text: &str) -> Vec<String> {
-    if text.contains(PLUGIN_ROOT) {
-        vec![format!("a filled protocol-2 brief holds `{PLUGIN_ROOT}`")]
-    } else {
-        Vec::new()
-    }
+    let root = text
+        .contains(PLUGIN_ROOT)
+        .then(|| format!("a filled brief holds `{PLUGIN_ROOT}`"));
+    let kept = EDITOR_LINES
+        .into_iter()
+        .filter(|label| text.lines().any(|line| line.starts_with(label)))
+        .map(|label| format!("a filled brief keeps its template's `{label}` line"));
+    root.into_iter().chain(kept).collect()
 }
 
 /// The one-line Agent prompt that points at a brief file.
@@ -2420,6 +2423,7 @@ mod tests {
                 "v3/scope-child.md",
                 "v3/scope-epic.md",
                 "v3/session.md",
+                "v3/skill-step.md",
             ]
             .map(str::to_owned),
         );
@@ -3122,10 +3126,15 @@ mod tests {
         for (_, name, text) in SHIPPED {
             if text.contains(PLUGIN_ROOT) {
                 literal += 1;
-                assert_eq!(lint_filled(text).len(), 1, "{name}");
+                assert!(lint_filled(text)[0].contains(PLUGIN_ROOT), "{name}");
             }
             let filled = fill_root(text, root).expect("fill");
             assert_eq!(lint_filled(&filled), Vec::<String>::new(), "{name}");
+            // What is for its editors (#9558).
+            for label in EDITOR_LINES {
+                let kept = format!("{filled}\n{label} x\n");
+                assert_eq!(lint_filled(&kept).len(), 1, "{name}: {label}");
+            }
         }
         assert!(
             literal >= 3,

@@ -1700,14 +1700,14 @@ impl Driver<'_> {
         if review {
             self.to_review(step)?;
         }
-        let of = protocol::briefs(self.run.protocol()?);
         let file = if role == Role::Skill {
-            "skill-step.md"
+            // This command drives protocol 3 alone.
+            "v3/skill-step.md".to_owned()
         } else {
-            "owner.md"
+            format!("{}/owner.md", protocol::briefs(self.run.protocol()?))
         };
         let root = self.ports.root;
-        let template = format!("{root}/skills/implement-epic/references/{of}/{file}");
+        let template = format!("{root}/skills/implement-epic/references/{file}");
         let mut more = vec!["--role", role.word(), "--template", &template];
         // The step's log keeps the whole reason, why an owner was lost too.
         let mut why = due.cause.as_str().to_owned();

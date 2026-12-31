@@ -18,6 +18,7 @@ mod attempts;
 mod authorizing;
 pub mod binding;
 pub mod bindings;
+pub mod call_forms;
 mod carrying;
 mod checkpoint;
 mod checks;
@@ -207,6 +208,9 @@ pub enum ImplementEpicCommand {
     /// takes from the records. `--lost` is as for `grand-review`.
     #[command(name = "grand-check")]
     GrandCheck(GrandReviewArgs),
+    /// List the call forms of a role, `owner`, `session` or `skill`, one a line
+    /// (#9558). `--handle <handle>` stands for its run, step or step directory.
+    Forms(call_forms::FormsArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -729,6 +733,10 @@ pub struct ReportsArgs {
     /// The relayed report's file.
     #[arg(long, requires = "relayed")]
     file: Option<PathBuf>,
+    /// Protocol 3: a project that the skill will change, before its first
+    /// change there: records where its default branch stands.
+    #[arg(long, conflicts_with_all = ["wait", "answered", "relayed"])]
+    project: Option<String>,
 }
 
 #[derive(Args)]
@@ -789,6 +797,9 @@ pub struct GrandTurnArgs {
     /// Whose driver answers, `@cycle-<n>`.
     #[arg(long)]
     step: String,
+    /// Which of the cycle's drivers answers, from 1.
+    #[arg(long)]
+    attempt: u32,
     /// The question's name, as its `ask` line has it.
     #[arg(long, requires = "file")]
     answer: Option<String>,
@@ -2117,7 +2128,26 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
     if ends && let Some(line) = refused_terminal(&result) {
         println!("{line}");
     }
-    emit(result)
+    // Some verbs refuse with a result of their own.
+    let refused = result.as_ref().map_or(true, |outcome| outcome.code == 1);
+    let result = result.map_err(|why| call_forms::hide_values(&why));
+    let code = emit(result.map(|mut outcome| {
+        if refused {
+            for line in &mut outcome.lines {
+                *line = call_forms::hide_values(line);
+            }
+        }
+        outcome
+    }));
+    let beside = if refused {
+        call_forms::beside()
+    } else {
+        Vec::new()
+    };
+    for line in beside {
+        eprintln!("{}", handles::shown(&line));
+    }
+    code
 }
 
 /// The `terminal` line beside the refusal of a `loop-start` or `loop-end`,
@@ -2368,6 +2398,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         // The loop verbs are `named_loop`'s; the rest name no run.
         // No catch-all: a new verb must be placed here.
         C::StartRun(_)
+        | C::Forms(_)
         | C::LoopStart(_)
         | C::LoopEnd(_)
         | C::LoopAnswer(_)
@@ -2402,6 +2433,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
         C::Session(args) => session_command::session(&args),
+        C::Forms(args) => Ok(call_forms::forms(&args)),
         C::SharedNote(args) => shared_note::shared_note(&args),
         C::Split(args) => steps::split(&args),
         C::SplitStart(args) => splitting::split_start(&args),

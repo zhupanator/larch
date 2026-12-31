@@ -36,10 +36,6 @@ The frozen code and texts of this review are below `{{snapshot}}`: a whole clone
 
 You settle each finding with the generic reviewer and its peer, by `skills/shared/review/discuss.md` and `choose.md`, whose sections stand in the requests. You take your position before you see theirs. You give no tally, no number of a round and no name of a finding: the command computes what the positions settle, chooses the repair that two of you want, and asks you alone only where no repair has two supporters.
 
-## What a check of the repairs brings
-
-When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: it is in `frozen/trees/` of the folder that has the check's name, the first part of the question's name, beside `{{snapshot}}`. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
-
 ## The map
 
 The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what the epic owes, where that is, and in which areas it is searched. Your answer is that file with every question answered. Every reviewer works from it, and nobody can change it after the first of them has read it.
@@ -51,6 +47,10 @@ The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what 
 - `areas`: one to six parts of the code that one reviewer can hold in mind. Draw them along what works together, not along the children.
 
 A refusal names what is missing or doubled. A long file is given as a whole again each time, so correct your own copy.
+
+## What a check of the repairs brings
+
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: it is in `frozen/trees/` of the folder that has the check's name, the first part of the question's name, beside `{{snapshot}}`. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
 
 ## The nearest specialist
 

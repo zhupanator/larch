@@ -9,6 +9,7 @@ mod repair_children_tests {
     };
     use crate::implement_epic_commands::{
         checkpoint::{composed, state_to_write},
+        epic_snapshot::folder,
         progress::begin,
         repair_children::{Next, Reviewed, answered, next},
     };
@@ -109,7 +110,7 @@ mod repair_children_tests {
 
         /// Another machine goes on: it has only what was posted.
         fn forget(&self) {
-            fs::remove_dir_all(self.epic.world.run.path("repairs")).expect("forgotten");
+            fs::remove_dir_all(folder(&self.epic.world.run).join("repairs")).expect("forgotten");
         }
 
         fn table(&self) -> StateTable {
@@ -264,7 +265,7 @@ mod repair_children_tests {
             // Nobody knows whether the second arrived: it isn't made again yet.
             let (next, _) = rounds.next().expect("next");
             assert_eq!((next, rounds.created().len()), (Next::Wait, 1));
-            let pending = rounds.epic.world.run.path("repairs/C1-R1/pending-2");
+            let pending = folder(&rounds.epic.world.run).join("repairs/C1-R1/pending-2");
             let old = std::time::SystemTime::now() - Duration::from_mins(11);
             (fs::File::options().write(true).open(&pending))
                 .and_then(|file| file.set_modified(old))
@@ -541,14 +542,8 @@ mod repair_children_tests {
             let refused = rounds.answer(&[one]).expect_err("no room");
             assert!(refused.contains("nothing is filed"), "{refused}");
             assert_eq!(rounds.created().len(), 0);
-            assert!(
-                !rounds
-                    .epic
-                    .world
-                    .run
-                    .path("repairs/C1-R1/groups.json")
-                    .exists()
-            );
+            let groups = folder(&rounds.epic.world.run).join("repairs/C1-R1/groups.json");
+            assert!(!groups.exists());
         }
     }
 
@@ -772,8 +767,8 @@ mod repair_children_tests {
             let mut found = run.found().expect("found");
             found[0].child_limit = true;
             run.save_found(&found).expect("found");
-            fs::remove_file(run.path("repairs/C1-R1/pending-2")).expect("never made");
-            fs::write(run.path("repairs/C1-R1/pending-1"), "made").expect("pending");
+            fs::remove_file(folder(run).join("repairs/C1-R1/pending-2")).expect("never made");
+            fs::write(folder(run).join("repairs/C1-R1/pending-1"), "made").expect("pending");
             let (next, _) = rounds.next().expect("next");
             let Next::Group(file) = next else {
                 panic!("the rest is asked anew")

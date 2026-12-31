@@ -227,8 +227,10 @@ pub struct Assignment {
 pub struct Handback {
     version: u32,
     pub result: GrandResult,
-    /// The defects of earlier rounds that this one found again, none twice. They
-    /// are not among the confirmed ones of the result.
+    /// All the defects that the round confirms, none twice: those of the result, and
+    /// those of earlier rounds that it found again.
+    pub confirmed: Count,
+    /// Those that it found again and the result lacks.
     pub again: Count,
     /// Their names among the findings of this round.
     pub found_again: Vec<Reference>,
@@ -260,12 +262,17 @@ impl Handback {
             let all = worst.values().filter(|it| **it == critical);
             u32::try_from(all.count()).unwrap_or(u32::MAX)
         };
+        let again = Count {
+            critical: count(true),
+            blocking: count(false),
+        };
         Self {
             version: VERSION,
-            again: Count {
-                critical: count(true),
-                blocking: count(false),
+            confirmed: Count {
+                critical: result.confirmed.critical + again.critical,
+                blocking: result.confirmed.blocking + again.blocking,
             },
+            again,
             result,
             found_again,
             driver,
@@ -273,11 +280,12 @@ impl Handback {
     }
 
     /// It with what the records show `now`: a driver's later turns may have run on
-    /// another model, and a run that is gone shows none.
+    /// another model. Unless the records are `whole`, a run that is gone shows none
+    /// any more.
     ///
     /// # Errors
     /// Says what `now` has otherwise.
-    pub fn with(&self, now: &Self) -> Result<Self, String> {
+    pub fn with(&self, now: &Self, whole: bool) -> Result<Self, String> {
         let mut made = now.clone();
         for before in &self.driver {
             let same = made.driver.iter_mut().find(|it| it.agent == before.agent);
@@ -286,11 +294,20 @@ impl Handback {
                 let Assignment { agent, .. } = before;
                 format!("the requests show the driver {agent} otherwise")
             })?;
+            if whole && !before.observed.iter().all(|it| one.observed.contains(it)) {
+                return Err(format!("the costs show the driver {} otherwise", one.agent));
+            }
             one.observed.extend(before.observed.iter().cloned());
             one.observed.sort();
             one.observed.dedup();
         }
-        let result = |it: &Self| (it.result.clone(), it.again, it.found_again.clone());
+        let result = |it: &Self| {
+            (
+                it.result.clone(),
+                (it.confirmed, it.again),
+                it.found_again.clone(),
+            )
+        };
         if result(self) == result(&made) {
             Ok(made)
         } else {
@@ -306,7 +323,14 @@ impl Handback {
         let again = named(&self.found_again);
         format!(
             "{}: snapshot {}, examined {} of {}, gaps {}, confirmed {}, new {}, findings {findings}, found again {} {again}",
-            it.place, it.snapshot, it.examined, it.owed, it.gaps, it.confirmed, it.new, self.again
+            it.place,
+            it.snapshot,
+            it.examined,
+            it.owed,
+            it.gaps,
+            self.confirmed,
+            it.new,
+            self.again
         )
     }
 }
@@ -412,16 +436,20 @@ mod tests {
         let first = made(vec![agent("d", &["one"])]);
         assert_eq!(first.found_again, again);
         assert_eq!(first.again.to_string(), "critical=1 blocking=0");
+        assert_eq!(first.confirmed.to_string(), "critical=1 blocking=1");
+        assert_eq!(first.result.new, Count::default());
         let text = first.render().expect("text");
         assert_eq!(Handback::parse(&text), Ok(first.clone()));
 
-        let later = first.with(&made(vec![agent("d", &["two"]), agent("e", &[])]));
+        let later = made(vec![agent("d", &["two"]), agent("e", &[])]);
+        assert!(first.with(&later, true).is_err());
+        let later = first.with(&later, false);
         let driver = later.expect("the same round").driver;
         assert_eq!(driver, [agent("d", &["one", "two"]), agent("e", &[])]);
-        assert!(first.with(&made(Vec::new())).is_err());
+        assert!(first.with(&made(Vec::new()), false).is_err());
         let mut less = made(vec![agent("d", &[])]);
         less.found_again.pop();
-        assert!(first.with(&less).is_err());
+        assert!(first.with(&less, false).is_err());
     }
 
     #[test]

@@ -1897,7 +1897,7 @@ const ANSWERS_FORM: &str = "`--kind answers --run <run> --step <step> --file <an
 const CHECKED_FORM: &str = "`--kind checked --file <findings-<m>-<cli>.md> --findings <findings-<n>.md> --blocking <n> --not-blocking <n> [--only <numbers>]`";
 
 /// The refusal of arguments that are not `kind`'s: the form that kind takes,
-/// or every form for a kind `check-worker` does not know.
+/// or those of both protocols for a kind `check-worker` does not know.
 pub(super) fn kind_form(kind: &str) -> String {
     let form = match kind {
         "findings" => FINDINGS_FORM,
@@ -1909,7 +1909,7 @@ pub(super) fn kind_form(kind: &str) -> String {
         }
         _ => {
             return format!(
-                "no kind `{kind}`: check-worker takes {FINDINGS_FORM}, {COMPILED_FORM}, {ANSWERS_FORM} or {CHECKED_FORM}"
+                "no such --kind: check-worker takes {FINDINGS_FORM}, {ANSWERS_FORM} or {CHECKED_FORM}"
             );
         }
     };

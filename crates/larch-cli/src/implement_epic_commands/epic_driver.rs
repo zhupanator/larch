@@ -328,6 +328,13 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
             Ok(Outcome::ok(vec![format!("end: {why}. End your turn")]))
         };
     }
+    let newest = requests_of(&dir)?.last().map_or(0, |last| last.attempt);
+    if newest != 0 && newest != args.attempt {
+        return Err(format!(
+            "driver {} is not driver {newest}, which has the cycle now",
+            args.attempt
+        ));
+    }
     let is_given = |last: &&Request| last.is_open() && last.given.is_some();
     if let (Some(name), Some(file)) = (&args.answer, &args.file) {
         if !requests_of(&dir)?
@@ -379,10 +386,15 @@ pub(super) fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(),
         && let Some(place) = filed_at(run, cycle, of)
     {
         // The job files them: this is the driver's own call.
-        on_findings(run, &place, async |forge, reviewed, _| {
-            repair_children::answered(forge, run, reviewed, answer).await
+        let refused = on_findings(run, &place, async |forge, reviewed, _| {
+            let taken = repair_children::answered(forge, run, reviewed, answer).await;
+            let Err(why) = taken else { return Ok(None) };
+            let file = repair_children::asked_anew(forge, run, reviewed).await?;
+            Ok(Some((why, file)))
         })?;
-        write_atomic(&groups_file(&dir, of, &asked), answer)?;
+        if let Some((why, file)) = refused {
+            return Err(ask_anew(run, &dir, (of, &asked), file.as_deref())?.unwrap_or(why));
+        }
     } else if let Some(round) = of.strip_prefix("round-").and_then(|it| it.parse().ok()) {
         with_review(run, (cycle, round), |review| {
             review.answer(&asked.name, answer)
@@ -400,17 +412,40 @@ pub(super) fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(),
     log(run, cycle, &format!("answered {name}"))
 }
 
+/// Ask the driver which findings one child repairs by `file` in place of `before`, if
+/// what the question rests on has changed since: what to tell it.
+fn ask_anew(
+    run: &Run,
+    dir: &Path,
+    (of, before): (&str, &Asked),
+    file: Option<&Path>,
+) -> Result<Option<String>, String> {
+    let now = file.map(|file| asked(run, REPAIRS, file)).transpose()?;
+    if now.as_ref() == Some(before) {
+        return Ok(None);
+    }
+    let mut stand = standing(run, dir, of)?.unwrap_or_default();
+    stand.questions = now.iter().cloned().collect();
+    keep(run, dir, of, stand)?;
+    // It is part of the same request.
+    let mut told = read_optional_file(&dir.join(TOLD))?;
+    told.extend(now.iter().map(|it| answered_line(of, it) + "\n"));
+    write_atomic(&dir.join(TOLD), &told)?;
+    Ok(Some(file.map_or_else(
+        || "nothing is left to group: run it without --answer".to_owned(),
+        |file| {
+            let file = file.display();
+            format!(
+                "the question has changed since you read it. Read {file} again, and answer that"
+            )
+        },
+    )))
+}
+
 /// The file with the answer to the question `name` of the work `of`, for a work
 /// that is no round.
 pub(super) fn answer_file(of: &str, name: &str) -> String {
     format!("answer-{of}-{name}.md")
-}
-
-/// The answer to a question which findings one child repairs. The groups made of it
-/// are in the run alone, and another run may have to make them again.
-fn groups_file(dir: &Path, of: &str, asked: &Asked) -> PathBuf {
-    let text = &asked.text.as_str()[..16];
-    dir.join(answer_file(of, &format!("{}-{text}", asked.name)))
 }
 
 /// Let `act` have the forge and the findings of the settled round or check at
@@ -599,8 +634,8 @@ pub(super) fn shown(now: &Standing) -> Vec<String> {
     lines
 }
 
-/// Why no call may begin any more.
-fn stops(run: &Run) -> Option<String> {
+/// Why no call may begin any more, and no repair be filed.
+pub(super) fn stops(run: &Run) -> Option<String> {
     if run.exists("tripped") {
         Some("the tripwire has stopped the session".to_owned())
     } else {
@@ -690,6 +725,9 @@ async fn posted(
         unit: &place.unit,
     };
     for one in own {
+        if let Some(why) = stops(run) {
+            return Err(why);
+        }
         grand_findings::publish(forge, run, &keeper, one).await?;
     }
     Ok(())
@@ -712,9 +750,9 @@ pub(super) fn filed(
 ) -> Result<Standing, String> {
     on_findings(run, at, async |forge, reviewed, own| {
         posted(forge, run, at, own).await?;
-        let all = run.path(REPAIRS);
+        let all = epic_snapshot::folder(run).join(REPAIRS);
         fs::create_dir_all(&all).map_err(|error| unread(&all, &error))?;
-        let (began, mut told, mut taken) = (pace.now(), Vec::new(), false);
+        let (began, mut told) = (pace.now(), Vec::new());
         loop {
             let (next, lines) = {
                 // Two places at once would not see each other's children.
@@ -727,25 +765,20 @@ pub(super) fn filed(
                     let one = asked(run, REPAIRS, &file)?;
                     let line = answered_line(of, &one);
                     let known = || Ok::<_, String>(answered(dir)?.contains(&line));
-                    let text = read_optional_text(&groups_file(dir, of, &one))?;
-                    if let Some(text) = text.filter(|_| !taken)
-                        && known()?
-                    {
-                        // The driver answered it in a run that broke off before
-                        // its groups were filed.
-                        repair_children::answered(forge, run, reviewed, &text).await?;
-                        taken = true;
-                        continue;
-                    }
                     if let Some(over) = beside
                         && !known()?
                     {
                         keep(run, dir, of, Standing::asking(vec![one.clone()]))?;
-                        while !known()? && !over.load(Ordering::SeqCst) {
+                        // It can be asked anew instead, by another file.
+                        let waits = || {
+                            let stand = standing(run, dir, of)?;
+                            let is_asked = stand.is_some_and(|it| it.questions.contains(&one));
+                            Ok::<_, String>(is_asked && !known()?)
+                        };
+                        while waits()? && !over.load(Ordering::SeqCst) {
                             pace.sleep(LOOK_SECONDS).await;
                         }
-                        if known()? {
-                            taken = true;
+                        if !waits()? {
                             continue;
                         }
                     }
@@ -851,7 +884,9 @@ pub(super) fn with_calls<T>(
     let prices = PriceTable::shipped_panel()?;
     let own = key(cycle);
     stoppable(|stop| {
-        let launching = Launching::new((run, &own), &clone, (&limits, &given), stop);
+        let over = || stops(run);
+        let mut launching = Launching::new((run, &own), &clone, (&limits, &given), stop);
+        launching.over = Some(&over);
         let calls = Calls {
             runs_on: &|one| called_as(one, &probes, &admission.signed_out),
             holds: &|id| account.holds(id),
@@ -860,13 +895,7 @@ pub(super) fn with_calls<T>(
                 run: &name,
                 prices: &prices,
                 now: &utc_now,
-                admit: &|call, launch| {
-                    let goes_on = || stops(run).map_or(Ok(()), Err);
-                    goes_on()?;
-                    launching.admit(call, launch)?;
-                    // It may have waited for its place.
-                    goes_on().inspect_err(|_| launching.leave(call))
-                },
+                admit: &|call, launch| launching.admit(call, launch),
                 leave: &|call| launching.leave(call),
             },
             lost,
@@ -894,36 +923,48 @@ pub(super) fn handed_back(run: &Run, at: Position) -> Result<Option<Handback>, S
         let result = result.ok_or("the round is said to be done, and has no result")?;
         Ok((result, review.findings()?))
     })?;
-    let made = Handback::new(result, &all, assignments(&dir)?);
+    let (driver, whole) = assignments(&dir, at.round)?;
+    let made = Handback::new(result, &all, driver);
     let path = dir.join(format!("{HANDBACK}{}{JSON}", at.round));
     let Some(text) = read_optional_text(&path)? else {
         write_atomic(&path, &made.render()?)?;
         return Ok(Some(made));
     };
     let kept = Handback::parse(&text).map_err(|why| unread(&path, &why))?;
-    let now = kept.with(&made).map_err(|why| unread(&path, &why))?;
+    let now = kept.with(&made, whole).map_err(|why| unread(&path, &why))?;
     if now != kept {
         write_atomic(&path, &now.render()?)?;
     }
     Ok(Some(now))
 }
 
-/// The driver's agents, each with what it was asked for and what it ran on, in
-/// whichever sessions its turns were.
+/// The driver's agents up to `round`, each with what it was asked for and what it ran
+/// on, in whichever sessions its turns were, and whether every session's prices
+/// are there.
 ///
 /// # Errors
 /// Names a run whose prices can't be read. One that is gone, or was never priced,
 /// shows nothing.
-fn assignments(dir: &Path) -> Result<Vec<Assignment>, String> {
-    let requests = requests_of(dir)?;
+fn assignments(dir: &Path, round: u8) -> Result<(Vec<Assignment>, bool), String> {
+    let mut requests = requests_of(dir)?;
+    let is_later = |due: &Due| {
+        let of = asked_in(due).and_then(|(of, _)| of.strip_prefix("round-")?.parse::<u8>().ok());
+        of.is_some_and(|it| it > round)
+    };
+    requests.retain(|it| !it.due.iter().any(is_later));
     let runs: BTreeSet<&str> = requests.iter().map(|it| it.run.as_str()).collect();
-    let mut rows = Vec::new();
+    let (mut rows, mut whole) = (Vec::new(), true);
     for run in runs {
         let path = Path::new(run).join("priced-rows.tsv");
-        if let Some(text) = read_optional_text(&path)? {
-            let (costs, _) = parse_costs(&text).map_err(|why| unread(&path, &why))?;
-            rows.extend(costs.rows);
+        let Some(text) = read_optional_text(&path)? else {
+            whole = false;
+            continue;
+        };
+        let (costs, bad) = parse_costs(&text).map_err(|why| unread(&path, &why))?;
+        if let Some(line) = bad.first() {
+            return Err(unread(&path, &format!("not a row: {line}")));
         }
+        rows.extend(costs.rows);
     }
     let starts = requests.iter().filter(|it| it.channel == Channel::Start);
     let named = starts.filter_map(|it| Some((it.agent_id()?, it.launch.as_ref()?)));
@@ -941,5 +982,5 @@ fn assignments(dir: &Path) -> Result<Vec<Assignment>, String> {
             observed: models.into_iter().collect(),
         }
     });
-    Ok(all.collect())
+    Ok((all.collect(), whole))
 }

@@ -17,7 +17,8 @@ use larch_core::{
         epic_snapshot::renamed,
         going_on::{LateChecked, Round, Verified, check_place, late_place},
         grand_result::GrandResult,
-        grand_review::{Findings, new_defects},
+        grand_review::{Findings, new_defects, operation},
+        resolution::{Resolution, carrying::Owing},
     },
     review_engine::{
         claims::{Inventory, Sorting},
@@ -29,6 +30,11 @@ use std::path::{Path, PathBuf};
 
 /// What a check came to, in its folder.
 pub(super) const OUTCOME: &str = "outcome.json";
+/// The folder of the resolution, and its ledger there.
+pub const RESOLUTION: &str = "resolution";
+pub const LEDGER: &str = "ledger.json";
+/// What the check of one of its operations reads, in the check's folder.
+pub const OWING: &str = "owing.json";
 
 /// Where the records of an epic's review are.
 #[derive(Clone, Copy)]
@@ -103,7 +109,8 @@ impl<'a> Records<'a> {
         Err(format!("a record is of {then}, not of {now}"))
     }
 
-    /// The settled rounds and checks before `until`, or all of them, in their order.
+    /// The settled rounds and checks before `until`, or all of them but those of the
+    /// resolution, in their order.
     ///
     /// # Errors
     /// A round of the cycle of `until` before it that isn't done, and records that
@@ -137,6 +144,19 @@ impl<'a> Records<'a> {
             if let Some(done) = written::<Verified>(&self.dir(&place).join(OUTCOME))? {
                 let then = done.place.clone();
                 all.push(self.settled(&place, &then, Some(done))?);
+            }
+        }
+        let late = |it: &Place| matches!(it.unit, Unit::Resolution { .. } | Unit::Closing { .. });
+        if until.is_some_and(late) {
+            let ledger = written::<Resolution>(&self.folder.join(RESOLUTION).join(LEDGER))?;
+            for number in ledger.iter().flat_map(Resolution::checked) {
+                let place = operation(self.epic, number);
+                if until == Some(&place) {
+                    continue;
+                }
+                let owing = written::<Owing>(&self.dir(&place).join(OWING))?;
+                let owing = owing.ok_or_else(|| format!("what {place} read is gone"))?;
+                all.push(self.settled(&place, &owing.place, None)?);
             }
         }
         Ok(all)

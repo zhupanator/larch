@@ -204,6 +204,9 @@ pub struct Harm {
     /// In words for the whole epic. They can name any of its projects, so none is
     /// told them as they are.
     pub why: String,
+    /// A focused check found it, and it is older than what was checked.
+    #[serde(default)]
+    pub older: bool,
 }
 
 /// A finished round. One that isn't complete has no figures, and so is none.
@@ -616,6 +619,7 @@ impl Review<'_> {
                     private,
                     findings: vec![reference],
                     why,
+                    older: false,
                 });
             }
         }

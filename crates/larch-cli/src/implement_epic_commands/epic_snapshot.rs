@@ -600,7 +600,7 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     write_atomic(&dir.join("items.tsv"), &items)
 }
 
-fn lines_of(body: &str, criterion: &Criterion) -> String {
+pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
     let [first, last] = criterion.lines;
     let lines = body.lines().skip(first - 1).take(last + 1 - first);
     lines.collect::<Vec<_>>().join("\n")

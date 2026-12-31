@@ -91,6 +91,8 @@ const OPTIONS: &[&str] = &[
 const DEFAULT_TEST_PLAN: &str = "- [ ] `make rust-check`\n- [ ] `make test-harnesses`\n";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const CI_WAIT_SECONDS: u64 = 1_800;
+/// What `ci wait` may take after that for a last look and the logs of many failed jobs.
+const CI_LOGS_SECONDS: u64 = 3_600;
 const MERGE_WAIT_SECONDS: u64 = 7_500;
 const MERGE_LOOP_LIMIT: u64 = 50;
 /// How often the default branch may move while its CI health is read.
@@ -757,7 +759,7 @@ fn wait_for_ci(
     let output = delegate_larch_with_options(
         &arguments,
         &[early_tmpdir_environment(context)],
-        Duration::from_secs(CI_WAIT_SECONDS + 180),
+        Duration::from_secs(CI_WAIT_SECONDS + CI_LOGS_SECONDS),
     )
     .map_err(|error| DriverFailure::Result(stalled(error)))?;
     if !output.status().success() {
@@ -841,9 +843,12 @@ fn ci_failure(
     };
     // The fixer gets every failure at once: the list of them all, then the logs' errors.
     // What is missing is said.
-    let list = fs::read_to_string(context.tmpdir.join(CI_FAILURES));
-    let mut any = list.is_ok();
-    let mut evidence = list.unwrap_or_else(|_| {
+    // Without a name in the result, the list could not be written.
+    let named = !field("FAILURES_FILE").is_empty();
+    let list = named.then(|| fs::read_to_string(context.tmpdir.join(CI_FAILURES)).ok());
+    let list = list.flatten();
+    let mut any = list.is_some();
+    let mut evidence = list.unwrap_or_else(|| {
         "The list of all failures could not be read. What follows can be incomplete.\n".to_owned()
     });
     for run in field("FAILED_RUN_IDS").split(',') {
@@ -2302,7 +2307,8 @@ mod tests {
         );
         // Without any evidence the handoff says why.
         let mut unread = fields;
-        fs::remove_file(context.tmpdir.join(CI_FAILURES)).expect("remove the list");
+        // A list that this wait didn't write is none of its own.
+        unread.insert("FAILURES_FILE".to_owned(), String::new());
         unread.insert("FAILED_RUN_IDS".to_owned(), "456".to_owned());
         let failure = ci_failure(&context, 12, "url".to_owned(), &unread).expect("handoff");
         assert_eq!(failure.ci_errors_file, "");

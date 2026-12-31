@@ -495,7 +495,12 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
             let name = format!("larch-ci-failures-{}-{}.md", status.pr, std::process::id());
             std::env::temp_dir().join(name)
         });
-    let same = |path: PathBuf| resolved(&path) == resolved(&failures_file);
+    // The whole outputs of steps lie beside it, see `keep_outputs`.
+    let list = resolved(&failures_file);
+    let same = |path: PathBuf| {
+        let path = resolved(&path);
+        path == list || path.starts_with(&format!("{list}.step-"))
+    };
     if output_file
         .as_deref()
         .is_some_and(|output| wait_files(output).into_iter().any(same))
@@ -905,7 +910,8 @@ async fn read_report(
         read
     };
     let lanes = tokio::join!(lane(0), lane(1), lane(2), lane(3));
-    let mut failures = <[_; 4]>::from(lanes).concat();
+    let lanes = <[_; 4]>::from(lanes);
+    let mut failures: Vec<_> = lanes.into_iter().flatten().collect();
     failures.sort_by_key(|(index, _)| *index);
     CiReport {
         failures: failures.into_iter().map(|(_, failure)| failure).collect(),
@@ -929,9 +935,8 @@ async fn read_failure(
     let Some(job) = check.job_id else {
         return failure;
     };
-    let end = tokio::time::Instant::now() + LOG_TIME;
     let steps = service.read_job(repository, job, cancellation);
-    let steps = tokio::time::timeout_at(end, steps).await;
+    let steps = tokio::time::timeout(LOG_TIME, steps).await;
     failure.steps_not_run = steps.ok().and_then(Result::ok).map(|(_, steps)| steps);
     let log = async {
         let log = service.read_job_log(repository, job, cancellation).await;
@@ -942,7 +947,7 @@ async fn read_failure(
         tokio::time::sleep(Duration::from_secs(5)).await;
         service.read_job_log(repository, job, cancellation).await
     };
-    failure.faults = match tokio::time::timeout_at(end, log).await {
+    failure.faults = match tokio::time::timeout(LOG_TIME, log).await {
         Ok(Ok(log)) => Ok(read_job_faults(&log)),
         Ok(Err(error)) => Err(error.to_string()),
         Err(_) => Err("its download took more than two minutes".to_owned()),
@@ -993,22 +998,18 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     cwd: &Path,
     arguments: &WaitArguments,
 ) -> Result<WaitResult, String> {
-    let max_polls = arguments.timeout.div_ceil(CI_POLL_INTERVAL_SECONDS).max(1);
+    let interval = Duration::from_secs(CI_POLL_INTERVAL_SECONDS);
+    let timeout = Duration::from_secs(arguments.timeout);
     let started = Instant::now();
+    // The time in requests counts too. A caller with a limit of its own relies on it.
+    let clock = tokio::time::Instant::now();
+    let mut suspended = Duration::ZERO;
     let mut polls = 0_u64;
     let mut failures = StatusFailureState::default();
-    let mut last_status = CiStatus::pending();
     let mut startup_empty_since = None;
     let mut startup_active = arguments.startup_deadline > 0;
     let mut red = Red::default();
     loop {
-        if polls >= max_polls {
-            return Ok(terminal(
-                last_status,
-                CiDecision::bail("poll-budget-exhausted"),
-                started,
-            ));
-        }
         eprintln!(
             "ci_monitor: CI status query #{} in progress after {}s",
             polls + 1,
@@ -1024,18 +1025,13 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
                 None => return Ok(terminal(CiStatus::error(), decision, started)),
             },
         };
-        if red.look(&mut status, polls + 1 >= max_polls) {
-            // Repair can begin while the wait goes on.
-            let repository = &arguments.status.repository;
-            let mut report = read_report(service, repository, &status, cancellation).await;
-            keep_outputs(arguments, &mut report);
-            let file = write_failures(arguments, &report);
+        let last = clock.elapsed().saturating_sub(suspended) + interval >= timeout;
+        if red.look(&mut status, last) {
             eprintln!(
-                "ci_monitor: failed so far: {}; this list is not complete, the wait goes on; what is known: {file}",
+                "ci_monitor: failed so far: {}; others go on, and the answer comes when all have ended",
                 red.told
             );
         }
-        last_status = status.clone();
         if status.kind == CiStatusKind::NoChecks {
             return Ok(terminal(
                 status,
@@ -1052,9 +1048,6 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
                     read_report(service, repository, &result.status, cancellation).await;
                 keep_outputs(arguments, &mut report);
                 result.report = Some(report);
-            } else {
-                // What failed before counts no more.
-                let _ = fs::remove_file(&arguments.failures_file);
             }
             return Ok(result);
         }
@@ -1075,20 +1068,27 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
                 startup_empty_since = None;
             }
         }
+        if last {
+            return Ok(terminal(
+                status,
+                CiDecision::bail("poll-budget-exhausted"),
+                started,
+            ));
+        }
         polls += 1;
         eprintln!(
-            "ci_monitor: poll {polls}/{max_polls} pending after {}s; sleeping {}s",
+            "ci_monitor: poll {polls} pending after {}s; sleeping {}s",
             started.elapsed().as_secs(),
             CI_POLL_INTERVAL_SECONDS
         );
         let sleep_started = Instant::now();
-        tokio::time::sleep(Duration::from_secs(CI_POLL_INTERVAL_SECONDS)).await;
+        tokio::time::sleep(interval).await;
         if sleep_started.elapsed() > Duration::from_secs(60) {
             eprintln!(
-                "ci_monitor: detected {}s real-time gap during poll {polls} (threshold 60s); probable host suspend, not counting this poll",
+                "ci_monitor: detected {}s real-time gap during poll {polls} (threshold 60s); probable host suspend, not counting it",
                 sleep_started.elapsed().as_secs()
             );
-            polls = polls.saturating_sub(1);
+            suspended += sleep_started.elapsed().saturating_sub(interval);
         }
     }
 }
@@ -1319,6 +1319,8 @@ mod tests {
         runs: Mutex<BTreeMap<u64, VecDeque<(&'static str, u32)>>>,
         /// The answers for the log of each job.
         logs: Mutex<BTreeMap<u64, VecDeque<String>>>,
+        /// What the list of the checks takes.
+        delay: Duration,
     }
 
     impl FakeCiService {
@@ -1342,7 +1344,7 @@ mod tests {
         fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Checks> {
             let mut checks = self.checks.lock().unwrap();
             let next = if checks.len() > 1 { checks.pop_front() } else { checks.front().cloned() };
-            std::future::ready(next.unwrap())
+            async { tokio::time::sleep(self.delay).await; next.unwrap() }
         }
         fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
             let run = self.runs.lock().unwrap().get_mut(&run_id).and_then(|run| if run.len() > 1 { run.pop_front() } else { run.front().copied() });
@@ -1513,30 +1515,7 @@ mod tests {
         let (result, ..) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(result.decision.action, "merge");
         assert_eq!(result.report, None);
-        // What a wait knows before its end is in the file, but not after a pass.
-        let root = tempfile::tempdir().unwrap();
-        let mut query = wait_query(1800, 0, 0);
-        query.failures_file = root.path().join("failures.md");
-        let slow = job(9, 5, "slow", CheckBucket::Pending);
-        let polls = [Ok(vec![job(9, 4, "lint", Fail), slow])];
-        let clean = std::iter::repeat_with(|| Ok(pull(false, PullRequestMergeState::Clean)));
-        let service = FakeCiService::new(clean.take(200), polls);
-        let fetch = || Ok(ProcessOutputBuilder::success().build());
-        let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(200));
-        let wait = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(60), wait)
-                .await
-                .is_err()
-        );
-        let file = fs::read_to_string(&query.failures_file).unwrap();
-        assert!(file.contains("## lint") && file.contains("Without a result yet\n\n- slow\n"));
-        *service.checks.lock().unwrap() = VecDeque::from([Ok(vec![pass_check()])]);
-        poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
-            .await
-            .unwrap();
-        assert!(!query.failures_file.exists());
-        // Those of the newest try do.
+        // The failures of the newest try do.
         let polls = vec![Ok(vec![old, job(9, 5, "tests", Fail)])];
         let (_, fields, _) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(fields["FAILED_CHECKS"], "1");
@@ -1579,6 +1558,23 @@ mod tests {
         let runs = [(9, &[("completed", 1)][..]), (8, &[("in_progress", 1)][..])];
         let (result, ..) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(result.decision.action, "evaluate_failure");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_of_requests_counts_too() {
+        let slow = job(9, 5, "slow", CheckBucket::Pending);
+        let polls = [Ok(vec![job(9, 4, "lint", CheckBucket::Fail), slow])];
+        let clean = std::iter::repeat_with(|| Ok(pull(false, PullRequestMergeState::Clean)));
+        let mut service = FakeCiService::new(clean.take(200), polls);
+        service.delay = Duration::from_secs(20);
+        let fetch = || Ok(ProcessOutputBuilder::success().build());
+        let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(200));
+        let start = tokio::time::Instant::now();
+        let query = wait_query(600, 0, 0);
+        let wait = poll_ci(&service, &runner, &NeverCancelled, Path::new("/"), &query);
+        assert_eq!(wait.await.unwrap().status.kind, CiStatusKind::Fail);
+        let took = start.elapsed().as_secs();
+        assert!((570..640).contains(&took), "{took}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1643,13 +1639,15 @@ mod tests {
 
     #[test]
     fn the_file_of_the_failures_has_a_path_of_its_own() {
-        for (path, good) in [
-            ("/usr/failures", true),
-            ("/usr/out", false),
-            ("/usr/out.done", false),
-            ("/usr/OUT", false),
-            ("/usr/bin/../out", false),
-            ("/usr/x\nACTION=merge", false),
+        for (path, output, good) in [
+            ("/usr/failures", "/usr/out", true),
+            ("/usr/out", "/usr/out", false),
+            ("/usr/out.done", "/usr/out", false),
+            ("/usr/OUT", "/usr/out", false),
+            ("/usr/bin/../out", "/usr/out", false),
+            ("/usr/x\nACTION=merge", "/usr/out", false),
+            // The whole output of a step has this path.
+            ("/usr/x", "/usr/x.step-1.log", false),
         ] {
             let values = [
                 "--pr",
@@ -1657,7 +1655,7 @@ mod tests {
                 "--repo",
                 "o/r",
                 "--output-file",
-                "/usr/out",
+                output,
                 "--failures-file",
                 path,
             ];

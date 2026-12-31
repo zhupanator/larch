@@ -738,7 +738,7 @@ When `NEXT_ACTION=continue`, first verify that `.ship-route-exit-handoff.env` do
 
 The Step 8 `ci-fix` route is a CI-fixer subagent round loop. The main agent never reads `CI_ERRORS_FILE`, never runs `gh run`, and never edits repository files on this path; its only evidence is the handoff KVs (`FAILED_JOBS_COUNT`, `CI_ERRORS_DISTILL_CLASS`) and the subagent's three `FIXER_*` result lines.
 
-**Evidence escalation.** If `CI_ERRORS_FILE` is empty or missing, run `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" ci wait --pr <N> --repo <owner/name> --failures-file "$IMPLEMENT_TMPDIR/ci-errors.md"` once as a background job (do not read its output), and pass that file. It has every failure of every failed run. If the file is missing afterwards, route operator-bail with reason `ci-evidence-unavailable`.
+**Evidence escalation.** If `CI_ERRORS_FILE` is empty or missing, run `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" ci wait --pr <N> --repo <owner/name> --failures-file "$IMPLEMENT_TMPDIR/ci-errors.md"` once as a background job (do not read its output), and pass that file. If it is missing afterwards, route operator-bail with reason `ci-evidence-unavailable`.
 
 **Round loop.** Keep the `$IMPLEMENT_TMPDIR/main-agent-ci-fix.count` counter (name retained for reader continuity; it now counts fixer rounds), rounds 1 through 30. Exhaustion routes operator-bail with reason `ci-fix-exhausted`. The main agent appends each complete `FIXER_SUMMARY` value to `$IMPLEMENT_TMPDIR/ci-fixer-rounds.md`; it must begin `failure_signature=<value>`, so the fixer can detect a non-consecutive repeated failure. Pass that path on every spawn.
 

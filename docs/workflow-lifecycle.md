@@ -214,7 +214,7 @@ for the tokens, the receipt refresh, and the refusals.
 
 ## CI-fix push sequencing
 
-`ci wait` answers a failure when every check and every run of GitHub Actions behind the checks has ended, so that one repair can cover all failures. While others go on, stderr says what has failed so far, and the file of the failures has it already and names what has no result yet, so repair can begin. Before that only the end of the whole wait, `--timeout`, or a status that cannot be read any more gives an answer. It has what is known and names what has no result.
+`ci wait` answers a failure when every check and every run of GitHub Actions behind the checks has ended, so that one repair can cover all failures. While others go on, stderr says what has failed so far. Before that only the end of the whole wait, `--timeout`, or a status that cannot be read any more gives an answer. It has what is known and names what has no result.
 
 The result names the failed checks and the first faults, and counts all of them: `FAULTS` and `FAULT_<n>`, and the same for `FAILED_CHECKS`, `WITHOUT_RESULT` and `NOT_CHECKED` (skipped or cancelled checks and steps). Each count has a `..._NOT_SHOWN` beside it. `FAILURES_FILE` names the file with everything. What could not be read, such as a log, has a line that says so. larch knows the forms of Rust and of its own checks. For a step in any other form the line names a file beside `FAILURES_FILE` with the whole output, its number of lines, and what it lacks if it is not whole.
 

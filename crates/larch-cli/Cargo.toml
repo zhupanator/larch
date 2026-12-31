@@ -66,6 +66,7 @@ larch-unit-test-starts.workspace = true
 nix = { workspace = true, features = ["term"] }
 octocrab.workspace = true
 predicates.workspace = true
+proptest.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

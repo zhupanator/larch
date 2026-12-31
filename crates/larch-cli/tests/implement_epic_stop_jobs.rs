@@ -582,6 +582,53 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
     assert_eq!(sent, [("SIGTERM", i64::from(group)), ("SIGKILL", i64::from(group))]);
 }
 
+/// #9940: a registration that can't be read, and a registry that can't, may hold
+/// a job of the owner's. The stop names it, and no successor starts until it is
+/// settled. A row that shows another step's directory holds nobody up.
+#[test]
+fn a_registration_that_cannot_be_read_holds_the_successor_back() {
+    let sandbox = Sandbox::new();
+    let reply = sandbox.path("reply");
+    fs::write(&reply, "I ran out of room.\n").expect("reply");
+    let reply = reply.to_str().expect("utf8 path");
+    for step in ["s4", "s5"] {
+        fs::write(sandbox.step(step).join("brief-own.md"), "# Step owner\n").expect("brief");
+    }
+    let replied = |step: &str| sandbox.verb(&["record", "--step", step, "--reply", reply]);
+    let held = |lines: &[String], unread: &str| {
+        assert!(lines[0].starts_with("no-handback s4: "), "{lines:?}");
+        assert_eq!(lines[lines.len() - 2], unread);
+        assert!(lines[lines.len() - 1].starts_with("no-successor s4: "), "{lines:?}");
+    };
+
+    // The row of a larch whose recovery inputs this one doesn't know.
+    sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
+    let (row, _) = sandbox.row("sleeper");
+    let text = fs::read_to_string(&row).expect("row");
+    let newer = text.replace("RECOVERY_INPUTS_VERSION=1\n", "RECOVERY_INPUTS_VERSION=2\n");
+    assert_ne!(newer, text);
+    let hidden = row.with_file_name("newer.env");
+    fs::write(&hidden, newer).expect("newer row");
+    let unread = format!("unanswered s4 unread {}: not a job's registration", hidden.display());
+    let lines = replied("s4");
+    assert_eq!(lines[1], "stopped s4 sleeper", "{lines:?}");
+    held(&lines, &unread);
+    assert_eq!(sandbox.verb(&["stop-jobs"]), [unread]);
+    assert_eq!(replied("s5")[1..], ["successor s5 why=stale"]);
+    fs::remove_file(&hidden).expect("the row's end");
+    assert_eq!(replied("s4")[1..], ["successor s4 why=stale"]);
+
+    let registry = sandbox.path("registry");
+    fs::rename(&registry, sandbox.path("moved")).expect("move");
+    fs::write(&registry, "").expect("no directory");
+    let unread = format!(
+        "unanswered s4 unread {}: Not a directory (os error 20)",
+        registry.display()
+    );
+    held(&replied("s4"), &unread);
+    assert_eq!(sandbox.verb(&["stop-jobs", "--step", "s4"]), [unread]);
+}
+
 /// A job that a session which broke off left holds its step while its process
 /// lives, and no longer: `next` only looks, and signals nothing.
 #[test]

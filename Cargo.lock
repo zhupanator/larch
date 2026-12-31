@@ -3311,6 +3311,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "octocrab",
  "predicates",
+ "proptest",
  "regex",
  "reqwest",
  "serde",

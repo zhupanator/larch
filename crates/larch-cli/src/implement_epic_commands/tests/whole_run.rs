@@ -21,6 +21,12 @@ pub(in crate::implement_epic_commands::tests) mod harness;
 #[cfg(test)]
 mod host_calls;
 #[cfg(test)]
+mod landing_cases;
+#[cfg(test)]
+mod landing_model;
+#[cfg(test)]
+mod landing_play;
+#[cfg(test)]
 mod merged_by_hand;
 mod migrated;
 #[cfg(test)]

@@ -595,7 +595,11 @@ boundary is the sole process-identity and kill-log implementation.
 session's jobs through their registry rows alone (#9936). Another process whose
 command line names the session directory is reported by PID, never signaled and
 never shown with its arguments. A process table that was cut short or could not
-be read is reported as an incomplete scan. The command refuses a shared
+be read is reported as an incomplete scan. A registration that can't be read and
+shows no other directory, or a registry that can't be read, is reported with its
+path and reason, since it may hold a job of the session; nothing is signaled for
+it. `implement-epic` prints it as an `unanswered` job and starts no successor
+(#9940). The command refuses a shared
 temporary root, and it requires the name prefix and a regular marker file of the
 session kind: `source-env.sh` for `/design`, `session-id` or `.larch-keepalive`
 for `/implement`.

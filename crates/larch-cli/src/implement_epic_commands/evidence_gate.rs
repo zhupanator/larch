@@ -194,13 +194,9 @@ pub(super) async fn judge(
     if let Some(why) = unpublished(forge, run, step, prs, &agreed).await? {
         return blocked(why);
     }
-    let left = match demanded(run, step, &agreed, &repaired) {
-        Ok(left) => left,
+    if let Err(why) = demanded(run, step, &agreed, &repaired) {
         // The outcome of a landing is one line, and the reviewer's reason may be more.
-        Err(why) => return blocked(one_line(&why)),
-    };
-    if let Some(why) = not_green(forge, &now, &left, None).await? {
-        return blocked(why);
+        return blocked(one_line(&why));
     }
     if keep {
         landing.check()?;
@@ -213,22 +209,19 @@ pub(super) async fn judge(
 }
 
 /// Whether every check that the repository demands passed where the review left the
-/// PRs, or is left to CI, and the reviewer confirmed the lists and the owner's word. A
-/// head that is proven to make the same change is asked nothing again: its CI runs anew.
+/// PRs, or was left to CI ([`left_lost`]), and the reviewer confirmed the lists and the
+/// owner's word. A head that is proven to make the same change is asked nothing again:
+/// its CI runs anew.
 ///
 /// # Errors
 /// What is missing, or can't be read.
-fn demanded(
-    run: &Run,
-    step: &Step,
-    agreed: &Agreed,
-    repaired: &[String],
-) -> Result<Vec<LeftToCi>, String> {
-    let Some(demands) = demands_of(run, step, agreed, repaired)? else {
-        return Ok(Vec::new());
-    };
-    confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)?;
-    Ok(demands.left)
+fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
+    match demands_of(run, step, agreed, repaired)? {
+        Some(demands) => {
+            confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)
+        }
+        None => Ok(()),
+    }
 }
 
 /// What the repository demands where the review left the PRs. Only a test has none.
@@ -256,59 +249,101 @@ fn demands_of(
     .map(Some)
 }
 
-/// Why a check that was left to CI holds a step back: its CI check ended without success,
-/// or CI ended without it. With `landing`, a PR that is about to merge, those of the
-/// other open PRs wait for their own turn.
+/// When the CI checks are asked for that judge what was left to them.
+#[derive(Clone, Copy)]
+pub(super) enum When<'a> {
+    /// Before the step is agreed. The review may end while CI still runs, or has yet to
+    /// begin: the landing waits for it.
+    Agreed,
+    /// Just before the merge of this PR. The other open PRs wait for their own.
+    Merges(&'a str),
+    /// All PRs merged, by whomever.
+    Merged,
+}
+
+/// Why a check of `step` that was left to CI holds it back ([`not_green`]), at the heads
+/// of its row.
 ///
 /// # Errors
-/// CI that can't be read, and a check that has yet to end where a merge would rest on it.
+/// As [`not_green`].
+pub(super) async fn left_lost(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    when: When<'_>,
+) -> Result<Option<String>, String> {
+    let agreed = match agreed(run, step)? {
+        Ok(agreed) => agreed,
+        Err(why) => return Ok(Some(why)),
+    };
+    let now = Now::read(forge, &step.mr, &step.head).await?;
+    left_on(forge, run, step, &agreed, &now, when).await
+}
+
+async fn left_on(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    agreed: &Agreed,
+    now: &Now<'_>,
+    when: When<'_>,
+) -> Result<Option<String>, String> {
+    match demands_of(run, step, agreed, &[]) {
+        Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
+        Ok(None) => Ok(None),
+        Err(why) => Ok(Some(one_line(&why))),
+    }
+}
+
+/// Why a check that was left to CI holds a step back: its CI check ended without success,
+/// or CI ended without it.
+///
+/// # Errors
+/// CI that can't be read, and a check that has yet to end where a merge rests on it.
 async fn not_green(
     forge: &dyn RunForge,
     now: &Now<'_>,
     left: &[LeftToCi],
-    landing: Option<&str>,
+    when: When<'_>,
 ) -> Result<Option<String>, String> {
+    let is_open = |it: &ChangeRequest| it.state == ChangeState::Open;
     for LeftToCi { of, check, by, .. } in left {
         let at = (now.prs.iter().position(|pr| pr == of))
             .ok_or_else(|| format!("{of} isn't among the step's PRs"))?;
-        let head = &now.heads[at];
-        let change = now.changes.get(of);
-        let merged = change.is_some_and(|it| it.state == ChangeState::Merged);
+        let (head, change) = (&now.heads[at], now.changes.get(of));
+        if matches!(when, When::Merges(pr) if pr != of) && change.is_some_and(is_open) {
+            continue;
+        }
+        let gate = forge.gating_ci(of, head).await;
+        let (checks, begun) = match gate.map_err(|failure| failure.to_string())? {
+            Gate::Ours { checks, .. } => (checks, true),
+            Gate::Absent(_) => (Vec::new(), !matches!(when, When::Agreed)),
+            Gate::NotYet | Gate::NoHead => (Vec::new(), false),
+        };
+        // One that is required and that nobody gave yet isn't there.
+        let there = |it: &&Check| it.state != CiState::Missing;
+        let (named, others): (Vec<_>, Vec<_>) =
+            (checks.iter().filter(there)).partition(|it| it.name == *by || it.label() == *by);
+        let ended = |it: &&Check| matches!(it.state, CiState::Done(_));
+        let lost = |it: &&Check| ended(it) && it.state != CiState::Done(Conclusion::Success);
+        // A job that waits for another may show only when that one has ended, and one of a
+        // PR on another of the step only when that one has merged.
         let on_another = change.is_some_and(|it| {
             (now.changes.values()).any(|lower| {
-                lower.state != ChangeState::Merged
+                is_open(lower)
                     && lower.source_project.as_deref() == project_of(of)
                     && lower.branch == it.base
             })
         });
-        if landing.is_some_and(|pr| pr != of) && !merged {
-            continue;
-        }
-        let gate = forge.gating_ci(of, head).await;
-        let checks = match gate.map_err(|failure| failure.to_string())? {
-            Gate::Ours { checks, .. } => checks,
-            Gate::Absent(_) => Vec::new(),
-            Gate::NotYet | Gate::NoHead => {
-                return Err(format!("{of} shows no CI of {head} yet"));
-            }
-        };
-        let moves = |check: &&Check| matches!(check.state, CiState::Pending | CiState::Running);
-        let (named, others): (Vec<_>, Vec<_>) = checks
-            .iter()
-            .partition(|it| it.name == *by || it.label() == *by);
-        // A job that waits for another may show only when that one has ended, and one of a
-        // PR on another of the step only when that one has merged.
-        let may_come = on_another || others.iter().any(moves);
-        if named.iter().any(moves) || named.is_empty() && may_come {
-            if merged || landing.is_some() {
-                return Err(format!("the CI check `{by}` has yet to end at {head}"));
-            }
-        } else if named.is_empty()
-            || (named.iter()).any(|it| it.state != CiState::Done(Conclusion::Success))
-        {
+        let may_come = !begun || on_another || !others.iter().all(ended);
+        if named.iter().any(lost) || named.is_empty() && !may_come {
             return Ok(Some(format!(
                 "{check} was left to CI, and its check `{by}` isn't green at {head}: repair what CI names, or run the check here"
             )));
+        }
+        let is_green = !named.is_empty() && named.iter().all(ended);
+        if !is_green && !matches!(when, When::Agreed) {
+            return Err(format!("the CI check `{by}` has yet to end at {head}"));
         }
     }
     Ok(None)
@@ -392,11 +427,7 @@ pub(super) async fn target_lost(
             let dir = run.step_dir(&step.name)?;
             match off_target(forge, &dir, &now, &agreed).await? {
                 Some(why) => Some(why),
-                None => match demands_of(run, step, &agreed, &[]) {
-                    Ok(Some(demands)) => not_green(forge, &now, &demands.left, Some(pr)).await?,
-                    Ok(None) => None,
-                    Err(why) => Some(one_line(&why)),
-                },
+                None => left_on(forge, run, step, &agreed, &now, When::Merges(pr)).await?,
             }
         }
         Err(why) => Some(why),

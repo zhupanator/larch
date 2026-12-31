@@ -340,6 +340,7 @@ mod standing_tests {
         let cut = launch(1, CheckState::Unfinished(cut));
         assert_eq!(exit(&[cut, by_hand()]), EXIT_VOUCHED);
     }
+
     /// #10524: a check left to CI is shown as that and no pass, and stands only where no
     /// run told anything of the tree.
     #[test]
@@ -383,6 +384,9 @@ mod standing_tests {
             subject.tools = "newer".to_owned();
         }
         assert!(!may_be_left(&newer, &[failed()]));
+        let old = ended(words, newer.subject, Verdict::Failed);
+        let launches = [left(), launch(2, done(old)), run(3, Verdict::TimedOut)];
+        assert_eq!(told(words, &launches).1, EXIT_MISSING);
         let asked = start(words, Some(here()));
         assert!(
             earlier_pass(&asked, &[left()]).is_none(),

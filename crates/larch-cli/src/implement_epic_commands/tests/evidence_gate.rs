@@ -13,8 +13,10 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
-            evidence_gate::{Commits, TEST_COMMITS, TEST_DEMANDS, fetched, target_lost},
-            landing::{land, land_given, record_landing},
+            evidence_gate::{
+                Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
+            },
+            landing::{land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
             remainders::publish,
@@ -1235,9 +1237,17 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             left_to_ci(&step, step.at('a'), &step.pr);
             // Green at an older head.
             ci_shows(&step, '0', &[green]);
-            for others in &refused {
+            let table = step.world.run.table().expect("table");
+            let row = table.get("s1").expect("s1");
+            let (forge, run) = (step.world.dyn_forge(), &step.world.run);
+            let lost = |when| block_on(left_lost(forge, run, row, when));
+            let red_beside = vec![("tests", CheckState::Running), refused[3][0]];
+            for others in refused.iter().chain([&red_beside]) {
                 ci_shows(&step, 'a', others);
-                step.blocks('a', &["its check `tests` isn't green at", &sha('a')]);
+                for when in [When::Agreed, When::Merged] {
+                    let why = lost(when).expect("asked").expect("not green");
+                    assert!(why.contains("its check `tests` isn't green at"), "{why}");
+                }
             }
             // The review may end while CI still runs, also before the check's job shows.
             for others in [
@@ -1245,7 +1255,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 ("build", CheckState::Running),
             ] {
                 ci_shows(&step, 'a', &[others]);
-                step.passes('a');
+                assert_eq!(lost(When::Agreed), Ok(None));
+                let why = lost(When::Merged).expect_err("it has yet to end");
+                assert!(why.contains("has yet to end"), "{why}");
             }
             step.state(StepState::Agreed);
             for others in &refused {
@@ -1257,7 +1269,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert_eq!(step.land(), "merged s1");
             // Nor is one proven that somebody merged without it.
             ci_shows(&step, 'a', &[]);
-            step.blocks('a', &["isn't green at"]);
+            let unproven = block_on(proven_landed(forge, run, row)).expect("asked");
+            let why = unproven.expect("not proven");
+            assert!(why.contains("what landed isn't proven: ") && why.contains("isn't green at"));
             TEST_DEMANDS.set(None);
         }
     }
@@ -1281,26 +1295,22 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                     pr,
                 ))
             };
-            let judged = || {
-                let args = ReviewedArgs {
-                    run: step.world.run.dir.clone(),
-                    step: "s1".to_owned(),
-                    prs: row.mr.clone(),
-                    heads: vec!["-".to_owned(), sha('b')],
-                    merged: Vec::new(),
-                    fetch: true,
-                };
-                reviewed(&args).expect("judged").code
+            let agreed = || {
+                let (forge, run) = (step.world.dyn_forge(), &step.world.run);
+                block_on(left_lost(forge, run, row, When::Agreed)).expect("asked")
             };
             // Its CI may start only when the lower PR has merged.
-            ci_shows(&step, 'b', &[]);
-            assert_eq!(judged(), 0);
+            for others in [&[][..], &[("tests", CheckState::Missing)]] {
+                ci_shows(&step, 'b', others);
+                assert_eq!(agreed(), None);
+            }
             ci_shows(
                 &step,
                 'b',
                 &[("tests", CheckState::Done(Conclusion::Failure))],
             );
-            assert_eq!(judged(), 4);
+            assert!(agreed().is_some());
+            // The lower one doesn't wait for it.
             assert_eq!(lost(&step.pr), Ok(None));
             ci_shows(&step, 'b', &[("tests", CheckState::Running)]);
             let why = lost(&upper).expect_err("it has yet to end");
@@ -1314,7 +1324,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             change.merge_base = Some(sha('0'));
             drop(state);
             ci_shows(&step, 'b', &[]);
-            assert_eq!(judged(), 4);
+            assert!(agreed().is_some());
             let (_, why) = lost(&upper).expect("asked").expect("missing");
             assert!(why.contains("isn't green at"), "{why}");
             ci_shows(
@@ -1377,8 +1387,15 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert!(blocked.starts_with("blocked"), "{blocked}");
             assert!(step.owed()[0].contains("isn't on record"));
             step.publish();
+            // Nor is it agreed while CI ended without what was left to it (#10524).
+            left_to_ci(&step, step.at('a'), &step.pr);
+            ci_shows(&step, 'a', &[]);
+            let blocked = record().map(drop).expect_err("blocked");
+            assert!(blocked.contains("isn't green at"), "{blocked}");
+            ci_shows(&step, 'a', &[("tests", CheckState::Running)]);
             let agreed = record().expect("recorded");
             assert_eq!(agreed.code, 0, "{agreed:?}");
+            TEST_DEMANDS.set(None);
         }
     }
 

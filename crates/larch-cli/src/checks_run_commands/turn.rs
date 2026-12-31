@@ -195,7 +195,10 @@ fn look() -> Result<Machine, String> {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
-    use std::sync::mpsc::channel;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::channel,
+    };
 
     const CALM: Machine = Machine {
         is_short_of_memory: false,
@@ -309,14 +312,20 @@ mod turn_tests {
     /// A look that takes longer than the pause hides no wait.
     #[test]
     fn a_wait_is_told_once() {
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
         let home = tempfile::tempdir().expect("home");
         let slow = || {
             std::thread::sleep(Duration::from_millis(6));
-            Err("no answer".to_owned())
+            if LOOKS.fetch_add(1, Ordering::Relaxed) < 3 {
+                Err("no answer".to_owned())
+            } else {
+                Ok(CALM)
+            }
         };
         let told = std::cell::RefCell::new(Vec::new());
         let tell = |why: &str| told.borrow_mut().push(why.to_owned());
-        over(room(home.path(), 1, slow).turn(Duration::from_millis(30), true, tell));
+        let turn = room(home.path(), 1, slow).turn(LONG, true, tell);
+        assert!(matches!(turn, Turn::Now(_)), "{turn:?}");
         assert_eq!(told.borrow().len(), 1, "{told:?}");
     }
 

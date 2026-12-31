@@ -100,7 +100,8 @@ pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
 /// none. `launches` are in the order of their starts.
 #[must_use]
 pub fn as_last_run(demand: &Demand, subject: Subject, launches: &[Launch]) -> Subject {
-    let last = last_of(launches, |launch| {
+    let is_told = was_told(&demand.words, &subject, launches);
+    let last = last_of(launches, is_told, |launch| {
         launch.state.start().command == demand.words && launch.is_on(&subject)
     });
     let tools = last.and_then(|last| Some(last.subject()?.tools.clone()));
@@ -126,30 +127,38 @@ pub fn last_run<'a>(
         let start = launch.state.start();
         start.command == command && launch.subject() == Some(subject) && !(own && start.by_hand)
     };
-    last_of(launches, |launch| of_it(&launch))
+    let is_told = was_told(command, subject, launches);
+    last_of(launches, is_told, |launch| of_it(&launch))
 }
 
-/// The last of those `launches` that `counts` takes. Once one of them told anything, no
-/// check that was left to CI is among them.
-fn last_of(launches: &[Launch], counts: impl Fn(&Launch) -> bool) -> Option<&Launch> {
-    let counted = || launches.iter().rev().filter(|launch| counts(launch));
-    let ran = || counted().find(|launch| !launch.is_left());
-    if counted().any(Launch::tells) {
-        ran()
-    } else {
-        counted().find(|launch| launch.is_left()).or_else(ran)
-    }
+/// The last of those `launches` that `counts` takes. When a run told anything (`is_told`),
+/// no check that was left to CI is among them.
+fn last_of(
+    launches: &[Launch],
+    is_told: bool,
+    counts: impl Fn(&Launch) -> bool,
+) -> Option<&Launch> {
+    let last = |is_left: bool| {
+        let mut newest = launches.iter().rev();
+        newest.find(|launch| counts(launch) && launch.is_left() == is_left)
+    };
+    let left = if is_told { None } else { last(true) };
+    left.or_else(|| last(false))
+}
+
+/// Whether a run of `command` told anything of the commit of `subject`, whatever its
+/// tools.
+fn was_told(command: &[String], subject: &Subject, launches: &[Launch]) -> bool {
+    launches.iter().any(|launch| {
+        launch.state.start().command == command && launch.is_on(subject) && launch.tells()
+    })
 }
 
 /// Whether the check that `start` begins may still be left to CI: it is of a commit
-/// without any change, and no run told anything there, whatever its tools.
+/// without any change, and no run told anything there.
 #[must_use]
 pub fn may_be_left(start: &CheckStart, launches: &[Launch]) -> bool {
-    start.subject.as_ref().is_some_and(|subject| {
-        !launches.iter().any(|launch| {
-            launch.state.start().command == start.command && launch.is_on(subject) && launch.tells()
-        })
-    })
+    (start.subject.as_ref()).is_some_and(|subject| !was_told(&start.command, subject, launches))
 }
 
 /// The directory of the last run of `command` on `subject` that larch began

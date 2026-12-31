@@ -52,6 +52,7 @@ use crate::{
 
 mod demanding;
 mod find;
+pub mod lasting;
 mod subject;
 mod turn;
 
@@ -249,7 +250,7 @@ pub fn answer(arguments: &RunArguments) -> Result<(String, u8), Refusal> {
 fn answer_in(arguments: &RunArguments, room: Option<&Room>) -> Result<(String, u8), Refusal> {
     let place = match room {
         Some(room) => match turn_of(arguments, room)? {
-            Next::Runs(place) => Some(place),
+            Next::Runs(place, noted) => Some((place, noted)),
             Next::Repeats => None,
             Next::Left(answer) => return Ok(answer),
         },
@@ -268,8 +269,8 @@ fn answer_in(arguments: &RunArguments, room: Option<&Room>) -> Result<(String, u
 
 /// How a long check goes on.
 enum Next {
-    /// In this place, held while the check runs.
-    Runs(File),
+    /// In this place, held while the check runs, as its note is.
+    Runs(File, Option<lasting::Noted>),
     /// It has a result already, which `--once` repeats without a place.
     Repeats,
     /// CI judges it: the answer.
@@ -288,6 +289,7 @@ fn turn_of(arguments: &RunArguments, room: &Room) -> Result<Next, Refusal> {
         None => None,
     };
     let left_to = left_to.filter(|_| may_be_left(&start, &launches));
+    let noted = lasting::note(&place, &arguments.tmpdir);
     let within = Duration::from_secs(arguments.wait_s);
     let tell = |why: &str| {
         eprintln!(
@@ -297,7 +299,7 @@ fn turn_of(arguments: &RunArguments, room: &Room) -> Result<Next, Refusal> {
         );
     };
     match (room.turn(within, left_to.is_some(), tell), left_to) {
-        (Turn::Now(place), _) => Ok(Next::Runs(place)),
+        (Turn::Now(place), _) => Ok(Next::Runs(place, noted)),
         (Turn::Left(why), Some(check)) => leave(arguments, &place, check, &why).map(Next::Left),
         (Turn::Left(why) | Turn::Over(why), _) => Err(Refusal {
             exit: EXIT_NO_TURN,

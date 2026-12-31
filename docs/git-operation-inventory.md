@@ -189,6 +189,8 @@ crates/larch-cli/src/triage_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-lint/src/repository.rs	bootstrap	#7736	repository-discovery,tracked-paths
 crates/larch-cli/src/agent_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/oos_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/checks_run_commands/lasting.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/tests/one_owner.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/run_and_debug_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/run_and_debug_commands/review.rs	gix-read	#7671	typed-read
 scripts/check-stale-plugin.sh	later-domain	#7674	rev-parse

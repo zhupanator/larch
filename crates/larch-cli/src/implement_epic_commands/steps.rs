@@ -1254,7 +1254,8 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         take_slot(run, &lock, &args.step, &dir)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
-    lines.extend(launch_lines(role).into_iter().chain(clone_note));
+    super::assignments::add_launch(run.protocol()?, role, &mut lines)?;
+    lines.extend(clone_note);
     Ok(Outcome::ok(lines))
 }
 
@@ -1366,7 +1367,7 @@ fn owner_template(template: &Path, role: brief::Role, protocol: u8) -> PathBuf {
 
 /// What `brief` prints after [`brief_lines`] for a role with an agent type of
 /// its own (#9827).
-fn launch_lines(role: brief::Role) -> Vec<String> {
+pub(super) fn launch_lines(role: brief::Role) -> Vec<String> {
     role.launch().map_or_else(Vec::new, |(agent, effort)| {
         vec![format!("agent-type {agent}"), format!("effort {effort}")]
     })
@@ -2354,7 +2355,7 @@ pub(super) fn skill_agent(dir: &Path, step: &str) -> String {
 
 /// The number of the skill step's latest agent's brief: `n` for the highest
 /// `brief-skill-<n>.md` in its directory, else 1 (`brief-skill.md`).
-fn skill_brief_number(dir: &Path) -> u32 {
+pub(super) fn skill_brief_number(dir: &Path) -> u32 {
     super::file_names(dir)
         .iter()
         .filter_map(|name| {

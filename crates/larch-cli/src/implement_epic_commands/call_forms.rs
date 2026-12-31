@@ -397,6 +397,9 @@ fn made_form(verb: &str, command: &Command) -> String {
     form
 }
 
+/// What only a call for the work of an operator's question has.
+const WORK: [&str; 2] = ["--work", "--inputs"];
+
 /// Whether the forms of `fits` differ in the word of an argument that `given`
 /// lacks, as `--kind`.
 fn undecided(fits: &[Fit], given: &Given) -> bool {
@@ -428,6 +431,18 @@ fn candidates(verb: &str, given: &Given) -> Vec<Fit> {
         .iter()
         .map(|(used, form)| (*used, Fit::of(form, given, &all)))
         .collect();
+    // Work outside the steps is told by its question or inputs, whatever else is
+    // given, before a wrong word chooses among the forms.
+    if WORK
+        .iter()
+        .any(|name| all.contains(*name) && given.has(name))
+    {
+        fits.retain(|(_, fit)| {
+            fit.items
+                .iter()
+                .any(|item| item.flag.as_deref() == Some(WORK[0]))
+        });
+    }
     // A word that some form has picks its forms; one that none has is wrong.
     let wrong = fits.iter().flat_map(|(_, fit)| fit.wrong.keys().cloned());
     let wrong: BTreeSet<String> = wrong.collect();

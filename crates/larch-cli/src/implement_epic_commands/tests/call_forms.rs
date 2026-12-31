@@ -254,6 +254,65 @@ mod call_forms_tests {
         );
     }
 
+    /// `text` with each `<...>` and `{{...}}` filled as an agent fills it.
+    fn placed(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(['<', '{']) {
+            let (before, open) = rest.split_at(at);
+            let end = if open.starts_with('<') { ">" } else { "}}" };
+            let (name, more) = open.split_once(end).expect("a placeholder");
+            out.push_str(before);
+            out.push_str(&match name {
+                "<n" => "2".to_owned(),
+                name if name.ends_with("commit") => "a".repeat(40),
+                _ => "word".to_owned(),
+            });
+            rest = more;
+        }
+        out + rest
+    }
+
+    /// Item 9: each command that a brief of protocol 3 shows runs as written, in
+    /// a fence or in the text, and lacks nothing.
+    #[test]
+    fn every_command_of_protocol_threes_briefs_is_one_that_larch_takes() {
+        const LARCH: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ";
+        let briefs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v3");
+        let mut seen = 0;
+        for file in std::fs::read_dir(briefs).expect("briefs") {
+            let file = file.expect("a brief").path();
+            let text = std::fs::read_to_string(&file).expect("a brief");
+            let spans = text.split(['`', '\n']);
+            for span in spans {
+                let named = span.split(' ').next().is_some_and(|verb| {
+                    span.contains(" --") && root().find_subcommand(verb).is_some()
+                });
+                let command = match span.strip_prefix(LARCH) {
+                    Some(command) => command.to_owned(),
+                    None if named => format!("implement-epic {span}"),
+                    None => {
+                        assert!(!span.contains("larch.sh"), "{}: {span}", file.display());
+                        continue;
+                    }
+                };
+                let words = placed(&command);
+                let words: Vec<&str> = words.split(' ').collect();
+                let taken = <crate::Cli as clap::CommandFactory>::command()
+                    .try_get_matches_from(std::iter::once("larch").chain(words.iter().copied()));
+                if let Err(error) = taken {
+                    panic!("{}: {span}: {error}", file.display());
+                }
+                if words[0] == "implement-epic" {
+                    assert_eq!(refused(&words[1..]), [""; 0], "{}: {span}", file.display());
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen >= 12, "{seen}");
+    }
+
     #[test]
     fn a_role_gets_its_own_forms() {
         let owner = forms_for(Role::Owner);

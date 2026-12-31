@@ -38,7 +38,11 @@ mod table;
 pub(super) use table::FORMS;
 
 /// What stands for `--handle <handle>` in a form, the longest first.
-const BY_HANDLE: [&str; 3] = ["--run <run> --step <step>", "--run <run>", "--dir <step-dir>"];
+const BY_HANDLE: [&str; 3] = [
+    "--run <run> --step <step>",
+    "--run <run>",
+    "--dir <step-dir>",
+];
 
 /// `form` as a caller with a handle writes it.
 pub(super) fn with_handle(form: &str) -> String {
@@ -329,7 +333,10 @@ fn verb_of(words: &[String]) -> (String, Command, &[String]) {
 
 /// The forms of `verb`, or of the verbs below it.
 fn forms_of(verb: &str) -> Vec<&'static str> {
-    let of = |form: &&str| form.strip_prefix(verb).is_some_and(|it| it.starts_with(' '));
+    let of = |form: &&str| {
+        form.strip_prefix(verb)
+            .is_some_and(|it| it.starts_with(' '))
+    };
     FORMS.iter().map(|(_, form)| *form).filter(of).collect()
 }
 

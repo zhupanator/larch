@@ -630,6 +630,18 @@ mod skill_reports_tests {
         }
     }
 
+    /// #9558: only protocol 3 keeps where a project stood.
+    #[test]
+    fn protocol_two_records_no_projects_start() {
+        let world = skill_world(ForgeKind::GitHub, 2);
+        let args = ReportsArgs {
+            project: Some("o/lib".to_owned()),
+            ..args(&world.run.step_dir("k").expect("directory"))
+        };
+        let why = run(&args, &|_| {}).expect_err("refused");
+        assert!(why.contains("--project is protocol 3's"), "{why}");
+    }
+
     #[test]
     fn the_shipped_protocol_two_brief_fills_for_each_agent() {
         // Not below /tmp: CI's test directories are /tmp/larch-test-runs-<uid>.

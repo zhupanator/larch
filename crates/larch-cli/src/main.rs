@@ -5362,7 +5362,9 @@ pub fn answer(given: Vec<OsString>) -> ExitCode {
                 eprintln!("{refusal}");
                 return ExitCode::FAILURE;
             }
-            let own = arguments.get(1).is_some_and(|domain| domain == "implement-epic");
+            let own = arguments
+                .get(1)
+                .is_some_and(|domain| domain == "implement-epic");
             let lines = own.then(|| implement_epic_commands::call_forms::refusal(&error));
             if let Some(lines) = lines.flatten() {
                 for line in lines {

@@ -563,7 +563,10 @@ pub(super) mod landed_tests {
             let mut one = Step::new("one", StepKind::Issue, Some(&format!("{app}#2")));
             one.state = StepState::Todo;
             let issue = one.issue.clone().expect("issue");
-            epic.looped.world.forge.add_issue(&issue, "Child", "Text.\n");
+            epic.looped
+                .world
+                .forge
+                .add_issue(&issue, "Child", "Text.\n");
             epic.save(vec![skill, one]);
             phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
             epic.verb("step start k").expect("k starts");
@@ -572,7 +575,14 @@ pub(super) mod landed_tests {
             let reports = |step: &str, project: &str| {
                 let dir = epic.run.step_dir(step).expect("directory");
                 let dir = dir.display().to_string();
-                let words = ["implement-epic", "reports", "--step-dir", &dir, "--project", project];
+                let words = [
+                    "implement-epic",
+                    "reports",
+                    "--step-dir",
+                    &dir,
+                    "--project",
+                    project,
+                ];
                 dispatch(Line::try_parse_from(words).expect("parses").verb)
                     .map(|outcome| outcome.lines)
             };
@@ -593,9 +603,6 @@ pub(super) mod landed_tests {
                 assert!(said.contains(why), "{said}");
             }
             assert_eq!(epic.landed(), landed);
-            epic.run.write("protocol", "2\n").expect("protocol");
-            let said = reports("k", lib).expect_err("refused");
-            assert!(said.contains("--project is protocol 3's"), "{said}");
         }
     }
 

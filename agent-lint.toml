@@ -936,12 +936,12 @@ conditional-max-content-tokens = 447
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"
 roots = ["skills/implement-epic/references/v3/skill-step.md"]
-root-max-lines = 1
-root-max-tokens = 1
-root-max-content-tokens = 1
-closure-max-lines = 1
-closure-max-tokens = 1
-closure-max-content-tokens = 1
+root-max-lines = 71
+root-max-tokens = 993
+root-max-content-tokens = 987
+closure-max-lines = 71
+closure-max-tokens = 993
+closure-max-content-tokens = 987
 
 [[lint.prompt-source-budgets]]
 name = "epic-review"

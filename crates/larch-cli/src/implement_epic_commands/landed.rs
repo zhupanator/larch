@@ -180,11 +180,16 @@ pub(super) fn name_project(step_dir: &Path, project: &str) -> Verb {
     };
     let table = run.table()?;
     if super::named_step(&table, &step)?.kind != StepKind::Skill {
-        return Err(format!("{step} is no skill step: its issue names its project"));
+        return Err(format!(
+            "{step} is no skill step: its issue names its project"
+        ));
     }
     // What a change of it would be called tells whether it is one.
     let of_it = [format!("{project}#1"), format!("{project}!1")];
-    if !of_it.iter().any(|change| project_of(change) == Some(project)) {
+    if !of_it
+        .iter()
+        .any(|change| project_of(change) == Some(project))
+    {
         return Err("--project names no project: give its path on the forge".to_owned());
     }
     if landed.has_start(project) {

@@ -451,7 +451,7 @@ impl Known {
                 })?;
                 works.push((step.as_str(), pr.as_str()));
             }
-            subject.left = self.left(run, &landed, &works)?;
+            subject.left = left(run, &self.table, &landed, &works)?;
             return Ok(subject);
         };
         for step in self.review().repairs(cycle) {
@@ -480,33 +480,8 @@ impl Known {
         }
         let works = subject.repairs.iter();
         let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
-        subject.left = self.left(run, &landed, &works.collect::<Vec<_>>())?;
+        subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         Ok(subject)
-    }
-
-    /// What the reviews left of the steps in `works`, each with its PRs.
-    fn left(
-        &self,
-        run: &Run,
-        landed: &Landed,
-        works: &[(&str, &str)],
-    ) -> Result<Vec<Carried>, String> {
-        let mut all = Vec::new();
-        for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
-            all.extend(carried_by(landing)?);
-        }
-        let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
-        all.extend(with_forge(&run.epic(), async |forge, _| {
-            let mut rest = Vec::new();
-            for step in steps.into_iter().filter_map(|it| self.table.get(it)) {
-                rest.extend(left_by(forge, run, step).await?);
-            }
-            Ok(rest)
-        })?);
-        // Two PRs of a step name the same.
-        let mut seen = BTreeSet::new();
-        all.retain(|it| seen.insert(it.id.clone()));
-        Ok(all)
     }
 
     /// Whether the record of a late landing tells no commit of it.
@@ -517,11 +492,36 @@ impl Known {
     }
 }
 
+/// What the reviews left of the steps in `works`, each with its PRs.
+pub(super) fn left(
+    run: &Run,
+    table: &StateTable,
+    landed: &Landed,
+    works: &[(&str, &str)],
+) -> Result<Vec<Carried>, String> {
+    let mut all = Vec::new();
+    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
+        all.extend(carried_by(landing)?);
+    }
+    let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
+    all.extend(with_forge(&run.epic(), async |forge, _| {
+        let mut rest = Vec::new();
+        for step in steps.into_iter().filter_map(|it| table.get(it)) {
+            rest.extend(left_by(forge, run, step).await?);
+        }
+        Ok(rest)
+    })?);
+    // Two PRs of a step name the same.
+    let mut seen = BTreeSet::new();
+    all.retain(|it| seen.insert(it.id.clone()));
+    Ok(all)
+}
+
 /// The paths that `prs` of `step` changed, by the frozen trees.
 ///
 /// # Errors
 /// Why nobody can tell them.
-fn touched(
+pub(super) fn touched(
     landed: &Landed,
     frozen: &Frozen,
     step: &str,

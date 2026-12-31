@@ -16,6 +16,7 @@ mod asked_tests {
         let defect = ItemId::new(name).expect("item");
         Open {
             project: project.to_owned(),
+            unworded: false,
             finding: Finding {
                 number: 1,
                 first: None,
@@ -99,6 +100,26 @@ mod asked_tests {
         let taken = answer(&[Choice::Revert], false, &whole).expect("whole");
         let plan = &plans(std::slice::from_ref(&taken), Choice::Revert)[0];
         assert_eq!(plan.reverts, ["acme/app#1", "acme/app#2"]);
+        // What was built on a change goes before it, in another project too.
+        let web = format!(
+            "{REVERT}## revert in acme/app\n{PLAN}reverts: acme/app#1\nreverts: acme/app#2\n## revert in acme/web\n{PLAN}reverts: acme/web#3\n"
+        );
+        let why = answer(&[Choice::Revert], false, &web).expect_err("no order");
+        assert!(why.contains("needs a `needs:` line"), "{why}");
+        let needs = |on: &str| {
+            web.replacen(
+                "reverts: acme/app#1",
+                &format!("needs: {on}: it calls the list\nreverts: acme/app#1"),
+                1,
+            )
+        };
+        let taken = answer(&[Choice::Revert], false, &needs("acme/web")).expect("in order");
+        let plan = &plans(std::slice::from_ref(&taken), Choice::Revert)[0];
+        assert_eq!(plan.needs[0].0, "acme/web");
+        for (on, expected) in [("acme/app", "needs itself"), ("acme/x", "doesn't change")] {
+            let why = answer(&[Choice::Revert], false, &needs(on)).expect_err(on);
+            assert!(why.contains(expected), "{why}");
+        }
         let foreign = whole.replace("reverts: acme/app#2", "reverts: acme/web#3");
         let why = answer(&[Choice::Revert], false, &foreign).expect_err("foreign");
         assert!(why.contains("no PR of the epic that landed in acme/app"));

@@ -2,29 +2,33 @@
 //! check of what they landed, and the texts by which people are told of a harm that
 //! is left (#9568).
 
-use super::{Event, Held, Operation, State};
+use super::{Event, Held, Operation, Series, State};
 use crate::{
     implement_epic::{
-        epic_check::{Confirmed, cause, landed_as, told},
+        epic_check::{Confirmed, cause, landed_as, left_due, left_harms, note_left, told},
+        epic_snapshot::Carried,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
         sorting::record::is_private,
-        table::project_of,
+        table::{one_line, project_of},
     },
     redact_issue_text_outbound,
     review_engine::{
         checked::Verdict,
-        grouping::{Group, Grouping, Lines},
+        grouping::{Group, Grouping, Lines, Need, On},
         left::Cause,
         localizing::{project_in, stays_in},
         record::Record,
-        remedies::{Choice, Note, Open, plans},
+        remedies::{Choice, Note, Open, Plan, plans},
         repairs::{Due, Repairs},
         subject::{ItemId, Party, Place, Revision, Severity, Unit},
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// The children of one operation, one for each project that changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,12 +43,20 @@ struct Part<'a> {
     title: &'a str,
     what: String,
     changes: &'a [Lines],
+    needs: &'a [(String, String)],
     private: bool,
 }
 
 fn severity(all: &[Open]) -> Severity {
     let all = all.iter().map(|it| it.finding.severity);
     all.max().unwrap_or(Severity::Blocking)
+}
+
+const fn grade(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "critical",
+        Severity::Blocking => "blocking",
+    }
 }
 
 impl Operation {
@@ -79,7 +91,11 @@ impl Operation {
     fn parts(&self) -> Vec<Part<'_>> {
         if self.choice != Choice::Document {
             let private = self.targets.iter().any(|it| it.finding.private);
-            let each = plans(&self.weighed, self.choice).iter().map(|plan| {
+            let all = plans(&self.weighed, self.choice);
+            // Nobody may learn from one project's text what the others keep.
+            let text = |it: &Plan| format!("{}\n{}", it.title, it.what);
+            let private = private || all.iter().any(|it| is_private(&text(it), []));
+            let each = all.iter().map(|plan| {
                 let mut what = plan.what.clone();
                 if !plan.reverts.is_empty() {
                     let _ = write!(what, "\nTake back: {}", plan.reverts.join(", "));
@@ -89,6 +105,7 @@ impl Operation {
                     title: &plan.title,
                     what,
                     changes: &plan.changes,
+                    needs: &plan.needs,
                     private,
                 }
             });
@@ -104,6 +121,7 @@ impl Operation {
                 note.effect, note.mitigation
             ),
             changes: &note.changes,
+            needs: &[],
             private: false,
         });
         each.collect()
@@ -119,8 +137,11 @@ impl Operation {
         let place = operation(epic, self.number);
         let defect = ItemId::new(&format!("x{}", self.number))?;
         let (mut findings, mut groups) = (Vec::new(), Vec::new());
-        for (number, part) in (1..).zip(self.parts()) {
+        let parts = self.parts();
+        let numbers: BTreeMap<&str, u32> = parts.iter().map(|it| it.project).zip(1..).collect();
+        for (number, part) in (1..).zip(parts) {
             let own = self.targets.iter().filter(|it| it.project == part.project);
+            let own = own.filter(|it| !it.unworded);
             let own: Vec<&Due> = own
                 .filter_map(|it| it.finding.told.as_ref())
                 .map(|it| &it.due)
@@ -182,7 +203,14 @@ impl Operation {
                 why: part.what,
                 lines: 0,
                 changes: part.changes.to_vec(),
-                needs: Vec::new(),
+                needs: (part.needs.iter())
+                    .filter_map(|(on, what)| {
+                        Some(Need {
+                            on: On::Group(*numbers.get(on.as_str())?),
+                            what: what.clone(),
+                        })
+                    })
+                    .collect(),
                 joins: None,
                 same: None,
             });
@@ -207,9 +235,10 @@ impl Operation {
     }
 
     /// The exit criteria that stay unmet and that `project` may read of.
-    fn unmet(&self, epic: &str, project: &str) -> Vec<&str> {
+    fn unmet<'a>(&'a self, of: &'a Series, epic: &str, project: &str) -> Vec<&'a str> {
         let leaving = self.weighed.iter().filter_map(|it| it.leaving.as_ref());
-        let mut all: Vec<&str> = leaving.flat_map(|it| &it.unmet).map(|it| &**it).collect();
+        let all = leaving.flat_map(|it| &it.unmet).chain(&of.unmet);
+        let mut all: Vec<&str> = all.map(|it| &**it).collect();
         all.sort_unstable();
         all.dedup();
         all.retain(|id| {
@@ -219,30 +248,69 @@ impl Operation {
         all
     }
 
-    /// The title and the text of the issue outside the epic that tells `project` of
-    /// the harm.
-    ///
-    /// # Errors
-    /// No note for the project, and a text whose secrets can't be taken out.
-    pub fn issue(&self, epic: &str, project: &str) -> Result<(String, String), String> {
-        let note = self.note(project);
-        let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
-        let own = self.targets.iter().filter(|it| it.project == project);
-        let own: Vec<Open> = own.cloned().collect();
-        let grade = match severity(&own) {
-            Severity::Critical => "critical",
-            Severity::Blocking => "blocking",
-        };
-        let mut text = format!(
-            "The final review of epic {epic} left this harm. No remedy that is left does less harm than the harm itself.\n\nSeverity: {grade}\n\n## What fails\n\n{}\n\n## What you can do\n\n{}\n",
-            note.effect, note.mitigation
-        );
-        let unmet = self.unmet(epic, project);
+    /// Each thing that is left in `project`, the harm of `of` apart from what its
+    /// remedies did, and the criteria.
+    fn left(&self, of: &Series, epic: &str, project: &str) -> String {
+        let mut text = String::from("\n## What is left\n\n");
+        for one in self.targets.iter().filter(|it| it.project == project) {
+            let name = one.key().0;
+            let of_harm = of.harm.open.iter().any(|it| it.key().0 == name);
+            let kind = if of_harm {
+                "the harm itself"
+            } else {
+                "brought by what was tried"
+            };
+            let title = one.finding.told.as_ref().filter(|_| !one.unworded);
+            let title = title.map_or_else(String::new, |it| format!(": {}", one_line(&it.title)));
+            let grade = grade(one.finding.severity);
+            let _ = writeln!(text, "- `{name}`, {grade}, {kind}{title}");
+        }
+        let unmet = self.unmet(of, epic, project);
         if !unmet.is_empty() {
             text.push_str("\n## Exit criteria that stay unmet\n\n");
             for id in unmet {
                 let _ = writeln!(text, "- `{id}`");
             }
+        }
+        text
+    }
+
+    /// The title and the text of the issue outside the epic that tells `project` of
+    /// the harm of `of`. A reason that is private, or that names another of
+    /// `projects`, stays out of it.
+    ///
+    /// # Errors
+    /// No note for the project, and a text whose secrets can't be taken out.
+    pub fn issue(
+        &self,
+        of: &Series,
+        (epic, project): (&str, &str),
+        projects: &[String],
+    ) -> Result<(String, String), String> {
+        let note = self.note(project);
+        let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
+        let own = self.targets.iter().filter(|it| it.project == project);
+        let own: Vec<Open> = own.cloned().collect();
+        let grade = grade(severity(&own));
+        let mut text = format!(
+            "The final review of epic {epic} left this harm.\n\nSeverity: {grade}\n\n## What fails\n\n{}\n\n## What you can do\n\n{}\n",
+            note.effect, note.mitigation
+        );
+        text.push_str(&self.left(of, epic, project));
+        let _ = write!(
+            text,
+            "\n## Why it is left\n\nEvery choice was judged, in this order. Leaving it does less harm than what else can still be done.\n\n"
+        );
+        let fits = |it: &str| {
+            stays_in("it", project, (&[it], &[]), projects).is_ok() && !is_private(it, [])
+        };
+        for (short, whole) in of.lines() {
+            let told = if fits(&whole) { whole } else { short };
+            let _ = writeln!(text, "- {}", one_line(&told));
+        }
+        let leaving = self.weighed.iter().find_map(|it| it.leaving.as_ref());
+        if let Some(remains) = leaving.map(|it| &it.remains).filter(|it| fits(it)) {
+            let _ = writeln!(text, "\nWhat remains: {remains}");
         }
         let _ = writeln!(text, "\n{}", self.marker(epic));
         let redacted = |text: &str| redact_issue_text_outbound(text);
@@ -251,10 +319,26 @@ impl Operation {
         Ok((title.trim().to_owned(), text))
     }
 
-    /// All that is known of the harm in `project`, for the private file. `history`
-    /// is what was tried.
+    /// What the driver is asked when the child that had to write the note in the docs of
+    /// `project` ended without one.
+    ///
+    /// # Errors
+    /// No note for the project.
+    pub fn wanted(&self, project: &str) -> Result<String, String> {
+        let note = self.note(project);
+        let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
+        let at: Vec<String> = note.changes.iter().map(ToString::to_string).collect();
+        Ok(format!(
+            "# A note in the docs that is missing\n\nThe review of the epic left a harm in {project}. The child that had to tell its users of it ended without a PR. Have the note below written there, by a PR that merges as every other does. No other change belongs in it.\n\nWhat fails: {}\nWhat a user can do: {}\nWhere: {}\n\nThen answer with one line, and not before it has merged: `pr: <the PR>`.\n",
+            note.effect,
+            note.mitigation,
+            at.join(", ")
+        ))
+    }
+
+    /// All that is known of the harm of `of` in `project`, for the private file.
     #[must_use]
-    pub fn private_file(&self, project: &str, history: &str) -> String {
+    pub fn private_file(&self, of: &Series, epic: &str, project: &str) -> String {
         let mut text = format!("# Left in {project}\n");
         if let Some(note) = self.note(project) {
             let _ = write!(
@@ -263,6 +347,7 @@ impl Operation {
                 note.title, note.effect, note.mitigation
             );
         }
+        text.push_str(&self.left(of, epic, project));
         for one in self.targets.iter().filter(|it| it.project == project) {
             let _ = writeln!(text, "\n## {}\n", one.key().0);
             if let Some(told) = &one.finding.told {
@@ -273,7 +358,7 @@ impl Operation {
                 );
             }
         }
-        let _ = write!(text, "\n## What was tried\n\n{history}");
+        let _ = write!(text, "\n## What was tried\n\n{}", of.history());
         text
     }
 }
@@ -290,6 +375,8 @@ pub struct Owing {
     pub targets: Vec<Open>,
     /// The epic's exit criteria: id and text.
     pub criteria: Vec<(String, String)>,
+    /// What the reviews of its children left.
+    pub left: Vec<Carried>,
 }
 
 impl Record for Owing {
@@ -348,6 +435,11 @@ impl Owing {
             let change = "It may have changed whether the epic meets this";
             answers.push(landed_as(head, &prs, 1, change));
         }
+        for (number, one) in (1..).zip(&self.left) {
+            let (asks, change) = left_due(one, number)?;
+            answers.push(landed_as(head, &prs, asks.all_cases().len(), &change));
+            due.push(asks);
+        }
         Ok(Repairs {
             place: self.place.clone(),
             revisions: self.revisions.clone(),
@@ -370,20 +462,25 @@ impl Owing {
         for (number, (id, _)) in (1..).zip(&self.criteria) {
             let _ = writeln!(text, "- `{EXIT}-{number}`: {id}");
         }
+        note_left(&self.left, &mut text);
         text
     }
 
-    /// What the check came to: the operation's end, and each defect that is older
-    /// than it and that `state` doesn't know.
+    /// What the check came to, in this order: what else it says of defects that `state`
+    /// knows as open, the operation's end, and each defect that is older than it.
+    ///
+    /// `findings` has what the check told the projects, and `earlier` what they were told
+    /// before it.
     ///
     /// # Errors
-    /// A condition that nobody judged, and a defect that no project was told of.
+    /// A condition that nobody judged.
     pub fn events(
         &self,
         number: u16,
         (verdicts, confirmed, findings): (&[Verdict], &[Confirmed], &[Findings]),
-        state: &State,
-    ) -> Result<(Event, Vec<Vec<Open>>), String> {
+        earlier: &[Findings],
+        (state, projects): (&State, &[String]),
+    ) -> Result<Vec<Event>, String> {
         let mut conditions = Vec::new();
         for (at, one) in (1..).zip(&self.targets) {
             let told = told(verdicts, TARGET, at)?;
@@ -400,54 +497,95 @@ impl Owing {
                 unmet.push(id.clone());
             }
         }
-        let (mut regressions, mut older) = (Vec::new(), Vec::new());
-        for one in confirmed.iter().filter(|it| !state.is_open(&it.defect)) {
-            let mut open = Vec::new();
-            for record in findings {
-                let own = record.findings.iter();
-                let own = own.filter(|it| *it.known_as() == one.defect);
-                open.extend(own.map(|it| Open {
-                    project: record.project.clone(),
-                    finding: it.clone(),
-                }));
+        let mut harms: Vec<(Vec<Open>, bool)> = Vec::new();
+        for one in confirmed {
+            let told = |all: &[Findings]| {
+                let mut last: BTreeMap<&str, &Finding> = BTreeMap::new();
+                for record in all {
+                    let own = record.findings.iter();
+                    let own = own.filter(|it| *it.known_as() == one.defect);
+                    last.extend(own.map(|it| (record.project.as_str(), it)));
+                }
+                let last = last.into_iter().map(|(project, it)| Open {
+                    project: project.to_owned(),
+                    finding: Finding {
+                        private: it.private || one.private,
+                        ..it.clone()
+                    },
+                    unworded: false,
+                });
+                last.collect::<Vec<_>>()
+            };
+            let mut open = told(findings);
+            if open.is_empty() {
+                // It was only repeated, and nobody worded it anew.
+                open = told(earlier);
             }
             if open.is_empty() {
-                return Err(format!("no project was told of {}", one.defect));
+                // A focused check found it first.
+                open = found_late(&Harm::from(one.clone()), &self.prs, projects);
             }
-            if one.older {
-                older.push(open);
-            } else {
+            harms.push((open, one.older));
+        }
+        for one in left_harms(&self.left, verdicts)? {
+            harms.push((found_late(&one, &self.prs, projects), false));
+        }
+        let (mut before, mut regressions, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        for (open, older) in harms {
+            let open = state.news(open);
+            let Some(first) = open.first() else {
+                continue;
+            };
+            let is_open = state.is_open(first.key().0);
+            if !older && !is_open {
                 regressions.extend(open);
+                continue;
+            }
+            let found = Event::Found {
+                harm: super::Harm {
+                    open,
+                    touches: BTreeSet::new(),
+                },
+                change: None,
+            };
+            if is_open {
+                before.push(found);
+            } else {
+                after.push(found);
             }
         }
-        let checked = Event::Checked {
+        before.push(Event::Checked {
             number,
             prs: self.prs.clone(),
             conditions,
             unmet,
             regressions,
-        };
-        Ok((checked, older))
+        });
+        before.extend(after);
+        Ok(before)
     }
 }
 
 /// The defect `harm` that a check found in the change of `prs`, for each of their
-/// projects. Nobody worded it for one of them, so a text that tells of another of
-/// `projects` stays private.
+/// projects. Its words are for all of `projects`: where there are several, none is
+/// told them.
 #[must_use]
 pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open> {
-    let of: BTreeSet<&str> = prs.iter().filter_map(|it| project_of(it)).collect();
-    let stays = |project: &&str| stays_in("it", project, (&[&harm.why], &[]), projects).is_ok();
-    let private = harm.private || !of.iter().all(stays);
+    let mut of: BTreeSet<&str> = prs.iter().filter_map(|it| project_of(it)).collect();
+    if of.is_empty() {
+        // Nobody can tell which, and it must not get lost.
+        of.extend(projects.iter().map(String::as_str));
+    }
     let title = harm.why.lines().next().unwrap_or_default();
     let each = of.into_iter().map(|project| Open {
         project: project.to_owned(),
+        unworded: projects.len() > 1,
         finding: Finding {
             number: 1,
             defect: harm.defect.clone(),
             first: None,
             severity: harm.severity,
-            private,
+            private: harm.private,
             told: Some(Box::new(Told {
                 title: title.chars().take(100).collect(),
                 due: Due {

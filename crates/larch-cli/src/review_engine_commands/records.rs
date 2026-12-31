@@ -146,7 +146,8 @@ impl<'a> Records<'a> {
                 all.push(self.settled(&place, &then, Some(done))?);
             }
         }
-        if until.is_some_and(|it| matches!(it.unit, Unit::Resolution { .. })) {
+        let late = |it: &Place| matches!(it.unit, Unit::Resolution { .. } | Unit::Closing { .. });
+        if until.is_some_and(late) {
             let ledger = written::<Resolution>(&self.folder.join(RESOLUTION).join(LEDGER))?;
             for number in ledger.iter().flat_map(Resolution::checked) {
                 let place = operation(self.epic, number);

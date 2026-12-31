@@ -122,6 +122,9 @@ pub struct Plan {
     pub changes: Vec<Lines>,
     /// The PRs that it takes back, dependents included.
     pub reverts: Vec<String>,
+    /// The projects whose changes have to land before this one, each with what this
+    /// one needs from it.
+    pub needs: Vec<(String, String)>,
 }
 
 /// One negotiator's view of one choice.
@@ -204,6 +207,8 @@ pub fn plans(all: &[Weighed], choice: Choice) -> &[Plan] {
 pub struct Open {
     pub project: String,
     pub finding: Finding,
+    /// Its words are for the whole epic, and no project may be told them.
+    pub unworded: bool,
 }
 
 impl Open {
@@ -211,6 +216,13 @@ impl Open {
     #[must_use]
     pub fn key(&self) -> (&ItemId, &str) {
         (self.finding.known_as(), &self.project)
+    }
+
+    /// Whether it says more than `open` do: that is private counts too.
+    pub(crate) fn is_news(&self, open: &[&Self]) -> bool {
+        let same = |it: &&&Self| it.key() == self.key();
+        let mut same = open.iter().filter(same);
+        !same.any(|it| it.finding.private || !self.finding.private)
     }
 
     fn write(&self, body: &mut String) {
@@ -268,7 +280,7 @@ pub struct Question<'a> {
     pub criteria: &'a [(String, String)],
 }
 
-const LABELS: [&str; 13] = [
+const LABELS: [&str; 14] = [
     "judgment",
     "breaks",
     "stands",
@@ -276,6 +288,7 @@ const LABELS: [&str; 13] = [
     "do",
     "changes",
     "reverts",
+    "needs",
     "remains",
     "unmet",
     "effect",
@@ -463,8 +476,9 @@ impl Question<'_> {
                 let texts = [&*plan.title, &plan.what];
                 self.stays((&what, &plan.project), &texts, &plan.changes, faults);
             }
+            let is_ordered = needs(one, &what, faults);
             if better && one.choice == Choice::Revert {
-                self.reverts(one, faults);
+                self.reverts(one, is_ordered, faults);
             }
         }
         match leaving {
@@ -508,7 +522,7 @@ impl Question<'_> {
 
     /// Refuse a revert that leaves out the harm's own change, or what was built on
     /// a change that it takes back.
-    fn reverts(&self, one: &Opinion, faults: &mut Vec<String>) {
+    fn reverts(&self, one: &Opinion, is_ordered: bool, faults: &mut Vec<String>) {
         let mut gone: BTreeSet<&str> = BTreeSet::new();
         for plan in &one.plans {
             if plan.reverts.is_empty() {
@@ -544,7 +558,58 @@ impl Question<'_> {
                 ));
             }
         }
+        // What was built on a PR goes first.
+        let is_below = |own: &Plan, other: &Plan| {
+            let mut landed = self.landed.iter().filter(|it| own.reverts.contains(&it.pr));
+            landed.any(|it| it.below.iter().any(|pr| other.reverts.contains(pr)))
+        };
+        for own in one.plans.iter().filter(|_| is_ordered) {
+            for other in one.plans.iter().filter(|it| it.project != own.project) {
+                if is_below(own, other)
+                    && !is_below(other, own)
+                    && !waits_for(&one.plans, &own.project).contains(&*other.project)
+                {
+                    faults.push(format!(
+                        "`revert in {}` takes back a PR on which one in {} was built, and needs a `needs:` line for that project",
+                        own.project, other.project
+                    ));
+                }
+            }
+        }
     }
+}
+
+/// The projects that the one of `project` waits for among `plans`, through others too.
+fn waits_for<'a>(plans: &'a [Plan], project: &str) -> BTreeSet<&'a str> {
+    let mut all = BTreeSet::new();
+    let mut open = vec![project];
+    while let Some(project) = open.pop() {
+        let own = plans.iter().filter(|it| it.project == project);
+        for (on, _) in own.flat_map(|it| &it.needs) {
+            if all.insert(on.as_str()) {
+                open.push(on);
+            }
+        }
+    }
+    all
+}
+
+/// Refuse an order of the plans of `one` that no landing can follow. Whether there is
+/// none.
+fn needs(one: &Opinion, what: &str, faults: &mut Vec<String>) -> bool {
+    let before = faults.len();
+    for plan in &one.plans {
+        for (on, _) in &plan.needs {
+            if !one.plans.iter().any(|it| it.project == *on) {
+                let on = quoted(on);
+                faults.push(format!("{what} in {} needs {on}, which it doesn't change", plan.project));
+            }
+        }
+        if waits_for(&one.plans, &plan.project).contains(&*plan.project) {
+            faults.push(format!("{what} in {} needs itself", plan.project));
+        }
+    }
+    before == faults.len()
 }
 
 fn opinion(fields: &Fields, choice: Choice, faults: &mut Vec<String>) -> Opinion {
@@ -587,17 +652,25 @@ fn opinion(fields: &Fields, choice: Choice, faults: &mut Vec<String>) -> Opinion
 fn plan(fields: &Fields, choice: Choice, project: &str, faults: &mut Vec<String>) -> Plan {
     let what = format!("`{choice} in {project}`");
     let labels: &[&str] = if matches!(choice, Choice::Revert) {
-        &["title", "do", "changes", "reverts"]
+        &["title", "do", "changes", "needs", "reverts"]
     } else {
-        &["title", "do", "changes"]
+        &["title", "do", "changes", "needs"]
     };
     only(fields, labels, &what, faults);
+    let mut needs = Vec::new();
+    for one in fields.all("needs") {
+        match pair(one) {
+            Some(one) => needs.push(one),
+            None => faults.push(format!("{what}: {} is no `<project>: <what>`", quoted(one))),
+        }
+    }
     Plan {
         project: project.to_owned(),
         title: title(fields, &what, faults),
         what: fields.needed("do", &what, faults),
         changes: lines(fields, &what, faults),
         reverts: fields.all("reverts").map(str::to_owned).collect(),
+        needs,
     }
 }
 

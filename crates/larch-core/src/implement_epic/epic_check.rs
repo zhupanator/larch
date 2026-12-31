@@ -152,7 +152,7 @@ const LEFT: &str = "left";
 
 /// What the checkers judge of `one`, which a child's review left, and what they are
 /// told that was done about it.
-fn left_due(one: &Carried, number: usize) -> Result<(Due, String), String> {
+pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), String> {
     let cause = cause(LEFT, number)?;
     if let Handed::Repair(repair) = &one.what {
         let due = Due {
@@ -210,6 +210,39 @@ pub(super) fn landed_as(head: &Commit, reference: &str, cases: usize, change: &s
         no_test: Some("look for the test in the change".to_owned()),
         left: None,
     }))
+}
+
+pub(super) fn note_left(left: &[Carried], text: &mut String) {
+    if left.is_empty() {
+        return;
+    }
+    text.push_str("\nThe reviews of the child issues left these. Judge each like a condition, and don't raise it as a claim as well:\n\n");
+    for (number, one) in (1..).zip(left) {
+        let step = one.step.as_deref().unwrap_or("the epic");
+        let _ = writeln!(text, "- `{LEFT}-{number}`: {}, of {step}", one.id);
+    }
+}
+
+/// What of `left` the `verdicts` don't clear.
+pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<Harm>, String> {
+    let mut all = Vec::new();
+    for (number, one) in (1..).zip(left) {
+        let told = told(verdicts, LEFT, number)?;
+        if told.done {
+            continue;
+        }
+        let (due, _) = left_due(one, number)?;
+        let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
+        all.push(Harm {
+            defect: one.id.clone(),
+            severity: due.severity,
+            private: is_private(&why, []),
+            findings: Vec::new(),
+            why,
+            older: false,
+        });
+    }
+    Ok(all)
 }
 
 impl Subject {
@@ -309,7 +342,7 @@ impl Subject {
                 "These PRs landed after the final review of the epic had read its code: {}. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
                 self.prs.join(", ")
             );
-            self.note_left(&mut text);
+            note_left(&self.left, &mut text);
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
@@ -323,19 +356,8 @@ impl Subject {
                 one.step
             );
         }
-        self.note_left(&mut text);
+        note_left(&self.left, &mut text);
         text
-    }
-
-    fn note_left(&self, text: &mut String) {
-        if self.left.is_empty() {
-            return;
-        }
-        text.push_str("\nThe reviews of the child issues left these. Judge each like a condition, and don't raise it as a claim as well:\n\n");
-        for (number, one) in (1..).zip(&self.left) {
-            let step = one.step.as_deref().unwrap_or("the epic");
-            let _ = writeln!(text, "- `{LEFT}-{number}`: {}, of {step}", one.id);
-        }
     }
 
     /// What the children's reviews left and the `verdicts` don't clear. No finding has
@@ -344,23 +366,7 @@ impl Subject {
     /// # Errors
     /// A verdict that is missing.
     pub fn harms(&self, verdicts: &[Verdict]) -> Result<Vec<Harm>, String> {
-        let mut all = Vec::new();
-        for (number, one) in (1..).zip(&self.left) {
-            let told = told(verdicts, LEFT, number)?;
-            if told.done {
-                continue;
-            }
-            let (due, _) = left_due(one, number)?;
-            let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
-            all.push(Harm {
-                defect: one.id.clone(),
-                severity: due.severity,
-                private: is_private(&why, []),
-                findings: Vec::new(),
-                why,
-            });
-        }
-        Ok(all)
+        left_harms(&self.left, verdicts)
     }
 
     /// What the `verdicts` on [`Self::repairs`] come to: each repair with its
@@ -484,6 +490,7 @@ impl From<Confirmed> for Harm {
             private: of.private,
             findings: Vec::new(),
             why: format!("{}\nRequired: {}", of.due.failure, of.due.required),
+            older: of.older,
         }
     }
 }

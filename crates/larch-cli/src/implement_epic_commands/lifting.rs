@@ -23,7 +23,7 @@ use super::{
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence},
     forge::{ChangeState, Mergeability, RunForge},
-    grants::{Granted, granted_answer},
+    grants::{Grant, Granted, granted_answer},
     operator_answers::{
         Answered, Bound, Carry, Lift, RUN_BOUND, lift_suffix, not_carried_suffix, run_binds,
         run_bound_line, says_not_carried,
@@ -447,6 +447,61 @@ impl Obsolete {
             dashed(&row.holds)
         )])
     }
+}
+
+/// Whether `row` holds its step for good unless a person acts: an approval that nobody
+/// has given and no lift is authorized for, or something that only a person can do or
+/// answer. A row that holds more than the steps `own` is of the run, and none of them.
+///
+/// # Errors
+/// A ledger that proves nothing.
+pub(super) async fn is_unmet(
+    forge: &dyn RunForge,
+    run: &Run,
+    row: &WaitingRow,
+    own: &[&String],
+) -> Result<bool, String> {
+    let dir = loop_dir(run);
+    // The PR and head of a question, and whether an answer to it is recorded.
+    let answered = |row: &WaitingRow| -> Result<(Option<(String, String)>, bool), String> {
+        let Some(dir) = dir.as_deref().filter(|_| row.kind == WaitingKind::Question) else {
+            return Ok((None, false));
+        };
+        let answers = Evidence::<Answered>::read(dir)?;
+        let asked = occurrence(dir, Some(&run.dir), row)?;
+        let is_there = answers.to(&asked).is_some() || pending(dir, &answers, &asked)?.is_some();
+        let bound = Evidence::<Bound>::read(dir)?;
+        let bound = bound.asked(&asked);
+        Ok((bound.map(|it| (it.pr.clone(), it.head.clone())), is_there))
+    };
+    if row.kind != WaitingKind::Approval {
+        return Ok(row.holds.iter().all(|it| own.contains(&it)) && !answered(row)?.1);
+    }
+    let pr = &row.reference;
+    let Ok((step, head)) = agreed_head(&run.table()?, &row.holds, pr) else {
+        return Ok(true);
+    };
+    let at = (pr.clone(), head.clone());
+    let lifts = Evidence::<Lift>::read(&run.dir)?;
+    if lifts.of(pr).is_ok_and(|it| it.head == head) {
+        return Ok(false);
+    }
+    for other in &run.waiting()? {
+        if answered(other)? == (Some(at.clone()), true) {
+            return Ok(false);
+        }
+    }
+    let carried = newest_carry(run, &step, pr)?;
+    let stays = |it: &Carry| it.to != head || it.not_carried.is_none();
+    if let Some(dir) = &dir
+        && carried.is_none_or(|(it, _)| stays(&it))
+        && let Some(id) = read_pairs(&run.dir.join(RUN_TSV)).get("loop_id")
+        && let Some(project) = project_of(pr)
+        && Evidence::<Grant>::read(dir)?.taking(id, project, None).is_ok()
+    {
+        return Ok(false);
+    }
+    Ok(!approved_at(forge, pr, &head).await)
 }
 
 /// Release `step` alone from `pr`'s approval row in `rows`, if there is one:

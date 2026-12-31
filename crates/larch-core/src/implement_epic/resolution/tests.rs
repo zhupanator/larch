@@ -23,6 +23,7 @@ mod resolution_tests {
         let defect = ItemId::new(name).expect("item");
         Open {
             project: APP.to_owned(),
+            unworded: false,
             finding: Finding {
                 number: 1,
                 first: None,
@@ -69,6 +70,7 @@ mod resolution_tests {
                 } else {
                     Vec::new()
                 },
+                needs: Vec::new(),
             };
             Opinion {
                 choice: *choice,
@@ -152,6 +154,7 @@ mod resolution_tests {
                 series: series.to_owned(),
                 weighed: judged(&options, best, Judgment::Worse),
                 touches: self.series(series).harm.touches,
+                read: Vec::new(),
             }
         }
 
@@ -220,6 +223,7 @@ mod resolution_tests {
             series: "h1".to_owned(),
             weighed: judged(options, None, Judgment::Unavailable),
             touches: BTreeSet::new(),
+            read: Vec::new(),
         };
         let why = run.refused(left(&Choice::REMEDIES[..3]));
         assert!(why.contains("has not judged what is left for h1"), "{why}");
@@ -240,6 +244,7 @@ mod resolution_tests {
             series: "h1".to_owned(),
             weighed: judged(options, Some(best), Judgment::Worse),
             touches: BTreeSet::new(),
+            read: Vec::new(),
         };
         for wrong in [
             judged(&Choice::REMEDIES, Choice::Repair),
@@ -801,7 +806,7 @@ mod resolution_tests {
                 step: pr.to_owned(),
                 below: below.iter().map(|it| (*it).to_owned()).collect(),
             };
-            (landed, vec![path.to_owned()])
+            (landed, Some(vec![path.to_owned()]))
         };
         let landed = [
             change("#1", "a", &["#2"]),
@@ -810,6 +815,10 @@ mod resolution_tests {
         ];
         let of = |path| touches([path], &[], &landed);
         assert!(meet(&of("a"), &of("b")) && !meet(&of("a"), &of("c")));
+        // One whose paths nobody knows may connect any two.
+        let mut dark = landed.clone();
+        dark[1].1 = None;
+        assert!(meet(&touches(["a"], &[], &dark), &of("c")));
         // Nobody can tell where a harm lies: it may meet all.
         let unknown = Run::new(&[harm("A", &["a"]), harm("B", &[]), harm("C", &["c"])]);
         assert_eq!(names(&unknown), ["h1"]);
@@ -833,7 +842,7 @@ mod resolution_tests {
     fn what_was_built_on_a_change_is_found_through_others() {
         let landed = [("#1", "a"), ("#2", "b"), ("#3", "c"), ("#4", "d")]
             .map(|(pr, step)| (pr.to_owned(), APP.to_owned(), step.to_owned()));
-        let blocked = [("b", "a"), ("c", "b")];
+        let blocked = [("b", "a:agreed"), ("c", "b")];
         let blocked = blocked.map(|(step, by)| (step.to_owned(), vec![by.to_owned()]));
         let all = built_on(&landed, &blocked.into_iter().collect());
         assert_eq!(all[0].below, ["#2", "#3"]);

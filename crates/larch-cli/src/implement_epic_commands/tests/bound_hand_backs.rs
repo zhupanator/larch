@@ -125,7 +125,15 @@ mod bound_hand_backs_tests {
                     .expect("a")
                     .clone()
             };
-            assert_eq!(row().red_after, 1);
+            let taken = || {
+                let receipts = host.step_dir("a").join("recorded.tsv");
+                fs::read_to_string(receipts)
+                    .expect("receipts")
+                    .lines()
+                    .count()
+            };
+            // The landing counts its red ends, not the owner (#9558).
+            assert_eq!((taken(), row().red_after), (1, 0));
             let before = row();
             // The same words, written once more, and then others.
             write(&host, "a", &first, more);
@@ -155,7 +163,7 @@ mod bound_hand_backs_tests {
             assert_eq!(row(), before);
             write(&host, "a", &third, more);
             record(&host, "record", "a").expect("the outstanding one");
-            assert_eq!(row().red_after, 2);
+            assert_eq!((taken(), row().red_after), (2, 0));
         }
     }
 
@@ -213,10 +221,10 @@ mod bound_hand_backs_tests {
                     .expect("a")
                     .red_after
             };
-            assert_eq!(red(), 1);
+            assert_eq!(red(), 0);
             write(&host, "a", &first, &more.replace(": 1", ": 2"));
             assert!(record(&host, "record", "a").is_err());
-            assert_eq!(red(), 1);
+            assert_eq!(red(), 0);
             let newest = settled_request(&host.run, &dir).expect("settled");
             assert_eq!(newest.as_deref(), Some("a:x1"));
         }

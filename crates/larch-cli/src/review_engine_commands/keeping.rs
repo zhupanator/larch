@@ -813,7 +813,7 @@ fn directory(root: &Path, id: &ConversationId) -> PathBuf {
 ///
 /// # Errors
 /// A conversation can't be read.
-pub(super) fn untaken(root: &Path, calls: &[CallId]) -> Result<Option<String>, String> {
+pub fn untaken(root: &Path, calls: &[CallId]) -> Result<Option<String>, String> {
     for call in calls {
         let id = ConversationId::of(call);
         let taken = load::<Conversation>(&directory(root, &id), CONVERSATION, &id)?

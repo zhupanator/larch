@@ -60,7 +60,7 @@ A new loop's first `loop-start` refuses when neither Codex nor Sonnet can review
 
 ## Step 2: One session
 
-Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Never resume a session agent; every session is a new Agent call. Wait for its hand-back: the call returns when the session ends.
+Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Where `loop-start` printed `agent-type`, `model` and `effort` lines, the call takes those instead. Never resume a session agent; every session is a new Agent call. Wait for its hand-back: the call returns when the session ends.
 
 ## Step 3: Its end
 

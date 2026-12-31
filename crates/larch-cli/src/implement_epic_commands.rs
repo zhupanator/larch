@@ -14,6 +14,7 @@ mod advancing;
 mod allowance;
 mod answering;
 mod approvals;
+mod assignments;
 mod attempts;
 mod authorizing;
 pub mod binding;
@@ -102,6 +103,7 @@ mod round_inputs;
 mod round_names;
 mod rows;
 mod rule;
+mod rule_change;
 mod same;
 mod scripted;
 mod session_command;
@@ -424,7 +426,7 @@ pub enum ImplementEpicCommand {
     /// The session agent's watcher wait (section 3, Waiting without turns).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 3, What a run finds).
-    Found(FoundArgs),
+    Found(Box<FoundArgs>),
     /// File the older defects a step's sorted rounds found, each once (#9990).
     ///
     /// Prints `found`'s lines for each filed now, `kept <round> <id> <issue>`
@@ -1758,6 +1760,9 @@ pub struct FoundArgs {
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
+    /// File it outside the epic: no step, and no child of the epic.
+    #[arg(long, conflicts_with_all = ["name", "blocked_by", "merge_after", "holds", "commit"])]
+    outside: bool,
 }
 
 #[derive(Args)]
@@ -2390,7 +2395,6 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SkillRecord(StepOnlyArgs { run, .. })
         | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
-        | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
@@ -2416,6 +2420,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
+        C::Found(args) => Some(&args.run),
         C::Round(RoundArgs { run, .. })
         | C::ReviewCli(ReviewCliArgs { run, .. })
         | C::Price(PriceArgs { run, .. })

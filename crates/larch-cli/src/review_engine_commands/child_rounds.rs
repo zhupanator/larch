@@ -7,6 +7,7 @@
 use super::{
     discussing::SETTLEMENT,
     driving::{load, save, text},
+    keeping::REVIEWS,
     repair_check::{equivalent, moved_files},
     sorting::{CLAIMS, SORTED},
 };
@@ -19,19 +20,22 @@ use larch_core::{
     review_engine::{
         checked::Checked,
         claims::Inventory,
+        evidence::unit_name,
         gate::Agreed,
         left::{Change, Gaps, Touched},
         material::Origin,
         position::Positions,
         posted::{Posted, bundle_comments},
         record::{Fault, RecordRef, read_at, write},
+        remainder::file_name,
         repairs::{Push, Repairs},
         rounds::{History, ROUNDS, Round},
         settled::{Item, Settled},
-        subject::{Commit, Digest, Place, Revision},
+        subject::{Commit, Digest, Place, Revision, Severity},
     },
 };
 use std::{
+    collections::BTreeSet,
     fmt::Write as _,
     fs,
     io::ErrorKind,
@@ -143,12 +147,24 @@ impl Child {
     }
 
     /// The keys of the owner's hand-back that the review fills, once it has ended. A
-    /// defect that came back counts once.
+    /// defect that came back counts once. `reviewers` says of each round who answered
+    /// for whom and who was out. It names the records and the remainder in the step's
+    /// directory, and in that of the run which called them every attempt of every call.
     #[must_use]
     pub fn hand_back(&self) -> Vec<(&'static str, String)> {
         let who = self.rounds.iter().zip(1..).filter_map(|(round, number)| {
             let answered = &round.claims.as_ref()?.answered;
-            let names: Vec<_> = answered.iter().map(|it| it.reviewer.as_str()).collect();
+            let mut names: Vec<_> = (answered.iter())
+                .map(|it| {
+                    let role = it.stands_for.as_ref();
+                    role.map_or_else(
+                        || it.reviewer.to_string(),
+                        |role| format!("{} (for {role})", it.reviewer),
+                    )
+                })
+                .collect();
+            let out: BTreeSet<_> = round.gaps.iter().map(|it| &it.reviewer).collect();
+            names.extend(out.iter().map(|who| format!("(out: {who})")));
             Some(format!("{number} {}", names.join(" ")))
         });
         let items = || {
@@ -156,10 +172,22 @@ impl Child {
             (settled.flat_map(|it| &it.items)).filter(|it| it.known.is_none())
         };
         let count = |is: &dyn Fn(&Item) -> bool| items().filter(|it| is(it)).count().to_string();
+        let critical = count(&|it| {
+            let severity = Severity::Critical;
+            matches!(&it.outcome, Settled::Repair { severity: of, .. } if *of == severity)
+        });
+        let rounds = self.rounds.len();
+        let last = u32::try_from(rounds).unwrap_or(u32::MAX);
+        let reviewers = format!(
+            "{}; {critical} of the blocking critical; records review-1 to review-{rounds}; calls {REVIEWS}/{}; left {}",
+            who.collect::<Vec<_>>().join(", "),
+            unit_name(&self.first.unit),
+            file_name(last, 1)
+        );
         vec![
-            ("reviewers", who.collect::<Vec<_>>().join(", ")),
+            ("reviewers", reviewers),
             ("contested", count(&|it| it.disagreement.is_some())),
-            ("rounds", self.rounds.len().to_string()),
+            ("rounds", rounds.to_string()),
             (
                 "blocking",
                 count(&|it| matches!(it.outcome, Settled::Repair { .. })),

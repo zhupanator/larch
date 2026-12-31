@@ -62,13 +62,9 @@ const LATER_EXIT: u8 = 6;
 /// belongs to the session of this process.
 const OWNED: &str = "LARCH_CLAUDE_PID=\"$PPID\"";
 
-/// The reviewers' template of the run's protocol, under the plugin root.
-fn template(run: &Run) -> Result<String, String> {
-    let briefs = protocol::briefs(run.protocol()?);
-    Ok(format!(
-        "skills/implement-epic/references/{briefs}/review.md"
-    ))
-}
+/// The reviewers' template of protocol 2, under the plugin root. Protocol 3's
+/// panel has texts of its own.
+const TEMPLATE: &str = "skills/implement-epic/references/v2/review.md";
 
 /// A first review's inputs as the forge has them now, of round 0 and with no
 /// panel yet, and the PRs they are of.
@@ -289,7 +285,7 @@ fn asked(run: &Run, context: &Context, given: bool, owing: Option<u32>) -> Resul
             every.extend(had.iter().filter(|pr| !listed.contains(pr)).cloned());
             let why = format!("the PRs {}, not {}", had.join(","), every.join(","));
             return Ok(Asked::Not(
-                stale(step, &files, (round, &why), &every, &template(run)?),
+                stale(step, &files, (round, &why), &every, TEMPLATE),
                 STALE_EXIT,
             ));
         }
@@ -478,13 +474,7 @@ fn take(
     if let First::Open(round) = first {
         if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
             return Ok(Taken::Not(
-                stale(
-                    step,
-                    &files,
-                    (round, &why),
-                    &now.references(),
-                    &template(run)?,
-                ),
+                stale(step, &files, (round, &why), &now.references(), TEMPLATE),
                 STALE_EXIT,
             ));
         }
@@ -685,7 +675,7 @@ fn brief(
             step: args.step.clone(),
             work: None,
             role: Role::Reviewer.word().to_owned(),
-            template: Path::new(root).join(template(run)?),
+            template: Path::new(root).join(TEMPLATE),
             why: None,
             number: Some(round),
             context_file: args.context_file.clone(),

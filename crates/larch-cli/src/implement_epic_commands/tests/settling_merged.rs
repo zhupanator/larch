@@ -384,6 +384,15 @@ mod settling_merged_tests {
             if !is_left {
                 continue;
             }
+            // Where the file that names the step can't be read, the call says so, and
+            // asks again once it can.
+            let file = fixture.dir().join("left.tsv");
+            let kept = fs::read(&file).expect("left.tsv");
+            fs::write(&file, b"\xff").expect("unreadable");
+            let why = fixture.settle().expect_err("unread");
+            assert!(why.contains("left.tsv"), "{why}");
+            fs::write(&file, kept).expect("repaired");
+            assert_eq!(asked(&lines(fixture.settle())), 1);
             // Another issue's step takes the name: the next one is kept for it, and
             // once that has ended nothing is asked for.
             let add = |name: &str, number: u32, state: StepState| {

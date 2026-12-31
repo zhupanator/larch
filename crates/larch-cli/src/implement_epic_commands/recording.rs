@@ -760,33 +760,33 @@ fn replay_remainder(
     dir: &Path,
     bytes: &[u8],
 ) -> Result<Vec<String>, String> {
-    left_in(bytes, step).map_or_else(|| Ok(Vec::new()), |left| replay_left(run, step, dir, &left))
+    let Some(left) = left_in(bytes, step) else {
+        return Ok(Vec::new());
+    };
+    match read_optional_file(&dir.join(LEFT_TSV)) {
+        Ok(tsv) => replay_left(run, step, dir, &left, &tsv),
+        // Who holds the rest is not known, and it must not be forgotten.
+        Err(why) => Ok(vec![format!(
+            "remainder {step}: unread {why}: repair that file and record again, or see that a step holds what is left: {}",
+            left.split_whitespace().collect::<Vec<_>>().join(" ")
+        )]),
+    }
 }
 
-/// [`replay_remainder`] for what is `left`.
+/// [`replay_remainder`] for what is `left`, with `tsv`, the step's `left.tsv`.
 pub(super) fn replay_left(
     run: &Run,
     step: &str,
     dir: &Path,
     left: &str,
+    tsv: &str,
 ) -> Result<Vec<String>, String> {
-    let path = dir.join(LEFT_TSV);
-    let tsv = match read_optional_file(&path) {
-        Ok(tsv) => tsv,
-        // Who holds the rest is not known, and it must not be forgotten.
-        Err(why) => {
-            return Ok(vec![format!(
-                "remainder {step}: unread {why}: repair that file and record again, or see that a step holds what is left: {}",
-                left.split_whitespace().collect::<Vec<_>>().join(" ")
-            )]);
-        }
-    };
-    let Some((line, new)) = remainder::replay(&run.table()?, step, left, &tsv)? else {
+    let Some((line, new)) = remainder::replay(&run.table()?, step, left, tsv)? else {
         return Ok(Vec::new());
     };
     let new = [new];
-    if remainder::recorded(&tsv, left).as_deref() != Some(&new[..]) {
-        write_atomic(&path, &remainder::keep(&tsv, left, &new))?;
+    if remainder::recorded(tsv, left).as_deref() != Some(&new[..]) {
+        write_atomic(&dir.join(LEFT_TSV), &remainder::keep(tsv, left, &new))?;
     }
     Ok(vec![line])
 }

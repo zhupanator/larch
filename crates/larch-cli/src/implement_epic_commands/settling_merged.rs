@@ -376,7 +376,8 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     lines.extend(unreviewed::lines(step));
     let dir = run.step_dir(name)?;
     if let Some(rest) = one_owner::standing(run, &dir)? {
-        lines.extend(replay_left(run, name, &dir, &rest)?);
+        let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
+        lines.extend(replay_left(run, name, &dir, &rest, &tsv)?);
     }
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {

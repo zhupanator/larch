@@ -526,6 +526,8 @@ pub enum ChildEnvironment {
     Lang,
     LcAll,
     LcCtype,
+    /// The time zone a child renders times in. Never inherited.
+    TimeZone,
     Term,
     ColorTerm,
     NoColor,
@@ -754,6 +756,7 @@ impl ChildEnvironment {
             Self::Lang => "LANG",
             Self::LcAll => "LC_ALL",
             Self::LcCtype => "LC_CTYPE",
+            Self::TimeZone => "TZ",
             Self::Term => "TERM",
             Self::ColorTerm => "COLORTERM",
             Self::NoColor => "NO_COLOR",

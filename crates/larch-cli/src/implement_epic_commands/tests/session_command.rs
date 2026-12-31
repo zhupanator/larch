@@ -58,7 +58,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
-    fn verb(words: &[&str]) -> Verb {
+    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
         let words = std::iter::once("implement-epic").chain(words.iter().copied());
         acted(Line::try_parse_from(words).expect("a verb").verb)
     }
@@ -190,11 +190,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             self
         }
 
-        fn dir(&self) -> String {
+        pub fn dir(&self) -> String {
             self.run.dir.display().to_string()
         }
 
-        fn step_dir(&self, step: &str) -> PathBuf {
+        pub fn step_dir(&self, step: &str) -> PathBuf {
             self.run.dir.join("steps").join(step)
         }
 

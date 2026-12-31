@@ -1,0 +1,154 @@
+//! A hand-back answers the outstanding request, and only once (#9740), and a
+//! skill's stop asks one question, on both fake forges.
+#[cfg(test)]
+mod bound_hand_backs_tests {
+    use super::super::{
+        names,
+        session_command::session_command_tests::{Host, KINDS, verb},
+    };
+    use crate::implement_epic_commands::{
+        binding::Pace,
+        looping::record_answer,
+        session_requests::{SKILL, requests_of, save},
+    };
+    use larch_core::implement_epic::{
+        forge::ChangeState,
+        requests::{Cause, Request},
+        table::{Step, StepKind, StepState, WaitingKind},
+    };
+    use std::fs;
+
+    /// The next request of `step`, as given to its agent.
+    fn request(host: &Host, step: &str, role: &str) -> String {
+        let dir = host.step_dir(step);
+        fs::create_dir_all(&dir).expect("step");
+        let number = requests_of(&dir).expect("requests").len() + 1;
+        let number = u32::try_from(number).expect("number");
+        let (n, key) = host.run.session();
+        let run = host.dir();
+        let mut made = Request::start((&run, n, &key), (step, number, role), Cause::Begin, 1);
+        made.given = Some(1);
+        save(&dir, &made).expect("save");
+        made.name()
+    }
+
+    fn write(host: &Host, step: &str, request: &str, lines: &str) {
+        let text = format!("handback: 3\nrequest: {request}\nstep: {step}\n{lines}end: handback\n");
+        fs::write(host.step_dir(step).join("handback.md"), text).expect("handback");
+    }
+
+    fn record(host: &Host, of: &str, step: &str) -> Result<Vec<String>, String> {
+        verb(&[of, "--run", &host.dir(), "--step", step]).map(|done| done.lines)
+    }
+
+    fn questions(host: &Host) -> Vec<String> {
+        let rows = host.run.waiting().expect("waiting");
+        rows.into_iter()
+            .filter(|row| row.kind == WaitingKind::Question)
+            .map(|row| row.reference)
+            .collect()
+    }
+
+    /// Acceptance 1: a stopped skill with an open PR, recorded, its approval
+    /// settled, and recorded again.
+    #[test]
+    fn a_stop_asks_one_question() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-")]);
+            let n = names(kind);
+            let mut table = host.run.table().expect("table");
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.state = StepState::Doing;
+            skill.note = "skill: release".to_owned();
+            skill.decided_alone = Some(0);
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            let host = host.begun();
+            let pr = format!("{}{}9", n.app, n.change);
+            let forge = &host.looped.world.forge;
+            forge.add_change(&pr, "release", "abc");
+            let stopped = format!("finished: yes\nwaiting: {pr}\nstopped: a conflict\n");
+            let first = request(&host, "k", SKILL);
+            write(&host, "k", &first, &stopped);
+            let lines = record(&host, "skill-record", "k").expect("recorded");
+            assert!(lines.contains(&"question q1".to_owned()), "{lines:?}");
+            assert_eq!(host.run.waiting().expect("rows").len(), 2);
+            forge.state().changes.get_mut(&pr).expect("PR").state = ChangeState::Closed;
+            verb(&["waiting-check", "--run", &host.dir()]).expect("settled");
+            for _ in 0..2 {
+                let lines = record(&host, "skill-record", "k").expect("again");
+                assert!(lines.contains(&"question q1".to_owned()), "{lines:?}");
+                assert_eq!(host.run.waiting().expect("rows").len(), 1);
+            }
+            // Cut short between the number and the list.
+            let rows = host.run.waiting().expect("rows");
+            host.run.save_waiting(&[]).expect("lost");
+            record(&host, "skill-record", "k").expect("listed again");
+            assert_eq!(host.run.waiting().expect("rows"), rows);
+            // Its answer stands, whatever is recorded again.
+            let words = "Go on by hand.";
+            record_answer(&host.looped.dir(), "q1", words, None, &Pace::fake(0)).expect("answer");
+            verb(&["waiting-settle", "--run", &host.dir(), "--reference", "q1"]).expect("settle");
+            let lines = record(&host, "skill-record", "k").expect("replay");
+            assert!(lines.contains(&"resolved q1".to_owned()), "{lines:?}");
+            assert_eq!(questions(&host), Vec::<String>::new());
+            // The same words of a later stop.
+            let second = request(&host, "k", SKILL);
+            write(&host, "k", &second, &stopped);
+            let lines = record(&host, "skill-record", "k").expect("another stop");
+            assert!(lines.contains(&"question q2".to_owned()), "{lines:?}");
+            assert_eq!(questions(&host), ["q2"]);
+        }
+    }
+
+    /// Acceptance 1: duplicate, stale and malformed hand-backs.
+    #[test]
+    fn a_result_is_taken_once_and_by_its_own_request() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-"), ("b", "-")]).begun();
+            let more = "verdict: more\nred_after: 1\nnext: round 2 check\n";
+            let first = request(&host, "a", "owner");
+            write(&host, "a", &first, more);
+            record(&host, "record", "a").expect("recorded");
+            let row = || {
+                host.run
+                    .table()
+                    .expect("table")
+                    .get("a")
+                    .expect("a")
+                    .clone()
+            };
+            assert_eq!(row().red_after, 1);
+            let before = row();
+            // The same words, written once more, and then others.
+            write(&host, "a", &first, more);
+            let lines = record(&host, "record", "a").expect("again");
+            assert!(lines[0].starts_with("replay a: "), "{lines:?}");
+            write(&host, "a", &first, &more.replace(": 1", ": 2"));
+            let why = record(&host, "record", "a").expect_err("changed");
+            assert!(why.contains("has its result already"), "{why}");
+            // A late attempt, once another was asked.
+            let second = request(&host, "a", "owner");
+            let why = record(&host, "record", "a").expect_err("changed");
+            assert!(why.contains("has its result already"), "{why}");
+            let third = request(&host, "a", "owner");
+            write(&host, "a", &second, more);
+            let why = record(&host, "record", "a").expect_err("late");
+            assert!(why.contains(&format!("{third} is outstanding")), "{why}");
+            // One cut short, one of the long form, and one with no next phase.
+            write(&host, "a", &third, more);
+            let file = host.step_dir("a").join("handback.md");
+            let whole = fs::read_to_string(&file).expect("whole");
+            let cut = whole.replace("end: handback\n", "");
+            fs::write(&file, cut).expect("cut");
+            let why = record(&host, "record", "a").expect_err("cut");
+            assert!(why.contains("it was cut"), "{why}");
+            write(&host, "a", &third, "verdict: more\n");
+            assert!(record(&host, "record", "a").is_err());
+            assert_eq!(row(), before);
+            write(&host, "a", &third, more);
+            record(&host, "record", "a").expect("the outstanding one");
+            assert_eq!(row().red_after, 2);
+        }
+    }
+}

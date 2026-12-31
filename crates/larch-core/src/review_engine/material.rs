@@ -109,16 +109,28 @@ pub fn files(
 
 fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> String {
     let mut text = format!("{}\n\n## Your session\n\n", shared_text(CHECK));
-    text.push_str(&session(launch, "Read what changed since. The first review's material is in `review/` where you need it again.", refused));
+    text.push_str(&session(launch, &Read { goes_on: "Read what changed since. The first review's material is in `review/` where you need it again.", afresh: AFRESH }, refused));
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");
     text
 }
 
-/// What a reviewer is told of its session, with what `goes_on` says to one that
-/// continues, and why its last answer was `refused`.
-pub(super) fn session(launch: &Launch, goes_on: &str, refused: Option<&str>) -> String {
+/// What a session is told of what it reads.
+pub(super) struct Read<'a> {
+    /// One that goes on.
+    pub goes_on: &'a str,
+    /// One that begins, before it judges.
+    pub afresh: &'a str,
+}
+
+/// For a session that finds the review's material in `review/`.
+pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.";
+
+/// What a reviewer is told of its session and of what it reads, and why its
+/// last answer was `refused`.
+pub(super) fn session(launch: &Launch, read: &Read<'_>, refused: Option<&str>) -> String {
+    let Read { goes_on, afresh } = read;
     let mut text = if launch.resume.is_some() {
         format!("You reviewed this change before, in this conversation. {goes_on}\n")
     } else {
@@ -134,9 +146,7 @@ pub(super) fn session(launch: &Launch, goes_on: &str, refused: Option<&str>) -> 
                 "You stand in for a reviewer that can't be called. You know nothing of its session."
             }
         };
-        format!(
-            "{began} Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n"
-        )
+        format!("{began} {afresh}\n")
     };
     text.push_str(&earlier(launch));
     if let Some(why) = refused {

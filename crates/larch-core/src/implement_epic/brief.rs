@@ -6,6 +6,7 @@
 
 use super::panel_pins::Cli;
 use super::reformat::may_limit;
+use crate::text::balanced_fence_line_indices;
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 /// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
@@ -1593,6 +1594,38 @@ pub fn shared_text(file: &str) -> &str {
         .trim()
 }
 
+/// The part of a shared review file under `heading`, the examples in it whole.
+///
+/// # Errors
+/// The file has no such part.
+pub fn section(file: &str, heading: &str) -> Result<String, String> {
+    let lines: Vec<&str> = shared_text(file).lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let starts = |at: &usize| lines[*at].starts_with("## ") && !fenced.contains(at);
+    let first = (0..lines.len())
+        .filter(starts)
+        .find(|at| lines[*at][3..].trim() == heading)
+        .ok_or_else(|| format!("the shared text has no section `{heading}`"))?;
+    let end = (first + 1..lines.len()).find(starts);
+    let own = &lines[first + 1..end.unwrap_or(lines.len())];
+    Ok(own.join("\n").trim().to_owned())
+}
+
+/// What a child's review covers under protocol 3.
+const CHILD_SCOPE: &str =
+    include_str!("../../../../skills/implement-epic/references/v3/scope-child.md");
+
+/// The scope of the review of `step` of `epic`, which implements `issue`: what
+/// its finders and its judge are told of the subject.
+#[must_use]
+pub fn child_scope(step: &str, epic: &str, issue: &str) -> String {
+    let mut text = shared_text(CHILD_SCOPE).to_owned();
+    for (mark, value) in [("{{step}}", step), ("{{epic}}", epic), ("{{issue}}", issue)] {
+        text = text.replace(mark, value);
+    }
+    text
+}
+
 /// `{{search}}` of `cli`'s review brief: its search where it is not Codex,
 /// then the sweep.
 #[must_use]
@@ -2378,7 +2411,7 @@ mod tests {
         let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
         filled.extend(PARTS.iter().map(|(part, _)| format!("v2/{part}.md")));
         // Protocol 3's, which no run fills before #9577.
-        filled.push("v3/owner.md".to_owned());
+        filled.extend(["v3/owner.md", "v3/scope-child.md"].map(str::to_owned));
         filled.sort();
         assert_eq!(found, filled, "a file under references/ that no role fills");
         for (role, file) in FILLS {

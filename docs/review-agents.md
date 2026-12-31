@@ -116,6 +116,10 @@ A step's reviewers are command-line calls, not agents. The step's owner runs the
 
 Protocol 3, which is inactive, names its reviewers by role, not by CLI: `child-generic`, `epic-data` and so on. Each has fixed rights: to propose, to negotiate, to check, or, for a judge, to sort. What each runs on is a row of its own. [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) lists them, their substitutes and how they are probed. Each one's files, comments, findings and conversation go by its id, so several on one CLI never share a session ([Protocol 3's evidence](implement-epic.md#protocol-3s-evidence)).
 
+### The searches under protocol 3
+
+Protocol 3 can't be chosen yet. In it, a child has two generic finders and the final review of an epic has a generic one and five specialists: requirements, data, state, security and tests. The generic ones search first and then sweep all five focuses. Nobody limits the number of findings, and no finder gives a severity. `skills/shared/review/generic.md` has the two searches and `focus.md` the five focuses. The rules are in [Protocol 3's searches](implement-epic.md#protocol-3s-searches).
+
 ### The judge under protocol 3
 
 Protocol 3 can't be chosen yet. In it, an independent judge decides every new claim before anyone discusses it, by the briefs `skills/shared/review/sort.md` and `sort-same.md`. It keeps a claim, sends an older defect to be filed, discards it, or names the claim that it duplicates. A claim it calls false needs evidence that the command can look up. The rules are in [Protocol 3's judge of new claims](implement-epic.md#protocol-3s-judge-of-new-claims).

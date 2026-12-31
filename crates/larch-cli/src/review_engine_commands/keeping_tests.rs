@@ -149,9 +149,12 @@ mod review_engine_keeping_tests {
                     setup: runs_on.setup.clone(),
                     brief: "1".to_owned(),
                     revisions: revisions(),
+                    read: Vec::new(),
                     findings: vec![Finding {
                         number: 1,
                         title: "A defect".to_owned(),
+                        at: "src/a.rs:1".to_owned(),
+                        older: None,
                         text: reply.answer.clone(),
                     }],
                 })

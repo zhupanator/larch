@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod accounts_tests {
     use super::super::whole_epic_tests::Whole;
-    use crate::implement_epic_commands::ledger::{RUN_TSV, read_pairs};
+    use crate::{
+        implement_epic_commands::ledger::{RUN_TSV, read_pairs},
+        review_engine_commands::driving::CONVERSATION,
+    };
     use larch_core::{
         implement_epic::{
             forge::Comment,
@@ -11,9 +14,12 @@ mod accounts_tests {
             table::StepState,
         },
         read_optional_text,
+        review_engine::{call::CallId, conversation::Call},
     };
+    use serde_json::Value;
     use std::{
         collections::BTreeSet,
+        fmt::Debug,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
         path::Path,
@@ -35,10 +41,10 @@ mod accounts_tests {
     /// of the resolution that it carries out.
     const MARKS: [&str; 2] = ["<!-- implement-epic:repairs ", "<!-- larch:epic-left "];
 
-    fn each_once(what: &str, all: &[String]) {
+    fn each_once<T: Ord + Debug>(what: &str, all: &[T]) {
         let mut seen = BTreeSet::new();
         for one in all {
-            assert!(seen.insert(one), "{what} twice: {one}");
+            assert!(seen.insert(one), "{what} twice: {one:?}");
         }
     }
 
@@ -78,6 +84,45 @@ mod accounts_tests {
             self.reviews_come_before_landings();
             self.models_are_woken_for_judgment();
             self.nothing_was_done_twice();
+            // A later session looks again at what no checkpoint held.
+            each_once("the job ran", &self.jobs.borrow());
+            self.reviewers_answer_once();
+        }
+
+        /// No reviewer that has answered is asked the same again, by whichever session: each
+        /// duty has one attempt with an answer on record, and nobody gave another.
+        fn reviewers_answer_once(&self) {
+            let answered = self.answered_calls();
+            let duties = answered.iter().map(|call| CallId {
+                attempt: 1,
+                ..call.clone()
+            });
+            each_once("answered", &duties.collect::<Vec<_>>());
+            let given = self.plot.lock().expect("the plot").answers;
+            assert_eq!(answered.len(), given, "{answered:#?}");
+        }
+
+        /// The calls with an answer in the conversations of every session. A later one goes
+        /// on with a copy of what an earlier one had.
+        fn answered_calls(&self) -> BTreeSet<CallId> {
+            let mut answered = BTreeSet::new();
+            let mut dirs = vec![self.host.looped.scratch()];
+            while let Some(dir) = dirs.pop() {
+                for one in fs::read_dir(&dir).expect("a folder") {
+                    let at = one.expect("one").path();
+                    if at.is_dir() && !at.is_symlink() {
+                        dirs.push(at);
+                    } else if at.ends_with(CONVERSATION) {
+                        let text = fs::read_to_string(&at).expect("a conversation");
+                        let kept: Value = serde_json::from_str(&text).expect("a conversation");
+                        let calls = kept["body"]["calls"].clone();
+                        let calls: Vec<Call> = serde_json::from_value(calls).expect("its calls");
+                        let is_answered = |it: &Call| it.answered();
+                        answered.extend(calls.into_iter().filter(is_answered).map(|it| it.id));
+                    }
+                }
+            }
+            answered
         }
 
         /// Exit criterion 3: who read what before it landed, and before the closing.
@@ -145,7 +190,8 @@ mod accounts_tests {
                 }
             }
             let records = text.lines().filter(|it| it.contains("\tsession\trecord\t"));
-            assert!(records.count() <= 1, "{text}");
+            let sessions = usize::try_from(run.session().0).expect("a number");
+            assert!(records.count() <= sessions, "{text}");
             // Each common wait was ended by a job or an agent: see `goes`.
             assert_eq!(waits, self.waits.get(), "{text}");
             let summary = fs::read_to_string(run.dir.join("summary.md")).expect("the summary");
@@ -168,7 +214,7 @@ mod accounts_tests {
         }
 
         /// No confirmed write to the forge was repeated, and no comment is there twice.
-        fn nothing_was_done_twice(&self) {
+        pub fn nothing_was_done_twice(&self) {
             let state = self.host.looped.world.forge.state();
             // The fake keeps each new issue as it was filed, and every one of these runs
             // is a repair or a remedy, whose own writer marked it.
@@ -192,8 +238,6 @@ mod accounts_tests {
             for texts in comments {
                 each_once("commented", &texts);
             }
-            let jobs = self.jobs.borrow().clone();
-            each_once("the job ran", &jobs);
             assert!(Path::new(&self.host.dir()).is_dir());
         }
 
@@ -253,6 +297,20 @@ mod accounts_tests {
             let mut state = forge.state();
             state.changes.get_mut(&pr).expect("the PR").comments.pop();
             drop(state);
+
+            // So is a job that runs again in its session, and an answer given once more.
+            let fails = |what: &str| {
+                let checked = catch_unwind(AssertUnwindSafe(|| self.accounts()));
+                assert!(checked.is_err(), "{what} twice, and nobody saw it");
+            };
+            let job = self.jobs.borrow().last().expect("a job").clone();
+            self.jobs.borrow_mut().push(job);
+            fails("a job");
+            self.jobs.borrow_mut().pop();
+            self.plot.lock().expect("the plot").answers += 1;
+            fails("an answer");
+            self.plot.lock().expect("the plot").answers -= 1;
+            self.accounts();
         }
     }
 }

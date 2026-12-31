@@ -79,13 +79,7 @@ pub async fn publish(
     let to = establish(forge, run, step, pr, None).await?;
     let texts = remainder(left)?;
     let round = u32::from(left.place.round);
-    let named = Named {
-        round,
-        digests: texts
-            .iter()
-            .map(|text| Digest::of(text).to_string())
-            .collect(),
-    };
+    let named = name_of(round, &texts);
     // A part is judged with the others.
     for (part, text) in (1..).zip(&texts) {
         write_durable(&to.dir, &file_name(round, part), text.as_bytes(), None)?;
@@ -112,13 +106,46 @@ pub async fn publish(
     {
         return Err(format!("{pr} shows another text of what the review left").into());
     }
+    keep(run, step, &named)?;
+    Ok(named)
+}
+
+/// The name of the record that `texts` are, after `round`.
+fn name_of(round: u32, texts: &[String]) -> Named {
+    let digests = texts.iter().map(|text| Digest::of(text).to_string());
+    Named {
+        round,
+        digests: digests.collect(),
+    }
+}
+
+/// Name the record in the step's row.
+fn keep(run: &Run, step: &str, named: &Named) -> Result<(), String> {
     let _lock = StateLock::take(run, step)?;
     let mut table = run.table()?;
     let row = table.get_mut(step)?;
     shared_notes::whole(row)?;
-    row.note = noted(&row.note, &named);
-    run.save_table(&table)?;
-    Ok(named)
+    row.note = noted(&row.note, named);
+    run.save_table(&table)
+}
+
+/// Name `left` in the step's row again, where a session that broke off took the name
+/// with it. Nothing is posted: the row stays as it is unless `pr` shows that record.
+///
+/// # Errors
+/// A forge read that fails, and a file error.
+pub async fn name_again(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, pr): (&str, &str),
+    left: &Left,
+) -> Result<(), String> {
+    let texts = remainder(left)?;
+    let named = name_of(u32::from(left.place.round), &texts);
+    match on_the_pr(forge, (step, pr), &named, &left.place).await? {
+        Ok(shown) if shown == read_back(&texts, &named, left)? => keep(run, step, &named),
+        _ => Ok(()),
+    }
 }
 
 /// The record as its own texts hold it, without its secrets.

@@ -1896,11 +1896,13 @@ fn seen_live(row: &AgentRow) -> once::Seen<'_> {
     }
 }
 
-/// A panel CLI call's identity: its `cli:` key names its step, role, round,
-/// reviewer, attempt and status but not the reviewer it stood in for, so
-/// a reviewer's own call and its substitute call in one round share it; its
-/// start and end to the second tell them apart (#9354). The key of a launch
-/// under protocol 3 names all of it, and its end may not be known yet.
+/// A panel CLI call's identity, by which two rows of it are known as one.
+///
+/// Its `cli:` key names its step, role, round, reviewer, attempt and status but
+/// not the reviewer it stood in for, so a reviewer's own call and its substitute
+/// call in one round share it; its start and end to the second tell them apart
+/// (#9354). The key of a launch under protocol 3 names all of it, and its end
+/// may not be known yet.
 #[must_use]
 pub fn cli_identity(key: &str, first: &str, last: &str) -> String {
     if crate::review_engine::costs::ExecutionKey::parse(key).is_some() {

@@ -256,15 +256,9 @@ pub fn decide(arguments: &Arguments) -> ExitCode {
             kind,
             behind_count: usize::try_from(behind).unwrap_or(usize::MAX),
             failed_run_id: optional_text(&parsed, "--failed-run-id"),
-            failing: Vec::new(),
-            going: Vec::new(),
-            failed: Vec::new(),
-            unfinished: Vec::new(),
-            unchecked: Vec::new(),
-            open_checks: None,
             conflicted: conflicted_text.eq_ignore_ascii_case("true"),
-            checks_empty: false,
             checks_observed: true,
+            ..CiStatus::pending()
         },
         CiCounters {
             iteration: iteration.cast_unsigned(),

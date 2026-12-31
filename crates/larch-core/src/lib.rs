@@ -462,7 +462,7 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
-pub use merge_gate::{MergeGate, OpenCheck, OpenGate, merge_gate, open_checks};
+pub use merge_gate::{HeadChecks, MergeGate, OpenCheck, OpenGate, head_checks, merge_gate};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,

@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 pub(super) mod child_inputs;
 pub mod child_panel;
 mod child_requests;
-mod child_review;
+pub mod child_review;
 pub(super) mod clean;
 pub mod dispatch;
 mod finish;

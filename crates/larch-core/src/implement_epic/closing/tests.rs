@@ -122,6 +122,21 @@ mod closing_tests {
             Action::Resolve(vec![harm("C1-R1-B002")]),
             &["missing resolution of acme/app C1-R1-F1"],
         );
+        // One that a child's review left has no finding.
+        let mut left = harm("C1-R1-B002");
+        left.findings.clear();
+        due(
+            Action::Resolve(vec![left]),
+            &["missing resolution of C1-R1-B002"],
+        );
+        // Nothing serious is left, and no record says so.
+        case(
+            &|review| {
+                review.course.due = vec![Action::Resolve(Vec::new())];
+                review.resolution = None;
+            },
+            &["missing resolution: nothing says that all was looked at"],
+        );
         case(
             &|review| review.taken.clear(),
             &["missing resolution of acme/app C1-R1-F1"],

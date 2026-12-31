@@ -94,8 +94,12 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
                 let taken = |defect| resolved.frozen && review.taken.contains(defect);
                 let unsettled = harms.iter().filter(|it| !taken(&it.defect));
                 lines.extend(unsettled.map(|harm| {
-                    let names: Vec<String> =
+                    let mut names: Vec<String> =
                         harm.findings.iter().map(ToString::to_string).collect();
+                    // What a child's review left has no finding.
+                    if names.is_empty() {
+                        names.push(harm.defect.to_string());
+                    }
                     format!("missing resolution of {}", names.join(", "))
                 }));
             }

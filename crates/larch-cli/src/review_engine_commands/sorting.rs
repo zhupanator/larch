@@ -19,7 +19,7 @@ use larch_core::{
         claims::{Inventory, Outcome, Sorting},
         conversation::{Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
-        record::{RecordRef, write},
+        record::{Record as _, RecordRef, write},
         sorting::{
             Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
             read_part,
@@ -59,6 +59,9 @@ pub struct Asked<'a> {
     /// The launches to count as failed attempts, whose end nobody knows. Each is
     /// one that [`Sorted::Uncertain`] named.
     pub lost: &'a [Launched],
+    /// The round's sorted claims as they came back from their comment, on a
+    /// machine that has none of the judges' answers.
+    pub restored: Option<&'a Inventory>,
 }
 
 /// How the sorting ended. Only the first is a result, and the others spend no
@@ -97,6 +100,9 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     hold_claims(asked)?;
     if inventory.claims.is_empty() {
         return Ok(Sorted::Done(Box::new(inventory.clone())));
+    }
+    if let Some(restored) = asked.restored {
+        return brought(asked, restored);
     }
     let judge = judge(asked)?;
     let plan = freeze(asked, judge)?;
@@ -195,6 +201,26 @@ fn judge<'a>(asked: &Asked<'a>) -> Result<&'a Reviewer, String> {
 fn bound(plan: &Plan, about: &impl serde::Serialize) -> Result<String, String> {
     let about = serde_json::to_string(about).map_err(|error| error.to_string())?;
     Ok(format!("{}\n{about}\n", Digest::of(&write(plan)?)))
+}
+
+/// The sorted claims that came back, held to the round's claims and to a result
+/// that is here.
+fn brought(asked: &Asked<'_>, restored: &Inventory) -> Result<Sorted, String> {
+    let undecided = Inventory {
+        sorting: Sorting::Pending,
+        ..restored.clone()
+    };
+    if undecided != *asked.inventory || restored.sorting == Sorting::Pending {
+        return Err(format!(
+            "the sorted claims that came back aren't those of {}",
+            asked.inventory.place
+        ));
+    }
+    restored.check()?;
+    match load::<Inventory>(asked.dir, SORTED, &restored.place)? {
+        Some(here) if here != *restored => Err(altered(asked)),
+        _ => Ok(Sorted::Done(Box::new(restored.clone()))),
+    }
 }
 
 fn altered(asked: &Asked<'_>) -> String {
@@ -352,12 +378,14 @@ fn ask<T>(
                 bound,
                 files: &|_, refused| files(refused),
                 read: &|reply| match reply.ran {
-                    Ran::Answered => read(&reply.answer),
+                    Ran::Answered => read(&reply.answer).map(Some),
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,
-                // No judge's answer is posted by itself.
-                restored: &|_| Ok(None),
+                // No judge's answer is posted by itself. On another machine
+                // one from before the round's result is lost, and nobody is
+                // asked again for it.
+                restored: &|_| Ok(Some(None)),
             };
             drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(
@@ -368,7 +396,9 @@ fn ask<T>(
         })?;
         match ended {
             Ended::Out(_) if launch.is_none() => return Err(altered(asked)),
-            Ended::Answered(answer) => return Ok(End::Answered(answer)),
+            Ended::Answered(answer) => {
+                return Ok(answer.map_or(End::Failed, End::Answered));
+            }
             // Each failed call is on record.
             Ended::Failed(_) => {}
             Ended::Out(Out::Unavailable(why)) => miss(&dir, &call, &why)?,

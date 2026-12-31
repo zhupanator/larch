@@ -211,6 +211,7 @@ mod review_engine_searching_tests {
                 lines: &|_| Ok(9),
                 limit: judging::PART_TOKENS,
                 lost: &[],
+                restored: None,
             };
             let sorted = sort(&asked, &|call: &CallId, chosen: &Launch, _: &Path| {
                 assert!(chosen.resume.is_none() && call.duty == Duty::Sort);

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod review_engine_sorting_tests {
     use super::super::{
-        driving::{Brought, Out},
+        driving::{Brought, CONVERSATION, Out},
         sorting::{Asked, Sorted, Trees, sort},
     };
     use larch_core::review_engine::{
@@ -84,6 +84,7 @@ mod review_engine_sorting_tests {
         calls: Mutex<Vec<String>>,
         out: Vec<(&'static str, Out)>,
         lost: Vec<Launched>,
+        restored: Option<Inventory>,
     }
 
     impl Round {
@@ -146,6 +147,7 @@ mod review_engine_sorting_tests {
                 calls: Mutex::default(),
                 out: Vec::new(),
                 lost: Vec::new(),
+                restored: None,
             }
         }
 
@@ -187,6 +189,7 @@ mod review_engine_sorting_tests {
                 lines: &|name| Ok(usize::from(name == "src/a.rs")),
                 limit: self.limit,
                 lost: &self.lost,
+                restored: self.restored.as_ref(),
             };
             sort(&asked, &|call: &CallId, chosen: &Launch, stage: &Path| {
                 let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
@@ -308,6 +311,47 @@ mod review_engine_sorting_tests {
         };
         fs::remove_dir_all(round.folder.path().join("sort-1-1")).expect("no answer");
         assert!(round.sort(&nobody).is_err(), "nothing shows the decision");
+    }
+
+    /// Another machine has the posted claims and conversations, but no reply. A
+    /// posted result stands, and an answer from before it is not asked for again.
+    #[test]
+    fn a_sorting_goes_on_where_the_replies_are_not() {
+        let round = Round::split(2);
+        let stopped = round.sort(&|_, brief| {
+            if ids(brief) == ["001"] {
+                all(brief, KEEP)
+            } else {
+                ends(Ran::Stopped)
+            }
+        });
+        assert_eq!(stopped, Ok(Sorted::Stopped));
+        let mut there = Round::split(2);
+        for part in ["sort-1-1", "sort-1-2"] {
+            let to = there.folder.path().join(part);
+            fs::create_dir_all(&to).expect("directory");
+            let from = round.folder.path().join(part).join(CONVERSATION);
+            fs::copy(from, to.join(CONVERSATION)).expect("restored");
+        }
+        let sorted = there.done(&|call, brief| {
+            if call.duty == Duty::Join {
+                return says("none");
+            }
+            assert_eq!(ids(brief), ["002"], "the first part was answered");
+            all(brief, KEEP)
+        });
+        assert_eq!(unfiltered(&sorted), 1);
+
+        let mut third = Round::split(2);
+        third.restored = Some(sorted.clone());
+        assert_eq!(third.done(&nobody), sorted);
+        there.restored = Some(sorted.clone());
+        assert_eq!(there.done(&nobody), sorted);
+        third.restored = Some(third.inventory.clone());
+        assert!(third.sort(&nobody).is_err(), "it isn't sorted");
+        third.inventory = Round::split(1).inventory;
+        third.restored = Some(sorted);
+        assert!(third.sort(&nobody).is_err(), "other claims");
     }
 
     /// A second command finds the round taken, and changes nothing.

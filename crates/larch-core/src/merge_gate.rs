@@ -30,6 +30,33 @@ pub struct OpenGate {
     pub failed_run_id: Option<String>,
 }
 
+/// One check that did not pass.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenCheck {
+    pub told: String,
+    pub url: String,
+    pub state: CheckState,
+}
+
+/// Every check of the head that did not pass, for a list of them all.
+#[must_use]
+pub fn open_checks(gate: &Gate) -> Vec<OpenCheck> {
+    let Gate::Ours { checks, .. } = gate else {
+        return Vec::new();
+    };
+    let open = checks.iter().filter(|check| !passed(check));
+    open.map(|check| OpenCheck {
+        told: told(check),
+        url: check.url.clone(),
+        state: check.state,
+    })
+    .collect()
+}
+
+const fn passed(check: &Check) -> bool {
+    matches!(check.state, CheckState::Done(end) if end.passed())
+}
+
 /// Judge what the forge says of the head. A cancelled check is no pass, whether it
 /// is required or not.
 #[must_use]
@@ -44,7 +71,6 @@ pub fn merge_gate(gate: &Gate) -> MergeGate {
             failed_run_id: None,
         });
     };
-    let passed = |check: &Check| matches!(check.state, CheckState::Done(end) if end.passed());
     let mut open: Vec<&Check> = checks.iter().filter(|check| !passed(check)).collect();
     if open.is_empty() && !checks.is_empty() {
         return MergeGate::Passed {

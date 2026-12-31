@@ -17,10 +17,12 @@ use larch_adapters::{
 use larch_core::{
     CI_POLL_INTERVAL_SECONDS, CheckObservation, CheckRun, CiCounters, CiDecision, CiFailure,
     CiReport, CiStatus, CiStatusKind, ExternalProcessRunner, FailedCheck, GitHubActionsError,
-    GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, MergeGate,
+    GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, MergeGate, OpenCheck,
     ProcessCancellation, ProcessErrorKind, PullRequestCiState, PullRequestMergeState,
-    StatusFailureState, WorkflowRun, ci_decide, ci_line, ci_merge_state_conflicted,
-    classify_checks, private_atomic_write, read_job_faults, sanitize_diagnostic_line,
+    StatusFailureState, WorkflowRun, ci_action_ids, ci_decide, ci_line, ci_merge_state_conflicted,
+    classify_checks,
+    implement_epic::ci::{CheckState, Conclusion},
+    private_atomic_write, read_job_faults, sanitize_diagnostic_line,
 };
 use std::{
     ffi::OsString,
@@ -121,13 +123,13 @@ trait CiStatusService: Sync {
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(u32, Vec<String>), GitHubActionsError>;
-    /// Judge the head as the merge will.
+    /// Judge the head as the merge will, and name every check that did not pass.
     async fn read_gate(
         &self,
         repository: &GitHubRepositoryRef,
         number: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<MergeGate, String>;
+    ) -> Result<(MergeGate, Vec<OpenCheck>), String>;
 }
 
 impl CiStatusService for OctocrabGitHubService {
@@ -184,13 +186,13 @@ impl CiStatusService for OctocrabGitHubService {
         repository: &GitHubRepositoryRef,
         number: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<MergeGate, String> {
+    ) -> Result<(MergeGate, Vec<OpenCheck>), String> {
         let (owner, name) = (repository.owner(), repository.name());
         let pull = self
             .release_candidate_pull_request(cancellation, owner, name, number)
             .await
             .map_err(|error| error.to_string())?;
-        merge_gate::read(self, cancellation, repository, number, &pull.head_oid).await
+        merge_gate::read_all(self, cancellation, repository, number, &pull.head_oid).await
     }
 }
 
@@ -755,52 +757,27 @@ async fn confirm(
     if observation.kind == CiStatusKind::Pending && observation.failed.is_empty() {
         return;
     }
-    let mut red_runs = settle(service, arguments, observation, cancellation).await;
-    if observation.kind == CiStatusKind::Fail
-        || observation.kind == CiStatusKind::Pass && !red_runs.is_empty()
-    {
+    settle(service, arguments, observation, cancellation).await;
+    if observation.kind == CiStatusKind::Fail {
         // Every run has ended, but the checks were listed before that was sure.
         let latest = check_runs(service, arguments, head_reference, cancellation).await;
         relist(&arguments.repository, observation, latest);
-    }
-    // Whether all is well is for the checks to say, as for the merge. But beside another
-    // failure a run that ended red without a red job is one too.
-    if !observation.failed.is_empty() {
-        let failed = &observation.failed;
-        red_runs.retain(|run| failed.iter().all(|check| check.run_id != run.run_id));
-        observation.failed.extend(red_runs);
     }
 }
 
 /// Hold a result back while a run of the checks goes on. A job shows no check before the
 /// jobs that it needs have ended, so only its run says that more is to come. And while a
 /// run is tried again, the failures of the try before can still show: they don't count.
-/// Give the runs that ended red.
 async fn settle(
     service: &(impl CiStatusService + ?Sized),
     arguments: &StatusArguments,
     observation: &mut CheckObservation,
     cancellation: &dyn ProcessCancellation,
-) -> Vec<FailedCheck> {
+) {
     let repository = &arguments.repository;
-    let mut red_runs = Vec::new();
     for id in observation.runs.clone() {
         match service.read_run(repository, id, cancellation).await {
-            Ok(run) if run.status == "completed" => {
-                if matches!(
-                    run.conclusion.as_deref(),
-                    Some("failure" | "timed_out" | "action_required" | "startup_failure")
-                ) {
-                    let (owner, name) = (repository.owner(), repository.name());
-                    red_runs.push(FailedCheck {
-                        name: format!("{}, whose failure no job shows", run.workflow_name),
-                        url: format!("https://github.com/{owner}/{name}/actions/runs/{id}"),
-                        run_id: Some(id),
-                        job_id: None,
-                    });
-                }
-                continue;
-            }
+            Ok(run) if run.status == "completed" => continue,
             Ok(run) => {
                 if run.attempt > 1 {
                     let mut failed = Vec::new();
@@ -835,7 +812,6 @@ async fn settle(
         }
         observation.kind = CiStatusKind::Pending;
     }
-    red_runs
 }
 
 /// Take the checks as listed after all their runs had ended. A run that is new there has
@@ -981,7 +957,9 @@ async fn read_failure(
     failure
 }
 
-/// Take back a pass that the merge would refuse: what keeps the head from being merged.
+/// Join what the merge's own read of the head has more: runs that failed before any check,
+/// and what the target requires. Take back a pass that the merge would refuse, and say what
+/// keeps the head from being merged.
 async fn hold_unmergeable(
     service: &(impl CiStatusService + ?Sized),
     arguments: &StatusArguments,
@@ -989,34 +967,79 @@ async fn hold_unmergeable(
     observation: &mut CheckObservation,
     cancellation: &dyn ProcessCancellation,
 ) -> Result<Option<String>, String> {
-    if observation.kind != CiStatusKind::Pass {
+    let red = observation.kind == CiStatusKind::Fail;
+    if !red && observation.kind != CiStatusKind::Pass {
         return Ok(None);
     }
-    let gate = service
-        .read_gate(&arguments.repository, number, cancellation)
-        .await?;
-    let MergeGate::Open(open) = gate else {
-        return Ok(None);
+    let gate = service.read_gate(&arguments.repository, number, cancellation);
+    let (open, checks) = match gate.await {
+        Ok((MergeGate::Open(open), checks)) => (open, checks),
+        Ok(_) => return Ok(None),
+        // The failures known are not lost for it.
+        Err(error) if red => {
+            let lost = format!("what the merge requires, which could not be read: {error}");
+            observation.unfinished.push(lost);
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
-    observation.kind = if open.failed {
+    let goes_on = add_open(&arguments.repository, observation, checks);
+    observation.kind = if goes_on {
+        CiStatusKind::Pending
+    } else if red || open.failed {
         CiStatusKind::Fail
     } else {
         CiStatusKind::Pending
     };
-    let why = sanitize_diagnostic_line(&open.why);
-    if open.failed {
-        // No check failed, so the repair learns from this what is missing.
-        let run = open.failed_run_id.and_then(|run| run.parse().ok());
-        let (owner, name) = (arguments.repository.owner(), arguments.repository.name());
-        let url = |run: u64| format!("https://github.com/{owner}/{name}/actions/runs/{run}");
-        observation.failed.push(FailedCheck {
-            name: format!("the merge requires more: {why}"),
-            url: run.map_or_else(String::new, url),
-            run_id: run,
-            job_id: None,
-        });
+    let told = !red || goes_on;
+    Ok(told.then(|| sanitize_diagnostic_line(&open.why)))
+}
+
+/// Put each check that did not pass where it isn't known yet, and say whether one goes on.
+fn add_open(
+    repository: &GitHubRepositoryRef,
+    observation: &mut CheckObservation,
+    checks: Vec<OpenCheck>,
+) -> bool {
+    let mut goes_on = false;
+    let mut cancelled = Vec::new();
+    for check in checks {
+        let ids = ci_action_ids(repository, &check.url);
+        let known = |failed: &FailedCheck| match (ids, failed.run_id) {
+            (Some((run, job)), Some(of)) => {
+                run == of && (job.is_none() || failed.job_id.is_none() || job == failed.job_id)
+            }
+            _ => !check.url.is_empty() && check.url == failed.url,
+        };
+        let row = FailedCheck {
+            name: check.told,
+            run_id: ids.map(|(run, _)| run),
+            job_id: ids.and_then(|(_, job)| job),
+            url: check.url.clone(),
+        };
+        match check.state {
+            CheckState::Done(Conclusion::Cancelled) => cancelled.push(row),
+            CheckState::Done(_) if observation.failed.iter().any(known) => {}
+            CheckState::Done(_) => observation.failed.push(row),
+            state => {
+                goes_on |= state != CheckState::Missing;
+                observation.unfinished.push(row.name);
+            }
+        }
     }
-    Ok(Some(why))
+    // Beside a failure these are only what it kept from running, and most have their names
+    // among the checks without a run.
+    if observation.failed.is_empty() {
+        observation.failed = cancelled;
+    } else {
+        cancelled.retain(|check| {
+            let run = check.run_id.as_ref();
+            run.is_none_or(|run| !observation.runs.contains(run))
+        });
+        let names = cancelled.into_iter().map(|check| check.name);
+        observation.unchecked.extend(names);
+    }
+    goes_on
 }
 
 async fn check_runs(
@@ -1444,6 +1467,24 @@ mod tests {
         }
     }
 
+    /// The one open check that a judgement names.
+    fn open_of(gate: &MergeGate) -> Vec<OpenCheck> {
+        let MergeGate::Open(open) = gate else {
+            return Vec::new();
+        };
+        let run = open.failed_run_id.as_deref().unwrap_or("12");
+        let state = if open.failed {
+            CheckState::Done(Conclusion::Cancelled)
+        } else {
+            CheckState::Missing
+        };
+        vec![OpenCheck {
+            told: open.why.clone(),
+            url: format!("https://github.com/o/r/actions/runs/{run}"),
+            state,
+        }]
+    }
+
     #[rustfmt::skip]
     impl CiStatusService for FakeCiService {
         fn read_pull_state(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<PullRequestCiState, GitHubActionsError>> {
@@ -1454,12 +1495,13 @@ mod tests {
             let next = if checks.len() > 1 { checks.pop_front() } else { checks.front().cloned() };
             async { tokio::time::sleep(self.delay).await; next.unwrap() }
         }
-        fn read_gate(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<MergeGate, String>> {
-            std::future::ready(self.gates.lock().unwrap().pop_front().unwrap_or(Ok(MergeGate::Passed { unread: None })))
+        fn read_gate(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<(MergeGate, Vec<OpenCheck>), String>> {
+            let gate = self.gates.lock().unwrap().pop_front().unwrap_or(Ok(MergeGate::Passed { unread: None }));
+            std::future::ready(gate.map(|gate| { let checks = open_of(&gate); (gate, checks) }))
         }
         fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
             let run = self.runs.lock().unwrap().get_mut(&run_id).and_then(|run| if run.len() > 1 { run.pop_front() } else { run.front().copied() });
-            std::future::ready(run.ok_or_else(offline).map(|(status, attempt)| WorkflowRun { database_id: run_id, status: if status == "failed" { "completed".to_owned() } else { status.to_owned() }, conclusion: (status == "failed").then(|| "failure".to_owned()), head_sha: String::new(), event: String::new(), workflow_name: "nightly".to_owned(), attempt }))
+            std::future::ready(run.ok_or_else(offline).map(|(status, attempt)| WorkflowRun { database_id: run_id, status: status.to_owned(), conclusion: None, head_sha: String::new(), event: String::new(), workflow_name: "nightly".to_owned(), attempt }))
         }
         fn read_job_log(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<String, GitHubActionsError>> {
             let log = self.logs.lock().unwrap().get_mut(&job_id).and_then(|log| if log.len() > 1 { log.pop_front() } else { log.front().cloned() });
@@ -1500,7 +1542,16 @@ mod tests {
         timeout: u64,
     ) -> (WaitResult, BTreeMap<String, String>, String) {
         let clean = || Ok(pull(false, PullRequestMergeState::Clean));
-        let mut service = FakeCiService::new(std::iter::repeat_with(clean).take(200), polls);
+        let service = FakeCiService::new(std::iter::repeat_with(clean).take(200), polls);
+        wait_on(service, runs, logs, timeout).await
+    }
+
+    async fn wait_on(
+        mut service: FakeCiService,
+        runs: &[(u64, &[(&'static str, u32)])],
+        logs: &[(u64, &[String])],
+        timeout: u64,
+    ) -> (WaitResult, BTreeMap<String, String>, String) {
         let runs = runs
             .iter()
             .map(|(id, run)| (*id, run.iter().copied().collect()));
@@ -1639,31 +1690,15 @@ mod tests {
         let lint = job(9, 4, "lint", Fail);
         let runs = [
             (9, &[("completed", 1)][..]),
-            (8, &[("in_progress", 1), ("failed", 1)][..]),
+            (8, &[("in_progress", 1), ("completed", 1)][..]),
         ];
-        // The second list can't be read at first, and then shows a run that goes on. It
-        // ends red without a red job.
+        // The second list can't be read at first, and then shows a run that goes on.
         let first = Ok(vec![lint.clone()]);
         let second = Ok(vec![lint.clone(), job(8, 6, "build", Pass)]);
         let polls = vec![first.clone(), Err(offline()), first, second];
         let (_, fields, _) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(fields["WITHOUT_RESULT"], "0");
-        assert_eq!(fields["FAILED_CHECKS"], "2");
-        assert_eq!(
-            fields["FAILED_CHECK_2"],
-            "nightly, whose failure no job shows https://github.com/o/r/actions/runs/8"
-        );
-        // Two runs end red just after the checks were listed, one without a red job.
-        let green = [job(9, 5, "tests", Pass), job(8, 6, "build", Pass)];
-        let polls = vec![
-            Ok(green.to_vec()),
-            Ok([&green[..], std::slice::from_ref(&lint)].concat()),
-        ];
-        let runs = [(9, &[("failed", 1)][..]), (8, &[("failed", 1)][..])];
-        let (_, fields, _) = wait_for(polls, &runs, &[], 1800).await;
-        assert_eq!(fields["WITHOUT_RESULT"], "0");
-        assert_eq!(fields["FAILED_RUN_IDS"], "8,9");
-        assert_eq!(fields["FAILED_CHECKS"], "2");
+        assert_eq!(fields["FAILED_CHECKS"], "1");
         // Green checks of a run that goes on are no pass.
         let polls = vec![Ok(vec![job(8, 6, "build", Pass)]), Ok(vec![lint])];
         let runs = [(9, &[("completed", 1)][..]), (8, &[("in_progress", 1)][..])];
@@ -1671,32 +1706,95 @@ mod tests {
         assert_eq!(result.decision.action, "evaluate_failure");
     }
 
+    #[test]
+    fn what_only_the_merge_reads_joins_the_failures() {
+        use CheckState::{Done, Missing, Running, WaitingApproval};
+        use Conclusion::{Cancelled, Failure};
+        let open = |told: &str, at: &str, state| OpenCheck {
+            told: told.to_owned(),
+            url: format!("https://github.com/o/r/actions/runs/{at}"),
+            state,
+        };
+        let repository = query().repository;
+        let look = |checks: &[CheckRun], open: &[OpenCheck]| {
+            let mut seen = classify_checks(&repository, checks, 0);
+            let goes_on = add_open(&repository, &mut seen, open.to_vec());
+            let failed = seen.failed.into_iter().map(|check| check.name);
+            let failed: Vec<_> = failed.collect();
+            (goes_on, failed.join(" "), seen.unfinished, seen.unchecked)
+        };
+        let red = [
+            job(9, 4, "lint", CheckBucket::Fail),
+            job(9, 5, "docs", CheckBucket::Cancel),
+        ];
+        let rows = [
+            open("CI/lint", "9/job/4", Done(Failure)),
+            open("CI/docs", "9/job/5", Done(Cancelled)),
+            // No check shows these runs.
+            open("bad.yml", "7", Done(Failure)),
+            open("nightly", "6", Done(Cancelled)),
+            open("required", "", Missing),
+        ];
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let joined = "lint bad.yml".to_owned();
+        assert_eq!(
+            look(&red, &rows),
+            (
+                false,
+                joined,
+                names(&["required"]),
+                names(&["docs", "nightly"])
+            )
+        );
+        // Two runs that ended red just after a green list.
+        let rows = [
+            open("CI/lint", "9/job/4", Done(Failure)),
+            open("b.yml", "8", Done(Failure)),
+        ];
+        assert_eq!(look(&[], &rows).1, "CI/lint b.yml");
+        // A cancelled check alone is what keeps the head from being merged. The answer
+        // still waits for the others.
+        for state in [Running, WaitingApproval] {
+            let rows = [
+                open("CI/docs", "9/job/5", Done(Cancelled)),
+                open("CI/slow", "9/job/6", state),
+            ];
+            let (goes_on, failed, unfinished, _) = look(&[], &rows);
+            assert!(goes_on && failed == "CI/docs" && unfinished == ["CI/slow"]);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_pass_that_the_merge_refuses_is_a_failure_in_the_list() {
         let polls = [Ok(vec![job(9, 4, "lint", CheckBucket::Cancel)])];
-        let clean = Ok(pull(false, PullRequestMergeState::Clean));
-        let mut service = FakeCiService::new([clean], polls);
+        let clean = || Ok(pull(false, PullRequestMergeState::Clean));
+        let mut service = FakeCiService::new([clean()], polls);
         let gate = MergeGate::Open(OpenGate {
             why: "required check lint: cancelled".to_owned(),
             failed: true,
             failed_run_id: Some("9".to_owned()),
         });
         service.gates = Mutex::new([Ok(gate)].into());
-        let runner = FakeProcessRunner::new([Ok(ProcessOutputBuilder::success().build())]);
-        let root = tempfile::tempdir().unwrap();
-        service.runs = Mutex::new([(9, [("completed", 1)].into())].into());
-        let mut query = wait_query(600, 0, 0);
-        query.failures_file = root.path().join("failures.md");
-        let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query);
-        let text = answer(&result.await.unwrap(), &query);
-        for part in [
-            "\nOPEN_CHECKS=required check lint: cancelled\nFAILED_CHECKS=1\n",
-            "\nFAILED_CHECK_1=the merge requires more: required check lint: cancelled https://github.com/o/r/actions/runs/9\n",
-            "\nNOT_CHECKED_1=lint\n",
-            "\nFAILED_RUN_IDS=9\n",
+        let (_, fields, _) = wait_on(service, &[(9, &[("completed", 1)])], &[], 600).await;
+        for (key, value) in [
+            ("OPEN_CHECKS", "required check lint: cancelled"),
+            ("FAILED_CHECKS", "1"),
+            ("FAILED_RUN_IDS", "9"),
+            ("NOT_CHECKED_1", "lint"),
         ] {
-            assert!(text.contains(part), "{text}");
+            assert_eq!(fields[key], value);
         }
+        assert!(fields["FAILED_CHECK_1"].starts_with("required check lint: cancelled "));
+        // A requirement that can't be read hides no failure.
+        let polls = [Ok(vec![job(9, 4, "lint", CheckBucket::Fail)])];
+        let mut service = FakeCiService::new([clean()], polls);
+        service.gates = Mutex::new([Err("offline".to_owned())].into());
+        let (_, fields, _) = wait_on(service, &[(9, &[("completed", 1)])], &[], 600).await;
+        assert!(fields["FAILED_CHECK_1"].starts_with("lint "));
+        assert_eq!(
+            fields["WITHOUT_RESULT_1"],
+            "what the merge requires, which could not be read: offline"
+        );
     }
 
     #[tokio::test(start_paused = true)]

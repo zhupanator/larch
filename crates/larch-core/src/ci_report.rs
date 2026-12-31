@@ -200,10 +200,17 @@ fn describe(fault: &Fault) -> String {
     one_line(&text)
 }
 
-/// The address of a check without its query, which can hold a credential.
+/// The address of a check without its user, its password and its query, which can be
+/// credentials.
 fn address(check: &FailedCheck) -> String {
     let url = check.url.split(['?', '#']).next().unwrap_or_default();
-    one_line(url)
+    let (scheme, rest) = url.split_once("://").unwrap_or_default();
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if host.is_empty() {
+        return String::new();
+    }
+    one_line(&format!("{scheme}://{host}/{path}"))
 }
 
 /// `text` without secrets and control characters, on one line.
@@ -224,7 +231,7 @@ mod tests {
         CiFailure {
             check: FailedCheck {
                 name: name.to_owned(),
-                url: format!("https://ci.example/{name}?signature=abc"),
+                url: format!("https://user:abc@ci.example/{name}?signature=abc"),
                 run_id,
                 job_id: run_id,
             },

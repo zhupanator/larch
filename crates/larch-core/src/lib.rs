@@ -209,8 +209,8 @@ pub use ci_faults::{Fault, FaultKind, JobFaults, KeptOutput, UnreadStep, read_jo
 pub use ci_monitor::{
     CI_MAX_FIX_ATTEMPTS, CI_MAX_ITERATIONS, CI_MAX_REBASES, CI_POLL_INTERVAL_SECONDS,
     CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiStatus, CiStatusKind,
-    FailedCheck, StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
-    decide as ci_decide,
+    FailedCheck, StatusFailureState, action_ids as ci_action_ids, classify_checks,
+    conflicted as ci_merge_state_conflicted, decide as ci_decide,
 };
 pub use ci_report::{CiFailure, CiReport, one_line as ci_line};
 pub use context::{RunId, RunIdError, RunIdErrorKind, RuntimeContext};
@@ -462,7 +462,7 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
-pub use merge_gate::{MergeGate, OpenGate, merge_gate};
+pub use merge_gate::{MergeGate, OpenCheck, OpenGate, merge_gate, open_checks};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,

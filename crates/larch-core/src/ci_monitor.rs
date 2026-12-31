@@ -228,7 +228,8 @@ pub fn classify_checks(
 
 /// The run and the job that `url` names, if it is an address of GitHub Actions in
 /// `repository`.
-fn action_ids(repository: &GitHubRepositoryRef, url: &str) -> Option<(u64, Option<u64>)> {
+#[must_use]
+pub fn action_ids(repository: &GitHubRepositoryRef, url: &str) -> Option<(u64, Option<u64>)> {
     let path = url.strip_prefix("https://github.com/")?;
     let path = path.split(['?', '#']).next()?;
     let mut parts = path.split('/');

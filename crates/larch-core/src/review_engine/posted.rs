@@ -35,9 +35,20 @@ use std::{
 const CONVERSATION: &str = "conversation-";
 
 /// The fields that name something of the caller's: a subject, a step, a check,
-/// a pull request or an assignment, or an item by one of them. A name can look
+/// a pull request, a project or an assignment, or an item by one of them. A name can look
 /// like a key, and a changed one names something else.
-const NAMES: [&str; 7] = ["subject", "step", "check", "of", "assignment", "item", "id"];
+const NAMES: [&str; 10] = [
+    "subject",
+    "step",
+    "check",
+    "of",
+    "assignment",
+    "item",
+    "id",
+    "project",
+    "defect",
+    "first",
+];
 
 /// `record` with every text in it in its public form. Names stay as they are.
 ///

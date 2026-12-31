@@ -30,7 +30,7 @@ use larch_core::{
             Answer, ConversationFile, Restored, answer_comments, answer_file,
             conversation_comments, public, read_answer, record_comments, restore, shown,
         },
-        record::{Record, RecordRef, write},
+        record::{Record, RecordRef, take, write},
         subject::{Assignment, Party, Place, Unit},
     },
 };
@@ -354,6 +354,32 @@ impl Keeper<'_> {
             }
         }
         Ok(name)
+    }
+
+    /// Every record of kind `T` that the run's account posted on `target`, with its
+    /// name.
+    ///
+    /// # Errors
+    /// The comments or one of these records can't be read.
+    pub async fn records_on<T: Record>(
+        &self,
+        forge: &dyn RunForge,
+        target: &str,
+    ) -> Result<Vec<(T, RecordRef)>, String> {
+        let restored = self.read(forge, target).await?;
+        let own = format!("{}-", T::KIND);
+        let named = |name: &&String| {
+            let round = name.strip_prefix(&own);
+            round.is_some_and(|it| it.starts_with(|first: char| first.is_ascii_digit()))
+        };
+        let mut all = Vec::new();
+        for name in restored.records.keys().filter(named) {
+            let text = &restored.records[name];
+            let record: T = take(name, text).map_err(|fault| fault.to_string())?;
+            let named = RecordRef::of(&record, text);
+            all.push((record, named));
+        }
+        Ok(all)
     }
 
     /// The record that `name` refers to, kept or restored here.

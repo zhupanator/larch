@@ -828,8 +828,8 @@ files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
 it. It names the file paths of a step's merges and conflicts only when every
 project of the step is the epic's own, or the forge says that anyone can read
-its files. Elsewhere, or when that can't be established, it gives their count
-(#9971). The issue that `split` files names its epic only as a digest, since
+its files. Elsewhere, or when that can't be established, it gives their count,
+and withholds the cause of a landing's conflict whole (#9971). The issue that `split` files names its epic only as a digest, since
 its project may have other readers.
 
 ## `/implement-epic` saved clones

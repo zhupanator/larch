@@ -4088,10 +4088,16 @@ pub(super) mod review_cli_tests {
 
     /// #9971: GitLab's rebase of a landing leaves the head last read in no
     /// clone. The check of the red that follows starts at its findings' heads.
+    /// Where somebody resolved a merge by hand since, nobody read that one, and
+    /// the check starts before it.
     #[test]
     fn a_check_after_a_rebase_starts_at_its_findings_heads() {
-        for kind in GITHUB {
+        for (kind, by_hand) in GITHUB
+            .into_iter()
+            .flat_map(|kind| [(kind, false), (kind, true)])
+        {
             let setup = setup(kind);
+            let merged = by_hand.then(|| resolved_by_hand(&setup));
             let now = setup.heads_line();
             let rebased = now.replace(&setup.head("low"), &"d".repeat(40));
             assert_ne!(now, rebased);
@@ -4106,7 +4112,11 @@ pub(super) mod review_cli_tests {
             check.findings = Some(setup.dir().join("findings-2.md"));
             setup.call(&check).expect("check");
             let dir = stage(&clone, "review-check-3-codex-1");
-            assert_eq!(read(&dir, "fix-1.patch"), "");
+            if let Some((before, target)) = merged {
+                assert_shows_the_resolution(&setup, &dir, &before, &target);
+            } else {
+                assert_eq!(read(&dir, "fix-1.patch"), "");
+            }
         }
     }
 

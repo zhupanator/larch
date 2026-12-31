@@ -526,7 +526,10 @@ mod child_issues_tests {
         added(&world, "s2", &limited);
         added(&world, "s3", &parented);
 
-        let first = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
+        // The first mark lands, and its answer is lost.
+        (world.forge.state().lost_answers).insert("post_comment".to_owned());
+        let mut first = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
+        first.extend(block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync"));
         assert!(
             first.contains(&format!("differs s2 {limited} not adopted: child limit")),
             "{first:?}"

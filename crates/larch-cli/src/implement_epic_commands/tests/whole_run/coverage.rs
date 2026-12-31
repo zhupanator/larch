@@ -20,6 +20,7 @@ use super::{
     scenario_h::scenario_h,
     scenario_i::scenario_i,
     scenario_j::scenario_j,
+    scenario_k::scenario_k,
     transferred::transferred,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -79,6 +80,8 @@ scenarios! {
         "i. under the debugger", scenario_i;
     scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy:
         "j. a move to a patched copy", scenario_j;
+    scenario_k_finishes_a_run_with_its_own_release_after_an_upgrade:
+        "k. an upgrade", scenario_k;
     a_transferred_step_goes_to_a_new_owner_at_its_triage:
         "a transferred step", transferred;
     a_step_merged_by_hand_ends_on_the_operators_word:

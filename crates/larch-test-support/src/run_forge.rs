@@ -363,6 +363,10 @@ pub struct FakeState {
     /// Closes, status writes and branch deletions, by operation name, whose
     /// next call lands and then fails: its answer is lost.
     pub lost_answers: BTreeSet<String>,
+    /// Whether the first answer to each write is lost, whatever it is: that to
+    /// the same call made again arrives. The calls that lost one are named.
+    pub loses_each: bool,
+    pub lost_calls: BTreeSet<String>,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -667,9 +671,21 @@ impl FakeRunForge {
         Ok(())
     }
 
-    /// Lose the answer of `operation`, which landed, when that is scripted.
+    /// Lose the answer of `operation`, which landed and is the newest of the
+    /// calls, when that is scripted.
     fn answered(&self, operation: &str) -> Result<(), Failure> {
-        if self.state().lost_answers.remove(operation) {
+        let call = self.state().calls.last().cloned().unwrap_or_default();
+        self.answered_to(operation, call)
+    }
+
+    /// [`Self::answered`] for `call`, whose words are the same when it is made
+    /// again.
+    fn answered_to(&self, operation: &str, call: String) -> Result<(), Failure> {
+        let mut state = self.state();
+        let is_first = state.loses_each && state.lost_calls.insert(call);
+        let is_lost = state.lost_answers.remove(operation) || is_first;
+        drop(state);
+        if is_lost {
             let why = format!("{operation}'s answer was lost");
             return Err(Failure::new(FailureKind::Other, why));
         }
@@ -1103,6 +1119,7 @@ impl FakeRunForge {
         if lost {
             return Err(Failure::new(FailureKind::Timeout, "the answer was lost"));
         }
+        self.answered("merge")?;
         Ok(MergeResult::Merged {
             squash_commit: squashed.then(|| commit.clone()),
             commit,
@@ -1149,6 +1166,8 @@ impl FakeRunForge {
         state.calls.push(format!("comment {target}"));
         drop(state);
         self.landed()?;
+        let words = body.replace(|letter: char| letter.is_ascii_digit(), "");
+        self.answered_to("post_comment", format!("comment {target} {words}"))?;
         Ok(id)
     }
 
@@ -1479,7 +1498,7 @@ impl FakeRunForge {
         if lost == Some(LostWrite::Applied) {
             return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
         }
-        Ok(())
+        self.answered("write_epic_body")
     }
 }
 
@@ -1613,7 +1632,7 @@ impl RunForge for FakeRunForge {
             }
             state.calls.push(format!("add-child {epic} {issue}"));
             drop(state);
-            Ok(())
+            self.answered("add_child")
         }))
     }
 
@@ -1637,7 +1656,7 @@ impl RunForge for FakeRunForge {
                 .open = false;
             state.calls.push(format!("close-epic {epic}"));
             drop(state);
-            Ok(())
+            self.answered("close_epic")
         }))
     }
 
@@ -1702,7 +1721,7 @@ impl RunForge for FakeRunForge {
         body: &'a str,
         labels: &'a [String],
     ) -> RunFuture<'a, String> {
-        boxed(self.check("create_issue").map(|()| {
+        boxed(self.check("create_issue").and_then(|()| {
             let reference = format!("{project}#{}", self.new_number());
             self.add_issue(&reference, title, body);
             let mut state = self.state();
@@ -1713,7 +1732,8 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("create-issue {reference} {title}"));
             drop(state);
-            reference
+            self.answered_to("create_issue", format!("create-issue {project} {title}"))?;
+            Ok(reference)
         }))
     }
 
@@ -1816,7 +1836,7 @@ impl RunForge for FakeRunForge {
             comment.body = kept;
             state.calls.push(format!("edit-comment {target} {id}"));
             drop(state);
-            Ok(())
+            self.answered("edit_comment")
         }))
     }
 
@@ -1845,7 +1865,7 @@ impl RunForge for FakeRunForge {
             }
             state.calls.push(format!("delete-comment {target} {id}"));
             drop(state);
-            Ok(())
+            self.answered("delete_comment")
         }))
     }
 
@@ -1946,6 +1966,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("create-change {reference} {title}"));
             drop(state);
+            self.answered_to("create_change", format!("create-change {project} {branch}"))?;
             Ok(view)
         }))
     }
@@ -2035,7 +2056,7 @@ impl RunForge for FakeRunForge {
             item.parent = None;
             state.calls.push(format!("remove-child {epic} {issue}"));
             drop(state);
-            Ok(())
+            self.answered("remove_child")
         }))
     }
 
@@ -2287,6 +2308,7 @@ impl RunForge for FakeRunForge {
                 }
             }
             drop(state);
+            self.answered("update_branch")?;
             Ok(result)
         }))
     }
@@ -2301,7 +2323,7 @@ impl RunForge for FakeRunForge {
                 .draft = false;
             state.calls.push(format!("ready {change}"));
             drop(state);
-            Ok(())
+            self.answered("mark_ready")
         }))
     }
 
@@ -2330,7 +2352,7 @@ impl RunForge for FakeRunForge {
             item.squash_on_merge = Some(on || always);
             state.calls.push(format!("squash {change} {on}"));
             drop(state);
-            Ok(())
+            self.answered("set_squash")
         }))
     }
 
@@ -2364,6 +2386,7 @@ impl RunForge for FakeRunForge {
                 }
             }
             drop(state);
+            self.answered("rebase")?;
             Ok(result)
         }))
     }

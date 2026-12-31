@@ -68,6 +68,7 @@ mod move_out;
 mod old_epics;
 mod one_owner;
 mod operator_rules;
+mod outside_writes;
 mod overflow_parts;
 mod owed_checks;
 mod own_closes;

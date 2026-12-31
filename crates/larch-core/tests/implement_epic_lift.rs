@@ -378,6 +378,21 @@ fn lift_merge_restore() {
     assert!(save < merge, "{calls:?}");
 }
 
+/// A note after the lift tells what was done, and holds up nothing of it.
+#[test]
+fn a_note_that_fails_after_the_lift_stops_no_restore() {
+    let world = world();
+    let mut state = world.forge.state();
+    state.pass_first.insert("post_comment".to_owned(), 1);
+    state.fail_times.insert("post_comment".to_owned(), 1);
+    drop(state);
+    let report = world.lift();
+    assert!(merged(&report), "{report:?}");
+    assert_eq!(world.value("rule Security"), "2");
+    assert_eq!(world.unrestored().len(), 0);
+    assert_eq!(world.notes(PR).len(), 1);
+}
+
 #[test]
 fn a_cached_status_needs_the_title_save_and_a_refused_recheck_lifts_nothing() {
     let world = world();

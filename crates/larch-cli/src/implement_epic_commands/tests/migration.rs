@@ -21,7 +21,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         ops::ChildStatus,
         table::StepState,
     };
-    use larch_test_support::{FakeChange, FakeIssue, run_account};
+    use larch_test_support::{FakeChange, FakeIssue, LostWrite, run_account};
     use serde_json::Value;
     use std::{fs, path::Path};
 
@@ -333,6 +333,24 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                     && !call.starts_with("status ")),
                 "{calls:?}"
             );
+        }
+    }
+
+    /// A write of the epic that did not land leaves it as it was, and the same
+    /// answer again completes the step.
+    #[test]
+    fn an_answer_whose_write_was_lost_is_given_again() {
+        for kind in KINDS {
+            let looped = held(kind);
+            let before = body(&looped);
+            let mut state = looped.world.forge.state();
+            state.lost_writes.push_back(LostWrite::Dropped);
+            drop(state);
+            let why = answer(&looped, kind, false).expect_err("not written");
+            assert!(why.contains("the epic could not be written"), "{why}");
+            assert_eq!(body(&looped), before);
+            let migrated = answer(&looped, kind, false).expect("written");
+            assert_eq!(migrated.printed()[..2], answered(kind));
         }
     }
 

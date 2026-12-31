@@ -1226,6 +1226,7 @@ pub(super) fn locked<T>(
             }
             LoopHolder::Unknown => return Err(locks::unknown_loop(&locks.looping)),
         }
+        locks.refuse_older_loop(epic, 0, &SystemProcesses::new())?;
         let _ledger = ledger
             .then(|| super::operator_answers::hold_ledger(pace, dir))
             .transpose()?;

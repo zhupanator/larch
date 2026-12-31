@@ -303,6 +303,8 @@ fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, Stri
         .join(REPORTS_DIR)
         .join(RELAYED_DIR)
         .join(format!("{}.md", file_part(target)));
+    // An earlier report there that can't be read is not replaced.
+    read_optional_file(&path)?;
     write_atomic(&path, &report.render())?;
     Ok(vec![format!("recorded\t{target}")])
 }

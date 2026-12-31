@@ -334,7 +334,7 @@ pub(super) fn step_local(
             }
         }
     }
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let counted = if *op == Op::Start {
         count_start(run, &table, &lists.running, name)?
     } else {
@@ -423,7 +423,7 @@ pub(super) fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
 async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb {
     let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
     note_once(run, name, &format!("done with no PR: {why}"))?;
     run.save_table(&table)?;
@@ -604,7 +604,7 @@ pub fn next(run: &Run) -> Verb {
     super::waitlist::recover_holds(run)?;
     let table = run.table()?;
     let waiting = run.waiting()?;
-    let mut running = run.lists().running;
+    let mut running = run.lists()?.running;
     let scripted = scripted_steps(run, &table);
     for name in &scripted {
         larch_core::implement_epic::ops::add(&mut running, name);
@@ -1073,8 +1073,8 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     }
     if matches!(role, brief::Role::Owner | brief::Role::Skill) {
         // The step now has an agent: it holds a slot until its hand-back.
+        let mut lists = run.lists()?;
         let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
-        let mut lists = run.lists();
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
     }
@@ -2042,7 +2042,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     };
     let _lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let mut rows = run.waiting()?;
     let moved = run.moved()?;
     // Read before anything is saved, as every refusal is.
@@ -2290,6 +2290,8 @@ pub fn move_out(args: &MoveArgs) -> Verb {
     {
         return Err("a shared issue or the run's own epic cannot move".to_owned());
     }
+    // One that can't be read refuses before the issue moves.
+    run.moved()?;
     with_forge(&epic, async |forge, _| {
         reparent(forge, &epic, &issue, args.to.as_deref()).await?;
         let _lock = StateLock::take(&run, &args.step)?;

@@ -3036,7 +3036,7 @@ pub async fn record_landing_checked(
         question_reads(run)?;
     }
     let (lock, mut table) = checked.take(run)?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let step = table.get_mut(name)?;
     let start = step.clone();
     write_heads(step, &effects.heads)?;

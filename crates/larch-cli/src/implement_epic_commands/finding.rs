@@ -47,6 +47,8 @@ pub async fn file_found(
     body: &str,
 ) -> Verb {
     let table = run.table()?;
+    // One that can't be read refuses before the issue is filed.
+    run.found()?;
     let checked = check(forge, &table, args, kind).await?;
     // A person step's row is written after the issue and the step.
     if kind == FoundKind::Person {

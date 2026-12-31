@@ -169,7 +169,11 @@ mod dry_run_tests {
             text.starts_with("s1 own: New step") && text.contains("a/lib#11 round 1 next 1"),
             "{text}"
         );
-        assert_eq!(run.lists().running, ["s1"], "an owner holds a slot");
+        assert_eq!(
+            run.lists().expect("lists").running,
+            ["s1"],
+            "an owner holds a slot"
+        );
         fixture.op("start", "s1");
         assert!(
             steps::brief_at(&brief_args(&fixture, "owner", &template, None), Some(ROOT)).is_err(),

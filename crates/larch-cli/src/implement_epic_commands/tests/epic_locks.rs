@@ -21,7 +21,7 @@ mod epic_locks_tests {
         },
         looping::{LoopPlace, Stops, end_loop, start_loop},
     };
-    use crate::launcher_support::unreadable_stays;
+    use crate::launcher_support::{unread_stays, unreadable_stays};
     use larch_core::implement_epic::{
         blocks,
         forge::{Comment, ForgeKind},
@@ -770,7 +770,13 @@ mod epic_locks_tests {
             let a = StandIn::new();
             let lock = loops.locks().looping;
             fs::create_dir_all(lock.parent().expect("dir")).expect("dir");
-            for bytes in [&b"7\tnow\t/d\xff\tm\n"[..], b"no process\n", b""] {
+            for bytes in [
+                &b"7\tnow\t/d\xff\tm\n"[..],
+                b"no process\n",
+                b"0\t-\t/d\tm\n",
+                b"7\t\t/d\tm\n",
+                b"",
+            ] {
                 fs::write(&lock, bytes).expect("lock");
                 let refused = loops.start("one", a.pid()).expect_err("refused");
                 assert!(refused.contains(&lock.display().to_string()), "{refused}");
@@ -782,6 +788,59 @@ mod epic_locks_tests {
             fs::write(&lock, format!("{}\t-\t/gone\tmark\n", gone_pid())).expect("lock");
             loops.start("one", a.pid()).expect("taken over");
         }
+    }
+
+    /// #9945: a loop that an older larch started holds its lock where that one
+    /// kept them, and is seen there until its process is gone.
+    #[test]
+    fn an_older_larchs_loop_admits_no_second_one() {
+        let kind = ForgeKind::GitHub;
+        let loops = Loops::new(kind);
+        let a = StandIn::new();
+        let older = StandIn::new();
+        let temporary = loops.scratch("temporary");
+        set_test_var("TMPDIR", &temporary.display().to_string());
+        let dir = temporary.join(format!("implement-epic-locks.{}", nix::unistd::geteuid()));
+        let lock = EpicLocks::new(&dir, kind, "forge.test", names(kind).epic).looping;
+        fs::create_dir_all(&dir).expect("dir");
+        let line = format!("{}\t-\t/older\tmark\n", older.pid());
+        for text in [line.as_str(), "no process\n"] {
+            fs::write(&lock, text).expect("lock");
+            let refused = loops.start("one", a.pid()).expect_err("refused");
+            assert!(refused.contains(&lock.display().to_string()), "{refused}");
+            assert_eq!(loops.lock(), None);
+        }
+        fs::write(&lock, &line).expect("lock");
+        drop(older);
+        loops.start("one", a.pid()).expect("its process is gone");
+        assert_eq!(fs::read_to_string(&lock).expect("left"), line);
+    }
+
+    /// #9945: a change of the plan that another checkpoint queued while this
+    /// one wrote the epic is posted and not dropped.
+    #[test]
+    fn a_change_queued_meanwhile_is_posted() {
+        let kind = ForgeKind::GitHub;
+        let world = World::new(kind, names(kind).epic);
+        world
+            .forge
+            .add_issue(names(kind).epic, "[EPIC] Ship it", "Plan.\n");
+        let note = world.run.dir.join("plan-note.md");
+        let queued = note.clone();
+        world.forge.state().before.insert(
+            "write_epic_body".to_owned(),
+            CallHook(Box::new(move || {
+                fs::write(queued, "- theirs\n").expect("queued")
+            })),
+        );
+        checkpoint_on(&world, &world.run, &super::super::Pace::fake(0)).expect("checkpoint");
+        let comments = &world.forge.state().issues[names(kind).epic].comments;
+        assert!(
+            comments
+                .iter()
+                .any(|comment| comment.body.contains("- theirs"))
+        );
+        assert!(!note.exists());
     }
 
     /// #9945: two sessions of a user with different `TMPDIR`s share the
@@ -823,8 +882,10 @@ mod epic_locks_tests {
             .map(|entry| entry.expect("entry").path().join("last-start"))
             .find(|path| path.exists())
             .expect("last start");
-        let refused = unreadable_stays(&path, || start(50)).expect_err("refused");
-        assert!(refused.contains("last-start"), "{refused}");
+        for refused in unread_stays(&path, || start(50)) {
+            let refused = refused.expect_err("refused");
+            assert!(refused.contains("last-start"), "{refused}");
+        }
         assert_eq!(start(50), Ok(102));
         fs::write(&path, "soon\n").expect("malformed");
         assert!(start(50).expect_err("refused").contains("last-start"));

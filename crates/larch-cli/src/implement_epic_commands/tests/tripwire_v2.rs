@@ -13,9 +13,12 @@ mod tripwire_v2_tests {
         ledger::{RUN_TSV, render_pairs},
         programs::{handed_on, joined},
         steps::waiting_add,
-        watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
+        watching::{
+            EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_rows, keep_trip, pricing, session_costs,
+            tripwire_verb, watch_once,
+        },
     };
-    use crate::launcher_support::unreadable_stays;
+    use crate::launcher_support::{unread_stays, unreadable_stays};
     use larch_core::implement_epic::{
         cost::{CARRIED_PARTIAL_FILE, cli},
         forge::{Comment, FailureKind, ForgeKind},
@@ -406,8 +409,8 @@ mod tripwire_v2_tests {
             );
         };
         let rows = run.path("priced-rows.tsv");
-        for _ in 0..2 {
-            says(&unreadable_stays(&rows, || session.checkpoint()), lacks);
+        for outcome in unread_stays(&rows, || session.checkpoint()) {
+            says(&outcome, lacks);
         }
         let whole = fs::read_to_string(&rows).expect("rows");
         let damaged = whole.replace("25.00", "lots");
@@ -417,15 +420,25 @@ mod tripwire_v2_tests {
             says(&session.checkpoint(), lacks);
             assert_eq!(fs::read_to_string(&rows).expect("rows"), damaged);
         }
+        // One read that fails lets no pricing replace what it lacks.
+        let earlier = whole.replace("25.00", "35.00");
+        fs::write(&rows, &earlier).expect("earlier");
+        let prices = pricing(run, &Run::settings().expect("settings")).expect("prices");
+        let found = unreadable_stays(&rows, || {
+            session_costs(run, Some(&session.transcripts), &prices)
+        })
+        .expect("priced");
+        assert!(found.gaps.iter().any(|gap| gap.contains(lacks)));
+        keep_rows(run, &found).expect("kept");
+        assert_eq!(fs::read_to_string(&rows).expect("rows"), earlier);
         fs::write(&rows, whole).expect("whole");
 
         let points = run.path("checkpoint-lines");
-        says(
-            &unreadable_stays(&points, || session.checkpoint()),
-            "checkpoint-lines unread",
-        );
+        for outcome in unread_stays(&points, || session.checkpoint()) {
+            says(&outcome, "checkpoint-lines unread");
+        }
         run.write("plan-note.md", "- a change\n").expect("queued");
-        let refused = unreadable_stays(&run.path("plan-note.md"), || {
+        let refused = unread_stays(&run.path("plan-note.md"), || {
             block_on(checkpoint(
                 session.world.dyn_forge(),
                 run,
@@ -434,20 +447,26 @@ mod tripwire_v2_tests {
                 false,
             ))
         });
-        assert!(refused.expect_err("refused").contains("plan-note.md"));
+        for refused in refused {
+            assert!(refused.expect_err("refused").contains("plan-note.md"));
+        }
         run.write("anomalies.md", "1. one\n").expect("anomalies");
-        let refused = unreadable_stays(&run.path("anomalies.md"), || {
+        let refused = unread_stays(&run.path("anomalies.md"), || {
             crate::implement_epic_commands::steps::log_anomaly(run, "a", "b", "c", "none")
         });
-        assert!(refused.expect_err("refused").contains("anomalies.md"));
+        for refused in refused {
+            assert!(refused.expect_err("refused").contains("anomalies.md"));
+        }
         for name in ["trip-lines", "tripped"] {
-            let refused = unreadable_stays(&run.path(name), || {
+            let refused = unread_stays(&run.path(name), || {
                 tripwire_verb(&TripwireArgs {
                     run: run.dir.clone(),
                     set: Some("60".to_owned()),
                 })
             });
-            assert!(refused.expect_err("refused").contains(name));
+            for refused in refused {
+                assert!(refused.expect_err("refused").contains(name));
+            }
         }
         assert_eq!(run.read("tripwire"), "", "no limit was set");
     }

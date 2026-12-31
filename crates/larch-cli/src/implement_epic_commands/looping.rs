@@ -7,8 +7,8 @@ use super::binding::{Pace, epic_host, is_gitlab};
 use super::installation::{self, Admitted};
 use super::ledger::{self, Located, SessionStart};
 use super::locks::{
-    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
-    take_loop,
+    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, older_locks,
+    release_loop, take_loop,
 };
 use super::{
     LoopAnswerArgs, LoopEndArgs, LoopStartArgs, Outcome, Run, Verb,
@@ -285,12 +285,11 @@ pub(super) fn epic_locks(
     } else {
         ForgeKind::GitHub
     };
-    Ok(EpicLocks::new(
-        &lock_dir(&settings)?,
-        kind,
-        &epic_host(epic)?,
-        epic,
-    ))
+    let host = epic_host(epic)?;
+    let mut locks = EpicLocks::new(&lock_dir(&settings)?, kind, &host, epic);
+    locks.older_looping =
+        older_locks(&settings).map(|dir| EpicLocks::new(&dir, kind, &host, epic).looping);
+    Ok(locks)
 }
 
 /// The loop's process: `LOOP_PID`, else the nearest ancestor that is no

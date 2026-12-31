@@ -2233,6 +2233,15 @@ impl Run {
         granting::read_ledger(&self.path(name))
     }
 
+    /// [`Self::read_kept`] of a table that one command reads often: it is read
+    /// once from the disk while it does not change.
+    ///
+    /// # Errors
+    /// As [`Self::read_kept`].
+    fn read_table(&self, name: &str) -> Result<String, String> {
+        read_unchanged(&self.path(name)).or_else(|_| self.read_kept(name))
+    }
+
     /// Write a file atomically.
     ///
     /// # Errors
@@ -2274,11 +2283,11 @@ impl Run {
     /// The state as `state.tsv` has it, unfinished recordings too.
     ///
     /// # Errors
-    /// Refuses a malformed table.
+    /// Refuses a malformed table, or one that is there but can't be read.
     fn saved_table(&self) -> Result<StateTable, String> {
         #[cfg(test)]
         TABLES_READ.set(TABLES_READ.get() + 1);
-        StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
+        StateTable::parse_for(&self.read_table("state.tsv")?, self.protocol()?)
     }
 
     /// [`Self::saved_table`] from the disk, to prove that a state was saved.
@@ -2384,9 +2393,9 @@ impl Run {
     }
 
     /// # Errors
-    /// Refuses a malformed list.
+    /// Refuses a malformed list, or one that is there but can't be read.
     pub fn found(&self) -> Result<Vec<FoundRow>, String> {
-        parse_found_for(&self.read("found.tsv"), self.protocol()?)
+        parse_found_for(&self.read_table("found.tsv")?, self.protocol()?)
     }
 
     /// # Errors
@@ -2396,9 +2405,9 @@ impl Run {
     }
 
     /// # Errors
-    /// Refuses a malformed list.
+    /// Refuses a malformed list, or one that is there but can't be read.
     pub fn moved(&self) -> Result<Vec<MovedRow>, String> {
-        parse_moved_for(&self.read("moved.tsv"), self.protocol()?)
+        parse_moved_for(&self.read_table("moved.tsv")?, self.protocol()?)
     }
 
     /// # Errors
@@ -2407,13 +2416,15 @@ impl Run {
         self.write("moved.tsv", &render_moved(rows))
     }
 
-    #[must_use]
-    pub fn lists(&self) -> RunLists {
-        RunLists {
-            started: parse_list(&self.read("started")),
-            finished: parse_list(&self.read("finished")),
-            running: parse_list(&self.read("running")),
-        }
+    /// # Errors
+    /// Refuses a list that is there but can't be read.
+    pub fn lists(&self) -> Result<RunLists, String> {
+        let list = |name| self.read_table(name).map(|text| parse_list(&text));
+        Ok(RunLists {
+            started: list("started")?,
+            finished: list("finished")?,
+            running: list("running")?,
+        })
     }
 
     /// # Errors

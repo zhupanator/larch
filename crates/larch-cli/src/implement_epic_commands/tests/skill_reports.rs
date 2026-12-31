@@ -9,14 +9,14 @@ mod skill_reports_tests {
     use crate::implement_epic_commands::{
         BriefArgs, ReportsArgs, StepOnlyArgs, checkpoint::checkpoint, reports::reports_with, steps,
     };
-    use crate::launcher_support::unreadable_stays;
+    use crate::launcher_support::unread_stays;
     use larch_core::implement_epic::{
         blocks::parse_comment,
         forge::{ChangeState, ForgeKind},
         reports::{NO_REPORT, SkillSteps},
         settings::Settings,
         skill_step,
-        table::{StateTable, Step, StepKind, StepState, WaitingKind},
+        table::{FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use std::{
         cell::Cell,
@@ -422,8 +422,9 @@ mod skill_reports_tests {
         gather(&dir);
         report(&dir, "app", &format!("target: {project}\nDone again.\n"));
         for name in ["reports.md", "reports.tsv"] {
-            let refused = unreadable_stays(&dir.join(name), || run(&args(&dir), &|_| {}));
-            assert!(refused.expect_err("refused").contains(name));
+            for refused in unread_stays(&dir.join(name), || run(&args(&dir), &|_| {})) {
+                assert!(refused.expect_err("refused").contains(name));
+            }
         }
 
         let text = handback(&app, "none", "");
@@ -431,10 +432,81 @@ mod skill_reports_tests {
         let state = || fs::read_to_string(world.run.dir.join("state.tsv")).expect("state");
         world.run.write("finished", "").expect("finished");
         let before = state();
-        let refused = unreadable_stays(&dir.join("handbacks.tsv"), || skill_record(&world, &text));
-        assert!(refused.expect_err("refused").contains("handbacks.tsv"));
+        for refused in unread_stays(&dir.join("handbacks.tsv"), || skill_record(&world, &text)) {
+            assert!(refused.expect_err("refused").contains("handbacks.tsv"));
+        }
         assert_eq!(state(), before);
         assert_eq!(world.run.read("finished"), "", "nothing was recorded");
+
+        // Nor a relayed report, by the next one of its target.
+        let relayed = dir.join("reports/relayed");
+        fs::create_dir_all(&relayed).expect("dir");
+        let other = names(ForgeKind::GitHub).lib;
+        let given = dir.join("given.md");
+        fs::write(&given, "By hand.\n").expect("report");
+        let mut relay = args(&dir);
+        (relay.relayed, relay.file) = (Some(other.to_owned()), Some(given));
+        run(&relay, &|_| {}).expect("relayed");
+        let kept = fs::read_dir(&relayed).expect("dir").next().expect("one");
+        let kept = kept.expect("entry").path();
+        for refused in unread_stays(&kept, || run(&relay, &|_| {})) {
+            let why = refused.expect_err("refused");
+            assert!(why.contains(&kept.display().to_string()), "{why}");
+        }
+    }
+
+    /// #9945: the state and the lists of the run are what each save writes
+    /// back: one that can't be read refuses the save, and the epic.
+    #[test]
+    fn no_table_of_the_run_is_replaced_unread() {
+        let kind = ForgeKind::GitHub;
+        let world = skill_world(kind, 2);
+        let app = pr(kind, true, 40);
+        add_pr(&world, &app, ChangeState::Merged);
+        let run = &world.run;
+        for list in ["started", "finished", "running"] {
+            run.write(list, "other\nk\n").expect("list");
+        }
+        let rows = [FoundRow {
+            issue: format!("{}#8", names(kind).app),
+            found_in: "k".to_owned(),
+            against: None,
+            filed: None,
+            child_limit: false,
+        }];
+        run.save_found(&rows).expect("found");
+        let moved = [MovedRow {
+            issue: format!("{}#9", names(kind).app),
+            to: None,
+        }];
+        run.save_moved(&moved).expect("moved");
+        let text = handback(&app, "none", "");
+        let all = || {
+            ["state.tsv", "started", "finished", "running"]
+                .map(|name| fs::read(run.dir.join(name)).expect("a table"))
+        };
+        let before = all();
+        for name in ["state.tsv", "moved.tsv", "started", "finished", "running"] {
+            for refused in unread_stays(&run.dir.join(name), || skill_record(&world, &text)) {
+                let why = refused.expect_err("refused");
+                assert!(why.contains(name), "{name}: {why}");
+            }
+            assert_eq!(all(), before, "{name}");
+        }
+        let epic = names(kind).epic;
+        let body = || world.forge.state().issues[epic].body.clone();
+        let published = body();
+        for name in ["state.tsv", "found.tsv", "moved.tsv"] {
+            let checkpoint = || block_on(checkpoint(world.dyn_forge(), run, None, false, false));
+            for refused in unread_stays(&run.dir.join(name), checkpoint) {
+                let why = refused.expect_err("refused");
+                assert!(why.contains(name), "{name}: {why}");
+            }
+            assert_eq!(body(), published, "{name}");
+        }
+        skill_record(&world, &text).expect("recorded");
+        let lists = run.lists().expect("lists");
+        assert_eq!(lists.running, ["other"], "k alone left it");
     }
 
     #[test]

@@ -1436,6 +1436,19 @@ pub fn unreadable_stays<T>(path: &Path, change: impl FnOnce() -> T) -> T {
     result
 }
 
+/// [`unreadable_stays`] for a file whose reader refuses what is no UTF-8 too:
+/// first with one byte more that is none, then unreadable. Gives both results.
+#[cfg(test)]
+pub fn unread_stays<T>(path: &Path, mut change: impl FnMut() -> T) -> [T; 2] {
+    let before = fs::read(path).expect("bytes before");
+    let undecodable = [&before[..], b"\xff"].concat();
+    fs::write(path, &undecodable).expect("no UTF-8");
+    let undecoded = change();
+    assert_eq!(fs::read(path).expect("bytes after"), undecodable);
+    fs::write(path, before).expect("as it was");
+    [undecoded, unreadable_stays(path, change)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

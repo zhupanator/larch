@@ -210,7 +210,7 @@ mod record_once_tests {
         let before = (
             world.run.read("state.tsv"),
             world.run.read("waiting.tsv"),
-            world.run.lists(),
+            world.run.lists().expect("lists"),
             recorded(world, step),
             world.forge.state().calls.len(),
         );
@@ -228,7 +228,7 @@ mod record_once_tests {
         let after = (
             world.run.read("state.tsv"),
             world.run.read("waiting.tsv"),
-            world.run.lists(),
+            world.run.lists().expect("lists"),
             recorded(world, step),
             world.forge.state().calls.len(),
         );
@@ -484,7 +484,7 @@ mod record_once_tests {
         );
         assert_eq!(row(&world, "s2").state, StepState::Done);
         assert_eq!(row(&world, "s3").state, StepState::Agreed);
-        assert_eq!(world.run.lists().running, ["s4"]);
+        assert_eq!(world.run.lists().expect("lists").running, ["s4"]);
         replays(&world, "s3", "agreed");
         assert_eq!(row(&world, "s3").state, StepState::Agreed);
     }
@@ -608,7 +608,7 @@ mod record_once_tests {
             // As a larch that saved the agreement first would leave it.
             world.run.write("waiting.tsv", "").expect("waiting");
             assert_eq!(saved(&world, "s4").state, StepState::Agreed);
-            assert_eq!(world.run.lists().running, ["s2", "s3"]);
+            assert_eq!(world.run.lists().expect("lists").running, ["s2", "s3"]);
             let next = next_lines(&world);
             assert!(
                 next.iter().any(|line| line.starts_with(

@@ -105,6 +105,8 @@ async fn record(forge: &dyn RunForge, run: &Run, dir: &Path, name: &str, checked
         .ok_or_else(|| format!("`{issue}` is no issue"))?
         .to_owned();
     let epic = run.epic();
+    // One that can't be read refuses before a part is filed.
+    run.found()?;
     let settled = match settle(forge, &epic, name, &project, &checked).await {
         Ok(settled) => settled,
         Err(Halt::Refused(why)) => return Ok(refused(&why)),

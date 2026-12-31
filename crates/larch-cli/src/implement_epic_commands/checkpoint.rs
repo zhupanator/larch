@@ -1012,7 +1012,7 @@ fn price_all(
     let pricing = pricing(run, settings)?;
     let found = session_costs(run, transcripts, &pricing)?;
     let loop_row = at_checkpoint(run, &pricing, now)?;
-    super::watching::keep_rows(run, &found.rows)?;
+    super::watching::keep_rows(run, &found)?;
     Ok((found, pricing, loop_row))
 }
 
@@ -1496,7 +1496,8 @@ pub async fn checkpoint_with(
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
-    let queued = run.read_kept(PLAN_NOTE)?;
+    // One that can't be read refuses before the body is written.
+    run.read_kept(PLAN_NOTE)?;
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
@@ -1508,7 +1509,7 @@ pub async fn checkpoint_with(
         .and_then(|line| line.strip_prefix("plan-rows "))
         .unwrap_or("0")
         .to_owned();
-    lines.push(plan_note(forge, run, &epic, &rows, &changes, queued).await?);
+    lines.push(plan_note(forge, run, &epic, &rows, &changes).await?);
     lines.extend(
         price_lines
             .iter()
@@ -1590,15 +1591,15 @@ async fn post_comments(
 /// The changes of the plan that no comment tells yet.
 const PLAN_NOTE: &str = "plan-note.md";
 
-/// Post what changed in the plan, after what is `queued` in [`PLAN_NOTE`].
+/// Post what changed in the plan, after what is queued in [`PLAN_NOTE`].
 async fn plan_note(
     forge: &dyn RunForge,
     run: &Run,
     epic: &str,
     rows: &str,
     changes: &[String],
-    queued: String,
 ) -> Result<String, String> {
+    let queued = run.read_kept(PLAN_NOTE)?;
     if changes.is_empty() && queued.is_empty() {
         return Ok(format!("plan {rows} unchanged"));
     }
@@ -1809,7 +1810,7 @@ async fn own_change(forge: &dyn RunForge, step: &Step, closer: &str) -> bool {
 /// the run's `running` list, or a live process holds the step's
 /// `landing.lock` or a project's landing lock naming the step of this epic.
 pub(super) fn under_way(run: &Run, step: &str) -> Result<bool, String> {
-    if run.lists().running.iter().any(|name| name == step) {
+    if run.lists()?.running.iter().any(|name| name == step) {
         return Ok(true);
     }
     let epic = run.epic();

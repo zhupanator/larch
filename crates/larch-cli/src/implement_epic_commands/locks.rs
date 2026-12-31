@@ -62,6 +62,19 @@ pub(super) fn lock_dir(settings: &Settings) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Where a larch up to 61.4.0 keeps its locks by default, which depends on
+/// `TMPDIR` (#9945): none when `LAND_LOCKS` names the directory of all.
+pub(super) fn older_locks(settings: &Settings) -> Option<PathBuf> {
+    if settings.land_locks.is_some() {
+        return None;
+    }
+    let base = super::bindings::env("TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "/tmp".to_owned());
+    let user = nix::unistd::geteuid();
+    Some(PathBuf::from(base).join(format!("implement-epic-locks.{user}")))
+}
+
 /// Processes that only tests have: their numbers are above any of a machine's.
 #[cfg(test)]
 pub(in crate::implement_epic_commands) mod stand_ins {
@@ -327,6 +340,8 @@ pub struct EpicLocks {
     pub write: PathBuf,
     /// Held by the one loop of the epic on this machine.
     pub looping: PathBuf,
+    /// Where an older larch's loop of the epic holds its lock.
+    pub older_looping: Option<PathBuf>,
 }
 
 impl EpicLocks {
@@ -336,6 +351,31 @@ impl EpicLocks {
         Self {
             write: dir.join(format!("{name}.write")),
             looping: dir.join(format!("{name}.loop")),
+            older_looping: None,
+        }
+    }
+
+    /// Refuse while a loop that an older larch started runs, which knows only
+    /// its own directory. `own` is as in [`loop_holder`].
+    ///
+    /// # Errors
+    /// Names that loop, or a lock that can't be read or tells no holder.
+    pub fn refuse_older_loop(
+        &self,
+        epic: &str,
+        own: u32,
+        processes: &dyn Processes,
+    ) -> Result<(), String> {
+        let Some(path) = &self.older_looping else {
+            return Ok(());
+        };
+        match loop_holder(read_optional_text(path)?.as_deref(), own, processes) {
+            LoopHolder::Free => Ok(()),
+            LoopHolder::Live { pid, dir } => Err(format!(
+                "a live loop of {epic} that an older larch started runs: process {pid}, loop {dir}, holds {}. End it first",
+                path.display()
+            )),
+            LoopHolder::Unknown => Err(unknown_loop(path)),
         }
     }
 }
@@ -517,8 +557,8 @@ pub fn loop_line(pid: u32, start: Option<&str>, dir: &Path, mark: &str) -> Strin
 /// The pid, start time, and loop directory a loop lock's line names.
 fn parse_loop_line(text: &str) -> Option<(u32, String, String)> {
     let mut cells = text.trim_end_matches('\n').split('\t');
-    let pid = cells.next()?.parse().ok()?;
-    let start = cells.next()?.to_owned();
+    let pid = cells.next()?.parse().ok().filter(|pid| *pid > 0)?;
+    let start = cells.next().filter(|start| !start.is_empty())?.to_owned();
     let dir = cells.next()?.to_owned();
     Some((pid, start, dir))
 }
@@ -633,6 +673,7 @@ fn take_held(locks: &EpicLocks, start: &LoopStart, write: &str) -> Result<TakenL
         }
         LoopHolder::Unknown => return Err(unknown_loop(&locks.looping)),
     }
+    locks.refuse_older_loop(start.epic, start.own, start.processes)?;
     if (start.stopped)() {
         return Err("stopped before taking the loop's lock".to_owned());
     }

@@ -17,6 +17,7 @@ mod relocating_tests {
         approvals::approvals_restore,
         attempts::land,
         binding::Pace,
+        bindings::set_test_var,
         checkpoint::checkpoint_verb,
         granting::give,
         installation,
@@ -723,6 +724,28 @@ mod relocating_tests {
             },
             "new/r",
             "a live loop of",
+        );
+        // A loop lock that tells no holder, and an older larch's live loop.
+        let looping = |stopped: &Stopped| {
+            let env = &crate::implement_epic_commands::bindings::env;
+            looping::epic_locks(stopped.looped.epic, env).expect("locks")
+        };
+        refused(
+            &|stopped| fs::write(looping(stopped).looping, "no process\n").expect("lock"),
+            "new/r",
+            "names no process",
+        );
+        refused(
+            &|stopped| {
+                let temporary = stopped.old.with_file_name("temporary");
+                set_test_var("TMPDIR", &temporary.display().to_string());
+                let lock = looping(stopped).older_looping.expect("a place");
+                fs::create_dir_all(lock.parent().expect("dir")).expect("dir");
+                let line = locks::loop_line(std::process::id(), None, &stopped.old, "x");
+                fs::write(lock, line).expect("lock");
+            },
+            "new/r",
+            "that an older larch started runs",
         );
         // A loop of the present name.
         refused(

@@ -12,9 +12,10 @@ mod epic_snapshot_tests {
                 At, Kind as Why, Ledger, Status, Violation,
                 tests::ledger_tests::{covered, each_line, excluded},
             },
+            position::View,
             record,
             repairs::{Due, Fix, Shown},
-            settled::{Disagreement, Settled},
+            settled::{Disagreement, Settled, Stand},
             subject::{Assignment, Evidence, EvidenceKind, Obligation, Party, Severity},
         },
     };
@@ -1013,6 +1014,52 @@ After the list.
         let line: Vec<String> = [2, 6].map(|at| commit(at).as_str().to_owned()).into();
         all.order(APP, &line);
         assert_eq!(all.changes, gathered().changes);
+    }
+
+    /// A judge learns what is there, and nothing of who judged it before.
+    #[test]
+    fn the_facts_name_no_judgment() {
+        let item = || ItemId::new("7b-1").expect("an item");
+        let view = Stand {
+            by: Party::new("child-generic").expect("a party"),
+            view: View::NoDefect,
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Code,
+                reference: "src/a.rs:1".to_owned(),
+                shows: "it is kept".to_owned(),
+            }],
+            refutations: Vec::new(),
+            against: Vec::new(),
+            changed: None,
+            same: Vec::new(),
+        };
+        let disagreement = Handed::Disagreement(left::Carried {
+            item: item(),
+            about: vec!["the write is lost".to_owned()],
+            outcome: Settled::Refuted,
+            disagreement: Disagreement {
+                views: vec![view],
+                decided_by: "a test".to_owned(),
+                refuted_by: Vec::new(),
+            },
+        });
+        assert_eq!(
+            disagreement.facts(),
+            ["the write is lost", "code src/a.rs:1: it is kept"]
+        );
+        let open = Handed::Open(Open {
+            item: item(),
+            severity: Severity::Blocking,
+            why: "no test shows it".to_owned(),
+        });
+        assert_eq!(open.facts(), ["no test shows it"]);
+        let gap = Handed::Gap(Gap {
+            reviewer: Party::new("epic-generic").expect("a reviewer"),
+            assignment: Assignment::new("whole").expect("a name"),
+            what: Some(Obligation::Interface("run".to_owned())),
+            why: "epic-generic was out".to_owned(),
+        });
+        assert_eq!(gap.facts(), ["the interface run was not examined"]);
     }
 
     #[test]

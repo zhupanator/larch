@@ -173,15 +173,24 @@ pub fn call(place: &Place, judge: &Party, duty: Duty, part: u32) -> Result<CallI
 
 // ---- parts -------------------------------------------------------------
 
-/// A file and line as a text names it.
-static PLACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([\w@+./~-]*[\w@+~-]):(\d+)").expect("a static expression"));
+/// A file and line as a text names it. A folder may be `[id]` or `(group)`.
+static PLACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"((?:[\w@+./~-]|\[[\w.-]+\]|\([\w.-]+\))*[\w@+~-]):(\d+)")
+        .expect("a static expression")
+});
 
-/// The files that `text` names with a line.
+/// The files that `text` names with a line. The rest of a path that can't be read
+/// whole names none: it may be the path of another file.
 pub(crate) fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {
-    PLACE.captures_iter(text).filter_map(|found| {
-        let path = found.get(1)?.as_str().trim_start_matches("./");
-        Some((path, found.get(2)?.as_str().parse().ok()?))
+    PLACE.captures_iter(text).filter_map(move |found| {
+        let path = found.get(1)?;
+        let before = text[..path.start()].chars().next_back();
+        let opens = |c: char| {
+            c.is_whitespace() || "([{<\"'`,;:|*=>\u{201c}\u{2018}\u{2013}\u{2014}".contains(c)
+        };
+        let whole = before.is_none_or(opens);
+        let path = path.as_str().trim_start_matches("./");
+        whole.then_some((path, found.get(2)?.as_str().parse().ok()?))
     })
 }
 

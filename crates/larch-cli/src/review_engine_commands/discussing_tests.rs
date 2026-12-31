@@ -502,12 +502,9 @@ mod review_engine_discussing_tests {
                 format!("{STAND_IN} Position 2 new"),
             ]
         );
-        // Each batch names who answers which parts, the one of a takeover too.
+        // The batch of a takeover names who answers which parts.
         let begun = || std::mem::take(&mut *round.begun.lock().expect("begun"));
-        assert_eq!(
-            begun(),
-            [format!("{ASTRA} 1, {ASTRA} 2"), format!("{STAND_IN} 2")]
-        );
+        assert_eq!(begun(), [format!("{STAND_IN} 2")]);
         let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
         let kept = kept.expect("kept");
         assert!(kept.contains("it gave no answer") && !kept.contains("printed"));
@@ -523,7 +520,7 @@ mod review_engine_discussing_tests {
                 format!("{STAND_IN} Discuss 2 s1")
             ]
         );
-        assert_eq!(begun(), [format!("{STAND_IN} 1, {STAND_IN} 2")]);
+        assert_eq!(begun(), Vec::<String>::new());
         assert!(
             round
                 .settled()
@@ -531,6 +528,38 @@ mod review_engine_discussing_tests {
                 .iter()
                 .all(|it| it.outcome == Settled::Refuted)
         );
+    }
+
+    /// A takeover that a stop cut off still owes the parts without an answer
+    /// alone, whoever answered the others.
+    #[test]
+    fn what_is_owed_has_no_answer_yet() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let owed = || {
+            let conversation = round.folder.path().join(CONVERSED);
+            let owed = round.with(|held| held.owed(&party(ASTRA), &conversation, &whole()));
+            let named = |it: &CallId| format!("{} {}", it.reviewer, it.part);
+            owed.expect("owed").iter().map(named).collect::<Vec<_>>()
+        };
+        assert_eq!(owed(), [format!("{ASTRA} 1"), format!("{ASTRA} 2")]);
+        let ended = round.negotiate(&|call, _, request| {
+            Ok(match (call.reviewer.as_str(), call.part) {
+                (ASTRA, 1) => all_repairs(request),
+                (ASTRA, _) => failed("out"),
+                _ => Brought {
+                    ran: Ran::Stopped,
+                    ..brought(String::new())
+                },
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Stopped));
+        assert_eq!(owed(), [format!("{STAND_IN} 2")]);
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        // Both positions are in, so the second exchange is due, by the stand-in.
+        assert_eq!(owed(), [format!("{STAND_IN} 1"), format!("{STAND_IN} 2")]);
     }
 
     #[test]

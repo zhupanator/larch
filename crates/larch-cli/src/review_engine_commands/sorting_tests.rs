@@ -89,6 +89,8 @@ mod review_engine_sorting_tests {
         restored: Option<(Plan, Option<Inventory>)>,
         /// The duty whose batches may not begin.
         refused: Option<Duty>,
+        /// Whether the judge's stand-in may not begin.
+        alone: bool,
     }
 
     impl Round {
@@ -153,6 +155,7 @@ mod review_engine_sorting_tests {
                 lost: Vec::new(),
                 restored: None,
                 refused: None,
+                alone: false,
             }
         }
 
@@ -218,7 +221,9 @@ mod review_engine_sorting_tests {
                 limit: self.limit,
                 lost: &self.lost,
                 begin: Some(&|batch| {
-                    let refused = batch.iter().any(|it| Some(it.duty) == self.refused);
+                    let refused = batch.iter().any(|it| {
+                        Some(it.duty) == self.refused || self.alone && it.stands_for.is_some()
+                    });
                     Ok(refused.then(|| "the tripwire".to_owned()))
                 }),
                 restored: (self.restored.as_ref()).map(|(plan, sorted)| Restored {
@@ -539,6 +544,25 @@ mod review_engine_sorting_tests {
         };
         assert_eq!(calls.len(), 3, "every failed call is on record");
         assert_eq!(round.done(&nobody), sorted);
+    }
+
+    /// The substitute is a batch of its own: what the judge used counts first.
+    #[test]
+    fn a_substitute_is_let_begin_by_itself() {
+        let refused = Ok(Sorted::Refused("the tripwire".to_owned()));
+        let mut round = Round::child(1);
+        round.alone = true;
+        assert_eq!(round.sort(&|_, _| fails()), refused);
+        assert_eq!(round.calls().len(), 2);
+        round.alone = false;
+        round.done(&|_, brief| all(brief, KEEP));
+        assert_eq!(round.calls(), ["child-judge-substitute sort-1-1 new"]);
+
+        let mut round = Round::child(1);
+        round.alone = true;
+        let gone = Out::Unavailable("not installed".to_owned());
+        round.out = vec![("child-judge", gone)];
+        assert_eq!(round.sort(&nobody), refused);
     }
 
     /// Without a program the attempts are used up at once, and without a login

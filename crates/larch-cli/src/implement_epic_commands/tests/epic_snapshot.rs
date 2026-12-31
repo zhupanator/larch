@@ -482,6 +482,30 @@ mod epic_snapshot_tests {
         );
     }
 
+    /// The map that a cycle's reviewers read stays that cycle's map (#9563).
+    #[test]
+    fn a_map_that_was_read_is_not_replaced() {
+        let review = Review::landed(ForgeKind::GitHub);
+        review.snapshot(1);
+        review.judge(1, none());
+        let of = |name: &str| review.dir(1).join(name);
+        let map = fs::read_to_string(of("map.json")).expect("map");
+        let read = map.replace("it is settled elsewhere", "it is settled there");
+        assert_ne!(read, map);
+        fs::write(of("map-read.json"), &read).expect("the copy");
+        let again = format!(
+            "epic-map --cycle 1 --judged {}",
+            of("judged.json").display()
+        );
+        for words in [again.as_str(), "epic-snapshot --cycle 2"] {
+            let why = review.epic.verb(words).expect_err("another map");
+            assert!(why.contains("is not the map that"), "{words}: {why}");
+        }
+        assert_eq!(fs::read_to_string(of("map.json")).expect("map"), map);
+        fs::write(of("map-read.json"), "{}").expect("the copy");
+        assert!(review.epic.verb(&again).is_err(), "a damaged copy");
+    }
+
     /// Acceptance 3: the second cycle reads the repairs, what they touch, and
     /// every criterion of the epic's end.
     #[test]

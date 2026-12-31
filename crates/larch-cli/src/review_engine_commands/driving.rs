@@ -12,6 +12,7 @@ use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
     OrderedJson,
     implement_epic::{cost::prices::PriceTable, panel_answer::Fault},
+    read_optional_text,
     review_engine::{
         call::{CallId, Duty},
         conversation::{
@@ -289,6 +290,17 @@ pub fn attempted(dir: &Path, call: &CallId) -> Result<Vec<CallId>, String> {
     Ok(kept.map_or_default(|kept| kept.attempted(call)))
 }
 
+/// Whether the work of `call` has an answer in the conversation in `dir`, by
+/// whomever.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn answered(dir: &Path, call: &CallId) -> Result<bool, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    let known = kept.and_then(|kept| kept.known(call));
+    Ok(matches!(known, Some(Next::Answered(_))))
+}
+
 /// The conversation and where it is kept.
 struct Kept<'a> {
     dir: &'a Path,
@@ -521,7 +533,7 @@ pub(super) fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Opti
 
 /// The record at `path`, whichever it is.
 pub fn written<T: Record>(path: &Path) -> Result<Option<T>, String> {
-    let Some(text) = text(path)? else {
+    let Some(text) = read_optional_text(path)? else {
         return Ok(None);
     };
     let name = path.display().to_string();

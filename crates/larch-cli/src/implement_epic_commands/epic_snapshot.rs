@@ -20,7 +20,7 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{MAP, TO_JUDGE, judged_map},
+    grand::{MAP, TO_JUDGE, as_read, judged_map},
 };
 use clap::Args;
 use larch_core::{
@@ -281,6 +281,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let map: Map = kept(&dir.join(MAP), &at, &moves)?
             .ok_or_else(|| format!("cycle {cycle} has no map"))?;
         map.check(&snapshot, &id)?;
+        as_read(&dir, &map)?;
         let blocked = map.ledger.summary().blocked;
         if blocked != 0 {
             return Err(format!(
@@ -1088,6 +1089,7 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
     let map = judged_map(&text, &snapshot, &id, &dir.join(TREES))
         .map_err(|why| format!("{name}: {}", bounded(&why)))?;
+    as_read(&dir, &map)?;
     let text = record::write(&map)?;
     write_atomic(&dir.join(MAP), &text)?;
     let mut lines: Vec<String> = map

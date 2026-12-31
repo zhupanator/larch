@@ -34,6 +34,7 @@ use larch_core::{
         discussion::{Discussion, Seat},
         ledger::Status,
         left::Gap,
+        localizing::project_in,
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
         sorting::{Material, PART_TOKENS},
@@ -111,6 +112,8 @@ pub struct Discovering<'a> {
     pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
     pub map: &'a Map,
+    /// What the files of the material are, for a reviewer's brief.
+    pub scope: &'a str,
     /// What every reviewer reads: see [`material`].
     pub material: &'a [(String, String)],
     /// The sorted claims of the review's earlier rounds, of every cycle.
@@ -207,7 +210,7 @@ impl Review<'_> {
             Ok(found) => found,
             Err(stand) => return Ok(stand),
         };
-        let sorted = match self.sorted(&found, &material, calls)? {
+        let sorted = match self.sorted(&found, material.clone(), calls)? {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(stand),
         };
@@ -305,7 +308,7 @@ impl Review<'_> {
             Unit::Epic { cycle } => cycle,
             _ => 0,
         };
-        let round = format!("round-{}", place.round);
+        let round = round_dir(place.round);
         self.folder.join(format!("cycle-{cycle}")).join(round)
     }
 
@@ -345,15 +348,7 @@ impl Review<'_> {
         if let Some(map) = &map {
             map.check(self.snapshot, self.id)?;
             nothing_blocked(map)?;
-            let read = load::<Map>(&self.cycle(), READ_MAP, &self.snapshot.place)?;
-            if read.is_some_and(|read| read != *map) {
-                let [now, read] = [MAP, READ_MAP].map(|it| self.cycle().join(it));
-                return Err(format!(
-                    "{} is not the map that the cycle's reviewers read: put {} back in its place",
-                    now.display(),
-                    read.display()
-                ));
-            }
+            as_read(&self.cycle(), map)?;
         }
         Ok(map)
     }
@@ -361,8 +356,15 @@ impl Review<'_> {
     /// Keep the map that the cycle's reviewers read from now on: their answers are
     /// about no other.
     fn hold_map(&self, map: &Map) -> Result<(), String> {
-        if self.cycle().join(READ_MAP).exists() {
+        let read = self.cycle().join(READ_MAP);
+        if read.exists() {
             return Ok(());
+        }
+        if self.cycle().join(round_dir(1)).exists() {
+            return Err(format!(
+                "{} is gone, and nothing else says which map the cycle's reviewers read",
+                read.display()
+            ));
         }
         save(&self.cycle(), READ_MAP, map)
     }
@@ -509,6 +511,7 @@ impl Review<'_> {
             snapshot: self.snapshot,
             id: self.id,
             map,
+            scope: SCOPE,
             material,
             earlier,
             keeper: self.keeper,
@@ -558,7 +561,7 @@ impl Review<'_> {
     fn sorted(
         &self,
         found: &Inventory,
-        material: &[(String, String)],
+        material: Vec<(String, String)>,
         calls: &Calls<'_>,
     ) -> Result<Result<Inventory, Stand>, String> {
         let dir = self.dir();
@@ -567,6 +570,7 @@ impl Review<'_> {
         let spec = spec(self.snapshot);
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees()?;
+        let material = judges(self.snapshot, material);
         let asked = sorting::Asked {
             dir: &dir,
             conversation: &conversation,
@@ -576,8 +580,8 @@ impl Review<'_> {
             holds: calls.holds,
             ledger: calls.ledger,
             material: &Material {
-                scope: SCOPE,
-                files: material,
+                scope: JUDGES_SCOPE,
+                files: &material,
                 spec: &spec,
             },
             lines: &|name| lines(&trees, name),
@@ -683,6 +687,16 @@ impl Review<'_> {
         } else {
             Duty::Discuss
         };
+        let mut batch = Vec::new();
+        for role in others {
+            let conversation = self.keeper.conversation(role, &whole);
+            batch.extend(held.owed(role, &conversation, &whole)?);
+        }
+        if !batch.is_empty()
+            && let Some(why) = (calls.begin)(&batch)?
+        {
+            return Ok(Some(Held::Refused(why)));
+        }
         let ends = at_once(others, |role| {
             let own = (calls.runs_on)(self.panel.reviewer(role)?);
             let stand_in = self.panel.substitute(role).map(calls.runs_on);
@@ -755,6 +769,29 @@ pub fn judged_map(
     Ok(map)
 }
 
+/// Refuse `map` as that of the cycle in `dir` when the cycle's reviewers read
+/// another one: their answers are about that.
+///
+/// # Errors
+/// That refusal, and a copy that can't be read.
+pub fn as_read(dir: &Path, map: &Map) -> Result<(), String> {
+    match written::<Map>(&dir.join(READ_MAP))? {
+        Some(read) if read != *map => {
+            let [now, read] = [MAP, READ_MAP].map(|it| dir.join(it));
+            Err(format!(
+                "{} is not the map that the cycle's reviewers read: that is {}, and only it counts",
+                now.display(),
+                read.display()
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn round_dir(round: u8) -> String {
+    format!("round-{round}")
+}
+
 /// The most lines of the file `name`. Below a tree's name it is a file of that
 /// tree alone, and otherwise of any.
 fn lines(trees: &[(String, Trees)], name: &str) -> Result<usize, String> {
@@ -764,6 +801,10 @@ fn lines(trees: &[(String, Trees)], name: &str) -> Result<usize, String> {
         if let Some(path) = own.and_then(|(_, rest)| rest.strip_prefix('/')) {
             return files.exactly(path);
         }
+    }
+    if name.split('/').any(|it| project_in(it).is_some()) {
+        // It names a tree that was not frozen.
+        return Ok(0);
     }
     let mut all = trees.iter().map(|(_, files)| files.lines(name));
     all.try_fold(0, |most, one| Ok(most.max(one?)))
@@ -783,13 +824,56 @@ fn nothing_blocked(map: &Map) -> Result<(), String> {
     ))
 }
 
-/// What the files of [`material`] are, for a reviewer's brief.
-pub const SCOPE: &str = "The subject is a whole epic as it stands after all its children landed. \
+/// [`SCOPE`] with what the handed-on items are.
+macro_rules! scope {
+    ($carried:literal) => {
+        concat!(
+            "The subject is a whole epic as it stands after all its children landed. \
 `epic/sources/` has the texts that its requirements come from, frozen: the epic, its children and what \
 they name. `epic/map.json` has the ledger of the obligations with their evidence, the interfaces, the \
-carried items and the areas. `epic/carried.json` has what the children's reviews and the last cycle \
-handed on, whole: last repairs that nobody checked, disagreements, serious defects that are open and \
-gaps. `epic/changes.md` names each PR with the tree and the commits of its change.";
+carried items and the areas. ",
+            $carried,
+            " `epic/changes.md` names each PR with the tree and the commits of its change."
+        )
+    };
+}
+
+/// What the files of [`material`] are, for a reviewer's brief.
+const SCOPE: &str = scope!(
+    "`epic/carried.json` has what the children's reviews and the last cycle handed on, whole: last \
+repairs that nobody checked, disagreements, serious defects that are open and gaps."
+);
+
+/// The same for the judge, who may know no earlier judgment.
+const JUDGES_SCOPE: &str = scope!(
+    "`epic/carried.md` has the facts and the evidence of what the children's reviews and the last \
+cycle handed on. None of it is settled for you."
+);
+
+/// `material` for the judge: of what was handed on it has the facts alone, by
+/// [`Handed::facts`]. An item's id tells how it was judged and by whom, so the
+/// items have numbers here.
+///
+/// [`Handed::facts`]: larch_core::implement_epic::epic_snapshot::Handed::facts
+fn judges(snapshot: &Snapshot, mut material: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut handed = String::from("# Handed on\n");
+    for (number, one) in (1..).zip(&snapshot.gathered.carried) {
+        let from = one.step.as_deref().unwrap_or("the last cycle");
+        let _ = writeln!(handed, "\n## carried-{number}, from {from}\n");
+        for fact in one.what.facts() {
+            let _ = writeln!(handed, "- {}", fact.replace('\n', "\n  "));
+        }
+        for (_, text) in material
+            .iter_mut()
+            .filter(|(name, _)| name == "epic/map.json")
+        {
+            *text = text.replace(&format!("\"{}\"", one.id), &format!("\"carried-{number}\""));
+        }
+    }
+    material.retain(|(name, _)| name != "epic/carried.json");
+    material.push(("epic/carried.md".to_owned(), handed));
+    material
+}
 
 /// What every reviewer of the epic reads: paths beside its brief, and texts.
 ///

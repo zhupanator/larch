@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod review_engine_grand_tests {
     use super::super::{
-        driving::{Brought, Ledger, Out},
+        driving::{Brought, Ledger, Out, written},
         grand::{
             Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
         },
@@ -27,6 +27,7 @@ mod review_engine_grand_tests {
             conversation::{Launched, Ran, RunsOn, Spent},
             evidence::Findings,
             ledger::{Answer, At, Covered, Excluded, Kind as Why, Status},
+            left::Gap,
             panel::{Panel, Reviewer},
             record::write,
             searching::{Material, collect},
@@ -369,7 +370,7 @@ mod review_engine_grand_tests {
             place: given.place,
             finders,
             material: &Material {
-                scope: "The epic.",
+                scope: given.scope,
                 files: given.material,
                 rules: &[],
                 rule_lists: "",
@@ -537,7 +538,8 @@ mod review_engine_grand_tests {
             let answer = positions(&request, &wants("driver"));
             epic.answer(name, &answer).expect("a position");
         }
-        assert_eq!(*epic.batches.lock().expect("batches"), [1; 6]);
+        // The search, the judge, and both negotiators at once in each exchange.
+        assert_eq!(*epic.batches.lock().expect("batches"), [1, 1, 2, 2]);
         assert_eq!(epic.launched().len(), 6);
 
         let stand = epic
@@ -709,6 +711,109 @@ mod review_engine_grand_tests {
         let why = epic.goes((&[], ledger()), &held, &nobody);
         let why = why.expect_err("another map");
         assert!(why.contains("is not the map that"), "{why}");
+    }
+
+    /// Without the copy nobody knows what the saved answers are about.
+    #[test]
+    fn a_missing_copy_of_the_map_is_refused_once_reviewers_read_it() {
+        let epic = Epic::mapped();
+        let held = |_: &Discovering<'_>| Ok(Discovered::Held(Held::Stopped));
+        epic.goes((&[], ledger()), &held, &nobody).expect("a stand");
+        let copy = epic.folder.path().join("cycle-1/map-read.json");
+        fs::remove_file(copy).expect("removed");
+        let why = epic.goes((&[], ledger()), &held, &nobody);
+        let why = why.expect_err("no copy");
+        assert!(why.contains("map-read.json is gone"), "{why}");
+    }
+
+    /// The judge reads the facts of what was handed on, and no earlier judgment.
+    #[test]
+    fn the_judge_knows_no_earlier_judgment() {
+        let mut epic = Epic::new();
+        epic.snapshot.gathered.carried = vec![Carried {
+            id: ItemId::new("s1.gap.child-generic.whole").expect("id"),
+            step: Some("s1".to_owned()),
+            what: Handed::Gap(Gap {
+                reviewer: party("child-generic"),
+                assignment: assignment("whole"),
+                what: Some(Obligation::Interface("run".to_owned())),
+                why: "it was out".to_owned(),
+            }),
+        }];
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        let map = epic.judged(Status::Satisfied);
+        let mut map: Judged = serde_json::from_str(&map).expect("judged");
+        for about in map.about.values_mut() {
+            *about = Answer::None("it is about nothing here".to_owned());
+        }
+        let map = serde_json::to_string(&map).expect("judged");
+        epic.answer("map", &map).expect("the map");
+        let says = |call: &CallId, stage: &Path| {
+            let read = |name: &str| fs::read_to_string(stage.join("epic").join(name));
+            if call.duty == Duty::Search {
+                let whole = read("carried.json").expect("whole");
+                assert!(whole.contains("child-generic"), "{whole}");
+                return finds(stage, true);
+            }
+            assert!(read("carried.json").is_err());
+            let facts = read("carried.md").expect("facts");
+            assert!(
+                facts.contains("the interface run was not examined"),
+                "{facts}"
+            );
+            let map = read("map.json").expect("map");
+            assert!(map.contains("\"carried-1\""), "{map}");
+            for text in [facts, map] {
+                assert!(!text.contains("child-generic"), "{text}");
+            }
+            brought(
+                Ran::Answered,
+                "B001 | DISCARD | minor | a rerun gets past it".to_owned(),
+            )
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
+    }
+
+    /// Two negotiators that start together are let begin together, so a refusal
+    /// leaves neither of them out.
+    #[test]
+    fn refused_negotiators_are_not_launched() {
+        let epic = Epic::mapped();
+        let calls = Calls {
+            runs_on: &runs_on,
+            holds: &|_| Ok(true),
+            ledger: ledger(),
+            lost: &[],
+            begin: &|batch| {
+                let discussed = batch.iter().any(|it| it.duty == Duty::Position);
+                assert!(!discussed || batch.len() == 2, "{batch:?}");
+                Ok(discussed.then(|| "the tripwire".to_owned()))
+            },
+            launch: &|call, _, stage| {
+                Ok(match call.duty {
+                    Duty::Search => finds(stage, true),
+                    Duty::Sort => brought(
+                        Ran::Answered,
+                        "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
+                    ),
+                    _ => panic!("{call}"),
+                })
+            },
+        };
+        let stand = epic.with(|review| review.go_on(&calls, &alone, &|_| Ok(())));
+        let refused = Stand::Held(Held::Refused("the tripwire".to_owned()));
+        assert_eq!(stand, Ok(refused));
+    }
+
+    /// What isn't a regular file is no record, and isn't waited for.
+    #[test]
+    fn a_device_is_no_record() {
+        let why = written::<Map>(Path::new("/dev/null")).expect_err("a device");
+        assert!(why.contains("not a regular file"), "{why}");
     }
 
     /// A cycle reads the one before it after the epic's project got another name:

@@ -7,7 +7,7 @@ mod review_engine_sorting_tests {
         panel::Panel,
         record::{RecordRef, write},
         sorting::{
-            Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
+            Ground, Judged, Material, Plan, call, join_files, part_files, places, plan, read_join,
             read_part, tokens,
         },
         subject::{
@@ -154,6 +154,28 @@ mod review_engine_sorting_tests {
         }
         let first = part_files(&inventory, &[id(1)], &material, None);
         assert!(!first[0].1.contains("Your last answer"));
+    }
+
+    /// A path is taken whole or not at all: its end can be another tree's file.
+    #[test]
+    fn a_place_is_the_whole_path() {
+        for (text, there) in [
+            (
+                "a~app@main/src/[id]/page.tsx:40",
+                "a~app@main/src/[id]/page.tsx",
+            ),
+            (
+                "(src/[...all]/(shop)/a-b.ts:40)",
+                "src/[...all]/(shop)/a-b.ts",
+            ),
+            ("[src/a.rs:40](x)", "src/a.rs"),
+            ("see ./Makefile:40", "Makefile"),
+        ] {
+            assert_eq!(places(text).collect::<Vec<_>>(), [(there, 40)], "{text}");
+        }
+        for text in ["a~app@main/$id/page.tsx:40", "a~app@main/[a b]/page.tsx:40"] {
+            assert_eq!(places(text).count(), 0, "{text}");
+        }
     }
 
     fn read(count: usize, answer: &str) -> Result<Vec<Line>, String> {

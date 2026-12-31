@@ -6,8 +6,8 @@
 //! a stopped one ended, and no decision on record is asked for again.
 
 use super::driving::{
-    Brought, CONVERSATION, Ended, Ledger, Out, Work, attempted, counting, drive, keep, load, miss,
-    missed, save,
+    Brought, CONVERSATION, Ended, Ledger, Out, Work, answered, attempted, counting, drive, keep,
+    load, miss, missed, save,
 };
 use crate::{implement_epic_commands::programs::handed_on, run_and_debug_commands::review::held};
 use larch_adapters::GixRepository;
@@ -96,12 +96,34 @@ pub enum Sorted {
     Uncertain(Vec<Launched>),
 }
 
-/// Let the calls of a batch begin, those that are answered already included:
-/// the caller prices what has ended, and records them before the first launch.
-/// It gives why none may start. A call is named by who really answers and by its
-/// part, at its first attempt. Roles that answer at the same time ask at the same
-/// time.
+/// Let the calls of a batch begin, all that start together: the caller prices what
+/// has ended, and records them before the first launch. It gives why none may
+/// start. A call is named by who is to answer and by its part, at its first
+/// attempt. A stand-in that takes over is a batch of its own, and several may ask
+/// at the same time.
 pub type Begin<'a> = dyn Fn(&[CallId]) -> Result<Option<String>, String> + Sync + 'a;
+
+/// [`Begin`] for those of `calls` that have no answer yet in their conversation.
+fn begun(
+    asked: &Asked<'_>,
+    begin: Option<&Begin<'_>>,
+    calls: &[CallId],
+) -> Result<Option<String>, String> {
+    let Some(begin) = begin else {
+        return Ok(None);
+    };
+    let mut left = Vec::new();
+    for call in calls {
+        if !answered(&(asked.conversation)(&call.assignment), call)? {
+            left.push(call.clone());
+        }
+    }
+    if left.is_empty() {
+        Ok(None)
+    } else {
+        begin(&left)
+    }
+}
 
 /// Runs one call, by whom it is, in the directory of its files. Several run at
 /// the same time.
@@ -147,7 +169,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
         .collect::<Result<_, _>>()?;
     // What is only read again calls nobody.
     let begin = asked.begin.filter(|_| launch.is_some());
-    if let Some(why) = begin.map_or(Ok(None), |begin| begin(&calls))? {
+    if let Some(why) = begun(asked, begin, &calls)? {
         return Ok(Sorted::Refused(why));
     }
     let work: Vec<(&CallId, &Vec<_>)> = calls.iter().zip(&plan.parts).collect();
@@ -172,7 +194,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     } else {
         let last = call(&inventory.place, &own, Duty::Join, 1)?;
         let only = std::slice::from_ref(&last);
-        if let Some(why) = begin.map_or(Ok(None), |begin| begin(only))? {
+        if let Some(why) = begun(asked, begin, only)? {
             return Ok(Sorted::Refused(why));
         }
         let bound = bound(&plan, &open)?;
@@ -452,6 +474,12 @@ fn ask<T>(
             Some(_) => (asked.runs_on)(reviewer),
             None => Err(Out::Unavailable("nobody is called again".to_owned())),
         };
+        if call.stands_for.is_some()
+            && runs_on.is_ok()
+            && let Some(why) = begun(asked, asked.begin, std::slice::from_ref(&call))?
+        {
+            return Ok(End::Halted(Sorted::Refused(why)));
+        }
         let ended = counting(asked.lost, |lost| {
             let work = Work {
                 dir: &dir,

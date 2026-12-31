@@ -7,7 +7,9 @@
 //! records always give the same next step, so a stopped discussion goes on
 //! where it was.
 
-use super::driving::{Brought, Ended, Launcher, Ledger, Out, Work, drive, keep, load, save, text};
+use super::driving::{
+    Brought, Ended, Launcher, Ledger, Out, Work, answered, drive, keep, load, save, text,
+};
 use super::{
     keeping::{restored, untaken},
     sorting::Begin,
@@ -94,9 +96,14 @@ pub struct Negotiator<'a> {
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
     /// one that [`Negotiated::Uncertain`] named.
     pub lost: Option<&'a Launched>,
-    /// Asked before the calls of the parts that are left, and again when a
-    /// stand-in takes over.
+    /// Asked when a stand-in takes over, for the parts that are left. The caller
+    /// asks for the first batch, of every negotiator: see [`Held::owed`].
     pub begin: Option<&'a Begin<'a>>,
+}
+
+/// The file with why the stand-in of `role` has taken over.
+fn left_file(role: &Party) -> String {
+    format!("stand-in-for-{role}.txt")
 }
 
 pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
@@ -350,7 +357,7 @@ impl<'a> Held<'a> {
         let table = Table::new(&self.discussion, self.inventory, &shown)?;
         // Why its stand-in has taken over, for the rest of the discussion. What
         // the program printed stays in that file: the record is posted.
-        let left = format!("stand-in-for-{}.txt", seat.role);
+        let left = left_file(&seat.role);
         let taken_over = || StandsFor {
             role: seat.role.clone(),
             why: "it gave no answer".to_owned(),
@@ -359,7 +366,7 @@ impl<'a> Held<'a> {
         let mut out = (why.is_some() || stood_in(&shown, &seat.role)).then(taken_over);
         let mut taken: Vec<Positions> = Vec::new();
         let requests = table.requests(with.role, exchange)?;
-        let mut begun: Option<Party> = None;
+        let mut replaced = false;
         for (at, request) in requests.iter().enumerate() {
             loop {
                 let (by, runs_on) = match (&out, stand_in) {
@@ -370,14 +377,14 @@ impl<'a> Held<'a> {
                     }
                 };
                 let stands_for = out.as_ref().map(|it| &it.role);
-                let call_of = |request| self.call(exchange, (by, stands_for), with, request);
+                let call_of =
+                    |request| self.call(exchange, (by, stands_for), with.assignment, request);
                 let call = call_of(request);
-                if let Some(begin) = with.begin.filter(|_| begun.as_ref() != Some(by)) {
+                if let Some(begin) = with.begin.filter(|_| std::mem::take(&mut replaced)) {
                     let left: Vec<CallId> = requests[at..].iter().map(call_of).collect();
                     if let Some(why) = begin(&left)? {
                         return Ok(Negotiated::Refused(why));
                     }
-                    begun = Some(by.clone());
                 }
                 let bound = Digest::of(&request.text);
                 let work = Work {
@@ -423,6 +430,7 @@ impl<'a> Held<'a> {
                         keep(self.dir, &left, gone.as_bytes())?;
                         why = Some(gone);
                         out = Some(taken_over());
+                        replaced = true;
                     }
                     Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => {
                         return Ok(Negotiated::Nobody(why));
@@ -440,19 +448,55 @@ impl<'a> Held<'a> {
         Ok(Negotiated::Answered)
     }
 
+    /// The calls that `role` still owes an answer to now, by whoever has its part,
+    /// in its conversation in the directory `conversation`.
+    ///
+    /// # Errors
+    /// A record that can't be read.
+    pub fn owed(
+        &self,
+        role: &Party,
+        conversation: &Path,
+        assignment: &Assignment,
+    ) -> Result<Vec<CallId>, String> {
+        let given = self.given()?;
+        let table = Table::new(&self.discussion, self.inventory, &given)?;
+        let exchange = match self.exchange(&table)? {
+            Some(exchange) if !table.owed(role, exchange)?.is_empty() => exchange,
+            _ => return Ok(Vec::new()),
+        };
+        let shown = earlier(&given, exchange);
+        let table = Table::new(&self.discussion, self.inventory, &shown)?;
+        let gone = text(&self.dir.join(left_file(role)))?.is_some() || stood_in(&shown, role);
+        let mut seats = self.discussion.others.iter();
+        let stand_in = seats.find(|it| it.role == *role);
+        let stand_in = stand_in.and_then(|seat| seat.stand_in.as_ref());
+        let who = stand_in
+            .filter(|_| gone)
+            .map_or((role, None), |stand_in| (stand_in, Some(role)));
+        let mut owed = Vec::new();
+        for request in table.requests(role, exchange)? {
+            let call = self.call(exchange, who, assignment, &request);
+            if !answered(conversation, &call)? {
+                owed.push(call);
+            }
+        }
+        Ok(owed)
+    }
+
     /// The first attempt of `by`, itself or for another, at `request`.
     fn call(
         &self,
         exchange: u8,
         (by, stands_for): (&Party, Option<&Party>),
-        with: &Negotiator<'_>,
+        assignment: &Assignment,
         request: &Request,
     ) -> CallId {
         CallId {
             place: self.discussion.place.clone(),
             reviewer: by.clone(),
             stands_for: stands_for.cloned(),
-            assignment: with.assignment.clone(),
+            assignment: assignment.clone(),
             duty: if exchange == 1 {
                 Duty::Position
             } else {

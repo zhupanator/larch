@@ -163,6 +163,30 @@ pub async fn since(
     })
 }
 
+/// Whether a PR's own change is the same at `now` as at `before`, on another
+/// commit of the target. That is proven when the head moved in the target's
+/// files alone, and the PR changes none of those.
+///
+/// # Errors
+/// As [`since`].
+pub async fn equivalent(
+    clone: &ReviewClone<'_>,
+    (before, now): (&Revision, &Revision),
+) -> Result<bool, String> {
+    let theirs = changed(clone, before.base.as_str(), now.base.as_str()).await?;
+    let moved = changed(clone, before.head.as_str(), now.head.as_str()).await?;
+    if !moved.is_subset(&theirs) {
+        return Ok(false);
+    }
+    for it in [before, now] {
+        let own = changed(clone, it.base.as_str(), it.head.as_str()).await?;
+        if !own.is_disjoint(&theirs) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The files that differ between two commits.
 async fn changed(
     clone: &ReviewClone<'_>,

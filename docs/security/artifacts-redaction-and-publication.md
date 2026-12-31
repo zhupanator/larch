@@ -855,7 +855,8 @@ clone is judged and saved is in [Clones](../implement-epic.md#clones).
 
 Only a step's public round files are posted on its PR (#9786): findings,
 triages, threads, votes, outages, answers, decisions, marks, reviewers'
-sessions, Codex totals and a round's inputs. Each is told by its exact name and
+sessions, Codex totals, a round's inputs and, under protocol 3, what a review
+left. Each is told by its exact name and
 checked for what its kind must hold, on every path that posts one, by the
 step's other files where they tell. The file, and every file that shows where it
 goes, is read only when it is a regular file directly in the step directory, so

@@ -18,6 +18,7 @@ use super::{
     staging::{is_full_id, unstaged_fault, unstaged_file},
     table::is_change_ref,
 };
+use crate::review_engine::remainder;
 use std::collections::BTreeSet;
 
 /// A public round file, told by its name alone, with its round.
@@ -42,6 +43,8 @@ pub enum Kind {
     Session,
     /// A Codex thread's total.
     Usage(u32),
+    /// What the review of a child of protocol 3 left after its last round.
+    Remainder(u32),
     /// A round's record, or an addition to it.
     Inputs(u32),
     /// What became of a round's new findings, or one call that sorted them.
@@ -116,6 +119,8 @@ impl Kind {
                 }
                 Self::Inputs(number(n)?)
             }
+            ["review", "remainder", n] => Self::Remainder(number(n)?),
+            ["review", "remainder", n, part] if number(part)? > 1 => Self::Remainder(number(n)?),
             ["sort", n] => Self::Sort(number(n)?),
             ["sort", n, by, attempt] => {
                 let call = (Cli::parse(by)?, attempt.parse().ok()?);
@@ -144,15 +149,17 @@ impl Kind {
             Self::Session => "reviewer session",
             Self::Usage(_) => "Codex total",
             Self::Inputs(_) => "round's inputs",
+            Self::Remainder(_) => "record of what the review left",
             Self::Sort(_) => "record of sorted findings",
         }
     }
 
-    /// The round it is of; `None` for a session, which is the step's.
+    /// The round it is of; `None` for a session and for what a review left, which
+    /// are the step's.
     #[must_use]
     pub const fn round(self) -> Option<u32> {
         match self {
-            Self::Session => None,
+            Self::Session | Self::Remainder(_) => None,
             Self::Findings(n)
             | Self::Reviewer(n, _)
             | Self::Triage(n)
@@ -260,6 +267,7 @@ pub fn in_form(name: &str, text: &str) -> bool {
         Kind::Session => session_in_form(text),
         Kind::Usage(_) => total_named(name, text),
         Kind::Inputs(_) => true,
+        Kind::Remainder(_) => remainder::in_form(text),
         Kind::Sort(_) => record::in_form(text),
     })
 }
@@ -338,6 +346,10 @@ pub fn check(
         }),
         Kind::Exhausted(round) => reviewed::exhausted_of(text)
             .is_some_and(|of| checks::exhausted(of, round, files).is_ok()),
+        Kind::Remainder(round) => {
+            let file = |name: &str| files.get(name).cloned();
+            remainder::is_of((step, prs), (name, round), text, &file)
+        }
         Kind::Inputs(_) => inputs::fault(step, name, text, files).is_none(),
         Kind::Sort(round) => record::bears_out(files, round, name),
         Kind::Reviewer(round, cli) => return answer_fits(step, name, text, (round, cli), files),

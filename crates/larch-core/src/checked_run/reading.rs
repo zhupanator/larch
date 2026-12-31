@@ -653,12 +653,12 @@ impl Reader {
         if self.kind == CheckKind::Make && !self.rust_check {
             return true;
         }
+        // The failures of a suite count at its end, which this one never came to.
+        let failed = self.reading.failures > 0
+            || (self.suite.as_ref()).is_some_and(|suite| suite.failing || suite.counts.failed > 0);
         let nothing_ran = self.reading.tests.is_some_and(|tests| tests.passed == 0)
             || self.reading.hooks.is_some_and(|hooks| hooks.passed == 0);
-        self.reading.unknown.is_some()
-            && self.contradiction.is_none()
-            && self.reading.failures == 0
-            && !nothing_ran
+        self.reading.unknown.is_some() && self.contradiction.is_none() && !failed && !nothing_ran
     }
 
     fn verdict(&self) -> (Verdict, String) {

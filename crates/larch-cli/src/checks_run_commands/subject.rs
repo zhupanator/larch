@@ -13,19 +13,22 @@ use sha2::{Digest as _, Sha256};
 use std::{
     env,
     ffi::OsString,
-    fs,
+    fs, io,
     os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
     path::{Path, PathBuf},
 };
 
-/// What a check gets of the environment that changes no result: a session's
-/// sockets and terminal, its turn in the queue, and where the build output goes.
-const NO_SETTINGS: [ChildEnvironment; 5] = [
+/// What a check gets of the environment that changes no result: its turn in the
+/// queue, and where the build output goes.
+const NO_SETTINGS: [ChildEnvironment; 2] =
+    [ChildEnvironment::Asap, ChildEnvironment::CargoTargetDir];
+
+/// A session's own sockets and terminal. Each session has others, so only
+/// whether there is one counts.
+const OF_A_SESSION: [ChildEnvironment; 3] = [
     ChildEnvironment::SshAuthSock,
     ChildEnvironment::SshAgentPid,
     ChildEnvironment::GpgTty,
-    ChildEnvironment::Asap,
-    ChildEnvironment::CargoTargetDir,
 ];
 
 /// The commit checked out.
@@ -78,7 +81,7 @@ pub fn of_commit(
             .to_str()
             .ok_or("the directory's name isn't UTF-8")?
             .to_owned(),
-        tools: tools(&repo_root.join(directory)),
+        tools: tools(repo_root)?,
         base: base(repository, commit, words)?,
     })
 }
@@ -134,10 +137,10 @@ fn base(
 
 /// A digest of the files on `PATH`, the programs and libraries of the Rust
 /// toolchains, the settings of Cargo, rustup and Git, and the environment of a
-/// check in `directory`. A tool goes by size and time of change, so an update of
-/// any makes another digest. A setting goes by its text, so that a successor's
-/// clone with equal ones has the same.
-fn tools(directory: &Path) -> String {
+/// check. A tool goes by size and time of change, so an update of any makes
+/// another digest. A setting goes by its place, from which it may name programs,
+/// and its text. Those in the checkout at `repo_root` are part of its tree.
+fn tools(repo_root: &Path) -> Result<String, String> {
     let mut digest = Sha256::new();
     digest.update(env!("CARGO_PKG_VERSION"));
     let environment = ChildEnvironment::production()
@@ -147,12 +150,13 @@ fn tools(directory: &Path) -> String {
         add(&mut digest, key.name().as_bytes());
         // One that is set to nothing isn't one that is absent.
         match env::var_os(key.name()) {
+            Some(_) if OF_A_SESSION.contains(&key) => digest.update([1]),
             Some(value) => add(&mut digest, value.as_bytes()),
             None => digest.update([0xff]),
         }
     }
     for entry in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-        add_directory(&mut digest, &entry);
+        add_directory(&mut digest, &entry, false);
     }
     let home = env::var_os("HOME").map_or_default(PathBuf::from);
     let place =
@@ -162,11 +166,11 @@ fn tools(directory: &Path) -> String {
     for toolchain in names(&toolchains) {
         // A linked toolchain can be rebuilt in its place.
         for part in ["bin", "lib"] {
-            add_directory(&mut digest, &toolchains.join(&toolchain).join(part));
+            add_directory(&mut digest, &toolchains.join(&toolchain).join(part), true);
         }
     }
     let cargo = place("CARGO_HOME", ".cargo");
-    let above = directory.ancestors().flat_map(|above| {
+    let above = repo_root.ancestors().skip(1).flat_map(|above| {
         [
             ".cargo/config.toml",
             ".cargo/config",
@@ -182,12 +186,31 @@ fn tools(directory: &Path) -> String {
         home.join(".gitconfig"),
         place("XDG_CONFIG_HOME", ".config").join("git/config"),
     ]) {
-        if let Ok(text) = fs::read(&file) {
-            add(&mut digest, file.file_name().unwrap_or_default().as_bytes());
+        if let Some(text) =
+            setting(&file).map_err(|error| format!("{}: {error}", file.display()))?
+        {
+            add(&mut digest, file.as_os_str().as_bytes());
             add(&mut digest, &text);
         }
     }
-    hex_lower(&digest.finalize())
+    Ok(hex_lower(&digest.finalize()))
+}
+
+/// The text of a settings file, or `None` when there is none.
+fn setting(file: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::metadata(file) {
+        Ok(data) if data.is_file() => fs::read(file).map(Some),
+        Ok(_) => Err(io::Error::other("it is no regular file")),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn add(digest: &mut Sha256, bytes: &[u8]) {
@@ -207,11 +230,16 @@ fn names(directory: &Path) -> Vec<OsString> {
     names
 }
 
-/// The files in `directory`, each by its size and its last change.
-fn add_directory(digest: &mut Sha256, directory: &Path) {
+/// The files in `directory`, and below it when `deep`, each by its size and its
+/// last change.
+fn add_directory(digest: &mut Sha256, directory: &Path, deep: bool) {
     for name in names(directory) {
         let path = directory.join(name);
         add(digest, path.as_os_str().as_bytes());
+        if deep && fs::symlink_metadata(&path).is_ok_and(|data| data.is_dir()) {
+            add_directory(digest, &path, deep);
+            continue;
+        }
         if let Ok(data) = fs::metadata(&path)
             && data.is_file()
         {

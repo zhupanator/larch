@@ -10,6 +10,7 @@ use clap::Args;
 use larch_core::{
     RepositoryRead as _, Revision,
     checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
+    redact_secrets,
     review_engine::checks::{Demanded, Launch, may_be_vouched, owed as answer},
 };
 use serde::{Deserialize, Serialize};
@@ -116,7 +117,12 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
         shown.push_str(&redact(line, false)?.0);
         shown.push('\n');
     }
-    Ok((shown, exit))
+    Ok((redact_secrets(&shown).text().to_owned(), exit))
+}
+
+/// `line` with every kind of secret redacted.
+fn without_secret(line: &str) -> Result<String, String> {
+    Ok(redact_secrets(&redact(line, false)?.0).text().to_owned())
 }
 
 /// Every check started in `checks`, in order.
@@ -146,7 +152,7 @@ fn word_in(directory: &Path) -> io::Result<Option<String>> {
 }
 
 fn vouched(arguments: &VouchArguments) -> Result<String, String> {
-    let text = told(arguments.text.trim());
+    let text = told(&without_secret(arguments.text.trim())?);
     if text.is_empty() || text.chars().count() > WORD_CHARS {
         return Err(format!("--text takes 1 to {WORD_CHARS} characters"));
     }
@@ -185,7 +191,7 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
     let words = &arguments.words;
     // Every agent of the step reads the words.
     let line = words.join(" ");
-    if line.lines().count() != 1 || redact(&line, false)?.0 != line {
+    if line.lines().count() != 1 || without_secret(&line)? != line {
         return Err("the check's words hold a secret or more than one line".to_owned());
     }
     let place = asked_place(repo_root, arguments.directory.as_deref(), tmpdir)?;

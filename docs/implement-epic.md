@@ -1114,7 +1114,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 The lines of the steps are a pure function of the run's state, made without an API call.
 
-On GitHub, `next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). [Workflow trust and mutations](security/workflow-trust-and-mutations.md#the-claim-on-the-repair-of-a-red-default-branch) says by what a branch is red, also in a repository without larch's workflows. On GitLab it doesn't ask yet. It asks nothing in **drain** mode, under protocol 3 also not after the tripwire or while a lifted approval rule isn't back, nor about a project whose repair this session gave up after two attempts, and what it can't read holds nothing up.
+`next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). [Workflow trust and mutations](security/workflow-trust-and-mutations.md#the-claim-on-the-repair-of-a-red-default-branch) says by what a branch is red, also in a repository without larch's workflows. On GitLab too, by the pipelines of the default branch (#10537). A project whose repair no session can claim, as one that takes no push of the claim's ref, is named once with the reason on standard error, and the run goes on without a claim or a line for it. It asks nothing in **drain** mode, under protocol 3 also not after the tripwire or while a lifted approval rule isn't back, nor about a project whose repair this session gave up after two attempts, and what it can't read holds nothing up.
 
 - A step is **ready** when its `blocked_by` is free (**When a list is free** in [The scheduler](#the-scheduler)), the waiting list doesn't hold it, and it is not running.
 - Up to `AGENTS` (12) steps hold an agent at once, counting the steps this session started. An owner that is landing its step still holds its slot. Past the limit, ready steps wait in table order. A step added with "first" is row 1.
@@ -1125,7 +1125,7 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 
 | Line | Meaning |
 |---|---|
-| `red-main <project> <answer> <issues>` | the project's default branch is red. On `mine`, this session repairs it before the project's next step starts, by one agent that follows `skills/shared/red-main.md`. On `claimed`, `retrying` or `refused`, the run goes on and its merges there wait |
+| `red-main <project> <answer> <issues>` | the project's default branch is red. On `mine`, this session repairs it before the project's next step starts, by one agent that follows `skills/shared/red-main.md`. On `claimed`, `retrying` or `refused`, the run goes on and its merges there wait. On GitLab a `refused` project gets no line, and no merge waits |
 | `land <step>` | agreed, and every `merge_after` step merged or done. Printed until the landing's outcome is recorded; start it once |
 | `start <step> <kind>` | put an agent on it |
 | `review <step>` | resume review at its round with a new owner, after fetching its round files |
@@ -2635,7 +2635,7 @@ The session agent runs it in the background; a landing owner runs it under its f
    - **A head the landing didn't expect** (a previous landing died after an update) is adopted if it makes the same change. Otherwise `conflict`, since someone pushed. If the comparison is impossible, `blocked`.
    - **Keep commits** (note `never rebased` or `commits kept`): always merge the base in, never rebase. Merge with a merge commit only. End `blocked` if the repo doesn't allow merge commits.
    - **What a merge's answer counts for**: only the forge's own evidence ends a merge ([What a merge's answer means](#what-a-merges-answer-means)). An outcome that stays unknown ends `blocked merge outcome unknown <PR>`.
-   - **A red default branch** (GitHub, protocol 2): just before each merge, and before an approval is lifted, larch reads the default branch as `larch red-main` does, and waits up to 10 minutes until it isn't red. Then the landing ends `blocked main is red <project> run <id>`, or `… commit <sha>` in a repository without larch's workflows, where red checks hold a merge only while a session repairs them, or `blocked main can't be read: <why>`, and is started again later. Only `larch red-main land` merges on red.
+   - **A red default branch** (protocol 2): just before each merge, and before an approval is lifted, larch reads the default branch as `larch red-main` does, and waits up to 10 minutes until it isn't red. Then the landing ends `blocked main is red <project> run <id>`, or `… commit <sha>` in a repository without larch's workflows, where red checks hold a merge only while a session repairs them, or `blocked main can't be read: <why>`, and is started again later. Only `larch red-main land` merges on red.
    - **Tries used up**: end `blocked tries <n>` with the last attempt's line. The session agent starts it again later.
 4. Output: on red, the failure lines; one `head <PR> <last head> <merge commit|->` line per PR; then a last line:
 

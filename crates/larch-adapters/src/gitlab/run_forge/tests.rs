@@ -1368,7 +1368,7 @@ pub(super) mod gitlab_run_forge_tests {
         let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
         let project = GitLabProjectPath::parse("g/p").expect("project");
         let pipeline = forge
-            .default_branch_pipeline(&project, SHA, "main")
+            .default_branch_pipeline(&project, SHA, "main", false)
             .await
             .expect("read")
             .expect("the branch's pipeline");

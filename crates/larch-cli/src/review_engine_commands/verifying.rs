@@ -29,7 +29,7 @@ use larch_core::{
         call::{CallId, Duty},
         checked::{Checked, Verdict, together},
         claims::Inventory,
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, PrChange, revisions},
         panel::Panel,
         record::{RecordRef, write},
@@ -135,6 +135,7 @@ impl Several<'_> {
                 panel: self.panel,
                 runs_on: self.calls.runs_on,
                 takes_part: roles,
+                attempts: [ATTEMPTS; 2],
             };
             cover(call, &with, &mut |call, runs_on| {
                 if call.stands_for.is_some()

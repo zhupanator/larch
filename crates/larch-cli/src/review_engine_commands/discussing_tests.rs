@@ -96,6 +96,7 @@ mod review_engine_discussing_tests {
                         record: Digest::of("the search"),
                     }],
                     older: None,
+                    carried: std::collections::BTreeSet::new(),
                 })
                 .collect(),
             known: Vec::new(),

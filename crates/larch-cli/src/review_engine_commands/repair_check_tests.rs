@@ -17,8 +17,8 @@ mod review_engine_repair_check_tests {
             checked::Checked,
             claims::Sorting,
             conversation::{
-                Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply, RunsOn,
-                Spent, Terms,
+                ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply,
+                RunsOn, Spent, Terms,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
@@ -696,6 +696,7 @@ mod review_engine_repair_check_tests {
             dir: &reviewer.path(),
             panel: &panel,
             runs_on: &|_| Ok(runs_on("a")),
+            attempts: [ATTEMPTS; 2],
             takes_part: &[],
         };
         let covered = cover(&call(2, Duty::Check), &with, &mut |id, _| {

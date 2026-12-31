@@ -1,5 +1,5 @@
 #[cfg(test)]
-pub mod review_engine_grand_tests {
+pub(super) mod review_engine_grand_tests {
     use super::super::{
         driving::{Brought, Ledger, Out, written},
         grand::{
@@ -24,13 +24,13 @@ pub mod review_engine_grand_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             claims::{Coverage, Examined},
-            conversation::{Launched, Ran, RunsOn, Spent},
+            conversation::{ATTEMPTS, Launched, Ran, RunsOn, Spent},
             evidence::Findings,
             ledger::{Answer, At, Covered, Excluded, Kind as Why, Status},
             left::Gap,
             panel::{Panel, Reviewer},
             record::write,
-            searching::{Material, collect},
+            searching::{A_CLONE, Material, collect},
             subject::{
                 Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party,
                 Revision, Unit,
@@ -89,7 +89,7 @@ pub mod review_engine_grand_tests {
         pub(in super::super) folder: RunFolder,
         pub(in super::super) snapshot: Snapshot,
         pub(in super::super) id: Digest,
-        unit: Unit,
+        pub(in super::super) unit: Unit,
         pub(in super::super) panel: Panel,
         /// Each call that was launched: who and at what.
         launched: Mutex<Vec<String>>,
@@ -170,7 +170,7 @@ pub mod review_engine_grand_tests {
         }
 
         /// The map that the driver judges, each obligation being `status`.
-        fn judged(&self, status: Status) -> String {
+        pub(in super::super) fn judged(&self, status: Status) -> String {
             let mut judged = Judged::open(&self.snapshot, &self.id);
             let ledger = &mut judged.ledger;
             for entry in &mut ledger.obligations {
@@ -366,6 +366,8 @@ pub mod review_engine_grand_tests {
             .collect();
         assert_eq!((given.calls.begin)(&batch), Ok(None));
         let asked = Asked {
+            attempts: [ATTEMPTS; 2],
+            begin: None,
             keeper: given.keeper,
             place: given.place,
             finders,
@@ -375,6 +377,8 @@ pub mod review_engine_grand_tests {
                 rules: &[],
                 rule_lists: "",
                 revisions: &revisions,
+                holds: A_CLONE,
+                owes: &[],
             },
             panel: given.panel,
             runs_on: given.calls.runs_on,

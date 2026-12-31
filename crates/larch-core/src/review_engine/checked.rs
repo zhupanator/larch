@@ -155,6 +155,7 @@ pub fn together(place: &Place, all: &[Checked], before: &[Inventory]) -> Result<
                 at: &raised.at,
                 text: &raised.text,
                 older: raised.older.as_deref(),
+                carried: std::collections::BTreeSet::new(),
             });
         }
     }

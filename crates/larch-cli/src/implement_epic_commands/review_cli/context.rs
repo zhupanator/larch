@@ -8,10 +8,13 @@
 
 use super::Files;
 use crate::implement_epic_commands::{Run, locks, read_file};
-use larch_core::implement_epic::{
-    forge::{Comment, FailureKind, Issue, RunForge},
-    staging::{REFERRED_MAX, issue_text, issues_named},
-    table::project_of,
+use larch_core::{
+    implement_epic::{
+        forge::{Comment, FailureKind, Issue, RunForge},
+        staging::{REFERRED_MAX, issue_text, issues_named},
+        table::project_of,
+    },
+    without_epic_proposal,
 };
 use std::fmt::Write as _;
 
@@ -48,7 +51,12 @@ async fn read(
         .map_err(|error| format!("cannot read {epic}: {error}"))?;
     let mut files = vec![(
         "epic.md".to_owned(),
-        issue_text(&view.url, &view.title, &view.body, &[]),
+        issue_text(
+            &view.url,
+            &view.title,
+            &without_epic_proposal(&view.body),
+            &[],
+        ),
     )];
 
     let table = run.table()?;
@@ -117,7 +125,7 @@ async fn referred(forge: &dyn RunForge, other: &str) -> Result<Result<String, St
     Ok(Ok(issue_text(
         &issue.url,
         &issue.title,
-        &issue.body,
+        &without_epic_proposal(&issue.body),
         &comments,
     )))
 }

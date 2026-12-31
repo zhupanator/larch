@@ -20,12 +20,13 @@
 
 use super::body::{
     NamedBlockSpan, classify_named_block, compose_named_block, parse_named_block,
-    replace_named_block,
+    replace_named_block, strip_named_block,
 };
 use crate::{
     gitlab::escape_quick_actions,
     text::{balanced_fence_line_indices, split_lines_keep_ends},
 };
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// The named-block marker of the `/epic` proposal block.
@@ -253,6 +254,22 @@ pub fn epic_proposal_block(description: &str) -> Result<Option<String>, &'static
         .map_err(|_| MALFORMED_EPIC_DESCRIPTION)
 }
 
+/// `description` without `/epic`'s record. One whose record is damaged stays whole:
+/// its markers make no one block, or something else than a record is between them.
+#[must_use]
+pub fn without_epic_proposal(description: &str) -> String {
+    let is_record = |inner: &str| {
+        inner.trim().is_empty() || serde_json::from_str::<Map<String, Value>>(inner).is_ok()
+    };
+    match parse_named_block(description, EPIC_PROPOSAL_BLOCK_MARKER) {
+        Ok(Some(inner)) if is_record(&inner) => {
+            strip_named_block(description, EPIC_PROPOSAL_BLOCK_MARKER).ok()
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| description.to_owned())
+}
+
 /// One block a larch writer owns in a description: its name and its
 /// inclusive line span, in [`split_lines_keep_ends`] lines.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -439,5 +456,31 @@ mod tests {
         let appended = with_epic_proposal_block("Goal", "{}").expect("append");
         assert_eq!(appended, format!("Goal\n\n{}", proposal("{}")));
         assert_eq!(epic_proposal_block("Goal"), Ok(None));
+    }
+
+    #[test]
+    fn a_description_is_read_without_its_record_and_whole_when_that_is_damaged() {
+        for record in ["", "{\"leaves\":[1]}"] {
+            let text = format!("Goal.\n\n{}\nMore.\n{PLAN}", proposal(record));
+            let left = format!("Goal.\n\n\nMore.\n{PLAN}");
+            assert_eq!(without_epic_proposal(&text), left);
+        }
+        let record = proposal("{}");
+        let (start, end) = record.split_once("{}\n").expect("two markers");
+        for whole in [
+            "Goal.\n".to_owned(),
+            // Not closed, not begun, the wrong way round, and two.
+            format!("Goal.\n{start}{{}}\nMore.\n"),
+            format!("Goal.\n{{}}\n{end}More.\n"),
+            format!("{end}{{}}\n{start}"),
+            format!("{record}{record}"),
+            // Cut off, and with a person's words in it.
+            format!("Goal.\n{}", proposal("{\"leaves\":[")),
+            format!("Goal.\n{}", proposal("{}\nSee #7.")),
+            // An example.
+            format!("```\n{record}```\n"),
+        ] {
+            assert_eq!(without_epic_proposal(&whole), whole);
+        }
     }
 }

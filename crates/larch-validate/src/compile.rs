@@ -98,8 +98,8 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     parts: &Parts<'_, H, W>,
     plan: &Plan,
 ) -> Vec<String> {
-    let (host, root) = (parts.host, parts.root);
-    let faults = std::thread::scope(|scope| {
+    let root = parts.root;
+    std::thread::scope(|scope| {
         let clippy = scope.spawn(|| {
             let command = ["clippy", "--keep-going", "--all-targets"];
             let step = cargo(root, "clippy", &command, &plan.affected, &[]);
@@ -124,18 +124,71 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
         let clippy = clippy.join();
         let clippy = clippy.unwrap_or_else(|_| vec!["clippy broke off".to_owned()]);
         [clippy, faults].concat()
-    });
-    for folder in [CLIPPY_BUILD, TEST_BUILD] {
+    })
+}
+
+/// Remove old builds of this clone: the state of the compiler in the folders of this check and
+/// in the `target/debug` of the developer, and there the oldest of larch's own programs and
+/// libraries too, which are most of it. Nobody else removes them.
+pub fn tidy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
+    let root = parts.root;
+    let state = |build| {
+        (
+            "incremental",
+            old_compiler_state(root, build, COMPILER_STATE_MIB),
+        )
+    };
+    for (folder, (inside, old)) in [
+        (CLIPPY_BUILD, state(CLIPPY_BUILD)),
+        (TEST_BUILD, state(TEST_BUILD)),
+        ("target", state("target")),
+        ("target", ("build", old_programs(root, PROGRAMS_MIB))),
+    ] {
+        let debug = root.join(folder).join("debug");
         // Cargo holds this while it builds. What stays is tried again at the next push.
-        if let Ok(Some(_idle)) = try_lock(&root.join(folder).join("debug/.cargo-lock"))
+        if let Ok(Some(_idle)) = try_lock(&debug.join(".cargo-lock"))
+            && is_inside(root, &debug.join(inside))
             && parts.may_go_on()
         {
-            let mut old = old_compiler_state(root, folder, COMPILER_STATE_MIB);
-            old.within = Some(Duration::from_secs(20));
-            let _ = host.capture(&old);
+            let old = Step {
+                within: Some(Duration::from_secs(20)),
+                ..old
+            };
+            let ended = parts.host.capture(&old);
+            if !matches!(ended, Ok((Some(0), _))) {
+                tell(&format!(
+                    "not all old builds of {folder}/debug are removed, which is no fault"
+                ));
+            }
         }
     }
-    faults
+}
+
+/// Whether no link leads out of the clone on the way to this folder.
+fn is_inside(root: &Path, folder: &Path) -> bool {
+    let real = (root.canonicalize(), folder.canonicalize());
+    matches!((real, folder.strip_prefix(root)), ((Ok(root), Ok(real)), Ok(below)) if real == root.join(below))
+}
+
+/// How much of larch's own programs and libraries `target/debug` keeps.
+const PROGRAMS_MIB: u64 = 15_000;
+
+/// Remove those built longest ago beyond `mebibytes`. Each set of features and dependencies
+/// has its own. A test that runs needs its program, so none is removed then.
+fn old_programs(root: &Path, mebibytes: u64) -> Step {
+    let script = "running=\"$(ps -axww -o args=)\"
+        case \"$running\" in *\"${PWD##*/}/target/debug/build/\"*) exit 0 ;; esac
+        cd ./target/debug/build
+        ls -t larch-*/*/fingerprint/invoked.timestamp | { kept=0; while IFS= read -r built; do
+            one=\"${built%/fingerprint/*}\"
+            [ ! -L \"./${one%/*}\" ] || continue
+            size=\"$(du -sk \"./$one\")\"
+            kept=$((kept + ${size%%[!0-9]*}))
+            [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\"
+        done; }";
+    let kibibytes = (mebibytes * 1024).to_string();
+    let argv = ["sh", "-ec", script, "old", &kibibytes];
+    Step::new("old-programs", root, &argv)
 }
 
 /// When what builds in this folder has to end.
@@ -439,6 +492,8 @@ impl Free {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::starts;
+    use crate::host::{CALL, Machine};
 
     fn paths(all: &[&str]) -> Vec<String> {
         all.iter().map(|&one| one.to_owned()).collect()
@@ -507,6 +562,58 @@ mod tests {
         assert!(fault(
             "error: cannot update the lock file because --locked was passed\n"
         ));
+    }
+
+    #[test]
+    fn the_programs_built_longest_ago_go_beyond_the_limit() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let build = home.path().join("target/debug/build");
+        for (name, minutes) in [
+            ("larch-a/1", 90),
+            ("larch-a/2", 300),
+            ("larch-b/3", 5),
+            ("other/4", 900),
+        ] {
+            let fingerprint = build.join(name).join("fingerprint");
+            fs::create_dir_all(&fingerprint).expect("directory");
+            fs::write(build.join(name).join("program"), vec![1; 900 << 10]).expect("program");
+            let stamp = File::create(fingerprint.join("invoked.timestamp")).expect("time");
+            let at = SystemTime::now() - Duration::from_secs(minutes * 60);
+            stamp.set_modified(at).expect("time");
+        }
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let left = |mebibytes| {
+            let ended = host.capture(&old_programs(home.path(), mebibytes));
+            assert_eq!(ended.expect("ended").0, Some(0));
+            let names = ["larch-a/1", "larch-a/2", "larch-b/3", "other/4"];
+            names.map(|name| build.join(name).exists())
+        };
+        assert_eq!(left(3), [true; 4]);
+        let test = build.join("larch-b/3/test");
+        std::os::unix::fs::symlink("/bin/sleep", &test).expect("a test");
+        // The same step while the test runs.
+        let mut beside = old_programs(home.path(), 0);
+        let test = test.display().to_string();
+        let script =
+            "\"$1\" 60 & test=$!; shift; \"$@\"; ended=$?; kill \"$test\"; exit \"$ended\"";
+        let first = ["sh", "-c", script, "beside", &test].map(ToOwned::to_owned);
+        beside.argv.splice(0..0, first);
+        assert_eq!(host.capture(&beside).expect("ended").0, Some(0));
+        assert_eq!(left(3), [true; 4]);
+        assert_eq!(left(2), [true, false, true, true]);
+        let elsewhere = home.path().join("larch-b");
+        fs::rename(build.join("larch-b"), &elsewhere).expect("moved");
+        std::os::unix::fs::symlink(&elsewhere, build.join("larch-b")).expect("a link");
+        assert_eq!(left(0), [false, false, true, true]);
+
+        assert!(is_inside(home.path(), &build));
+        let link = home.path().join("target/link");
+        std::os::unix::fs::symlink(&build, &link).expect("a link");
+        assert!(!is_inside(home.path(), &link));
     }
 
     #[test]

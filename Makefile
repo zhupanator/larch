@@ -139,7 +139,7 @@ rust-fmt:
 	cargo fmt --all -- --check
 
 rust-clippy:
-	$(SHARED_TURN) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+	$(SHARED_TURN) cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
 
 rust-build:
 	$(SHARED_TURN) cargo build --workspace --all-targets --all-features --locked

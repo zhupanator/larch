@@ -962,8 +962,8 @@ The builds share `.github/workflows/rust-coverage-build.yaml`. It sets
 `target/llvm-cov-target/debug/larch`, is the one that all later jobs use. Each
 shard runs `cargo nextest run --no-fail-fast` with 16 test threads, so a red
 cell still runs all its tests and names each one that fails. The doctests run as
-`cargo test --doc --workspace --all-features --locked` under the same
-environment; the stable toolchain runs them without cargo-llvm-cov's
+`cargo test --doc --workspace --all-features --locked --no-fail-fast` under the
+same environment; the stable toolchain runs them without cargo-llvm-cov's
 nightly-only doctest instrumentation. That job stays required even when the
 workspace has no doctests. The report retains the existing filename exclusions.
 Nextest's slow-test status and final status output remain visible in the job log.

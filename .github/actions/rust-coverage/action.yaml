@@ -538,8 +538,11 @@ runs:
             fi'
           fi &&
           front_end_threads=8 &&
+          # A lint is for Clippy's job, which is required too. Here it would keep all
+          # tests from running, and the run would not name those that fail. So
+          # `-Fstable-features` only warns here, and that job refuses.
           if [ "$front_end_threads" -gt 0 ]; then
-            printf '#!/bin/bash\n%s\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\n' \
+            printf '#!/bin/bash\n%s\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Fstable-features --cap-lints=warn -Ccodegen-units=4000%s\n' \
               "$same_crate" "$front_end_threads" "$own_generics" > "$RUNNER_TEMP/rustc-parallel" &&
             chmod +x "$RUNNER_TEMP/rustc-parallel" &&
             export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-parallel"
@@ -623,7 +626,7 @@ runs:
           unset CARGO_LLVM_COV_SHOW_ENV &&
           require_pooled_profile &&
           doctests() {
-            cargo test --doc --workspace --all-features --locked \
+            cargo test --doc --workspace --all-features --locked --no-fail-fast \
               --target-dir "$coverage_target_dir"
           } &&
           # The other roles have compiled the workspace already. `true` in the place

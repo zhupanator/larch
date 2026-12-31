@@ -869,7 +869,7 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
+            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features --cap-lints=warn -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
             "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='set -o pipefail; id=",
         ],
@@ -932,12 +932,12 @@ fn clippy_runs(
         &format!(
             "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
              $RUSTC_WRAPPER bin/clippy-driver rustc\n\
-             [ \"$(wc -l < runs)\" -gt {failures} ]\n"
+             [ \"$(wc -l < runs)\" -gt {failures} ] || {{ cat message; exit 1; }}\n"
         ),
     );
     larch_test_support::write_program(
         &bin.join("cargo"),
-        "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
+        "#!/bin/bash\n[ \"$1\" = clippy ] && echo \"$CARGO_BUILD_WARNINGS $*\" >> shown\n[ \"$*\" = 'clean --workspace' ]\n",
     );
     larch_test_support::write_program(
         &bin.join("clippy-driver"),
@@ -992,6 +992,24 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
     fs::write(root.path().join("target"), "").expect("file");
     let (_, seen) = clippy_runs(root.path(), false, true, 0);
     assert_eq!(seen, ["0"]);
+}
+
+/// A lint in a library keeps what uses it from being checked, so CI shows the lints of
+/// that too. What Clippy says of a green change doesn't depend on it.
+#[test]
+fn a_red_clippy_also_checks_what_uses_a_library_with_a_lint() {
+    let shown = |failures, target: &str| {
+        let root = tempfile::tempdir().expect("directory");
+        let message = format!("error: could not compile `a` ({target}) due to 1 previous error\n");
+        fs::write(root.path().join("message"), message).expect("message");
+        let (green, _) = clippy_runs(root.path(), false, true, failures);
+        assert_eq!(green, failures < 2);
+        fs::read_to_string(root.path().join("shown")).ok()
+    };
+    let all = "deny clippy --workspace --all-targets --all-features --locked --keep-going -- --cap-lints warn\n";
+    assert_eq!(shown(2, "lib").as_deref(), Some(all));
+    assert_eq!(shown(2, "test \"integration\""), None);
+    assert_eq!(shown(1, "lib"), None);
 }
 
 /// Runs a wrapper of `root` as Cargo does, with `program` for the compiler, and gives

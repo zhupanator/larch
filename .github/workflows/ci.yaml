@@ -360,19 +360,26 @@ jobs:
         with:
           path: /usr/local/bin/agnix
           key: ${{ steps.main-cache-keys.outputs.agnix }}
-      - uses: ./.github/actions/agent-tools-bootstrap
+      - id: agent-tools
+        uses: ./.github/actions/agent-tools-bootstrap
       - name: Run agent-lint
         run: agent-lint --pedantic .
+      # A red linter keeps no other one from running.
       - name: Run agnix
+        if: ${{ !cancelled() && steps.agent-tools.outcome == 'success' }}
         run: agnix . --strict --target claude-code --config .agnix.toml
       - name: Install lintlang
+        id: lintlang
+        if: ${{ !cancelled() && steps.agent-tools.outcome == 'success' }}
         env:
           PIP_RETRIES: "5"
           PIP_DEFAULT_TIMEOUT: "30"
         run: pip install -r .github/workflows/requirements-agent-linters.txt
       - name: Verify lintlang
+        if: ${{ !cancelled() && steps.lintlang.outcome == 'success' }}
         run: lintlang --version
       - name: Run lintlang
+        if: ${{ !cancelled() && steps.lintlang.outcome == 'success' }}
         run: lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail
 
   # Rust format and Clippy lane. Repository policy runs in the coverage
@@ -897,7 +904,7 @@ jobs:
         run: |
           set -euo pipefail
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
-          cargo nextest run \
+          cargo nextest run --no-fail-fast \
             --binaries-metadata "$target/nextest/binaries-metadata.json" \
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
@@ -1619,6 +1626,7 @@ jobs:
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       - name: Scan git history
         id: scan-history
+        if: ${{ !cancelled() && steps.prepare-gitleaks.outcome == 'success' }}
         env:
           # Only the new commits, to avoid false positives from historical
           # test-fixture keys in the main branch.

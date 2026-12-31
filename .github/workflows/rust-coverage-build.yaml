@@ -25,12 +25,18 @@ on:
         required: false
         default: false
         type: boolean
+    outputs:
+      lints:
+        description: "`true` when the build only passed with lints as warnings"
+        value: ${{ jobs.build.outputs.lints }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    outputs:
+      lints: ${{ steps.coverage.outputs.lints }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -53,6 +59,8 @@ jobs:
       RUST_COVERAGE_PHASE_MODE: sequential
       RUST_COVERAGE_EXECUTION_ROLE: ${{ inputs.role }}
       COVERAGE_PROGRAMS: ${{ inputs.programs }}
+      # Only `CI` has a check that refuses such a build.
+      COVERAGE_LINTS_MAY_WARN: ${{ !inputs.from-nothing }}
       COVERAGE_LCOV_ARTIFACT_SUFFIX: ${{ format('-{0}{1}', inputs.role, inputs.programs) }}
       COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt0-sample1-{0}{1}', inputs.role, inputs.programs) }}
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
@@ -122,6 +130,7 @@ jobs:
       - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
       - uses: ./.github/actions/rust-coverage
+        id: coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
           CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}

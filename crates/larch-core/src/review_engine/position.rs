@@ -128,6 +128,18 @@ impl Position {
     }
 }
 
+impl Positions {
+    /// What a repair of `item` must achieve, in this negotiator's words.
+    #[must_use]
+    pub fn condition(&self, item: &ItemId) -> Option<&str> {
+        let position = self.items.iter().find(|it| it.item == *item)?;
+        match &position.view {
+            View::Repair { condition, .. } => Some(condition),
+            View::Older { .. } | View::NotNeeded { .. } | View::NoDefect => None,
+        }
+    }
+}
+
 impl Record for Positions {
     const KIND: &'static str = "review-positions";
     const VERSION: u32 = 1;

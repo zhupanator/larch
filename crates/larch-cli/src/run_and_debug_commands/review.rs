@@ -108,7 +108,7 @@ fn files(dir: &Path) -> Result<Files, String> {
 /// Hold the review directory: one review at a time works in it. The lock goes
 /// with the file, also when the process is killed. A link there is refused, and
 /// nothing is written (G-Sec-4).
-fn held(dir: &Path) -> Result<HeldFile, String> {
+pub fn held(dir: &Path) -> Result<HeldFile, String> {
     let path = dir.join(".lock");
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let file = fs::OpenOptions::new()

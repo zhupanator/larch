@@ -1484,6 +1484,15 @@ fn a_demanded_check_ends_like_a_known_one() {
     assert_eq!(demanding.0.other("vouch", &hand).0, Some(0));
     let (_, answer) = demanding.owed();
     assert!(answer.contains("missing pytest: no run of it"), "{answer}");
+    // And where the rule can't be read, nobody can tell.
+    let repo = demanding.0.path("repo");
+    let rules = git(&repo, &["rev-parse", "HEAD:AGENTS.md"]);
+    let object = repo.join(".git/objects").join(&rules[..2]).join(&rules[2..]);
+    fs::rename(&object, demanding.0.path("rules")).expect("a loose object");
+    let (code, answer) = demanding.owed();
+    fs::rename(demanding.0.path("rules"), &object).expect("the object again");
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("can't be read"), "{answer}");
     let (code, answer) = demanding.run(&[], "pytest");
     assert_eq!(code, Some(1), "{answer}");
     assert!(answer.starts_with("check failed: pytest: "), "{answer}");
@@ -1560,6 +1569,10 @@ fn a_repository_without_instructions_may_say_so() {
     git(&repo, &["checkout", "-q", "--orphan", "alone"]);
     sandbox.commit("a.rs", "alone");
     assert_eq!(owed().0, Some(1), "no common history");
+    sandbox.commit("AGENTS.md", "Run `pytest`.");
+    assert!(owed().1.contains("AGENTS.md is at the top"), "the commit's own file is named");
+    fs::remove_file(repo.join("AGENTS.md")).expect("AGENTS.md");
+    git(&repo, &["commit", "-qam", "none"]);
     git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     assert_eq!(owed().0, Some(0));
     git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"]);

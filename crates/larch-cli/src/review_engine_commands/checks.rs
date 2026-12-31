@@ -9,9 +9,7 @@ use crate::checks_run_commands::records::{
 use clap::Args;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision,
-    checked_run::{
-        CheckCommand, CheckEnd, CheckRecord, CheckState, EXIT_UNPROVEN, Subject, Verdict,
-    },
+    checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
     redact_secrets,
     review_engine::checks::{
         Demanded, INSTRUCTIONS, Launch, may_be_vouched, owed as answer, own_run,
@@ -110,7 +108,7 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
     let subjects: Vec<Result<Subject, String>> = (demanded.checks.iter())
         .map(|demand| place.subject_on(&commit, Path::new(&demand.directory), &demand.words))
         .collect();
-    let launches = counting(&place, &commit, &demanded, recorded(&place.checks)?);
+    let launches = counting(&place, &commit, &demanded, recorded(&place.checks)?)?;
     let (text, exit) = answer(&demanded, &tree, &subjects, &launches);
     // The owner wrote most of it, so it may hold what no agent should read.
     let mut shown = String::new();
@@ -147,48 +145,53 @@ pub fn recordable(words: &[String]) -> Result<(), String> {
 pub fn demanded_at(place: &Place, commit: &ObjectId, file: &Path) -> Result<Demanded, String> {
     let demanded = list_in(file)?;
     if demanded.read.is_empty() {
+        without_instructions(place, commit, file)?;
         // Without any branch of `origin` only the commit itself can tell.
-        let base = place.accepted_base(commit)?;
-        for commit in [Some(commit), base.as_ref()].into_iter().flatten() {
-            for name in INSTRUCTIONS {
-                if place.text_at(commit, name)?.is_some() {
-                    return Err(format!(
-                        "{}: `read` names no file, and {name} is at the top of {}: read it, and name it there",
-                        file.display(),
-                        commit.to_hex()
-                    ));
-                }
-            }
+        if let Some(base) = place.accepted_base(commit)? {
+            without_instructions(place, &base, file)?;
         }
     }
     Ok(demanded)
 }
 
+fn without_instructions(place: &Place, commit: &ObjectId, file: &Path) -> Result<(), String> {
+    for name in INSTRUCTIONS {
+        if place.text_at(commit, name)?.is_some() {
+            return Err(format!(
+                "{}: `read` names no file, and {name} is at the top of {}: read it, and name it there",
+                file.display(),
+                commit.to_hex()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `launches` without the runs by hand of a check that larch runs itself: none of
 /// them stands for the check that `demanded` has for `commit`. Every reader for a
 /// gate takes them from here.
+///
+/// # Errors
+/// When it can't be told whether larch runs such a check.
 pub fn counting(
     place: &Place,
     commit: &ObjectId,
     demanded: &Demanded,
     mut launches: Vec<Launch>,
-) -> Vec<Launch> {
-    let by_hand =
-        |launch: &Launch| matches!(&launch.state, CheckState::Ended(record) if record.by_hand);
-    if launches.iter().any(by_hand) {
-        for demand in &demanded.checks {
-            if place.runs(commit, demand) {
-                launches.retain(|launch| {
-                    let start = launch.state.start();
-                    !by_hand(launch)
-                        || start.command != demand.words
-                        || (start.subject.as_ref())
-                            .is_none_or(|subject| subject.directory != demand.directory)
-                });
-            }
+) -> Result<Vec<Launch>, String> {
+    for demand in &demanded.checks {
+        let by_hand = |launch: &Launch| {
+            let start = launch.state.start();
+            start.by_hand
+                && start.command == demand.words
+                && (start.subject.as_ref())
+                    .is_some_and(|subject| subject.directory == demand.directory)
+        };
+        if launches.iter().any(by_hand) && place.runs(commit, demand)? {
+            launches.retain(|launch| !by_hand(launch));
         }
     }
-    launches
+    Ok(launches)
 }
 
 /// `line` with every kind of secret redacted.
@@ -265,14 +268,15 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
     if CheckCommand::parse_in(words, place.at_top()).is_ok() {
         return Err("`checks run` supports this check: run it there".to_owned());
     }
-    let start = place.start(words.clone(), None);
+    let mut start = place.start(words.clone(), None);
+    start.by_hand = true;
     if start.subject.is_none() {
         return Err(
             "the checkout has changes that no commit holds, so the run counts for no tree"
                 .to_owned(),
         );
     }
-    if let Some(run) = own_run(&start, &recorded(&place.checks)?) {
+    if let Some(run) = own_run(words, start.subject.as_ref(), &recorded(&place.checks)?) {
         return Err(format!(
             "larch ran this check on this tree ({run}): read that run, or run it again with `checks run`"
         ));
@@ -293,7 +297,6 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         warnings: 0,
         held: true,
         vouchable: true,
-        by_hand: true,
         repeats: None,
     };
     write_json(&directory, RESULT_FILE, &record)

@@ -65,6 +65,7 @@ mod checked_run_tests {
                 started_at: 0,
                 launch: None,
                 subject: None,
+                by_hand: false,
             },
             seconds: 4,
             end,
@@ -79,7 +80,6 @@ mod checked_run_tests {
             warnings: reading.warnings,
             held: false,
             vouchable: reading.may_be_vouched(),
-            by_hand: false,
             repeats: None,
         }
     }

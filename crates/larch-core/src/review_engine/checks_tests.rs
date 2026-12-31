@@ -28,6 +28,7 @@ mod standing_tests {
             started_at: 0,
             launch: None,
             subject,
+            by_hand: false,
         }
     }
 
@@ -53,7 +54,6 @@ mod standing_tests {
             warnings: 0,
             held: true,
             vouchable: true,
-            by_hand: false,
             repeats: None,
         }
     }
@@ -312,5 +312,31 @@ mod standing_tests {
             ..launch(1, done(record))
         };
         assert_eq!(told("cargo test a", &[launch]).1, EXIT_MISSING);
+    }
+
+    /// Whatever the order: `vouch` may write while a run goes on.
+    #[test]
+    fn a_run_by_hand_says_nothing_beside_one_that_larch_began() {
+        let by_hand = || {
+            let mut record = ended("cargo test a", Some(here()), Verdict::Unverified);
+            record.start.by_hand = true;
+            Launch {
+                vouched: Some("fine".to_owned()),
+                ..launch(9, done(record))
+            }
+        };
+        let run = |verdict| launch(1, done(ended("cargo test a", Some(here()), verdict)));
+        let exit = |launches: &[Launch]| told("cargo test a", launches).1;
+        assert_eq!(exit(&[by_hand()]), EXIT_VOUCHED);
+        assert_eq!(exit(&[run(Verdict::NotStarted), by_hand()]), EXIT_VOUCHED);
+        for verdict in [Verdict::Failed, Verdict::TimedOut, Verdict::Lost] {
+            assert_eq!(exit(&[run(verdict), by_hand()]), EXIT_MISSING);
+            assert_eq!(exit(&[by_hand(), run(verdict)]), EXIT_MISSING);
+        }
+        // One whose `vouch` was cut short is written again.
+        let mut cut = start("cargo test a", Some(here()));
+        cut.by_hand = true;
+        let cut = launch(1, CheckState::Unfinished(cut));
+        assert_eq!(exit(&[cut, by_hand()]), EXIT_VOUCHED);
     }
 }

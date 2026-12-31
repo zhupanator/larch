@@ -73,34 +73,39 @@ pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
 }
 
 /// The last run of `command` on `subject`. `launches` are in the order of their
-/// starts.
+/// starts. Beside a run that larch began, one by hand says nothing.
 fn last_run<'a>(
     command: &[String],
     subject: &Subject,
     launches: &'a [Launch],
 ) -> Option<&'a Launch> {
+    let own = own_run(command, Some(subject), launches).is_some();
+    launches.iter().rev().find(|launch| {
+        let start = launch.state.start();
+        start.command == command && launch.subject() == Some(subject) && !(own && start.by_hand)
+    })
+}
+
+/// The directory of the last run of `command` on `subject` that larch began
+/// itself, also of one that changed its checkout.
+#[must_use]
+pub fn own_run<'a>(
+    command: &[String],
+    subject: Option<&Subject>,
+    launches: &'a [Launch],
+) -> Option<&'a str> {
+    let subject = subject?;
     launches
         .iter()
         .rev()
-        .find(|launch| launch.state.start().command == command && launch.subject() == Some(subject))
-}
-
-/// The directory of the last run of `start`'s check on its subject that larch
-/// began itself. No word for a run by hand stands in for that one.
-#[must_use]
-pub fn own_run<'a>(start: &CheckStart, launches: &'a [Launch]) -> Option<&'a str> {
-    let subject = start.subject.as_ref()?;
-    let began = |launch: &&Launch| match &launch.state {
-        CheckState::Ended(record) => !record.by_hand && record.verdict != Verdict::NotStarted,
-        CheckState::Running(_) | CheckState::Unfinished(_) => true,
-    };
-    // A run that changed its checkout is one too.
-    (launches.iter().rev())
-        .filter(|launch| {
-            let earlier = launch.state.start();
-            earlier.command == start.command && earlier.subject.as_ref() == Some(subject)
+        .find(|launch| {
+            let start = launch.state.start();
+            let began = !matches!(&launch.state, CheckState::Ended(record) if record.verdict == Verdict::NotStarted);
+            began
+                && !start.by_hand
+                && start.command == command
+                && start.subject.as_ref() == Some(subject)
         })
-        .find(began)
         .map(|launch| launch.directory.as_str())
 }
 

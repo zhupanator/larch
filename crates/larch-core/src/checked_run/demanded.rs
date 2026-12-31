@@ -9,7 +9,7 @@ use super::{CheckCommand, CheckProgram, command::inside};
 use crate::issue::inline_code_spans;
 
 /// Programs that run a command line given to them.
-const SHELLS: [&str; 16] = [
+const SHELLS: [&str; 17] = [
     "sh",
     "bash",
     "zsh",
@@ -23,6 +23,7 @@ const SHELLS: [&str; 16] = [
     "busybox",
     "pwsh",
     "powershell",
+    "cmd",
     "rbash",
     "nu",
     "xonsh",
@@ -293,6 +294,7 @@ mod demanded_tests {
             ("sudo npm test", "other rights"),
             ("rbash test.sh", "is a shell"),
             ("bash5 test.sh", "is a shell"),
+            ("cmd /c x", "is a shell"),
             ("env CI=1 xonsh test.xsh", "is a shell"),
             ("run0 npm test", "other rights"),
             ("gosu ci npm test", "other rights"),

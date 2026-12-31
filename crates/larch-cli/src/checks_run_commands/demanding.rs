@@ -35,7 +35,7 @@ pub(super) fn command(
     );
     for demand in &demanded.checks {
         if demand.words == words && Path::new(&demand.directory) == directory {
-            match head_of(place).and_then(|head| by_rule(place, &head, demand)) {
+            match head_of(place).and_then(|head| by_rule(place, &head, demand)?) {
                 Ok(command) => return Ok(command),
                 Err(error) => why = error,
             }
@@ -48,36 +48,43 @@ fn head_of(place: &Place) -> Result<ObjectId, String> {
     subject::head_of(&place.repository).ok_or_else(|| "the checkout has no commit".to_owned())
 }
 
-/// The check of `demand` for `commit`, by the line that its rule names.
+/// The check of `demand` for `commit`, by the line that its rule names, or why
+/// larch doesn't start it.
 ///
 /// # Errors
-/// Why larch doesn't start it.
+/// When what was accepted can't be read.
 pub(super) fn by_rule(
     place: &Place,
     commit: &ObjectId,
     demand: &Demand,
-) -> Result<CheckCommand, String> {
-    let (file, number) = rule_place(&demand.rule)?;
-    let base = (place.accepted_base(commit)?)
-        .ok_or("no branch of origin is known here, so nothing is accepted")?;
+) -> Result<Result<CheckCommand, String>, String> {
+    let found = startable(&demand.words, demand.directory.is_empty())
+        .and_then(|()| rule_place(&demand.rule));
+    let (file, number) = match found {
+        Ok(found) => found,
+        Err(why) => return Ok(Err(why)),
+    };
+    let Some(base) = place.accepted_base(commit)? else {
+        return Ok(Err(
+            "no branch of origin is known here, so nothing is accepted".to_owned(),
+        ));
+    };
     let at = format!(
         "{} at {}, the accepted base of this change",
         demand.rule,
         base.to_hex()
     );
-    let text = place
-        .text_at(&base, file)?
-        .ok_or_else(|| format!("{at}: there is no such file"))?;
-    let line = text
-        .lines()
-        .nth(number - 1)
-        .ok_or_else(|| format!("{at}: there is no such line"))?;
-    CheckCommand::demanded(&demand.words, line, &place.repo_root, &demand.directory).map_err(
-        |why| {
-            format!(
-                "{at}: {why}; it says: {}",
-                one_line(line.trim(), LINE_CHARS)
-            )
-        },
-    )
+    let Some(text) = place.text_at(&base, file)? else {
+        return Ok(Err(format!("{at}: there is no such file")));
+    };
+    let Some(line) = text.lines().nth(number - 1) else {
+        return Ok(Err(format!("{at}: there is no such line")));
+    };
+    let command = CheckCommand::demanded(&demand.words, line, &place.repo_root, &demand.directory);
+    Ok(command.map_err(|why| {
+        format!(
+            "{at}: {why}; it says: {}",
+            one_line(line.trim(), LINE_CHARS)
+        )
+    }))
 }

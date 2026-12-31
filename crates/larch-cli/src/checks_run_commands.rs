@@ -383,6 +383,7 @@ impl Place {
                 .as_secs(),
             launch,
             subject: None,
+            by_hand: false,
         }
     }
 
@@ -431,8 +432,11 @@ impl Place {
 
     /// Whether `checks run` starts the check of `demand` for `commit`, one of
     /// another program by its rule.
-    pub fn runs(&self, commit: &ObjectId, demand: &Demand) -> bool {
-        demanding::by_rule(self, commit, demand).is_ok()
+    ///
+    /// # Errors
+    /// When the rule can't be read, so that nobody can tell.
+    pub fn runs(&self, commit: &ObjectId, demand: &Demand) -> Result<bool, String> {
+        demanding::by_rule(self, commit, demand).map(|command| command.is_ok())
     }
 }
 
@@ -673,7 +677,6 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         warnings: 0,
         held: false,
         vouchable: false,
-        by_hand: false,
         repeats: None,
     };
     write_json(directory, RESULT_FILE, &record)
@@ -920,7 +923,6 @@ impl Prepared {
             held: self.start.subject.is_some()
                 && self.start.subject == self.place.subject(&self.start.command),
             vouchable: reading.may_be_vouched(),
-            by_hand: false,
             repeats: None,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {

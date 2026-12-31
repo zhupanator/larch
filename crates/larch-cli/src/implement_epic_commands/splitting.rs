@@ -380,7 +380,11 @@ async fn parent(forge: &dyn RunForge, issue: &str, epic: &str) -> Result<Parent,
 
 /// Whether someone who can't write to the project filed `issue`: the run
 /// files its own parts, so no such issue is one, whatever its body says.
-async fn outsider(forge: &dyn RunForge, project: &str, issue: &Issue) -> Result<bool, String> {
+pub(super) async fn outsider(
+    forge: &dyn RunForge,
+    project: &str,
+    issue: &Issue,
+) -> Result<bool, String> {
     let Some(author) = &issue.author else {
         return Ok(true);
     };

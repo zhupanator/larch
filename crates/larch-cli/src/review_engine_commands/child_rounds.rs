@@ -268,7 +268,7 @@ fn begin(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// The record `name` of the round `place`, whoever in the round wrote it.
-fn kept<T: larch_core::review_engine::record::Record>(
+pub(super) fn kept<T: larch_core::review_engine::record::Record>(
     dir: &Path,
     name: &str,
     place: &Place,

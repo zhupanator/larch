@@ -13,7 +13,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
-            evidence_gate::{Commits, TEST_COMMITS, fetched},
+            evidence_gate::{Commits, TEST_COMMITS, TEST_DEMANDS, fetched},
             landing::{land, land_given, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
@@ -24,10 +24,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
         review_engine_commands::{
             child_rounds::{self, Child, folder, keep_checked, keep_claims},
+            confirming::keep_confirmed,
             driving::save,
         },
     };
     use larch_core::{
+        checked_run::{CHECK_SCHEMA_VERSION, CheckEnd, Verdict as Failure},
         implement_epic::{
             advance::HEADINGS,
             ci::{CheckState, Conclusion},
@@ -41,6 +43,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             call::{CallId, Duty},
             checked::{Checked, Verdict},
             claims::{Inventory, Sorting},
+            confirmed::{Confirmed, Demands, Opinion},
             landing::{Accounted, Landing},
             left::{Cause, Change, Touched},
             record::{RecordRef, read, write},
@@ -57,6 +60,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         fmt::Write as _,
         fs,
         path::PathBuf,
+        slice,
         sync::{Arc, Mutex},
     };
 
@@ -925,6 +929,60 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
+    /// Acceptance 10: the reviewer gets the very runs of a listed check that a repair
+    /// after the last round rests on, and none where a red CI accounts for it.
+    #[test]
+    fn a_repair_by_a_check_names_its_failed_runs() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            let words = ["make", "lint"];
+            let of = |directory: &str| serde_json::json!({"rule": "AGENTS.md:1", "words": words, "directory": directory});
+            let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [of(""), of("web")]});
+            fs::write(step.dir().join("demanded.json"), list.to_string()).expect("list");
+            // One failed on the head that the review left, the other elsewhere.
+            for (number, (directory, head)) in (1..).zip([("web", 'c'), ("", 'a')]) {
+                let mut record = serde_json::json!({
+                    "schema_version": CHECK_SCHEMA_VERSION,
+                    "command": words,
+                    "repo_root": "/clone",
+                    "working_directory": "/clone",
+                    "head": sha(head),
+                    "started_at": 1,
+                    "subject": {"tree": "t", "directory": directory, "tools": "now"},
+                });
+                let place = step.dir().join(format!("checks/{number}"));
+                fs::create_dir_all(&place).expect("record");
+                fs::write(place.join("start.json"), record.to_string()).expect("start");
+                let ended = serde_json::json!({
+                    "seconds": 1, "end": CheckEnd::Exited(1), "verdict": Failure::Failed,
+                    "why": "", "exit": 1, "log_complete": true, "stdout_bytes": 0,
+                    "stderr_bytes": 0, "warnings": 0, "held": true, "vouchable": false,
+                });
+                let fields = record.as_object_mut().expect("fields");
+                fields.extend(ended.as_object().expect("fields").clone());
+                fs::write(place.join("result.json"), record.to_string()).expect("result");
+            }
+            fs::write(step.dir().join("checks/lock"), "").expect("lock");
+            step.repair(1, 'd', Cause::job("make lint"));
+            step.publish();
+            TEST_DEMANDS.set(Some(Arc::new(|of| {
+                Err(format!("rests on {:?}", of.repaired))
+            })));
+            let run = format!(
+                "[\"the failed check `make lint` in `web` at {}\"]",
+                sha('c')
+            );
+            step.blocks('d', &[&run]);
+            let red = serde_json::json!({"pr": step.pr, "head": sha('c'), "jobs": ["make lint"]});
+            fs::write(step.dir().join("landing-red-1.json"), red.to_string()).expect("red");
+            step.blocks('d', &["rests on []"]);
+            TEST_DEMANDS.set(None);
+        }
+    }
+
     /// Neither a manual approval that CI waits for nor a queue that takes too long
     /// is a failure that a repair could be of.
     #[test]
@@ -985,6 +1043,72 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             held.trees.remove(&sha('a'));
             drop(held);
             step.blocks('b', &[&sha('a'), "can't be read"]);
+        }
+    }
+
+    /// Acceptance 10: a check that is missing or can't be read blocks the agreement
+    /// and the landing, and nothing of the owner's counts before the reviewer
+    /// confirmed it for these heads.
+    #[test]
+    fn demanded_checks_block_until_they_passed_and_are_confirmed() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let found = Arc::new(Mutex::new(Err("make lint has no run".to_owned())));
+            let own = found.clone();
+            // The clone of the owner before this session is one of the step's.
+            let run = &step.world.run;
+            let earlier = run.dir.with_file_name("earlier");
+            let clone = earlier.join("steps/s1/clones/work-1");
+            fs::create_dir_all(&clone).expect("clone");
+            for file in ["epic", "protocol"] {
+                fs::write(earlier.join(file), run.read(file)).expect("run file");
+            }
+            TEST_DEMANDS.set(Some(Arc::new(move |of| {
+                assert_eq!(of.clones, slice::from_ref(&clone));
+                own.lock().expect("held").clone()
+            })));
+            step.blocks('a', &["make lint has no run"]);
+            step.state(StepState::Agreed);
+            assert!(step.land().contains("make lint has no run"));
+
+            // With an empty list there is nothing to run, and the word is due.
+            let demands = Demands {
+                lists: vec![("demanded.json".to_owned(), Some("none".to_owned()))],
+                words: Vec::new(),
+                repaired: Vec::new(),
+                revisions: step.at('a'),
+            };
+            *found.lock().expect("held") = Ok(demands.clone());
+            step.blocks('a', &["that call is due"]);
+            assert!(step.land().contains("that call is due"));
+            let mut word = Confirmed {
+                call: call(step.place(1), Duty::Confirm, "child-generic"),
+                demands: demands.digest().expect("digest"),
+                revisions: step.at('b'),
+                lists: Opinion {
+                    holds: true,
+                    why: "AGENTS.md demands nothing".to_owned(),
+                },
+                words: Vec::new(),
+            };
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            step.blocks('a', &["due again"]);
+            word.revisions = step.at('a');
+            word.lists.holds = false;
+            word.lists.why = "AGENTS.md:3 demands one\nthat isn't there".to_owned();
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            // A reason of two lines reaches the owner through the landing's one.
+            let line = step.land();
+            let recorded = record_landing(step.world.dyn_forge(), &step.world.run, "s1", &line);
+            block_on(recorded).expect("recorded");
+            assert!(step.owed()[0].contains("AGENTS.md:3 demands one that isn't there"));
+            step.state(StepState::Agreed);
+            word.lists.holds = true;
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            step.passes('a');
+            assert_eq!(step.land(), "merged s1");
+            TEST_DEMANDS.set(None);
         }
     }
 

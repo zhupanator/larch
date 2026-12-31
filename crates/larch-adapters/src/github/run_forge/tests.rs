@@ -7245,6 +7245,27 @@ pub(super) mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_repositorys_files_are_public_only_when_github_says_so() {
+        let read = async || {
+            let cancellation = crate::runtime::Cancellation::new();
+            for (private, public) in [
+                (json!(false), true),
+                (json!(true), false),
+                (json!(null), false),
+            ] {
+                let repo = json!({"default_branch": "main", "private": private});
+                let (service, _) = scripted(vec![("GET", "/repos/o/r", 200, repo)]);
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let settings = forge.settings("o/r").await.expect("settings");
+                assert_eq!(settings.public_files, public, "{private}");
+            }
+        };
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(read());
+    }
+
+    #[test]
     fn a_failing_default_branch_keeps_no_pr_of_another_target() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

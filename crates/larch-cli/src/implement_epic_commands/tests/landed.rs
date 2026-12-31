@@ -489,11 +489,15 @@ pub(super) mod landed_tests {
             last.name = "last".to_owned();
             last.issue = Some(format!("{lib}#4"));
             last.blocked_by = vec!["one".to_owned()];
-            for issue in [&one, &two, &last] {
+            let mut after = one.clone();
+            after.name = "after".to_owned();
+            after.issue = Some(format!("{app}#5"));
+            after.merge_after = vec!["one".to_owned()];
+            for issue in [&one, &two, &last, &after] {
                 let issue = issue.issue.as_deref().expect("issue");
                 epic.looped.world.forge.add_issue(issue, "Child", "Text.\n");
             }
-            epic.save(vec![one, two, last]);
+            epic.save(vec![one, two, last, after]);
             phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
 
             let start = epic.shown(app);
@@ -524,6 +528,8 @@ pub(super) mod landed_tests {
             let why = epic.verb("step start last").expect_err("refused");
             assert!(why.contains("of step one landed is not on record"), "{why}");
             assert_eq!(epic.landed().counted().count(), 0);
+            // An order holds the merge, never the start (#10466).
+            epic.verb("step start after").expect("after starts");
             // What a chore does for its step begins after that check.
             let why = epic.verb("chore --step last").expect_err("refused");
             assert!(why.contains("of step one landed is not on record"), "{why}");

@@ -147,7 +147,7 @@ fn verify_completion_publishes_the_epic_as_a_typed_reference() {
     )
     .expect("snapshot");
     std::fs::write(path("input.txt"), "### One\n\nFirst.\n\n### Two\n\nSecond.\n").expect("batch");
-    std::fs::write(path("deps.tsv"), "1\t2\n").expect("edges");
+    std::fs::write(path("deps.tsv"), "").expect("edges");
     let persisted = run(
         "persist-proposal",
         &[
@@ -272,5 +272,102 @@ fn the_proposal_composers_refuse_a_lift_before_any_effect() {
             assert!(stderr.contains(why), "{verb}: {stderr}");
             assert_eq!(std::fs::read_dir(&root).expect("list").count(), 2, "{verb}");
         }
+    }
+}
+
+/// A chain of ten, a diamond and three free leaves, with a reason for each
+/// dependency.
+fn wide_plan() -> (String, String) {
+    use std::fmt::Write as _;
+    let mut batch = String::new();
+    for n in 1..=17 {
+        let _ = writeln!(batch, "### Leaf {n}\n\nBody {n}.\n");
+    }
+    let mut edges: Vec<(u32, u32)> = (1..10).map(|n| (n, n + 1)).collect();
+    edges.extend([(11, 12), (11, 13), (12, 14), (13, 14)]);
+    let deps = edges.iter().fold(String::new(), |mut text, (from, to)| {
+        let _ = writeln!(text, "{from}\t{to}\tthe type of {from}");
+        text
+    });
+    (batch, deps)
+}
+
+/// `verb` over `batch` and `deps` in a fresh root, which it returns too.
+fn compose(
+    verb: &str,
+    batch: &str,
+    deps: &str,
+    extra: &[&str],
+) -> (tempfile::TempDir, std::process::Output) {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let root = std::fs::canonicalize(directory.path()).expect("resolve the root");
+    let path = |name: &str| root.join(name).to_str().expect("utf-8 path").to_owned();
+    for (name, text) in [
+        ("snapshot.json", composer_snapshot(verb).as_str()),
+        ("batch.md", batch),
+        ("deps.tsv", deps),
+    ] {
+        std::fs::write(path(name), text).expect(name);
+    }
+    let named = [
+        ("--snapshot", "snapshot.json"),
+        ("--batch-input", "batch.md"),
+        ("--deps", "deps.tsv"),
+        ("--output", "new.json"),
+        ("--issue-input-output", "input.txt"),
+        ("--deps-output", "new-deps.tsv"),
+    ]
+    .map(|(flag, name)| (flag, path(name)));
+    let mut line: Vec<&str> = named
+        .iter()
+        .flat_map(|(flag, value)| [*flag, value.as_str()])
+        .collect();
+    line.extend(extra);
+    let output = run(verb, &line);
+    (directory, output)
+}
+
+/// Both forges' composers print the plan's figures before the approval, and
+/// refuse a dependency without a reason, its leaves named (#10466).
+#[test]
+fn the_composers_print_how_wide_a_plan_is_and_want_a_reason_for_each_dependency() {
+    let (batch, deps) = wide_plan();
+    let github = compose("persist-proposal", &batch, &deps, &[]);
+    let gitlab = compose("gitlab-create", &batch, &deps, &["--check-only", "true"]);
+    for (_, output) in [&github, &gitlab] {
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        for line in [
+            "LONGEST_CHAIN=10 of 17: 1 Leaf 1 > 2 Leaf 2 > ",
+            "CAN_START=5\n",
+            "LAYERS=5 3 2 1 1 1 1 1 1 1\n",
+            "PLAN_HINT=",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+    }
+    // The check creates and writes nothing.
+    assert_eq!(std::fs::read_dir(gitlab.0.path()).expect("list").count(), 3);
+    let written = |name: &str| std::fs::read_to_string(github.0.path().join(name)).expect(name);
+    assert!(written("new-deps.tsv").starts_with("1\t2\n"));
+    assert!(written("input.txt").contains("Body 2.\n\n## Blocked by\n\n- Leaf 1: the type of 1\n"));
+
+    let silent = deps.replace("3\t4\tthe type of 3", "3\t4");
+    for (verb, extra) in [
+        ("persist-proposal", &[][..]),
+        ("gitlab-create", &["--check-only", "true"][..]),
+        ("gitlab-create", &[][..]),
+    ] {
+        let (directory, refused) = compose(verb, &batch, &silent, extra);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stdout).contains("REASON=dependency-without-reason"),
+            "{refused:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("leaf 4 (Leaf 4) on leaf 3 (Leaf 3)"),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(directory.path()).expect("list").count(), 3);
     }
 }

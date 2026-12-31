@@ -9,6 +9,7 @@
 use super::{
     call::{CallId, Duty},
     checked::Checked,
+    confirmed::Confirmed,
     conversation::{Conversation, ConversationId, review_of},
     evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
     panel::{ROLES, Role},
@@ -150,6 +151,24 @@ impl Answer for Checked {
 
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
         &restored.checks
+    }
+}
+
+impl Answer for Confirmed {
+    fn file(&self) -> AnswerFile {
+        AnswerFile::of(&self.call)
+    }
+
+    fn calls(&self) -> &[CallId] {
+        std::slice::from_ref(&self.call)
+    }
+
+    fn revisions(&self) -> &[Revision] {
+        &self.revisions
+    }
+
+    fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
+        &restored.confirmed
     }
 }
 
@@ -420,8 +439,13 @@ pub fn answer_comments<T: Answer>(answer: &T) -> Result<Vec<String>, String> {
         Duty::Sort | Duty::Join => "Decisions",
         Duty::Position | Duty::Discuss => "Positions",
         Duty::Check => "Check of the repairs by",
+        Duty::Confirm => "Confirmation of the demanded checks by",
     };
-    let of = if file.duty == Duty::Check { "" } else { "of " };
+    let of = if matches!(file.duty, Duty::Check | Duty::Confirm) {
+        ""
+    } else {
+        "of "
+    };
     let whose = (file.stands_for.as_ref()).map_or_else(
         || file.reviewer.to_string(),
         |role| format!("{} for {role}", file.reviewer),
@@ -484,7 +508,7 @@ pub fn record_comments<T: Record>(record: &T) -> Result<(RecordRef, Vec<String>)
 pub fn answer_file(call: &CallId) -> Option<AnswerFile> {
     let file = AnswerFile::of(call);
     match call.duty {
-        Duty::Search | Duty::Check => Some(file),
+        Duty::Search | Duty::Check | Duty::Confirm => Some(file),
         // Those of all parts are one record.
         Duty::Position | Duty::Discuss => Some(AnswerFile { part: 1, ..file }),
         Duty::Sort | Duty::Join => None,
@@ -497,6 +521,7 @@ pub struct Restored {
     /// Of each file, the record of the first comment that counts.
     pub findings: BTreeMap<AnswerFile, Findings>,
     pub checks: BTreeMap<AnswerFile, Checked>,
+    pub confirmed: BTreeMap<AnswerFile, Confirmed>,
     pub positions: BTreeMap<AnswerFile, Positions>,
     /// Of each conversation, the record that goes on from every other one.
     pub conversations: BTreeMap<ConversationFile, Conversation>,
@@ -681,6 +706,10 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
                 let answer = restored.answer(&place, &file, &text)?;
                 first(&mut restored.checks, file, answer)
             }),
+            Duty::Confirm => text.and_then(|text| {
+                let answer = restored.answer(&place, &file, &text)?;
+                first(&mut restored.confirmed, file, answer)
+            }),
             Duty::Position | Duty::Discuss => text.and_then(|text| {
                 let answer = restored.answer(&place, &file, &text)?;
                 first(&mut restored.positions, file, answer)
@@ -730,6 +759,7 @@ impl Restored {
         }
         of(&self.findings, call)
             .or_else(|| of(&self.checks, call))
+            .or_else(|| of(&self.confirmed, call))
             .or_else(|| of(&self.positions, call))
     }
 

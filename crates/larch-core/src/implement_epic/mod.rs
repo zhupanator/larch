@@ -7,6 +7,8 @@
 //! * [`table`]: the state table and its companion tables (section 3, State table).
 //! * [`ops`]: step transitions and shared-issue status (section 3, Transitions).
 //! * [`draft`]: plan-draft validation (section 3, Plan drafting).
+//! * [`blockers`]: where a draft's blockers come from, and its figures (#10466).
+//! * [`capped`]: how long `Parallel:` lines held ready steps back (#10466).
 //! * [`scheduler`]: the `next` scheduler (section 3, The scheduler).
 //! * [`handback`]: owner and worker hand-back validation (section 1, The step owner).
 //! * [`answers`]: protocol 2's answers file and its check (#9182).
@@ -73,14 +75,17 @@
 
 pub mod advance;
 pub mod agreement;
+pub mod already_done;
 pub mod answers;
 pub mod approvals;
 pub mod attempt;
 pub mod authority;
 pub mod bindings;
+pub mod blockers;
 pub mod blocks;
 pub mod brief;
 pub mod calls;
+pub mod capped;
 pub mod caps;
 pub mod checks;
 pub mod chore;
@@ -158,6 +163,7 @@ pub mod unreviewed;
 pub mod version;
 pub mod waiting;
 pub mod watch;
+pub mod withheld_paths;
 pub mod work;
 
 /// Read a file that may be absent: an absent file reads as empty.

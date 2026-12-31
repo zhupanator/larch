@@ -294,13 +294,13 @@ final recursive-removal decision share a confined advisory activity lock. At
 that final decision cleanup re-reads the current pointers and revalidates the
 root, target shape, age, and nested activity while holding the lease; an
 unreadable pointer or unavailable lease skips age-based removal rather than
-risking a concurrent activation or resume. In the temporary directory and
-`/tmp` it also keeps, and names on stderr, what may be somebody else's or still
-in use; see
+risking a concurrent activation or resume. What goes, what stays and what is
+told of it is in
 [Workflow trust and mutations](workflow-trust-and-mutations.md). A prior crash can also leave a
-private, uncommitted setup marker: cleanup immediately recovers only a direct,
+private, uncommitted setup marker: cleanup recovers at any age only a direct,
 confined non-symlinked directory below an approved session root whose recorded
-setup owner is proven stale. Malformed markers, uncertain owner liveness, live
+setup owner is proven stale, and only past the same checks as the age-based
+removal. Malformed markers, uncertain owner liveness, live
 setups, and committed sessions are retained. Implement-tempdir discovery also
 requires a direct non-symlinked candidate and non-symlinked sentinel and
 keepalive components below a supplied root; it never follows those routing
@@ -826,7 +826,12 @@ stays in the private run directory: nothing of it is pushed or published.
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
-it.
+it. It names the file paths of a step's merges and conflicts only when every
+project of the step is the epic's own, or the forge says that anyone can read
+its files. Elsewhere, or when that can't be established, it gives their count,
+and withholds the cause of a landing's conflict whole (#9971). The issue that
+`split` files names its epic only as a digest, since its project may have other
+readers.
 
 ## `/implement-epic` saved clones
 
@@ -978,7 +983,10 @@ as private as the logs and are kept as long. The word goes through the shared
 redactor before it is written. The words of a check run by hand are refused when
 the redactor would change them, since every agent of the step reads them.
 `checks owed` redacts each line that it prints, for the list of demanded checks
-is the owner's text too.
+is the owner's text too. The reviewer who confirms the lists and the words gets
+them through the shared redactor, with the last 60 lines of each stream of an
+output from its redacted file and that file's name, never from the raw log. Its answer is redacted when it is read,
+before it is kept or posted.
 
 Such a word is testimony and no proof. It is told apart from a pass and is
 refused for a run that failed, ran nothing, or hides a part of its output behind

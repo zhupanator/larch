@@ -231,7 +231,12 @@ target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
 said on the PR. It judges no commit within a push either, so what an author adds
-to the repair of a real failure is shown there by its paths. CI, approvals and
+to the repair of a real failure is shown there by its paths. The checks that the
+repository demands must have passed on what the review left. The owner writes the
+list of them, and the word for an output that larch can't judge, so the reviewer
+confirms both, for exactly those heads and runs, before they count. The records
+of the runs are files that an agent of the step could write itself: they are no
+proof against one that forges them, and CI doesn't rest on them. CI, approvals and
 the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
 [Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
@@ -1114,8 +1119,9 @@ land their steps, so they may merge a repair too.
   Code scanning, the workflow `CodeQL` or GitHub's own app, counts only where it
   is required. The log of a failed job is read for the names of tests; without
   one the name of the check is the failure. No job is run again. A repair is
-  proven only by the checks that failed: each needs a newer good result on a
-  commit with the repair. The issue doesn't list what other checks cover. Red
+  proven only by the checks that failed, each by its workflow or provider and its
+  name: it needs a newer good result on a commit with the repair, or, for a run
+  that failed without a job, a newer good run of its workflow. The issue doesn't list what other checks cover. Red
   checks hold a merge only while a session's claim is less than an hour old and
   its repair isn't merged, so nobody waits for a branch that nobody repairs, and
   the next commits can show that a repair works.
@@ -1482,18 +1488,37 @@ operator-supplied test-seam trust inputs.
 Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
 On macOS the fixed root `/tmp` is a link to `private/tmp` beside it. That one
-link is followed, and only for the fixed root. A temporary root that is skipped
-is named. An entry of a temporary root is looked through at every depth, and one
-with more than 10,000 entries stays. There, an entry of another user, one with a git
-repository or a symbolic link in it, one in which a process works, and one with
-a registered background job stay whatever their age, and are named.
-The sweep collects session directories named by live environment state and
-current pointers before it considers deletion, then re-reads that pointer
-authority under the activity lease immediately before recursive removal; those
-live directories remain protected regardless of age. An unreadable current
-pointer or unavailable lease makes age-based cleanup fail closed. Retention is
-not a lock for an unknown or unreferenced stale session. Stale private session
-state can be deleted permanently when it passes those gates.
+link is followed, and only for the fixed root.
+
+One place decides whether an entry may go (`Cleaning::stays` in
+`crates/larch-cli/src/cleanup_commands.rs`). It is asked before an entry is taken
+up, and again as the last thing before the removal: under the activity lease, so
+that no session can publish a pointer, and with the registry of jobs locked, so
+that no job can start. Where processes work is read anew each time.
+
+What goes: an entry of the user's with nothing newer than the retention in it,
+which in a temporary root also needs a name of larch's; and at any age and by any
+name the directory of a session setup whose owner is proven gone. These stay, and
+are named with the reason:
+
+- a directory that a session's pointer or the environment names, or that has such
+  a one in it, also behind a link;
+- one in which a process works, or when that can't be told;
+- one with a registered background job;
+- a session setup that isn't finished and whose owner isn't proven gone;
+- one that can't be read, or has a symbolic link in it;
+- a lock (`*.lock`): one that is held isn't written to, so its age tells nothing;
+- in a temporary root, and for an abandoned setup in any, one with a git
+  repository in it, bare or not, or with more than 10,000 entries. There it is
+  looked through at every depth, elsewhere five levels deep.
+
+Entries of other users stay too. Only their number is told, since anybody can
+write a name into `/tmp`. A pointer that can't be read, or an unavailable lease,
+keeps everything. Retention is no lock for a stale session that nothing names.
+What goes is deleted for good. Of each root, stderr names the first 20 entries
+that went and the first 20 that stayed, then how many more there are, and a root
+that is skipped or vanishes meanwhile. A cleanup started at a session's start
+writes that into its log (`scripts/cleanup-sessionstart.md`).
 
 `/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
 `larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no
@@ -1825,7 +1850,7 @@ materialization, field variants, private routing, and checkpoint refusal.
 
 ## Epic
 
-`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
+`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, moves each drafted dependency's reason into the blocked leaf's body, refuses a dependency without one, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
 
 **Proposal storage.** GitHub allows 100 direct sub-issues. Both forges use that limit, a 2 MiB prepared batch and 64 KiB of dependency rows, enough for all 4,950 acyclic pairs. The v2 record stores the approved order as fixed one-based ordinals. Each row names the title, exact title/body identity and state, plus the issue number, URL and id once bound. Edges use pairs of ordinals. The source context stays outside the record.
 

@@ -983,22 +983,47 @@ impl libproc::proc_pid::PIDInfo for VnodePaths {
     }
 }
 
-/// The working directory of `pid`, or `None` when the kernel doesn't tell it.
+/// The working directory of `pid`, or `None` when the kernel doesn't tell it, or
+/// gives a path that leads elsewhere.
 #[cfg(target_os = "macos")]
 fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
 
     let info = libproc::proc_pid::pidinfo::<VnodePaths>(pid, 0).ok()?;
-    let path: Vec<u8> = info
-        .0
-        .pvi_cdir
+    let directory = info.0.pvi_cdir;
+    let path: Vec<u8> = directory
         .vip_path
         .as_flattened()
         .iter()
         .map(|byte| byte.to_ne_bytes()[0])
         .take_while(|byte| *byte != 0)
         .collect();
-    Some(OsString::from_vec(path).into())
+    let path = std::path::PathBuf::from(OsString::from_vec(path));
+    let at = directory.vip_vi.vi_stat;
+    darwin_leads_to(&path, u64::from(at.vst_dev), at.vst_ino).then_some(path)
+}
+
+/// Whether `path` is where the directory `inode` of the device `device` is.
+///
+/// A path that lacks its first directories can lead to another one, or nowhere,
+/// while its own is still there (#10567). One that was deleted keeps its old path,
+/// and one that this account may not look at can't be compared.
+#[cfg(target_os = "macos")]
+fn darwin_leads_to(path: &Path, device: u64, inode: u64) -> bool {
+    use std::{io::ErrorKind, os::unix::fs::MetadataExt as _};
+
+    let gone = |path: &Path| {
+        path.symlink_metadata()
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    match path.metadata() {
+        Ok(there) if (there.dev(), there.ino()) == (device, inode) => true,
+        Err(error) if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            true
+        }
+        // The system's own path of a directory by its number.
+        _ => gone(Path::new(&format!("/.vol/{device}/{inode}"))),
+    }
 }
 
 /// Whether `path` can be a whole answer of the kernel. A look-up of the name that
@@ -3124,6 +3149,30 @@ mod tests {
         child.wait().expect("wait");
         assert_eq!(working, Some(1));
         assert_eq!(works_in(), Some(0));
+    }
+
+    /// #10567: what the kernel tells of a directory, its path and its number.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_shortened_path_is_told_by_the_directory_it_leads_to() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let temp = tempfile::tempdir().expect("temp");
+        let top = temp.path().canonicalize().expect("real path");
+        let own = top.join("clone/usr/lib");
+        std::fs::create_dir_all(&own).expect("folder");
+        let at = own.metadata().expect("folder");
+        let leads = |path: &Path| darwin_leads_to(path, at.dev(), at.ino());
+        assert!(leads(&own));
+        // The end of the path alone, which leads to another one or nowhere.
+        assert!(!leads(Path::new("/usr/lib")));
+        assert!(!leads(Path::new("/usr/lib/no-such-directory")));
+        // One that was deleted, also when its path has a new one.
+        std::fs::remove_dir(&own).expect("folder");
+        assert!(leads(&own));
+        std::fs::create_dir(&own).expect("folder");
+        let now = own.metadata().expect("folder").ino();
+        assert!(now == at.ino() || leads(&own));
     }
 
     #[cfg(target_os = "macos")]

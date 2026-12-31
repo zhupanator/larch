@@ -1030,6 +1030,8 @@ pub struct RepoSettings {
     /// The forge's clone URL.
     pub clone_url: String,
     pub squash: SquashPolicy,
+    /// The forge says that anyone can read the repository's files.
+    pub public_files: bool,
 }
 
 /// The default branch's own CI of a commit (protocol 2's `post-merge`,
@@ -1345,6 +1347,8 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, ()>;
     /// The issues that are children of `epic`.
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
+    /// The forge's own blocking links of the epic's open children.
+    fn epic_links<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<super::blockers::Link>>;
     /// Every child of `epic` by one listing: the issues, and on GitLab the epics
     /// in it.
     fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)>;
@@ -1754,6 +1758,10 @@ macro_rules! impl_run_forge {
 
             fn epic_children<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Issue>> {
                 Box::pin(self.epic_children(epic))
+            }
+
+            fn epic_links<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::blockers::Link>> {
+                Box::pin(self.epic_links(epic))
             }
 
             fn every_child<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, (Vec<$crate::implement_epic::forge::Issue>, Vec<String>)> {

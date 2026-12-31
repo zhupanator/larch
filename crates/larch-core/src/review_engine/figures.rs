@@ -1,9 +1,11 @@
 //! What the repairs of a review cost, counted from its records (#9830).
 
 use super::{
+    call::Duty,
     checked::Checked,
     claims::{Inventory, Outcome, Sorting},
     conversation::role,
+    evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
     subject::{FindingRef, ItemId, Party, Place},
@@ -41,7 +43,8 @@ pub struct Checks {
 /// rounds.
 ///
 /// # Errors
-/// A check that [`Record::check`](super::record::Record::check) refuses.
+/// A check that [`Record::check`](super::record::Record::check) refuses, and a
+/// claim of a check that is not among `checks`.
 pub fn figures(
     repairs: &[Repairs],
     checks: &[Checked],
@@ -71,7 +74,14 @@ pub fn figures(
             _ => {}
         }
     }
-    let kept: BTreeSet<&FindingRef> = judged.iter().flat_map(kept).collect();
+    let kept: BTreeSet<&FindingRef> = (judged.iter())
+        .filter(|inventory| (inventory.answered.iter()).any(|call| call.duty == Duty::Check))
+        .flat_map(kept)
+        .collect();
+    let texts = Texts::of([], checks)?;
+    for name in &kept {
+        texts.resolve(name)?;
+    }
     let mut last: BTreeMap<(&Party, &ItemId), bool> = BTreeMap::new();
     let mut reopened: BTreeSet<(&Party, &ItemId)> = BTreeSet::new();
     let mut rounds: BTreeSet<(&Party, &Place)> = BTreeSet::new();

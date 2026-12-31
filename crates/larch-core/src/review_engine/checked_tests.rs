@@ -172,6 +172,10 @@ new: 1";
         let checked = check("## 7b-1. done: a\n## 7b-2. done: b\nnew: 0").expect("read");
         assert_eq!(checked.still_due(&repairs().0), []);
         assert_eq!(checked.inventory().expect("inventory").claims, []);
+        let mut foreign = checked;
+        foreign.repairs.place.subject = "acme/widgets#8".to_owned();
+        foreign.inventory().expect_err("of another review");
+        Texts::of([], [&foreign]).expect_err("of another review");
     }
 
     #[test]
@@ -359,6 +363,14 @@ new: 1";
         conflict.due[0].cause = Cause::Conflict(commit('e'));
         conflict.due.truncate(1);
         conflict.answers.truncate(1);
+        let mut replaced = part.clone();
+        replaced.raised[1].text = "another".to_owned();
+        let without = [second.clone(), replaced, third.clone()];
+        let why = figures(&[], &without, &judged).expect_err("a check is gone");
+        assert!(
+            why.contains("child-generic-2") && why.contains("missing"),
+            "{why}"
+        );
         let checks = [second, part, third];
         let figures = figures(&[first, conflict], &checks, &judged).expect("figures");
         // The job that main has too, and the conflict.

@@ -126,6 +126,7 @@ impl Checked {
     /// # Errors
     /// What [`Record::check`] refuses.
     pub fn inventory(&self) -> Result<Inventory, String> {
+        self.check()?;
         let claims = (1..).zip(&self.raised).map(|(number, raised)| {
             Ok(Claim {
                 id: ClaimId::new(&format!("B{number:03}"))?,

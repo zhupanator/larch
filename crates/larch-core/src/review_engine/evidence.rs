@@ -477,6 +477,7 @@ impl<'a> Texts<'a> {
     ) -> Result<Self, String> {
         let mut found = BTreeMap::new();
         for record in searches {
+            record.check()?;
             for one in &record.findings {
                 let source = Source {
                     title: &one.title,
@@ -487,6 +488,7 @@ impl<'a> Texts<'a> {
             }
         }
         for record in checks {
+            record.check()?;
             for (number, one) in (1..).zip(&record.raised) {
                 let source = Source {
                     title: &one.title,

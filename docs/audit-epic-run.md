@@ -141,7 +141,7 @@ A costs row is read only under a key its writer gives it: the session key or `<s
 
 An agents row under such a key, with an item and a role that can be read but another cell that can't, such as a cost of `-` outside the loop driver's row, is a bad line too. `agents.tsv` still has it, after the session's other rows, with its `agent`, `item` and `role` alone: its cost is unknown, not zero.
 
-A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 1 with no such line. A block that declares any other protocol, anywhere outside its tables, is unreadable.
+A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 3 with `Protocol: 3`, 1 with no such line. A block that declares any other protocol, or both, anywhere outside its tables, is unreadable. Protocol 3's phase and its tables of what landed are in `state.md` alone. Its sessions record as protocol 2's do, so `protocol` in `sessions.tsv` is 2 for them, and what this page says of a protocol-2 session or step holds for them too.
 
 An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `moved.tsv` out, since an empty table would say that the run had no steps. Every other table has its header even with no row.
 

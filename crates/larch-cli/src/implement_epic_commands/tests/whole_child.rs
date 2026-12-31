@@ -12,7 +12,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome,
+        ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
         bindings::{set_test_processes, test_processes},
         evidence_gate::TEST_DEMANDS,
@@ -21,7 +21,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             dispatch::{Effects, NO_JOB},
             review_first_at,
         },
-        session_requests::{requests_of, save},
+        session_requests::{dir_of, requests_of, save},
     };
     use crate::review_engine_commands::{
         child_rounds::Child as ChildReview,
@@ -118,7 +118,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                     verb(&words)
                 };
                 let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
-                if words[0] == "land" {
+                if done
+                    .lines
+                    .last()
+                    .is_some_and(|last| last.starts_with("merged "))
+                {
                     let merged = git(&self.child.own, &["rev-parse", "merged"]);
                     let main = format!("{}:main", names(self.child.kind).app);
                     let mut state = self.child.looped.world.forge.state();
@@ -159,7 +163,12 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The owner hands `pr` back with `next`, by the form in its brief.
         pub fn hands_back(&self, pr: &str, next: &str) {
-            let dir = self.host.step_dir("s1");
+            self.hands_back_in(&self.host.run, pr, next);
+        }
+
+        /// [`Self::hands_back`] in `of`, the run that the owner has its request from.
+        pub fn hands_back_in(&self, of: &Run, pr: &str, next: &str) {
+            let dir = dir_of(of, "s1");
             let mut request = requests_of(&dir).expect("requests").pop().expect("one");
             // It took the owner a while, for which nobody waits here.
             request.given = request.given.map(|given| given - 5);
@@ -183,7 +192,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
             let own = self.child.own.with_file_name("account.md");
             fs::write(&own, account).expect("account");
-            let run = self.host.dir();
+            let run = of.dir.display().to_string();
             let own = own.display().to_string();
             verb(&[
                 "owner-turn",
@@ -243,6 +252,13 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The owner starts, opens its PR and hands it over for its first review.
         pub fn opened(&self) -> String {
+            let pr = self.begun();
+            self.hands_back(&pr, "first review");
+            pr
+        }
+
+        /// The owner starts, and its PR is there with a review that has begun.
+        pub fn begun(&self) -> String {
             assert_eq!(self.host.next(), "start s1.1");
             self.host.started("s1.1", "id-1", "s1 own");
             assert_eq!(self.turn()[0], "request s1.1");
@@ -272,7 +288,6 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             };
             let begun = review_first_at(&args, Some(&root()), &effects).expect("the review");
             assert_eq!(begun.code, 0, "{:?}", begun.lines);
-            self.hands_back(&pr, "first review");
             pr
         }
 

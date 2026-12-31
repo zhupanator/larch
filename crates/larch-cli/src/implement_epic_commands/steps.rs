@@ -2984,6 +2984,7 @@ pub(super) struct OwedName {
 /// Names the state or a step's file that can't be read.
 pub(super) fn owed_names(run: &Run) -> Result<Vec<OwedName>, String> {
     let since = checkpointed_since(run);
+    let by_records = run.protocol()? >= 3;
     let mut owed = Vec::new();
     for step in &run.table()?.steps {
         let dir = run.dir.join("steps").join(&step.name);
@@ -2994,6 +2995,15 @@ pub(super) fn owed_names(run: &Run) -> Result<Vec<OwedName>, String> {
         if under_way(step) && dir.is_dir() {
             let fault = format!(
                 "{} is under way and its directory {} is not named",
+                step.name,
+                dir.display()
+            );
+            owe(true, fault);
+        }
+        // Protocol 3 lands it by its review's records, which are there alone.
+        if by_records && step.state == StepState::Agreed && dir.is_dir() {
+            let fault = format!(
+                "{} is agreed and hasn't landed, and its directory {} is not named",
                 step.name,
                 dir.display()
             );

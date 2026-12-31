@@ -248,19 +248,21 @@ pub mod review_engine_grand_tests {
 
     /// The map of `snapshot` that a driver judges, each obligation being `status`.
     pub fn judged(snapshot: &Snapshot, id: &Digest, status: Status) -> String {
+        let pinned = &snapshot.revisions[0];
+        let source = format!("{}/src/a.rs", pinned.tree());
         let mut judged = Judged::open(snapshot, id);
         let ledger = &mut judged.ledger;
         for entry in &mut ledger.obligations {
             entry.status = status;
             entry.read_at = Answer::Found(vec![At {
-                project: "a/app".to_owned(),
-                revision: snapshot.revisions[0].head.to_string(),
+                project: pinned.project.clone(),
+                revision: pinned.head.to_string(),
             }]);
             if status == Status::Blocked {
                 "nobody could look".clone_into(&mut entry.reason);
                 continue;
             }
-            entry.code_evidence = Answer::Found(vec![format!("{TREE}/src/a.rs:1")]);
+            entry.code_evidence = Answer::Found(vec![format!("{source}:1")]);
             entry.test_evidence = entry.code_evidence.clone();
             entry.reason = if status == Status::Gap {
                 "half of it is missing".to_owned()
@@ -280,11 +282,7 @@ pub mod review_engine_grand_tests {
                 });
             }
         }
-        let at = || {
-            Answer::Found(vec![
-                TreePath::new(&format!("{TREE}/src/a.rs")).expect("path"),
-            ])
-        };
+        let at = || Answer::Found(vec![TreePath::new(&source).expect("path")]);
         judged.interfaces = Answer::Found(vec![Interface {
             name: "run".to_owned(),
             kind: Kind::Command,

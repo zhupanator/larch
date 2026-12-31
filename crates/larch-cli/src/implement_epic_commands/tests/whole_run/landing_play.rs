@@ -1,6 +1,6 @@
-//! Plays the events of the landing model (`landing_model.rs`) on larch, as the
-//! owner, the session, the operator and the forge, and reads what can be seen
-//! after each one.
+//! Plays the events of the landing model (`landing_model.rs`) on larch under
+//! protocol 2, as the owner, the session, the operator and the forge, and reads
+//! what can be seen after each one.
 use super::{
     super::{
         lifts_landing::lifts_landing_tests::{owe_pr, owe_project},
@@ -18,10 +18,11 @@ use larch_core::implement_epic::{
     operator_answers::Lift,
     table::{StateTable, Step, StepKind, StepState, WaitingKind},
 };
+use larch_test_support::FakeState;
 use std::{fs, io::ErrorKind, mem, path::Path};
 
 /// The step, and the step for the rest of its issue.
-const STEP: &str = "s1";
+pub const STEP: &str = "s1";
 const REST: &str = "s1-rest";
 /// The file that a conflict is about: both sides add a row to its table.
 const FILE: &str = "docs/t.md";
@@ -195,6 +196,7 @@ impl<'a> Play<'a> {
                 self.session.verb("waiting-check", &[]);
             }
             Event::SessionLands => self.session_lands(),
+            Event::LandUnread => panic!("an event of protocol 3"),
             Event::LandAgain => self.land_again(),
             Event::Close => {
                 self.session.verb("step", &["close", STEP]);
@@ -222,53 +224,16 @@ impl<'a> Play<'a> {
     /// What can be seen of the step now.
     pub fn seen(&self) -> Seen {
         let next = self.session.next();
-        let run = Run::open(Path::new(&self.session.run)).expect("run");
-        let table = run.table().expect("table");
-        let waiting = run.waiting().expect("waiting");
         let state = self.harness.world.forge.state();
-        let issue = &state.issues[&self.issue];
-        let calls = |call: &str| state.calls.iter().filter(|made| *made == call).count();
-        let merge = format!("merge {} ", self.pr);
-        let merges: Vec<u8> = state
-            .calls
-            .iter()
-            .filter_map(|made| self.number_of(made.strip_prefix(&merge)?.split(' ').next()?))
-            .collect();
-        let overrides = calls(&format!("lift {}", self.pr));
-        let (sent, lifted) = if overrides > 0 {
-            (Vec::new(), merges)
-        } else {
-            (merges, Vec::new())
-        };
-        let step = table.get(STEP).expect("the step");
-        let row = |kind| {
-            waiting
-                .iter()
-                .any(|row| row.kind == kind && row.holds.iter().any(|step| step == STEP))
-        };
-        Seen {
-            stage: stage(&table, STEP).expect("the step"),
-            issue_open: issue.open,
-            reopened: issue
-                .comments
-                .iter()
-                .filter(|comment| comment.body.starts_with("Reopened: "))
-                .count(),
-            merged: state.changes[&self.pr].state == ChangeState::Merged,
-            sent,
-            lifted,
-            overrides,
-            word_for: self.word_for,
-            head: step.head.first().and_then(|head| self.number_of(head)),
+        Look {
+            run: &Run::open(Path::new(&self.session.run)).expect("run"),
+            issue: &self.issue,
+            pr: &self.pr,
+            heads: &self.heads,
             told: self.told,
-            waits: row(WaitingKind::Approval),
-            asked: row(WaitingKind::Question),
-            next: actions(&next),
-            rest: stage(&table, REST),
-            names_rest: table.get(REST).is_some_and(|rest| {
-                rest.issue == step.issue && step.note.contains(&format!("in step {REST}"))
-            }),
+            word_for: self.word_for,
         }
+        .seen(&next, &state)
     }
 
     fn state_files(&self) -> [Option<Vec<u8>>; 5] {
@@ -297,8 +262,7 @@ impl<'a> Play<'a> {
 
     /// The model's number of `head`; 0 for one that nobody agreed to.
     fn number_of(&self, head: &str) -> Option<u8> {
-        let at = self.heads.iter().position(|known| known == head);
-        u8::try_from(at.map_or(0, |at| at + 1)).ok()
+        number_of(&self.heads, head)
     }
 
     const fn owner(&self) -> Owner<'_> {
@@ -654,6 +618,75 @@ impl<'a> Play<'a> {
     }
 }
 
+/// Where to look for what can be seen of the step.
+pub struct Look<'a> {
+    pub run: &'a Run,
+    pub issue: &'a str,
+    pub pr: &'a str,
+    /// The PR's heads, the present one last.
+    pub heads: &'a [String],
+    pub told: usize,
+    pub word_for: Option<u8>,
+}
+
+impl Look<'_> {
+    /// What the run, its `next` and the forge's `state` show.
+    pub fn seen(&self, next: &[String], state: &FakeState) -> Seen {
+        let table = self.run.table().expect("table");
+        let waiting = self.run.waiting().expect("waiting");
+        let issue = &state.issues[self.issue];
+        let calls = |call: &str| state.calls.iter().filter(|made| *made == call).count();
+        let merge = format!("merge {} ", self.pr);
+        let number_of = |head: &str| number_of(self.heads, head);
+        let merges: Vec<u8> = state
+            .calls
+            .iter()
+            .filter_map(|made| number_of(made.strip_prefix(&merge)?.split(' ').next()?))
+            .collect();
+        let overrides = calls(&format!("lift {}", self.pr));
+        let (sent, lifted) = if overrides > 0 {
+            (Vec::new(), merges)
+        } else {
+            (merges, Vec::new())
+        };
+        let step = table.get(STEP).expect("the step");
+        let row = |kind| {
+            waiting
+                .iter()
+                .any(|row| row.kind == kind && row.holds.iter().any(|step| step == STEP))
+        };
+        Seen {
+            stage: stage(&table, STEP).expect("the step"),
+            issue_open: issue.open,
+            reopened: issue
+                .comments
+                .iter()
+                .filter(|comment| comment.body.starts_with("Reopened: "))
+                .count(),
+            merged: state.changes[self.pr].state == ChangeState::Merged,
+            sent,
+            lifted,
+            overrides,
+            word_for: self.word_for,
+            head: step.head.first().and_then(|head| number_of(head)),
+            told: self.told,
+            waits: row(WaitingKind::Approval),
+            asked: row(WaitingKind::Question),
+            next: actions(next),
+            rest: stage(&table, REST),
+            names_rest: table.get(REST).is_some_and(|rest| {
+                rest.issue == step.issue && step.note.contains(&format!("in step {REST}"))
+            }),
+        }
+    }
+}
+
+/// The model's number of `head` among `heads`; 0 for one that nobody agreed to.
+pub fn number_of(heads: &[String], head: &str) -> Option<u8> {
+    let at = heads.iter().position(|known| known == head);
+    u8::try_from(at.map_or(0, |at| at + 1)).ok()
+}
+
 /// Whether `event` is one of the session's, the only ones that may write its
 /// state: an owner's end is recorded by the session, and so is the operator's
 /// answer.
@@ -679,12 +712,16 @@ fn actions(next: &[String]) -> Vec<Next> {
     let mut actions: Vec<Next> = next
         .iter()
         .filter_map(|line| match line.as_str() {
+            "advance s1" => Some(Next::Review),
             "land s1" => Some(Next::Land),
             "close s1" => Some(Next::Close),
             "start s1-rest issue" => Some(Next::StartRest),
             other => {
                 let words: Vec<&str> = other.split_whitespace().collect();
-                let acts = words.first() != Some(&"waiting")
+                // A session's, that ended, and the check of a merge, which the command
+                // of protocol 3 makes by itself.
+                let told = ["waiting", "recovering", "post-merge"];
+                let acts = !words.first().is_some_and(|word| told.contains(word))
                     && matches!(words.get(1), Some(&(STEP | REST)));
                 assert!(!acts, "no such action in the model: {next:?}");
                 None
@@ -695,7 +732,7 @@ fn actions(next: &[String]) -> Vec<Next> {
     actions
 }
 
-fn stage(table: &StateTable, name: &str) -> Option<Stage> {
+pub fn stage(table: &StateTable, name: &str) -> Option<Stage> {
     let step = table.get(name)?;
     Some(match step.state {
         StepState::Todo | StepState::Doing => Stage::Doing,

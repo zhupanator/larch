@@ -4,7 +4,10 @@
 use super::{
     coverage::spawn_in_test,
     harness::Harness,
-    landing_model::{Case, EVENTS, Event, Lander, Model, wrong, wrong_at_the_end},
+    landing_command::Command,
+    landing_model::{
+        Case, EVENTS, Event, Lander, Model, PHASES, Phase, Seen, wrong, wrong_at_the_end,
+    },
     landing_play::Play,
 };
 use larch_core::implement_epic::forge::ForgeKind;
@@ -36,10 +39,51 @@ const OWNER: Case = Case {
     rest: false,
 };
 
+/// One landing on larch.
+trait Played {
+    fn play(&mut self, event: Event);
+    fn seen(&self) -> Seen;
+    fn end(self);
+}
+
+impl Played for Play<'_> {
+    fn play(&mut self, event: Event) {
+        Play::play(self, event);
+    }
+
+    fn seen(&self) -> Seen {
+        Play::seen(self)
+    }
+
+    fn end(self) {
+        Play::end(self);
+    }
+}
+
+impl Played for Command {
+    fn play(&mut self, event: Event) {
+        Command::play(self, event);
+    }
+
+    fn seen(&self) -> Seen {
+        Command::seen(self)
+    }
+
+    fn end(self) {
+        Command::end(self);
+    }
+}
+
 /// Play `events`, then what is outstanding, on the model and on one forge.
 fn play_on(kind: ForgeKind, case: Case, events: &[Event]) {
+    if case.lander == Lander::Command {
+        return go_through(Command::start(kind), case, events);
+    }
     let harness = Harness::new(kind);
-    let mut play = Play::start(&harness, kind, case);
+    go_through(Play::start(&harness, kind, case), case, events);
+}
+
+fn go_through(mut play: impl Played, case: Case, events: &[Event]) {
     let mut model = Model::new(case);
     let mut played = Vec::new();
     let mut events = events.iter().copied();
@@ -167,9 +211,9 @@ fn seeds() -> Vec<u64> {
 mod landing_tests {
     use super::{
         Event::{
-            Agree, AnswerLift, Approve, Checkpoint, Close, Conflict, GrantLifts, HandBack,
-            HoldLifts, LandAgain, LandRest, OweApproval, OwnerEnds, OwnerLands, Record, RefuseLift,
-            Resolve, Restart, SessionLands,
+            Agree, AnswerLift, AnswerLost, Approve, Checkpoint, Close, Conflict, GrantLifts,
+            HandBack, HoldLifts, LandAgain, LandRest, LandUnread, OweApproval, OwnerEnds,
+            OwnerLands, Record, RefuseLift, Resolve, Restart, SessionLands,
         },
         *,
     };
@@ -350,5 +394,136 @@ mod landing_tests {
             LandRest,
         ];
         assert_eq!(play(case, &events), Ok(()));
+    }
+
+    const COMMAND: Case = Case {
+        lander: Lander::Command,
+        rest: false,
+    };
+
+    /// `events`, with a session that ends before each of them and another that goes on.
+    fn restarted(events: &[Event]) -> Vec<Event> {
+        let each = events.iter().flat_map(|event| [Restart, *event]);
+        each.collect()
+    }
+
+    /// An ordinary landing.
+    const ORDINARY: [Event; 5] = [HandBack, Record, Agree, SessionLands, Close];
+    /// The forge's answer to the merge is lost, and the session ends before it has
+    /// read what came of it.
+    const UNREAD: [Event; 7] = [
+        HandBack,
+        Record,
+        Agree,
+        AnswerLost,
+        LandUnread,
+        SessionLands,
+        Close,
+    ];
+    /// An approval is missing, and the lift that one session was given ends with it.
+    const HELD: [Event; 7] = [
+        HandBack,
+        Record,
+        Agree,
+        OweApproval,
+        SessionLands,
+        AnswerLift,
+        SessionLands,
+    ];
+    /// The PR conflicts at its landing, and its owner brings the target in.
+    const CONFLICTING: [Event; 11] = [
+        HandBack,
+        Record,
+        Agree,
+        Conflict,
+        SessionLands,
+        Resolve,
+        HandBack,
+        Record,
+        Agree,
+        SessionLands,
+        Close,
+    ];
+
+    /// The landings of protocol 3 (#9576), a restart before each event.
+    fn landings() -> [Vec<Event>; 4] {
+        let lifted = [
+            Restart,
+            AnswerLift,
+            LandUnread,
+            Restart,
+            SessionLands,
+            Restart,
+            Close,
+        ];
+        [
+            restarted(&ORDINARY),
+            restarted(&UNREAD),
+            [restarted(&HELD), lifted.to_vec()].concat(),
+            restarted(&CONFLICTING),
+        ]
+    }
+
+    /// A session ends in every phase that a landing has.
+    #[test]
+    fn the_landings_have_a_restart_in_every_phase() {
+        let mut missing = PHASES.to_vec();
+        for events in landings() {
+            let mut model = Model::new(COMMAND);
+            for event in &events {
+                assert!(model.allows(*event), "{event:?} in {events:?}");
+                if *event == Restart {
+                    missing.retain(|phase| *phase != model.phase());
+                }
+                model.apply(*event);
+            }
+            assert_eq!(model.phase(), Phase::Done, "{events:?}");
+        }
+        assert_eq!(missing, []);
+    }
+
+    /// A landing of [`landings`] on one forge: both in one test take too long.
+    fn go_on(kind: ForgeKind, which: usize) {
+        play_on(kind, COMMAND, &landings()[which]);
+    }
+
+    #[test]
+    fn an_ordinary_landing_goes_on_in_each_next_session_on_github() {
+        go_on(ForgeKind::GitHub, 0);
+    }
+
+    #[test]
+    fn an_ordinary_landing_goes_on_in_each_next_session_on_gitlab() {
+        go_on(ForgeKind::GitLab, 0);
+    }
+
+    #[test]
+    fn a_merge_that_no_session_read_goes_on_in_the_next_on_github() {
+        go_on(ForgeKind::GitHub, 1);
+    }
+
+    #[test]
+    fn a_merge_that_no_session_read_goes_on_in_the_next_on_gitlab() {
+        go_on(ForgeKind::GitLab, 1);
+    }
+
+    #[test]
+    fn a_landing_that_owes_an_approval_goes_on_in_each_next_session_on_github() {
+        go_on(ForgeKind::GitHub, 2);
+    }
+
+    #[test]
+    fn a_landing_that_owes_an_approval_goes_on_in_each_next_session_on_gitlab() {
+        go_on(ForgeKind::GitLab, 2);
+    }
+
+    #[test]
+    fn a_landing_with_a_conflict_goes_on_in_each_next_session_on_github() {
+        go_on(ForgeKind::GitHub, 3);
+    }
+
+    #[test]
+    fn a_landing_with_a_conflict_goes_on_in_each_next_session_on_gitlab() {
+        go_on(ForgeKind::GitLab, 3);
     }
 }

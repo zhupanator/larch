@@ -498,8 +498,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
         /// Read what the session before left.
         pub fn read_on(&self) {
-            assert_eq!(self.next(), "judge continuation");
-            verb(&["continuation-read", "--run", &self.dir()]).expect("read");
+            let lines = self.call(&[]);
+            assert_eq!(lines[0], "action judge continuation");
+            let command = lines.iter().find_map(|line| line.strip_prefix("command "));
+            let words: Vec<&str> = command.expect("a command").split(' ').collect();
+            verb(&words).expect("read");
         }
 
         /// Break off after every agent of the session has ended.
@@ -523,7 +526,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// Break this session off and start the next one, its steps as they are.
         pub fn broken_off(&mut self, n: u32) {
             let table = self.run.table().expect("table");
-            assert!(self.looped.end()[0].contains("\tbroken\t"));
+            let ended = self.looped.end();
+            // With a question open, the loop stops to ask it before the next session.
+            let asks = ended[0].starts_with("ask\tblocked\t") && ended[1].starts_with("question\t");
+            assert!(asks || ended[0].contains("\tbroken\t"), "{ended:?}");
             self.run = Self::session(&self.looped, n, None);
             self.run.save_table(&table).expect("table");
         }

@@ -123,7 +123,7 @@ impl Owner {
 
     /// `run` with the job run inline and the panel by the fakes.
     pub(super) fn with_effects(&self, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
-        let start = |dir: &Path, name: &str, words: &[String]| {
+        let start = |dir: &Path, name: &str, words: &[String], _: u32| {
             self.run_job(dir, name, words);
             Ok(format!("BGJOB_STATUS=STARTED\nBGJOB_STEP={name}\n"))
         };

@@ -689,7 +689,7 @@ impl Harness {
 
     /// `run` with the effects of a first review of `step` and the plugin's root.
     fn with_effects(&self, step: &str, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
-        let start = |dir: &Path, name: &str, words: &[String]| {
+        let start = |dir: &Path, name: &str, words: &[String], _: u32| {
             let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
             let jobs = dir.join("bgjob");
             let write = |end: &str, text: String| {

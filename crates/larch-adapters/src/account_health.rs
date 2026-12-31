@@ -19,7 +19,7 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs, io,
@@ -214,6 +214,8 @@ pub struct AccountAdmission {
     /// Why each vendor that can't be used can't, by registry key. A reason
     /// names the way to repair it and nothing private.
     pub refused: BTreeMap<&'static str, String>,
+    /// Those of them that nobody is signed in to as they should be: no outage.
+    pub signed_out: BTreeSet<&'static str>,
     /// Lines on logins that still work and soon won't.
     pub warnings: Vec<String>,
     /// The evidence of each usable login's identity. Private.
@@ -231,6 +233,9 @@ impl AccountAdmission {
         scope: &str,
     ) {
         if !report.is_usable() {
+            if report.duplicate || report.health.is_repaired_by_sign_in() {
+                self.signed_out.insert(report.key);
+            }
             self.refused.insert(report.key, report.line());
             return;
         }

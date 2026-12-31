@@ -15,7 +15,7 @@ use larch_core::{
         ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
         conflict_round::Record,
         forge::{ChangeRequest, ChangeState, Gate, RunForge},
-        red_round::{End, Found, Log, Look, RedRound, Whole, wanted},
+        red_round::{End, Found, Log, Look, RedRound, Whole, name_of, wanted},
         table::project_of,
     },
     read_job_faults,
@@ -648,7 +648,7 @@ pub(super) async fn ended(
     if failed.is_empty() {
         // For a while the forge may not tell whose CI it shows, or show no job yet.
         let has_ended = |name: &str| {
-            let own = checks.iter().find(|it| it.label() == name);
+            let own = checks.iter().find(|it| name_of(it) == name);
             own.is_some_and(|it| !it.running())
         };
         return match known.filter(|it| it.is_waited(pace.now())) {
@@ -659,7 +659,7 @@ pub(super) async fn ended(
         };
     }
     let running = checks.iter().filter(|it| it.running());
-    let mut unseen: BTreeSet<String> = running.map(Check::label).collect();
+    let mut unseen: BTreeSet<String> = running.map(name_of).collect();
     let round = reserved(run, step, (pr, head), (&failed, !unseen.is_empty()))?;
     let of = Red {
         replaced,

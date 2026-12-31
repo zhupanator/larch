@@ -292,7 +292,8 @@ fn awaited(check: &Check, waited: i64) -> bool {
 }
 
 /// The name of a job, by which it is known again at another head.
-fn name_of(check: &Check) -> String {
+#[must_use]
+pub fn name_of(check: &Check) -> String {
     let name = if check.workflow.is_empty() {
         check.name.clone()
     } else {

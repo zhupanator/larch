@@ -605,7 +605,7 @@ pub mod child_review_tests {
     }
 
     /// While the forge can't tell whose CI it shows, the jobs that were seen to run hold
-    /// the answer. One that runs again after the round has ended does too.
+    /// the answer. One that runs again after the round has ended does too, until it passes.
     #[test]
     fn an_answer_waits_for_what_is_not_told() {
         for kind in KINDS {
@@ -613,7 +613,7 @@ pub mod child_review_tests {
             let (_, first) = child.asked();
             let asks = child.settled(&first);
             let reviewed = child.head();
-            let with = |late| vec![vec![state_of("test", FAILED), state_of("late", late)]];
+            let with = |late| vec![vec![state_of("test", FAILED), state_of("late job", late)]];
             let shows = |polls| ci_shows(&child, &pr, (&reviewed, &reviewed), polls);
             shows(with(CheckState::Running));
             let prs = [(pr.clone(), reviewed.clone())];
@@ -628,13 +628,20 @@ pub mod child_review_tests {
             commit(&child.own, "Repair it");
             let head = child.head();
             let early = refused(&child, &asks, &head);
-            assert!(early.contains("still to end, ci/late: "), "{early}");
+            assert!(early.contains("still to end, ci/late job: "), "{early}");
 
             shows(with(PASSED));
             asks_of(&child.run, "s1", &prs, &NO_JOB).expect("asks");
             shows(with(CheckState::Running));
             let early = refused(&child, &asks, &head);
-            assert!(early.contains("still to end, ci/late: "), "{early}");
+            assert!(early.contains("still to end, ci/late job: "), "{early}");
+
+            shows(vec![vec![
+                state_of("test", PASSED),
+                state_of("late job", PASSED),
+            ]]);
+            let taken = child.answers(&asks.id, &repaired(ITEM, &head));
+            taken.expect("taken");
         }
     }
 

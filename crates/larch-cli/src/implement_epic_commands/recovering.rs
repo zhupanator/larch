@@ -7,6 +7,7 @@
 
 use super::{
     Outcome, RecoverArgs, Run, Verb,
+    allowance::issued_runs,
     binding::{Pace, with_forge},
     bindings,
     carrying::{
@@ -158,14 +159,62 @@ pub(super) fn uncounted(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String>
         .collect())
 }
 
-/// Whether the broken session `row` left no run and its transcript shows no
+/// Whether the broken session `row` began no run and its transcript shows no
 /// agent of it.
 ///
 /// # Errors
 /// Names a loop or run file that can't be read.
 pub(super) fn started_nothing(run: &Run, dir: &Path, row: &LedgerRow) -> Result<bool, String> {
     let broken = Broken::read(run, dir, row)?;
-    Ok(broken.runs.is_empty() && broken.agents().is_ok_and(|agents| agents.is_empty()))
+    let gone = run_gone(dir, row, &[])?;
+    Ok(!gone && broken.runs.is_empty() && broken.agents().is_ok_and(|agents| agents.is_empty()))
+}
+
+/// Whether a run that the loop in `dir` noted for the session of `row` is none
+/// of `runs`, those still there: what it had is not known.
+///
+/// # Errors
+/// Names the loop's record of the session when it can't be read.
+pub(super) fn run_gone(dir: &Path, row: &LedgerRow, runs: &[PathBuf]) -> Result<bool, String> {
+    let names: BTreeSet<String> = runs.iter().map(|run| run_name(run)).collect();
+    let noted = issued_runs(dir, row.session)?;
+    Ok(noted.iter().any(|run| !names.contains(&run_name(run))))
+}
+
+/// The runs that may have acted on the continuation this run reads: those of
+/// the broken sessions right before it, and its own session's earlier ones.
+#[derive(Default)]
+pub(super) struct Readers {
+    pub runs: Vec<PathBuf>,
+    /// Whether one of them is gone.
+    pub gone: bool,
+    /// Whether the continuation the newest broken session started from is.
+    pub lost: bool,
+}
+
+/// # Errors
+/// Names a loop, run or continuation file that can't be read.
+pub(super) fn readers(run: &Run) -> Result<Readers, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Readers::default());
+    };
+    let (session, key) = run.session();
+    let mut readers = Readers {
+        lost: stale_continuation(run)?
+            .is_some_and(|stale| matches!(stale.started_from, StartedFrom::Lost(_))),
+        ..Readers::default()
+    };
+    for (row, runs) in just_broken(run)? {
+        readers.gone = readers.gone || run_gone(&dir, &row, &runs)?;
+        readers.runs.extend(runs);
+    }
+    let own = run_name(&run.dir);
+    readers.runs.extend(
+        session_runs(&dir, &run.epic(), session, &key)?
+            .into_iter()
+            .take_while(|dir| run_name(dir) != own),
+    );
+    Ok(readers)
 }
 
 /// The sessions right before this run's own that broke off, with none that

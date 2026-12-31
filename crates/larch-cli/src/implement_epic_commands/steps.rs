@@ -2668,7 +2668,7 @@ pub fn continuation(args: &FileArgs) -> Verb {
     super::progress::check_continuation(&run, &text)?;
     run.write("continue.md", &text)?;
     let mut lines = vec!["continuation ok".to_owned()];
-    lines.extend(super::instructions::left_lines(&run, &text)?);
+    lines.extend(super::instructions::carry_over(&run, &text)?);
     Ok(Outcome::ok(lines))
 }
 

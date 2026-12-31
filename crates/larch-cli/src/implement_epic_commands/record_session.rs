@@ -23,11 +23,11 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
-        AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
-        check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,
-        parse_drain, parse_trip_line, prices_read_line, read_agents_in, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_session, session_kept, show_cents,
-        transcript_line,
+        AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
+        check_note, check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines,
+        parse_context_line, parse_drain, parse_trip_line, prices_read_line, read_agents_in,
+        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
+        session_kept, show_cents, transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
@@ -338,7 +338,7 @@ async fn protocol_and_steps(
 /// `earlier`, the session's last costs comment, shows that the session
 /// started and keeps what it recorded, and with no run directory the panel's
 /// `cli:` rows and what it says is missing of them, which can't be read again
-/// (#9526, #9794).
+/// (#9526, #9794). So it does for the calls of a run that is gone.
 ///
 /// # Errors
 /// Fails when no agent is described `session <session>` in `transcript`'s
@@ -348,13 +348,13 @@ fn price_session<'a>(
     steps: &[String],
     files: &[AgentFile],
     pricing: &Pricing,
-    (session, recorded, earlier): (u32, &[String], Option<&Costs>),
+    (session, recorded, earlier, run_gone): (u32, &[String], Option<&Costs>, bool),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
     let runs: Vec<&Run> = runs.collect();
     let all = read_agents_in(files, pricing, steps);
     let rows = earlier.map_or(&[][..], |costs| &costs.rows);
-    let mut members = session_kept(&all, session, recorded, rows, runs.is_empty());
+    let mut members = session_kept(&all, session, recorded, rows, runs.is_empty() || run_gone);
     if let Err(why) = check_priced(&members.rows) {
         return Ok(Err(why));
     }
@@ -375,6 +375,15 @@ fn price_session<'a>(
     for run in &runs {
         match cli_costs(run, pricing) {
             Ok(cli) => {
+                // One kept of the earlier comment gives way to its own usage row.
+                let same = |one: &AgentRow, other: &AgentRow| {
+                    let call =
+                        |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
+                    one.cli_key.is_some() && call(one) == call(other)
+                };
+                members
+                    .rows
+                    .retain(|row| !cli.rows.iter().any(|new| same(row, new)));
                 members.rows.extend(cli.rows);
                 members.gaps.extend(cli.gaps);
                 // The session is over: what the call spends is not in it yet.
@@ -383,6 +392,11 @@ fn price_session<'a>(
             }
             Err(why) => return Ok(Err(why)),
         }
+    }
+    if run_gone {
+        members.gaps.push(format!(
+            "{CALLS_GAP}: a run directory of the session is gone"
+        ));
     }
     if runs.is_empty() {
         let missing = earlier.into_iter().flat_map(|costs| &costs.missing);
@@ -439,6 +453,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         session: args.session,
         key,
         run,
+        run_gone: false,
         transcript: args.transcript.clone(),
         note: args.note.clone(),
         keeps_note: false,
@@ -455,6 +470,8 @@ pub struct Late {
     pub key: String,
     /// Its run directory, the newest of several.
     pub run: Option<Run>,
+    /// Whether a run directory of it is known to be gone.
+    pub run_gone: bool,
     /// Its loop driver's transcript, when neither its run nor its binding
     /// names one.
     pub transcript: Option<PathBuf>,
@@ -525,7 +542,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         &steps,
         &files,
         &pricing,
-        (*session, &recorded, kept),
+        (*session, &recorded, kept, late.run_gone),
         &transcript,
     )? {
         Ok(members) => members,

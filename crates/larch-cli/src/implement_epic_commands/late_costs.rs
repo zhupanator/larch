@@ -8,13 +8,14 @@ use super::{
     ledger::session_runs,
     lifting::loop_dir,
     record_session::{Late, record},
-    recovering::{COSTS, settle, still_acting, uncounted},
+    recovering::{COSTS, run_gone, settle, still_acting, uncounted},
 };
 use larch_core::implement_epic::{forge::RunForge, ledger::LedgerRow, table::one_line};
 use std::path::Path;
 
-/// The run file of the ids of the broken sessions still at work when the run
-/// carried the costs, a line each.
+/// The run file of the ids of the broken sessions whose costs were missing when
+/// the run carried them, still at work or not recorded for a fault, a line
+/// each.
 const WAITING: &str = "late-costs";
 
 /// The note of a session's row that a later session recorded.
@@ -31,6 +32,13 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
+    fn waits(&mut self, row: &LedgerRow, why: &str) {
+        self.waiting.push_str(&row.id);
+        self.waiting.push('\n');
+        let fault = format!("carried unread session {}: {}", row.id, one_line(why));
+        self.faults.push(fault);
+    }
+
     /// Keep in `run` which sessions are waited for, once their costs so far
     /// are carried. A file that can't be written is a fault line.
     pub fn keep(&self, run: &Run) -> Option<String> {
@@ -56,18 +64,12 @@ pub(super) async fn record_ended(forge: &dyn RunForge, run: &Run, dir: &Path) ->
             Ok(One::Nothing) => {}
             Ok(One::Recorded(lines)) => recorded.lines.extend(lines),
             Ok(One::AtWork(why)) => {
-                recorded.waiting.push_str(&row.id);
-                recorded.waiting.push('\n');
-                recorded.faults.push(fault(&row, &why));
+                recorded.waits(&row, &why);
             }
-            Err(why) => recorded.faults.push(fault(&row, &why)),
+            Err(why) => recorded.waits(&row, &why),
         }
     }
     recorded
-}
-
-fn fault(row: &LedgerRow, why: &str) -> String {
-    format!("carried unread session {}: {}", row.id, one_line(why))
 }
 
 /// What became of one session's costs.
@@ -93,12 +95,14 @@ async fn record_one(
         settle(dir, &row.id, COSTS, "it started no agent")?;
         return Ok(One::Nothing);
     }
-    let newest = session_runs(dir, &run.epic(), row.session, &row.id)?.pop();
+    let mut runs = session_runs(dir, &run.epic(), row.session, &row.id)?;
+    let run_gone = run_gone(dir, row, &runs)?;
     let late = Late {
         epic: run.epic(),
         session: row.session,
         key: row.id.clone(),
-        run: newest.map(|dir| Run { dir }),
+        run: runs.pop().map(|dir| Run { dir }),
+        run_gone,
         transcript: None,
         note: NOTE.to_owned(),
         keeps_note: true,
@@ -112,7 +116,7 @@ async fn record_one(
     Ok(One::Recorded(outcome.lines))
 }
 
-/// Whether the work of a session that `run` waits for has ended since.
+/// Whether a session that `run` waits for has no work under way.
 pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
     let waiting = run.read_kept(WAITING)?;
     let Some(dir) = loop_dir(run).filter(|_| !waiting.trim().is_empty()) else {
@@ -120,7 +124,8 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
     };
     for row in uncounted(run, &dir)? {
         if waiting.lines().any(|id| id == row.id)
-            && still_acting(run, &dir, std::slice::from_ref(&row))?.is_empty()
+            && still_acting(run, &dir, std::slice::from_ref(&row))
+                .is_ok_and(|acting| acting.is_empty())
         {
             return Ok(true);
         }
@@ -129,7 +134,8 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
 }
 
 /// Carry the costs again once the work of a session that `run` waits for has
-/// ended: the carry's lines, none while there is no such session.
+/// ended, and again after a recording that failed: the carry's lines, none
+/// while there is no such session.
 ///
 /// # Errors
 /// Names a file of the loop or of a run that can't be read.

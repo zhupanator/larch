@@ -5,7 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
-    carrying,
+    carrying, instructions,
     issuing::UNCOUNTED,
     late_costs::{Recorded, carry_ended, record_ended},
     ledger::{RUN_TSV, render_pairs, run_slug},
@@ -1596,9 +1596,18 @@ pub async fn checkpoint_with(
     let timeline_text = timeline(run)?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
+    let done = instructions::unkept(run);
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
+    let kept = match done {
+        Ok(done) => instructions::keep(run, pace, &done).await,
+        Err(why) => Err(why),
+    };
+    lines.extend(
+        kept.err()
+            .map(|why| format!("entries unkept {}", one_line_of(&why))),
+    );
     lines.extend(counted);
     lines.push(blocks::steps_line(&run.table()?));
     let rows = notes

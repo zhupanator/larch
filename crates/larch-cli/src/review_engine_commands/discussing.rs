@@ -13,7 +13,7 @@ use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{Launch, Ran, RunsOn},
+    conversation::{Launch, Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -59,8 +59,8 @@ pub enum Negotiated {
     Stopped,
     SignedOut,
     NotLaunched(String),
-    /// This call may have run and been paid for, and left no reply.
-    Uncertain(Box<CallId>),
+    /// This launch may have run and been paid for, and left no reply.
+    Uncertain(Box<Launched>),
 }
 
 /// An independent negotiator, and how it is called.
@@ -74,8 +74,9 @@ pub struct Negotiator<'a> {
     pub stand_in: Option<&'a RunsOn>,
     /// The full material of the review: paths and texts.
     pub review: &'a [(String, String)],
-    /// Count a call whose end nobody knows as a failed attempt.
-    pub lost_counts: bool,
+    /// Count this launch, whose end nobody knows, as a failed attempt. It is
+    /// one that [`Negotiated::Uncertain`] named.
+    pub lost: Option<&'a Launched>,
 }
 
 /// Runs one call, by whom it is, in the directory of its files.
@@ -301,10 +302,14 @@ impl<'a> Held<'a> {
                     bound: bound.as_str(),
                     files: &|launch, refused| files(&request, with.review, launch, refused),
                     read: &|reply| {
-                        let stands_for = out.clone().filter(|_| reply.call.stands_for.is_some());
-                        table.take(&request, (&reply.call.reviewer, stands_for), &reply.answer)
+                        let stands_for = out.clone().filter(|_| reply.of.call.stands_for.is_some());
+                        table.take(
+                            &request,
+                            (&reply.of.call.reviewer, stands_for),
+                            &reply.answer,
+                        )
                     },
-                    lost_counts: with.lost_counts,
+                    lost: with.lost,
                 };
                 let ended = drive(&work, &mut |chosen, stage| {
                     let brought = launch(&call, chosen, stage)?;
@@ -334,7 +339,7 @@ impl<'a> Held<'a> {
                     Ended::Stopped => return Ok(Negotiated::Stopped),
                     Ended::SignedOut => return Ok(Negotiated::SignedOut),
                     Ended::NotLaunched(why) => return Ok(Negotiated::NotLaunched(why)),
-                    Ended::Uncertain(call) => return Ok(Negotiated::Uncertain(call)),
+                    Ended::Uncertain(open) => return Ok(Negotiated::Uncertain(open)),
                 }
             }
         }

@@ -198,7 +198,7 @@ mod review_engine_discussing_tests {
                         runs_on: &own,
                         stand_in: Some(&other),
                         review: &review,
-                        lost_counts: false,
+                        lost: None,
                     },
                     &mut |call: &CallId, chosen: &Launch, stage: &Path| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");

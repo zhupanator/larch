@@ -14,8 +14,8 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            ATTEMPTS, Charge, Conversation, ConversationId, End, Launch, Next, Ran, Reply, RunsOn,
-            Spent, State,
+            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
+            Reply, RunsOn, Spent, State,
         },
         record::{Record, read, write},
         subject::Unit,
@@ -30,7 +30,6 @@ use std::{
 
 /// A conversation's file in its reviewer's directory.
 pub const CONVERSATION: &str = "conversation.json";
-const REPLY: &str = "reply.json";
 /// The files a call reads, in its directory.
 const STAGE: &str = "stage";
 
@@ -52,8 +51,9 @@ pub struct Work<'a, T> {
     pub files: &'a Files<'a>,
     /// Read an answer. It gives the same for the same reply.
     pub read: &'a dyn Fn(&Reply) -> Result<T, Fault>,
-    /// Count a call whose end nobody knows as a failed attempt.
-    pub lost_counts: bool,
+    /// Count this launch, whose end nobody knows, as a failed attempt. It is
+    /// one that [`Ended::Uncertain`] named, and holds for no other.
+    pub lost: Option<&'a Launched>,
 }
 
 /// How the work ended.
@@ -69,8 +69,8 @@ pub enum Ended<T> {
     SignedOut,
     /// The launch was refused before anything ran.
     NotLaunched(String),
-    /// This call may have run and been paid for, and left no reply.
-    Uncertain(Box<CallId>),
+    /// This launch may have run and been paid for, and left no reply.
+    Uncertain(Box<Launched>),
 }
 
 /// What a launched call brought.
@@ -132,10 +132,10 @@ pub fn drive<T>(
             Next::Launch(chosen) => kept.launch(work, (&id, &chosen), launch)?,
             Next::Uncertain(open) => {
                 let Some(reply) = reply(work.dir, &open)? else {
-                    if !work.lost_counts {
+                    if work.lost != Some(&open) {
                         return Ok(Ended::Uncertain(Box::new(open)));
                     }
-                    (kept.conversation).end(&open, End::Superseded, None, None)?;
+                    (kept.conversation).end(&open.call, End::Superseded, None, None)?;
                     kept.save()?;
                     continue;
                 };
@@ -178,13 +178,13 @@ impl<'a> Kept<'a> {
             end: End::Superseded,
             charge: Charge::Unknown,
         };
-        let late: Vec<CallId> = (kept.conversation.calls.iter())
+        let late: Vec<Launched> = (kept.conversation.calls.iter())
             .filter(|call| call.state == superseded)
-            .map(|call| call.id.clone())
+            .map(Call::launched)
             .collect();
-        for id in late {
-            if let Some(reply) = reply(kept.dir, &id)? {
-                (kept.conversation).end(&id, End::Superseded, None, Some(&reply.spent))?;
+        for of in late {
+            if let Some(reply) = reply(kept.dir, &of)? {
+                (kept.conversation).end(&of.call, End::Superseded, None, Some(&reply.spent))?;
                 kept.save()?;
             }
         }
@@ -206,15 +206,7 @@ impl<'a> Kept<'a> {
         self.save()?;
         let refused = self.conversation.refused_before(id);
         let stage = stage(self.dir, id, &(work.files)(chosen, refused))?;
-        // The reply of an earlier launch, which was no attempt.
-        let old = self.dir.join(reply_file(id));
-        match fs::remove_file(&old) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(format!("{}: {error}", old.display()));
-            }
-            _ => {}
-        }
-        self.conversation.start(id)?;
+        let of = self.conversation.start(id)?;
         self.save()?;
         let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {
             ran: Ran::NotLaunched { why },
@@ -226,13 +218,13 @@ impl<'a> Kept<'a> {
             },
         });
         let reply = Reply {
-            call: id.clone(),
+            of,
             ran: brought.ran,
             answer: brought.answer,
             session: brought.session,
             spent: brought.spent,
         };
-        save(self.dir, &reply_file(id), &reply)
+        save(self.dir, &reply_file(&reply.of), &reply)
     }
 
     /// Record what became of the call of `reply`, with what it used, at once.
@@ -254,14 +246,15 @@ impl<'a> Kept<'a> {
             }
         };
         let session = reply.session.as_deref();
-        (self.conversation).end(&reply.call, end, session, Some(&reply.spent))?;
+        (self.conversation).end(&reply.of.call, end, session, Some(&reply.spent))?;
         self.save()?;
         Ok(None)
     }
 
     /// Leave the call of `reply` to be launched again, what it used counted.
     fn halted<T>(&mut self, reply: &Reply, ended: Ended<T>) -> Result<Option<Ended<T>>, String> {
-        self.conversation.again(&reply.call, &reply.spent)?;
+        let signed_out = reply.ran == Ran::SignedOut;
+        (self.conversation).again(&reply.of.call, signed_out, &reply.spent)?;
         self.save()?;
         Ok(Some(ended))
     }
@@ -290,12 +283,13 @@ fn call_dir(id: &CallId) -> String {
     format!("{}/{}-{}", below(id), id.reviewer, id.attempt)
 }
 
-fn reply_file(id: &CallId) -> String {
-    format!("{}/{REPLY}", call_dir(id))
+/// Each launch has its own, so that no stop makes an earlier one's reply its.
+fn reply_file(of: &Launched) -> String {
+    format!("{}/reply-{}.json", call_dir(&of.call), of.launch)
 }
 
-fn reply(dir: &Path, id: &CallId) -> Result<Option<Reply>, String> {
-    load(dir, &reply_file(id), id)
+fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
+    load(dir, &reply_file(of), of)
 }
 
 /// Keep what the call is about, or refuse one that was begun for something

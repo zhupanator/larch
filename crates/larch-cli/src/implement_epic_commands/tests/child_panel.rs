@@ -455,7 +455,8 @@ mod child_panel_tests {
             .get_mut(&pr)
             .expect("pr")
             .base = "old".to_owned();
-        let moved = child.first_by(&args, &[]).expect("moved");
+        // As the printed way on has it, without the PRs.
+        let moved = child.first();
         assert!(
             moved.code != 0 && has(&moved, &format!("differs {pr}: ")),
             "{:?}",
@@ -495,7 +496,28 @@ mod child_panel_tests {
         );
         assert_eq!(child.machine.panel.reads().len(), asked + 1);
 
-        // With both answers nobody is called, and they count for no PR yet.
+        // The job of a run before it that has only just started is waited for.
+        let before = child.step_dir();
+        child.next_session();
+        let live = |dir: &Path| {
+            let first = LiveJob {
+                name: "first-1-2".to_owned(),
+                verb: Some("review-first".to_owned()),
+            };
+            Ok((dir == before).then_some(first).into_iter().collect())
+        };
+        let effects = Effects {
+            live: &live,
+            ..NO_JOB
+        };
+        let early = review_first_at(&child.args(), Some("/larch"), &effects);
+        assert!(early.is_err_and(|why| why.contains("still runs")));
+
+        // With both answers nobody is called, and they count for no PR yet. A
+        // session that only carried the inputs hides nothing.
+        let name = "review-1/inputs.json";
+        let inputs = fs::read_to_string(before.join(name)).expect("inputs");
+        write(&child.step_dir(), name, &inputs);
         child.next_session();
         let after = child.first();
         assert!(
@@ -536,6 +558,15 @@ mod child_panel_tests {
         let mut state = child.looped.world.forge.state();
         state.settings.get_mut(&fork).expect("fork").clone_url = served;
         drop(state);
+        // The forge still says where the head before the last push left it.
+        let of = |head: String| {
+            let mut state = child.looped.world.forge.state();
+            state.changes.get_mut(&pr).expect("pr").merge_base_head = Some(head);
+        };
+        of(base.clone());
+        let early = child.first_by(&args, &[]);
+        assert!(early.is_err_and(|why| why.contains("doesn't say yet")));
+        of(child.head());
         child.first_by(&args, &[]).expect("fixed");
         let change = child.fixed().changes.remove(0);
         assert_eq!(
@@ -604,7 +635,7 @@ mod child_panel_tests {
         let rules = child.step_dir().join("review-1/inputs/rules");
         assert_eq!(files(&rules).len(), 2);
         for (name, text) in [
-            ("AGENTS.md", "Lose nothing.\n"),
+            ("change-1/AGENTS.md", "Lose nothing.\n"),
             ("change-2/AGENTS.md", "Lose little.\n"),
         ] {
             let read = fs::read_to_string(rules.join(name)).expect("rules");

@@ -7,7 +7,7 @@
 
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
-    child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened},
+    child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
 use crate::{
@@ -103,7 +103,7 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     if !waits.is_empty() {
         return Ok(Outcome::ok(round.held_up(waits)?));
     }
-    let (inputs, told, stands) = round.inputs(args)?;
+    let (inputs, told, stands) = round.inputs(args, effects)?;
     let mut lines = round.panel_lines();
     lines.extend(told);
     for change in &inputs.fixed.changes {
@@ -200,15 +200,25 @@ impl<'a> Round<'a> {
 
     /// The round's inputs, fixed now if they weren't, a line for each PR that
     /// isn't as it was reviewed, and whether the answers count for all of them.
-    fn inputs(&self, args: &ReviewFirstArgs) -> Result<(Inputs, Vec<String>, bool), String> {
+    fn inputs(
+        &self,
+        args: &ReviewFirstArgs,
+        effects: &Effects<'_>,
+    ) -> Result<(Inputs, Vec<String>, bool), String> {
         let _held = self.held()?;
         with_forge(&self.run.epic(), async |forge, _| {
-            adopt(self.run, self.step, &self.place).await?;
+            if let Some((from, to)) = adopt(self.run, self.step, &self.place, effects)? {
+                removed(&to)?;
+                cloned(&from, &to, self.step).await?;
+            }
             let Some(mut inputs) = Inputs::of(&self.dir, &self.place)? else {
                 let fixed = fix(forge, self.run, args, &self.place).await?;
                 return Ok((fixed, Vec::new(), true));
             };
-            let now = opened(forge, self.run, args).await?;
+            let known: Vec<_> = (inputs.fixed.changes.iter())
+                .filter_map(|it| it.pr.clone())
+                .collect();
+            let now = opened(forge, self.run, args, &known).await?;
             let now: Vec<_> = now.into_iter().map(|(opened, _)| opened).collect();
             // Its owner may write there what the review changed.
             let mut told = inputs.fixed.described_anew(&now);
@@ -497,7 +507,7 @@ impl<'a> Round<'a> {
 }
 
 /// What a reviewer is told of the texts beside its brief.
-const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. A rule file below `change-<n>/` is the one that change `<n>` goes by.";
+const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {

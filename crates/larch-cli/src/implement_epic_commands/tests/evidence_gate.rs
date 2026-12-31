@@ -169,6 +169,31 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         let claims = clean(&place(&world.run.epic(), step, 1), prs);
         let dir = world.run.step_dir(step).expect("dir");
         keep_claims(&dir, &claims).expect("claims");
+        given(world, step, &claims);
+    }
+
+    /// The round was given the PRs of `claims` as the forge has them now.
+    fn given(world: &World, step: &str, claims: &Inventory) {
+        let change = |revision: &Revision| {
+            let change = world.forge.state().changes[&revision.of].clone();
+            FixedChange {
+                description: FixedChange::described(&change.title, &change.description),
+                project: change.project.clone(),
+                source: change.project,
+                branch: change.branch,
+                target: change.base,
+                pr: Some(revision.of.clone()),
+                revision: revision.clone(),
+            }
+        };
+        let fixed = Fixed {
+            place: claims.place.clone(),
+            changes: claims.revisions.iter().map(change).collect(),
+            texts: Vec::new(),
+            rules: Vec::new(),
+        };
+        let dir = world.run.step_dir(step).expect("dir");
+        save(&folder(&dir, 1), "inputs.json", &fixed).expect("inputs");
     }
 
     /// The claims of a round that read `prs` and found nothing.
@@ -541,27 +566,14 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         for kind in KINDS {
             let step = Reviewed::new(kind);
             step.publish();
-            let change = step.world.forge.state().changes[&step.pr].clone();
-            let reviewed = Fixed {
-                place: step.place(1),
-                changes: vec![FixedChange {
-                    project: step.project.clone(),
-                    source: step.project.clone(),
-                    branch: change.branch,
-                    target: change.base,
-                    pr: Some(step.pr.clone()),
-                    revision: step.at('a').remove(0),
-                    description: FixedChange::described(&change.title, &change.description),
-                }],
-                texts: Vec::new(),
-                rules: Vec::new(),
-            };
-            save(&folder(&step.dir(), 1), "inputs.json", &reviewed).expect("inputs");
             step.passes('a');
             let mut state = step.world.forge.state();
             state.changes.get_mut(&step.pr).expect("pr").base = "old".to_owned();
             drop(state);
             step.blocks('a', &["it goes to `old`"]);
+            // Without the round's inputs nothing shows where it was to go.
+            fs::remove_file(folder(&step.dir(), 1).join("inputs.json")).expect("removed");
+            step.blocks('a', &["which branch it was reviewed for"]);
             step.state(StepState::Agreed);
             let landed = step.land();
             assert!(landed.starts_with("blocked "), "{landed}");
@@ -835,7 +847,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             drop(state);
             let outcome = gate(["-".to_owned(), sha('b')]);
             assert_eq!(outcome.code, 4, "{:?}", outcome.lines);
-            assert!(outcome.lines[0].contains("its target other"));
+            assert!(outcome.lines[0].contains("it goes to `other`"));
         }
     }
 
@@ -861,6 +873,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         let mut claims = clean(&place, &[(&step.pr, &sha('a')), (&upper, &sha('b'))]);
         claims.revisions[1].base = commit('a');
         keep_claims(&dir, &claims).expect("claims");
+        given(&step.world, "s1", &claims);
         step.publish();
         (step, upper)
     }

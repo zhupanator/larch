@@ -94,14 +94,17 @@ impl Fixed {
     }
 
     /// Why the PR `pr`, which goes to `target` now, isn't what was reviewed;
-    /// `None` for one that goes where it did, and for one that isn't of the round.
+    /// `None` for one that goes where it did.
     ///
     /// A change on another one of the round may also go where that one goes: the
     /// forge moves it there once that one is merged.
     #[must_use]
     pub fn elsewhere(&self, pr: &str, target: &str) -> Option<String> {
-        let change = (self.changes.iter()).find(|it| it.pr.as_deref() == Some(pr))?;
-        self.led_away(change, target)
+        let change = (self.changes.iter()).find(|it| it.pr.as_deref() == Some(pr));
+        change.map_or_else(
+            || Some("the round wasn't given it".to_owned()),
+            |change| self.led_away(change, target),
+        )
     }
 
     fn led_away(&self, change: &FixedChange, target: &str) -> Option<String> {
@@ -313,7 +316,7 @@ mod fixed_tests {
             ("a/app#3", "keep", true),
             ("a/app#3", "main", true),
             ("a/app#3", "other", false),
-            ("a/app#4", "other", true),
+            ("a/app#4", "main", false),
         ] {
             assert_eq!(
                 stack.elsewhere(pr, target).is_none(),

@@ -642,7 +642,9 @@ fn untouched_since_cloned(clone: &Path) -> io::Result<bool> {
 /// tracked files with the index (#9973): the typed read refuses to where an
 /// attribute converts line endings, an encoding or a keyword, or a filter
 /// applies. No such conversion touches the staged and the untracked files,
-/// which that read tells. Both look at this clone alone, whatever the caller's
+/// which that read tells. A change that it alone sees keeps the clone too: git
+/// compares whole seconds, and misses one of the same length and second after
+/// another program wrote the index (#10218). Both look at this clone alone, whatever the caller's
 /// `GIT_*` variables name. A file git ignores is one as well, unless it is in a
 /// `target` that is build output through and through.
 ///
@@ -690,7 +692,7 @@ async fn uncommitted(entry: &Entry) -> Result<Option<&'static str>, String> {
             String::from_utf8_lossy(entry.path.as_bytes()).escape_debug()
         ));
     }
-    if !changed.output().stdout().is_empty() {
+    if !(changed.output().stdout().is_empty() && status.index_to_worktree.is_empty()) {
         return Ok(edited);
     }
     let target = clone.join("target");

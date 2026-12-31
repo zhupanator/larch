@@ -16,7 +16,8 @@ use larch_core::implement_epic::{
     settings::{Settings, limits},
 };
 use larch_core::{
-    HeldFile, IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity, read_optional_text,
+    HeldFile, IdentityProbeOutput, ProcessBirthIdentity, ProcessIdentityHost as _,
+    parse_ps_identity, read_optional_text,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -444,7 +445,10 @@ pub const PASSED_OVER: [&str; 11] = [
 /// What the loop lock asks about processes.
 pub trait Processes {
     fn alive(&self, pid: u32) -> bool;
-    /// The start time `ps` gives, or `None` when it gives none.
+    /// The kernel's record of the process's birth, the same in every time zone.
+    fn birth(&self, pid: u32) -> Option<String>;
+    /// The start time `ps` gives in the system's time zone, or `None` when it
+    /// gives none.
     fn start_time(&self, pid: u32) -> Option<String>;
     fn parent(&self, pid: u32) -> Option<u32>;
     /// The command name: the base name of its first word, without a login
@@ -505,6 +509,10 @@ impl Processes for SystemProcesses {
         alive(pid)
     }
 
+    fn birth(&self, pid: u32) -> Option<String> {
+        start_of(pid)
+    }
+
     fn start_time(&self, pid: u32) -> Option<String> {
         self.identity(pid)
             .map(|(start, _)| start)
@@ -545,23 +553,43 @@ pub fn find_loop_process(from: u32, processes: &dyn Processes) -> Result<u32, St
     Err("the loop's process cannot be found: too many shells".to_owned())
 }
 
-/// The loop lock's line: `<pid>\t<start time or ->\t<loop directory>\t<mark>`.
+/// The loop lock's line:
+/// `<pid>\t-\t<loop directory>\tstarted <birth>\t<mark>`, without the cell of
+/// the birth when it can't be read.
+///
+/// The second cell held the start time of `ps`, in the system's time zone, up
+/// to larch 61.4.0 (#10178). An older larch reads only the first three, and takes
+/// `-` for a start that isn't known: it never takes a living holder for gone.
 #[must_use]
-pub fn loop_line(pid: u32, start: Option<&str>, dir: &Path, mark: &str) -> String {
-    format!(
-        "{pid}\t{}\t{}\t{mark}\n",
-        start.unwrap_or("-"),
-        dir.display()
-    )
+pub fn loop_line(pid: u32, birth: Option<&str>, dir: &Path, mark: &str) -> String {
+    let birth = birth.map_or_else(String::new, |birth| format!("{STARTED}{birth}\t"));
+    format!("{pid}\t-\t{}\t{birth}{mark}\n", dir.display())
 }
 
-/// The pid, start time, and loop directory a loop lock's line names.
-fn parse_loop_line(text: &str) -> Option<(u32, String, String)> {
+/// What the cell of the birth in a loop lock's line starts with.
+const STARTED: &str = "started ";
+
+/// What a loop lock's line tells.
+struct LoopLine<'a> {
+    pid: u32,
+    /// The start time as `ps` gave it, on a line of an older larch.
+    start: Option<&'a str>,
+    birth: Option<&'a str>,
+    dir: &'a str,
+}
+
+fn parse_loop_line(text: &str) -> Option<LoopLine<'_>> {
     let mut cells = text.trim_end_matches('\n').split('\t');
     let pid = cells.next()?.parse().ok().filter(|pid| *pid > 0)?;
-    let start = cells.next().filter(|start| !start.is_empty())?.to_owned();
-    let dir = cells.next()?.to_owned();
-    Some((pid, start, dir))
+    let start = cells.next().filter(|start| !start.is_empty())?;
+    let dir = cells.next()?;
+    let birth = cells.next().and_then(|cell| cell.strip_prefix(STARTED));
+    Some(LoopLine {
+        pid,
+        start: Some(start).filter(|start| *start != "-"),
+        birth: birth.filter(|birth| ProcessBirthIdentity::parse_wire_value(birth).is_some()),
+        dir,
+    })
 }
 
 /// Who holds a loop lock, as `loop-start` judges it.
@@ -582,17 +610,32 @@ pub fn loop_holder(line: Option<&str>, own: u32, processes: &dyn Processes) -> L
     let Some(line) = line else {
         return LoopHolder::Free;
     };
-    let Some((pid, start, dir)) = parse_loop_line(line) else {
+    let Some(LoopLine {
+        pid,
+        start,
+        birth,
+        dir,
+    }) = parse_loop_line(line)
+    else {
         return LoopHolder::Unknown;
     };
     if pid == own || !processes.alive(pid) {
         return LoopHolder::Free;
     }
-    let recorded = Some(start.as_str()).filter(|start| *start != "-");
-    if holder::replaced(recorded, processes.start_time(pid).as_deref()) {
+    let replaced = match (birth, start) {
+        (Some(_), _) => holder::replaced(birth, processes.birth(pid).as_deref()),
+        (None, Some(start)) => processes
+            .start_time(pid)
+            .is_some_and(|now| !holder::may_be_one_start(start, &now)),
+        (None, None) => false,
+    };
+    if replaced {
         LoopHolder::Free
     } else {
-        LoopHolder::Live { pid, dir }
+        LoopHolder::Live {
+            pid,
+            dir: dir.to_owned(),
+        }
     }
 }
 
@@ -681,7 +724,7 @@ fn take_held(locks: &EpicLocks, start: &LoopStart, write: &str) -> Result<TakenL
     let mark = format!("{}.{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let line = loop_line(
         start.own,
-        start.processes.start_time(start.own).as_deref(),
+        start.processes.birth(start.own).as_deref(),
         start.dir,
         &mark,
     );
@@ -723,8 +766,8 @@ pub fn release_loop(pace: &Pace, locks: &EpicLocks, epic: &str, own: u32) -> Res
     hold_blocking(pace, &locks.write, &write)?;
     let holds = fs::read_to_string(&locks.looping)
         .ok()
-        .and_then(|text| parse_loop_line(&text))
-        .is_some_and(|(pid, _, _)| pid == own);
+        .and_then(|text| parse_loop_line(&text).map(|line| line.pid))
+        .is_some_and(|pid| pid == own);
     let result = if holds {
         fs::remove_file(&locks.looping)
             .map(|()| true)

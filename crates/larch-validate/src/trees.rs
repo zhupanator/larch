@@ -188,6 +188,15 @@ fn remove_links(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The repository of every folder. Another process may remove one meanwhile.
+pub fn all(state: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(state.join(TREES))
+        .into_iter()
+        .flatten()
+        .flatten();
+    folders.map(|folder| folder.path().join(TREE)).collect()
+}
+
 /// The folder of `clone`, whether it is there or not.
 fn folder(queue: &Queue, clone: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();

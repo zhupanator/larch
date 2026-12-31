@@ -212,7 +212,7 @@ for the tokens, the receipt refresh, and the refusals.
 
 ## CI-fix push sequencing
 
-`ci wait` answers a failure when every check and every run of GitHub Actions behind the checks has ended, so that one repair can cover all failures. While others go on, stderr says what has failed so far. About five minutes after the first failure, or when the time for the whole wait is over, it answers with what is known and names what has no result yet.
+`ci wait` answers a failure when every check and every run of GitHub Actions behind the checks has ended, so that one repair can cover all failures. While others go on, stderr says what has failed so far, and the file of the failures has it already and names what has no result yet, so repair can begin. Before that only the end of the whole wait, `--timeout`, or a status that cannot be read any more gives an answer. It has what is known and names what has no result.
 
 The result names the failed checks and the first faults, and counts all of them: `FAULTS` and `FAULT_<n>`, and the same for `FAILED_CHECKS`, `WITHOUT_RESULT` and `NOT_CHECKED` (skipped or cancelled checks and steps). Each count has a `..._NOT_SHOWN` beside it. `FAILURES_FILE` names the file with everything. What could not be read, such as a log, has a line that says so.
 

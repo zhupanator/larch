@@ -1696,7 +1696,7 @@ alternate implementation fallback. `ci wait --output-file` publishes its `KEY=va
 result and completion marker through the shared private atomic wire writer.
 After a failure both also read the state of each run behind the checks, and
 `ci wait` reads the steps and the log of each failed job, within the limits of a
-log below and two minutes for all jobs. Only an address of the same repository on
+log below and two minutes for each job. Only an address of the same repository on
 `github.com` names a run or a job, and the address of a check is shown without its
 query. Each log is redacted as a whole before its faults are read, and so are the
 names of the checks. The list of all failures goes through the same writer to

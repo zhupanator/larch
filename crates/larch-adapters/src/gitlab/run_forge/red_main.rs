@@ -317,3 +317,188 @@ impl LandForge for GitLabRepair<'_> {
         Box::pin(self.merge_at(number, head))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::gitlab_run_forge_tests::{json_answer, stub_client};
+    use super::*;
+    use larch_core::{
+        gitlab::GitLabLifecycleConfig,
+        red_main::{
+            claim::{Me, Skill, short_hash},
+            enter::{Entry, enter, red_run},
+        },
+    };
+    use larch_test_support::{HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest};
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+    };
+
+    /// The record, and how many there were.
+    static RECORD: Mutex<(Option<StoredClaim>, u64)> = Mutex::new((None, 0));
+    const STORE: ClaimStore = ClaimStore {
+        read: |url| {
+            assert!(url.ends_with("/g/p.git"), "{url}");
+            Ok(RECORD.lock().expect("record").0.clone())
+        },
+        write: |_, before, after| Ok(replace(&mut RECORD.lock().expect("record"), before, after)),
+    };
+
+    fn replace(
+        (record, count): &mut (Option<StoredClaim>, u64),
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> ClaimWrite {
+        if record.as_ref().map(|own| own.commit.as_str()) != before {
+            return ClaimWrite::Lost;
+        }
+        *count += 1;
+        *record = after.map(|text| StoredClaim {
+            commit: format!("{count:040x}"),
+            text: text.to_owned(),
+        });
+        ClaimWrite::Written
+    }
+
+    /// The project: its commits, the newest first, each with its pipeline's
+    /// status and jobs, and its issues.
+    #[derive(Default)]
+    struct Project {
+        commits: Vec<(&'static str, Value)>,
+        issues: Vec<Value>,
+    }
+
+    /// The commits are `1` to `n` from the oldest to the newest.
+    fn sha(number: usize) -> String {
+        format!("{number:040x}")
+    }
+
+    fn job(name: &str, status: &str, may_fail: bool) -> Value {
+        json!({"id": 11, "name": name, "stage": "ci", "status": status, "allow_failure": may_fail,
+            "failure_reason": "script_failure", "finished_at": "2026-01-02T00:00:00Z"})
+    }
+
+    fn answer(project: &mut Project, request: &StubRequest) -> HttpResponse {
+        let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let count = project.commits.len();
+        let of = |number: usize| project.commits.get(count.checked_sub(number)?);
+        let pipeline = |number: usize| {
+            of(number).map(|(status, _)| {
+                json!({"id": number, "sha": sha(number), "ref": "main", "status": status,
+                    "source": "push", "tag": false})
+            })
+        };
+        let parts: Vec<_> = rest.split('/').skip(1).collect();
+        let is_post = request.method.as_str() == "POST";
+        let body = match *parts.as_slice() {
+            [""] | [] => Some(json!({"id": 42, "path_with_namespace": "g/p",
+                "default_branch": "main", "merge_method": "merge"})),
+            ["repository", "commits", at] => {
+                let number = usize::from_str_radix(at, 16).unwrap_or(count);
+                let parents = if number > 1 {
+                    vec![sha(number - 1)]
+                } else {
+                    vec![]
+                };
+                Some(json!({"id": sha(number), "parent_ids": parents}))
+            }
+            ["pipelines"] => {
+                let own = (1..=count).filter(|number| query.contains(&sha(*number)));
+                Some(own.filter_map(pipeline).collect())
+            }
+            ["pipelines", id] => id.parse().ok().and_then(pipeline),
+            ["pipelines", id, "jobs"] => {
+                let id = id.parse().ok();
+                id.and_then(of).map(|(_, jobs)| jobs.clone())
+            }
+            ["pipelines", _, "bridges"] => Some(json!([])),
+            ["jobs", _, "trace"] => {
+                let trace = "test x::one ... FAILED\n".to_owned();
+                let answer = HttpResponseBuilder::new(200).body(trace);
+                return answer.build().expect("a trace");
+            }
+            ["issues"] if is_post => {
+                let mut issue: Value = serde_json::from_slice(&request.body).expect("an issue");
+                issue["iid"] = json!(project.issues.len() + 1);
+                issue["id"] = json!(100 + project.issues.len());
+                issue["state"] = json!("opened");
+                issue["author"] = json!({"id": 7, "username": "larch"});
+                issue["web_url"] = json!("https://gl/g/p/-/issues/1");
+                issue["labels"] = json!([]);
+                project.issues.push(issue.clone());
+                return json_answer(201, &issue);
+            }
+            ["issues"] => Some(json!(project.issues)),
+            ["issues", iid] => {
+                let at = iid.parse::<usize>().ok();
+                at.and_then(|at| project.issues.get(at - 1)).cloned()
+            }
+            ["members", "all", "7"] => {
+                Some(json!({"id": 7, "access_level": 40, "state": "active"}))
+            }
+            _ => None,
+        };
+        body.map_or_else(
+            || json_answer(404, &json!({"message": format!("404 {rest}")})),
+            |body| json_answer(200, &body),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_pipelines_of_the_default_branch_lead_to_one_repair() {
+        let project = Arc::new(Mutex::new(Project::default()));
+        let own = Arc::clone(&project);
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            answer(&mut own.lock().expect("project"), request)
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let stop = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
+        let repair = GitLabRepair::new(&forge, "g/p", STORE);
+        let repair = &repair;
+        let is_red = || async { red_run(repair, 1060).await.expect("an answer") };
+        let ask = |name: &'static str| async move {
+            let (token, incident) = (short_hash(name), short_hash(&format!("of {name}")));
+            let me = Me {
+                token: &token,
+                skill: Skill::ImplementEpic,
+                may_merge: true,
+                owner_gone: false,
+                incident: &incident,
+                now: 1000,
+            };
+            let entered = enter(repair, &me, &|_| false, &mut BTreeSet::new()).await;
+            entered.expect("an answer").entry
+        };
+        let push = |status, jobs| {
+            let mut project = project.lock().expect("project");
+            project.commits.insert(0, (status, jobs));
+        };
+        // Without CI, while the first pipeline runs, and red only by a job that
+        // may fail.
+        push("", json!([]));
+        assert_ne!(ask("a").await, Entry::Mine);
+        push("running", json!([job("test", "running", false)]));
+        assert_eq!(ask("a").await, Entry::Unknown);
+        assert_eq!(is_red().await, None);
+        push(
+            "success",
+            json!([job("test", "success", false), job("lint", "failed", true)]),
+        );
+        assert_eq!(ask("a").await, Entry::Green);
+        push("failed", json!([job("test", "failed", false)]));
+        assert_eq!(ask("a").await, Entry::Mine);
+        assert_eq!(ask("b").await, Entry::Claimed);
+        let red = sha(4);
+        assert_eq!(is_red().await, Some(format!("commit {red}")));
+        let issues = project.lock().expect("project").issues.clone();
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].to_string().contains("x::one"));
+        let url = format!("{}/g/p.git", stub.base_url());
+        assert!((STORE.read)(&url).expect("a read").is_some());
+    }
+}

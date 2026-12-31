@@ -6,6 +6,7 @@
 //! documents, and the HTTP client never leave this module: callers see typed
 //! operations, `larch_core::gitlab` DTOs, and `GitLabError`.
 
+pub mod claim_ref;
 mod epic_forge;
 mod graphql;
 mod issue_mutation;

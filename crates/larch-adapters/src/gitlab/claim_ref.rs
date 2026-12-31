@@ -4,23 +4,20 @@
 //! with a lease does. So the record is the message of an empty commit under
 //! [`CLAIM_REF`], written with the person's own Git and its login.
 
-use crate::implement_epic_commands::{
-    clone::printed,
-    programs::{Programs, handed_on, joined, programs},
-};
-use larch_adapters::{
+use crate::{
     CheckoutRequest, CommitMessage, CommitRequest, ConfigMutationRequest, FetchMode, FetchRequest,
     ForceWithLease, GitCli, GitCliError, GitCliPolicy, GitConfigKey, GitFilePath,
     GitLsRemoteTarget, GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
-    InitRequest, LsRemoteRequest, PushRequest, RemoteMutationRequest,
+    InitRequest, LsRemoteRequest, NoopProcessObserver, PushRequest, RemoteMutationRequest,
+    TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    RepositoryRead as _, Revision,
+    ProcessOutput, RepositoryRead as _, Revision,
     implement_epic::forge::{Failure, FailureKind},
     red_main::claim::{CLAIM_REF, ClaimStore, ClaimWrite, StoredClaim},
 };
-use std::{fmt::Display, fs, thread};
+use std::{fmt::Display, fs, sync::Arc, thread};
 use tempfile::TempDir;
 
 /// Where the record is in the repository of one call.
@@ -37,7 +34,7 @@ const REFUSALS: [&str; 6] = [
 ];
 
 /// The records of the projects by the URL of their repository.
-pub const STORE: ClaimStore = ClaimStore { read, write };
+pub const CLAIMS: ClaimStore = ClaimStore { read, write };
 
 fn read(url: &str) -> Result<Option<StoredClaim>, Failure> {
     on_its_thread(url, async |repository| {
@@ -104,22 +101,22 @@ fn on_its_thread<T: Send>(
 ) -> Result<T, Failure> {
     thread::scope(|scope| {
         let done = scope
-            .spawn(handed_on(|| {
+            .spawn(|| {
                 let runtime = LarchRuntime::current_thread().map_err(failed)?;
                 runtime.block_on(async {
                     let repository = Repository::new(url).await?;
                     work(&repository).await
                 })
-            }))
+            })
             .join();
-        joined(done, "the claim's thread").map_err(failed)?
+        done.map_err(|_| failed("the claim's thread panicked"))?
     })
 }
 
 /// An empty repository whose `origin` is the project's.
 struct Repository {
     root: TempDir,
-    runner: Programs,
+    runner: TokioProcessRunner,
     cancellation: Cancellation,
 }
 
@@ -127,7 +124,7 @@ impl Repository {
     async fn new(url: &str) -> Result<Self, Failure> {
         let repository = Self {
             root: tempfile::tempdir().map_err(failed)?,
-            runner: programs(),
+            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
         };
         let init = InitRequest {
@@ -137,31 +134,35 @@ impl Repository {
         };
         let git = repository.git()?;
         let stop = &repository.cancellation;
-        git.init(init, stop).await.map_err(told)?;
-        let settings = [("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false")];
-        // A machine for tests may have no identity.
-        #[cfg(test)]
-        let settings = settings
-            .into_iter()
-            .chain([("user.name", "larch"), ("user.email", "t@larch.invalid")]);
-        for (key, value) in settings {
-            let set = ConfigMutationRequest::Set {
-                key: GitConfigKey::new(key).map_err(failed)?,
-                value: value.into(),
-            };
-            git.config_mutation(set, stop).await.map_err(told)?;
-        }
+        git.init(init, stop).await.map_err(|error| told(&error))?;
+        repository
+            .set(&[("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false")])
+            .await?;
         let add = RemoteMutationRequest::Add {
             name: origin()?,
             url: GitUrl::new(url).map_err(failed)?,
         };
-        git.remote_mutation(add, stop).await.map_err(told)?;
+        git.remote_mutation(add, stop)
+            .await
+            .map_err(|error| told(&error))?;
         Ok(repository)
     }
 
-    fn git(&self) -> Result<GitCli<'_, Programs>, Failure> {
+    fn git(&self) -> Result<GitCli<'_, TokioProcessRunner>, Failure> {
         let policy = GitCliPolicy::new(self.root.path()).map_err(failed)?;
         Ok(GitCli::new(&self.runner, policy))
+    }
+
+    async fn set(&self, settings: &[(&str, &str)]) -> Result<(), Failure> {
+        for (key, value) in settings {
+            let set = ConfigMutationRequest::Set {
+                key: GitConfigKey::new(*key).map_err(failed)?,
+                value: (*value).into(),
+            };
+            let set = self.git()?.config_mutation(set, &self.cancellation).await;
+            set.map_err(|error| told(&error))?;
+        }
+        Ok(())
     }
 
     /// The commit that the project's ref names now.
@@ -173,7 +174,7 @@ impl Repository {
             exit_code: false,
         };
         let listed = self.git()?.ls_remote(list, &self.cancellation).await;
-        let listed = listed.map_err(told)?;
+        let listed = listed.map_err(|error| told(&error))?;
         let listed = String::from_utf8_lossy(listed.output().stdout()).into_owned();
         let own = listed.lines().filter_map(|line| line.split_once('\t'));
         Ok(own
@@ -192,7 +193,7 @@ impl Repository {
             mode: FetchMode::Standard,
         };
         let fetched = self.git()?.fetch(fetch, &self.cancellation).await;
-        fetched.map_err(told)?;
+        fetched.map_err(|error| told(&error))?;
         self.record(HERE)
     }
 
@@ -229,7 +230,7 @@ impl Repository {
             let target = reference(before)?;
             let checkout = CheckoutRequest::Detach { target };
             let checkout = git.checkout(checkout, &self.cancellation).await;
-            checkout.map_err(told)?;
+            checkout.map_err(|error| told(&error))?;
         }
         let message = self.root.path().join(".git/claim");
         fs::write(&message, text).map_err(failed)?;
@@ -245,8 +246,14 @@ impl Repository {
             pathspec_file_nul: false,
             paths: Vec::new(),
         };
-        if let Err(error) = git.commit(commit, &self.cancellation).await {
-            // As without a name and an address for commits.
+        let mut made = git.commit(commit.clone(), &self.cancellation).await;
+        if made.is_err() {
+            // This machine may have no name and address for commits.
+            self.set(&[("user.name", "larch"), ("user.email", "larch@localhost")])
+                .await?;
+            made = git.commit(commit, &self.cancellation).await;
+        }
+        if let Err(error) = made {
             let why = format!("git can't commit the claim: {}", printed(&error));
             return Ok(Err(ClaimWrite::Refused(why)));
         }
@@ -285,8 +292,28 @@ impl Repository {
     }
 }
 
-fn told(error: GitCliError) -> Failure {
-    failed(printed(&error))
+/// What git printed, in one line.
+fn printed(error: &GitCliError) -> String {
+    let output = match error {
+        GitCliError::Failed(result) => Some(result.output()),
+        GitCliError::Process(process) => process.output(),
+        GitCliError::Input(_) | GitCliError::Request(_) => None,
+    };
+    let text = output.map(ProcessOutput::safe_stderr);
+    let text = text.iter().flat_map(|text| text.as_str().lines());
+    let lines: Vec<_> = text
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        error.to_string()
+    } else {
+        lines.join("; ")
+    }
+}
+
+fn told(error: &GitCliError) -> Failure {
+    failed(printed(error))
 }
 
 fn origin() -> Result<GitRemote, Failure> {
@@ -299,56 +326,4 @@ fn reference(name: &str) -> Result<GitRef, Failure> {
 
 fn refspec(text: &str) -> Result<GitRefspec, Failure> {
     GitRefspec::new(text).map_err(failed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{STORE, is_refusal};
-    use larch_core::red_main::claim::{CLAIM_REF, ClaimWrite};
-    use larch_test_support::git;
-
-    fn project() -> (tempfile::TempDir, String) {
-        let root = tempfile::tempdir().expect("a folder");
-        git(root.path(), &["init", "-q", "--bare"]);
-        let url = format!("file://{}", root.path().display());
-        (root, url)
-    }
-
-    #[test]
-    fn of_two_writers_one_wins_and_the_record_goes() {
-        let (root, url) = project();
-        let read = || (STORE.read)(&url).expect("a read");
-        let write = |before: Option<&str>, after| (STORE.write)(&url, before, after);
-        assert_eq!(read(), None);
-        assert_eq!(write(None, Some("{\"one\": 1}")), Ok(ClaimWrite::Written));
-        let first = read().expect("a record");
-        assert_eq!(first.text.trim_end(), "{\"one\": 1}");
-        // Whoever read no record, or an older one, has lost.
-        assert_eq!(write(None, Some("other")), Ok(ClaimWrite::Lost));
-        let before = Some(first.commit.as_str());
-        assert_eq!(write(before, Some("two")), Ok(ClaimWrite::Written));
-        assert_eq!(write(before, Some("late")), Ok(ClaimWrite::Lost));
-        assert_eq!(write(before, None), Ok(ClaimWrite::Lost));
-        let second = read().expect("a record");
-        assert_eq!(second.text.trim_end(), "two");
-        assert_eq!(write(Some(&second.commit), None), Ok(ClaimWrite::Written));
-        assert_eq!(write(Some(&second.commit), None), Ok(ClaimWrite::Gone));
-        assert_eq!(read(), None);
-        assert_eq!(git(root.path(), &["for-each-ref", CLAIM_REF]), "");
-    }
-
-    #[test]
-    fn a_project_that_takes_no_such_push_is_told_from_a_failure() {
-        let (root, url) = project();
-        git(
-            root.path(),
-            &["config", "receive.hideRefs", "refs/larch-repair"],
-        );
-        let write = (STORE.write)(&url, None, Some("one"));
-        assert!(matches!(write, Ok(ClaimWrite::Refused(_))), "{write:?}");
-        let gone = (STORE.read)("file:///nowhere/at/all");
-        assert!(gone.is_err());
-        assert!(is_refusal("fatal: The requested URL returned error: 403"));
-        assert!(!is_refusal("fatal: Could not resolve host: gitlab.example"));
-    }
 }

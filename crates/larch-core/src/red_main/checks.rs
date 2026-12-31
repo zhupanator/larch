@@ -269,10 +269,11 @@ pub async fn read(
 
 #[cfg(test)]
 mod tests {
-    use super::{BranchState, Verdict, judge};
+    use super::{BranchState, Verdict, judge, pipeline_of};
     use crate::implement_epic::ci::{
         Check, CheckState, Conclusion, Optional, Producer, missing_check,
     };
+    use crate::implement_epic::forge::DefaultCi;
 
     fn check(name: &str, state: CheckState, ended: i64) -> Check {
         Check {
@@ -381,6 +382,27 @@ mod tests {
         // Its last result counts, whatever it is.
         let states = state(&[&[lint, runs], &[done("test", GOOD, 3)]], false);
         assert_eq!(known(states), ("c1".to_owned(), 9, Vec::new()));
+    }
+
+    #[test]
+    fn a_pipeline_that_failed_without_a_job_is_red_until_the_next_good_one() {
+        let of = |status: &str, checks: &[Check]| DefaultCi {
+            status: status.to_owned(),
+            checks: checks.to_vec(),
+            ..DefaultCi::default()
+        };
+        let bad = Check {
+            required: true,
+            ..done("build", BAD, 3)
+        };
+        for unclear in [of("failed", &[bad]), of("running", &[]), of("", &[])] {
+            assert_eq!(pipeline_of(&unclear), None);
+        }
+        let red = pipeline_of(&of("failed", &[])).expect("a check");
+        let green = pipeline_of(&of("success", &[])).expect("a check");
+        let commits: [&[Check]; 2] = [std::slice::from_ref(&red), &[]];
+        assert_eq!(known(state(&commits, true)).2, ["run"]);
+        assert_eq!(known(state(&[&[green], &[red]], true)).2, [""; 0]);
     }
 
     #[test]

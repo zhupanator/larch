@@ -1150,6 +1150,26 @@ land their steps, so they may merge a repair too.
 - In a repository with a merge queue it asks to go to the front, and takes an
   ordinary place if GitHub refuses that.
 
+On GitLab the same command goes by the pipelines of the default branch (#10537),
+one for each commit. A job decides unless it may fail, and a pipeline that failed
+without a failed job, as by its configuration, is a failure of its own. No job is
+run again.
+
+- Larch writes these into the project: the ref `refs/larch-repair/v1`, which
+  GitLab's pages don't show, the issues named above, and the repair's branch and
+  merge request.
+- GitLab's API can't change a ref only if it is still as it was read, so the
+  person's own Git does it: `git push --force-with-lease` with the value that was
+  read, for this ref alone. It runs in an empty repository in the temporary
+  directory, without hooks, by the address of the project that GitLab gives, and
+  with the login that Git has for it. The commit has the name and address that
+  Git is set to.
+- Where the project or the login doesn't allow that push, nobody claims the
+  repair and no merge waits. `/implement-epic` says so once.
+- `larch red-main land` merges by the project's own method, and only a merge
+  request that GitLab calls mergeable and that owes no approval. A head without a
+  pipeline waits for one.
+
 The ref is removed when nobody repairs and every repair is proven or given up.
 To take a claim away by hand, or before larch is no longer used in a repository,
 delete it with `git push origin :refs/larch-repair/v1`. The next session starts

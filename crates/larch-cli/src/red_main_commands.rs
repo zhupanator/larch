@@ -1,7 +1,6 @@
 //! `larch red-main`: whoever starts work looks whether the default branch is
 //! red, and one session repairs it (#10291).
 
-pub mod claim_ref;
 mod repairing;
 
 use crate::{
@@ -15,7 +14,7 @@ use larch_adapters::{
     SystemProcessIdentityHost,
     forge::GitLabOrigin,
     github::{GitHubRepair, GitHubRunForge},
-    gitlab::{GitLabRepair, GitLabRunForge},
+    gitlab::{GitLabRepair, GitLabRunForge, claim_ref::CLAIMS},
 };
 use larch_core::{
     ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost, RecordedProcessIdentity,
@@ -148,9 +147,12 @@ fn wait(
 /// # Errors
 /// Why nothing is known.
 pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
+    let gitlab = is_gitlab.then(|| {
+        current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
+    });
     let place = Place {
         project: project.to_owned(),
-        gitlab: is_gitlab.then(current_gitlab_origin).flatten(),
+        gitlab: gitlab.transpose()?,
     };
     enter_at(&place, SkillArgument::ImplementEpic, true)
 }
@@ -250,10 +252,10 @@ impl Place {
     fn of(repo: Option<&str>) -> Result<Self, String> {
         let gitlab = current_gitlab_origin();
         let own = gitlab.as_ref().map(|origin| origin.project.as_str());
-        let project = match own {
-            Some(own) => Some(repo.unwrap_or(own).to_owned()),
-            None => resolve_repo_for(repo),
-        };
+        let project = own.map_or_else(
+            || resolve_repo_for(repo),
+            |own| Some(repo.unwrap_or(own).to_owned()),
+        );
         let project = project.ok_or("no repository: give --repo owner/name")?;
         Ok(Self { project, gitlab })
     }
@@ -268,7 +270,7 @@ impl Place {
         let done = if let Some(origin) = &self.gitlab {
             with_gitlab_client(origin, async |client, stop| {
                 let forge = GitLabRunForge::new(client, GitLabLifecycleConfig::default(), stop);
-                let repair = GitLabRepair::new(&forge, project, claim_ref::STORE);
+                let repair = GitLabRepair::new(&forge, project, CLAIMS);
                 work(&repair).await.map_err(|error| error.detail)
             })
         } else {

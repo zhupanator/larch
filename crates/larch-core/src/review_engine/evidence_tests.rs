@@ -441,8 +441,12 @@ mod by_reviewer_tests {
         let shown = everyone(&[&file]).remove(0);
         assert!(shown.name.ends_with(&file.name) && shown.name != file.name);
         assert_eq!(shown.text, "[\"B002\"]\n");
-        // So do the judge's word on a group and the owner's on a repair.
+        // So do the judge's word on a group or a claim in it, and the owner's on a repair.
         for (text, name) in [
+            (
+                r#"{"same": [{"claim": "B005", "of": "B003", "why": "one place", "was": {"decided": {"fact": "an attacker gets in"}}}]}"#,
+                "B005",
+            ),
             (
                 r#"{"sorting": [{"claims": ["B003"], "outcome": {"decided": {"fact": "an attacker gets in"}}}]}"#,
                 "B003",

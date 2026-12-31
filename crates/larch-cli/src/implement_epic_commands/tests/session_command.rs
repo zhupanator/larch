@@ -1056,7 +1056,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             host.dir()
         );
         assert!(told.contains(&command), "{told:?}");
-        let words = host.step_dir("a").join("review-1/sorted.json");
+        let words = host.step_dir("a").join("review-1");
         let words = format!("words {}", words.display());
         assert!(told.contains(&words), "{told:?}");
         assert_eq!(host.next(), "wait -");

@@ -645,7 +645,9 @@ fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
     let item = (value.get("cause"))
         .and_then(|cause| cause.get("item"))
         .and_then(Value::as_str);
-    if let Some(name) = text("id").or_else(|| text("item")).or(item) {
+    let own = text("id").or_else(|| text("item"));
+    // `claim` is that of one which was joined to another.
+    if let Some(name) = own.or_else(|| text("claim")).or(item) {
         return Some(name.to_owned());
     }
     text("title")?;

@@ -1154,7 +1154,7 @@ impl Driver<'_> {
             lines.extend(
                 rounds
                     .iter()
-                    .map(|round| format!("words {}/review-{round}/sorted.json", dir.display())),
+                    .map(|round| format!("words {}/review-{round}", dir.display())),
             );
             lines.push(format!(
                 "command file-older --run {run} --step {step} [--looked <file>]"

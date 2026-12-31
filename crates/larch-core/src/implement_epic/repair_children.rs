@@ -19,7 +19,7 @@ use crate::{
         checked::Verdict,
         grouping::{Child, Group, Lines},
         left::Cause,
-        subject::{Digest, ItemId, Place},
+        subject::{Digest, ItemId, Place, Unit},
     },
 };
 use std::{
@@ -216,7 +216,11 @@ pub fn left<'a>(
     }
     // A cycle's rounds read the same frozen code, which lacks the repairs of what
     // the check before it left.
-    let cycle = |it: &&Findings| repaired_in(&it.place) == repaired_in(place);
+    // An operation of the resolution never counts on the repair of another.
+    let cycle = |it: &&Findings| {
+        let one = matches!(place.unit, Unit::Resolution { .. });
+        repaired_in(&it.place) == repaired_in(place) && (!one || it.place == *place)
+    };
     let mut before: BTreeMap<(&str, &ItemId), &str> = BTreeMap::new();
     for record in all.iter().filter(cycle) {
         for finding in &record.findings {

@@ -13,17 +13,18 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome,
+        ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
         binding::{Pace, set_test_pace},
         bindings::{set_test_processes, test_processes},
         evidence_gate::TEST_DEMANDS,
+        outage::Waiting,
         remainders::place,
         review_first::{
             dispatch::{Effects, NO_JOB},
             review_first_at,
         },
-        session_requests::{requests_of, save},
+        session_requests::{dir_of, requests_of, save},
     };
     use crate::review_engine_commands::{
         child_rounds::Child as ChildReview,
@@ -33,7 +34,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     use larch_core::implement_epic::{
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
-    use larch_core::review_engine::remainder::read_remainder;
+    use larch_core::review_engine::{remainder::read_remainder, subject::Party};
     use larch_test_support::{CallHook, FakePipeline, git};
     use std::{
         cell::Cell,
@@ -121,7 +122,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                     verb(&words)
                 };
                 let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
-                if words[0] == "land" {
+                if done
+                    .lines
+                    .last()
+                    .is_some_and(|last| last.starts_with("merged "))
+                {
                     let merged = git(&self.child.own, &["rev-parse", "merged"]);
                     let main = format!("{}:main", names(self.child.kind).app);
                     let mut state = self.child.looped.world.forge.state();
@@ -162,7 +167,12 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The owner hands `pr` back with `next`, by the form in its brief.
         pub fn hands_back(&self, pr: &str, next: &str) {
-            let dir = self.host.step_dir("s1");
+            self.hands_back_in(&self.host.run, pr, next);
+        }
+
+        /// [`Self::hands_back`] in `of`, the run that the owner has its request from.
+        pub fn hands_back_in(&self, of: &Run, pr: &str, next: &str) {
+            let dir = dir_of(of, "s1");
             let mut request = requests_of(&dir).expect("requests").pop().expect("one");
             // It took the owner a while, for which nobody waits here.
             request.given = request.given.map(|given| given - 5);
@@ -186,7 +196,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
             let own = self.child.own.with_file_name("account.md");
             fs::write(&own, account).expect("account");
-            let run = self.host.dir();
+            let run = of.dir.display().to_string();
             let own = own.display().to_string();
             verb(&[
                 "owner-turn",
@@ -246,6 +256,13 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The owner starts, opens its PR and hands it over for its first review.
         pub fn opened(&self) -> String {
+            let pr = self.begun();
+            self.hands_back(&pr, "first review");
+            pr
+        }
+
+        /// The owner starts, and its PR is there with a review that has begun.
+        pub fn begun(&self) -> String {
             assert_eq!(self.host.next(), "start s1.1");
             self.host.started("s1.1", "id-1", "s1 own");
             assert_eq!(self.turn()[0], "request s1.1");
@@ -275,7 +292,6 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             };
             let begun = review_first_at(&args, Some(&root()), &effects).expect("the review");
             assert_eq!(begun.code, 0, "{:?}", begun.lines);
-            self.hands_back(&pr, "first review");
             pr
         }
 
@@ -371,6 +387,19 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         /// The epic's session breaks off, and the next one goes on.
         pub fn breaks(&mut self, n: u32) {
             self.host.broken_off_quietly(n);
+            self.read_on();
+        }
+
+        /// Session `n` goes on with what the epic and the files of the last one hold,
+        /// which the loop ended as `how` says.
+        pub fn followed(&mut self, n: u32, how: &str) {
+            let last = n - 1;
+            self.host.agent_of(last, &format!("s{last}"), Says::Ended);
+            self.host.followed(n, how);
+            self.read_on();
+        }
+
+        fn read_on(&mut self) {
             self.child.run = self.host.run.clone();
             self.host.read_on();
         }
@@ -614,8 +643,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     /// How often the operator was told that the review waits.
     fn told(whole: &Whole) -> usize {
         let text = whole.host.run.read_kept("anomalies.md").expect("read");
-        text.matches("Where: the review of step s1, reviewers out since ")
-            .count()
+        let place = "Where: the review of step s1, reviewers out since ";
+        let log = whole.host.run.read_kept("steps/s1/log.md").expect("read");
+        let told = text.matches(place).count();
+        assert_eq!(log.matches(" waits since ").count(), told, "{log}");
+        told
     }
 
     /// #10608: nobody who may review is there for several looks at the first review and
@@ -662,6 +694,34 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(whole.turns().len(), 4);
             assert_eq!(whole.child.machine.panel.reads().len(), 2 + 5 + 12);
             assert_eq!(told(&whole), 1);
+        }
+    }
+
+    /// #10608: a job that stopped between the two notices leaves the missing one alone to
+    /// the next.
+    #[test]
+    fn each_notice_of_an_outage_is_given_once() {
+        let whole = Whole::new(ForgeKind::GitHub);
+        let run = &whole.host.run;
+        let waiting = Waiting {
+            run,
+            key: "s1",
+            what: "the review of step s1",
+            pace: &Pace::fake(1_000_000),
+            conversations: &|| Ok(Vec::new()),
+            holds: &|_| true,
+            stirs: &|| Ok(false),
+        };
+        let tell = || {
+            let who = [Party::new("child-generic").expect("a party")];
+            (waiting.tell(&who, "2026-12-31T10:00:00Z")).expect("told");
+            assert_eq!(told(&whole), 1);
+        };
+        tell();
+        tell();
+        for file in ["anomalies.md", "steps/s1/log.md"] {
+            fs::remove_file(run.path(file)).expect("removed");
+            tell();
         }
     }
 

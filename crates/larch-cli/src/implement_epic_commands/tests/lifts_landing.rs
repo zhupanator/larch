@@ -6,7 +6,7 @@
 //! left-lifted end, GitHub's refusals, and protocol 1 lifting nothing.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
-    use super::super::{World, block_on, check, names, reviewed_at};
+    use super::super::{World, block_on, check, names, reviewed_at, unowed};
     use crate::implement_epic_commands::{
         landing::{land, record_landing},
         locks::set_test_locks,
@@ -683,7 +683,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 ForgeKind::GitLab => "approvals restored rule r, lifted 0s",
                 ForgeKind::GitHub => "approvals bypassed protection on main: 1 approving review(s)",
             };
-            assert_eq!(note, expected, "{kind:?}");
+            assert_eq!(unowed(note), expected, "{kind:?}");
         }
     }
 

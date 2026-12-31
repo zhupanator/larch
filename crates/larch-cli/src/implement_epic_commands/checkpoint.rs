@@ -14,7 +14,7 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
-    progress, revision,
+    owed_checks, progress, revision,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -41,6 +41,7 @@ use larch_core::implement_epic::{
     is_token, ledger,
     limit::{RunLimit, StateLimit, state_line},
     ops::shared_status,
+    owed_check,
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
     },
@@ -211,6 +212,7 @@ fn start_run_with(
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
         }
+        lines.extend(owed_checks::adopt(&run)?);
         // Counted only now that no older run of the session may start a step.
         if let Some(limit) = limit {
             lines.insert(limit_at, allowance::keep(&run, limit, args, &body)?);
@@ -1612,8 +1614,10 @@ pub async fn checkpoint_with(
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
     let owed = super::landed::record_owed(forge, run).await?;
+    let untold = owed_checks::tell(forge, run).await?;
     let done = instructions::unkept(run);
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
+    owed_checks::adopted(run)?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
     let kept = match done {
@@ -1626,6 +1630,7 @@ pub async fn checkpoint_with(
     );
     lines.extend(counted);
     lines.extend(owed);
+    lines.extend(untold);
     lines.push(blocks::steps_line(&run.table()?));
     let rows = notes
         .lines()
@@ -2182,6 +2187,7 @@ pub async fn finish_epic(
     let (view, children) = epic_and_children(forge, &epic).await?;
     let mut lines = Vec::new();
     let summary = unreviewed::reported(&table, &blocks::summary_text(summary)?);
+    let summary = owed_check::reported(&table, &summary);
     let summary = super::session_requests::reported(run, summary)?;
     let open = open_work(run, &table, &children)?;
     if !open.is_empty() {
@@ -2199,8 +2205,8 @@ pub async fn finish_epic(
     summarize_two(forge, run, &view, &children, &summary, lines).await
 }
 
-/// Protocol 2's open work, one line each: unfinished steps, open children,
-/// and waiting rows.
+/// Protocol 2's open work, one line each: unfinished steps, owed checks of the
+/// default branch's CI, open children, and waiting rows.
 fn open_work(
     run: &Run,
     table: &StateTable,
@@ -2212,6 +2218,7 @@ fn open_work(
         .filter(|step| !step.state.is_finished())
         .map(|step| format!("open step {} {}", step.name, step.state))
         .collect();
+    open.extend(owed_checks::open_lines(run, table)?);
     open.extend(children.iter().filter(|child| child.open).map(|child| {
         format!(
             "open child {} {}",

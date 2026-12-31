@@ -90,7 +90,7 @@ The `/implement` Step 5 `--self-review` path (and the runtime `self-review-requi
 
 An epic of protocol 2 starts a step's owner as `larch:epic-owner` and the owner's fixer as `larch:epic-fixer`, both on Opus at medium effort. The owner also has Agent, to start its fixer, and the fixer can start no agent.
 
-Between an owner's completed push and the first decision that CI or a review asks for, a step may have no agent at all: see [A step that goes on without its owner](implement-epic.md#a-step-that-goes-on-without-its-owner).
+Between an owner's push and the next decision that CI or a review asks for, no agent works on the step, and then the same owner is woken: see [A step that goes on without its owner](implement-epic.md#a-step-that-goes-on-without-its-owner). Under protocol 2 another owner may go on after [a transfer](implement-epic-protocol-2.md#a-transfer-at-the-push).
 
 ### Issue Dedup Agent
 

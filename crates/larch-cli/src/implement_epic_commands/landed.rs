@@ -9,6 +9,7 @@
 
 use super::{
     ImplementEpicCommand, Outcome, Run, RunArgs, StepOnlyArgs, Verb, allowance,
+    attempts::newest_landing,
     binding::with_forge,
     lift_carry::{Bare, BareGit},
     merge_target::logged_heads,
@@ -83,7 +84,9 @@ fn read(run: &Run) -> Result<Landed, String> {
 /// # Errors
 /// That refusal.
 pub(super) fn check_start(run: &Run, table: &StateTable, step: &Step) -> Result<(), String> {
-    of_run(run)?.map_or(Ok(()), |landed| landed::check_start(table, &landed, step))
+    of_run(run)?.map_or(Ok(()), |landed| {
+        landed::check_start(&run.epic(), table, &landed, step)
+    })
 }
 
 /// Before a command that can start a step, and before anything it does for the
@@ -115,7 +118,8 @@ pub(super) fn before(command: &ImplementEpicCommand) -> Result<(), String> {
     let Some(step) = table.get(name) else {
         return Ok(());
     };
-    let mut projects = landed::projects(&table, step);
+    let epic = run.epic();
+    let mut projects = landed::projects(&epic, &table, step);
     projects.retain(|project| !landed.has_start(project));
     if projects.is_empty() && landed::owed(&table, &landed).is_empty() {
         return Ok(());
@@ -138,7 +142,7 @@ pub(super) fn before(command: &ImplementEpicCommand) -> Result<(), String> {
             landed.starts(project, &branch, &tip.head, name);
             run.write(LANDED, &landed.render())?;
         }
-        landed::check_start(&table, &read(&run)?, step)
+        landed::check_start(&epic, &table, &read(&run)?, step)
             .map_err(|why| [vec![why], owed].concat().join("; "))
     })
 }
@@ -245,13 +249,23 @@ fn owes(pr: &str, why: &str) -> String {
     format!("landed {pr} unrecorded: {why}")
 }
 
-/// The head that the review of `pr` agreed to, by the log's last `agreed` line.
-/// The step's row proves none: a landing writes the head it merged there.
+/// The head that the review of `pr` agreed to: the one that the step's newest
+/// landing was given, or that of the log's last `agreed` line. The step's row
+/// proves none: a merge that nobody reviewed gets there too.
 fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<String> {
-    let at = step.mr.iter().position(|one| one == pr)?;
-    let logged = logged_heads(&run.dir.join("steps").join(&step.name));
-    let whole = logged.len() == step.mr.len();
-    logged.get(at).filter(|_| whole).cloned()
+    let of = |prs: &[String], heads: &[String]| {
+        let at = prs.iter().position(|one| one == pr)?;
+        heads.get(at).filter(|_| heads.len() == prs.len()).cloned()
+    };
+    let landing = newest_landing(run, &step.name).ok().flatten();
+    landing
+        .and_then(|attempt| of(&attempt.prs, &attempt.heads))
+        .or_else(|| {
+            of(
+                &step.mr,
+                &logged_heads(&run.dir.join("steps").join(&step.name)),
+            )
+        })
 }
 
 /// One PR to record, and where its commits are.
@@ -336,8 +350,9 @@ async fn work(
         }
     }
     work.merged.commit = commit_of(&change).cloned();
-    work.merged.source =
-        (change.source_project.as_deref() == Some(project)).then_some(change.branch);
+    // A stack's PR is never from the default branch.
+    let own = change.source_project.as_deref() == Some(project);
+    work.merged.source = (own && change.branch != settings.default_branch).then_some(change.branch);
     work.merged.text = format!("{}\n\n{}", change.title, change.description);
     work.merged.branch = change.base;
     work.merged.head = change.head;
@@ -456,18 +471,18 @@ impl Places {
             merges
                 .any(|commit| bare.read(commit).is_none() || (commit != tip && holds(commit, tip)))
         };
+        let missing = |tip: &str| works.iter().find(|work| !holds(tip, &work.at));
         for _ in 0..LATE_READS {
-            if holds(&tip, &first.at) && !late(&tip) {
+            if missing(&tip).is_none() && !late(&tip) {
                 return Ok((git, tip));
             }
             std::thread::sleep(LATE_WAIT);
             bare.fetch_ref(&first.on, TIP)?;
             tip = read()?;
         }
-        if holds(&tip, &first.at) {
-            Ok((git, tip))
-        } else {
-            Err(format!("git doesn't show {} at {} yet", first.on, first.at))
+        match missing(&tip) {
+            None => Ok((git, tip)),
+            Some(work) => Err(format!("git doesn't show {} at {} yet", work.on, work.at)),
         }
     }
 }
@@ -544,7 +559,8 @@ pub(super) async fn read_again(
         for pr in &step.mr {
             let known = landed.get(pr).is_some();
             // What a step carries on is settled when it ends.
-            let ended = step.state.is_landed() || step.state.is_finished();
+            let ended =
+                step.state.is_finished() || landed::merged_prs(step).any(|merged| merged == pr);
             if works.iter().any(|work| work.merged.pr == *pr) || !(known || ended) {
                 continue;
             }

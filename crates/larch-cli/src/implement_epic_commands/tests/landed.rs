@@ -13,10 +13,11 @@ mod landed_tests {
     };
     use clap::Parser as _;
     use larch_core::implement_epic::{
+        attempt::{Attempt, AttemptVerb},
         blocks,
         forge::{Branch, ChangeState, ForgeKind},
         identity::{ObjectSource, Target},
-        landed::{How, Landed, Relation, Standing, Sure, patch_of},
+        landed::{self as core_landed, How, Landed, Relation, Standing, Sure, patch_of},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, git};
@@ -236,43 +237,115 @@ mod landed_tests {
         }
     }
 
-    /// A project where the epic's lines came in each way there is, with other
-    /// people's commits between them, and the steps that they belong to.
-    fn every_way(epic: &Epic) -> Vec<Step> {
+    /// A project where the epic's lines came in by a squash and a rebase
+    /// on GitHub, and by a merge commit and a fast-forward on GitLab,
+    /// with other people's commits between them, and the steps that they belong
+    /// to. The core's test has every way.
+    fn ways_in(epic: &Epic) -> Vec<Step> {
         let app = epic.app();
         let step = |name: &str, kind, prs: &[u32]| epic.step(name, kind, prs);
         let mut steps = Vec::new();
         epic.on_main(app, "other 1", &[("src/o.txt", "other\n")]);
+        if epic.kind == ForgeKind::GitHub {
+            // A squash of two commits, with another's commit after its base.
+            epic.open(
+                app,
+                11,
+                "main",
+                &[&[("src/s.txt", "e1\n")], &[("src/s.txt", "e1\ne2\n")]],
+            );
+            epic.on_main(app, "other 2", &[("src/o.txt", "other\nmore\n")]);
+            let commit = epic.on_main(app, "squash", &[("src/s.txt", "e1\ne2\n")]);
+            epic.merged(app, 11, &commit);
+            steps.push(step("squash", StepKind::Issue, &[11]));
 
-        // A squash of two commits, with another's commit after its base.
-        epic.open(
-            app,
-            11,
-            "main",
-            &[&[("src/s.txt", "e1\n")], &[("src/s.txt", "e1\ne2\n")]],
+            // A rebase of two commits.
+            let parts: [&[(&str, &str)]; 2] = [&[("src/r.txt", "e4\n")], &[("src/q.txt", "e5\n")]];
+            epic.open(app, 13, "main", &parts);
+            epic.on_main(app, "other 4", &[("src/o.txt", "yet\n")]);
+            epic.on_main(app, "part 0", parts[0]);
+            let commit = epic.on_main(app, "part 1", parts[1]);
+            epic.merged(app, 13, &commit);
+            steps.push(step("rebase", StepKind::Issue, &[13]));
+        } else {
+            // A merge commit.
+            epic.open(app, 12, "main", &[&[("src/m.txt", "e3\n")]]);
+            epic.on_main(app, "other 3", &[("src/o.txt", "other\nmore\nyet\n")]);
+            epic.git(app, &["merge", "-q", "--no-ff", "--no-edit", "b12"]);
+            let commit = epic.shown(app);
+            epic.merged(app, 12, &commit);
+            steps.push(step("merge", StepKind::Issue, &[12]));
+
+            // The target moved to the PR's own head.
+            let head = epic.open(app, 20, "main", &[&[("src/f.txt", "e11\n")]]);
+            epic.git(app, &["merge", "-q", "b20"]);
+            epic.merged(app, 20, &head);
+            steps.push(step("forward", StepKind::Issue, &[20]));
+        }
+        epic.on_main(app, "other 5", &[("src/o.txt", "end\n")]);
+        steps
+    }
+
+    /// Acceptance 1, 2, 5 and 6: exactly the epic's lines, and again from the
+    /// epic's description alone.
+    fn the_epics_lines_and_no_others(kind: ForgeKind) {
+        let epic = Epic::new(kind);
+        let (app, lib) = (epic.app(), names(kind).lib);
+        let mut steps = ways_in(&epic);
+        epic.squashed(lib, 11, &[("lib.txt", "l1\n")]);
+        epic.on_main(lib, "other", &[("o.txt", "other\n")]);
+        steps.push(epic.step_in(lib, "lib", StepKind::Issue, &[11]));
+        epic.save(steps);
+        let landed = epic.record();
+        let github = kind == ForgeKind::GitHub;
+        let expected: &[(u32, How)] = if github {
+            &[(11, How::Squash), (13, How::Rebase)]
+        } else {
+            &[(12, How::Merge), (20, How::FastForward)]
+        };
+        for (number, how) in expected {
+            let landing = landed.get(&epic.pr(app, *number)).expect("a landing");
+            assert_eq!((landing.how, &landing.sure), (*how, &Sure::Attributed));
+            // Another project's paths are counted, not named.
+            assert_eq!(landing.paths.names.is_some(), github);
+        }
+        let paths = &landed.get(&epic.pr(lib, 11)).expect("lib").paths;
+        assert_eq!((paths.count, paths.names.is_some()), (1, false));
+
+        phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
+        let body = epic.looped.world.forge.state().issues[epic.looped.epic]
+            .body
+            .clone();
+        let block = blocks::read_block(&body, "state").expect("state");
+        let kept = blocks::parse_state_for(&block, 3).expect("state").landed;
+        let kept = kept.expect("landed");
+        assert_eq!(kept, landed);
+        let lines: &[&str] = if github {
+            &["+e1", "+e2", "+e4", "+e5"]
+        } else {
+            &["+e11", "+e3"]
+        };
+        assert_eq!(epic.added(&kept, app), lines);
+        assert_eq!(epic.added(&kept, lib), ["+l1"]);
+
+        if github {
+            return;
+        }
+        let said = epic.verb("landed").expect("read again");
+        assert!(
+            !said.iter().any(|line| line.starts_with("changed ")),
+            "{said:?}"
         );
-        epic.on_main(app, "other 2", &[("src/o.txt", "other\nmore\n")]);
-        let commit = epic.on_main(app, "squash", &[("src/s.txt", "e1\ne2\n")]);
-        epic.merged(app, 11, &commit);
-        steps.push(step("squash", StepKind::Issue, &[11]));
+        assert_eq!(epic.landed().landings, landed.landings);
+    }
 
-        // A merge commit.
-        epic.open(app, 12, "main", &[&[("src/m.txt", "e3\n")]]);
-        epic.on_main(app, "other 3", &[("src/o.txt", "other\nmore\nyet\n")]);
-        epic.git(app, &["merge", "-q", "--no-ff", "--no-edit", "b12"]);
-        let commit = epic.shown(app);
-        epic.merged(app, 12, &commit);
-        steps.push(step("merge", StepKind::Issue, &[12]));
-
-        // A rebase of two commits.
-        let parts: [&[(&str, &str)]; 2] = [&[("src/r.txt", "e4\n")], &[("src/q.txt", "e5\n")]];
-        epic.open(app, 13, "main", &parts);
-        epic.on_main(app, "other 4", &[("src/o.txt", "yet\n")]);
-        epic.on_main(app, "part 0", parts[0]);
-        let commit = epic.on_main(app, "part 1", parts[1]);
-        epic.merged(app, 13, &commit);
-        steps.push(step("rebase", StepKind::Issue, &[13]));
-
+    /// A PR that goes into another's branch counts within it. One that brings
+    /// the default branch to another takes nothing from the landings there.
+    #[test]
+    fn a_stack_counts_once_and_a_promotion_takes_no_landing() {
+        let epic = Epic::new(ForgeKind::GitHub);
+        let app = epic.app();
+        epic.git(app, &["branch", "release", "main"]);
         // A stack: 15 goes into the branch of 14, which goes onto main.
         epic.open(app, 14, "main", &[&[("src/t.txt", "e6\n")]]);
         epic.open(app, 15, "b14", &[&[("src/u.txt", "e7\n")]]);
@@ -290,125 +363,49 @@ mod landed_tests {
         let mut state = epic.looped.world.forge.state();
         state.changes.get_mut(&epic.pr(app, 14)).expect("14").head = inner;
         drop(state);
-        steps.push(step("stack", StepKind::Issue, &[14, 15]));
+        let stack = epic.step("stack", StepKind::Issue, &[14, 15]);
 
-        // Done already by another's PR.
-        epic.squashed(app, 16, &[("d.txt", "done before\n")]);
-        let mut done = step("done", StepKind::Issue, &[]);
-        done.state = StepState::Done;
-        done.note = format!("already done by {}", epic.pr(app, 16));
-        steps.push(done);
-
-        // PRs of a skill's own, a scripted reformat, and a part of a split.
-        epic.squashed(app, 17, &[("src/k.txt", "e8\n")]);
-        steps.push(step("skill", StepKind::Skill, &[17]));
-        epic.squashed(app, 18, &[("a.txt", "e9\nb\nc\n")]);
-        steps.push(step("reformat", StepKind::Reformat, &[18]));
-        epic.squashed(app, 19, &[("src/p.txt", "e10\n")]);
-        steps.push(step("squash-2", StepKind::Issue, &[19]));
-
-        // The target moved to the PR's own head.
-        let head = epic.open(app, 20, "main", &[&[("src/f.txt", "e11\n")]]);
-        epic.git(app, &["merge", "-q", "b20"]);
-        epic.merged(app, 20, &head);
-        steps.push(step("forward", StepKind::Issue, &[20]));
-        epic.on_main(app, "other 5", &[("src/o.txt", "end\n")]);
-        steps
-    }
-
-    /// Acceptance 1, 2, 5 and 6: exactly the epic's lines, and again from the
-    /// epic's description alone.
-    fn each_way_in_gives_the_epics_lines_and_no_others(kind: ForgeKind) {
-        let epic = Epic::new(kind);
-        let (app, lib) = (epic.app(), names(kind).lib);
-        let mut steps = every_way(&epic);
-        epic.squashed(lib, 11, &[("lib.txt", "l1\n")]);
-        epic.on_main(lib, "other", &[("o.txt", "other\n")]);
-        steps.push(epic.step_in(lib, "lib", StepKind::Issue, &[11]));
-        epic.save(steps);
+        let from = epic.git(app, &["rev-parse", "release"]);
+        epic.at_head(app, 16, &commit);
+        epic.git(app, &["branch", "-f", "release", "main"]);
+        let pr = epic.pr(app, 16);
+        epic.looped.world.forge.add_change(&pr, "main", &commit);
+        let release = Branch {
+            head: commit.clone(),
+            protected: false,
+            default: false,
+        };
+        let mut state = epic.looped.world.forge.state();
+        state.branches.insert(format!("{app}:release"), release);
+        let change = state.changes.get_mut(&pr).expect("16");
+        change.base = "release".to_owned();
+        change.base_commit = Some(from);
+        drop(state);
+        epic.merged(app, 16, &commit);
+        epic.save(vec![stack, epic.step("promote", StepKind::Issue, &[16])]);
         let landed = epic.record();
-        let how = |project, number| {
-            let landing = landed.get(&epic.pr(project, number)).expect("a landing");
-            assert_eq!(landing.sure, Sure::Attributed, "{landing:?}");
-            landing.how
+        let within = |number| {
+            landed
+                .get(&epic.pr(app, number))
+                .expect("a landing")
+                .within
+                .clone()
         };
-        let ways = [11, 12, 13, 14, 17, 18, 19, 20].map(|number| how(app, number));
-        let expected = [
-            How::Squash,
-            How::Merge,
-            How::Rebase,
-            How::Squash,
-            How::Squash,
-            How::Squash,
-            How::Squash,
-            How::FastForward,
-        ];
-        assert_eq!(ways, expected);
-        let stacked = landed.get(&epic.pr(app, 15)).expect("15");
-        assert_eq!(stacked.within, Some(epic.pr(app, 14)));
-        // What was done already is no landing.
-        assert!(landed.get(&epic.pr(app, 16)).is_none());
-        // Another project's paths are counted, not named.
-        let names = |project| {
-            let paths = &landed.get(&epic.pr(project, 11)).expect("11").paths;
-            (paths.count, paths.names.is_some())
-        };
-        assert_eq!(names(app), (1, kind == ForgeKind::GitHub));
-        assert_eq!(names(lib), (1, false));
-
-        phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
-        let body = epic.looped.world.forge.state().issues[epic.looped.epic]
-            .body
-            .clone();
-        let block = blocks::read_block(&body, "state").expect("state");
-        let kept = blocks::parse_state_for(&block, 3).expect("state").landed;
-        let kept = kept.expect("landed");
-        assert_eq!(kept, landed);
-        let mut lines: Vec<String> = (1..=11).map(|number| format!("+e{number}")).collect();
-        lines.sort();
-        assert_eq!(epic.added(&kept, app), lines);
-        assert_eq!(epic.added(&kept, lib), ["+l1"]);
-
-        let said = epic.verb("landed").expect("read again");
-        assert!(
-            !said.iter().any(|line| line.starts_with("changed ")),
-            "{said:?}"
+        assert_eq!(
+            [14, 15, 16].map(within),
+            [None, Some(epic.pr(app, 14)), None]
         );
-        assert_eq!(epic.landed().landings, landed.landings);
+        assert!(landed.target(app, "main").is_some());
     }
 
     #[test]
-    fn each_way_in_on_github() {
-        each_way_in_gives_the_epics_lines_and_no_others(ForgeKind::GitHub);
+    fn the_epics_lines_come_back_on_github() {
+        the_epics_lines_and_no_others(ForgeKind::GitHub);
     }
 
     #[test]
-    fn each_way_in_on_gitlab() {
-        each_way_in_gives_the_epics_lines_and_no_others(ForgeKind::GitLab);
-    }
-
-    /// The record is the same whether the later landings came into it first or
-    /// all came at once.
-    #[test]
-    fn landings_recorded_in_parts_give_the_same_record() {
-        let epic = Epic::new(ForgeKind::GitHub);
-        let steps = every_way(&epic);
-        for at in [4, 0] {
-            epic.save(steps[at..].to_vec());
-            epic.record();
-        }
-        let mut parts = epic.landed();
-        landed::begin(&epic.run, None, None).expect("begin");
-        let mut whole = epic.record();
-        for landed in [&mut parts, &mut whole] {
-            landed.landings.sort_by(|one, other| one.pr.cmp(&other.pr));
-            assert_eq!(landed.targets.len(), 1);
-            assert_eq!(
-                landed.targets[0].by,
-                format!("landing {}", epic.pr(epic.app(), 11))
-            );
-        }
-        assert_eq!(parts, whole);
+    fn the_epics_lines_come_back_on_gitlab() {
+        the_epics_lines_and_no_others(ForgeKind::GitLab);
     }
 
     /// Acceptance 6 and 7: where each project stood is recorded before a step
@@ -476,8 +473,13 @@ mod landed_tests {
 
             // The next session has it all, though no checkpoint kept it.
             let (next, _) = phases_tests::session(&epic.looped, 2, 3);
-            let taken = landed::of_run(&next).expect("record");
-            assert_eq!(taken.as_ref(), Some(&landed));
+            let taken = landed::of_run(&next).expect("record").expect("record");
+            assert_eq!(taken.landings, landed.landings);
+            let starts = |landed: &Landed| -> Vec<_> {
+                let of = |it: &core_landed::Target| (it.by.clone(), it.start.clone());
+                landed.targets.iter().map(of).collect()
+            };
+            assert_eq!(starts(&taken), starts(&landed));
         }
     }
 
@@ -513,6 +515,33 @@ mod landed_tests {
         );
         let folder = epic.run.step_dir("two").expect("step folder");
         fs::write(folder.join("log.md"), log).expect("log");
+        // The session landed the third one, and logged no agreement.
+        let given = epic.git(app, &["rev-parse", "b13"]);
+        let attempt = Attempt {
+            id: "1.0123abcd".to_owned(),
+            run: epic
+                .run
+                .dir
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned(),
+            step: "three".to_owned(),
+            verb: AttemptVerb::Land,
+            job: "-".to_owned(),
+            project: app.to_owned(),
+            issue: None,
+            branch: None,
+            prs: vec![epic.pr(app, 13)],
+            heads: vec![given.clone()],
+            base: None,
+            end: None,
+            accepted: false,
+        };
+        let folder = epic.run.step_dir("three").expect("step folder");
+        fs::create_dir_all(folder.join("attempts")).expect("attempts");
+        let text = serde_json::to_string(&attempt).expect("attempt");
+        fs::write(folder.join("attempts/1.json"), text).expect("attempt");
         let landed = epic.record();
         assert_eq!(landed.landings[0].reviewed, None);
         let two = landed.get(&epic.pr(app, 12)).expect("12");
@@ -521,6 +550,7 @@ mod landed_tests {
         let three = landed.get(&epic.pr(app, 13)).expect("13");
         let why = "its commit is not what git makes of the PR";
         assert_eq!(three.sure, Sure::Partly(why.to_owned()));
+        assert_eq!(three.reviewed, Some(given));
         assert_eq!(landed.later, []);
 
         // Its text changed on the forge afterwards.

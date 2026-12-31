@@ -2385,7 +2385,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's stat
 - **`targets.tsv`** (`project branch start by seen`): one row for each project and branch. `start` is the commit the branch was at before the epic changed it. `by` says what saw it: `step <name>`, before that step started, or `landing <PR>`, the commit before that PR's. A step that started after such a landing follows it: `landing <PR>, step <name>`. The first observation stays, also in later sessions. Only an earlier landing that is recorded late moves the start of a `landing` row back. `seen` is how far the branch's later history was read.
 - **`landed.tsv`** (`pr step branch how reviewed head before last sure within identity undo paths text left`): one row for each PR.
   - `how` is `squash`, `merge`, `rebase`, `fast-forward`, or `-` when it can't be told.
-  - `reviewed` is the head that the review agreed to, by the last `agreed` line of the step's log, and `-` without one. `head` is the one that merged.
+  - `reviewed` is the head that the review agreed to, as the step's newest landing was given it, or by the last `agreed` line of the step's log, and `-` without either. `head` is the one that merged.
   - `before` and `last` are commits of the target. The landed patch is what changed between them.
   - `identity` tells whether two patches change the same lines, and `undo` is that of the patch which takes this one back. No patch can be made from either.
   - `within` names the PR into whose branch this one merged, or the one whose commits hold its own. Its lines count there, once.
@@ -2404,14 +2404,14 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's stat
 
 **When it is written.**
 
-- `step start`, `brief`, `chore` and `reformat-do` first record where the default branch of the step's project stands, unless a step's look at it is on record. A skill step without an issue doesn't say which projects it will change: there each project of the epic's steps and PRs is looked at. A project that shows only in a PR of such a step, and a branch that isn't the default one, get their row at their first landing.
+- `step start`, `brief`, `chore` and `reformat-do` first record where the default branch of the step's project stands, unless a step's look at it is on record. A skill step doesn't say which projects it will change: there each project of the epic's steps and PRs is looked at, and the epic's own. A project that shows only in a PR of such a step, and a branch that isn't the default one, get their row at their first landing.
 - Each command that leaves a step landed records its PRs before it ends, and so does `next` and each checkpoint. `land` and `reformat-do` don't, since their answer is held to a digest: the command after them does. That covers a run that stopped between a merge and its record, and a PR that a person merged. What can't be read yet gives the line `landed <PR> unrecorded: <why>`, and the next such command tries again.
 - A step doesn't start while a landing of a step it waits for has no record. The four commands above refuse it before they do anything for the step.
 - A new session takes over what earlier runs of its loop recorded and no checkpoint kept.
 - `unknown` is written only for what the forge or its commits show. A failed read, and a branch that git shows older than the forge does, leave the landing unrecorded.
 - A step that was done already adds no landing: its PR isn't the epic's.
 
-**`landed --run <run>`** reads all of it again from the forge, with the merged PRs of dropped steps. A landing on record keeps its commits, its patch and its text as they were: only `sure` changes. The command writes that to the run and prints a line for each landing: `landing <PR> <how> <before>..<last> [within <PR>] <stands | reverted <commit> | reapplied <commit>> <sure>`. A line `changed <PR>: …` says what isn't as it was recorded, each time it is asked. If something can't be read now, it changes nothing. The final review of the epic uses the same reading, which needs no clone.
+**`landed --run <run>`** reads all of it again from the forge, with the merged PRs of dropped steps. A landing on record keeps its commits, its patch and its text as they were: only `sure` changes, and what was unknown is filled in. The command writes that to the run and prints a line for each landing: `landing <PR> <how> <before>..<last> [within <PR>] <stands | reverted <commit> | reapplied <commit>> <sure>`. A line `changed <PR>: …` says what isn't as it was recorded, each time it is asked. If something can't be read now, it changes nothing. The final review of the epic uses the same reading, which needs no clone.
 
 ### Post-merge
 

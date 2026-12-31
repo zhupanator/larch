@@ -336,9 +336,6 @@ larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_inst
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_second_move_to_the_same_copy_is_cancelled_by_undo	github	0.52 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	github	0.44 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::landed::landed_tests::each_way_in_on_github	github	19293 opens and 2020 file changes
-larch-cli/larch_cli	implement_epic_commands::tests::landed::landed_tests::each_way_in_on_gitlab	github	19293 opens and 2020 file changes
-larch-cli/larch_cli	implement_epic_commands::tests::landed::landed_tests::landings_recorded_in_parts_give_the_same_record	github	16397 opens and 1685 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS

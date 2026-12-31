@@ -75,6 +75,17 @@ pub struct Condition {
     pub why: String,
 }
 
+/// Refuse a check that isn't `ours` by its unit, or that names no revision.
+fn bound(place: &Place, revisions: &[Revision], ours: bool) -> Result<(), String> {
+    if !ours {
+        return Err(format!("{place} is not such a check"));
+    }
+    if revisions.is_empty() {
+        return Err(format!("{place} is bound to no revision"));
+    }
+    place.check()
+}
+
 impl Record for Verified {
     const KIND: &'static str = "review-epic-verified";
     const VERSION: u32 = 1;
@@ -85,13 +96,8 @@ impl Record for Verified {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Repairs { .. }) {
-            return Err(format!("{} checks no repairs of a cycle", self.place));
-        }
-        self.place.check()?;
-        if self.revisions.is_empty() {
-            return Err("the check is bound to no revision".to_owned());
-        }
+        let ours = matches!(self.place.unit, Unit::Repairs { .. });
+        bound(&self.place, &self.revisions, ours)?;
         distinct("a repair", self.repairs.iter().map(|it| &it.step))?;
         distinct(
             "a condition",
@@ -141,13 +147,11 @@ impl Record for LateChecked {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Closing { .. }) {
-            return Err(format!("{} checks no late work", self.place));
+        if self.prs.is_empty() {
+            return Err("the check names no PR".to_owned());
         }
-        self.place.check()?;
-        if self.revisions.is_empty() || self.prs.is_empty() {
-            return Err("the check names no revision or no PR".to_owned());
-        }
+        let ours = matches!(self.place.unit, Unit::Closing { .. });
+        bound(&self.place, &self.revisions, ours)?;
         distinct("a PR", &self.prs)?;
         distinct("a harm", self.harms.iter().map(|it| &it.defect))
     }

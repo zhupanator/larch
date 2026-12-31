@@ -42,7 +42,9 @@ mod protocol_tests {
         for (name, question) in brought_by_two {
             assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
         }
-        let brought_by_three: [(&str, Question); 9] = [
+        let brought_by_three: [(&str, Question); 11] = [
+            ("names_requests", names_requests),
+            ("binds_revision", binds_revision),
             ("keeps_owner", keeps_owner),
             ("drives_session", drives_session),
             ("keeps_phases", keeps_phases),

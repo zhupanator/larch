@@ -23,6 +23,7 @@
 
 use super::{
     Outcome, Run, Verb,
+    answering::{Answers, answers, settle as settle_request},
     binding::with_forge,
     checkpoint::marked_by_run,
     finding::sorted::due_lines,
@@ -213,17 +214,40 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     let resolved =
         fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let digest = recording::digest(&bytes);
+    let again = match std::str::from_utf8(&bytes).map(|text| answers(run, dir, text)) {
+        Ok(Ok(Answers::Changed(why) | Answers::Late(why))) => {
+            return Err(format!("{}: {why}", file.display()));
+        }
+        Ok(Ok(Answers::Again)) => true,
+        // One out of form is refused below, as any other.
+        _ => false,
+    };
     // Read before anything is recorded or refused, so that one that can't be
     // read leaves the whole record to be made again.
     let fixers = fixer_lines(dir, step)?;
     let dirs = step_dirs(run, step)?;
-    if let Some(last) = last_receipt(dir, &digest, modified(&file)?)
+    // The very hand-back written once more is still the one that was recorded,
+    // also when something else of the step was recorded since.
+    let receipt = if again {
+        fs::read_to_string(dir.join(RECORDED))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(RecordLine::parse)
+            .rfind(|line| line.digest == digest)
+    } else {
+        last_receipt(dir, &digest, modified(&file)?)
+    };
+    if let Some(last) = receipt
         // Refused when another hand-back's recording is unfinished.
         && unfinished::resumed(run, step, dir, &digest)?.is_none()
     {
         // Left by a record that ended right after its receipt.
         if unfinished::read(dir)?.is_none() {
             unfinished::end(dir)?;
+        }
+        if !again && let Ok(text) = std::str::from_utf8(&bytes) {
+            // It ended between its receipt and the request's own mark.
+            settle_request(run, dir, text)?;
         }
         let mut lines = vec![replay_line(step, &resolved, &last)];
         // A session that stopped after the receipt has not filed these yet.
@@ -340,10 +364,26 @@ fn parse_accounted(
     text: &str,
 ) -> Result<OwnerHandbackV2, String> {
     let given = parse_owner_v2(text, step)?;
+    answers(run, dir, text)?;
     if matches!(given.owner.verdict, Verdict::More | Verdict::Agreed) {
         super::one_owner::hold_to_account(run, dir)?;
     }
     Ok(given)
+}
+
+/// Whether a recording cut off had saved the state of `step`, so that each forge
+/// step before that was made: what it had read is put back into `handback`.
+fn saved_before(run: &Run, step: &str, handback: &mut OwnerHandbackV2) -> Result<bool, String> {
+    let mut saved = false;
+    if let Some(kept) = unfinished::own(run, step)?
+        && let Some(row) = run.table_on_disk()?.get(step)
+    {
+        saved = kept.saved(row);
+        if saved {
+            kept.restore(handback);
+        }
+    }
+    Ok(saved)
 }
 
 /// A hand-back that is no replay: checked, its moves made, and recorded.
@@ -374,16 +414,7 @@ fn record_anew(
     ) {
         refuse_hiding(run, step, text.as_bytes())?;
     }
-    // Its state is saved, so each forge step before that was made.
-    let mut saved = false;
-    if let Some(kept) = unfinished::own(run, step)?
-        && let Some(row) = run.table_on_disk()?.get(step)
-    {
-        saved = kept.saved(row);
-        if saved {
-            kept.restore(&mut handback);
-        }
-    }
+    let saved = saved_before(run, step, &mut handback)?;
     let merged = given.owner.verdict == Verdict::Merged;
     let claimed = !merged && recording::merged_elsewhere(&handback).is_some();
     let shown = (merged || claimed) && !saved;
@@ -418,6 +449,7 @@ fn record_anew(
         commit: None,
         fixers,
         lines: Vec::new(),
+        text: &text,
     };
     let receipt = |verdict: Verdict| RecordLine {
         digest: digest.to_owned(),
@@ -727,6 +759,8 @@ struct Walk<'a> {
     fixers: &'a [String],
     /// The forge's lines for the session: the issue's status, a kept issue.
     lines: Vec<String>,
+    /// The hand-back as it was written.
+    text: &'a str,
 }
 
 impl Walk<'_> {
@@ -1004,6 +1038,7 @@ impl Walk<'_> {
             )?;
         }
         keep_line(self.dir, &receipt(owner.verdict))?;
+        settle_request(self.run, self.dir, self.text)?;
         unfinished::end(self.dir)?;
         drop(lock);
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;

@@ -35,7 +35,7 @@ impl Conclusion {
             "success" => Self::Success,
             "neutral" => Self::Neutral,
             "skipped" => Self::Skipped,
-            "failure" | "failed" | "error" => Self::Failure,
+            "failure" | "failed" | "error" | "startup_failure" => Self::Failure,
             "cancelled" | "canceled" | "stale" => Self::Cancelled,
             "timed_out" => Self::TimedOut,
             "action_required" => Self::ActionRequired,

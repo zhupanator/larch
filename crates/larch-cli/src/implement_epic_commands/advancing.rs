@@ -41,6 +41,7 @@ use larch_core::implement_epic::{
     handback::{
         Verdict,
         recording::{RecordLine, digest, last_record},
+        short,
     },
     protocol, read_optional,
     requests::{Cause, Due},
@@ -611,7 +612,10 @@ fn go_on(
         }
     };
     let rounds = round_files::review_rounds(context)?.len();
-    let text = handback(&operation.kept.transfer, &ending, rounds)?;
+    let mut text = handback(&operation.kept.transfer, &ending, rounds)?;
+    if protocol::names_requests(run.protocol()?) {
+        text = short::of(&format!("{step}:{}", operation.kept.id), &text)?;
+    }
     let end = End {
         digest: digest(text.as_bytes()),
         handback: text,
@@ -680,6 +684,17 @@ fn file(step: &str, dir: &Path, end: &End) -> Verb {
     }
     write_atomic(&dir.join("handback.md"), &end.handback)?;
     Ok(advanced(step))
+}
+
+/// Whether the ended operation of the step directory `dir` wrote the hand-back
+/// `text`, whose digest it keeps.
+///
+/// # Errors
+/// Names the operation's file when it can't be read.
+pub(super) fn wrote(dir: &Path, text: &str) -> Result<bool, String> {
+    let kept = kept(dir, ADVANCE_FILE, Advance::parse)?;
+    let end = kept.and_then(|kept| kept.end);
+    Ok(end.is_some_and(|end| end.digest == digest(text.as_bytes())))
 }
 
 /// `advance --drop`: the ordinary route again, with the records kept aside.

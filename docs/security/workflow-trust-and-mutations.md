@@ -233,6 +233,18 @@ the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
 [Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
 
+Protocol 3's results and checkpoints are bound to what they answer. A hand-back is
+an agent's text: it counts only for the request that is open, once, and a
+hand-back of `advance` only with the digest that its operation kept. Neither
+shows that an agent has stopped. A checkpoint is refused, before every write and
+every retry, when the epic holds a state or continuation that the run neither
+loaded nor wrote, and that run then begins nothing more. The comparison is no
+lock: neither forge can refuse a stale write, so one machine writes an epic at a
+time. The session's hand-back and continuation are built from the run's records;
+their free text is the reason of the end and the entries that the session read,
+which the next session acts on as the operator's own, as before. See
+[What a result and a checkpoint are bound to](../implement-epic.md#what-a-result-and-a-checkpoint-are-bound-to).
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to
@@ -1531,8 +1543,8 @@ try, by the same read as `/implement-epic`
 and the rulesets of the PR's own base branch require, each check bound to its
 app, and every other check at the head. A required check without a result, and
 any check that failed, was cancelled, still runs or waits for an approval, stops
-the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when every
-check that GitHub shows is green. A skipped or neutral check counts as passed, as
+the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when no
+check goes on, and at the end of its time. A skipped or neutral check counts as passed, as
 it does for GitHub. Where GitHub refuses to show the whole protection or the
 rules, no admin merge is tried: the ordinary one is, which GitHub's own state of
 the PR can refuse. A read that fails otherwise, and an answer that can't be

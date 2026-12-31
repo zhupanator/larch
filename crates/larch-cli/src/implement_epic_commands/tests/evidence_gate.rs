@@ -14,13 +14,13 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
             evidence_gate::{Commits, TEST_COMMITS, fetched},
-            landing::{land, record_landing},
+            landing::{land, land_given, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
             remainders::publish,
             review_cli::ReviewClone,
             reviewing::reviewed,
-            steps,
+            session_requests, steps,
         },
         review_engine_commands::{
             child_rounds::{self, Child, folder, keep_checked, keep_claims},
@@ -29,9 +29,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     };
     use larch_core::{
         implement_epic::{
+            advance::HEADINGS,
             ci::{CheckState, Conclusion},
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
+            handback::short,
             identity::{ObjectSource, Target},
+            requests::{Cause as HandedFor, Request},
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
@@ -657,6 +660,49 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
+    /// The owner lands a PR that the step's row doesn't list yet: the last look at
+    /// the targets reads the PRs that the landing was given.
+    #[test]
+    fn a_pr_that_the_row_lacks_lands_by_its_evidence() {
+        for (kind, reset) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let world = &step.world;
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            (row.mr, row.head) = (Vec::new(), Vec::new());
+            world.run.save_table(&table).expect("table");
+            // Its owner reserved a round for it, and it names the step's issue.
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&step.pr).expect("pr");
+            change.branch = "2-work".to_owned();
+            change.description = format!("Part of {}#2", step.project);
+            drop(state);
+            let reserved = format!("0\t{}\n", step.pr);
+            fs::write(step.dir().join("round-1"), reserved).expect("reserved");
+            if reset {
+                let (forge, pr) = (world.forge.clone(), step.pr.clone());
+                let hook = CallHook(Box::new(move || left_at(&forge, &pr, '7')));
+                let mut state = world.forge.state();
+                state.before.insert("gating_ci".to_owned(), hook);
+            }
+            let lines = block_on(land_given(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s1",
+                Some((vec![step.pr.clone()], vec![sha('a')])),
+            ));
+            let line = lines.expect("land").pop().expect("a line");
+            if reset {
+                assert!(line.contains("was read on"), "{line}");
+            } else {
+                assert_eq!(line, "merged s1");
+            }
+        }
+    }
+
     /// So does a target that is reset while the landing waits for CI: no merge,
     /// no place in a queue and no lift comes after it.
     #[test]
@@ -973,7 +1019,15 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 step.pr,
                 sha('a')
             );
+            let (n, key) = step.world.run.session();
+            let of = step.world.run.dir.display().to_string();
+            let mut asked = Request::start((&of, n, &key), ("s1", 1, "owner"), HandedFor::Begin, 1);
+            asked.given = Some(1);
+            session_requests::save(&step.dir(), &asked).expect("request");
+            let text = short::of(&asked.name(), &text).expect("short");
             fs::write(step.dir().join("handback.md"), text).expect("hand-back");
+            let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            fs::write(step.dir().join("account.md"), account.concat()).expect("account");
             let record = || {
                 steps::record(&StepOnlyArgs {
                     run: step.world.run.dir.clone(),

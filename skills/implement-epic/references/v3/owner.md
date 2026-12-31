@@ -23,6 +23,24 @@ You keep this step until it is merged, in this one conversation. You write the c
 - **If you are a successor**, the lines `before` and `account` say why the owner before you is gone and what it knew. Go on in its clone. If that is gone, or isn't at the PR's branch, clone again and start from the heads in the `pr` lines, and keep unpushed work that you find. Do only what is due: what is answered on record isn't asked again.
 - **You may be wrong, and so may a finding.** Defend correct behavior with evidence. The independent reviewer checks every repair of yours.
 
+## The hand-back
+
+The file in `expects` begins with its form, names the request it answers, and ends with its marker:
+
+```text
+handback: 3
+request: <the request that owner-turn printed, {{step}}.<k>>
+step: {{step}}
+verdict: more
+next: round 2 check
+end: handback
+```
+
+- **Only what differs.** Leave a field out where its default is right: `red_after`, `contested`, `rounds`, `capped` and `decided_alone` are `0`, `left` is `none`, and every other field is `-`. A blank value is refused.
+- **What you don't know is `unknown`**, never `0`. Only a count can be. Take counts and references from the step's records, not from memory.
+- **`next`** goes with `more` alone, and `more` needs it.
+- **Write the file whole**, the last line last. One that is cut, or that answers another request, changes nothing. Once it is recorded, write it no more: the next request asks for its own.
+
 ## Checks
 
 You check your change twice: with the tests it affects while you work, and once, with everything the repository demands, at the commit you push. larch adds no run of its own.

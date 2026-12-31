@@ -2,7 +2,7 @@
 //! command alone on both fake forges: each action is answered as the host would
 //! answer it, and what an agent does meanwhile is played by the test.
 #[cfg(test)]
-pub(super) mod session_command_tests {
+pub(in crate::implement_epic_commands) mod session_command_tests {
     use super::super::{
         left_jobs::left_jobs_tests::{Left, leave},
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -10,11 +10,11 @@ pub(super) mod session_command_tests {
         recovering::recovering_tests::{Says, agent, first},
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb,
+        ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
-        dispatch,
+        dispatch, outcomes,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{operation_of, reported, requests_of, save},
@@ -32,13 +32,15 @@ pub(super) mod session_command_tests {
     };
     use std::{
         cell::RefCell,
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
         rc::Rc,
         time::{Duration, SystemTime},
     };
 
-    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    pub(in crate::implement_epic_commands) const KINDS: [ForgeKind; 2] =
+        [ForgeKind::GitHub, ForgeKind::GitLab];
 
     #[derive(Parser)]
     struct Line {
@@ -59,7 +61,7 @@ pub(super) mod session_command_tests {
         }
     }
 
-    pub(in super::super) fn verb(words: &[&str]) -> Verb {
+    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
         let words = std::iter::once("implement-epic").chain(words.iter().copied());
         acted(Line::try_parse_from(words).expect("a verb").verb)
     }
@@ -72,7 +74,7 @@ pub(super) mod session_command_tests {
     }
 
     /// The host of a session: it makes the calls that the command asks for.
-    pub(in super::super) struct Host {
+    pub(in crate::implement_epic_commands) struct Host {
         pub looped: Loop,
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
@@ -155,7 +157,7 @@ pub(super) mod session_command_tests {
             }
         }
 
-        fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
+        pub fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
@@ -300,6 +302,10 @@ pub(super) mod session_command_tests {
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
             let file = fs::File::options().write(true).open(file).expect("file");
             file.set_modified(at).expect("time");
+            // The command records it at once, which is never before its date.
+            if let Ok(left) = at.duration_since(SystemTime::now()) {
+                std::thread::sleep(left);
+            }
         }
 
         /// Send the owner the wake `name` and acknowledge it.
@@ -315,20 +321,30 @@ pub(super) mod session_command_tests {
 
         /// The answer of `step`'s agent, its account after it.
         pub fn hand_back(&self, step: &str, verdict: &str, next: &str, pr: Option<(&str, &str)>) {
-            let (pr, head) = pr.unwrap_or(("-", "-"));
-            let done_by = if verdict == "already-done" { "x" } else { "-" };
-            let text = format!(
-                "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: {done_by}\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n"
+            let requests = requests_of(&self.step_dir(step)).expect("requests");
+            let last = requests.last().expect("a request");
+            let mut text = format!(
+                "handback: 3\nrequest: {}\nstep: {step}\nverdict: {verdict}\n",
+                last.name()
             );
+            if let Some((pr, head)) = pr {
+                let _ = writeln!(text, "mr: {pr}\nhead: {head}");
+            }
+            if verdict == "already-done" {
+                text += "done_by: x\n";
+            }
+            if next != "-" {
+                let _ = writeln!(text, "next: {next}");
+            }
+            text += "end: handback\n";
             let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
             for (name, text) in [("handback.md", text), ("account.md", account.concat())] {
                 let file = self.step_dir(step).join(name);
                 fs::write(&file, text).expect("answer");
                 self.after_given(step, &file);
             }
-            let requests = requests_of(&self.step_dir(step)).expect("requests");
-            let last = requests.last().map_or(0, |last| last.number);
-            fs::write(self.step_dir(step).join("turn-over"), last.to_string()).expect("over");
+            let over = self.step_dir(step).join("turn-over");
+            fs::write(over, last.number.to_string()).expect("over");
         }
 
         /// A hand-back of `step`, whose end the test wrote itself, as recorded.
@@ -344,7 +360,13 @@ pub(super) mod session_command_tests {
                 )
                 .expect("time"),
             };
-            fs::write(self.step_dir(step).join("recorded.tsv"), line.render()).expect("receipt");
+            let dir = self.step_dir(step);
+            fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");
+            let text = fs::read_to_string(&file).expect("handback");
+            answering::settle(&self.run, &dir, &text).expect("settled");
+            let request = requests_of(&dir).expect("requests").pop().expect("one");
+            outcomes::keep(&dir, &request.name(), &[]).expect("acted on");
+            self.run.write("checkpointed", "").expect("saved");
         }
 
         pub fn record(&self, step: &str) {
@@ -485,8 +507,6 @@ pub(super) mod session_command_tests {
         fs::write(host.step_dir("b").join(TRANSFER_FILE), text).expect("transfer");
         host.hand_back("b", "more", "first review", Some((&pr, &head)));
         host.agent("id-b", "b own", Says::Ended);
-        assert_eq!(host.next(), "record b");
-        host.record("b");
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
         assert_eq!(host.jobs.borrow().started[0].0, "b:advance-1");
@@ -511,14 +531,14 @@ pub(super) mod session_command_tests {
             let start = format!("{kind} ");
             given.iter().filter(|one| one.starts_with(&start)).count()
         };
-        assert_eq!((of("start"), of("wait"), of("record")), (4, 3, 2));
-        assert_eq!(given.len(), 9);
+        assert_eq!((of("start"), of("wait"), of("record")), (4, 3, 1));
+        assert_eq!(given.len(), 8);
         assert_eq!(
             reported(&host.run, "All done.\n".to_owned()).expect("counts"),
             "All done.\n\n\
              Actions given to the host: 7 (start 4, wait 3)\n\
              Requests of the owner: 4 (judgment 4)\n\
-             Requests of the session: 9 (host 4, record 2, wait 3)"
+             Requests of the session: 8 (host 4, record 1, wait 3)"
         );
     }
 
@@ -550,7 +570,7 @@ pub(super) mod session_command_tests {
         });
         let words = ["--started", "a.1", "--agent", "id-a"];
         let lines = host.call_at(&pace, &words).expect("session").lines;
-        assert_eq!(lines[0], "action record a", "{lines:?}");
+        assert_eq!(lines[0], "action judge a.1:refused", "{lines:?}");
         assert_eq!(pace.now(), start + 20);
     }
 
@@ -747,6 +767,14 @@ pub(super) mod session_command_tests {
         row.mr = vec![format!("{}{}7", n.app, n.change)];
         row.head = vec!["a".repeat(40)];
         host.run.save_table(&table).expect("table");
+        // Its owner's result is recorded, and the session has settled its lines.
+        let dir = host.step_dir("a");
+        fs::create_dir_all(&dir).expect("step");
+        let of = "handback: 3\nrequest: a.1\nstep: a\nverdict: agreed\nend: handback\n";
+        answering::settle(&host.run, &dir, of).expect("settled");
+        outcomes::keep(&dir, "a.1", &[]).expect("kept");
+        // An earlier session's landing had the name of this one's, and was refused.
+        outcomes::keep(&dir, "a:land-1:refused", &[]).expect("kept");
         host.ask("a");
         assert_eq!(host.next(), "start c.1");
         assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");
@@ -770,7 +798,14 @@ pub(super) mod session_command_tests {
         let why = host.refused(&["--done", "a:land-1"]);
         assert!(why.contains("still runs"), "{why}");
         host.end_job("a:land-1", 0);
-        assert_eq!(host.next(), "record a:land-1");
+        assert_eq!(host.next(), "judge a:land-1");
+        // The owner's result before it isn't missing, also after a cut.
+        let kept = || outcomes::read(&dir).expect("outcome").expect("kept");
+        let lines = kept().lines;
+        assert_ne!(lines, Vec::<String>::new());
+        host.run.write("session-told", "").expect("cut");
+        assert_eq!(host.next(), "judge a:land-1");
+        assert_eq!(kept().lines, lines);
         // Not recorded yet: the step is not landed a second time.
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
@@ -1215,11 +1250,9 @@ pub(super) mod session_command_tests {
         let host = host.begun();
         assert_eq!(host.next(), "wait -");
         host.end_job("a:reformat-do-1", 0);
-        let lines = host.call(&[]);
-        assert_eq!(lines[0], "action record a:reformat-do-1");
-        assert!(lines[1].contains("reformat-record "), "{lines:?}");
+        assert_eq!(host.next(), "judge a:reformat-do-1:refused");
         host.row("a", |step| step.mr = vec!["a/app#7".to_owned()]);
-        assert_eq!(host.after(&["--done", "a:reformat-do-1"]), "wait -");
+        assert_eq!(host.after(&["--done", "a:reformat-do-1:refused"]), "wait -");
         assert_eq!(host.jobs(), ["a:reformat-do-1", "a:reformat-check-1"]);
     }
 
@@ -1289,8 +1322,9 @@ pub(super) mod session_command_tests {
             assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
             fs::write(host.step_dir("a").join("handback.md"), "no form\n").expect("handback");
             fs::write(host.step_dir("a").join("turn-over"), "1").expect("over");
-            assert_eq!(host.next(), "record a");
-            verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
+            assert_eq!(host.next(), "judge a.1:refused");
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.after(&["--done", "a.1:refused"]), "wait -");
             // Its agent may still act.
             assert_eq!(host.next(), "wait -");
             host.agent("id-a", "a own", Says::Ended);

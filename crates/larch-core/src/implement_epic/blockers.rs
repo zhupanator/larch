@@ -302,17 +302,17 @@ fn row_fits(table: &StateTable, row: &Row<'_>, checked: &mut Checked) {
 }
 
 /// Whether the wait of `step` for `blocker` can't be, since an issue of several
-/// steps is split across it: `blocker` waits for `step`, and other steps of
-/// their two issues have the wait.
+/// steps is split across it: `blocker` waits for `step`, and other unfinished
+/// steps of their two issues have the wait.
 fn split_across(table: &StateTable, step: &Step, blocker: &Step) -> bool {
     waits(table, blocker, &step.name)
         && table
             .steps
             .iter()
-            .filter(|other| other.issue == step.issue)
+            .filter(|other| other.issue == step.issue && !other.state.is_finished())
             .flat_map(|other| &other.blocked_by)
-            .filter_map(|item| table.get(item))
-            .any(|other| other.issue == blocker.issue)
+            .filter_map(|item| table.get(reference_step(item).0))
+            .any(|other| other.issue == blocker.issue && !other.state.is_finished())
 }
 
 /// Whether `step` waits for `other`, over any number of steps.
@@ -461,6 +461,13 @@ mod tests {
         // A link between two issues, one of them split around the other.
         let split = table(&[("2a", "-", "-"), ("1", "2a", "-"), ("2b", "1", "-")]);
         assert_eq!(check(&split, "", &[link(2, 1)]).faults.len(), 0);
+        let mut loose = table(&[("2a", "-", "-"), ("1", "2a", "-"), ("2b", "1:agreed", "-")]);
+        let rows = "2b\t1:agreed\tstated\tits form\n";
+        assert_eq!(check(&loose, rows, &[link(2, 1)]).faults.len(), 0);
+        assert_eq!(check(&loose, "", &[link(2, 1)]).faults.len(), 1);
+        // A dropped step keeps no link.
+        loose.steps[2].state = StepState::Dropped;
+        assert_eq!(check(&loose, "", &[link(2, 1)]).faults.len(), 1);
 
         // The same without a split only turns the link round.
         let turned = table(&[("1", "2", "-"), ("2", "-", "-")]);

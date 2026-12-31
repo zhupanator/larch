@@ -759,6 +759,29 @@ mod scheduler_v2_tests {
         }
     }
 
+    /// #10466: an issue split around the one that blocks it keeps the link.
+    #[test]
+    fn a_draft_takes_an_issue_split_around_its_blocker() {
+        for kind in KINDS {
+            let (one, two) = (issue(kind, "app", 2), issue(kind, "app", 3));
+            for (wait, rows) in [("a", ""), ("a:agreed", "b2\ta:agreed\tstated\tits form\n")] {
+                let world = world(
+                    kind,
+                    &[
+                        ("b1", "issue", two.clone(), "-", "-"),
+                        ("a", "issue", one.clone(), "b1", "-"),
+                        ("b2", "issue", two.clone(), wait, "-"),
+                    ],
+                );
+                let mut state = world.forge.state();
+                state.issues.get_mut(&two).expect("two").blocked_by = vec![one.clone()];
+                drop(state);
+                let (code, said) = draft_again(&world, rows);
+                assert_eq!(code, 0, "{said:?}");
+            }
+        }
+    }
+
     /// #10466: `merge_after` holds no start.
     #[test]
     fn an_order_holds_the_merge_and_never_the_start() {

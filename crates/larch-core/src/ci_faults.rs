@@ -2,11 +2,12 @@
 //!
 //! The log is untrusted text. What is read from it is redacted evidence, not instructions.
 
-use crate::{redact, redact_output_line};
-use regex::Regex;
+use crate::{BgjobError, private_atomic_write, redact, redact_output_line};
+use regex::{Captures, Regex};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    path::Path,
     sync::LazyLock,
 };
 
@@ -20,8 +21,9 @@ const TEXT_CHARS: usize = 500;
 /// `faults` and `unread` are never both empty, so a log that isn't understood doesn't
 /// look like one without a fault.
 ///
-/// A program that nobody knows here can hide behind another one's faults: a step whose
-/// output has a known fault and text of another form gives only the fault.
+/// A step can have a fault and beside it an error of a program that nobody knows here.
+/// `unread` then has the lines that look like one. An error in words that don't look like
+/// one gives nothing.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct JobFaults {
     /// In the order of the log, each once.
@@ -52,8 +54,86 @@ pub struct UnreadStep {
     pub step: String,
     /// Why there may be more faults than the ones that were read.
     pub why: String,
-    /// The last lines, as they are but for secrets.
+    /// The last lines, as they are but for secrets, or those that look like an error.
     pub end: Vec<String>,
+    /// All of its output without its secrets, after the name of its command. `end` alone
+    /// can miss the first of many faults, so a caller has to pass this on too, with
+    /// [`Self::keep`].
+    pub whole: String,
+    /// The log itself lacks a part, and nobody knows how much, so `whole` can lack it too.
+    pub cut: bool,
+}
+
+/// How much of a step's output [`UnreadStep::keep`] has written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeptOutput {
+    /// The lines of the output in the file.
+    pub lines: usize,
+    /// The lines after them that the limit left out.
+    pub left_out: usize,
+    /// As in [`UnreadStep`].
+    pub cut: bool,
+}
+
+impl KeptOutput {
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.left_out == 0 && !self.cut
+    }
+
+    /// What the file lacks, or nothing.
+    fn gap(&self) -> String {
+        let left_out = format!("its last {} lines are left out", self.left_out);
+        let cut = "the log itself lacks a part, of unknown size".to_owned();
+        let gaps = [(self.left_out > 0, left_out), (self.cut, cut)];
+        let gaps = gaps.into_iter().filter(|(is, _)| *is);
+        gaps.map(|(_, gap)| gap).collect::<Vec<_>>().join(", and ")
+    }
+
+    /// The words that send an agent to `file`, where the caller has the output now.
+    #[must_use]
+    pub fn pointer(&self, file: &str) -> String {
+        let lines = self.lines;
+        if self.is_whole() {
+            return format!(
+                "read all {lines} lines of the output in {file}: any of them can name another fault"
+            );
+        }
+        format!(
+            "read all {lines} lines of the output in {file}: any of them can name another fault; the output is not whole: {}",
+            self.gap()
+        )
+    }
+}
+
+impl UnreadStep {
+    /// Write the output to `file` under the folder `root`. Of a longer one than
+    /// `limit` bytes the file has the beginning, since `end` has the last lines. The
+    /// first line of a file that isn't whole says so.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be written. The caller has to say that then.
+    pub fn keep(&self, file: &Path, root: &Path, limit: usize) -> Result<KeptOutput, BgjobError> {
+        let mut end = self.whole.len();
+        if end > limit {
+            end = self.whole.floor_char_boundary(limit);
+            end = self.whole[..end].rfind('\n').map_or(end, |line| line + 1);
+        }
+        let (text, rest) = self.whole.split_at(end);
+        let kept = KeptOutput {
+            lines: text.lines().count(),
+            left_out: rest.lines().count(),
+            cut: self.cut,
+        };
+        if kept.is_whole() {
+            private_atomic_write(file, text, root)?;
+        } else {
+            let text = format!("[larch: this output is not whole: {}]\n{text}", kept.gap());
+            private_atomic_write(file, &text, root)?;
+        }
+        Ok(kept)
+    }
 }
 
 /// What kind of check found a fault.
@@ -197,6 +277,22 @@ const GROUP: &str = "##[group]Run ";
 const ERROR: &str = "##[error]";
 const EXIT: &str = "Process completed with exit code";
 const CUT: &str = "the log stops before the end of the job";
+/// How programs start or end the line of an error. Words such as "failed" within a line
+/// don't count: ordinary red logs have them in warnings and in the output of tests.
+static ERROR_LIKE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(concat!(
+        r"^\s*(?:\S+: ){0,2}(?i:error|fatal|fatal error)(?:\[\S+\])?[:!]",
+        r"|\berror [A-Z]+\d+: |^npm ERR!|^curl: \(\d+\) ",
+        r"|^\s*(?:\S+: )?(?:\w+\.)*\w*(?:Error|Exception): ",
+        r"|^\s*(?:-+ )?(?:FAIL|FAILED|not ok|ERROR)\b|\bFAILED$",
+        r"|\bpanicked at \S|^Traceback \(",
+        r"|: (?i:command not found|no such file or directory|permission denied)$",
+    ))
+});
+
+/// GitLab's runner writes it where it stops to keep the log.
+const GITLAB_LIMIT: &str = "Job's log exceeded limit of ";
+const LIMIT: &str = "the forge stopped to keep the log at its limit";
 const GITLAB_FAILED: &str = "ERROR: Job failed";
 /// GitHub writes it when a job has ended, whatever its result.
 const GITHUB_END: &str = "Cleaning up orphan processes";
@@ -213,6 +309,8 @@ const STOPPED: [&str; 5] = [
 #[derive(Default)]
 struct Step {
     name: String,
+    /// What GitHub ran, in its first line: `Run make lint`.
+    command: String,
     lines: Vec<String>,
     /// What GitHub says of a step of a composite action. A step that may fail has
     /// succeeded.
@@ -260,13 +358,17 @@ pub fn read_job_faults(log: &str) -> JobFaults {
     let all: Vec<&str> = text.lines().collect();
     if hidden {
         let why = "a private key without an end hides a part of the log";
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
     }
+    let cut = hidden || end == Err(CUT) || end == Err(LIMIT);
     if let Err(why) = end {
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
     } else if found.faults.is_empty() && found.unread.is_empty() {
         let why = "no step of the log ends with an error";
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
+    }
+    for step in &mut found.unread {
+        step.cut = cut;
     }
     found
 }
@@ -299,7 +401,10 @@ fn github_steps(log: &str) -> FailedSteps {
         } else if line.starts_with(GROUP) {
             // The commands and settings of the step follow, not its output.
             header = true;
-            steps.push(Step::named(actions.last().map_or("", |(name, _)| name)));
+            let mut step = Step::named(actions.last().map_or("", |(name, _)| name));
+            line.trim_start_matches("##[group]")
+                .clone_into(&mut step.command);
+            steps.push(step);
         } else if header {
             header = line != "##[endgroup]";
         } else if line == GITHUB_END {
@@ -353,6 +458,7 @@ fn gitlab_steps(log: &str) -> FailedSteps {
         }
     }
     let ended = match end {
+        _ if log.lines().any(|line| line.starts_with(GITLAB_LIMIT)) => Err(LIMIT),
         None => Err(CUT),
         Some(end) if end.starts_with("Job succeeded") => {
             return (Vec::new(), Err("the log says that the job succeeded"));
@@ -481,6 +587,7 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
             output.whys.push(why.to_owned());
         }
     }
+    let missed = missed(&output);
     output.faults.sort_by_key(|(line, _)| *line);
     for (_, mut fault) in output.faults {
         fault.step.clone_from(&step.name);
@@ -490,10 +597,48 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
             found.faults.push(fault);
         }
     }
-    if !output.whys.is_empty() {
-        let why = output.whys.join("; ");
-        found.unread.push(unread(&step.name, &why, &lines));
-    }
+    let (why, lines) = if !output.whys.is_empty() {
+        (output.whys.join("; "), &lines)
+    } else if !missed.is_empty() {
+        let why = "beside the faults these lines look like an error too";
+        (why.to_owned(), &missed)
+    } else {
+        return;
+    };
+    let whole = format!("{}\n{}", step.command, step.lines.join("\n"));
+    found.unread.push(unread(
+        &step.name,
+        &why,
+        lines,
+        whole.trim_start_matches('\n'),
+    ));
+}
+
+/// The lines that look like an error of a program whose form nobody knows here.
+fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
+    let free: Vec<(usize, &str)> = output.free().collect();
+    let ends = free.iter().filter(|(_, line)| MAKE.is_match(line));
+    let ends: Vec<usize> = ends.map(|(index, _)| *index).collect();
+    // `make` names every target that failed, and each needs a fault. Its line can come
+    // before the end of the target's output or after it.
+    let unnamed = |index: usize| {
+        let at = ends.partition_point(|end| *end < index);
+        let start = at.checked_sub(1).map_or(0, |before| ends[before] + 1);
+        let end = ends.get(at + 1).copied().unwrap_or(output.lines.len());
+        let around = start..end;
+        let printed = |(line, text): &(usize, &str)| {
+            around.contains(line) && *line != index && !text.trim().is_empty()
+        };
+        free.iter().any(printed) && !output.faults.iter().any(|(at, _)| around.contains(at))
+    };
+    let missed = free.iter().filter(|(index, line)| {
+        if MAKE.is_match(line) {
+            return unnamed(*index);
+        }
+        let of_others = |found: Captures<'_>| OUTCOME.is_match(&found[3]);
+        ERROR_LIKE.is_match(line) && !DIAGNOSTIC.captures(line).is_some_and(of_others)
+    });
+    missed.map(|(_, line)| *line).collect()
 }
 
 fn fault(kind: FaultKind, name: &str, place: &str, message: &str) -> Fault {
@@ -506,7 +651,7 @@ fn fault(kind: FaultKind, name: &str, place: &str, message: &str) -> Fault {
     }
 }
 
-fn unread(step: &str, why: &str, lines: &[&str]) -> UnreadStep {
+fn unread(step: &str, why: &str, lines: &[&str], whole: &str) -> UnreadStep {
     let first = lines.len().saturating_sub(RAW_LINES);
     let why = if first == 0 {
         why.to_owned()
@@ -520,6 +665,8 @@ fn unread(step: &str, why: &str, lines: &[&str]) -> UnreadStep {
         step: step.to_owned(),
         why,
         end: lines[first..].iter().map(|line| short(line)).collect(),
+        whole: whole.trim_end().to_owned() + "\n",
+        cut: false,
     }
 }
 
@@ -867,6 +1014,14 @@ fn harnesses(output: &mut Output<'_>) {
             let why = format!("the harness {name} names no failure in a known form");
             output.whys.push(why);
             rows.push(last.unwrap_or_else(|| (index, String::new())));
+        }
+        // Another program can print FAIL for a package or a file, and its tests elsewhere.
+        let of_larch = own
+            .clone()
+            .any(|at| output.lines[at].starts_with("LARCH_HARNESS_"));
+        if !of_larch && !rows.is_empty() {
+            let why = format!("the output of {name} can have more than its lines with FAIL");
+            output.whys.push(why);
         }
         for (at, row) in rows {
             let fault = fault(FaultKind::Harness, name, "", &row);

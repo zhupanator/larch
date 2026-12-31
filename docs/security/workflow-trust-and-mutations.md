@@ -216,6 +216,23 @@ security or a known kind of vulnerability, is neither filed nor commented. No
 option changes that. It stays in the review's own record. See
 [Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
 
+A landing under protocol 3 rests on independent evidence for the revision that a
+reviewer read and for every change since. The word of the step's owner opens
+nothing. A later change is one that a reviewer checked, one that is proven to be
+the same change on a newer commit of the target, or a last repair after the
+third round. For a last repair larch reads both commits from the forge, makes the
+change again, and looks for the failure in its own record of the red CI run or
+the failed check, or lets git find the conflict. A record that is missing,
+damaged or contradictory blocks, and so do comments that can't be read. Each PR's
+target must still hold the commit that the PR was read on, so a reset target
+brings in nothing that nobody read. The gate
+proves nothing about whether a last repair is right: that no one reviewed it is
+said on the PR. It judges no commit within a push either, so what an author adds
+to the repair of a real failure is shown there by its paths. CI, approvals and
+the forge's other protections are read at the merge, on the head that lands. A
+lift stands only for a missing approval. See
+[Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
+
 Protocol 3's results and checkpoints are bound to what they answer. A hand-back is
 an agent's text: it counts only for the request that is open, once, and a
 hand-back of `advance` only with the digest that its operation kept. Neither

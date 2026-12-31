@@ -1,0 +1,1206 @@
+//! What lands under protocol 3 (#9557), on both fake forges: each route by its
+//! evidence, the same head without it, and what a block tells the owner. The
+//! routes of the judge and the discussion are tested where the rule is, in
+//! `review_engine/gate_tests.rs`.
+#[cfg(test)]
+pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
+    use super::super::{
+        FakeWorkspace, World, block_on, check,
+        lifts_landing::lifts_landing_tests::{By, Lifting},
+        names,
+        phases::phases_tests,
+    };
+    use crate::{
+        implement_epic_commands::{
+            Outcome, ReviewedArgs, StepOnlyArgs,
+            evidence_gate::{Commits, TEST_COMMITS, fetched},
+            landing::{land, land_given, record_landing},
+            landing_left::reconciled,
+            programs::{programs, set_test_programs},
+            remainders::publish,
+            review_cli::ReviewClone,
+            reviewing::reviewed,
+            session_requests, steps,
+        },
+        review_engine_commands::{
+            child_rounds::{self, Child, folder, keep_checked, keep_claims},
+            driving::save,
+        },
+    };
+    use larch_core::{
+        implement_epic::{
+            advance::HEADINGS,
+            ci::{CheckState, Conclusion},
+            forge::{ChangeState, ForgeKind, MergeResult, RunForge},
+            handback::short,
+            identity::{ObjectSource, Target},
+            requests::{Cause as HandedFor, Request},
+            table::{StateTable, Step, StepKind, StepState},
+        },
+        review_engine::{
+            call::{CallId, Duty},
+            checked::{Checked, Verdict},
+            claims::{Inventory, Sorting},
+            landing::{Accounted, Landing},
+            left::{Cause, Change, Touched},
+            record::{RecordRef, read, write},
+            repairs::{Due, Push, answered},
+            rounds::Next,
+            subject::{Assignment, Commit, Digest, Party, Place, Revision, Severity, Unit},
+        },
+    };
+    use larch_test_support::{
+        CallHook, FakeApprovalBranch, FakeRunForge, RecordedGit, RunFolder, git,
+    };
+    use std::{
+        collections::BTreeMap,
+        fmt::Write as _,
+        fs,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const JOB: &str = "test";
+
+    /// A head for each letter.
+    pub fn sha(letter: char) -> String {
+        if letter.is_ascii_hexdigit() {
+            letter.to_string().repeat(40)
+        } else {
+            format!("{:040x}", u32::from(letter))
+        }
+    }
+
+    fn commit(digit: char) -> Commit {
+        Commit::new(&sha(digit)).expect("commit")
+    }
+
+    /// What a test's commits hold: the change of each head, and the commits that
+    /// one conflicts with.
+    #[derive(Clone, Default)]
+    pub struct Fake(Arc<Mutex<Held>>);
+
+    #[derive(Default)]
+    struct Held {
+        trees: BTreeMap<String, String>,
+        conflicts: BTreeMap<String, String>,
+        /// What the commits were asked for with.
+        targets: Vec<Target>,
+    }
+
+    impl Fake {
+        fn tree(&self, head: &str) -> Option<String> {
+            self.0.lock().expect("held").trees.get(head).cloned()
+        }
+    }
+
+    impl Commits for Fake {
+        fn touched(&self, before: &Revision, now: &Revision) -> Result<Option<Touched>, String> {
+            let of = |it: &Revision| self.tree(it.head.as_str());
+            let paths = of(now).ok_or("no such commit")?;
+            let same = of(before).as_ref() == Some(&paths);
+            Ok((before.head != now.head).then(|| Touched {
+                change: Change {
+                    pr: now.of.clone(),
+                    from: before.head.clone(),
+                    to: now.head.clone(),
+                    digest: Digest::of(&paths),
+                },
+                paths: (!same).then_some(paths).into_iter().collect(),
+                equivalent: same,
+            }))
+        }
+
+        fn holds(&self, commit: &str) -> bool {
+            ['0', '7', '9'].map(sha).contains(&commit.to_owned()) || self.tree(commit).is_some()
+        }
+
+        fn revision(&self, pr: &str, head: &str) -> Result<Revision, String> {
+            Ok(Revision {
+                of: pr.to_owned(),
+                base: commit('9'),
+                head: Commit::new(head)?,
+            })
+        }
+
+        fn stands_on(&self, base: &str, _: &str, _: &[&str]) -> Result<bool, String> {
+            Ok(base == sha('0') || base == sha('9'))
+        }
+
+        fn same(&self, before: &str, head: &str) -> Result<bool, String> {
+            Ok(self.tree(before) == self.tree(head))
+        }
+
+        fn conflict(&self, head: &str, with: Option<&str>) -> Result<Option<String>, String> {
+            let found = self.0.lock().expect("held").conflicts.get(head).cloned();
+            Ok(found.filter(|it| with.is_none_or(|with| with == it)))
+        }
+    }
+
+    fn place(epic: &str, step: &str, round: u8) -> Place {
+        Place {
+            subject: epic.to_owned(),
+            unit: Unit::Child {
+                step: step.to_owned(),
+            },
+            round,
+        }
+    }
+
+    fn call(place: Place, duty: Duty, reviewer: &str) -> CallId {
+        CallId {
+            place,
+            reviewer: Party::new(reviewer).expect("party"),
+            stands_for: None,
+            assignment: Assignment::whole(),
+            duty,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    /// Protocol 3's first round of `step` read each of `prs` at its head and
+    /// found nothing.
+    fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
+        phases_tests::larch_runs(3);
+        fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+        let claims = clean(&place(&world.run.epic(), step, 1), prs);
+        let dir = world.run.step_dir(step).expect("dir");
+        keep_claims(&dir, &claims).expect("claims");
+    }
+
+    /// The claims of a round that read `prs` and found nothing.
+    fn clean(place: &Place, prs: &[(&str, &str)]) -> Inventory {
+        Inventory {
+            revisions: (prs.iter())
+                .map(|(pr, head)| Revision {
+                    of: (*pr).to_owned(),
+                    base: commit('0'),
+                    head: Commit::new(head).expect("commit"),
+                })
+                .collect(),
+            answered: ["child-generic", "child-proposer"]
+                .map(|by| call(place.clone(), Duty::Search, by))
+                .to_vec(),
+            place: place.clone(),
+            coverage: Vec::new(),
+            claims: Vec::new(),
+            known: Vec::new(),
+            sorting: Sorting::Ended {
+                calls: Vec::new(),
+                groups: Vec::new(),
+                maybe_same: Vec::new(),
+                same: Vec::new(),
+            },
+        }
+    }
+
+    fn published(world: &World, step: &str, pr: &str) {
+        let dir = world.run.step_dir(step).expect("dir");
+        let child = Child::load(&dir, &place(&world.run.epic(), step, 1)).expect("loaded");
+        let left = child.left().expect("the review ended");
+        let forge: &dyn RunForge = &*world.forge;
+        block_on(publish(forge, &world.run, (step, pr), &left))
+            .map(drop)
+            .expect("published");
+    }
+
+    /// The step's PR is reviewed at `head` under protocol 3, and by nothing of
+    /// protocol 2.
+    pub fn under_protocol_three(world: &World, step: &str, pr: &str, head: &str) {
+        let dir = world.run.step_dir(step).expect("dir");
+        fs::remove_dir_all(&dir).expect("removed");
+        fs::create_dir_all(&dir).expect("folder");
+        reviewed_clean(world, step, &[(pr, head)]);
+        published(world, step, pr);
+        stands_on(world, pr, '0');
+    }
+
+    /// The PR left its target at `base`, as the forge has it.
+    fn stands_on(world: &World, pr: &str, base: char) {
+        left_at(&world.forge, pr, base);
+    }
+
+    fn left_at(forge: &FakeRunForge, pr: &str, base: char) {
+        let mut state = forge.state();
+        let change = state.changes.get_mut(pr).expect("pr");
+        change.merge_base = Some(sha(base));
+        change.base_commit = Some(sha('9'));
+        // Also once the PR has another head.
+        let (project, head) = (change.project.clone(), change.head.clone());
+        for target in [change.base.clone(), sha('9')] {
+            let pair = format!("{project}:{target}:{head}");
+            state.merge_bases.insert(pair, sha(base));
+        }
+    }
+
+    fn due(cause: Cause) -> Due {
+        Due {
+            cause,
+            severity: Severity::Blocking,
+            failure: "it fails".to_owned(),
+            required: "it passes".to_owned(),
+            cases: Vec::new(),
+            proof: "it runs".to_owned(),
+            evidence: Vec::new(),
+        }
+    }
+
+    /// A step of protocol 3 whose one PR was reviewed at `a`.
+    pub struct Reviewed {
+        pub world: World,
+        project: String,
+        pub pr: String,
+        epic: String,
+        fake: Fake,
+    }
+
+    impl Reviewed {
+        pub fn new(kind: ForgeKind) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            let project = format!("{}-evidence", n.lib);
+            let pr = format!("{project}{}7", n.change);
+            world.forge.add_project(&project);
+            world.forge.add_change(&pr, "feature", &sha('a'));
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+            step.state = StepState::Review;
+            step.mr = vec![pr.clone()];
+            step.head = vec![sha('a')];
+            let table = StateTable::new(vec![step]);
+            world.run.save_table(&table).expect("table");
+            let fake = Fake::default();
+            let own = fake.clone();
+            TEST_COMMITS.set(Some(Arc::new(move |source| {
+                own.0
+                    .lock()
+                    .expect("held")
+                    .targets
+                    .push(source.target.clone());
+                Ok(Box::new(own.clone()) as Box<dyn Commits>)
+            })));
+            let it = Self {
+                world,
+                project,
+                pr,
+                epic: n.epic.to_owned(),
+                fake,
+            };
+            it.commit('a', "src/a.rs");
+            stands_on(&it.world, &it.pr, '0');
+            reviewed_clean(&it.world, "s1", &[(&it.pr, &sha('a'))]);
+            it
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.world.run.step_dir("s1").expect("dir")
+        }
+
+        fn place(&self, round: u8) -> Place {
+            place(&self.epic, "s1", round)
+        }
+
+        fn at(&self, head: char) -> Vec<Revision> {
+            vec![Revision {
+                of: self.pr.clone(),
+                base: commit('0'),
+                head: commit(head),
+            }]
+        }
+
+        /// A commit whose PR changes `tree`, with green CI.
+        pub fn commit(&self, head: char, tree: &str) {
+            let mut commits = self.fake.0.lock().expect("held");
+            commits.trees.insert(sha(head), tree.to_owned());
+            drop(commits);
+            let mut state = self.world.forge.state();
+            state.trees.insert(sha(head), tree.to_owned());
+            let ci = format!("{}:{}:.gitlab-ci.yml", self.project, sha(head));
+            state.contents.insert(ci, b"test: {}".to_vec());
+            drop(state);
+            self.ci(head, Conclusion::Success);
+        }
+
+        pub fn ci(&self, head: char, end: Conclusion) {
+            let checks = vec![vec![check(JOB, end)]];
+            let forge = &self.world.forge;
+            forge.script_checks(&self.project, &sha(head), checks);
+        }
+
+        /// The PR and the step are at `head` now.
+        pub fn moved(&self, head: char) {
+            let mut state = self.world.forge.state();
+            state.changes.get_mut(&self.pr).expect("pr").head = sha(head);
+            drop(state);
+            let mut table = self.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").head = vec![sha(head)];
+            self.world.run.save_table(&table).expect("table");
+        }
+
+        pub fn state(&self, state: StepState) {
+            let mut table = self.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = state;
+            self.world.run.save_table(&table).expect("table");
+        }
+
+        /// Larch read CI red at `head`, in the red round `round`.
+        pub fn red(&self, round: u32, head: char) {
+            let record = serde_json::json!({
+                "version": 1, "round": round, "subject": self.pr, "head": sha(head),
+                "url": "", "first_read": 0, "end": "all", "repeats": [], "running": [],
+                "unchecked": [], "repair": null,
+                "jobs": [{
+                    "id": "1", "name": JOB, "url": "", "faults": [], "unread": [],
+                    "read": true, "stopped": false, "before": null,
+                    "steps": {"failed": [], "unrun": []},
+                }],
+            });
+            let file = self.dir().join(format!("red-{round}.json"));
+            fs::write(file, record.to_string()).expect("red round");
+        }
+
+        fn child(&self) -> Child {
+            Child::load(&self.dir(), &self.place(1)).expect("loaded")
+        }
+
+        /// Answer `cause` as repaired by a push to `head`, `number` its own in the
+        /// round, as the author's records have it.
+        pub fn repair(&self, number: usize, head: char, cause: Cause) {
+            let child = self.child();
+            let due = due(cause);
+            let next = child.history(|history| history.next(std::slice::from_ref(&due)));
+            let Ok(Next::Repair { round, due }) = next else {
+                panic!("{next:?}");
+            };
+            let before = child.history(|history| history.revisions().map(<[Revision]>::to_vec));
+            let (before, now) = (before.expect("revisions"), self.at(head));
+            let mut text = String::new();
+            for due in &due {
+                let _ = write!(
+                    text,
+                    "## {}. fixed in {}\nchange: it waits\nfailed: run crash: it fails\ncase 1: test cut: refused\nnearby: none: no other\nrecovery: none: it writes nothing\nelsewhere: no other\n",
+                    due.cause, now[0].head
+                );
+            }
+            let answers = answered((&self.place(round), &now), &due, &text, &|_| true);
+            let changed = self.fake.touched(&before[0], &now[0]).expect("a change");
+            let push = Push {
+                repairs: answers.expect("answers"),
+                changes: changed.into_iter().collect(),
+            };
+            let name = format!("repairs-{number}.json");
+            save(&folder(&self.dir(), round), &name, &push).expect("kept");
+        }
+
+        /// The last repairs are checked, and done.
+        pub fn checked(&self) {
+            let child = self.child();
+            let (round, repairs) = child.history(|history| {
+                let last = history.rounds.last().expect("a round");
+                let repairs = last.repairs.last().expect("repairs").repairs.clone();
+                (
+                    u8::try_from(history.rounds.len()).expect("few") + 1,
+                    repairs,
+                )
+            });
+            let checked = Checked {
+                call: call(self.place(round), Duty::Check, "child-generic"),
+                repairs: RecordRef::of(&repairs, &write(&repairs).expect("written")),
+                revisions: repairs.revisions.clone(),
+                verdicts: (repairs.due.iter())
+                    .map(|due| Verdict {
+                        cause: due.cause.clone(),
+                        done: true,
+                        why: "the test shows it".to_owned(),
+                    })
+                    .collect(),
+                raised: Vec::new(),
+            };
+            keep_checked(&self.dir(), &checked).expect("kept");
+        }
+
+        /// Two repairs of red CI, each checked: the last round ends at `c`.
+        fn third(&self) {
+            for (round, (from, head)) in (1..).zip([('a', 'b'), ('b', 'c')]) {
+                self.commit(head, &format!("src/{head}.rs"));
+                self.red(round, from);
+                self.repair(1, head, Cause::Job(JOB.to_owned()));
+                self.checked();
+                self.moved(head);
+            }
+        }
+
+        pub fn publish(&self) {
+            published(&self.world, "s1", &self.pr);
+        }
+
+        pub fn gate(&self, head: char) -> Result<Outcome, String> {
+            reviewed(&ReviewedArgs {
+                run: self.world.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![self.pr.clone()],
+                heads: vec![sha(head)],
+                merged: Vec::new(),
+                fetch: true,
+            })
+        }
+
+        #[track_caller]
+        fn passes(&self, head: char) {
+            let outcome = self.gate(head).expect("judged");
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+        }
+
+        #[track_caller]
+        fn blocks(&self, head: char, parts: &[&str]) {
+            let outcome = self.gate(head).expect("judged");
+            assert_eq!(outcome.code, 4, "{:?}", outcome.lines);
+            for part in parts {
+                assert!(outcome.lines[0].contains(part), "{part}: {outcome:?}");
+            }
+        }
+
+        pub fn land(&self) -> String {
+            self.landing().pop().expect("a line")
+        }
+
+        fn landing(&self) -> Vec<String> {
+            let (forge, run) = (self.world.dyn_forge(), &self.world.run);
+            let workspace = FakeWorkspace::default();
+            let lines = block_on(land(forge, &self.world.pace, run, &workspace, "s1"));
+            lines.expect("landing")
+        }
+
+        fn evidence(&self) -> Landing {
+            let name = "review-landing.json";
+            let text = fs::read_to_string(self.dir().join(name)).expect("evidence");
+            let round = u8::try_from(self.child().history(|it| it.rounds.len())).expect("few");
+            read(name, Some(&text), &self.place(round))
+                .expect("a record")
+                .expect("it is there")
+        }
+
+        /// The files that the owner's next request names.
+        fn owed(&self) -> Vec<String> {
+            let mut texts = Vec::new();
+            for entry in fs::read_dir(self.dir()).expect("folder") {
+                let path = entry.expect("entry").path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("not-accounted-") {
+                    texts.push(fs::read_to_string(&path).expect("text"));
+                }
+            }
+            assert_eq!(self.dir().join("owed-1.json").exists(), !texts.is_empty());
+            texts
+        }
+    }
+
+    /// Acceptance 1 and 8: a review without a claim, CI green before it or after.
+    #[test]
+    fn a_clean_review_lands_and_nothing_lands_without_it() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.blocks('a', &["what the review left isn't on record"]);
+            step.publish();
+            step.passes('a');
+            let evidence = step.evidence();
+            assert_eq!(evidence.prs[0].lands, commit('a'));
+            assert_eq!(evidence.prs[0].since, []);
+
+            // Acceptance 5: comments that can't be read are no evidence.
+            let failing = &step.world.forge;
+            failing.state().failing.insert("comments".to_owned());
+            assert!(step.gate('a').is_err());
+            step.state(StepState::Agreed);
+            assert!(step.land().starts_with("blocked its review unread"));
+            failing.state().failing.remove("comments");
+
+            // Missing or red CI on the head that lands.
+            step.ci('a', Conclusion::Failure);
+            let red = step.land();
+            assert!(red.starts_with("red "), "{red}");
+            step.ci('a', Conclusion::Success);
+            assert_eq!(step.land(), "merged s1");
+
+            // The same head without its review, and with a damaged one.
+            let claims = folder(&step.dir(), 1).join("claims.json");
+            let text = fs::read_to_string(&claims).expect("claims");
+            fs::write(&claims, &text[..text.len() / 2]).expect("cut");
+            step.blocks('a', &["claims.json"]);
+            fs::remove_file(&claims).expect("removed");
+            step.blocks('a', &["nobody has reviewed it"]);
+        }
+    }
+
+    /// Acceptance 2, 3 and 8: a red head after the review is repaired, and the
+    /// repair is checked while a round is left.
+    #[test]
+    fn a_repair_after_the_review_is_checked_while_a_round_is_left() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.commit('b', "src/b.rs");
+            step.moved('b');
+            // The push is told of first: nothing goes on record behind it.
+            step.blocks('b', &["src/b.rs", "take it back"]);
+            step.moved('a');
+            step.publish();
+            step.moved('b');
+            // Nothing failed, so the push is nothing's repair.
+            step.blocks('b', &["src/b.rs", "take it back"]);
+            step.red(1, 'a');
+            step.blocks('b', &["src/b.rs", "the red CI (test)", "round 2 checks it"]);
+            step.repair(1, 'b', Cause::Job(JOB.to_owned()));
+            step.blocks('b', &["the check of round 2 is due"]);
+            step.checked();
+            step.blocks('b', &["what the review left isn't on record"]);
+            step.publish();
+            step.passes('b');
+            assert_eq!(step.evidence().prs[0].reviewed, commit('b'));
+            step.blocks('a', &["nothing accounts for the change"]);
+            step.state(StepState::Agreed);
+            assert_eq!(step.land(), "merged s1");
+
+            // So is a conflict.
+            let step = Reviewed::new(kind);
+            step.publish();
+            let mut held = step.fake.0.lock().expect("held");
+            held.conflicts.insert(sha('a'), sha('9'));
+            drop(held);
+            step.commit('b', "src/b.rs");
+            step.moved('b');
+            step.blocks(
+                'b',
+                &[&format!("the conflict with {}", sha('9')), "round 2"],
+            );
+        }
+    }
+
+    /// Acceptance 1, 2, 3 and 8: after the last round a repair lands by its
+    /// record alone, and only of what failed there.
+    #[test]
+    fn a_last_repair_lands_by_its_record() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.third();
+            step.publish();
+            step.passes('c');
+            step.commit('d', "src/d.rs");
+            step.ci('c', Conclusion::Failure);
+            step.moved('d');
+            step.blocks('d', &["src/d.rs", "take it back"]);
+
+            // The author calls it a repair of a job that larch never saw fail.
+            step.repair(1, 'd', Cause::Job("lint".to_owned()));
+            step.publish();
+            step.blocks('d', &["no record of job lint", "src/d.rs"]);
+            let kept = folder(&step.dir(), 3).join("repairs-1.json");
+            fs::remove_file(&kept).expect("removed");
+            step.moved('c');
+            step.publish();
+            step.moved('d');
+
+            step.red(3, 'c');
+            step.blocks('d', &["the red CI (test)", "no round is left"]);
+            step.repair(1, 'd', Cause::Job(JOB.to_owned()));
+            step.blocks('d', &["what the review left isn't on record"]);
+            step.publish();
+            step.passes('d');
+            let since = &step.evidence().prs[0].since;
+            assert_eq!(since[0].by, Accounted::LastRepair);
+
+            // Another push behind it, and a record that isn't what was pushed.
+            step.commit('e', "src/e.rs");
+            step.blocks('e', &["src/e.rs", "take it back"]);
+            let mut held = step.fake.0.lock().expect("held");
+            held.trees.insert(sha('d'), "src/other.rs".to_owned());
+            drop(held);
+            step.blocks('d', &["isn't what it changed"]);
+            step.commit('d', "src/d.rs");
+            fs::remove_file(step.dir().join("red-3.json")).expect("removed");
+            step.blocks('d', &["no record of job test"]);
+            step.red(3, 'c');
+
+            // Acceptance 4: the same change on a newer target.
+            step.commit('f', "src/d.rs");
+            step.moved('f');
+            step.passes('f');
+            let since = step.evidence().prs[0].since.clone();
+            assert_eq!(since[1].by, Accounted::Equivalent { onto: commit('9') });
+            assert_eq!(since[1].change.to, commit('f'));
+            step.state(StepState::Agreed);
+            step.ci('f', Conclusion::Failure);
+            assert!(step.land().starts_with("red "));
+            step.ci('f', Conclusion::Success);
+            assert_eq!(step.land(), "merged s1");
+        }
+    }
+
+    /// A head that stands where it stood brings in what nobody read, once its
+    /// target no longer holds what it was read on.
+    #[test]
+    fn a_target_that_lost_the_base_blocks() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let forge = &step.world.forge;
+            // The target went on: the PR's merge base is a newer commit of it.
+            stands_on(&step.world, &step.pr, '8');
+            let between = format!("{}:{}:{}", step.project, sha('0'), sha('8'));
+            let mut state = forge.state();
+            state.merge_bases.insert(between.clone(), sha('0'));
+            drop(state);
+            step.passes('a');
+            // It was reset to an older one.
+            forge.state().merge_bases.insert(between, sha('8'));
+            step.blocks('a', &["was read on", &sha('0'), "nobody read"]);
+            step.state(StepState::Agreed);
+            assert!(step.land().starts_with("blocked no review of "));
+        }
+    }
+
+    /// The owner lands a PR that the step's row doesn't list yet: the last look at
+    /// the targets reads the PRs that the landing was given.
+    #[test]
+    fn a_pr_that_the_row_lacks_lands_by_its_evidence() {
+        for (kind, reset) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let world = &step.world;
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            (row.mr, row.head) = (Vec::new(), Vec::new());
+            world.run.save_table(&table).expect("table");
+            // Its owner reserved a round for it, and it names the step's issue.
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&step.pr).expect("pr");
+            change.branch = "2-work".to_owned();
+            change.description = format!("Part of {}#2", step.project);
+            drop(state);
+            let reserved = format!("0\t{}\n", step.pr);
+            fs::write(step.dir().join("round-1"), reserved).expect("reserved");
+            if reset {
+                let (forge, pr) = (world.forge.clone(), step.pr.clone());
+                let hook = CallHook(Box::new(move || left_at(&forge, &pr, '7')));
+                let mut state = world.forge.state();
+                state.before.insert("gating_ci".to_owned(), hook);
+            }
+            let lines = block_on(land_given(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s1",
+                Some((vec![step.pr.clone()], vec![sha('a')])),
+            ));
+            let line = lines.expect("land").pop().expect("a line");
+            if reset {
+                assert!(line.contains("was read on"), "{line}");
+            } else {
+                assert_eq!(line, "merged s1");
+            }
+        }
+    }
+
+    /// So does a target that is reset while the landing waits for CI: no merge,
+    /// no place in a queue and no lift comes after it.
+    #[test]
+    fn a_target_reset_during_the_ci_wait_stops_the_landing() {
+        let reset = |world: &World, pr: &str| {
+            let (forge, pr) = (world.forge.clone(), pr.to_owned());
+            let hook = CallHook(Box::new(move || left_at(&forge, &pr, '7')));
+            let mut state = world.forge.state();
+            state.before.insert("gating_ci".to_owned(), hook);
+        };
+        for kind in KINDS {
+            for queue in [false, true] {
+                let step = Reviewed::new(kind);
+                step.publish();
+                step.state(StepState::Agreed);
+                let mut state = step.world.forge.state();
+                state.changes.get_mut(&step.pr).expect("pr").queue = queue;
+                drop(state);
+                reset(&step.world, &step.pr);
+                let line = step.land();
+                assert!(line.starts_with("blocked no review of "), "{line}");
+                assert!(line.contains("was read on"), "{line}");
+                let calls = step.world.forge.state().calls.clone();
+                let sent = |it: &String| it.starts_with("merge ") || it.starts_with("enqueue ");
+                assert!(!calls.iter().any(sent), "{calls:?}");
+            }
+            let lifting = Lifting::at(kind, StepKind::Issue, By::Answer, &sha('a'), &sha('a'));
+            under_protocol_three(&lifting.world, "s1", &lifting.pr, &sha('a'));
+            reset(&lifting.world, &lifting.pr);
+            let line = lifting.land().pop().expect("a line");
+            assert!(line.starts_with("blocked no review of "), "{line}");
+            assert!(!lifting.lifted());
+        }
+    }
+
+    /// What an answer says of the base takes the place of no reviewer's reading.
+    #[test]
+    fn an_older_base_in_an_answer_is_held_to_the_reading() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            stands_on(&step.world, &step.pr, '7');
+            let due = due(Cause::Job(JOB.to_owned()));
+            let mut now = step.at('a');
+            now[0].base = commit('7');
+            let left = "## job test. left: infrastructure: the runner was lost\n";
+            let answers = answered((&step.place(1), &now), &[due], left, &|_| true);
+            let push = Push {
+                repairs: answers.expect("answers"),
+                changes: Vec::new(),
+            };
+            save(&folder(&step.dir(), 1), "repairs-1.json", &push).expect("kept");
+            step.publish();
+            step.blocks('a', &["was read on", &sha('0')]);
+            stands_on(&step.world, &step.pr, '0');
+            let pair = format!("{}:{}:{}", step.project, sha('7'), sha('0'));
+            let mut state = step.world.forge.state();
+            state.merge_bases.insert(pair, sha('7'));
+            drop(state);
+            step.passes('a');
+        }
+    }
+
+    /// A PR on another of the step keeps what it was read on when that one merges
+    /// and it goes to the other's target.
+    #[test]
+    fn a_stack_goes_on_when_its_lower_pr_merged() {
+        for kind in KINDS {
+            let (step, upper) = stack(kind);
+            let forge = &step.world.forge;
+            let gate = |heads: [String; 2]| {
+                let args = ReviewedArgs {
+                    run: step.world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    prs: vec![step.pr.clone(), upper.clone()],
+                    heads: heads.to_vec(),
+                    merged: Vec::new(),
+                    fetch: true,
+                };
+                reviewed(&args).expect("judged")
+            };
+            let outcome = gate([sha('a'), sha('b')]);
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            let mut state = forge.state();
+            let lower = state.changes.get_mut(&step.pr).expect("lower");
+            lower.state = ChangeState::Merged;
+            lower.merge_commit = Some(sha('5'));
+            let change = state.changes.get_mut(&upper).expect("upper");
+            change.base = "main".to_owned();
+            change.merge_base = Some(sha('0'));
+            drop(state);
+            let outcome = gate(["-".to_owned(), sha('b')]);
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            // Into a branch that the lower PR didn't merge into.
+            let mut state = forge.state();
+            state.changes.get_mut(&upper).expect("upper").base = "other".to_owned();
+            drop(state);
+            let outcome = gate(["-".to_owned(), sha('b')]);
+            assert_eq!(outcome.code, 4, "{:?}", outcome.lines);
+            assert!(outcome.lines[0].contains("its target other"));
+        }
+    }
+
+    /// The step has a second PR, on the branch of its first, reviewed at `b`.
+    fn stack(kind: ForgeKind) -> (Reviewed, String) {
+        let step = Reviewed::new(kind);
+        let upper = step.pr.replace('7', "8");
+        let forge = &step.world.forge;
+        forge.add_change(&upper, "upper", &sha('b'));
+        step.commit('b', "src/b.rs");
+        let mut state = forge.state();
+        state.changes.get_mut(&upper).expect("upper").base = "feature".to_owned();
+        drop(state);
+        stands_on(&step.world, &upper, 'a');
+        let mut table = step.world.run.table().expect("table");
+        let row = table.get_mut("s1").expect("s1");
+        row.mr = vec![step.pr.clone(), upper.clone()];
+        row.head = vec![sha('a'), sha('b')];
+        step.world.run.save_table(&table).expect("table");
+        let dir = step.world.run.step_dir("s1").expect("dir");
+        fs::remove_dir_all(folder(&dir, 1)).expect("removed");
+        let place = place(&step.epic, "s1", 1);
+        let mut claims = clean(&place, &[(&step.pr, &sha('a')), (&upper, &sha('b'))]);
+        claims.revisions[1].base = commit('a');
+        keep_claims(&dir, &claims).expect("claims");
+        step.publish();
+        (step, upper)
+    }
+
+    /// Acceptance 4: the evidence names each head as it landed, also one that an
+    /// earlier landing brought on a newer target.
+    #[test]
+    fn the_evidence_names_every_head_that_landed() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            let second = step.pr.replace('7', "8");
+            let forge = &step.world.forge;
+            forge.add_change(&second, "second", &sha('b'));
+            step.commit('b', "src/b.rs");
+            stands_on(&step.world, &second, '0');
+            let mut table = step.world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![step.pr.clone(), second.clone()];
+            row.head = vec![sha('a'), sha('b')];
+            step.world.run.save_table(&table).expect("table");
+            fs::remove_dir_all(folder(&step.dir(), 1)).expect("removed");
+            let read = [(step.pr.as_str(), sha('a')), (second.as_str(), sha('b'))];
+            let read = read.each_ref().map(|(pr, head)| (*pr, head.as_str()));
+            reviewed_clean(&step.world, "s1", &read);
+            step.publish();
+            step.state(StepState::Agreed);
+
+            // Both went on a newer commit of the target since.
+            step.commit('c', "src/a.rs");
+            step.commit('d', "src/b.rs");
+            let mut state = forge.state();
+            state.changes.get_mut(&step.pr).expect("first").head = sha('c');
+            state.changes.get_mut(&second).expect("second").head = sha('d');
+            drop(state);
+            let landed = || {
+                let evidence = step.evidence();
+                let lands = evidence.prs.iter().map(|it| it.lands.clone());
+                lands.collect::<Vec<_>>()
+            };
+            assert_eq!(step.land(), "merged s1");
+            assert_eq!(landed(), [commit('c'), commit('d')]);
+
+            // The landing died before it was recorded.
+            let file = step.dir().join("review-landing.json");
+            fs::remove_file(&file).expect("removed");
+            assert_eq!(step.land(), "already-merged s1");
+            assert_eq!(landed(), [commit('c'), commit('d')]);
+            fs::remove_file(&file).expect("removed");
+            let table = step.world.run.table().expect("table");
+            let row = table.get("s1").expect("s1");
+            let made = reconciled(step.world.dyn_forge(), &step.world.run, row, "job");
+            let (output, _) = block_on(made).expect("read").expect("merged");
+            assert!(output.ends_with("already-merged s1"), "{output}");
+            assert_eq!(landed(), [commit('c'), commit('d')]);
+            // The branch that they merged into isn't asked for then.
+            let held = step.fake.0.lock().expect("held");
+            assert_eq!(held.targets.last(), Some(&Target::Commit(sha('9'))));
+        }
+    }
+
+    /// Behavior 3: a red that only the landing met, a merge queue's, is what its
+    /// repair is held to.
+    #[test]
+    fn a_red_of_the_landing_is_repaired() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.third();
+            step.publish();
+            step.state(StepState::Agreed);
+            let output = format!(
+                "head {pr} {} -\nred {pr} failed https://ci.example/9",
+                sha('c'),
+                pr = step.pr
+            );
+            let run = &step.world.run;
+            let recorded = record_landing(step.world.dyn_forge(), run, "s1", &output);
+            block_on(recorded).expect("recorded");
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            step.blocks('d', &["the red CI (pipeline)", "no round is left"]);
+            step.repair(1, 'd', Cause::Job("pipeline".to_owned()));
+            step.publish();
+            step.passes('d');
+            // It is a red of that head and PR alone.
+            let name = "landing-red-";
+            let files = fs::read_dir(step.dir()).expect("folder");
+            let file = files
+                .map(|it| it.expect("entry").path())
+                .find(|it| it.to_string_lossy().contains(name))
+                .expect("the red");
+            let text = fs::read_to_string(&file).expect("text");
+            for (from, to) in [(sha('c'), sha('a')), (step.pr.clone(), "x#1".to_owned())] {
+                fs::write(&file, text.replace(&from, &to)).expect("changed");
+                step.blocks('d', &["no record of job pipeline"]);
+            }
+        }
+    }
+
+    /// Neither a manual approval that CI waits for nor a queue that takes too long
+    /// is a failure that a repair could be of.
+    #[test]
+    fn a_landing_that_waited_for_nothing_red_authorizes_no_repair() {
+        for kind in KINDS {
+            for queue in [false, true] {
+                let step = Reviewed::new(kind);
+                step.publish();
+                step.state(StepState::Agreed);
+                let forge = &step.world.forge;
+                if queue {
+                    let mut state = forge.state();
+                    let change = state.changes.get_mut(&step.pr).expect("pr");
+                    change.queue = true;
+                    let queued = [MergeResult::Queued].into();
+                    state.merges.insert(step.pr.clone(), queued);
+                } else {
+                    let mut waits = check(JOB, Conclusion::Success);
+                    waits.state = CheckState::WaitingApproval;
+                    forge.script_checks(&step.project, &sha('a'), vec![vec![waits]]);
+                }
+                let lines = step.landing();
+                let status = if queue { "timeout" } else { "manual" };
+                let red = format!("red {} {status} ", step.pr);
+                assert!(lines.last().expect("a line").starts_with(&red), "{lines:?}");
+                let output = lines.join("\n");
+                let run = &step.world.run;
+                let recorded = record_landing(step.world.dyn_forge(), run, "s1", &output);
+                block_on(recorded).expect("recorded");
+                step.commit('b', "src/b.rs");
+                step.moved('b');
+                step.blocks('b', &["src/b.rs", "take it back"]);
+            }
+        }
+    }
+
+    /// Behaviors 5 and 6: what can't be read of the evidence is a block, which the
+    /// owner gets, and no failure to be tried again.
+    #[test]
+    fn unreadable_evidence_blocks_with_its_name() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            step.commit('b', "src/b.rs");
+            step.moved('b');
+            // A failure of a commit that was never pushed hides no other.
+            step.red(2, 'x');
+            step.blocks('b', &["take it back", &sha('x'), "doesn't count"]);
+            step.red(1, 'a');
+            step.blocks('b', &["the red CI (test)"]);
+            for file in ["red-1.json", "landing-red-1.json"] {
+                let file = step.dir().join(file);
+                fs::write(&file, "{").expect("cut");
+                step.blocks('b', &[&file.file_name().expect("name").to_string_lossy()]);
+                fs::remove_file(&file).expect("removed");
+            }
+            let mut held = step.fake.0.lock().expect("held");
+            held.trees.remove(&sha('a'));
+            drop(held);
+            step.blocks('b', &[&sha('a'), "can't be read"]);
+        }
+    }
+
+    /// Behavior 6: a block goes to the step's owner with its reason.
+    #[test]
+    fn a_block_is_owed_to_the_steps_owner() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            step.commit('b', "src/b.rs");
+            step.moved('b');
+            step.state(StepState::Agreed);
+            let line = step.land();
+            assert!(line.starts_with("blocked no review of "), "{line}");
+            assert_eq!(step.owed(), Vec::<String>::new());
+            let run = &step.world.run;
+            let recorded = record_landing(step.world.dyn_forge(), run, "s1", &line);
+            let lines = block_on(recorded).expect("recorded");
+            assert!(
+                lines.contains(&"owner s1 why=other".to_owned()),
+                "{lines:?}"
+            );
+            let table = run.table().expect("table");
+            assert_eq!(table.get("s1").expect("s1").state, StepState::Review);
+            let owed = step.owed();
+            assert!(owed[0].contains("src/b.rs"), "{owed:?}");
+
+            // And one before the agreement.
+            let step = Reviewed::new(kind);
+            let text = format!(
+                "step: s1\nverdict: agreed\nmr: {}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n",
+                step.pr,
+                sha('a')
+            );
+            let (n, key) = step.world.run.session();
+            let of = step.world.run.dir.display().to_string();
+            let mut asked = Request::start((&of, n, &key), ("s1", 1, "owner"), HandedFor::Begin, 1);
+            asked.given = Some(1);
+            session_requests::save(&step.dir(), &asked).expect("request");
+            let text = short::of(&asked.name(), &text).expect("short");
+            fs::write(step.dir().join("handback.md"), text).expect("hand-back");
+            let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            fs::write(step.dir().join("account.md"), account.concat()).expect("account");
+            let record = || {
+                steps::record(&StepOnlyArgs {
+                    run: step.world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                })
+            };
+            let blocked = record().map(drop).expect_err("blocked");
+            assert!(blocked.starts_with("blocked"), "{blocked}");
+            assert!(step.owed()[0].contains("isn't on record"));
+            step.publish();
+            let agreed = record().expect("recorded");
+            assert_eq!(agreed.code, 0, "{agreed:?}");
+        }
+    }
+
+    /// Acceptance 6: neither protocol's evidence opens the other's gate.
+    #[test]
+    fn no_gate_takes_the_other_protocols_evidence() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            step.passes('a');
+            fs::write(step.world.run.path("protocol"), "2\n").expect("protocol");
+            step.blocks('a', &["no review round ran"]);
+            super::super::reviewed_at(&step.dir(), &sha('a'));
+            step.passes('a');
+            fs::write(step.world.run.path("protocol"), "3\n").expect("protocol");
+            step.passes('a');
+            fs::remove_dir_all(folder(&step.dir(), 1)).expect("removed");
+            step.blocks('a', &["nobody has reviewed it"]);
+        }
+    }
+
+    /// Acceptance 7: only an approval can be passed over, and only by a lift that
+    /// the operator gave. What the review's evidence is worth is asked before it.
+    #[test]
+    fn a_missing_approval_needs_its_own_authority() {
+        for kind in KINDS {
+            let lifting = |by| {
+                let lifting = Lifting::at(kind, StepKind::Issue, by, &sha('a'), &sha('a'));
+                under_protocol_three(&lifting.world, "s1", &lifting.pr, &sha('a'));
+                lifting
+            };
+            let last = |it: &Lifting| it.land().pop().expect("a line");
+
+            let step = lifting(By::Nothing);
+            let line = last(&step);
+            assert!(line.starts_with("review-required "), "{line}");
+            assert!(!step.lifted());
+
+            let step = lifting(By::Answer);
+            assert_eq!(last(&step), "merged s1");
+            assert!(step.lifted());
+
+            // Another protection beside the approval.
+            let step = lifting(By::Answer);
+            let mut state = step.world.forge.state();
+            let branches = &mut state.approval_branches;
+            match branches.values_mut().next().expect("main") {
+                FakeApprovalBranch::GitHub(branch) => branch.queue = Some(true),
+                FakeApprovalBranch::GitLab(branch) => branch.merge_trains = Some(true),
+            }
+            drop(state);
+            let line = last(&step);
+            assert!(line.starts_with("review-required "), "{line}");
+            assert!(!step.lifted());
+
+            // Nor does a lift stand for the review.
+            let step = lifting(By::Answer);
+            let dir = step.world.run.step_dir("s1").expect("dir");
+            fs::remove_dir_all(folder(&dir, 1)).expect("removed");
+            let line = last(&step);
+            assert!(line.starts_with("blocked no review of "), "{line}");
+            assert!(!step.lifted());
+
+            if kind == ForgeKind::GitLab {
+                // The settings can't be put back: the merge is no success.
+                let step = lifting(By::Answer);
+                let mut state = step.world.forge.state();
+                state.pass_first.insert("write_approval".to_owned(), 1);
+                state.fail_times.insert("write_approval".to_owned(), 1);
+                drop(state);
+                let line = last(&step);
+                assert!(line.starts_with("blocked left-lifted "), "{line}");
+            }
+        }
+    }
+
+    /// The questions about commits, asked of git in the clone that a gate fetches.
+    #[test]
+    fn the_commits_answer_for_themselves() {
+        set_test_programs(Arc::new(RecordedGit::new("evidence_gate")));
+        let folder = RunFolder::new();
+        let repo = folder.path();
+        let lines = |second: &str| format!("one\n{second}\nthree\nfour\n");
+        let commit = |on: &str, files: &[(&str, String)]| {
+            if on != "main" || repo.join("a").exists() {
+                git(repo, &["checkout", "-q", on]);
+            }
+            for (name, text) in files {
+                fs::write(repo.join(name), text).expect("file");
+            }
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-q", "-m", on]);
+            git(repo, &["rev-parse", "HEAD"])
+        };
+        git(repo, &["init", "-q", "-b", "main"]);
+        let base = commit("main", &[("a", lines("two")), ("b", "b\n".to_owned())]);
+        git(repo, &["branch", "pr"]);
+        let read = commit("pr", &[("a", lines("mine"))]);
+        let pushed = commit("pr", &[("b", "repaired\n".to_owned())]);
+        let newer = commit("main", &[("c", "c\n".to_owned())]);
+        git(repo, &["branch", "again"]);
+        let again = commit("again", &[("a", lines("mine"))]);
+        let clash = commit("main", &[("a", lines("theirs"))]);
+
+        let source = ObjectSource {
+            url: repo.display().to_string(),
+            head_ref: "refs/heads/pr".to_owned(),
+            target: Target::Branch("main".to_owned()),
+        };
+        let commits = fetched(&source).expect("fetched");
+        let at = |head: &str| commits.revision("acme/app#7", head).expect("a revision");
+        assert_eq!(at(&read).base.as_str(), base);
+        assert_eq!(at(&again).base.as_str(), newer);
+        let touched = |one: &str, other: &str| commits.touched(&at(one), &at(other));
+        assert_eq!(touched(&read, &read), Ok(None));
+        let change = touched(&read, &pushed).expect("read").expect("a change");
+        assert_eq!(
+            (change.paths, change.equivalent),
+            (vec!["b".to_owned()], false)
+        );
+        let change = touched(&read, &again).expect("read").expect("a change");
+        assert!(change.equivalent && change.paths.is_empty(), "{change:?}");
+        assert_eq!(commits.same(&read, &again), Ok(true));
+        assert_eq!(commits.same(&read, &pushed), Ok(false));
+
+        // The author's clone and the fetched one have the same record of a change,
+        // made of git's own names for the contents.
+        let runner = programs();
+        let own = ReviewClone::new(repo, &runner);
+        let own = block_on(child_rounds::touched(&own, &at(&read), &at(&pushed)));
+        assert_eq!(own, commits.touched(&at(&read), &at(&pushed)));
+        let blob = |head: &str| git(repo, &["rev-parse", &format!("{head}:b")]);
+        let made = format!(
+            "Own \"b\" 100644 {} 100644 {}\n",
+            blob(&read),
+            blob(&pushed)
+        );
+        assert_eq!(
+            own.expect("read").expect("a change").change.digest,
+            Digest::of(&made)
+        );
+
+        // A revision may stand on the target, or on another PR of the step.
+        assert_eq!(commits.stands_on(&base, &read, &[]), Ok(true));
+        assert_eq!(commits.stands_on(&newer, &read, &[]), Ok(false));
+        assert_eq!(commits.stands_on(&read, &pushed, &[]), Ok(false));
+        assert_eq!(commits.stands_on(&read, &pushed, &[&pushed]), Ok(true));
+
+        // Only a commit of the target can be what a head conflicts with.
+        assert_eq!(commits.conflict(&read, None), Ok(Some(clash.clone())));
+        assert_eq!(commits.conflict(&read, Some(&clash)), Ok(Some(clash)));
+        assert_eq!(commits.conflict(&read, Some(&newer)), Ok(None));
+        assert_eq!(commits.conflict(&read, Some(&pushed)), Ok(None));
+        commits.same(&read, &sha('e')).expect_err("no such commit");
+        // A merged PR is read by the commit that it merged on, with no branch.
+        let merged = fetched(&ObjectSource {
+            target: Target::Commit(newer),
+            ..source.clone()
+        });
+        let merged = merged.expect("fetched");
+        assert_eq!(merged.revision("acme/app#7", &again), Ok(at(&again)));
+        assert!(commits.holds(&read) && !commits.holds(&sha('e')));
+    }
+}

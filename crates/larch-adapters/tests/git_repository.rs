@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStringExt;
 
 use larch_adapters::git::GixRepository;
 use larch_core::{
-    ChangeKind, ConfigKey, ConfigScope, GitPath, Head, IgnoreKind, ObjectHash, ObjectId,
+    ChangeKind, ConfigKey, ConfigScope, GitMode, GitPath, Head, IgnoreKind, ObjectHash, ObjectId,
     ObjectKind, RefFormat, RefName, ReferenceTarget, RepositoryErrorKind, RepositoryRead, Revision,
     StatusOptions,
 };
@@ -755,6 +755,23 @@ fn assert_blob_queries(reader: &GixRepository, repository: &GitRepository, inclu
     assert_eq!(
         reader
             .blob_id_at_commit(include, &GitPath::new("missing.txt"))
+            .unwrap(),
+        None
+    );
+    for (path, mode) in [("dir/file.txt", 0o100_644), ("dir", 0o40_000)] {
+        assert_eq!(
+            reader
+                .entry_at_commit(include, &GitPath::new(path))
+                .unwrap(),
+            Some((
+                GitMode::new(mode),
+                git_id(repository, ["rev-parse", &format!("HEAD:{path}")])
+            ))
+        );
+    }
+    assert_eq!(
+        reader
+            .entry_at_commit(include, &GitPath::new("missing.txt"))
             .unwrap(),
         None
     );

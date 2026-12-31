@@ -2876,6 +2876,10 @@ impl<'a> ReviewClone<'a> {
         }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn repository(&self) -> Result<GixRepository, String> {
         GixRepository::open(&self.dir)
             .map_err(|error| format!("{} is no git clone: {error}", self.dir.display()))

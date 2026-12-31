@@ -84,7 +84,8 @@ pub fn check(
     });
     let names = faults.iter().filter_map(|fault| fault.lines().next());
     let names = names.collect::<Vec<_>>().join(", ");
-    let took = parts.took.into_inner().unwrap_or_default().join(", ");
+    let took =
+        std::mem::take(&mut *parts.took.lock().map_err(|error| error.to_string())?).join(", ");
     note(
         state,
         &[
@@ -95,12 +96,13 @@ pub fn check(
             &names,
         ],
     );
+    for fault in &faults {
+        tell(&format!("\nFAIL {fault}"));
+    }
+    compile::tidy(&parts);
     if faults.is_empty() {
         tell("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
-    }
-    for fault in &faults {
-        tell(&format!("\nFAIL {fault}"));
     }
     Err(format!("repair all of this before the push: {names}"))
 }

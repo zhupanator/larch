@@ -107,10 +107,7 @@ mod requests_tests {
             (Cause::Unblocked, Reason::Position),
             (Cause::Red, Reason::Repair),
         ] {
-            one.due.push(Due {
-                cause,
-                evidence: Vec::new(),
-            });
+            one.due.push(Due::new(cause, Vec::new()));
             assert_eq!(one.reason(), reason);
         }
     }

@@ -284,7 +284,7 @@ fn installation_of(run: &Run) -> Result<String, String> {
     }
 }
 
-fn newest_owner(dir: &Path) -> Option<u32> {
+pub(super) fn newest_owner(dir: &Path) -> Option<u32> {
     let names = file_names(dir);
     names
         .iter()

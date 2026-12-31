@@ -1686,7 +1686,9 @@ dispatch has failed. A cancellation is confirmed by the state of the run.
 
 The Rust-owned `ci status` and `ci wait` commands combine a typed pull-request
 REST read, the fixed merge-state GraphQL query, typed check runs, a typed
-combined commit-status rollup, a typed Git fetch, and local gix commit walks. A
+combined commit-status rollup, a typed Git fetch, and local gix commit walks.
+Where all of these passed, they ask `merge pr`'s judgement of the head too, which
+reads what the base branch requires. A
 non-timeout pull-request-state failure retains the legacy conservative
 `UNKNOWN` conflict state and queries the fixed `pull/<number>/head` selector,
 so the monitor can still consume independently validated check data; a deadline

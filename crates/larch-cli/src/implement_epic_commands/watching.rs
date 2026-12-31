@@ -21,7 +21,9 @@ use larch_core::implement_epic::{
     protocol,
     records::{CostRow, parse_costs},
     requests::Request,
-    settings::{Settings, TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars},
+    settings::{
+        ContextTiers, Settings, TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars,
+    },
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
@@ -626,7 +628,68 @@ pub struct SessionAgent {
     pub chain: Vec<String>,
     /// When its transcript started, when it says.
     pub started: Option<jiff::Timestamp>,
+    /// When its `.meta.json` was last written: the host writes it anew when it
+    /// goes on with an agent, and when that turn ends.
+    pub changed: Option<i64>,
     pub end: AgentEnd,
+}
+
+impl SessionAgent {
+    pub(super) fn id(&self) -> &str {
+        agent_id(&self.stem)
+    }
+
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.id() == id
+    }
+}
+
+/// The agent `id` of any session under the session directory `dir`.
+///
+/// # Errors
+/// Names an unreadable `subagents/`.
+pub(super) fn agent_by_id(dir: &Path, id: &str) -> Result<Option<SessionAgent>, String> {
+    if !dir.join("subagents").exists() {
+        return Ok(None);
+    }
+    let (metas, unread) = agent_metas(dir)?;
+    let now = jiff::Timestamp::now().as_second();
+    let read = metas.iter().find(|meta| meta.id == id);
+    Ok(read
+        .map(|meta| session_agent(dir, meta, vec![meta.description.clone()], now))
+        .or_else(|| {
+            let unread = unread.into_iter().find(|meta| meta.id == id)?;
+            Some(unread_agent(dir, unread))
+        }))
+}
+
+fn session_agent(dir: &Path, meta: &AgentMeta, chain: Vec<String>, now: i64) -> SessionAgent {
+    let end = if meta.finished == Finished::Ended {
+        AgentEnd::Ended
+    } else {
+        unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
+    };
+    SessionAgent {
+        started: started_at(dir, &meta.stem).ok(),
+        changed: meta_changed(dir, &meta.stem),
+        stem: meta.stem.clone(),
+        chain,
+        end,
+    }
+}
+
+fn unread_agent(dir: &Path, meta: UnreadMeta) -> SessionAgent {
+    SessionAgent {
+        started: started_at(dir, &meta.stem).ok(),
+        changed: meta_changed(dir, &meta.stem),
+        stem: meta.stem,
+        chain: vec!["an agent larch can't name".to_owned()],
+        end: AgentEnd::Unread(meta.error),
+    }
+}
+
+fn meta_changed(dir: &Path, stem: &str) -> Option<i64> {
+    mtime(&dir.join("subagents").join(format!("{stem}.meta.json")))
 }
 
 /// The agent described `session <session>` under the session directory `dir`
@@ -681,36 +744,19 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
                 .filter(|_| meta.finished != Finished::Ended && !older(&meta.stem));
             if let Some(parent) = lost {
                 agents.push(SessionAgent {
-                    started: started(&meta.stem),
-                    stem: meta.stem.clone(),
-                    chain,
                     end: AgentEnd::Unread(format!(
                         "has no end, and the agent {parent} above it has no readable .meta.json"
                     )),
+                    ..session_agent(dir, meta, chain, now)
                 });
             }
             continue;
         }
-        let end = if meta.finished == Finished::Ended {
-            AgentEnd::Ended
-        } else {
-            unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
-        };
-        agents.push(SessionAgent {
-            started: started(&meta.stem),
-            stem: meta.stem.clone(),
-            chain,
-            end,
-        });
+        agents.push(session_agent(dir, meta, chain, now));
     }
     for meta in unread {
         if !older(&meta.stem) {
-            agents.push(SessionAgent {
-                started: started(&meta.stem),
-                stem: meta.stem,
-                chain: vec!["an agent larch can't name".to_owned()],
-                end: AgentEnd::Unread(meta.error),
-            });
+            agents.push(unread_agent(dir, meta));
         }
     }
     Ok(agents)
@@ -1404,7 +1450,9 @@ pub fn context(args: &ContextArgs) -> Verb {
         .description
         .as_deref()
         .ok_or("--description or --step is required")?;
-    let limit = if args.driver {
+    let limit = if args.driver && !protocol::replaces_by_context(run.protocol()?) {
+        u64::MAX
+    } else if args.driver {
         settings.driver_context
     } else {
         settings.context
@@ -1415,7 +1463,13 @@ pub fn context(args: &ContextArgs) -> Verb {
     let line = if args.driver {
         measure(&rows, description, limit)
     } else {
-        measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
+        measure_tiered(
+            &rows,
+            description,
+            owner_tiers(&run, description)?,
+            limit,
+            &steps,
+        )
     }
     .ok_or_else(|| format!("no agent described `{description}`"))?;
     // The first drain's time and context are kept, once.
@@ -1429,6 +1483,19 @@ pub fn context(args: &ContextArgs) -> Verb {
     Ok(Outcome::ok(vec![line]))
 }
 
+/// The limits of an owner's context: none that it can reach under a protocol
+/// where no size of it ends or replaces an owner.
+fn owner_tiers(run: &Run, description: &str) -> Result<ContextTiers, String> {
+    let is_owner = owner_step(description).is_some();
+    if !is_owner || protocol::replaces_by_context(run.protocol()?) {
+        return context_tiers(env_var);
+    }
+    Ok(ContextTiers {
+        fixer: u64::MAX,
+        hand_back: u64::MAX,
+    })
+}
+
 /// Protocol 2: read `step`'s owner's context and log the reading as the
 /// step's `context` note.
 ///
@@ -1439,7 +1506,7 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
-    let tiers = context_tiers(env_var)?;
+    let tiers = owner_tiers(run, &format!("{step} own"))?;
     let settings = Run::settings()?;
     let dir = find_transcripts(run, transcripts)?;
     // Another agent's price or tier has no part in this reading (#9526).

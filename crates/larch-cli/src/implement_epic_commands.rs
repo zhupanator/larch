@@ -31,12 +31,14 @@ mod granting;
 pub mod handles;
 pub mod installation;
 mod installation_refusal;
+mod instructions;
 mod issuing;
 mod job_answer;
 mod land_check;
 mod landed;
 mod landing;
 mod landing_left;
+mod late_costs;
 mod ledger;
 mod leftover;
 mod lift_carry;
@@ -47,6 +49,7 @@ mod looping;
 mod merge_target;
 mod migrating;
 pub mod moving;
+mod one_owner;
 mod operator_answers;
 mod origins;
 mod outstanding;
@@ -146,6 +149,15 @@ pub enum ImplementEpicCommand {
     /// <value>` line each. Kinds: `start`, `stop`, `confirm`, `record`,
     /// `judge`, `wait` and `end`. Answer the last action with the next call.
     Session(SessionArgs),
+    /// Take or end a turn of a step's one owner (#9829). Protocol 3 alone has it.
+    ///
+    /// Without `--account` it prints the owner's open request, with everything
+    /// that became due since: run it when you are woken, and before each push.
+    /// With `--account <file>`, after the hand-back, it ends the turn. Where the
+    /// host can't wake an owner it then waits for the next request, for as long
+    /// as one call may, and says when to call again. The first line is
+    /// `request <name>`, `wait: …` or `end: …`.
+    OwnerTurn(OwnerTurnArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -424,6 +436,10 @@ pub enum ImplementEpicCommand {
     /// `ahead` hand-backs (section 1, The session agent).
     #[command(name = "continuation-read")]
     ContinuationRead(ContinuationReadArgs),
+    /// Keep what became of an entry of the continuation the run read: that its
+    /// action is about to begin, or how it was done (#9791).
+    #[command(name = "continuation-mark")]
+    ContinuationMark(ContinuationMarkArgs),
     /// Close the epic when everything is done and write the summary (section 1, The session agent).
     Finish(FileArgs),
     /// Start the next session of the loop (section 7, The loop driver).
@@ -683,6 +699,29 @@ pub struct SessionArgs {
     /// The job whose result is recorded.
     #[arg(long)]
     done: Option<String>,
+    /// Whether this session can message an agent whose turn has ended.
+    #[arg(long, value_enum, conflicts_with_all = ["started", "failed", "done"])]
+    host: Option<HostMode>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum HostMode {
+    /// It has a tool for that, such as `SendMessage`.
+    Wakes,
+    /// It has none: an owner waits in its turn.
+    Waits,
+}
+
+#[derive(Args)]
+pub struct OwnerTurnArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// End the turn: the file with what the next one, or a successor, has to
+    /// know. It replaces the account of the turn before.
+    #[arg(long)]
+    account: Option<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -832,6 +871,21 @@ pub struct ContinuationReadArgs {
     run: PathBuf,
     #[arg(long)]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct ContinuationMarkArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The entry's number, as `continuation-read` prints it.
+    #[arg(long)]
+    entry: usize,
+    /// Its action is about to begin.
+    #[arg(long, required_unless_present = "done", conflicts_with = "done")]
+    begun: bool,
+    /// How it was done.
+    #[arg(long)]
+    done: Option<String>,
 }
 
 #[derive(Args)]
@@ -2079,7 +2133,15 @@ pub fn check_pin(dir: &Path) -> Result<u8, String> {
     Err(bindings::runs().pin_refused(&what, &found))
 }
 
+/// The run of `check-worker`: its compiled form names it by the step directory
+/// alone.
+fn checked_run(args: &CheckWorkerArgs) -> Option<&Path> {
+    let of_step = || args.dir.as_deref()?.parent().and_then(Path::parent);
+    args.run.as_deref().or_else(of_step)
+}
+
 /// The run directory a verb names.
+#[allow(clippy::too_many_lines)] // One table, a line for each verb.
 fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
@@ -2109,6 +2171,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2145,6 +2208,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Continuation(FileArgs { run, .. })
         | C::Finish(FileArgs { run, .. })
         | C::ContinuationRead(ContinuationReadArgs { run, .. })
+        | C::ContinuationMark(ContinuationMarkArgs { run, .. })
         | C::MergeTarget(MergeTargetArgs { run, .. })
         | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
@@ -2160,10 +2224,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Reviewers(ReviewersArgs { run, .. })
         | C::Rows(RowsArgs { run, .. })
         | C::AgentId(AgentIdArgs { run, .. }) => run.as_deref(),
-        // Its compiled form names its run by the step directory alone.
-        C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
-            .as_deref()
-            .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
+        C::CheckWorker(args) => checked_run(args),
         C::Settle(SettleArgs { dir, .. })
         | C::Decide(DecideArgs { dir, .. })
         | C::Reports(ReportsArgs { step_dir: dir, .. }) => dir.parent().and_then(Path::parent),
@@ -2222,6 +2283,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),
@@ -2270,6 +2332,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
+        C::ContinuationMark(args) => instructions::mark(&args),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),

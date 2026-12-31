@@ -14,14 +14,15 @@ use super::{
         CONTINUED, EPIC_CONTINUATION, carry_step, has_files, is_past, left_handback, own_waits,
         was_read,
     },
+    epic_driver,
     late_costs::{self, carry_ended},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
     one_owner,
     operator_answers::pending,
-    replying::{modified, stop_step_jobs, swept},
+    replying::{jobs_of_drivers, modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::{last_request, never_given},
+    session_requests::{dir_of, last_request, never_given, requests_of},
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
@@ -35,9 +36,10 @@ use larch_core::implement_epic::{
     cost::owner_step,
     evidence::Evidence,
     forge::RunForge,
-    holder,
+    grand_driver, holder,
     ledger::{BROKEN, LedgerRow},
     operator_answers::{Answered, Occurrence},
+    requests::{Channel, Ended, How},
     table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line},
 };
 use std::{
@@ -452,6 +454,10 @@ fn steps_now(
     then: &[StateTable],
     name: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
+    if let Some(key) = name.filter(|name| grand_driver::cycle_of(name).is_some()) {
+        // The driver of the epic's review works on no step.
+        return (vec![key.to_owned()], Vec::new());
+    }
     let issues: Vec<&String> = name.map_or_default(|name| {
         then.iter()
             .filter_map(|table| table.get(name)?.issue.as_ref())
@@ -518,7 +524,7 @@ impl<'a> Broken<'a> {
     /// The step of the agent whose descriptions, its own first, are `chain`:
     /// that of the nearest that has one. An agent with none may act on every
     /// step.
-    fn step_of<'c>(&self, chain: &'c [String]) -> Option<&'c str> {
+    fn step_of(&self, chain: &[String]) -> Option<String> {
         let known = |word: &str| {
             self.then.iter().any(|table| table.get(word).is_some())
                 || self
@@ -527,8 +533,11 @@ impl<'a> Broken<'a> {
                     .any(|old| old.dir.join("steps").join(word).is_dir())
         };
         chain.iter().find_map(|description| {
-            owner_step(description)
-                .or_else(|| description.split(' ').next().filter(|word| known(word)))
+            grand_driver::key_in(description).or_else(|| {
+                let step = owner_step(description);
+                let word = || description.split(' ').next().filter(|word| known(word));
+                step.or_else(word).map(str::to_owned)
+            })
         })
     }
 
@@ -593,7 +602,8 @@ impl<'a> Broken<'a> {
                 AgentEnd::Unread(why) => (Kind::Unsure, why.as_str()),
             };
             let what = format!("`{}` {why}", agent.chain[0]);
-            holds.push(self.hold(kind, self.step_of(&agent.chain), &agent.stem, &what));
+            let step = self.step_of(&agent.chain);
+            holds.push(self.hold(kind, step.as_deref(), &agent.stem, &what));
         }
         holds.extend(self.lost_starts(&agents, each_brief)?);
         Ok(holds)
@@ -604,6 +614,7 @@ impl<'a> Broken<'a> {
     /// running list.
     fn lost_starts(&self, agents: &[SessionAgent], each_brief: bool) -> Result<Vec<Hold>, String> {
         let mut holds = self.lost_briefs(agents, each_brief)?;
+        holds.extend(self.lost_drivers(agents)?);
         for old in &self.runs {
             let table = old.table()?;
             for step in old.lists()?.running {
@@ -612,7 +623,7 @@ impl<'a> Broken<'a> {
                     .is_some_and(|row| matches!(row.kind, StepKind::Issue | StepKind::Skill));
                 let read = agents
                     .iter()
-                    .any(|agent| self.step_of(&agent.chain) == Some(step.as_str()));
+                    .any(|agent| self.step_of(&agent.chain).as_ref() == Some(&step));
                 let read = read || never_given(&old.dir.join("steps").join(&step)).is_some();
                 let brief = format!("{step}/");
                 if has_agent && !read && !holds.iter().any(|hold| hold.who.starts_with(&brief)) {
@@ -622,6 +633,35 @@ impl<'a> Broken<'a> {
                         &format!("{step}/running"),
                         &format!("the agent of {step}, which the session had running, is not read"),
                     ));
+                }
+            }
+        }
+        Ok(holds)
+    }
+
+    /// The drivers of the epic's review that the session gave to the host, and that
+    /// are none of the agents read.
+    fn lost_drivers(&self, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
+        let mut holds = Vec::new();
+        for (key, dir) in epic_driver::dirs(self.run) {
+            for request in requests_of(&dir)? {
+                let Some(given) = request.given.filter(|_| request.key == self.row.id) else {
+                    continue;
+                };
+                let failed = |end: &Ended| matches!(end.how, How::Failed | How::Withdrawn);
+                if request.channel != Channel::Start || request.ended.as_ref().is_some_and(failed) {
+                    continue;
+                }
+                let named = request.launch.as_ref().map(|launch| &launch.description);
+                let own = |agent: &SessionAgent| {
+                    let since = (agent.started).is_some_and(|time| time.as_second() >= given);
+                    let by_id = request.agent_id().is_some_and(|id| agent.is(id));
+                    by_id || since && agent.chain.first() == named
+                };
+                if !agents.iter().any(own) {
+                    let name = request.name();
+                    let what = format!("the driver that {name} started is not read");
+                    holds.push(self.hold(Kind::Unsure, Some(&key), &name, &what));
                 }
             }
         }
@@ -767,6 +807,9 @@ impl<'a> Broken<'a> {
                 }
             }
         }
+        for (key, dir) in jobs_of_drivers(self.run, &self.row.id)? {
+            holds.extend(self.job_holds(&key, &dir));
+        }
         holds.retain(|hold| {
             !hold.kind.agent() || !confirmed.contains(&(hold.id.clone(), hold.who.clone()))
         });
@@ -799,7 +842,8 @@ impl<'a> Broken<'a> {
 fn gone_on_with(runs: &[Run], key: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     for run in runs {
-        for (_, dir) in swept(run, None)? {
+        let steps = swept(run, None)?.into_iter().chain(epic_driver::dirs(run));
+        for (_, dir) in steps {
             let last = last_request(&dir).ok().flatten();
             let last = last.filter(|last| last.key == key && last.given.is_some());
             found.extend(last.and_then(|last| last.agent));
@@ -971,7 +1015,7 @@ fn rows_to_own(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
 /// Names a run of no loop, or a loop or run file that can't be read.
 pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
     // An owner that waits in its turn acts on nothing until it is asked.
-    let waits = one_owner::waiting(run, &run.dir.join("steps").join(step));
+    let waits = one_owner::waiting(run, &dir_of(run, step));
     left_but(run, step, waits.map(|id| format!("agent-{id}")).as_deref())
 }
 
@@ -992,7 +1036,9 @@ fn left_but(run: &Run, step: &str, waits: Option<&str>) -> Result<Vec<String>, S
     let mut left = Vec::new();
     for (at, row) in rows.iter().enumerate() {
         let session = Broken::read(run, &dir, row)?;
-        let worked = |old: &Run| old.dir.join("steps").join(step).is_dir();
+        let worked = |old: &Run| {
+            grand_driver::cycle_of(step).is_some() || old.dir.join("steps").join(step).is_dir()
+        };
         if at != own && !session.runs.iter().any(worked) {
             continue;
         }
@@ -1408,6 +1454,8 @@ pub fn recover(args: &RecoverArgs) -> Verb {
                 .collect();
             lines.extend(stop_step_jobs(old, &free, STOP_REASON)?);
         }
+        let own = jobs_of_drivers(&run, &row.id)?;
+        lines.extend(stop_step_jobs(&run, &own, STOP_REASON)?);
     }
     lines.extend(carry_left(&run, &dir)?);
     for row in &rows {

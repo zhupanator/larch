@@ -7454,6 +7454,24 @@ clean_install_test = "clean-install-implement-epic-owner-turn"
 
 [[commands]]
 domain = "implement-epic"
+verb = "grand-turn"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9563
+migration_issue = 9563
+clean_install_test = "clean-install-implement-epic-grand-turn"
+
+[[commands]]
+domain = "implement-epic"
+verb = "grand-review"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9563
+migration_issue = 9563
+clean_install_test = "clean-install-implement-epic-grand-review"
+
+[[commands]]
+domain = "implement-epic"
 verb = "shared-note"
 machine_stdout = false
 owner = "rust"

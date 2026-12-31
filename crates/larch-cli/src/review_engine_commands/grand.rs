@@ -284,6 +284,17 @@ impl Review<'_> {
         Ok(Some(before))
     }
 
+    /// Each project's findings of every settled round and check, whole, by the names
+    /// that the projects have now. One has the earlier defects too that it shows as
+    /// still open. They may be private: only [`Findings::public`] is for a forge.
+    ///
+    /// # Errors
+    /// Records that don't belong together, and findings that aren't worded.
+    pub fn findings(&self) -> Result<Vec<Findings>, String> {
+        self.check()?;
+        Ok(self.kept().read()?.findings)
+    }
+
     fn check(&self) -> Result<(), String> {
         let place = &self.snapshot.place;
         if self.keeper.subject != place.subject || *self.keeper.unit != place.unit {

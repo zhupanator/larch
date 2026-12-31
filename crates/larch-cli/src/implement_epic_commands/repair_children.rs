@@ -86,17 +86,17 @@ pub async fn next(
     work.go_on().await
 }
 
-/// Take the driver's `answer` to [`Next::Group`], and file its groups.
+/// Take the driver's `answer` to [`Next::Group`]. [`next`] files its groups.
 ///
 /// # Errors
 /// An answer that is refused, in words for the driver, and steps that the epic's
-/// description has no room for: nothing is filed then. Else as [`next`].
+/// description has no room for.
 pub async fn answered(
     forge: &dyn RunForge,
     run: &Run,
     reviewed: &Reviewed<'_>,
     answer: &str,
-) -> Result<(Next, Vec<String>), String> {
+) -> Result<(), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
     if work.is_pending()? {
@@ -108,8 +108,7 @@ pub async fn answered(
     work.moved = work.moved_out().await?;
     let grouping = work.taken(answer).await?;
     work.room(&grouping).await?;
-    save(&work.dir, GROUPS, &grouping)?;
-    work.go_on().await
+    save(&work.dir, GROUPS, &grouping)
 }
 
 struct Work<'a> {

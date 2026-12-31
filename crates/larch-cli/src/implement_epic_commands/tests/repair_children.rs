@@ -103,7 +103,8 @@ mod repair_children_tests {
             let first = request.lines().next().expect("binding");
             let answer = format!("{OPEN}\n{first}\n{}\n{CLOSE}", groups.concat());
             let world = &self.epic.world;
-            self.with(|it| block_on(answered(&*world.forge, &world.run, it, &answer)))
+            self.with(|it| block_on(answered(&*world.forge, &world.run, it, &answer)))?;
+            self.next()
         }
 
         /// Another machine goes on: it has only what was posted.

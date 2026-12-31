@@ -117,6 +117,10 @@ mod cost_tests {
     fn descriptions_classify_into_items_and_roles() {
         assert_eq!(classify("7b own 2"), ("7b".to_owned(), "own".to_owned()));
         assert_eq!(classify("7b fix 3"), ("7b".to_owned(), "fix".to_owned()));
+        for driver in ["grand 2", "grand 2 3"] {
+            let own = ("@cycle-2".to_owned(), "driver".to_owned());
+            assert_eq!(classify(driver), own);
+        }
         assert_eq!(
             classify("7b review"),
             ("7b".to_owned(), "review".to_owned())

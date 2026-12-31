@@ -19,7 +19,7 @@ use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{Launched, Ran, RunsOn},
+    conversation::{ATTEMPTS, Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -364,9 +364,8 @@ impl<'a> Held<'a> {
         };
         let mut why = text(&self.dir.join(&left))?;
         let mut out = (why.is_some() || stood_in(&shown, &seat.role)).then(taken_over);
-        let mut taken: Vec<Positions> = Vec::new();
         let requests = table.requests(with.role, exchange)?;
-        let mut replaced = false;
+        let (mut replaced, mut taken) = (false, Vec::<Positions>::new());
         for (at, request) in requests.iter().enumerate() {
             loop {
                 let (by, runs_on) = match (&out, stand_in) {
@@ -404,6 +403,7 @@ impl<'a> Held<'a> {
                     lost: with.lost,
                     holds: with.holds,
                     ledger: with.ledger,
+                    most: ATTEMPTS,
                     restored: &|of| self.part(with.conversation, &of.call, (request, &shown)),
                 };
                 let ended = drive(&work, &mut |call, chosen, stage| {

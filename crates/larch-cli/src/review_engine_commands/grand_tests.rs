@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod review_engine_grand_tests {
+pub(super) mod review_engine_grand_tests {
     use super::super::{
         driving::{Brought, Ledger, Out, written},
         grand::{
@@ -24,13 +24,13 @@ mod review_engine_grand_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             claims::{Coverage, Examined},
-            conversation::{Launched, Ran, RunsOn, Spent},
+            conversation::{ATTEMPTS, Launched, Ran, RunsOn, Spent},
             evidence::Findings,
             ledger::{Answer, At, Covered, Excluded, Kind as Why, Status},
             left::Gap,
             panel::{Panel, Reviewer},
             record::write,
-            searching::{Material, collect},
+            searching::{A_CLONE, Material, collect},
             subject::{
                 Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party,
                 Revision, Unit,
@@ -46,19 +46,19 @@ mod review_engine_grand_tests {
     };
 
     const EPIC: &str = "a/app#1";
-    const TREE: &str = "a~app@main";
+    pub(in super::super) const TREE: &str = "a~app@main";
     /// The tree once the project has another name.
     const NEW: &str = "b~app@main";
 
-    fn party(id: &str) -> Party {
+    pub(in super::super) fn party(id: &str) -> Party {
         Party::new(id).expect("party")
     }
 
-    fn assignment(name: &str) -> Assignment {
+    pub(in super::super) fn assignment(name: &str) -> Assignment {
         Assignment::new(name).expect("assignment")
     }
 
-    fn brought(ran: Ran, answer: String) -> Brought {
+    pub(in super::super) fn brought(ran: Ran, answer: String) -> Brought {
         Brought {
             ran,
             answer,
@@ -85,12 +85,12 @@ mod review_engine_grand_tests {
     type Says<'a> = dyn Fn(&CallId, &Path) -> Brought + Sync + 'a;
 
     /// An epic with one child landed, frozen in a folder, and no session.
-    struct Epic {
-        folder: RunFolder,
-        snapshot: Snapshot,
-        id: Digest,
-        unit: Unit,
-        panel: Panel,
+    pub(in super::super) struct Epic {
+        pub(in super::super) folder: RunFolder,
+        pub(in super::super) snapshot: Snapshot,
+        pub(in super::super) id: Digest,
+        pub(in super::super) unit: Unit,
+        pub(in super::super) panel: Panel,
         /// Each call that was launched: who and at what.
         launched: Mutex<Vec<String>>,
         /// The batches that were let begin, by their sizes.
@@ -101,7 +101,7 @@ mod review_engine_grand_tests {
     }
 
     impl Epic {
-        fn new() -> Self {
+        pub(in super::super) fn new() -> Self {
             let folder = RunFolder::new();
             let tree = folder.path().join("cycle-1/trees").join(TREE);
             fs::create_dir_all(tree.join("src")).expect("tree");
@@ -170,7 +170,7 @@ mod review_engine_grand_tests {
         }
 
         /// The map that the driver judges, each obligation being `status`.
-        fn judged(&self, status: Status) -> String {
+        pub(in super::super) fn judged(&self, status: Status) -> String {
             let mut judged = Judged::open(&self.snapshot, &self.id);
             let ledger = &mut judged.ledger;
             for entry in &mut ledger.obligations {
@@ -330,7 +330,7 @@ mod review_engine_grand_tests {
         clippy::unnecessary_wraps,
         reason = "it stands in for a probe that can fail"
     )]
-    fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
+    pub(in super::super) fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
         Ok(RunsOn {
             setup: one.setup.clone(),
             account: "own".to_owned(),
@@ -366,6 +366,8 @@ mod review_engine_grand_tests {
             .collect();
         assert_eq!((given.calls.begin)(&batch), Ok(None));
         let asked = Asked {
+            attempts: [ATTEMPTS; 2],
+            begin: None,
             keeper: given.keeper,
             place: given.place,
             finders,
@@ -375,6 +377,8 @@ mod review_engine_grand_tests {
                 rules: &[],
                 rule_lists: "",
                 revisions: &revisions,
+                holds: A_CLONE,
+                owes: &[],
             },
             panel: given.panel,
             runs_on: given.calls.runs_on,

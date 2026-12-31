@@ -8,10 +8,10 @@ use super::{
     sorting::{Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
-use larch_adapters::GixRepository;
+use larch_adapters::{EntryKind, GixRepository};
 use larch_core::{
-    GitPath, ObjectId, RepositoryError, RepositoryErrorKind, RepositoryRead as _,
-    Revision as GitRevision, balanced_fence_line_indices,
+    GitPath, ObjectId, RepositoryError, RepositoryRead as _, Revision as GitRevision,
+    balanced_fence_line_indices,
     review_engine::{
         call::{CallId, Duty},
         conversation::{Launched, Missed, RunsOn},
@@ -24,6 +24,7 @@ use larch_core::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
 };
 
@@ -208,7 +209,7 @@ const RULE_FILES: [&str; 5] = [
 /// stand at the base of `revision`: those of the top, those of each directory
 /// above a changed file, and those that one of them imports by a line
 /// `@<path>`. One that is a symlink stands under the name of the file it leads
-/// to, and one that leads to none there says so in place of its text. An import
+/// to. Those that lead to none there are named in one file of their own. An import
 /// that is no file of the repository is left out. A repository without any rule
 /// file gives none.
 ///
@@ -237,73 +238,94 @@ pub fn rule_files(
         .collect();
     let mut seen = BTreeSet::new();
     let mut found = BTreeMap::new();
+    let mut gone = String::new();
     while let Some(named) = due.pop() {
         if !seen.insert(named.clone()) {
             continue;
         }
-        let path = leads(&repository, &commit, &named).map_err(|error| failed(&error))?;
-        let text = match &path {
-            None => None,
-            Some(path) => {
-                match repository.blob_at_commit(&commit, &GitPath::new(path.as_bytes())) {
-                    // A directory or a submodule is no rule file.
-                    Err(error) if error.kind() == RepositoryErrorKind::ObjectType => None,
-                    text => text.map_err(|error| failed(&error))?,
-                }
+        let path = match leads(&repository, &commit, &named).map_err(|error| failed(&error))? {
+            Led::File(path) => path,
+            Led::Nowhere => continue,
+            Led::Lost => {
+                let _ = writeln!(gone, "- `{named}`");
+                continue;
             }
         };
-        let (Some(path), Some(text)) = (&path, text) else {
-            if path.as_ref() != Some(&named) {
-                let gone = "This name leads by a symlink to no file of the repository.\n";
-                found.insert(named, gone.to_owned());
-            }
-            continue;
-        };
-        if *path != named {
-            due.push(path.clone());
+        if path != named {
+            due.push(path);
             continue;
         }
+        let text = (repository.blob_at_commit(&commit, &GitPath::new(path.as_bytes())))
+            .map_err(|error| failed(&error))?
+            .ok_or_else(|| failed(&format!("{path} is gone")))?;
         let text = String::from_utf8(text).map_err(|_| failed(&format!("{path} is no UTF-8")))?;
         let directory = path.rfind('/').map_or("", |at| &path[..=at]);
-        due.extend(imports(&text).filter_map(|import| within(directory, import)));
-        found.insert(named, text);
+        due.extend(imports(&text).map(|import| format!("{directory}{import}")));
+        found.insert(path, text);
+    }
+    if !gone.is_empty() {
+        let text =
+            format!("These rule files lead by a symlink to no file of the repository:\n\n{gone}");
+        found.insert(LOST.to_owned(), text);
     }
     Ok(found.into_iter().collect())
 }
 
+/// The name under which the rule files stand that a symlink loses.
+const LOST: &str = "symlinks-that-lead-nowhere.md";
 /// The most symlinks followed for one path, as an operating system has such a
 /// limit too.
 const LINKS: usize = 40;
 
-/// The path that `path` leads to at `commit`, each symlink in it followed. `None`
-/// for one that leads out of the repository or round in a circle.
+/// Where a path leads.
+enum Led {
+    File(String),
+    /// Nothing has that name, or no file has.
+    Nowhere,
+    /// A symlink on the way leads to no file of the repository.
+    Lost,
+}
+
+/// Where `path` leads at `commit`, part by part as an operating system goes: a
+/// `..` behind a symlink is the directory above the one it leads to.
 fn leads(
     repository: &GixRepository,
     commit: &ObjectId,
     path: &str,
-) -> Result<Option<String>, RepositoryError> {
-    let mut path = path.to_owned();
-    for _ in 0..LINKS {
-        let mut link = None;
-        for end in (path.match_indices('/').map(|(at, _)| at)).chain([path.len()]) {
-            let name = GitPath::new(&path.as_bytes()[..end]);
-            if repository.is_symlink_at_commit(commit, &name)? {
-                let to = repository.blob_at_commit(commit, &name)?;
-                link = Some((end, to.unwrap_or_default()));
+) -> Result<Led, RepositoryError> {
+    let mut due: Vec<String> = path.split('/').rev().map(str::to_owned).collect();
+    let mut at: Vec<String> = Vec::new();
+    let mut links = 0;
+    while let Some(part) = due.pop() {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if at.pop().is_none() {
                 break;
             }
+            continue;
         }
-        let Some((end, to)) = link else {
-            return Ok(Some(path));
-        };
-        let directory = path[..end].rfind('/').map_or("", |at| &path[..=at]);
-        let to = String::from_utf8(to).ok();
-        let Some(to) = to.and_then(|to| within(directory, &format!("{to}{}", &path[end..]))) else {
-            return Ok(None);
-        };
-        path = to;
+        at.push(part);
+        let path = at.join("/");
+        let name = GitPath::new(path.as_bytes());
+        match repository.entry_kind_at_commit(commit, &name)? {
+            Some(EntryKind::Directory) => {}
+            Some(EntryKind::File) if due.is_empty() => return Ok(Led::File(path)),
+            Some(EntryKind::Symlink) if links < LINKS => {
+                links += 1;
+                let to = repository.blob_at_commit(commit, &name)?;
+                let to = to.and_then(|to| String::from_utf8(to).ok());
+                let Some(to) = to.filter(|to| !to.starts_with('/')) else {
+                    break;
+                };
+                at.pop();
+                due.extend(to.split('/').rev().map(str::to_owned));
+            }
+            _ => break,
+        }
     }
-    Ok(None)
+    Ok(if links > 0 { Led::Lost } else { Led::Nowhere })
 }
 
 /// The paths that `text` imports, one a line. An example in a fence is none.
@@ -313,24 +335,5 @@ fn imports(text: &str) -> impl Iterator<Item = &str> {
     (lines.into_iter().enumerate())
         .filter(move |(at, _)| !fenced.contains(at))
         .filter_map(|(_, line)| line.trim().strip_prefix('@'))
-        .filter(|path| !path.is_empty() && !path.contains(char::is_whitespace))
-}
-
-/// The path in the repository that `import` names in `directory`, `None` for
-/// one outside it.
-fn within(directory: &str, import: &str) -> Option<String> {
-    if import.starts_with(['/', '~']) {
-        return None;
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    for part in directory.split('/').chain(import.split('/')) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
+        .filter(|path| !path.starts_with(['/', '~']) && !path.contains(char::is_whitespace))
 }

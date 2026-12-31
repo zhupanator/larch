@@ -301,6 +301,19 @@ mod review_engine_searching_tests {
         assert_eq!(second[0].findings[0].number, 3);
     }
 
+    fn write_all(dir: &Path, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().expect("directory")).expect("directory");
+            fs::write(path, text).expect("written");
+        }
+    }
+
+    fn committed(dir: &Path) -> Commit {
+        git(dir, &["commit", "-q", "-m", "x"]);
+        Commit::new(&git(dir, &["rev-parse", "HEAD"])).expect("commit")
+    }
+
     /// Acceptance 5: the rule files are the base's, those of the changed
     /// directories and the imported ones included.
     #[test]
@@ -309,14 +322,9 @@ mod review_engine_searching_tests {
         let dir = folder.path();
         git(dir, &["init", "-q", "-b", "main"]);
         let commit = |files: &[(&str, &str)]| {
-            for (name, text) in files {
-                let path = dir.join(name);
-                fs::create_dir_all(path.parent().expect("directory")).expect("directory");
-                fs::write(path, text).expect("written");
-            }
+            write_all(dir, files);
             git(dir, &["add", "-A"]);
-            git(dir, &["commit", "-q", "-m", "x"]);
-            Commit::new(&git(dir, &["rev-parse", "HEAD"])).expect("commit")
+            committed(dir)
         };
         let ruleless = commit(&[("src/a.rs", "1")]);
         let base = commit(&[
@@ -341,11 +349,24 @@ mod review_engine_searching_tests {
         link("shared/deep.md", "ARCHITECTURAL_INVARIANTS.md");
         link("api/CLAUDE.md", "ARCHITECTURAL_GUIDELINES.md");
         link("../ARCHITECTURAL_GUIDELINES.md", "api/CLAUDE.md");
-        let linked = commit(&[
-            ("docs/team.md", "@style.md\n@../docs\n"),
+        // `..` goes on from where a link led, and a submodule's files aren't here.
+        link("docs/sub/deeper", "far");
+        link("../far/../near.md", "api/CONTRIBUTING.md");
+        link("vendored", "inside");
+        link("nothing", "dangling");
+        commit(&[
+            (
+                "docs/team.md",
+                "@style.md\n@../docs\n@../inside/x.md\n@../dangling\n@../dangling/x.md\n",
+            ),
+            ("docs/sub/near.md", "near"),
+            ("docs/sub/deeper/x.md", "x"),
             ("docs/deep.md", "deep"),
             ("CLAUDE.md", "```\n@web/AGENTS.md\n```\n"),
         ]);
+        let module = format!("160000,{},vendored", "1".repeat(40));
+        git(dir, &["update-index", "--add", "--cacheinfo", &module]);
+        let linked = committed(dir);
         fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
         let head = commit(&[("AGENTS.md", "new")]);
         let runner = FakeProcessRunner::default();
@@ -364,20 +385,26 @@ mod review_engine_searching_tests {
         assert_eq!(
             names,
             [
-                "ARCHITECTURAL_GUIDELINES.md",
                 "CLAUDE.md",
-                "CONTRIBUTING.md",
-                "api/CLAUDE.md",
                 "api/v1/AGENTS.md",
                 "docs/deep.md",
                 "docs/style.md",
-                "docs/team.md"
+                "docs/sub/near.md",
+                "docs/team.md",
+                "symlinks-that-lead-nowhere.md"
             ]
         );
-        for lost in [0, 2, 3] {
-            assert!(shared[lost].1.contains("to no file"));
+        assert!(shared[5].1.starts_with("@style.md"));
+        for lost in [
+            "ARCHITECTURAL_GUIDELINES.md",
+            "CONTRIBUTING.md",
+            "api/CLAUDE.md",
+            "docs/../inside/x.md",
+            "docs/../dangling",
+            "docs/../dangling/x.md",
+        ] {
+            assert!(shared[6].1.contains(&format!("- `{lost}`\n")), "{lost}");
         }
-        assert!(shared[7].1.starts_with("@style.md"));
         let found = rules(&base);
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(

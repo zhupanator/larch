@@ -364,21 +364,28 @@ impl GixRepository {
         Ok(entries.files)
     }
 
-    /// Return whether the entry of `path` at a commit is a symlink, whose blob is
-    /// the path it leads to. A directory and a path that isn't there are none.
+    /// Return what `path` is at a commit, `None` where nothing is.
     ///
     /// # Errors
     ///
     /// Returns a typed hash, missing-object, or tree-read failure.
-    pub fn is_symlink_at_commit(
+    pub fn entry_kind_at_commit(
         &self,
         commit: &ObjectId,
         path: &GitPath,
-    ) -> Result<bool, RepositoryError> {
-        match file_entry(&self.local()?, commit, path) {
-            Err(error) if error.kind() == RepositoryErrorKind::ObjectType => Ok(false),
-            entry => Ok(entry?.is_some_and(|(mode, _)| mode.is_link())),
-        }
+    ) -> Result<Option<EntryKind>, RepositoryError> {
+        let entry = tree_entry(&self.local()?, commit, path)?;
+        Ok(entry.map(|(mode, _)| {
+            if mode.is_tree() {
+                EntryKind::Directory
+            } else if mode.is_link() {
+                EntryKind::Symlink
+            } else if mode.is_commit() {
+                EntryKind::Submodule
+            } else {
+                EntryKind::File
+            }
+        }))
     }
 
     /// Return the object ID of one regular-file or symlink tree entry at a commit.
@@ -1194,8 +1201,32 @@ impl RepositoryRead for GixRepository {
     }
 }
 
+/// What a path of a commit is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryKind {
+    File,
+    /// Its blob is the path it leads to.
+    Symlink,
+    Directory,
+    /// A commit of another repository, whose files aren't in this one.
+    Submodule,
+}
+
 /// The mode and object of the regular file or symlink `path` at `commit`.
 fn file_entry(
+    repository: &gix::Repository,
+    commit: &ObjectId,
+    path: &GitPath,
+) -> Result<Option<(gix::object::tree::EntryMode, gix::ObjectId)>, RepositoryError> {
+    let entry = tree_entry(repository, commit, path)?;
+    if entry.is_some_and(|(mode, _)| !mode.is_blob_or_symlink()) {
+        return Err(error(RepositoryErrorKind::ObjectType));
+    }
+    Ok(entry)
+}
+
+/// The mode and object of `path` at `commit`.
+fn tree_entry(
     repository: &gix::Repository,
     commit: &ObjectId,
     path: &GitPath,
@@ -1215,9 +1246,6 @@ fn file_entry(
     else {
         return Ok(None);
     };
-    if !entry.mode().is_blob_or_symlink() {
-        return Err(error(RepositoryErrorKind::ObjectType));
-    }
     Ok(Some((entry.mode(), entry.object_id())))
 }
 

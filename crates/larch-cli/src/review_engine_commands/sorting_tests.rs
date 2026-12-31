@@ -350,6 +350,15 @@ mod review_engine_sorting_tests {
         }
         let why = there.sort(&nobody).expect_err("no plan");
         assert!(why.contains("about which claims"), "{why}");
+        let mut whole = Round::child(2);
+        whole.folder = there.folder;
+        fs::remove_dir_all(whole.folder.path().join("sort-1-1")).expect("only the second");
+        assert!(whole.sort(&nobody).is_err(), "today's one part isn't its");
+        there.folder = whole.folder;
+        let first = there.folder.path().join("sort-1-1");
+        fs::create_dir_all(&first).expect("directory");
+        let from = round.folder.path().join("sort-1-1").join(CONVERSATION);
+        fs::copy(from, first.join(CONVERSATION)).expect("restored");
         // The parts are those of the plan, whatever the limit is here.
         there.limit = PART_TOKENS;
         there.restored = Some((plan.clone(), None));
@@ -368,6 +377,7 @@ mod review_engine_sorting_tests {
         let mut third = Round::split(2);
         third.restored = back(&third.inventory);
         assert!(third.sort(&nobody).is_err(), "it isn't sorted");
+        assert!(!third.folder.path().join("round-1/claims.json").exists());
         third.restored = back(&sorted);
         assert_eq!(third.done(&nobody), sorted);
         for count in [0, 1] {

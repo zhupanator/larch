@@ -20,7 +20,7 @@ use larch_core::{
         claims::{Inventory, Outcome, Sorting},
         conversation::{Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
-        record::{Record as _, RecordRef, write},
+        record::{Record, RecordRef, write},
         sorting::{
             Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
             read_part,
@@ -232,12 +232,23 @@ fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String>
     if !inventory.claims.is_empty() && inventory.sorting != Sorting::Pending {
         return Err(format!("the claims of {place} were sorted"));
     }
-    if let Some(restored) = &asked.restored
-        && restored.plan.claims != RecordRef::of(inventory, &write(inventory)?)
-    {
-        return Err(format!(
-            "the sorting that came back is of other claims than those of {place}"
-        ));
+    // Before anything of it is kept here.
+    if let Some(restored) = &asked.restored {
+        let of_these = |sorted: &Inventory| {
+            let undecided = Inventory {
+                sorting: Sorting::Pending,
+                ..sorted.clone()
+            };
+            undecided == *inventory && sorted.sorting != Sorting::Pending
+        };
+        if restored.plan.claims != RecordRef::of(inventory, &write(inventory)?)
+            || !restored.sorted.is_none_or(of_these)
+        {
+            return Err(format!(
+                "the sorting that came back is of other claims than those of {place}"
+            ));
+        }
+        restored.sorted.map_or(Ok(()), Record::check)?;
     }
     hold_claims(asked)?;
     if inventory.claims.is_empty() {
@@ -247,20 +258,8 @@ fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String>
     Ok(Some((judge, freeze(asked, judge)?)))
 }
 
-/// The sorted claims that came back, held to the round's claims and to a result
-/// that is here.
+/// The sorted claims that came back, held to a result that is here.
 fn brought(asked: &Asked<'_>, restored: &Inventory) -> Result<Sorted, String> {
-    let undecided = Inventory {
-        sorting: Sorting::Pending,
-        ..restored.clone()
-    };
-    if undecided != *asked.inventory || restored.sorting == Sorting::Pending {
-        return Err(format!(
-            "the sorted claims that came back aren't those of {}",
-            asked.inventory.place
-        ));
-    }
-    restored.check()?;
     match load::<Inventory>(asked.dir, SORTED, &restored.place)? {
         Some(here) if here != *restored => Err(altered(asked)),
         _ => Ok(Sorted::Done(Box::new(restored.clone()))),
@@ -318,8 +317,12 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
             return Ok(now);
         }
     } else {
-        for (number, _) in (1..).zip(&now.parts) {
-            let of = call(&inventory.place, &party, Duty::Sort, number)?.assignment;
+        // Its parts may have been cut otherwise, but never more than one a claim.
+        let sorts = (1..).zip(&inventory.claims);
+        let mut calls: Vec<_> = sorts.map(|(number, _)| (Duty::Sort, number)).collect();
+        calls.push((Duty::Join, 1));
+        for (duty, number) in calls {
+            let of = call(&inventory.place, &party, duty, number)?.assignment;
             if (asked.conversation)(&of).join(CONVERSATION).exists() {
                 return Err(format!(
                     "a judge was asked about {of}, and nothing here says about which claims"

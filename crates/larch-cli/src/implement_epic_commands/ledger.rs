@@ -1802,6 +1802,32 @@ fn conclude_as(
     Ok((lines, terminal))
 }
 
+/// End the loop in `dir` whose epic is closed, if its last session broke off before it
+/// could hand back (#9574). One that ended otherwise stays as it is.
+///
+/// # Errors
+/// Fails on a file error, and when the ledger can't be had.
+pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
+    if !dir.join(LEDGER).exists() {
+        return Ok(());
+    }
+    let _lock = hold_ledger(pace, dir)?;
+    let mut rows = settled_ledger(dir)?;
+    let grants = Evidence::<Grant>::read(dir)?;
+    let done = SessionVerdict::Done.as_str();
+    let cut = |last: &&mut LedgerRow| matches!(last.verdict.as_str(), "-" | BROKEN);
+    let Some(last) = rows.last_mut().filter(cut) else {
+        return Ok(());
+    };
+    super::granting::end_at_loop_end(&grants, done)?;
+    done.clone_into(&mut last.verdict);
+    "the epic is closed, and the session broke off".clone_into(&mut last.why);
+    remove_file(&dir.join(TRIPWIRE))?;
+    remove_file(&dir.join(STOPPED))?;
+    remove_asked(dir)?;
+    write_atomic(&dir.join(LEDGER), &render_ledger(&rows))
+}
+
 /// Keep why the end of the session `row` stopped a loop that would go on, if
 /// it did. A `blocked` end stopped so, or any after a move, asked none of the
 /// questions of `run`, which are held back for the resumed loop.

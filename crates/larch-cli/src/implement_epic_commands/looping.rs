@@ -331,23 +331,28 @@ pub fn start_loop(
         scratch: &scratch,
         ..*site
     };
-    let (open, body) = with_forge(site.epic, async |forge, _| {
-        forge
-            .read_epic(site.epic)
-            .await
-            .map(|view| (view.open, view.body))
-            .map_err(|error| error.to_string())
+    let view = with_forge(site.epic, async |forge, _| {
+        let view = forge.read_epic(site.epic).await;
+        view.map_err(|error| error.to_string())
     })?;
+    let (open, body) = (view.open, &view.body);
     let runs = super::bindings::runs();
     // An epic of another protocol is refused before anything of it is read
     // further; one that is closed needs no larch at all, as is said below.
     let recorded = if open {
-        blocks::check_protocol(&body, &runs)?
+        blocks::check_protocol(body, &runs)?
     } else {
         None
     };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
+    if !open && let Some(lines) = super::closing::ended(site.epic, &view, &two_dir)? {
+        // What the epic came to is told, whatever becomes of its loop.
+        if let Err(why) = end_broken_off(site.epic, &two_dir, lookup, pace, stops) {
+            eprintln!("the loop of {} was not ended: {why}", site.epic);
+        }
+        return Ok(lines);
+    }
     let kept = installation::Start {
         epic: site.epic,
         root: site.root,
@@ -355,7 +360,7 @@ pub fn start_loop(
         given,
         limit,
         asap: site.asap,
-        body: &body,
+        body,
     };
     let located = ledger::locate(site.scratch, &host, site.epic).map_err(|why| {
         let own = read(&two_dir, "epic").trim() == site.epic;
@@ -375,7 +380,7 @@ pub fn start_loop(
     }
     // Every reader of the state or plan block puts the parts back.
     let body = with_forge(site.epic, async |forge, _| {
-        blocks::parts::unfold(forge, site.epic, &body).await
+        blocks::parts::unfold(forge, site.epic, body).await
     })?;
     // A loop's pin holds though the epic has no state yet: its first session
     // may have stopped before the first checkpoint.
@@ -422,6 +427,45 @@ pub fn start_loop(
         lines.insert(at.map_or(lines.len(), |at| at + 1), taken);
     }
     Ok(lines)
+}
+
+/// End the loop in `dir` whose last session closed `epic` and broke off, and let go
+/// of its lock, unless another process has it.
+///
+/// # Errors
+/// Names that process, or a file error.
+fn end_broken_off(
+    epic: &str,
+    dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    stops: &dyn Stops,
+) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    check_loop_pin(dir)?;
+    if read(dir, "epic").trim() != epic || !protocol::keeps_phases(super::check_pin(dir)?) {
+        return Err(format!("{} is not of its loop", dir.display()));
+    }
+    let processes = SystemProcesses::new();
+    let own = loop_process(lookup, &processes)?;
+    let locks = epic_locks(epic, lookup)?;
+    take_loop(
+        pace,
+        &locks,
+        &LoopStart {
+            epic,
+            dir,
+            own,
+            processes: &processes,
+            stopped: &|| stops.stopped(),
+        },
+    )?;
+    let ended = ledger::end_closed(dir, pace)
+        .and_then(|()| super::moving::keep_up(epic, dir, pace, &locks));
+    release_loop(pace, &locks, epic, own)?;
+    ended
 }
 
 /// The comments of `epic`.

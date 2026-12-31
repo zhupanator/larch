@@ -32,7 +32,7 @@ pub use public::public_body;
 /// The body blocks, in body order.
 pub const BODY_BLOCKS: [&str; 3] = ["plan", "state", "continuation"];
 /// The per-session comment names.
-pub const COMMENT_NAMES: [&str; 3] = ["timeline", "anomalies", "costs"];
+pub const COMMENT_NAMES: [&str; 4] = ["timeline", "anomalies", "costs", super::closing::DECISION];
 /// The state block's `Skill steps: none` line.
 pub const NO_SKILL_STEPS_LINE: &str = "Skill steps: none";
 

@@ -7,9 +7,10 @@ use super::{ImplementEpicCommand, Run, bindings, ledger, steps};
 use crate::implement_commands::write_atomic;
 use larch_core::implement_epic::{
     blocks::DurableState,
-    continuation, is_token,
+    closing, continuation, is_token,
     phases::{Position, Progress, Responsible},
-    protocol,
+    protocol, utc_now,
+    waiting::log_line,
 };
 use std::{fs, io::ErrorKind, path::Path};
 
@@ -110,6 +111,39 @@ pub(super) fn of_run(run: &Run) -> Result<Option<Progress>, String> {
     Progress::parse(&run.read_kept(PROGRESS)?)
         .map(Some)
         .map_err(|why| format!("{}: {why}", run.dir.join(PROGRESS).display()))
+}
+
+/// Move the epic of `run` to `to`. The next checkpoint tells the epic. The log
+/// gets a line, from which the summary has the time of each phase.
+///
+/// # Errors
+/// Refuses a move that is not legal; fails on a file error.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the session command moves the phases with the next part of #9574"
+    )
+)]
+pub(super) fn advance(run: &Run, to: Position) -> Result<(), String> {
+    let Some(progress) = of_run(run)? else {
+        return Err(format!("{} keeps no phase", run.dir.display()));
+    };
+    if progress.position == to {
+        return Ok(());
+    }
+    progress.position.may_become(to)?;
+    // The log first: a move that is told twice changes no figure.
+    run.log("-", &log_line(&utc_now(), "note", &closing::moved(to)))?;
+    let position = to;
+    run.write(
+        PROGRESS,
+        &Progress {
+            position,
+            ..progress
+        }
+        .render(),
+    )
 }
 
 /// Refuse a checkpoint that would contradict what the epic holds: another

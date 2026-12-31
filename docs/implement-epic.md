@@ -1947,6 +1947,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, and the count of new defects |
 | `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed |
 | `review-epic-check` | `epic_check::Subject` | What one of these two checks reads, frozen before its first call: the revisions, the repairs with their PRs, the findings whose conditions are judged, or the late PRs |
+| `review-epic-began` | `epic_check::Began` | The earlier rounds and checks whose claims such a check reads, kept before its first call |
 | `review-epic-result` | `grand_result::GrandResult` | What one round of an epic's review came to: the snapshot and map read, the obligations owed and examined and those that the map calls a gap, the defects confirmed and the new ones by severity, and the names of the findings |
 | `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
 | `review-choices` | `settled::Choices` | For an epic, what the driver decided on each item whose repair no two negotiators wanted, and the positions it decided on |
@@ -2056,9 +2057,10 @@ cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, n
 
 - The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
 - Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
-- The focused check of late work asks `epic-peer` alone, with the change of the late PRs and no repair to judge.
+- The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
 - What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.
-- What a check reads is on record before its first call. Asked again, in another session too, it goes on and repeats no answered call. A check of something else under the same name is refused.
+- A checker also raises a repaired defect that is there again. In the same words nobody judges it twice: the check of the repairs keeps it as a finding, and the focused check names it as serious.
+- What a check reads is on record before its first call, with the earlier rounds and checks whose claims it knows. So one of two checks that run side by side changes nothing in the other. Asked again, in another session too, it goes on and repeats no answered call. A check of something else under the same name is refused.
 - `records::Records::read` reads all rounds and checks of a review for `course`, by the names that the projects have now.
 
 Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, a failed repair or a returned defect that no finding keeps open, and figures that differ from the findings.

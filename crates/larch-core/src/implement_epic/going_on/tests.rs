@@ -525,6 +525,61 @@ mod going_on_tests {
         assert!(played.try_course().is_err());
     }
 
+    /// What was settled anew as the same defect replaces neither the condition nor
+    /// the repair of the one that failed.
+    #[test]
+    fn a_failed_repair_keeps_its_own_condition() {
+        let mut played = Played::new();
+        played.round(0, 1);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        played.verify(&["C1-R1-F1"], |_| ());
+        let was = played.findings[0].findings[0].clone();
+        let mut anew = finding(&place(2, 1), 1, Severity::Critical);
+        anew.first = Some(was.defect.clone());
+        anew.private = true;
+        let told = anew.told.as_mut().expect("told");
+        told.due.required = "some pages come".to_owned();
+        told.due.cases = vec!["the last page".to_owned()];
+        let why = "nobody can".to_owned();
+        told.repair = Repair::Open { why };
+        played.findings[1].findings[0] = anew.clone();
+        let refused = played.try_course().expect_err("another condition");
+        assert!(refused.contains("kept nowhere"), "{refused}");
+
+        anew.go_on_as(&was);
+        assert_eq!((anew.severity, anew.private), (Severity::Critical, true));
+        let told = anew.told.as_ref().expect("told");
+        assert_eq!(told.repair.text(), "read on");
+        assert_eq!(told.due.required, "every page comes");
+        assert_eq!(told.due.cases, ["an empty page", "the last page"]);
+        assert_eq!(told.due.cause.item(), Some(&anew.defect));
+        played.findings[1].findings[0] = anew;
+        assert_eq!(played.due(), [Action::Freeze { cycle: 2 }]);
+    }
+
+    /// The finding may be told, and what a checker says of its repair not.
+    #[test]
+    fn a_reason_about_security_makes_the_harm_private() {
+        for (why, private) in [
+            ("the test says so", false),
+            (
+                "anybody reads the access token without authentication",
+                true,
+            ),
+        ] {
+            let mut played = Played::new();
+            played.round(0, 1);
+            played.child("b1", &["C1-R1-F1"], StepState::Done);
+            played.verify(&["C1-R1-F1"], |it| it.conditions[0].why = why.to_owned());
+            played.ended = Some(Position {
+                phase: Phase::Resolution,
+                cycle: 1,
+                round: 1,
+            });
+            assert_eq!(played.harms()[0].private, private, "{why}");
+        }
+    }
+
     #[test]
     fn three_cycles_with_serious_findings_go_to_the_resolution() {
         let mut played = Played::new();

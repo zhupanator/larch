@@ -196,15 +196,23 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
         let mut own = own.collect::<Result<Vec<_>, _>>()?;
         let conditions = verified.iter().flat_map(|it| &it.conditions);
         let failed: Vec<_> = (conditions.filter(|it| !it.done))
-            .filter_map(|it| Some((&it.finding.project, named(&known, &it.finding)?.known_as())))
+            .filter_map(|it| Some((&it.finding.project, named(&known, &it.finding)?)))
             .collect();
         keep_open(&mut own, &known, |defect, project| {
             let again = back.get(defect).copied();
             let failed = failed
                 .iter()
-                .any(|(at, of)| *at == project && *of == defect);
+                .any(|(at, of)| *at == project && of.known_as() == defect);
             again.or_else(|| failed.then_some(false))
         });
+        // The same check can have settled something else as the same defect.
+        for (project, was) in failed {
+            let own = own.iter_mut().filter(|it| it.project == *project);
+            let own = own.flat_map(|it| &mut it.findings);
+            for one in own.filter(|it| it.known_as() == was.known_as()) {
+                one.go_on_as(was);
+            }
+        }
         all.push(Past {
             settlement,
             claims,
@@ -213,6 +221,47 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
             back,
             findings: own,
         });
+    }
+    Ok(all)
+}
+
+/// The defects of the rounds and checks `earlier` that `claims`, settled as
+/// `settlement`, repeat in the same words, each as it was settled first. Nobody
+/// judges such a repeat, so only this tells that the defect is there again.
+///
+/// # Errors
+/// As [`known`].
+pub fn repeated(
+    earlier: &[Past],
+    claims: &Inventory,
+    settlement: &Settlement,
+) -> Result<Vec<Confirmed>, String> {
+    let shown = known(earlier)?;
+    let settled: Vec<&Settlement> = earlier.iter().map(|it| &it.settlement).collect();
+    let mut again = back(claims, Some(settlement), &settled);
+    again.retain(|id, _| {
+        let mut own = settlement.items.iter();
+        !own.any(|it| it.known.as_ref() == Some(id))
+    });
+    let mut all = Vec::new();
+    for one in earlier {
+        let positions = |named: &RecordRef| named_in(&one.given, named);
+        let sources = Sources {
+            inventory: &one.claims,
+            positions: &positions,
+        };
+        for mut defect in confirmed(&one.settlement, &sources, &shown)? {
+            if defect.known {
+                continue;
+            }
+            let Some(private) = again.remove(&defect.defect) else {
+                continue;
+            };
+            let shown = shown.iter().find(|it| it.id == defect.defect);
+            defect.private |= private || shown.is_some_and(|it| it.private);
+            defect.known = true;
+            all.push(defect);
+        }
     }
     Ok(all)
 }

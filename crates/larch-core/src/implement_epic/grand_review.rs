@@ -230,6 +230,47 @@ impl Finding {
         self.first.as_ref().unwrap_or(&self.defect)
     }
 
+    /// Go on under the condition and the repair of `was`, the same defect, whose
+    /// repair failed. What was settled anew can only add cases and evidence.
+    pub fn go_on_as(&mut self, was: &Self) {
+        self.severity = self.severity.max(was.severity);
+        self.private |= was.private;
+        let (Some(new), Some(was)) = (&mut self.told, &was.told) else {
+            return;
+        };
+        let mut due = Due {
+            cause: new.due.cause.clone(),
+            severity: self.severity,
+            ..was.due.clone()
+        };
+        let cases = new.due.all_cases().iter();
+        let cases: Vec<String> = cases
+            .filter(|it| !due.all_cases().contains(it))
+            .cloned()
+            .collect();
+        if !cases.is_empty() {
+            due.cases = [due.all_cases(), &cases].concat();
+        }
+        for one in &new.due.evidence {
+            if !due.evidence.contains(one) {
+                due.evidence.push(one.clone());
+            }
+        }
+        **new = Told {
+            due,
+            ..(**was).clone()
+        };
+    }
+
+    /// Whether it is the defect of `was` under the same condition.
+    pub(super) fn goes_on_as(&self, was: &Self) -> bool {
+        let condition = |it: &Self| {
+            let due = it.told.as_ref().map(|it| it.due.clone());
+            due.map(|it| (it.failure, it.required, it.proof))
+        };
+        self.known_as() == was.known_as() && condition(self) == condition(was)
+    }
+
     fn check(&self, number: u32) -> Result<(), String> {
         let what = &self.defect;
         if self.number != number {

@@ -13,14 +13,14 @@ use super::{
         Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material, take_judgment,
     },
     keeping::Keeper,
-    local_findings::past,
+    local_findings::{Before, past, repeated},
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
     sorting::at_once,
 };
 use larch_core::{
     implement_epic::{
-        epic_check::{Confirmed, Subject, confirmed_new, verdicts},
+        epic_check::{Began, Confirmed, Subject, confirmed_new, verdicts},
         epic_snapshot::{Snapshot, map::Map},
         going_on::{LateChecked, Verified},
         grand_review::Findings,
@@ -41,6 +41,8 @@ use std::path::Path;
 
 /// What a check reads, kept before its first call.
 const SUBJECT: &str = "subject.json";
+/// Whose claims it reads, kept then too.
+const BEGAN: &str = "began.json";
 
 /// The merged result that is read, and what it is judged by.
 pub struct Merged<'a> {
@@ -70,7 +72,8 @@ pub struct Check<'a> {
 pub struct Outcome {
     /// One for each repair, in their order.
     pub verdicts: Vec<Verdict>,
-    /// The serious defects that the new claims were settled as.
+    /// The serious defects that the new claims were settled as, and the earlier ones
+    /// that a checker raised again, which are known.
     pub confirmed: Vec<Confirmed>,
 }
 
@@ -206,10 +209,10 @@ impl Merged<'_> {
         }
         let dir = self.records.dir(of.place);
         make(&dir)?;
-        let earlier = past(&self.records.before(Some(of.place))?)?;
+        let (earlier, late) = self.earlier(of.place)?;
+        let earlier = past(&earlier)?;
         let mut known: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
-        let late = self.records.late()?.into_iter().map(|(_, claims)| claims);
-        known.extend(late.filter(|it| it.place != *of.place));
+        known.extend(late);
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,
@@ -239,10 +242,39 @@ impl Merged<'_> {
             return Ok(Err(stand));
         }
         let discussion = keeper.discussion(of.place.round);
+        let settled = Discussed::again(&discussion, &sorted)?;
+        let mut confirmed = settled.confirmed()?;
+        confirmed.extend(repeated(&earlier, &sorted, &settled.is_settled()?)?);
         Ok(Ok(Outcome {
             verdicts: verdicts(of.repairs, &checked)?,
-            confirmed: Discussed::again(&discussion, &sorted)?.confirmed()?,
+            confirmed,
         }))
+    }
+
+    /// The rounds and checks before the one at `place`, and the claims of the focused
+    /// checks before it: those that were done when it began, however often it goes
+    /// on. Another check can run beside it.
+    fn earlier(&self, place: &Place) -> Result<(Vec<Before<'_>>, Vec<Inventory>), String> {
+        let mut earlier = self.records.before(Some(place))?;
+        let late = self.records.late()?.into_iter().map(|(_, claims)| claims);
+        let mut late: Vec<Inventory> = late.filter(|it| it.place != *place).collect();
+        let dir = self.records.dir(place);
+        let Some(began) = load::<Began>(&dir, BEGAN, place)? else {
+            let all = earlier.iter().map(|it| &it.claims).chain(&late);
+            let began = Began {
+                place: place.clone(),
+                earlier: all.map(|it| it.place.clone()).collect(),
+            };
+            save(&dir, BEGAN, &began)?;
+            return Ok((earlier, late));
+        };
+        earlier.retain(|it| began.reads(&it.claims.place));
+        late.retain(|it| began.reads(&it.place));
+        if earlier.len() + late.len() == began.earlier.len() {
+            Ok((earlier, late))
+        } else {
+            Err(format!("a round or check before {place} is gone"))
+        }
     }
 
     /// What each checker says.
@@ -335,7 +367,7 @@ impl Merged<'_> {
         Ok(Ok(done))
     }
 
-    /// Have the late work of `subject` checked by the generic reviewer's peer alone.
+    /// Have the late work of `subject` checked by the generic reviewer alone.
     ///
     /// # Errors
     /// As [`Self::check`].
@@ -348,7 +380,7 @@ impl Merged<'_> {
         self.hold(subject)?;
         let of = Check {
             place: &subject.place,
-            roles: &[PEER],
+            roles: &[GENERIC],
             repairs: &subject.repairs(&[])?,
             note: &subject.note(),
         };

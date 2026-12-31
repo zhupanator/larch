@@ -84,12 +84,52 @@ impl Record for Subject {
     }
 }
 
+/// The earlier rounds and checks whose claims a check reads.
+///
+/// They are kept before its first call. What finishes beside it is none of them,
+/// however often the check goes on.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Began {
+    pub place: Place,
+    pub earlier: Vec<Place>,
+}
+
+impl Record for Began {
+    const KIND: &'static str = "review-epic-began";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        distinct("an earlier place", &self.earlier)?;
+        if self.earlier.contains(&self.place) {
+            return Err(format!("{} comes before itself", self.place));
+        }
+        self.place.check()
+    }
+}
+
+impl Began {
+    /// Whether it reads the claims of `place`, whatever its epic is called now.
+    #[must_use]
+    pub fn reads(&self, place: &Place) -> bool {
+        let same = |it: &Place| it.unit == place.unit && it.round == place.round;
+        self.earlier.iter().any(same)
+    }
+}
+
 /// The name of thing `number` of a kind, for the checkers. Two projects can have
 /// one finding's defect, so that name isn't enough.
 fn cause(kind: &str, number: usize) -> Result<Cause, String> {
     ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
 }
 
+/// The one thing that a checker raises again.
+const BACK: &str = "`raised.md` also has defects that were confirmed and repaired before. When the code has one of them again, and you judge no repair of it here, raise it once more, with its place and its failure in the same words.";
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
 
@@ -197,12 +237,13 @@ impl Subject {
         if matches!(self.place.unit, Unit::Closing { .. }) {
             let _ = writeln!(
                 text,
-                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
+                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before. {BACK}",
                 self.prs.join(", ")
             );
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
+        let _ = writeln!(text, "{BACK}\n");
         for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
             let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
         }

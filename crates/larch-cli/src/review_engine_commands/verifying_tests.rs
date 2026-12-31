@@ -14,7 +14,7 @@ mod review_engine_verifying_tests {
         implement_epic::{
             epic_check::{Owed, Subject},
             epic_snapshot::map::Map,
-            going_on::{self, Action, Repaired, Verified, check_place, late_place},
+            going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
             repair_children::noted,
             table::{StateTable, Step, StepKind, StepState},
@@ -38,6 +38,10 @@ mod review_engine_verifying_tests {
 
     const EPIC: &str = "a/app#1";
     const REPAIR: &str = "a/app!12";
+    /// A new claim, its title and its text.
+    const LOCK: &str = "The lock stays\nat: a~app@main/src/a.rs:2\nA stop leaves the lock\nAssumption: none\nRepair: drop it\n";
+    /// The claim of the first round, in the same words.
+    const LOST: &str = "it is lost\nat: a~app@main/src/a.rs:1\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n";
 
     /// The one item that a request is about. That of a check names an earlier defect
     /// too.
@@ -81,8 +85,9 @@ mod review_engine_verifying_tests {
         positions(&request, &format!("## {}. as 2\n", item_of(&request)))
     }
 
-    /// A checker's answer: each repair as `done` says of its name, and `new` claims.
-    fn checks(stage: &Path, done: impl Fn(&str) -> bool, new: bool) -> Brought {
+    /// A checker's answer: each repair as `done` says of its name, and the claim
+    /// `new`, unless it is empty.
+    fn checks(stage: &Path, done: impl Fn(&str) -> bool, new: &str) -> Brought {
         let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
         let form = brief
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
@@ -99,13 +104,14 @@ mod review_engine_verifying_tests {
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
             }
         }
-        if new {
-            let _ = write!(
-                answer,
-                "## new 1. The lock stays\nat: {TREE}/src/a.rs:2\nA stop leaves the lock\nAssumption: none\nRepair: drop it\n"
-            );
+        if !new.is_empty() {
+            let _ = write!(answer, "## new 1. {new}");
         }
-        let _ = write!(answer, "new: {}\nIMPLEMENT-EPIC-ANSWER>>>", u8::from(new));
+        let _ = write!(
+            answer,
+            "new: {}\nIMPLEMENT-EPIC-ANSWER>>>",
+            u8::from(!new.is_empty())
+        );
         brought(Ran::Answered, answer)
     }
 
@@ -229,6 +235,11 @@ mod review_engine_verifying_tests {
 
         /// Verify to the end, with the driver's answers.
         fn verified(&self, says: &Says<'_>) -> Verified {
+            self.verified_by(says, &driver)
+        }
+
+        /// The same, with another driver.
+        fn verified_by(&self, says: &Says<'_>, driver: &dyn Fn(&Question) -> String) -> Verified {
             let subject = self.subject(check_place(EPIC, 1));
             for _ in 0..4 {
                 let stand = self.with(says, |merged, calls| {
@@ -237,6 +248,27 @@ mod review_engine_verifying_tests {
                         for one in all {
                             let answer = driver(one);
                             let taken = merged.answer(&subject.place, &one.name, &answer);
+                            taken.expect("answered");
+                        }
+                    }
+                    stand
+                });
+                if let Ok(done) = stand.expect("a stand") {
+                    return done;
+                }
+            }
+            panic!("it never ends");
+        }
+
+        /// Check the late work to the end, with the driver's answers.
+        fn late_to_the_end(&self, says: &Says<'_>) -> LateChecked {
+            let subject = self.late();
+            for _ in 0..4 {
+                let stand = self.with(says, |merged, calls| {
+                    let stand = merged.late(&subject, calls, &|_| Ok(()));
+                    if let Ok(Err(Stand::Asked(all))) = &stand {
+                        for one in all {
+                            let taken = merged.answer(&subject.place, &one.name, &driver(one));
                             taken.expect("answered");
                         }
                     }
@@ -286,7 +318,11 @@ mod review_engine_verifying_tests {
                 let is_peer = call.reviewer.as_str() == "epic-peer";
                 let settled = fs::read_to_string(stage.join("settled.md")).expect("settled");
                 assert!(settled.contains("## repair-1. blocking"), "{settled}");
-                checks(stage, |name| !(is_peer && name == "repair-1"), is_peer)
+                checks(
+                    stage,
+                    |name| !(is_peer && name == "repair-1"),
+                    if is_peer { LOCK } else { "" },
+                )
             }
             duty => {
                 *sorted.lock().expect("sorted") += usize::from(duty == Duty::Sort);
@@ -324,7 +360,7 @@ mod review_engine_verifying_tests {
         let says = |call: &CallId, stage: &Path| {
             assert_eq!(call.duty, Duty::Check);
             let is_peer = call.reviewer.as_str() == "epic-peer";
-            checks(stage, |name| is_peer || name != "boundary-1", false)
+            checks(stage, |name| is_peer || name != "boundary-1", "")
         };
         let done = cycle.verified(&says);
         assert!(done.conditions[0].done);
@@ -339,40 +375,130 @@ mod review_engine_verifying_tests {
         assert!(why.expect_err("another").contains("something else"));
     }
 
-    /// Acceptance 10: what landed late has a check by the peer alone, on record.
+    /// Acceptance 10: what landed late has a check by the generic reviewer alone, on
+    /// record.
     #[test]
-    fn late_work_is_checked_by_the_peer() {
+    fn late_work_is_checked_by_the_generic_reviewer() {
         let cycle = Cycle::new();
-        let subject = cycle.late();
-        let says = |call: &CallId, stage: &Path| match call.duty {
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
             Duty::Check => {
-                assert_eq!(call.reviewer.as_str(), "epic-peer");
+                assert_eq!(call.reviewer.as_str(), "epic-generic");
                 let note = fs::read_to_string(stage.join("note.md")).expect("note");
                 assert!(note.contains("a/app!13"), "{note}");
-                checks(stage, |_| panic!("nothing to judge"), true)
+                checks(stage, |_| panic!("nothing to judge"), LOCK)
             }
             _ => agrees(call, stage),
-        };
-        let mut done = None;
-        for _ in 0..4 {
-            let stand = cycle.with(&says, |merged, calls| {
-                let stand = merged.late(&subject, calls, &|_| Ok(()));
-                if let Ok(Err(Stand::Asked(all))) = &stand {
-                    for one in all {
-                        let taken = merged.answer(&subject.place, &one.name, &driver(one));
-                        taken.expect("answered");
-                    }
-                }
-                stand.expect("a stand")
-            });
-            done = stand.ok();
-        }
-        let done = done.expect("done");
+        });
         assert_eq!(done.prs, ["a/app!13"]);
         let harm = &done.harms[0];
         assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
         assert_eq!(harm.why, "a loss\nRequired: refuse it");
         assert_eq!(cycle.read().late_checked, [done]);
+    }
+
+    /// A late PR undoes a repair that held. Nobody judges the defect again, and it is
+    /// serious under its first name.
+    #[test]
+    fn a_defect_that_late_work_brings_back_is_serious() {
+        let cycle = Cycle::new();
+        let holds = |_: &CallId, stage: &Path| checks(stage, |_| true, "");
+        assert!(cycle.verified(&holds).conditions[0].done);
+        let done = cycle.late_to_the_end(&|call, stage| {
+            assert_eq!(call.duty, Duty::Check);
+            let note = fs::read_to_string(stage.join("note.md")).expect("note");
+            assert!(note.contains("raise it once more"), "{note}");
+            checks(stage, |_| true, LOST)
+        });
+        let [harm] = &done.harms[..] else {
+            panic!("{done:?}")
+        };
+        assert_eq!(harm.defect.as_str(), "C1-R1-B001");
+        assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
+        assert_eq!(harm.why, "a loss\nRequired: refuse it");
+        assert_eq!(cycle.late_to_the_end(&nobody), done);
+    }
+
+    /// Both checks raise the same, and either can end while the other waits for the
+    /// driver. Neither one notices.
+    #[test]
+    fn two_checks_side_by_side_go_on_as_they_began() {
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        };
+        for late_first in [true, false] {
+            let cycle = Cycle::new();
+            let verify = cycle.subject(check_place(EPIC, 1));
+            let late = cycle.late();
+            let tell = |_: &[Question]| Ok(());
+            let asked = if late_first {
+                cycle.with(&says, |merged, calls| {
+                    merged.late(&late, calls, &tell).map(drop)
+                })
+            } else {
+                cycle.with(&says, |merged, calls| {
+                    merged.verify(&verify, calls, &tell).map(drop)
+                })
+            };
+            assert_eq!(asked, Ok(()));
+            assert_eq!(
+                cycle.read().late_checked.len() + cycle.read().verified.len(),
+                0
+            );
+            if late_first {
+                assert_eq!(cycle.verified(&says).new.blocking, 1);
+                assert_eq!(cycle.late_to_the_end(&says).harms.len(), 1);
+            } else {
+                assert_eq!(cycle.late_to_the_end(&says).harms.len(), 1);
+                assert_eq!(cycle.verified(&says).new.blocking, 1);
+            }
+            cycle.verified(&nobody);
+            cycle.late_to_the_end(&nobody);
+        }
+    }
+
+    /// A checker rejects a repair, and says the same once more as a claim of its own.
+    /// What that is settled as replaces nothing.
+    #[test]
+    fn a_claim_settled_as_the_failed_defect_changes_no_condition() {
+        let cycle = Cycle::new();
+        let known = |request: &str| {
+            let own = wanted(request, "other").replace("refuse it", "refuse some of it");
+            let id = item_of(request);
+            let head = format!("## {id}. repair blocking\n");
+            own.replace(&head, &format!("{head}known: C1-R1-B001\n"))
+        };
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |name| name != "repair-1", LOCK),
+            Duty::Position | Duty::Discuss => {
+                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                brought(Ran::Answered, known(&request))
+            }
+            _ => agrees(call, stage),
+        };
+        let done = cycle.verified_by(&says, &|question| {
+            let request = fs::read_to_string(&question.file).expect("request");
+            if question.name == "choice" {
+                driver(question)
+            } else {
+                known(&request)
+            }
+        });
+        assert!(!done.conditions[0].done);
+        assert_eq!(done.new, New::default());
+        let read = cycle.read();
+        let [one] = &read.findings[1].findings[..] else {
+            panic!("one repair")
+        };
+        assert_eq!(one.known_as().as_str(), "C1-R1-B001");
+        let was = &read.findings[0].findings[0];
+        let (one, was) = (one.told.as_ref(), was.told.as_ref());
+        let (one, was) = (one.expect("told"), was.expect("told"));
+        assert_eq!(
+            (&one.due.required, &one.repair),
+            (&was.due.required, &was.repair)
+        );
+        assert_eq!(cycle.course(&read), [Action::Freeze { cycle: 2 }]);
     }
 
     /// A caller that lets nothing begin starts neither checker.
@@ -401,7 +527,7 @@ mod review_engine_verifying_tests {
     #[test]
     fn a_defect_that_is_back_is_a_finding_again() {
         let mut cycle = Cycle::new();
-        let holds = |_: &CallId, stage: &Path| checks(stage, |_| true, false);
+        let holds = |_: &CallId, stage: &Path| checks(stage, |_| true, "");
         assert!(cycle.verified(&holds).conditions[0].done);
         cycle.epic = cycle.epic.moved();
         let again = |_: &CallId, stage: &Path| {

@@ -36,6 +36,8 @@ pub struct Due {
     pub cases: Vec<String>,
     /// What tells a real repair from a superficial one.
     pub proof: String,
+    /// What the item was settled on. None for a job or a conflict.
+    pub evidence: Vec<Evidence>,
 }
 
 impl Due {
@@ -68,6 +70,7 @@ impl Due {
             required,
             cases: condition.cases,
             proof: condition.proof,
+            evidence: item.evidence.clone(),
         }))
     }
 
@@ -89,6 +92,7 @@ impl Due {
         filled(&what, "failure", &self.failure)?;
         filled(&what, "required result", &self.required)?;
         filled(&what, "proof of a repair", &self.proof)?;
+        check_evidence(&what, &self.evidence, false)?;
         self.cases
             .iter()
             .try_for_each(|case| filled(&what, "case", case))
@@ -105,12 +109,22 @@ impl Due {
         for (at, case) in self.all_cases().iter().enumerate() {
             let _ = writeln!(text, "case {}: {}", at + 1, inset(case));
         }
-        let _ = writeln!(text, "proof: {}\n", inset(&self.proof));
+        let _ = writeln!(text, "proof: {}", inset(&self.proof));
+        for one in &self.evidence {
+            let _ = writeln!(
+                text,
+                "settled on: {} {}: {}",
+                one.kind.word(),
+                inset(&one.reference),
+                inset(&one.shows)
+            );
+        }
+        text.push('\n');
     }
 }
 
 /// `text` with every further line set in, so that none of them is a heading.
-fn inset(text: &str) -> String {
+pub(super) fn inset(text: &str) -> String {
     text.trim().replace('\n', "\n  ")
 }
 

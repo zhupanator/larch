@@ -9,6 +9,8 @@ use crate::implement_epic::{
     forge::RunForge,
     limit::{self, LIMIT_NOTE},
     migrate::MIGRATED_PREFIX,
+    phases::is_progress_line,
+    protocol::keeps_phases,
     records::{Fault, bad_lines_fault},
     reformat::fenced_blocks,
 };
@@ -97,8 +99,8 @@ async fn read_content(
     Ok(())
 }
 
-/// The protocol a `state` block's records were written under: 2 when a line
-/// outside its fences declares it, 1 when none declares any.
+/// The protocol a `state` block's records were written under: 2 or 3 when a
+/// line outside its fences declares it, 1 when none declares any.
 ///
 /// Stricter than [`blocks::state_protocol`], which reads the first line
 /// alone: the audit reads a block only when all its declarations agree.
@@ -109,7 +111,7 @@ async fn read_content(
 pub fn recorded_protocol(text: &str) -> Result<u8, String> {
     let lines: Vec<&str> = text.lines().collect();
     let fenced = crate::text::balanced_fence_line_indices(&lines);
-    let mut protocol = 1;
+    let mut protocol = None;
     for (_, line) in lines
         .iter()
         .enumerate()
@@ -118,15 +120,21 @@ pub fn recorded_protocol(text: &str) -> Result<u8, String> {
         let Some(declared) = line.trim().strip_prefix(PROTOCOL_PREFIX).map(str::trim) else {
             continue;
         };
-        if declared != "2" {
-            return Err(format!(
-                "it declares protocol {declared}, and only `{}` is ever declared",
-                blocks::PROTOCOL_LINE
-            ));
+        let read = match declared {
+            "2" => 2,
+            "3" => 3,
+            _ => {
+                return Err(format!(
+                    "it declares protocol {declared}, and only 2 and 3 are ever declared"
+                ));
+            }
+        };
+        if protocol.is_some_and(|protocol| protocol != read) {
+            return Err("it declares protocol 2 and protocol 3".to_owned());
         }
-        protocol = 2;
+        protocol = Some(read);
     }
-    Ok(protocol)
+    Ok(protocol.unwrap_or(1))
 }
 
 /// What begins a `state` block's declaration of its protocol.
@@ -145,14 +153,15 @@ fn parse_state(text: &str) -> Result<(DurableState, Vec<String>), String> {
     let bad = lines
         .iter()
         .enumerate()
-        .filter(|(index, line)| !fenced.contains(index) && !is_state_line(line.trim()))
+        .filter(|(index, line)| !fenced.contains(index) && !is_state_line(line.trim(), protocol))
         .map(|(_, line)| (*line).to_owned())
         .collect();
     Ok((state, bad))
 }
 
-/// Whether a `state` block's writer produces `line` outside its tables.
-fn is_state_line(line: &str) -> bool {
+/// Whether a `state` block's writer of `protocol` produces `line` outside its
+/// tables.
+fn is_state_line(line: &str, protocol: u8) -> bool {
     line.is_empty()
         || line.starts_with("```")
         || line.starts_with(PROTOCOL_PREFIX)
@@ -161,5 +170,6 @@ fn is_state_line(line: &str) -> bool {
         || line.starts_with(MIGRATED_PREFIX)
         || (line.starts_with(limit::PREFIX) && limit::read_state_line(line).is_some())
         || (line.starts_with("Written by larch ") && line.ends_with('.'))
+        || (keeps_phases(protocol) && is_progress_line(line))
         || blocks::read_writer(line).is_some()
 }

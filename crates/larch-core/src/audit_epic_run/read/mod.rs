@@ -131,7 +131,8 @@ fn split_table<'a>(
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Session {
     pub key: String,
-    /// 1 or 2, by the form of its costs comment, else of its key.
+    /// 1 or 2, by the form of its costs comment, else of its key: protocol 3
+    /// records its sessions as protocol 2 does.
     pub protocol: u8,
     /// Its blocks' joined text and comment ids, by block name.
     pub blocks: Vec<(String, String, Vec<String>)>,
@@ -446,11 +447,13 @@ impl Records {
             .iter()
             .filter_map(transcripts::session_agent)
             .collect();
+        let wakes = agents::wakes(&self.sessions);
         let read: Vec<_> = self
             .sessions
             .iter()
             .map(|session| {
-                let found = find(session);
+                let mut found = find(session);
+                agents::cut(&mut found, &wakes);
                 (
                     DriverTables::read(session, &found, epics, &agents, limit),
                     AgentTables::read(session, &found),

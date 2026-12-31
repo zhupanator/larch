@@ -10,7 +10,7 @@ use super::{
         page::{Cell, Column, Page, TableRow},
         run::{Row, Run, cell},
     },
-    columns, most_first,
+    agents_in, columns, most_first,
 };
 use crate::fluff_analysis::parse_ascii_digits;
 use std::collections::BTreeMap;
@@ -163,20 +163,21 @@ impl<'a> Transcripts<'a> {
         Some(Self { run, owners })
     }
 
+    /// How many owners the rows are of.
+    fn all(&self) -> usize {
+        agents_in(self.owners.iter().map(|owner| owner.row))
+    }
+
+    /// How many owners' transcripts were read, each for every session that has
+    /// a row of its owner.
     fn read(&self) -> usize {
-        self.owners
-            .iter()
-            .filter(|owner| owner.sources.is_some())
-            .count()
+        let unread = self.owners.iter().filter(|owner| owner.sources.is_none());
+        self.all() - agents_in(unread.map(|owner| owner.row))
     }
 
     /// `<read> of <n> owners' transcripts read`.
     fn how_many(&self) -> String {
-        format!(
-            "{} of {} owners' transcripts read",
-            self.read(),
-            self.owners.len()
-        )
+        format!("{} of {} owners' transcripts read", self.read(), self.all())
     }
 
     /// Whether any transcript was read; the sentence that says why not is
@@ -189,7 +190,7 @@ impl<'a> Transcripts<'a> {
         if self.read() == 0 {
             page.text(&format!(
                 "Unknown: no owner's transcript was found on the machine that read the epic ({} owners).",
-                self.owners.len()
+                self.all()
             ));
             return false;
         }
@@ -208,11 +209,11 @@ impl<'a> Transcripts<'a> {
             .collect();
         page.summary(
             "Owners",
-            &self.owners.len().to_string(),
+            &self.all().to_string(),
             &evidence(self.run, &every),
         );
         let rests = evidence(self.run, &found);
-        page.summary("Transcripts read", &found.len().to_string(), &rests);
+        page.summary("Transcripts read", &self.read().to_string(), &rests);
         for (column, value) in sums {
             page.summary(column, value, &rests);
         }
@@ -240,12 +241,7 @@ impl<'a> Transcripts<'a> {
             .iter()
             .take(SHOWN)
             .map(|((kind, name), filled, rows)| {
-                let owners = self
-                    .owners
-                    .iter()
-                    .filter_map(|owner| owner.sources.as_ref())
-                    .filter(|sources| sources.iter().any(|row| named(row) == (*kind, *name)))
-                    .count();
+                let owners = agents_in(rows.iter().copied());
                 let mut cells = vec![
                     Cell::text(*kind),
                     Cell::code(name),

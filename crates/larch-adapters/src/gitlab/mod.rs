@@ -6,6 +6,7 @@
 //! documents, and the HTTP client never leave this module: callers see typed
 //! operations, `larch_core::gitlab` DTOs, and `GitLabError`.
 
+pub mod claim_ref;
 mod epic_forge;
 mod graphql;
 mod issue_mutation;
@@ -28,7 +29,7 @@ pub use rest::{
     GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
-pub use run_forge::{GitLabRunForge, LiftWallClock};
+pub use run_forge::{GitLabRunForge, LiftWallClock, red_main::GitLabRepair};
 
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,

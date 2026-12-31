@@ -1,19 +1,15 @@
 //! `red-main review`, `land` and `give-up`: what the owner of the claim does
 //! with its repair.
 
-use super::Sessions;
-use crate::{
-    github_service::with_github_service_policy,
-    runtime_entrypoint::run_verified_larch_with_options_in,
-};
+use super::{Place, Sessions};
+use crate::runtime_entrypoint::run_verified_larch_with_options_in;
 use clap::{Args, ValueEnum};
-use larch_adapters::github::{GitHubRepair, GitHubRunForge};
 use larch_core::{
-    ChildEnvironment, GitHubTransportPolicy, RepositoryRead as _, Revision, private_atomic_write,
+    ChildEnvironment, RepositoryRead as _, Revision, private_atomic_write,
     red_main::{
         claim::Claim,
         enter::ChangeNow,
-        land::{Agreed, LandForge as _, Landing, Own, change_own, check_change, give_up, land},
+        land::{Agreed, Landing, Own, change_own, check_change, give_up, land},
     },
     sanitize_diagnostic_line,
 };
@@ -85,33 +81,19 @@ struct Reviewed {
     agreed: bool,
 }
 
-/// Ask GitHub about one repository.
-macro_rules! ask {
-    ($project:expr, |$repair:ident| $use_it:expr) => {
-        with_github_service_policy(
-            GitHubTransportPolicy::epic(),
-            async |service, cancellation| {
-                let forge = GitHubRunForge::new(service, cancellation);
-                let $repair = &GitHubRepair::new(&forge, $project, now());
-                $use_it.await.map_err(|error| error.detail)
-            },
-        )
-        .map_err(crate::github_service::ServiceFailure::into_detail)
-    };
-}
-
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
 pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
-    let (project, _, token) = Sessions::open(arguments.repo.as_deref())?;
+    let place = Place::of(arguments.repo.as_deref())?;
+    let (_, token) = Sessions::open(&place)?;
     let own = Own {
         token: &token,
         now: now(),
         waited: 0,
     };
-    let left = ask!(&project, |repair| give_up(repair, own))?;
+    let left = place.ask(own.now, async |repair| give_up(repair, own).await)?;
     let word = if left.is_some() {
         "given-up"
     } else {
@@ -121,7 +103,8 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
 }
 
 pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
-    let (project, sessions, token) = Sessions::open(arguments.repo.as_deref())?;
+    let place = Place::of(arguments.repo.as_deref())?;
+    let (sessions, token) = Sessions::open(&place)?;
     let reviewed = sessions.reviewed(&token);
     let number = arguments.change;
     if !(reviewed.agreed && reviewed.change == number) {
@@ -136,18 +119,14 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
             now: now(),
             waited,
         };
-        let landing = ask!(&project, |repair| land(
-            repair,
-            repair,
-            own,
-            Agreed {
-                number,
-                head: &reviewed.head,
-                generation: reviewed.generation,
-            },
-            arguments.may_merge,
-            is_last
-        ));
+        let agreed = Agreed {
+            number,
+            head: &reviewed.head,
+            generation: reviewed.generation,
+        };
+        let landing = place.ask(own.now, async |repair| {
+            land(repair, repair, own, agreed, arguments.may_merge, is_last).await
+        });
         let waits = matches!(landing, Err(_) | Ok(Landing::Waiting(_)));
         if !waits || is_last {
             return landing.map(|landing| landed(&landing));
@@ -170,19 +149,17 @@ fn landed(landing: &Landing) -> String {
 
 /// Have one reviewer read the repair in this directory, which is its worktree.
 pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
-    let (project, sessions, token) = Sessions::open(arguments.repo.as_deref())?;
+    let place = Place::of(arguments.repo.as_deref())?;
+    let (sessions, token) = Sessions::open(&place)?;
     let number = arguments.change;
     let own = Own {
         token: &token,
         now: now(),
         waited: 0,
     };
-    let read = ask!(&project, |repair| async {
+    let read = place.ask(own.now, async |repair| {
         let claim = change_own(repair, own, &|_| {}).await?;
-        Ok::<_, larch_core::implement_epic::forge::Failure>((
-            claim,
-            repair.look(number, None).await?,
-        ))
+        Ok((claim, repair.look(number, None).await?))
     })?;
     let (Some(claim), look) = read else {
         return Ok("RED_MAIN_REVIEW=not-mine\n".to_owned());

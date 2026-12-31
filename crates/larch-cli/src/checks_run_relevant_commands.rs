@@ -278,7 +278,10 @@ fn run_relevant_checks_inner(
         );
     }
     log.push_str(&precommit_out);
-    record_precommit_self_edits(repo, &regular, &before_digests, canonical_tmp);
+    // A checkout of the run's own is not the one whose edits the log tells of.
+    if !repo.starts_with(canonical_tmp) {
+        record_precommit_self_edits(repo, &regular, &before_digests, canonical_tmp);
+    }
     if precommit_rc != 0 {
         return precommit_rc;
     }

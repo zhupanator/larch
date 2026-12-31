@@ -1,6 +1,6 @@
 //! GitHub for [`larch_core::red_main::enter`] (#10291).
 
-mod landing;
+pub mod landing;
 
 use super::{
     AUTHORIZATION, Conclusion, GitHubRunForge, Method, encode_path_segment, failure, job_entry,
@@ -367,20 +367,18 @@ impl RepairForge for GitHubRepair<'_> {
     fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
         Box::pin(async move {
             let (_, branch) = self.default_branch().await?;
-            checks::read(self.forge, self.project, &branch, beside).await
+            let ci_at = |commit: String, branch: String| -> RunFuture<'a, _> {
+                Box::pin(async move {
+                    let project = self.project;
+                    self.forge.default_ci(project, &commit, &branch, None).await
+                })
+            };
+            checks::read(self.forge, self.project, &branch, beside, ci_at).await
         })
     }
 
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
-        Box::pin(async move {
-            // Another provider's check has no job, and its name says enough.
-            if check.job.parse::<u64>().is_err() {
-                return Ok(None);
-            }
-            // Nor does one too large, or one that can't be read now.
-            let log = self.forge.job_log(self.project, &check.job).await;
-            Ok(log.unwrap_or_default())
-        })
+        Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {

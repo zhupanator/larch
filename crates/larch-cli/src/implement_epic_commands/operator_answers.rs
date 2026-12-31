@@ -7,7 +7,7 @@
 use super::{
     Run,
     binding::Pace,
-    check_pin,
+    check_run_of,
     granting::{put_back, read_ledger, rewrite},
     issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},
@@ -303,7 +303,7 @@ pub(super) fn published(run: &Run) -> Result<(), String> {
 /// # Errors
 /// As [`published`].
 pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
-    for path in runs.iter().filter(|path| check_pin(path).is_ok()) {
+    for path in runs.iter().filter(|run| check_run_of(dir, run).is_ok()) {
         finish_publishing(dir, &Run { dir: path.clone() }, body)?;
     }
     Ok(())
@@ -545,7 +545,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                     dir.display()
                 )
             })?;
-            check_pin(&run)?;
+            check_run_of(dir, &run)?;
             let row = questions(Some(&run))
                 .into_iter()
                 .find(|row| row.reference == reference)

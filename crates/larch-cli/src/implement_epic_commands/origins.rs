@@ -9,7 +9,7 @@
 use super::{
     InboxArgs, LoopReportArgs, LoopWordArgs, Outcome, Run, Verb,
     binding::Pace,
-    check_pin,
+    check_run_of,
     fixing::{attempt_brief, outstanding},
     granting::{protocol_two, read_ledger},
     ledger::{RUN_TSV, ledger, questions, read_pairs, session_run},
@@ -160,7 +160,7 @@ fn running(dir: &Path) -> Result<Option<PathBuf>, String> {
             session_run(dir, None, epic.trim(), last.session, &last.id)
         })?;
     if let Some(run) = &run {
-        check_pin(run)?;
+        check_run_of(dir, run)?;
     }
     Ok(run)
 }

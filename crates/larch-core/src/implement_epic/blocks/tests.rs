@@ -273,8 +273,7 @@ mod blocks_tests {
         // An old epic's records are refused, never read as this protocol's.
         for old in [render_state(&state), format!("Protocol: 1\n{two}")] {
             let body = write_block("x\n", "state", Some(&old)).expect("write");
-            let refused =
-                crate::implement_epic::settings::protocol_1_refused("the epic's state block");
+            let refused = runs().check("the epic's state block", 1).expect_err("old");
             assert_eq!(read_state(&body, &runs()), Err(refused.clone()));
             assert_eq!(check_protocol(&body, &runs()), Err(refused));
         }

@@ -8,7 +8,7 @@ use super::{
     allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
-    check_pin,
+    check_pin, check_run_of,
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
@@ -1707,7 +1707,7 @@ fn conclude_as(
     )?;
     let own = read.as_ref().ok().map(|back| Path::new(&back.run));
     let run = session_run(dir, own, &epic, n, &id)?;
-    run.as_deref().map(check_pin).transpose()?;
+    run.iter().try_for_each(|run| check_run_of(dir, run))?;
     remove_asked(dir)?;
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {

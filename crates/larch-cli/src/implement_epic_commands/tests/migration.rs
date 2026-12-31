@@ -404,7 +404,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         for (text, why) in [
             (good, "no short head"),
             ("Plan.\n".to_owned(), "has no state block"),
-            (old, "is of protocol 1, larch 58's"),
+            (old, "is of protocol 1, and this larch"),
         ] {
             set_body(&looped, text.clone());
             let refused = answer(&looped, kind, false).err().expect("refused");

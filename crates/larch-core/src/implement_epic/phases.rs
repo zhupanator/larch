@@ -226,7 +226,14 @@ impl Progress {
                 written.responsible.answers(&self.responsible)?;
                 written.position
             }
-            None => Position::START,
+            None if self.position == Position::START => return Ok(()),
+            None => {
+                return Err(format!(
+                    "the epic begins at {}, not at {}",
+                    Position::START,
+                    self.position
+                ));
+            }
         };
         if before == self.position {
             Ok(())

@@ -6,11 +6,12 @@
 //! 2 runs. Protocol 3 can be reached from tests only: it gives protocol 2's
 //! answer until the leaf of #10465 that changes a behavior changes its answer.
 
-use super::settings::protocol_1_refused;
-
 /// The protocol that a new epic takes, and the newest that a released larch
 /// runs.
 pub const ACTIVE: u8 = 2;
+
+/// The oldest protocol that this larch runs.
+const OLDEST: u8 = 2;
 
 /// What the larch that runs can go on with.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,15 +30,32 @@ impl Runs {
     /// Names the protocol, the version of this larch and what to do.
     pub fn check(&self, what: &str, protocol: u8) -> Result<(), String> {
         let Self { newest, version } = self;
-        if protocol < 2 {
-            Err(protocol_1_refused(what))
-        } else if protocol <= *newest {
-            Ok(())
-        } else {
-            Err(format!(
-                "{what} is of protocol {protocol}, and this larch, {version}, runs none newer than {newest}: nothing was changed. Go on with it in a larch that runs protocol {protocol}"
-            ))
+        if (OLDEST..=*newest).contains(&protocol) {
+            return Ok(());
         }
+        let own = if *newest == OLDEST {
+            format!("protocol {OLDEST} alone")
+        } else {
+            format!("protocols {OLDEST} to {newest}")
+        };
+        let last = if protocol < OLDEST {
+            " (larch 61.4.0 is the last that does: docs/implement-epic.md, \"Epics run by larch 58\", says how)"
+        } else {
+            ""
+        };
+        Err(format!(
+            "{what} is of protocol {protocol}, and this larch, {version}, runs {own}: nothing was changed. Go on with it in a larch that runs protocol {protocol}{last}"
+        ))
+    }
+
+    /// What this larch says of `what`, a run or loop directory whose `protocol`
+    /// file `found` something that pins no protocol.
+    #[must_use]
+    pub fn pin_refused(&self, what: &str, found: &str) -> String {
+        format!(
+            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names, or `{OLDEST}` where it names none",
+            self.version
+        )
     }
 
     /// The one protocol that `records` name, each by what it is, where any
@@ -92,12 +110,6 @@ const fn since_two(protocol: u8) -> bool {
 #[must_use]
 pub const fn runs(protocol: u8) -> bool {
     protocol == ACTIVE
-}
-
-/// Whether it is version 58's, which no larch of today runs.
-#[must_use]
-pub const fn was_removed(protocol: u8) -> bool {
-    protocol == 1
 }
 
 /// The records' forms: tables read by column name, with every column, waiting

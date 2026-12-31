@@ -54,13 +54,12 @@ mod protocol_tests {
             assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");
         }
         assert_eq!([1, 2, 3].map(runs), [false, true, false]);
-        assert_eq!([1, 2, 3].map(was_removed), [true, false, false]);
         assert_eq!([2, 3].map(briefs), ["v2", "v2"]);
         let source = include_str!("../protocol.rs");
         let asked = source.matches("pub const fn ").count();
         assert_eq!(
             asked,
-            brought_by_two.len() + brought_by_three.len() + 3,
+            brought_by_two.len() + brought_by_three.len() + 2,
             "a question without a test"
         );
     }
@@ -75,11 +74,16 @@ mod protocol_tests {
         for (newest, protocol) in [(2, 2), (3, 2), (3, 3)] {
             assert_eq!(runs(newest).check("it", protocol), Ok(()));
         }
-        let old = runs(3).check("it", 1).expect_err("version 58's");
-        assert_eq!(old, protocol_1_refused("it"));
-        let newer = runs(2).check("it", 3).expect_err("newer");
-        for part in ["it is of protocol 3", "1.2.3", "Go on with it in a larch"] {
-            assert!(newer.contains(part), "{newer}");
+        // One refusal, whichever protocol it is of.
+        for (newest, protocol, more) in [(3, 1, "larch 61.4.0 is the last"), (3, 4, ""), (2, 3, "")]
+        {
+            let refused = runs(newest).check("it", protocol).expect_err("refused");
+            let own = ["protocol 2 alone", "protocols 2 to 3"][usize::from(newest == 3)];
+            let start = format!(
+                "it is of protocol {protocol}, and this larch, 1.2.3, runs {own}: nothing was changed. Go on with it in a larch that runs protocol {protocol}"
+            );
+            assert!(refused.starts_with(&start), "{refused}");
+            assert!(refused.contains(more), "{refused}");
         }
         let agreed = |records: &[(&str, Option<u8>)]| runs(3).agreed(records);
         assert_eq!(agreed(&[("a", None), ("b", None)]), Ok(None));

@@ -367,15 +367,15 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         files
     }
 
-    /// #9212 acceptance 3: `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused with
-    /// the removal message, writing no loop directory.
+    /// #9212 acceptance 3: `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused like
+    /// every other value than `2`, writing no loop directory.
     #[test]
     fn the_setting_one_is_refused_as_removed() {
         let kind = ForgeKind::GitHub;
         let looped = Loop::new(kind);
         assert_eq!(
             looped.start_in(&looped.scratch(), Some("1"), &[], None),
-            Err("LARCH_IMPLEMENT_EPIC_PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2".to_owned())
+            Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 2 or unset".to_owned())
         );
         assert!(!looped.old_dir().exists());
         assert!(!looped.dir().exists());

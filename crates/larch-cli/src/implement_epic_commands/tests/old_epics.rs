@@ -10,6 +10,7 @@ pub mod old_epics_tests {
     use crate::implement_epic_commands::{
         LoopRelocateArgs, MigrateArgs, Run,
         binding::Pace,
+        bindings::runs,
         check_pin,
         checkpoint::checkpoint,
         looping::{end_loop, record_answer},
@@ -22,7 +23,7 @@ pub mod old_epics_tests {
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::{Settings, protocol_1_refused},
+        settings::Settings,
         table::{StateTable, Step, StepKind, WaitingKind},
     };
     use larch_test_support::BodyEdit;
@@ -72,7 +73,7 @@ pub mod old_epics_tests {
         for _ in 0..2 {
             assert_eq!(
                 looped.start_in_scratch(),
-                Err(protocol_1_refused(what)),
+                runs().check(what, 1).map(|()| Vec::new()),
                 "{what}"
             );
         }
@@ -129,7 +130,7 @@ pub mod old_epics_tests {
 
     /// Pins that are not protocol 2's, and what the refusal says of them.
     const DAMAGED: [(Option<&str>, &str); 7] = [
-        (Some("1\n"), "holds `1`"),
+        (Some("1\n"), "is of protocol 1"),
         (Some("3\n"), "is of protocol 3"),
         (Some("x\n"), "holds `x`"),
         (Some("2\n\n"), "holds `2\\n`"),
@@ -254,21 +255,28 @@ pub mod old_epics_tests {
     /// fine: it starts, ends and cleans its own clones, and leaves that run's.
     #[test]
     fn a_damaged_run_beside_it_stops_no_loop_and_is_left() {
-        for (text, _) in DAMAGED {
+        // A sound pin first: that run's clone does go, so the others could.
+        for text in [Some("2\n")]
+            .into_iter()
+            .chain(DAMAGED.map(|(text, _)| text))
+        {
             let looped = Loop::new(ForgeKind::GitHub);
             let old = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
             let clone = old.join("steps/s1/clones/own-1");
-            fs::create_dir_all(clone.join("target")).expect("clone");
+            fs::create_dir_all(&clone).expect("clone");
             fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
             fs::write(old.join("session"), "1 20260101T000000Z\n").expect("session");
-            fs::write(clone.join("work.rs"), "mine\n").expect("work");
             fs::write(old.join("protocol"), "2\n").expect("pin");
             put_pin(&old.join("protocol"), text);
             let files = tree(&old);
             let run = done(&looped);
             let ended = looped.end_as(false).expect("loop-end");
             assert_eq!(ended[0], "done", "{text:?}");
-            assert_eq!(tree(&old), files, "{text:?}");
+            if text == Some("2\n") {
+                assert!(!clone.exists(), "{ended:?}");
+            } else {
+                assert_eq!(tree(&old), files, "{text:?}");
+            }
             assert!(!run.join("steps/s1/clones/own-1").exists(), "{ended:?}");
         }
     }
@@ -282,7 +290,6 @@ pub mod old_epics_tests {
         opened.save_table(&table).expect("table");
         let clone = run.join("steps/s1/clones/own-1");
         fs::create_dir_all(&clone).expect("clone");
-        fs::write(clone.join("work.rs"), "mine\n").expect("work");
         let summary = finished(&run);
         looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
         run
@@ -294,13 +301,13 @@ pub mod old_epics_tests {
     #[test]
     fn records_of_protocol_1_are_not_written_over() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let refused = protocol_1_refused("the epic's state block");
             for late in [false, true] {
                 let looped = Loop::new(kind);
                 let id = value(&looped.start(), "id").to_owned();
                 let run = Run {
                     dir: looped.run(1, &id),
                 };
+                let refused = runs().check("the epic's state block", 1).expect_err("old");
                 let table =
                     StateTable::new(vec![Step::new("s1", StepKind::Issue, Some("acme/app#2"))]);
                 run.save_table(&table).expect("table");

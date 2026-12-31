@@ -3,10 +3,10 @@
 //!
 //! Every function does nothing under protocol 2, which keeps no phase.
 
-use super::{Run, bindings, ledger, steps};
+use super::{ImplementEpicCommand, Run, bindings, ledger, steps};
 use crate::implement_commands::write_atomic;
 use larch_core::implement_epic::{
-    blocks::{self, DurableState},
+    blocks::DurableState,
     continuation, is_token,
     phases::{Position, Progress, Responsible},
     protocol,
@@ -155,23 +155,52 @@ pub(super) fn check_start(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-/// Note a continuation of the epic `body` whose phase contradicts the state as
-/// an anomaly, and say so. The state wins.
+/// [`check_start`] before a command that begins the work on a step, or outside
+/// steps, and would write elsewhere before the step starts.
+///
+/// # Errors
+/// As [`check_start`].
+pub(super) fn admit_work(command: &ImplementEpicCommand) -> Result<(), String> {
+    use ImplementEpicCommand as C;
+    let run = match command {
+        C::Brief(args) => &args.run,
+        C::Chore(args) | C::ReformatDo(args) => &args.run,
+        _ => return Ok(()),
+    };
+    // A path that is no run directory is left to the verb to refuse.
+    Run::open(run).map_or(Ok(()), |run| check_start(&run))
+}
+
+/// Refuse the continuation `text` when its phase contradicts the run's.
+///
+/// # Errors
+/// That refusal.
+pub(super) fn check_continuation(run: &Run, text: &str) -> Result<(), String> {
+    of_run(run)?.map_or(Ok(()), |progress| {
+        continuation::check_phase(text, progress.position)
+    })
+}
+
+/// Note `whose` continuation `text`, which the session goes on from, as an
+/// anomaly when its phase contradicts the state, and say so. The state wins.
 ///
 /// # Errors
 /// Fails on a file error.
-pub(super) fn note_contradiction(run: &Run, body: &str) -> Result<Option<String>, String> {
-    let (Some(progress), Some(text)) = (of_run(run)?, blocks::read_block(body, "continuation"))
-    else {
+pub(super) fn note_contradiction(
+    run: &Run,
+    text: &str,
+    whose: &str,
+) -> Result<Option<String>, String> {
+    let Some(progress) = of_run(run)? else {
         return Ok(None);
     };
-    let Err(why) = continuation::check_phase(&text, progress.position) else {
+    let Err(why) = continuation::check_phase(text, progress.position) else {
         return Ok(None);
     };
     let number = steps::log_anomaly(
         run,
         &format!("the continuation contradicts the state: {why}"),
-        "the epic's continuation",
+        whose,
         &format!("went on from the state: {}", progress.position),
         "-",
     )?;

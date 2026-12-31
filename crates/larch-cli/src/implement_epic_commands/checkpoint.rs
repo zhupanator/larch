@@ -197,7 +197,10 @@ fn start_run_with(
         }
         lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
         lines.push(keep_continuation(&run, &view.body)?);
-        lines.extend(progress::note_contradiction(&run, &view.body)?);
+        if let Some(text) = blocks::read_block(&view.body, "continuation") {
+            let whose = "the epic's continuation";
+            lines.extend(progress::note_contradiction(&run, &text, whose)?);
+        }
         // Written once the run is whole but for a limited run's count: a
         // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {

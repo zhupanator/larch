@@ -2626,6 +2626,7 @@ pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
     check_continuation_file(&run, &args.file, &text)?;
+    super::progress::check_continuation(&run, &text)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
 }
@@ -2677,9 +2678,7 @@ pub fn check_continuation_for(
         .collect();
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
-        if let Some(progress) = super::progress::of_run(run)? {
-            larch_core::implement_epic::continuation::check_phase(text, progress.position)?;
-        }
+        super::progress::check_continuation(run, text)?;
         held_to_run(run, &named)?;
     }
     Ok(named)

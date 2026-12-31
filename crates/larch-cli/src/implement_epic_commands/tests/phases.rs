@@ -9,12 +9,15 @@ mod phases_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Run, StartRunArgs,
+        FileArgs, ImplementEpicCommand, Run, StartRunArgs,
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, runs, set_test_var, state_dir},
+        carrying,
         checkpoint::{checkpoint_with, start_run},
-        steps::check_continuation_for,
+        dispatch,
+        steps::{check_continuation_for, continuation as continuation_verb},
     };
+    use clap::Parser as _;
     use larch_core::implement_epic::{
         blocks::{self, parts},
         forge::{Comment, ForgeKind},
@@ -112,6 +115,19 @@ mod phases_tests {
         .map(|outcome| outcome.lines)
     }
 
+    /// The command that `words` give, on `run`.
+    fn verb(words: &str, run: &Run) -> ImplementEpicCommand {
+        let dir = run.dir.to_str().expect("run");
+        let line = format!("implement-epic {words} --run {dir}");
+        Line::try_parse_from(line.split(' ')).expect("a verb").verb
+    }
+
+    /// Dispatches `words` on `run` from the installation the loop started with.
+    fn on(looped: &Loop, words: &str, run: &Run) -> Result<Vec<String>, String> {
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+        dispatch(verb(words, run)).map(|outcome| outcome.lines)
+    }
+
     fn progress(run: &Run) -> Progress {
         Progress::parse(&run.read("progress")).expect("progress")
     }
@@ -197,6 +213,11 @@ mod phases_tests {
             set_body(&looped, &three);
             looped.start();
             let both = ["of protocol 3", "of protocol 2", version.as_str()];
+            let command = || on(&looped, "checkpoint", &run);
+            command().expect("the loop and the run agree");
+            fs::write(looped.dir().join("protocol"), "2\n").expect("pin");
+            refused(&looped, &both, command);
+            fs::write(looped.dir().join("protocol"), "3\n").expect("pin");
             refused(&looped, &both, || start_run_of(&looped, 1, id, 2));
             fs::write(looped.dir().join("protocol"), "2\n").expect("pin");
             refused(&looped, &both, || looped.start_in_scratch());
@@ -215,10 +236,10 @@ mod phases_tests {
             let (first, _) = session(&looped, 1, 3);
             let begun = progress(&first);
             assert_eq!(begun.position, Position::START);
-            // Twice what a comment holds, in lines that each fit one.
-            let long = "n".repeat(parts::limit(kind).0 / 10);
+            // Twice what a description holds, in lines that each fit a comment.
+            let long = "n".repeat(40_000);
             let mut whole = table(kind, 3, &long);
-            for n in 2..=20 {
+            for n in 2..=2 * parts::limit(kind).0 / long.len() {
                 let mut step = whole.steps[0].clone();
                 step.name = format!("s{n}");
                 step.issue = Some(format!("{}#{}", names(kind).app, n + 1));
@@ -281,10 +302,27 @@ mod phases_tests {
             larch_runs(protocol);
             let (run, _) = session(&looped, 1, protocol);
             run.save_table(&table(kind, protocol, "")).expect("table");
-            let start = || super::super::super::progress::check_start(&run);
-            assert_eq!(start().is_err(), waits);
+            let on_s1 = |words: &str| on(&looped, words, &run);
+            let held = |words: &str| {
+                on_s1(words).is_err_and(|why| why.contains("run `checkpoint` before"))
+            };
+            let verbs = [
+                "step start s1",
+                "brief --step s1 --role owner --template owner.md",
+                "chore --step s1",
+                "reformat-do --step s1",
+            ];
+            if waits {
+                for words in verbs {
+                    refused(&looped, &["run `checkpoint` before"], || on_s1(words));
+                }
+                assert_eq!(run.table().expect("table").steps[0].state, StepState::Todo);
+                assert!(!run.dir.join("steps/s1").exists());
+            }
             checkpoint(&looped, &run).expect("checkpoint");
-            assert_eq!(start(), Ok(()));
+            for words in verbs {
+                assert!(!held(words), "{words}");
+            }
         }
     }
 
@@ -325,18 +363,35 @@ mod phases_tests {
                 .contains("closing cycle 1 round 1")
         );
         assert_eq!(progress(&next).position, Position::START);
+
+        // A continuation given in the place of the epic's.
+        let given = looped.world.scratch().join("given.md");
+        let file = FileArgs {
+            run: next.dir.clone(),
+            file: given.clone(),
+        };
+        for (phase, agrees) in [
+            ("children cycle 0 round 0", true),
+            ("closing cycle 1 round 1", false),
+        ] {
+            fs::write(&given, continuation(&format!("Phase: {phase}"))).expect("given");
+            let lines = carrying::read(&next.dir, Some(&given)).expect("read").lines;
+            let noted = lines.iter().any(|line| line.starts_with("anomaly A2 "));
+            assert_eq!(noted, !agrees, "{lines:?}");
+            assert_eq!(continuation_verb(&file).is_ok(), agrees);
+        }
+        assert_eq!(progress(&next).position, Position::START);
     }
 
     #[derive(clap::Parser)]
     struct Line {
         #[command(subcommand)]
-        _verb: ImplementEpicCommand,
+        verb: ImplementEpicCommand,
     }
 
     /// Acceptance 5: no argument, setting or variable leads to protocol 3.
     #[test]
     fn a_user_can_not_reach_protocol_three() {
-        use clap::Parser;
         let looped = looped(ForgeKind::GitHub);
         assert_eq!(runs().newest, 2);
         for name in ["PROTOCOL", "NEWEST_PROTOCOL"] {

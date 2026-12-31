@@ -26,6 +26,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         debugging::debugged,
         dispatch,
         granting::{end_all_from, give, give_from},
+        ledger::end_closed,
         looping::{end, record_answer, record_answer_from},
         origins::{read_inbox, record_report, record_word},
         refused_terminal,
@@ -1063,10 +1064,16 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             if !told {
                 agent(&looped, "b", "session 2", None, Says::Ended);
             }
-            let printed = end(told);
-            assert!(printed[0].starts_with("start\tbroken\t"), "{printed:?}");
-            let word = "ended by --ended, though session 2 has not handed back, and its agent b";
-            assert_eq!(ledger().contains(word), told, "{}", ledger());
+            // An end asked for again, and one of a closed epic, keep the word.
+            for ended in [told, false] {
+                let printed = end(ended);
+                assert!(printed[0].starts_with("start\tbroken\t"), "{printed:?}");
+                let said = ledger().contains("; ended by --ended");
+                assert_eq!(said, told, "{}", ledger());
+            }
+            end_closed(&looped.dir(), &Pace::fake(0)).expect("the closed epic's end");
+            let said = ledger().contains("the session broke off; ended by --ended");
+            assert_eq!(said, told, "{}", ledger());
         }
     }
 

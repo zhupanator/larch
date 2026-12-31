@@ -1698,6 +1698,16 @@ pub(super) fn conclude_moved(
     conclude_as(dir, &unread, pace, None, (false, None), Some((now, keep))).map(|_| ())
 }
 
+/// What the why of a session says after it when `--ended` gave its end (#10624). It is
+/// fixed: words of the records could be taken for the session's own.
+const TOLD: &str = "; ended by --ended";
+
+/// `why`, with [`TOLD`] when the end was `told`, or was by the `earlier` why.
+fn told_why(why: &str, earlier: &str, told: bool) -> String {
+    let told = told || earlier.ends_with(TOLD);
+    format!("{}{}", one_line(why), if told { TOLD } else { "" })
+}
+
 /// The lines, verdict, why and continuation of the end that a move gives a
 /// session with a valid `handback`.
 fn moved_end(
@@ -1772,11 +1782,7 @@ fn conclude_as(
                 .then(|| left().map(|left| left.line(&now.reference(), "")))
                 .transpose()?;
             keep()?;
-            let mut why = one_line(&why);
-            // The word that ended it is kept with the end it led to.
-            if let Some(open) = told.filter(|open| open.id == id) {
-                why = format!("{why}; ended by --ended, though {}", open.why);
-            }
+            let why = told_why(&why, &rows[at].why, told.is_some_and(|open| open.id == id));
             let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
         }
@@ -1862,7 +1868,8 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
     };
     super::granting::end_at_loop_end(&grants, done)?;
     done.clone_into(&mut last.verdict);
-    "the epic is closed, and the session broke off".clone_into(&mut last.why);
+    let why = "the epic is closed, and the session broke off";
+    last.why = told_why(why, &last.why, false);
     remove_file(&dir.join(TRIPWIRE))?;
     remove_file(&dir.join(STOPPED))?;
     remove_asked(dir)?;

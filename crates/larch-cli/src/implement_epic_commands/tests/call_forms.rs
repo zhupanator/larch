@@ -65,7 +65,10 @@ mod call_forms_tests {
     /// What the parser and the forms say of a call that is refused.
     fn refused(words: &[&str]) -> Vec<String> {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-        parsed(&words).map_or_else(|error| refusal(&error).expect("a refusal"), |()| beside())
+        parsed(&words).map_or_else(
+            |error| refusal(&error).expect("a refusal"),
+            |()| beside(true),
+        )
     }
 
     /// Acceptance 9: a form, its placeholders filled, is a call that the
@@ -79,7 +82,7 @@ mod call_forms_tests {
                 if let Err(error) = parsed(&words) {
                     wrong.push(format!("{form}: {error}"));
                 }
-                wrong.extend(beside());
+                wrong.extend(beside(true));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -103,7 +106,7 @@ mod call_forms_tests {
                 if let Err(error) = parsed(&call(form, true, &others)) {
                     wrong.push(format!("{form}: {error}"));
                 }
-                wrong.extend(beside());
+                wrong.extend(beside(true));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -398,10 +401,10 @@ mod call_forms_tests {
         let why = expand(&["view", "--handle", TEXT]);
         assert!(!why.contains("IGNORE"), "{why}");
         // Its handle stands for what it lacks.
-        assert_eq!(beside(), Vec::<String>::new());
+        assert_eq!(beside(true), Vec::<String>::new());
         expand(&["log", "--handle", "x"]);
         assert_eq!(
-            beside(),
+            beside(true),
             [
                 "log: missing: --phase, --text",
                 "form: implement-epic log --handle <handle> --phase <phase> --text <text>",

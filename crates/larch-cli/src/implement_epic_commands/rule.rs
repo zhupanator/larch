@@ -199,7 +199,7 @@ async fn tries(forge: &dyn RunForge, epic: &str, change: &Change<'_>) -> Result<
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         check_shared_description_write(&before, &body, DescriptionWriter::ImplementEpic)
-            .map_err(|reason| format!("the body can't be written: {reason}"))?;
+            .map_err(larch_core::implement_epic::blocks::unwritten)?;
         sent = true;
         match forge.write_epic_body(epic, &before, &body).await {
             Ok(()) => {

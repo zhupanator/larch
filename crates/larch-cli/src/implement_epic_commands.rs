@@ -2165,6 +2165,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
     }
     // Some verbs refuse with a result of their own.
     let refused = result.as_ref().map_or(true, |outcome| outcome.code == 1);
+    let said = result.is_err();
     let result = result.map_err(|why| call_forms::hide_values(&why));
     let code = emit(result.map(|mut outcome| {
         if refused {
@@ -2175,7 +2176,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
         outcome
     }));
     let beside = if refused {
-        call_forms::beside()
+        call_forms::beside(said)
     } else {
         Vec::new()
     };

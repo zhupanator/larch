@@ -582,9 +582,10 @@ pub fn refusal(error: &clap::Error) -> Option<Vec<String>> {
 }
 
 /// Beside the refusal of a verb itself, or of the call's handle: what the call
-/// lacks or has too much by the verb's own forms. The refusal has said
-/// `refused` already.
-pub fn beside() -> Vec<String> {
+/// lacks or has too much by the verb's own forms. `said`: the refusal
+/// has said `refused` on stderr already. A verb that refuses with a result of
+/// its own, on stdout, has not.
+pub fn beside(said: bool) -> Vec<String> {
     let mut words = CALL.with_borrow(Clone::clone);
     let mut handle = handles::given_step();
     // A handle that was refused stands in the call still.
@@ -614,7 +615,11 @@ pub fn beside() -> Vec<String> {
     if faults.forms.is_empty() || !faults.any() {
         return Vec::new();
     }
-    faults.lines(&verb, handle)
+    let mut lines = faults.lines(&verb, handle);
+    if !said {
+        lines[0].insert_str(0, "refused ");
+    }
+    lines
 }
 
 /// Whether `value` may be a sentence of somebody: several words, also where

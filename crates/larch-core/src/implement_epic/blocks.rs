@@ -77,6 +77,12 @@ pub fn without_blocks(body: &str) -> String {
     without_epic_proposal(&text)
 }
 
+/// Why an epic's description can't be written.
+#[must_use]
+pub fn unwritten(reason: &str) -> String {
+    format!("the body can't be written: {reason}")
+}
+
 /// Replace, insert, or (with `None`) remove one block.
 ///
 /// Every other byte of the body is kept.
@@ -106,7 +112,7 @@ pub fn write_block(body: &str, name: &str, content: Option<&str>) -> Result<Stri
         body.to_owned()
     };
     check_shared_description_write(body, &updated, DescriptionWriter::ImplementEpic)
-        .map_err(|reason| format!("the body can't be written: {reason}"))?;
+        .map_err(unwritten)?;
     Ok(updated)
 }
 

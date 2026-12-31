@@ -3499,7 +3499,7 @@ refused check-worker: missing: --step, --file; not in this call: --counts
 form: implement-epic check-worker --kind answers --run <run> --step <step> ...
 ```
 
-- **When.** A call that the parser refuses gets this in place of the parser's text, and exits 2 as before. A verb's own refusal keeps its words and its exit 1, and gets these lines after it, without a second `refused`, when the call fits no form.
+- **When.** A call that the parser refuses gets this in place of the parser's text, and exits 2 as before. A verb's own refusal keeps its words and its exit 1, and gets these lines after it when the call fits no form. The line then has no second `refused`. It keeps the word where the verb refused with a result on stdout.
 - **Which form.** A word such as `--kind answers` picks it. Without that word, every form of the verb is listed. A verb that isn't in the table gets a form made from its parser.
 - **Values** can be anybody's text, so none is repeated: an argument goes by its name. In a verb's own refusal a value of more than one word is replaced by `<name>`. A name or a path stays.
 

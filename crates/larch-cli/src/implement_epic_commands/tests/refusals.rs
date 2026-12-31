@@ -86,9 +86,23 @@ pub(in crate::implement_epic_commands::tests) mod refusals_tests {
         let words = "brief --run r --work q1 --step s1 --role review --template f";
         let words = words.split(' ').map(OsString::from).collect();
         handles::expand(words).expect("no handle");
-        let beside = beside();
+        let beside = beside(true);
         assert_eq!(beside[0], "brief: not in this call: --step");
         assert!(!beside.concat().contains("refused"), "{beside:?}");
+    }
+
+    /// A list that isn't there is a result on stdout, which doesn't say
+    /// `refused`: then the lines beside it do.
+    #[test]
+    fn the_forms_beside_a_result_say_refused() {
+        let words = "check-worker --kind answers --file f --fixed 0 --disputed 0 --later 0";
+        let words = words.split(' ').map(OsString::from).collect();
+        handles::expand(words).expect("no handle");
+        let beside = beside(false);
+        assert_eq!(
+            beside[0],
+            "refused check-worker: missing: --run, --step, --findings"
+        );
     }
 
     #[test]

@@ -465,13 +465,20 @@ mod resolution_tests {
             run.document("l1");
             assert_eq!(told(&run), ["harm L"]);
         }
-        // Nobody looked at one that was found when the check had begun.
+        // Nobody looked at one that was found when the check had begun. One that was
+        // known at the choice has to be checked.
+        let without = |run: &Run, number: u16| {
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions.truncate(1);
+            }
+            checked
+        };
+        let (run, number) = shared(true);
+        let why = run.refused(without(&run, number));
+        assert_eq!(why, "nobody checked L in acme/app");
         let (mut run, number) = shared(false);
-        let mut checked = run.check(number, true, &[]);
-        if let Event::Checked { conditions, .. } = &mut checked {
-            conditions.truncate(1);
-        }
-        run.add(checked);
+        run.add(without(&run, number));
         run.document("l1");
         assert_eq!(told(&run), ["harm L"]);
     }
@@ -494,7 +501,13 @@ mod resolution_tests {
         run.document("h1");
         run.document("l1");
         assert_eq!(told(&run), ["harm H", "harm L"]);
-        // Without a recovery the revert stays, and so what it took away.
+        // The revert stays when its harm is switched off, and so what it took away.
+        let (mut run, number) = shared(true);
+        run.add(run.check(number, true, &["R"]));
+        let number = run.choose("h1", Some(Choice::Disable));
+        run.add(run.check(number, true, &[]));
+        assert!(run.series("l1").is_over());
+        // So it does without a recovery.
         let (mut run, number) = shared(true);
         run.add(run.check(number, true, &["R"]));
         run.add(run.chose("h1", None));
@@ -553,6 +566,13 @@ mod resolution_tests {
         run.add(first);
         run.add(secret("acme/web"));
         assert!(run.refused(half(&[Means::Docs])).contains("private"));
+        let mut second = half(&[Means::Private]);
+        if let Event::Documented { writes, .. } = &mut second {
+            let mut other = write(Means::Issue);
+            other.there = Ok("another".to_owned());
+            writes.push(other);
+        }
+        assert!(run.refused(second).contains("private"));
         run.add(half(&[Means::Private]));
         assert!(run.state().account().left[0].private);
     }

@@ -145,6 +145,9 @@ pub struct Operation {
     pub outcome: Option<Outcome>,
     /// The targets that its check found still open.
     pub open: Vec<Open>,
+    /// How many of the targets there were when it was chosen. Its check can have begun
+    /// before the others came.
+    chosen: usize,
 }
 
 impl Operation {
@@ -390,7 +393,7 @@ impl Series {
     fn left_of(&self, at: usize, open: &[Open]) -> Vec<Open> {
         let one = &self.operations[at];
         let is_back = self.operations.get(at + 1).is_some_and(|next| {
-            next.choice.is_recovery() && !matches!(next.outcome, Some(Outcome::Unlanded(_)))
+            next.choice == Choice::Undo && !matches!(next.outcome, Some(Outcome::Unlanded(_)))
         });
         let has = |all: &[Open], it: &Open| all.iter().any(|one| one.key() == it.key());
         let is_left = |it: &&Open| {
@@ -487,6 +490,13 @@ impl State {
         self.take(event)?;
         self.guard();
         self.share();
+        if let Event::Judged { series, .. } = event {
+            let own = self.series.iter_mut().flatten();
+            let own = own.filter(|it| it.name == *series);
+            for one in own.filter_map(|it| it.operations.last_mut()) {
+                one.chosen = one.targets.len();
+            }
+        }
         Ok(())
     }
 
@@ -766,6 +776,7 @@ impl State {
             prs: Vec::new(),
             outcome: None,
             open: Vec::new(),
+            chosen: 0,
         });
         series.stage = Stage::Carry;
         // A change has one revert, whoever asked for it.
@@ -799,8 +810,7 @@ impl State {
         if prs.is_empty() {
             return Err(format!("the check of operation {number} is of no change"));
         }
-        let own: BTreeSet<_> = series.harm.open.iter().map(Open::key).collect();
-        let is_shared = |it: &(&ItemId, &str)| !one.choice.is_recovery() && !own.contains(it);
+        let came: BTreeSet<_> = one.targets[one.chosen..].iter().map(Open::key).collect();
         let mut owed: BTreeSet<(&ItemId, &str)> = one.targets.iter().map(Open::key).collect();
         for held in conditions {
             filled(held.defect.as_str(), "reason", &held.why)?;
@@ -812,7 +822,7 @@ impl State {
             }
         }
         // Another series can have come to share the revert after its check began.
-        let unseen: BTreeSet<_> = owed.iter().copied().filter(is_shared).collect();
+        let unseen: BTreeSet<_> = owed.intersection(&came).copied().collect();
         if let Some((defect, project)) = owed.difference(&unseen).next() {
             return Err(format!("nobody checked {defect} in {project}"));
         }
@@ -883,17 +893,19 @@ fn told_all(targets: &[Open], writes: &[Write], there: &[&Write]) -> Result<(), 
     }
     for project in projects {
         let own = writes.iter().filter(|it| it.project == project);
-        let mut means: Vec<Means> = own.map(|it| it.means).collect();
-        means.sort();
+        let mut own: Vec<&Write> = own.collect();
         let mut left = targets.iter().filter(|it| it.project == project);
         let private = left.any(|it| it.finding.private);
-        if private {
-            let before = |means: Means| {
-                let mut there = there.iter().filter(|it| it.project == project);
-                there.any(|it| it.means == means)
-            };
-            means.retain(|it| *it == Means::Private || !before(*it));
+        for one in there
+            .iter()
+            .filter(|it| private && it.means != Means::Private)
+        {
+            if let Some(at) = own.iter().position(|it| it == one) {
+                own.remove(at);
+            }
         }
+        let mut means: Vec<Means> = own.iter().map(|it| it.means).collect();
+        means.sort();
         if means != [Means::Private] && (private || means != [Means::Issue, Means::Docs]) {
             return Err(format!(
                 "in {project} a harm is told by an issue and a note in the docs or, when it is private, by its file alone, not by {means:?}"

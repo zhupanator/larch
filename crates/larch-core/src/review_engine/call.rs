@@ -24,6 +24,8 @@ pub enum Duty {
     Discuss,
     /// Check repairs.
     Check,
+    /// Confirm what the repository demands, and the owner's word for a check.
+    Confirm,
 }
 
 impl Duty {
@@ -34,7 +36,7 @@ impl Duty {
             Self::Search => Right::Propose,
             Self::Sort | Self::Join => Right::Sort,
             Self::Position | Self::Discuss => Right::Negotiate,
-            Self::Check => Right::Check,
+            Self::Check | Self::Confirm => Right::Check,
         }
     }
 }

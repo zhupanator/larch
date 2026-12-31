@@ -1295,6 +1295,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             // Its CI may start only when the lower PR has merged.
             ci_shows(&step, 'b', &[]);
             assert_eq!(judged(), 0);
+            ci_shows(
+                &step,
+                'b',
+                &[("tests", CheckState::Done(Conclusion::Failure))],
+            );
+            assert_eq!(judged(), 4);
             assert_eq!(lost(&step.pr), Ok(None));
             ci_shows(&step, 'b', &[("tests", CheckState::Running)]);
             let why = lost(&upper).expect_err("it has yet to end");

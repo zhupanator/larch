@@ -272,11 +272,15 @@ async fn not_green(
         let at = (now.prs.iter().position(|pr| pr == of))
             .ok_or_else(|| format!("{of} isn't among the step's PRs"))?;
         let head = &now.heads[at];
-        let has_merged = |pr| {
-            let change = now.changes.get(pr);
-            change.is_some_and(|it| it.state == ChangeState::Merged)
-        };
-        let merged = has_merged(of);
+        let change = now.changes.get(of);
+        let merged = change.is_some_and(|it| it.state == ChangeState::Merged);
+        let on_another = change.is_some_and(|it| {
+            (now.changes.values()).any(|lower| {
+                lower.state != ChangeState::Merged
+                    && lower.source_project.as_deref() == project_of(of)
+                    && lower.branch == it.base
+            })
+        });
         if landing.is_some_and(|pr| pr != of) && !merged {
             continue;
         }
@@ -293,8 +297,8 @@ async fn not_green(
             .iter()
             .partition(|it| it.name == *by || it.label() == *by);
         // A job that waits for another may show only when that one has ended, and one of a
-        // PR on another only when that one has merged.
-        let may_come = others.iter().any(moves) || !now.prs[..at].iter().all(has_merged);
+        // PR on another of the step only when that one has merged.
+        let may_come = on_another || others.iter().any(moves);
         if named.iter().any(moves) || named.is_empty() && may_come {
             if merged || landing.is_some() {
                 return Err(format!("the CI check `{by}` has yet to end at {head}"));

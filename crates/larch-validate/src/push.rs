@@ -35,6 +35,8 @@ for one in "$@"; do
         && diff -rq "$from/$one" "$one" > /dev/null || exit 1
 done"#;
 
+/// Where the push-check of a clone has its lock, its marks and its logs.
+pub const DIRECTORY: &str = "target/validate/push";
 /// How long the end of an older run may take.
 const HANDS_OVER: Duration = Duration::from_secs(60);
 
@@ -52,7 +54,7 @@ pub fn check(
 ) -> Result<(), String> {
     let git = Git::new(host, clone);
     let commit = git.head()?;
-    let directory = clone.join("target/validate/push");
+    let directory = clone.join(DIRECTORY);
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let latest = directory.join("latest");
     let mine = format!("{commit} {}", std::process::id());
@@ -69,6 +71,7 @@ pub fn check(
             children::stop(host, &one.path())?;
         }
     }
+    let began = Instant::now();
     tell(&format!("checking {commit}"));
     // The look comes first, since the other parts keep the processors busy too.
     let changed = git.changed_by(&commit)?;
@@ -91,8 +94,8 @@ pub fn check(
     let ends = AtomicBool::new(false);
     let wanted = || wanted() && !ends.load(Ordering::Relaxed);
     let limit = compile::limit(clone);
-    let parts = Parts::new(host, (&tree, clone), &directory, &wanted, limit);
-    let (faults, is_quick) = faults(&parts, state, plan, &ends);
+    let parts = Parts::new(host, (&tree, clone), &directory, &wanted, (began, limit));
+    let (faults, is_quick) = faults(&parts, state, &commit, plan, &ends);
     let names = faults.iter().filter_map(|fault| fault.lines().next());
     let names = names.collect::<Vec<_>>().join(", ");
     let ended = if is_latest() {
@@ -149,6 +152,7 @@ fn alone(
 fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     parts: &Parts<'_, H, W>,
     state: &Path,
+    commit: &str,
     plan: Option<compile::Plan>,
     ends: &AtomicBool,
 ) -> (Vec<String>, bool) {
@@ -158,7 +162,7 @@ fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
         && larch(parts, state).is_none_or(|(_, _, same)| !same);
     let (mut faults, mut scanned) = std::thread::scope(|scope| {
         scope.spawn(|| {
-            if let Ok(Some(behind)) = Git::new(parts.host, parts.clone).behind() {
+            if let Ok(Some(behind)) = Git::new(parts.host, parts.clone).behind(commit) {
                 tell(&behind);
             }
         });
@@ -237,9 +241,8 @@ impl<'a, H: Host, W: Fn() -> bool> Parts<'a, H, W> {
         (root, clone): (&'a Path, &'a Path),
         directory: &'a Path,
         wanted: &'a W,
-        limit: Duration,
+        (began, limit): (Instant, Duration),
     ) -> Self {
-        let began = Instant::now();
         Self {
             host,
             root,
@@ -395,7 +398,7 @@ impl<'a, H: Host, W: Fn() -> bool> Parts<'a, H, W> {
     /// The same, closed off from the logins, as the steps of a validation.
     fn closed(&self, step: &Step, is_fault: fn(Option<i32>, &str) -> bool) -> Ended {
         match closed(step) {
-            Ok(step) => self.run(&step, Instant::now() + LIMIT, is_fault),
+            Ok(step) => self.run(&step, self.end.min(Instant::now() + LIMIT), is_fault),
             Err(why) => {
                 tell(&format!("{} left out: {why}", step.name));
                 Ended::default()
@@ -618,7 +621,7 @@ mod tests {
 
     fn larch_of(host: &Machine, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
         larch(
-            &Parts::new(host, (root, root), root, &|| true, LIMIT),
+            &Parts::new(host, (root, root), root, &|| true, (Instant::now(), LIMIT)),
             state,
         )
     }
@@ -706,7 +709,7 @@ mod tests {
         };
         let home = tempfile::tempdir().expect("home");
         let at = (home.path(), home.path());
-        let parts = Parts::new(&host, at, home.path(), &|| true, LIMIT);
+        let parts = Parts::new(&host, at, home.path(), &|| true, (Instant::now(), LIMIT));
         // The second test fails since the program that it has started is stopped.
         let faults = |first: &str| {
             let script = format!(

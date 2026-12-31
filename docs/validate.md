@@ -93,7 +93,7 @@ What it leaves out or doesn't finish is no reason to wait. It scans for no secre
   the rules and version of main puts it there. It goes before the others, since macOS checks each
   new program at its first start. `make rust-check` and the commit hook drive Clippy with it
   too, where it fits.
-  If there is none, it builds larch after the tests, when the Mac has room. Without room the
+  If there is none, it builds larch after the tests, when the Mac has room and nothing has failed. Else the
   findings of one with other rules are advice, and the end says that the rules were not checked.
 - **Main**: how many commits main is ahead, and whether they change the same crates. Then
   merge main first, since CI checks what comes of both. This is no fault.

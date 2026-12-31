@@ -23,7 +23,8 @@ use std::time::Duration;
 use crate::checks::BUILD;
 use crate::git::Git;
 use crate::host::Host;
-use crate::queue::{Queue, Request, write_whole};
+use crate::push;
+use crate::queue::{Queue, Request, try_lock, write_whole};
 
 /// Beside `requests/`.
 const TREES: &str = "trees";
@@ -455,7 +456,8 @@ fn discard(folder: &Path) -> Result<(), String> {
     remove(folder)
 }
 
-/// Remove the folder of `clone`, unless a validation of the clone is under way or waits.
+/// Remove the folder of `clone`, unless a validation of the clone is under way or waits, or
+/// a push-check runs.
 /// The caller has the turn.
 pub fn remove_of(queue: &Queue, clone: &Path) -> Result<bool, String> {
     let folder = folder(&queue.root, clone);
@@ -473,6 +475,13 @@ pub fn remove_of(queue: &Queue, clone: &Path) -> Result<bool, String> {
         }
         if queue.has_live_of(clone)? {
             return Err("a validation of this clone runs or waits".to_owned());
+        }
+        let pushes = clone.join(push::DIRECTORY);
+        let pushes = is_directory(&pushes)
+            .then(|| try_lock(&pushes.join("lock")))
+            .transpose()?;
+        if matches!(pushes, Some(None)) {
+            return Err("a push-check of this clone runs".to_owned());
         }
         fs::rename(&folder, &gone).map_err(|error| told(&folder, &error))?;
     }
@@ -653,6 +662,14 @@ mod tests {
             prepare(&run(&scene.clone, &["rev-parse", "HEAD"])),
             "an edit"
         );
+
+        let marks = scene.clone.join(push::DIRECTORY);
+        fs::create_dir_all(&marks).expect("directory");
+        let runs = try_lock(&marks.join("lock")).expect("a lock");
+        assert!(remove_of(&scene.queue, &scene.clone).is_err() && tree.exists());
+        drop(runs);
+        assert_eq!(remove_of(&scene.queue, &scene.clone), Ok(true));
+        assert!(!tree.exists());
     }
 
     #[test]

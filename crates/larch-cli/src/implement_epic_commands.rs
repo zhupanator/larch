@@ -28,6 +28,7 @@ mod closing;
 mod cost_table;
 mod debugging;
 mod deciding;
+mod epic_driver;
 mod epic_snapshot;
 pub mod evidence_gate;
 mod finding;
@@ -83,13 +84,6 @@ mod red_round;
 mod relocating;
 mod remainders;
 mod removing;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 mod repair_children;
 mod replying;
 mod reports;
@@ -187,6 +181,25 @@ pub enum ImplementEpicCommand {
     /// as one call may, and says when to call again. The first line is
     /// `request <name>`, `wait: …` or `end: …`.
     OwnerTurn(OwnerTurnArgs),
+    /// Take or answer the questions of the epic's review (#9563). For the driver
+    /// alone, by its handle.
+    ///
+    /// Without `--answer` it prints a line `ask <name> <file>` for each question
+    /// that is open. With `--answer <name> --file <file>` it takes the answer to
+    /// one, checks it, and prints what is left. Where the host can't wake the
+    /// driver it then waits for the next request, for as long as one call may.
+    /// The first line is `request <name>`, `wait: …` or `end: …`.
+    #[command(name = "grand-turn")]
+    GrandTurn(GrandTurnArgs),
+    /// Take the present round of the epic's review as far as it goes (#9563).
+    ///
+    /// The `session` command starts it as a job, one at a time. It calls the
+    /// reviewers, keeps what the driver has to judge, posts the settled findings
+    /// and files their children. Asked again it goes on from the records. With
+    /// `--lost <launch>` it calls nobody: the named launch, whose end nobody
+    /// knows, counts as a failed attempt from then on.
+    #[command(name = "grand-review")]
+    GrandReview(GrandReviewArgs),
     /// List the call forms of a role, `owner`, `session` or `skill`, one a line
     /// (#9558). `--handle <handle>` stands for its run, step or step directory.
     Forms(call_forms::FormsArgs),
@@ -767,6 +780,33 @@ pub struct OwnerTurnArgs {
     /// know. It replaces the account of the turn before.
     #[arg(long)]
     account: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct GrandTurnArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// Whose driver answers, `@cycle-<n>`.
+    #[arg(long)]
+    step: String,
+    /// Which of the cycle's drivers answers, from 1.
+    #[arg(long)]
+    attempt: u32,
+    /// The question's name, as its `ask` line has it.
+    #[arg(long, requires = "file")]
+    answer: Option<String>,
+    /// The file with the answer.
+    #[arg(long, requires = "answer")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct GrandReviewArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// A launch whose end nobody knows, as the round named it.
+    #[arg(long)]
+    lost: Vec<String>,
 }
 
 #[derive(Args, Default)]
@@ -1618,9 +1658,12 @@ pub struct WatchArgs {
 struct Repairs {
     /// The new step's note, which names the findings.
     note: String,
-    /// Made right before the issue is, and removed by the caller once it has its
-    /// step: a creation whose reply was lost isn't made again at once.
+    /// Where it is kept that the issue is about to be made, and then which it is: a
+    /// creation whose reply was lost isn't made again at once, and a run without the
+    /// step finds the issue.
     pending: PathBuf,
+    /// The names of the findings, a line each.
+    findings: String,
     /// The private texts that the new step's directory has before the step can
     /// start, by file name.
     kept: Vec<(String, String)>,
@@ -2287,6 +2330,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
+        | C::GrandTurn(GrandTurnArgs { run, .. })
+        | C::GrandReview(GrandReviewArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2404,6 +2449,8 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
+        C::GrandTurn(args) => epic_driver::turn(&args),
+        C::GrandReview(args) => epic_driver::review(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),
@@ -2803,6 +2850,11 @@ impl Run {
     pub fn log(&self, step: &str, line: &str) -> Result<(), String> {
         let path = if step == "-" {
             self.path("log.md")
+        } else if larch_core::implement_epic::grand_driver::cycle_of(step).is_some() {
+            // It is no step, and its own records are in the loop's folder.
+            let dir = self.dir.join("steps").join(step);
+            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            dir.join("log.md")
         } else {
             self.step_dir(step)?.join("log.md")
         };

@@ -111,7 +111,7 @@ The last line has the command and the CI check on one line. It counts once the d
 
 ## Permission of `checks run`
 
-`/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.
+`/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`, and under protocol 3, which no epic can choose yet, `larch:epic-driver` too. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.
 
 The step owners and fixers of `/implement-epic` run their local checks through
 `scripts/larch.sh checks run`, which needs no entry beyond the one that permits

@@ -53,7 +53,7 @@ impl Runs {
     #[must_use]
     pub fn pin_refused(&self, what: &str, found: &str) -> String {
         format!(
-            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names, or `{OLDEST}` where it names none",
+            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names; where it names none, the one in the `protocol` file of its run or loop, or `{OLDEST}` if no record names one",
             self.version
         )
     }

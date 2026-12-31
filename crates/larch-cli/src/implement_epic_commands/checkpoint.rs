@@ -703,7 +703,9 @@ async fn compose_body(
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
-    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true) {
+    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true)
+        .and_then(|_| super::progress::check_continuation(run, &continuation))
+    {
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;

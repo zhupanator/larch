@@ -2678,7 +2678,6 @@ pub fn check_continuation_for(
         .collect();
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
-        super::progress::check_continuation(run, text)?;
         held_to_run(run, &named)?;
     }
     Ok(named)

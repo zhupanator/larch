@@ -256,10 +256,7 @@ pub mod old_epics_tests {
     #[test]
     fn a_damaged_run_beside_it_stops_no_loop_and_is_left() {
         // A sound pin first: that run's clone does go, so the others could.
-        for text in [Some("2\n")]
-            .into_iter()
-            .chain(DAMAGED.map(|(text, _)| text))
-        {
+        for text in std::iter::once(Some("2\n")).chain(DAMAGED.map(|(text, _)| text)) {
             let looped = Loop::new(ForgeKind::GitHub);
             let old = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
             let clone = old.join("steps/s1/clones/own-1");

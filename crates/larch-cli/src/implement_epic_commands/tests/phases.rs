@@ -15,7 +15,7 @@ mod phases_tests {
         carrying,
         checkpoint::{checkpoint_with, start_run},
         dispatch,
-        steps::{check_continuation_for, continuation as continuation_verb},
+        steps::continuation as continuation_verb,
     };
     use clap::Parser as _;
     use larch_core::implement_epic::{
@@ -39,9 +39,15 @@ mod phases_tests {
         set_test_var(TEST_NEWEST_PROTOCOL, &newest.to_string());
     }
 
-    /// A loop whose larch has a session brief, on an epic with one child.
+    /// A loop of larch 99.1.0, on an epic with one child.
     fn looped(kind: ForgeKind) -> Loop {
         let looped = Loop::new(kind);
+        let root = looped.root();
+        fs::create_dir_all(root.join(".claude-plugin")).expect("plugin");
+        let plugin = r#"{"name":"larch","version":"99.1.0"}"#;
+        fs::write(root.join(".claude-plugin/plugin.json"), plugin).expect("plugin.json");
+        fs::write(root.join("owner.md"), "Owner.\n").expect("template");
+        set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
         let n = names(kind);
         looped.world.forge.add_project(n.app);
         let child = format!("{}#2", n.app);
@@ -122,12 +128,6 @@ mod phases_tests {
         Line::try_parse_from(line.split(' ')).expect("a verb").verb
     }
 
-    /// Dispatches `words` on `run` from the installation the loop started with.
-    fn on(looped: &Loop, words: &str, run: &Run) -> Result<Vec<String>, String> {
-        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
-        dispatch(verb(words, run)).map(|outcome| outcome.lines)
-    }
-
     fn progress(run: &Run) -> Progress {
         Progress::parse(&run.read("progress")).expect("progress")
     }
@@ -184,10 +184,24 @@ mod phases_tests {
             let looped = looped(kind);
             larch_runs(3);
             let (run, _) = session(&looped, 1, 3);
+            let version = runs().version;
+
+            // Before the first checkpoint only the loop and its run can tell.
+            let pin = looped.dir().join("protocol");
+            fs::write(&pin, "2\n").expect("pin");
+            let ledger = || fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            let before = ledger();
+            refused(
+                &looped,
+                &["of protocol 3", "of protocol 2", &version],
+                || looped.start_in_scratch(),
+            );
+            assert_eq!(ledger(), before);
+            fs::write(&pin, "3\n").expect("pin");
+
             run.save_table(&table(kind, 3, "")).expect("table");
             checkpoint(&looped, &run).expect("checkpoint");
             let three = epic(&looped).0;
-            let version = runs().version;
 
             // The released larch runs 2.
             larch_runs(2);
@@ -213,7 +227,7 @@ mod phases_tests {
             set_body(&looped, &three);
             looped.start();
             let both = ["of protocol 3", "of protocol 2", version.as_str()];
-            let command = || on(&looped, "checkpoint", &run);
+            let command = || dispatch(verb("checkpoint", &run)).map(|outcome| outcome.lines);
             command().expect("the loop and the run agree");
             fs::write(looped.dir().join("protocol"), "2\n").expect("pin");
             refused(&looped, &both, command);
@@ -236,10 +250,12 @@ mod phases_tests {
             let (first, _) = session(&looped, 1, 3);
             let begun = progress(&first);
             assert_eq!(begun.position, Position::START);
-            // Twice what a description holds, in lines that each fit a comment.
-            let long = "n".repeat(40_000);
+            // On GitHub twice what a description holds, in lines that each fit
+            // a comment. GitLab's holds a megabyte, too much for a unit test.
+            let folds = kind == ForgeKind::GitHub;
+            let long = "n".repeat(if folds { 40_000 } else { 1 });
             let mut whole = table(kind, 3, &long);
-            for n in 2..=2 * parts::limit(kind).0 / long.len() {
+            for n in 2..=4 {
                 let mut step = whole.steps[0].clone();
                 step.name = format!("s{n}");
                 step.issue = Some(format!("{}#{}", names(kind).app, n + 1));
@@ -251,7 +267,7 @@ mod phases_tests {
             move_to(&first, REVIEW);
             checkpoint(&looped, &first).expect("the review begins");
             let (body, comments) = epic(&looped);
-            assert!(comments.iter().any(|one| parts::is_part(&one.body)));
+            assert_eq!(comments.iter().any(|one| parts::is_part(&one.body)), folds);
             let state = blocks::read_block(&body, "state").expect("state");
             assert_eq!(blocks::state_protocol(&state), Ok(3));
 
@@ -302,13 +318,18 @@ mod phases_tests {
             larch_runs(protocol);
             let (run, _) = session(&looped, 1, protocol);
             run.save_table(&table(kind, protocol, "")).expect("table");
-            let on_s1 = |words: &str| on(&looped, words, &run);
+            let on_s1 = |words: &str| dispatch(verb(words, &run)).map(|outcome| outcome.lines);
             let held = |words: &str| {
                 on_s1(words).is_err_and(|why| why.contains("run `checkpoint` before"))
             };
+            let template = looped.root().join("owner.md");
+            let brief = format!(
+                "brief --step s1 --role owner --template {}",
+                template.display()
+            );
             let verbs = [
                 "step start s1",
-                "brief --step s1 --role owner --template owner.md",
+                &brief,
                 "chore --step s1",
                 "reformat-do --step s1",
             ];
@@ -338,10 +359,6 @@ mod phases_tests {
         let (run, _) = session(&looped, 1, 3);
         run.save_table(&table(kind, 3, "")).expect("table");
         let own = continuation("Phase: children cycle 0 round 0");
-        assert_eq!(check_continuation_for(&run, &own, true), Ok(Vec::new()));
-        for bad in ["x", "Phase: closing cycle 1 round 1"] {
-            assert!(check_continuation_for(&run, &continuation(bad), true).is_err());
-        }
         run.write("continue.md", &own).expect("continuation");
         checkpoint(&looped, &run).expect("checkpoint");
         let (next, lines) = session(&looped, 2, 3);
@@ -381,6 +398,17 @@ mod phases_tests {
             assert_eq!(continuation_verb(&file).is_ok(), agrees);
         }
         assert_eq!(progress(&next).position, Position::START);
+
+        // One that lies in an earlier run starts the next session too.
+        run.write(
+            "continue.md",
+            &continuation("Phase: closing cycle 1 round 1"),
+        )
+        .expect("continuation");
+        let inside = run.dir.join("continue.md");
+        looped
+            .start_limited(&looped.scratch(), Some("2"), &[], Some(&inside), None)
+            .expect("the session can note it");
     }
 
     #[derive(clap::Parser)]

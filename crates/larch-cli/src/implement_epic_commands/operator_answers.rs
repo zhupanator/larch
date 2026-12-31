@@ -301,9 +301,10 @@ pub(super) fn published(run: &Run) -> Result<(), String> {
 /// run without a sound pin is left as it is.
 ///
 /// # Errors
-/// As [`published`].
+/// As [`published`], and refuses a run of another protocol than its loop's.
 pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
-    for path in runs.iter().filter(|run| check_run_of(dir, run).is_ok()) {
+    for path in runs.iter().filter(|run| check_pin(run).is_ok()) {
+        check_run_of(dir, path)?;
         finish_publishing(dir, &Run { dir: path.clone() }, body)?;
     }
     Ok(())

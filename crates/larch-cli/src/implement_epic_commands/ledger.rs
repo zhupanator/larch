@@ -1119,8 +1119,9 @@ fn check_files(handback: &SessionHandback, epic: &str, n: u32, id: &str) -> Resu
         dir: PathBuf::from(&handback.run),
     };
     own_run(&run.dir, epic, n, id)?;
-    check_continuation_file(&run, path, &read_file(path)?)
-        .map(drop)
+    let text = read_file(path)?;
+    check_continuation_file(&run, path, &text)
+        .and_then(|_| super::progress::check_continuation(&run, &text))
         .map_err(|why| format!("{file}: {why}"))
 }
 

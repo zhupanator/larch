@@ -554,14 +554,14 @@ mod reply_left_tests {
         assert_eq!(names, ["s3", "s4"]);
         let s4 = dir(&world, "s4");
         let printed = replying::stop_step_jobs_with(&world.run, &dirs, "the reason", |dir| {
-            if dir == s4 {
+            Ok(if dir == s4 {
                 vec![
                     ("ci-wait".to_owned(), JobStop::Stopped),
                     ("land".to_owned(), JobStop::Unanswered(4242)),
                 ]
             } else {
                 Vec::new()
-            }
+            })
         })
         .expect("sweep");
         assert_eq!(printed, ["stopped s4 ci-wait", "unanswered s4 land 4242"]);
@@ -581,5 +581,34 @@ mod reply_left_tests {
         for kind in KINDS {
             swept(kind);
         }
+    }
+
+    /// #9940: a stop that failed shows nothing of the step's jobs, so it holds
+    /// the successor back as a job left running does. The other step's stop
+    /// still tells what it did.
+    #[test]
+    fn a_stop_that_failed_is_unanswered() {
+        let world = world(ForgeKind::GitHub, Vec::new());
+        let dirs = replying::swept(&world.run, None).expect("swept");
+        let s3 = dir(&world, "s3");
+        let printed = replying::stop_step_jobs_with(&world.run, &dirs, "the reason", |dir| {
+            if dir == s3 {
+                Err("a step's stop panicked".to_owned())
+            } else {
+                Ok(vec![("ci-wait".to_owned(), JobStop::Stopped)])
+            }
+        })
+        .expect("stop");
+        assert_eq!(
+            printed,
+            [
+                "unanswered s3 unread a step's stop panicked",
+                "stopped s4 ci-wait"
+            ]
+        );
+        let why = "no hand-back";
+        let ended = replying::jobs_stopped(&world.run, "s3", &s3, "s3 own", why, printed);
+        let last = ended.expect("lines").pop().expect("a line");
+        assert!(last.starts_with("no-successor s3: "), "{last}");
     }
 }

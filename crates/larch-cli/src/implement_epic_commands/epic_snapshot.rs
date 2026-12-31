@@ -115,6 +115,8 @@ fn kept<T: Record<Id = Place>>(
         return Ok(None);
     };
     let name = path.display().to_string();
+    // A key that is there twice could hide what the first one says.
+    OrderedJson::parse_unique(&text).map_err(|error| format!("{name}: {error}"))?;
     let record: T = record::take(&name, &text).map_err(|why| why.to_string())?;
     let found = renamed(&record.id(), moves)?;
     if found == *place {

@@ -298,6 +298,7 @@ As said above.
 </details>
 ```rust
 # never delete it
+[]
 ```
 ## Never retry it
 ```run `x` or not

@@ -251,15 +251,14 @@ fn layout(lines: &[&str]) -> Vec<bool> {
     let fenced = balanced_fence_line_indices(lines);
     // It may name the language of what follows, and says no more.
     let opens = |at: usize, line: &str| {
-        !fenced.contains(&at)
-            && fenced.contains(&(at + 1))
+        fenced.contains(&(at + 1))
             && fence_marker(line.trim()).is_some_and(|(mark, _, language)| {
                 !language.contains(mark) && language.split_whitespace().count() <= 1
             })
     };
     let lines = lines.iter().enumerate();
     lines
-        .map(|(at, line)| is_bare(line) || opens(at, line))
+        .map(|(at, line)| !fenced.contains(&at) && (is_bare(line) || opens(at, line)))
         .collect()
 }
 

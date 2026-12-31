@@ -567,7 +567,26 @@ After the list.
                 .all(|it| it.status == Status::Blocked)
         );
         assert!(open.coverage.iter().any(|it| it.excluded.is_some()));
-        let why = Map::of(&snapshot, &id, Judged::open(&snapshot, &id)).expect_err("open lines");
+        // Another status alone is no answer.
+        let mut unread = Judged::open(&snapshot, &id);
+        for (status, said) in [
+            (Status::Blocked, Answer::Open),
+            (Status::NotApplicable, Answer::Open),
+            (
+                Status::NotApplicable,
+                Answer::None("it is of no project".to_owned()),
+            ),
+        ] {
+            for entry in &mut unread.ledger.obligations {
+                entry.status = status;
+                entry.read_at = said.clone();
+            }
+            let why = Map::of(&snapshot, &id, unread.clone()).expect_err("unread");
+            assert!(why.contains("entry=a-app-1-exit-1"), "{why}");
+        }
+        let mut lines = Judged::open(&snapshot, &id);
+        examine(&mut lines.ledger);
+        let why = Map::of(&snapshot, &id, lines).expect_err("open lines");
         assert!(why.contains("constraint=coverage uncovered="), "{why}");
         assert!(why.contains("a/app#1:title"), "{why}");
 
@@ -669,6 +688,9 @@ After the list.
             if let Some(name) = obligation {
                 let said = found(name.to_owned());
                 judged.about.insert(whole.id.to_string(), said);
+                // It is somewhere else too, and stays where its own obligation is.
+                let other = found("a-app-1-exit-1".to_owned());
+                judged.about.insert(named.id.to_string(), other);
             }
             Map::of(&snapshot, &id, judged)
         };
@@ -697,11 +719,7 @@ After the list.
         let open = Judged::open(&snapshot, &id_of(&snapshot)).ledger;
         let said = |at: usize| open.obligations[at].requirement.as_str();
         assert_eq!(said(0), "Refuse it unless CI is green.");
-        assert!(
-            said(1).starts_with("a/app#1:exit:2 doesn't fit"),
-            "{}",
-            said(1)
-        );
+        assert_eq!(said(1), "", "somebody has to write it");
     }
 
     /// The sources of `snapshot` as `/audit-epic` reads them.

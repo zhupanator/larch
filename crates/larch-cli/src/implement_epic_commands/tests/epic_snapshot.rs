@@ -141,6 +141,8 @@ mod epic_snapshot_tests {
             let ledger = &mut judged.ledger;
             for entry in &mut ledger.obligations {
                 entry.status = Status::NotApplicable;
+                entry.read_at = none();
+                "it is settled elsewhere".clone_into(&mut entry.reason);
             }
             let mut titles = ledger.obligations[0].clone();
             "titles".clone_into(&mut titles.id);
@@ -297,7 +299,7 @@ mod epic_snapshot_tests {
         let file = review.dir(1).join("to-judge.json");
         let words = format!("{words} {}", file.display());
         let why = epic.verb(&words).expect_err("open questions");
-        let fault = "ledger-violation constraint=coverage uncovered=";
+        let fault = "ledger-violation constraint=revision entry=";
         assert!(why.contains(fault), "{why}");
         // Whatever a judgment holds, its refusal is one short line.
         let text = fs::read_to_string(review.dir(1).join("to-judge.json")).expect("questions");
@@ -527,6 +529,19 @@ mod epic_snapshot_tests {
         assert!(why.contains("1 obligation(s) are blocked"), "{why}");
         fs::write(&judged, whole).expect("judged");
         review.epic.verb(&words).expect("a map");
+        // A damaged map can't hide it behind a second key.
+        let map = review.dir(1).join("map.json");
+        let sound = fs::read_to_string(&map).expect("map");
+        let status = "\"status\": \"not_applicable\"";
+        assert!(sound.contains(status), "{sound}");
+        let twice = format!("\"status\": \"blocked\", {status}");
+        fs::write(&map, sound.replacen(status, &twice, 1)).expect("map");
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("a key twice");
+        assert!(why.contains("status"), "{why}");
+        fs::write(&map, sound).expect("map");
         let main = first.revision(app, "main").expect("main").revision();
         let left = Left {
             place: place(&review.epic.run.epic(), 1),

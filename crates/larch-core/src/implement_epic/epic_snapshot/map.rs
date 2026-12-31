@@ -28,9 +28,6 @@ pub const AREAS: usize = 6;
 /// Changed lines that make one area: less is never divided by the program.
 const SMALL: usize = 1_000;
 
-/// What the program says of an obligation that it proposes.
-const UNREAD: &str = "nobody has examined it yet";
-
 /// How many names a refusal gives.
 const NAMED: usize = 10;
 
@@ -183,7 +180,7 @@ pub fn inventory<'a>(snapshot: &'a Snapshot, id: &str) -> Inventory<'a> {
 }
 
 /// The ledger as far as a program can tell it: an obligation for each listed
-/// criterion, which nobody has examined, and the lines that only give a text its
+/// criterion, which is refused until somebody says how it stands, and the lines that only give a text its
 /// form. The other lines are left out.
 fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
     let inventory = inventory(snapshot, id.as_str());
@@ -208,10 +205,10 @@ fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
                     id: name.clone(),
                     requirement: demanded(criterion, &inventory),
                     status: Status::Blocked,
-                    read_at: Answer::None(UNREAD.to_owned()),
+                    read_at: Answer::Open,
                     code_evidence: Answer::Open,
                     test_evidence: Answer::Open,
-                    reason: UNREAD.to_owned(),
+                    reason: String::new(),
                 });
                 name
             });
@@ -234,18 +231,18 @@ fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
     }
 }
 
-/// All that `criterion` says, in one line without its list's mark, or that
-/// somebody has to say it.
+/// All that `criterion` says, in one line without its list's mark. Without room
+/// for all of it, it is left open.
 fn demanded(criterion: &Criterion, inventory: &Inventory<'_>) -> String {
     let own = inventory.items().iter().filter(|it| criterion.has(&it.id));
     let lines: Vec<&str> = own.map(|it| it.text.trim()).collect();
     let text = lines.join(" ");
     let text = unmarked(&text).unwrap_or(&text).trim();
     if is_requirement(text) {
-        return text.to_owned();
+        text.to_owned()
+    } else {
+        String::new()
     }
-    let id = &criterion.id;
-    format!("{id} doesn't fit into one line: read it, and write here what it demands")
 }
 
 /// The name of the obligation of `criterion`: its own, as far as a name can hold
@@ -925,8 +922,12 @@ fn check_about(
 /// The area of a carried `item`: where its step changed the most. One of the epic's
 /// own review is where the first obligation is that it has to do with.
 fn home_of(snapshot: &Snapshot, item: &Carried, rows: &[Requirement], areas: &[Area]) -> usize {
-    let is_it = |row: &&Requirement| row.carried.iter().any(|it| it.item == item.id);
-    let row = rows.iter().filter(|_| item.step.is_none()).find(is_it);
+    let own = rows.iter().filter(|_| item.step.is_none());
+    let links = own.flat_map(|row| row.carried.iter().map(move |it| (row, it)));
+    let mut links: Vec<_> = links.filter(|(_, it)| it.item == item.id).collect();
+    // The obligation that the item itself names comes first.
+    links.sort_by_key(|(_, it)| it.by != By::Program);
+    let row = links.first().map(|(row, _)| row);
     let near = row.and_then(|row| areas.iter().position(|it| row.areas.contains(&it.name)));
     near.unwrap_or_else(|| busiest(snapshot, areas, |step| Some(step) == item.step.as_ref()))
 }

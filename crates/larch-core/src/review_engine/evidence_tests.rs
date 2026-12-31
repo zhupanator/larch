@@ -7,8 +7,8 @@ mod by_reviewer_tests {
         review_engine::{
             call::{CallId, Duty},
             evidence::{
-                AnswerFile, Finding, Findings, Restored, ShortId, Texts, WHOLE,
-                marker, parse_marker, parse_unit, restore, unit_name,
+                AnswerFile, Finding, Findings, Restored, ShortId, Texts, WHOLE, marker,
+                parse_marker, parse_unit, restore, unit_name,
             },
             panel::{ROLES, Setup},
             record::{read, write},

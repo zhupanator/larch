@@ -116,6 +116,10 @@ A step's reviewers are command-line calls, not agents. The step's owner runs the
 
 Protocol 3, which is inactive, names its reviewers by role, not by CLI: `child-generic`, `epic-data` and so on. Each has fixed rights: to propose, to negotiate, to check, or, for a judge, to sort. What each runs on is a row of its own. [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) lists them, their substitutes and how they are probed. Each one's files, comments and findings go by its id ([Protocol 3's evidence](implement-epic.md#protocol-3s-evidence)).
 
+### The check of repairs under protocol 3
+
+Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, by the brief `skills/shared/review/check.md`. It judges each repair against its agreed condition, and raises what the change since its last review broke as new claims. An independent judge decides those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
+
 ## Migration from legacy agent slugs
 
 The previous two archetypes `general-reviewer` and `deep-analysis-reviewer` have been replaced by the single unified `code-reviewer`. Consumers that invoked those older agent slugs directly (via `--agents` or subagent_type references in downstream docs/scripts) must switch to `larch:code-reviewer`.

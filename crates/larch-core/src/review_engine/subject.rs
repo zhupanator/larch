@@ -306,6 +306,20 @@ pub enum EvidenceKind {
     Run,
 }
 
+impl EvidenceKind {
+    pub(super) const ALL: [Self; 4] = [Self::Test, Self::Contract, Self::Code, Self::Run];
+
+    /// The word an answer names it by.
+    pub(super) const fn word(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Contract => "contract",
+            Self::Code => "code",
+            Self::Run => "run",
+        }
+    }
+}
+
 /// One piece of evidence: where it is, and what it shows. For a refutation
 /// that is the failure it refutes.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

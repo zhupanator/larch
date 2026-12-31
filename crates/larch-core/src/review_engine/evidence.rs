@@ -191,7 +191,8 @@ pub fn parse_marker(line: &str) -> Option<(Unit, AnswerFile)> {
     Some((parse_unit(unit)?, AnswerFile::parse(file)?))
 }
 
-/// What one answered search or check found.
+/// What one answered search found. A check's is
+/// [`Checked`](super::checked::Checked).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
@@ -303,8 +304,8 @@ impl Record for Findings {
 
     fn check(&self) -> Result<(), String> {
         self.call.check()?;
-        if !matches!(self.call.duty, Duty::Search | Duty::Check) {
-            return Err(format!("{} looks for nothing", self.call));
+        if self.call.duty != Duty::Search {
+            return Err(format!("{} is no search", self.call));
         }
         filled("the findings", "model", &self.setup.model)?;
         filled("the findings", "brief's version", &self.brief)?;
@@ -346,7 +347,7 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
         let Some((of, file)) = parse_marker(first) else {
             continue;
         };
-        if of != *unit || !matches!(file.duty, Duty::Search | Duty::Check) {
+        if of != *unit || file.duty != Duty::Search {
             continue;
         }
         let taken = if !accounts.contains(&comment.author.as_str()) {

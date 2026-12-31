@@ -297,7 +297,7 @@ mod call_forms_tests {
             ),
             (
                 "session --run r --started q --why x --agent a",
-                "refused session: not in this call: --why",
+                "session: not in this call: --why",
             ),
             (
                 "round --run r --step s more",

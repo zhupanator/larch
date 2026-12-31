@@ -119,6 +119,14 @@ fn commands_refuse_state_that_they_cannot_read() {
 }
 
 #[test]
+fn a_failed_panel_with_an_unreadable_count_does_not_end_the_step() {
+    let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox).canonicalize().expect("canonical design"); fs::write(root.join("plan.txt"),"# Plan\n\ndiff_lines: 1\n").expect("plan"); let count=root.join("review-round-count.txt");
+    let terminal=sandbox.path().join("terminal.sh"); script(&terminal,&format!("printf 'two\\n' >'{}'; printf '%s\\n' 'LOOP_STATUS=panel-failed' 'TALLY_PLAN_REVIEW_STATUS=panel-failed' 'AGGREGATOR_STATUS=skipped' 'DEGRADED_PANEL=1'; exit 1",count.display()));
+    let refused=run(Some(&root),"run",&["--mode","loop","--no-preview"],&[("RUN_STEP3_PLAN_REVIEW_LOOP_SH",&terminal)]);
+    assert_eq!(refused.status.code(),Some(3),"{}",out(&refused)); assert!(err(&refused).contains("review-round-count.txt"),"{}",err(&refused)); assert_eq!(text(&count),"two\n"); assert!(!root.join(".completed/step-3").exists()); assert!(!out(&refused).contains("NEXT_ACTION="),"{}",out(&refused));
+}
+
+#[test]
 fn a_loop_that_cannot_read_its_state_does_not_end_as_complete() {
     let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox).canonicalize().expect("canonical design"); fs::write(root.join("plan.txt"),"# Plan\n\ndiff_lines: 1\n").expect("plan");
     let phase=root.join(".step3-round-1.phase"); fs::write(&phase,"awaiting-continuation\n").expect("phase");

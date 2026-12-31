@@ -94,6 +94,13 @@ case "$domain:$verb" in
       printf 'FINDINGS_COUNT=0\n'
       exit 0
     fi
+    if [ "$scenario" = "zero-emit-failure" ]; then
+      : >"$findings"
+      : >"$oos"
+      printf 'REVIEWER_FILE=none\nSTATUS=OK\n' >"$(dirname "$findings")/collector-results.env"
+      printf 'FINDINGS_COUNT=0\n'
+      exit 0
+    fi
     if [ "$scenario" = "proposer-map-failure" ]; then
       printf '### FINDING_1: correctness: source: detail\n- **Concern**: missing reviewer\n' >"$findings"
     else
@@ -138,6 +145,14 @@ case "$domain:$verb" in
     if [ "$scenario" = "tally-failure" ]; then
       exit 7
     fi
+    if [ "$scenario" = "zero-emit-failure" ]; then
+      for sink in "$review_tmp" "$(dirname "$review_tmp")/session-$scenario"; do
+        : >"$sink/oos-accepted-review.md"
+        : >"$sink/accumulated-oos.md"
+      done
+      printf 'TALLY_STATUS=ok\nACCEPTED_COUNT=0\n'
+      exit 0
+    fi
     classification="$review_tmp/classification.tsv"
     printf 'FINDING_1\taccepted\n' >"$classification"
     if [ "$scenario" = "classification-write-failure" ]; then
@@ -150,7 +165,7 @@ case "$domain:$verb" in
     exit 1
     ;;
   review:emit-tally)
-    [ "$scenario" != "emit-failure" ] || exit 1
+    case "$scenario" in *emit-failure) exit 1 ;; esac
     exit 0
     ;;
   run-log:write-round|progress:note|timing:record-vendor-task)

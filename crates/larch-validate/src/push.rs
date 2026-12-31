@@ -54,9 +54,11 @@ pub fn check(
         directory: &directory,
         wanted,
     };
+    let plan = compile::plan(host, root, state);
     let faults = std::thread::scope(|scope| {
         let scan = scope.spawn(|| policy(&parts, state));
-        let compile = scope.spawn(|| compile::faults(&parts, state));
+        let compile =
+            scope.spawn(|| plan.map_or_else(Vec::new, |plan| compile::faults(&parts, &plan)));
         let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
             part.join()
                 .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
@@ -84,7 +86,8 @@ pub struct Parts<'a, H, W> {
     wanted: &'a W,
 }
 
-/// What came of a command. A pass has no faults, but so has one without a result.
+/// What came of a command. One without a result has neither passed nor a fault, and one that
+/// passed can have told of a fault.
 #[derive(Default)]
 pub struct Ended {
     pub passed: bool,
@@ -125,21 +128,32 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             has_turn: &|| Ok(true),
         }
         .all(std::slice::from_ref(step));
-        if failures.is_empty() && end.is_none() && left.is_none() {
-            tell(&format!("ok {name}"));
-            return Ended {
-                passed: true,
-                faults: Vec::new(),
-            };
-        }
+        let passed = failures.is_empty() && end.is_none() && left.is_none();
+        let code = if passed {
+            Some(0)
+        } else {
+            failures.first().and_then(|one| one.code)
+        };
         let log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
         let log = String::from_utf8_lossy(&log);
         let lines: Vec<&str> = log.trim_end().lines().collect();
-        let shown = lines[lines.len().saturating_sub(SHOWN)..].join("\n");
-        if is_fault(failures.first().and_then(|one| one.code), &log) {
+        let cut = lines.len().saturating_sub(SHOWN);
+        let mut shown = lines[cut..].join("\n");
+        if cut > 0 {
+            let log = logs.join(format!("{name}.log"));
+            shown = format!("(with {cut} earlier lines in {})\n{shown}", log.display());
+        }
+        if is_fault(code, &log) {
             return Ended {
-                passed: false,
+                passed,
                 faults: vec![format!("{name}\n{shown}")],
+            };
+        }
+        if passed {
+            tell(&format!("ok {name}"));
+            return Ended {
+                passed,
+                faults: Vec::new(),
             };
         }
         let why = match (end, left) {
@@ -174,7 +188,11 @@ fn lint<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) -> Vec<String> {
 /// 127 is a missing tool, which `make validate-tools` repairs. Above it a signal has ended a
 /// linter, but another can have found something: its line says `FAIL`.
 fn is_lint_fault(code: Option<i32>, log: &str) -> bool {
-    code.is_some_and(|code| code <= 127) || log.lines().any(|line| line.starts_with("FAIL "))
+    match code {
+        Some(0) => false,
+        Some(1..=127) => true,
+        _ => log.lines().any(|line| line.starts_with("FAIL ")),
+    }
 }
 
 /// larch's own rules. Only a larch that has them judges.

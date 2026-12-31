@@ -44,40 +44,56 @@ const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.
     echo \"$disk\" | awk 'NR == 2 { print $4 }'
     echo \"$top\" | awk '/^CPU usage/ { seen++; idle = $7 } END { if (seen == 2) print int(idle) }'";
 
+/// What a run compiles and tests, and its place on the Mac.
+pub struct Plan {
+    affected: BTreeSet<String>,
+    own: BTreeSet<String>,
+    /// What the test programs get.
+    with: Vec<String>,
+    _place: File,
+}
+
+/// Look what there is to do, and if the Mac has room for it. This is before the other parts
+/// begin, since they keep the processors busy too.
+pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Option<Plan> {
+    let plan = || {
+        let changed = Git::new(host, root).changed()?;
+        let affected = affected(&changed, &packages(root)?);
+        if affected.is_empty() {
+            return Err("no crate has changed".to_owned());
+        }
+        let marks = left_out(Tests::Mac)?;
+        let (place, threads) = room(host, root, state)?;
+        let mut with = vec!["--", "--test-threads", threads];
+        for mark in marks {
+            let program = mark.program.replace('-', "_");
+            // The others are of integration tests.
+            if program
+                .split_once('/')
+                .is_some_and(|(package, target)| package == target)
+            {
+                with.extend(["--skip", mark.test]);
+            }
+        }
+        Ok(Plan {
+            affected,
+            own: own_filters(&changed),
+            with: with.into_iter().map(ToOwned::to_owned).collect(),
+            _place: place,
+        })
+    };
+    plan()
+        .map_err(|why| tell(&format!("clippy and tests left out: {why}. CI runs them")))
+        .ok()
+}
+
 /// Everything wrong with the code, each told once with its output.
 pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     parts: &Parts<'_, H, W>,
-    state: &Path,
+    plan: &Plan,
 ) -> Vec<String> {
-    compile(parts, state).unwrap_or_else(|why| {
-        tell(&format!("clippy and tests left out: {why}. CI runs them"));
-        Vec::new()
-    })
-}
-
-fn compile<H: Host + Sync, W: Fn() -> bool + Sync>(
-    parts: &Parts<'_, H, W>,
-    state: &Path,
-) -> Result<Vec<String>, String> {
     let (host, root) = (parts.host, parts.root);
-    let changed = Git::new(host, root).changed()?;
-    let affected = affected(&changed, &packages(root)?);
-    if affected.is_empty() {
-        return Err("no crate has changed".to_owned());
-    }
-    let mut skips = Vec::new();
-    for mark in left_out(Tests::Mac)? {
-        // The others are of integration tests.
-        let program = mark.program.replace('-', "_");
-        if program
-            .split_once('/')
-            .is_some_and(|(package, target)| package == target)
-        {
-            skips.extend(["--skip", mark.test]);
-        }
-    }
-    let (_place, threads) = room(host, root, state)?;
-    let built = root.join(OWN_BUILD).join("built");
+    let built = root.join(TEST_BUILD).join("built");
     let limit_s = if built.exists() {
         LIMIT_S
     } else {
@@ -87,37 +103,24 @@ fn compile<H: Host + Sync, W: Fn() -> bool + Sync>(
         FIRST_LIMIT_S
     };
     let end = Instant::now() + Duration::from_secs(limit_s);
-    let with = [&["--", "--test-threads", threads], &skips[..]].concat();
+    let with: Vec<&str> = plan.with.iter().map(String::as_str).collect();
     let faults = std::thread::scope(|scope| {
         let clippy = scope.spawn(|| {
-            let more = ["--all-targets", "--", "-D", "warnings"];
-            let step = cargo(
-                root,
-                "clippy",
-                &["clippy", "--keep-going"],
-                &affected,
-                &more,
-            );
-            parts.run(&step, end, is_compile_fault).faults
+            let command = ["clippy", "--keep-going", "--all-targets"];
+            let step = cargo(root, "clippy", &command, &plan.affected, &[]);
+            parts.run(&step, end, is_lint).faults
         });
         let mut faults = Vec::new();
-        let passed = build(parts, &affected, end, &mut faults);
+        let passed = build(parts, &plan.affected, end, &mut faults);
         if !passed.is_empty() {
             let _ = fs::write(&built, "");
-            test(
-                parts,
-                &passed,
-                &own_filters(&changed),
-                &with,
-                end,
-                &mut faults,
-            );
+            test(parts, &passed, &plan.own, &with, end, &mut faults);
         }
         let clippy = clippy.join();
         let clippy = clippy.unwrap_or_else(|_| vec!["clippy broke off".to_owned()]);
         [clippy, faults].concat()
     });
-    for folder in ["target", OWN_BUILD] {
+    for folder in [CLIPPY_BUILD, TEST_BUILD] {
         // Cargo holds this while it builds. What stays is tried again at the next push.
         if let Ok(Some(_idle)) = try_lock(&root.join(folder).join("debug/.cargo-lock")) {
             let mut old = old_compiler_state(root, folder, COMPILER_STATE_MIB);
@@ -125,7 +128,7 @@ fn compile<H: Host + Sync, W: Fn() -> bool + Sync>(
             let _ = host.capture(&old);
         }
     }
-    Ok(faults)
+    faults
 }
 
 /// The call of Cargo for these packages.
@@ -160,13 +163,14 @@ fn build<H: Host, W: Fn() -> bool>(
         of.clear();
     } else if !whole.passed {
         // The tests of the others run all the same.
-        of.retain(|one| {
+        // The last first, since larch-cli takes the longest.
+        let built = of.iter().rev().filter(|one| {
             let name = format!("test-build-of-{one}");
-            let one = BTreeSet::from([one.clone()]);
-            parts
-                .run(&cargo(root, &name, &command, &one, &[]), end, |_, _| false)
-                .passed
+            let one = BTreeSet::from([(*one).clone()]);
+            let step = cargo(root, &name, &command, &one, &[]);
+            parts.run(&step, end, |_, _| false).passed
         });
+        of = built.cloned().collect();
     }
     of
 }
@@ -197,13 +201,25 @@ fn test<H: Host, W: Fn() -> bool>(
     faults.extend(parts.run(&step, end, is_test_fault).faults);
 }
 
-/// Whether the compiler has found something: it names the place in the line after its
-/// message. What Cargo says by itself can be a download that failed.
+/// Whether the compiler has found something. What Cargo says by itself can be a download
+/// that failed.
 fn is_compile_fault(_: Option<i32>, log: &str) -> bool {
-    let lines: Vec<&str> = log.lines().collect();
-    lines
-        .windows(2)
-        .any(|pair| pair[0].starts_with("error") && pair[1].trim_start().starts_with("--> "))
+    says_where(log, &["error"])
+}
+
+/// Clippy has every lint as a warning, see `settings`.
+fn is_lint(_: Option<i32>, log: &str) -> bool {
+    says_where(log, &["error", "warning"])
+}
+
+/// Whether a message of these levels names a place in a file.
+fn says_where(log: &str, levels: &[&str]) -> bool {
+    let of_the_level = |line: &str| levels.iter().any(|level| line.starts_with(level));
+    let place = |line: &str| line.trim_start().starts_with("--> ");
+    log.split("\n\n").any(|message| {
+        let mut lines = message.lines().skip_while(|line| !of_the_level(line));
+        lines.any(place)
+    })
 }
 
 fn is_test_fault(_: Option<i32>, log: &str) -> bool {
@@ -216,29 +232,29 @@ fn has_library(root: &Path, package: &str) -> bool {
     package.join("src/lib.rs").exists() || manifest.lines().any(|line| line == "[lib]")
 }
 
-/// Cargo lets one program at a time into a build directory, so the tests have one of their
-/// own.
-const OWN_BUILD: &str = "target/push";
+/// Cargo lets one program at a time into a build directory, so each has its own.
+const CLIPPY_BUILD: &str = "target/push/clippy";
+const TEST_BUILD: &str = "target/push/test";
 
-/// As in `make rust-check`, so that Clippy uses the same state of the compiler here.
 fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
-    let mut settings = vec![
+    let is_clippy = name == "clippy";
+    let build = root.join(if is_clippy { CLIPPY_BUILD } else { TEST_BUILD });
+    [
         ("CARGO_INCREMENTAL", "1".to_owned()),
         ("CARGO_PROFILE_DEV_DEBUG", "0".to_owned()),
         ("CARGO_PROFILE_TEST_DEBUG", "0".to_owned()),
         ("CARGO_BUILD_JOBS", PROCESSORS.to_string()),
-    ];
-    if name != "clippy" {
-        let own = root.join(OWN_BUILD).display().to_string();
-        settings.push(("CARGO_TARGET_DIR", own));
-    }
-    let named = settings.into_iter();
-    named
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
+        ("CARGO_TARGET_DIR", build.display().to_string()),
+        // A lint in a library is told, but keeps nobody from checking and testing what is
+        // built on it.
+        ("RUSTFLAGS", "--cap-lints=warn".to_owned()),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
 }
 
-/// The packages that have a changed file, and larch-cli if it is built on one of them. A change of the workspace's own files is a change of larch-cli.
+/// The packages that have a changed file, and larch-cli if it is built on one of them. A
+/// change of the workspace's own files is a change of larch-cli.
 fn affected(changed: &[String], packages: &[(String, Vec<String>)]) -> BTreeSet<String> {
     const CLI: &str = "larch-cli";
     let is_changed = |name: &str| {
@@ -410,8 +426,11 @@ mod tests {
         assert!(fault(
             "error[E0308]: mismatched types\n   --> crates/a/src/b.rs:1:2\n"
         ));
-        assert!(!fault(
-            "warning: unused\n --> a.rs:1:2\nerror: failed to download `a`\n"
+        let lint = "warning: unused\n --> a.rs:1:2\n\nerror: failed to download `a`\n";
+        assert!(!fault(lint) && is_lint(Some(0), lint));
+        assert!(!is_lint(
+            Some(0),
+            "warning: `a` (lib) generated 1 warning\n"
         ));
         assert!(is_test_fault(None, "test a::b ... FAILED\n"));
         assert!(!is_test_fault(Some(101), "test a::b ... ok\n"));

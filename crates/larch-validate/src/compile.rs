@@ -27,6 +27,9 @@ const LONG: &str = "implement_epic_commands::";
 
 /// Processors that one run needs, and the memory in GB, by the measurements of #10056.
 const PROCESSORS: u32 = 4;
+/// So many processors have to be idle. macOS shares them fairly, so a build among others
+/// gets its part.
+const IDLE: u32 = 4;
 const MEMORY_GB: u64 = 10;
 /// What the system and everything else has.
 const OTHERS_GB: u64 = 24;
@@ -37,10 +40,10 @@ const RUNS: u64 = 5;
 const NEW: Duration = Duration::from_secs(10);
 
 /// The pressure on the memory (1 is none), the memory, the processors, the free disk in KiB
-/// and what the processors had idle in the last second, in percent. The first sample of
+/// and what the processors had idle in the last 2 s, in percent. The first sample of
 /// `top` is the time since the start of the Mac.
 const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.logicalcpu
-    disk=\"$(df -k .)\"; top=\"$(top -l 2 -n 0 -s 1)\"
+    disk=\"$(df -k .)\"; top=\"$(top -l 2 -n 0 -s 2)\"
     echo \"$disk\" | awk 'NR == 2 { print $4 }'
     echo \"$top\" | awk '/^CPU usage/ { seen++; idle = $7 } END { if (seen == 2) print int(idle) }'";
 
@@ -50,41 +53,39 @@ pub struct Plan {
     own: BTreeSet<String>,
     /// What the test programs get.
     with: Vec<String>,
+    /// What the look at the Mac has found.
+    pub seen: String,
     _place: File,
 }
 
 /// Look what there is to do, and if the Mac has room for it. This is before the other parts
 /// begin, since they keep the processors busy too.
-pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Option<Plan> {
-    let plan = || {
-        let changed = Git::new(host, root).changed()?;
-        let affected = affected(&changed, &packages(root)?);
-        if affected.is_empty() {
-            return Err("no crate has changed".to_owned());
+pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String> {
+    let changed = Git::new(host, root).changed()?;
+    let affected = affected(&changed, &packages(root)?);
+    if affected.is_empty() {
+        return Err("no crate has changed".to_owned());
+    }
+    let marks = left_out(Tests::Mac)?;
+    let (place, idle, threads) = room(host, root, state)?;
+    let mut with = vec!["--", "--test-threads", threads];
+    for mark in marks {
+        let program = mark.program.replace('-', "_");
+        // The others are of integration tests.
+        if program
+            .split_once('/')
+            .is_some_and(|(package, target)| package == target)
+        {
+            with.extend(["--skip", mark.test]);
         }
-        let marks = left_out(Tests::Mac)?;
-        let (place, threads) = room(host, root, state)?;
-        let mut with = vec!["--", "--test-threads", threads];
-        for mark in marks {
-            let program = mark.program.replace('-', "_");
-            // The others are of integration tests.
-            if program
-                .split_once('/')
-                .is_some_and(|(package, target)| package == target)
-            {
-                with.extend(["--skip", mark.test]);
-            }
-        }
-        Ok(Plan {
-            affected,
-            own: own_filters(&changed),
-            with: with.into_iter().map(ToOwned::to_owned).collect(),
-            _place: place,
-        })
-    };
-    plan()
-        .map_err(|why| tell(&format!("clippy and tests left out: {why}. CI runs them")))
-        .ok()
+    }
+    Ok(Plan {
+        affected,
+        own: own_filters(&changed),
+        with: with.into_iter().map(ToOwned::to_owned).collect(),
+        seen: format!("{idle} idle processors"),
+        _place: place,
+    })
 }
 
 /// Everything wrong with the code, each told once with its output.
@@ -122,7 +123,9 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     });
     for folder in [CLIPPY_BUILD, TEST_BUILD] {
         // Cargo holds this while it builds. What stays is tried again at the next push.
-        if let Ok(Some(_idle)) = try_lock(&root.join(folder).join("debug/.cargo-lock")) {
+        if let Ok(Some(_idle)) = try_lock(&root.join(folder).join("debug/.cargo-lock"))
+            && parts.may_go_on()
+        {
             let mut old = old_compiler_state(root, folder, COMPILER_STATE_MIB);
             old.within = Some(Duration::from_secs(20));
             let _ = host.capture(&old);
@@ -313,7 +316,12 @@ fn affected(changed: &[String], packages: &[(String, Vec<String>)]) -> BTreeSet<
 /// of `src/a/tests/b.rs` are in it too.
 fn own_filters(changed: &[String]) -> BTreeSet<String> {
     let module = |path: &String| {
-        let (_, inside) = path.strip_suffix(".rs")?.split_once("/src/")?;
+        let path = path.strip_suffix(".rs")?;
+        // Those of larch-cli in `tests/in_process` are unit tests too.
+        let inside = path
+            .split_once("/src/")
+            .or_else(|| path.split_once("/in_process/"));
+        let (_, inside) = inside?;
         let mut parts = inside.rsplit('/');
         let own = parts.find(|part| !["mod", "lib", "main", "tests"].contains(part))?;
         Some(format!("{own}::"))
@@ -324,11 +332,11 @@ fn own_filters(changed: &[String]) -> BTreeSet<String> {
 /// A place among the runs of all clones, until the file is closed, and how many test
 /// threads there is room for. Who looks at the Mac holds a lock, so that no two take the
 /// same room.
-fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, &'static str), String> {
+fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u32, &'static str), String> {
     let places = state.join("push");
     fs::create_dir_all(&places).map_err(|error| error.to_string())?;
     let looks = places.join("look");
-    // A look takes 1 to 2 s.
+    // A look takes 2 to 3 s.
     let until = Instant::now() + Duration::from_secs(5);
     let _looks = loop {
         if let Some(looks) = try_lock(&looks)? {
@@ -363,7 +371,7 @@ fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, &'static s
     let threads = free.threads(new)?;
     mine.set_modified(SystemTime::now())
         .map_err(|error| error.to_string())?;
-    Ok((mine, threads))
+    Ok((mine, free.idle, threads))
 }
 
 /// What `LOOK` says.
@@ -400,7 +408,7 @@ impl Free {
             Err("the Mac is short of memory".to_owned())
         } else if self.disk_gb < FREE_DISK_GB {
             Err(format!("the disk has less than {FREE_DISK_GB} GB free"))
-        } else if idle < PROCESSORS {
+        } else if idle < IDLE {
             Err(format!(
                 "the Mac is busy, {idle} of its processors are idle"
             ))
@@ -455,10 +463,11 @@ mod tests {
             "crates/larch-core/src/e/tests.rs",
             "crates/larch-core/src/lib.rs",
             "crates/larch-cli/tests/f.rs",
+            "crates/larch-cli/tests/in_process/h.rs",
             "docs/g.md",
         ]));
         let filters: Vec<String> = filters.into_iter().collect();
-        assert_eq!(filters, ["b::", "c::", "d::", "e::"]);
+        assert_eq!(filters, ["b::", "c::", "d::", "e::", "h::"]);
     }
 
     #[test]

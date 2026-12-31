@@ -4,10 +4,12 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ScopedJoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::checks::{KEPT, Places, linters};
 use crate::children;
@@ -58,12 +60,21 @@ pub fn check(
         directory: &directory,
         wanted,
         stuck: AtomicBool::new(false),
+        took: Mutex::new(Vec::new()),
     };
+    let began = Instant::now();
     let plan = compile::plan(host, root, state);
+    let seen = match &plan {
+        Ok(plan) => plan.seen.clone(),
+        Err(why) => {
+            tell(&format!("clippy and tests left out: {why}. CI runs them"));
+            why.clone()
+        }
+    };
     let faults = std::thread::scope(|scope| {
         let scan = scope.spawn(|| policy(&parts, state));
         let compile =
-            scope.spawn(|| plan.map_or_else(Vec::new, |plan| compile::faults(&parts, &plan)));
+            scope.spawn(|| plan.map_or_else(|_| Vec::new(), |plan| compile::faults(&parts, &plan)));
         let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
             part.join()
                 .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
@@ -71,6 +82,19 @@ pub fn check(
         let linted = lint(&parts);
         [linted, ended(scan), ended(compile)].concat()
     });
+    let names = faults.iter().filter_map(|fault| fault.lines().next());
+    let names = names.collect::<Vec<_>>().join(", ");
+    let took = parts.took.into_inner().unwrap_or_default().join(", ");
+    note(
+        state,
+        &[
+            &root.display().to_string(),
+            &seen,
+            &seconds(began),
+            &took,
+            &names,
+        ],
+    );
     if faults.is_empty() {
         tell("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
@@ -78,8 +102,6 @@ pub fn check(
     for fault in &faults {
         tell(&format!("\nFAIL {fault}"));
     }
-    let names = faults.iter().filter_map(|fault| fault.lines().next());
-    let names = names.collect::<Vec<_>>().join(", ");
     Err(format!("repair all of this before the push: {names}"))
 }
 
@@ -91,6 +113,25 @@ pub struct Parts<'a, H, W> {
     wanted: &'a W,
     /// A program of ours couldn't be stopped, so no other may start.
     stuck: AtomicBool,
+    /// How each command ended, and after how long.
+    took: Mutex<Vec<String>>,
+}
+
+fn seconds(since: Instant) -> String {
+    format!("{} s", since.elapsed().as_secs())
+}
+
+/// A line for each run, over all clones: when it ended, where, what the look at the Mac has
+/// found or why nothing was compiled, how long all took and each command, and the faults.
+/// They tell whether this check is worth its time.
+fn note(state: &Path, fields: &[&str]) {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_secs());
+    let line = format!("{now}\t{}\n", fields.join("\t").replace('\n', " "));
+    let file = state.join("push-checks.tsv");
+    let file = fs::File::options().create(true).append(true).open(file);
+    // Without it only a figure is missing.
+    let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
 }
 
 /// What came of a command. One without a result has neither passed nor a fault, and one that
@@ -102,20 +143,19 @@ pub struct Ended {
 }
 
 impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
+    /// Whether somebody waits still, and nothing is left that couldn't be stopped.
+    pub fn may_go_on(&self) -> bool {
+        (self.wanted)() && !self.stuck.load(Ordering::Relaxed)
+    }
+
     /// Run a command, and stop it `at` that time with all that it has started, or when
     /// nobody waits any more. `is_fault` judges its exit code, if it ended by itself, and
     /// its output, which can show a fault before the end.
     pub fn run(&self, step: &Step, at: Instant, is_fault: fn(Option<i32>, &str) -> bool) -> Ended {
         let name = &step.name;
         let limit_s = at.saturating_duration_since(Instant::now()).as_secs();
-        if limit_s == 0 || !(self.wanted)() {
-            tell(&format!("{name} not started, the time is up. CI runs it"));
-            return Ended::default();
-        }
-        if self.stuck.load(Ordering::Relaxed) {
-            tell(&format!(
-                "{name} not started, a program before it still runs. CI runs it"
-            ));
+        if limit_s == 0 || !self.may_go_on() {
+            tell(&format!("{name} not started. CI runs it"));
             return Ended::default();
         }
         // Each has its own record of the programs that it has started.
@@ -124,6 +164,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             tell(&format!("no result of {name}, which CI runs too: {why}"));
             return Ended::default();
         }
+        let began = Instant::now();
         let Report {
             failures,
             end,
@@ -144,6 +185,11 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
         if let Some(left) = &left {
             self.stuck.store(true, Ordering::Relaxed);
             tell(&format!("{name}: {left}"));
+        }
+        let took = seconds(began);
+        let unfinished = if end.is_some() { " unfinished" } else { "" };
+        if let Ok(mut all) = self.took.lock() {
+            all.push(format!("{name} {took}{unfinished}"));
         }
         let passed = failures.is_empty() && end.is_none() && left.is_none();
         let code = if passed {
@@ -167,7 +213,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             };
         }
         if passed {
-            tell(&format!("ok {name}"));
+            tell(&format!("ok {name}, {took}"));
             return Ended {
                 passed,
                 faults: Vec::new(),
@@ -277,7 +323,6 @@ mod tests {
     use crate::fake::starts;
     use crate::host::{CALL, Machine};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::SystemTime;
 
     fn file(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().expect("a parent")).expect("directory");

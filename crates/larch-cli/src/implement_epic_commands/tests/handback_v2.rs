@@ -163,7 +163,7 @@ mod handback_v2_tests {
         let next_phase = world.run.step_dir(step).expect("dir").join("next-phase");
         let before = (
             world.run.read("state.tsv"),
-            world.run.lists(),
+            world.run.lists().expect("lists"),
             log(world, step),
             std::fs::read_to_string(&next_phase).ok(),
             world.forge.state().calls.len(),
@@ -171,7 +171,7 @@ mod handback_v2_tests {
         let fault = record(world, step, text).expect_err("refused");
         let after = (
             world.run.read("state.tsv"),
-            world.run.lists(),
+            world.run.lists().expect("lists"),
             log(world, step),
             std::fs::read_to_string(&next_phase).ok(),
             world.forge.state().calls.len(),
@@ -356,7 +356,14 @@ mod handback_v2_tests {
             (2, 1, 2, Some(2))
         );
         assert!(!s3.join("next-phase").exists());
-        assert!(!world.run.lists().running.contains(&"s3".to_owned()));
+        assert!(
+            !world
+                .run
+                .lists()
+                .expect("lists")
+                .running
+                .contains(&"s3".to_owned())
+        );
     }
 
     #[test]

@@ -4,9 +4,10 @@
 mod move_out_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{MoveArgs, steps};
+    use crate::launcher_support::unread_stays;
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
-        table::{StateTable, Step, StepKind},
+        table::{MovedRow, StateTable, Step, StepKind},
     };
     use larch_test_support::{CallHook, FakeRunForge};
 
@@ -79,6 +80,31 @@ mod move_out_tests {
         let kept = world.forge.state().issues[&issue(kind)].clone();
         assert_eq!(kept.parent.as_deref(), parent);
         assert_no_calls(world);
+    }
+
+    /// #9945: what moved before is not forgotten, and nothing moves.
+    #[test]
+    fn an_unread_list_of_the_moved_refuses_a_move() {
+        for kind in KINDS {
+            let epic = Some(names(kind).epic);
+            let world = world(kind, epic);
+            let earlier = MovedRow {
+                issue: format!("{}#9", names(kind).app),
+                to: None,
+            };
+            world
+                .run
+                .save_moved(std::slice::from_ref(&earlier))
+                .expect("moved");
+            let list = world.run.dir.join("moved.tsv");
+            for refused in unread_stays(&list, || steps::move_out(&args(&world, None))) {
+                assert!(refused.expect_err("refused").contains("moved.tsv"));
+            }
+            assert_eq!(world.run.moved(), Ok(vec![earlier]));
+            assert_eq!(world.run.table().expect("table").steps.len(), 1);
+            let left = world.forge.state().issues[&issue(kind)].parent.clone();
+            assert_eq!(left.as_deref(), epic);
+        }
     }
 
     #[test]

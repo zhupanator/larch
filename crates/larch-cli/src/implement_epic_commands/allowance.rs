@@ -297,7 +297,7 @@ impl Run {
         if let Some(name) = uncounted_start(
             &self.table()?,
             saved.as_ref().map(|state| &state.table),
-            &self.lists().started,
+            &self.lists()?.started,
             &allowance.counted,
         ) {
             return Err(lacks(name, "this run started"));

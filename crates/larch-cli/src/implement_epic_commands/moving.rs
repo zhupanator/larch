@@ -1056,7 +1056,7 @@ impl Standing {
 /// and say how to go on.
 fn again(epic: &str, standing: &Standing, pace: &Pace) -> Result<Vec<String>, String> {
     let dir = Path::new(&standing.newest().loop_dir);
-    let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
+    let locks = looping::epic_locks(epic, &super::bindings::env)?;
     keep_up(epic, dir, pace, &locks)?;
     Ok(lines(standing, &body_of(epic)?))
 }
@@ -1210,7 +1210,7 @@ pub(super) fn locked<T>(
     pace: &Pace,
     act: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
+    let locks = looping::epic_locks(epic, &super::bindings::env)?;
     let line = locks::write_line("patch-use", epic, "-");
     #[cfg(test)]
     meanwhile();
@@ -1218,13 +1218,16 @@ pub(super) fn locked<T>(
     let result = (|| {
         let holder = read_optional(&locks.looping)?;
         // No process has the number 0, so any live loop refuses the move.
-        if let LoopHolder::Live { pid, dir } =
-            loop_holder(holder.as_deref(), 0, &SystemProcesses::new())
-        {
-            return Err(format!(
-                "a live loop of {epic} runs: process {pid}, loop {dir}. End it first"
-            ));
+        match loop_holder(holder.as_deref(), 0, &SystemProcesses::new()) {
+            LoopHolder::Free => {}
+            LoopHolder::Live { pid, dir } => {
+                return Err(format!(
+                    "a live loop of {epic} runs: process {pid}, loop {dir}. End it first"
+                ));
+            }
+            LoopHolder::Unknown => return Err(locks::unknown_loop(&locks.looping)),
         }
+        locks.refuse_older_loop(epic, 0, &SystemProcesses::new())?;
         let _ledger = ledger
             .then(|| super::operator_answers::hold_ledger(pace, dir))
             .transpose()?;

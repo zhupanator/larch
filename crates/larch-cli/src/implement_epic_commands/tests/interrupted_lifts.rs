@@ -102,8 +102,9 @@ mod interrupted_lifts_tests {
     }
 
     /// The lock of the project's landings.
-    fn lock(lifting: &Lifting) -> PathBuf {
-        lock_dir(&Run::settings().expect("settings"), &lifting.world.run.dir)
+    fn lock() -> PathBuf {
+        lock_dir(&Run::settings().expect("settings"))
+            .expect("locks")
             .join(lock_name("forge.test", LIB))
     }
 
@@ -151,9 +152,9 @@ mod interrupted_lifts_tests {
     }
 
     /// A flag, and the hook that sets it when the landing's lock is there.
-    fn held(lifting: &Lifting) -> (Arc<AtomicBool>, Box<dyn FnOnce() + Send>) {
+    fn held() -> (Arc<AtomicBool>, Box<dyn FnOnce() + Send>) {
         let held = Arc::new(AtomicBool::new(false));
-        let (seen, lock) = (held.clone(), lock(lifting));
+        let (seen, lock) = (held.clone(), lock());
         let watch = move || seen.store(lock.exists(), Ordering::SeqCst);
         (held, Box::new(watch))
     }
@@ -172,8 +173,8 @@ mod interrupted_lifts_tests {
             let lifting = waiting();
             let forge = lifting.world.forge.clone();
             let term = term(&lifting);
-            let (at_setting, look) = held(&lifting);
-            let (at_paused, look_last) = held(&lifting);
+            let (at_setting, look) = held();
+            let (at_paused, look_last) = held();
             at_call(&forge, "set_auto_merge", 0, look_last);
             let hooks = forge.clone();
             let lifted = move || {
@@ -198,7 +199,7 @@ mod interrupted_lifts_tests {
             }
             let stopped = forge.state().lift_env.signalled.load(Ordering::SeqCst);
             assert!(stopped, "{at}: no stop came");
-            assert!(!lock(&lifting).exists(), "{at}: the lock is let go");
+            assert!(!lock().exists(), "{at}: the lock is let go");
             assert_eq!(call(&lifting, "merge ").is_some(), merged, "{at}");
             if merged {
                 assert_eq!(last(&landed.expect("land")), "merged s1", "{at}");
@@ -219,7 +220,7 @@ mod interrupted_lifts_tests {
         for write in ["write approval", "cancel auto-merge", "merge "] {
             assert_eq!(call(&lifting, write), None);
         }
-        assert!(!lock(&lifting).exists());
+        assert!(!lock().exists());
     }
 
     #[test]
@@ -239,7 +240,7 @@ mod interrupted_lifts_tests {
         let waited = lifting.world.pace.now() - start;
         assert!(waited < 600, "it waited {waited} s");
         assert_eq!(call(&lifting, "merge "), None);
-        assert!(!lock(&lifting).exists());
+        assert!(!lock().exists());
     }
 
     /// `s1`'s PR is approved: it lands without a lift.
@@ -281,7 +282,7 @@ mod interrupted_lifts_tests {
         });
         set_test_pid(None);
         world.forge.state().lift_env.pid = own;
-        assert!(lock(&lifting).exists());
+        assert!(lock().exists());
 
         let issue = format!("{LIB}#3");
         world.forge.add_issue(&issue, "Do more", "Do more.\n");
@@ -376,7 +377,7 @@ mod interrupted_lifts_tests {
                 let left = disk::unrestored(&state_dir(&lifting), None).expect("left");
                 assert_eq!(left.len(), 1, "{what}");
             }
-            assert!(!lock(&lifting).exists(), "{what}");
+            assert!(!lock().exists(), "{what}");
         }
     }
 
@@ -407,7 +408,7 @@ mod interrupted_lifts_tests {
         assert_eq!(value(&lifting.world.forge, "rule r"), "1");
         assert!(set_again(&lifting, 16));
         assert_eq!(call(&lifting, "merge "), None);
-        assert!(!lock(&lifting).exists());
+        assert!(!lock().exists());
     }
 
     #[test]

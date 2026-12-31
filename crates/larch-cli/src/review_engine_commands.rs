@@ -1,3 +1,21 @@
 //! The commands of the review engine (#10465). They make no use of an epic.
 
 pub mod checks;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+pub mod driving;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+pub mod repair_check;
+#[cfg(test)]
+mod repair_check_tests;

@@ -160,7 +160,7 @@ pub(super) async fn comments_of(
 
 /// Write `rel` below `dir` whole and durably: a crash leaves the file before
 /// it or the new one, with its bytes and its time, never a part.
-pub(super) fn write_durable(
+pub fn write_durable(
     dir: &Path,
     rel: &str,
     bytes: &[u8],

@@ -70,7 +70,7 @@ pub mod review_first;
 pub mod reviewers;
 mod reviewing;
 mod room;
-mod round_files;
+pub mod round_files;
 mod round_inputs;
 mod round_names;
 mod rows;

@@ -52,7 +52,7 @@ repos:
     hooks:
       - id: jsonlint
         name: Validate JSON files
-        entry: bash -c 'for f; do jq . "$f" > /dev/null || exit 1; done' --
+        entry: bash -c 'red=0; for f; do jq . "$f" > /dev/null || { echo "$f is not valid JSON"; red=1; }; done; exit "$red"' --
         language: system
         types: [json]
 

@@ -14,7 +14,7 @@ use larch_core::audit_epic_run::read::{
     Session,
     earlier::Earlier,
     transcripts::{
-        Found,
+        Found, agent_and_line,
         agents::{agent_ids, waiting_children},
         session_agent,
     },
@@ -114,7 +114,7 @@ pub fn find(session: &Session, earlier: &Earlier) -> Found {
         }
     };
     let subagents = directory.join("subagents");
-    // `agent` is a plain name.
+    // `agent` is a plain name, without the line a woken agent's row adds.
     let mut read = |agent: &str, what: &str| match read_transcript(
         &subagents.join(format!("agent-{agent}.jsonl")),
         &root,
@@ -129,7 +129,7 @@ pub fn find(session: &Session, earlier: &Earlier) -> Found {
     let mut read_all = |ids: BTreeSet<String>| -> BTreeMap<String, String> {
         ids.into_iter()
             .filter_map(|id| {
-                let text = read(&id, &format!("agent {id}"))?;
+                let text = read(agent_and_line(&id).0, &format!("agent {id}"))?;
                 Some((id, text))
             })
             .collect()

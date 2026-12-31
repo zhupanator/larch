@@ -28,6 +28,7 @@ use crate::{
         table::{StepKind, StepState},
         timeline::Level,
     },
+    review_engine::{call::Duty, costs::ExecutionKey},
 };
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -162,7 +163,8 @@ pub(super) fn is_reviewed(run: &Run, row: &Row) -> bool {
         || cell(row, "review") != UNKNOWN
         || count(row, "rounds").is_some_and(|rounds| rounds > 0))
         && run.whole(AGENTS_FILE).iter().any(|charged| {
-            item(charged) == Some(cell(row, "step")) && is_review(cell(charged, "role"))
+            item(charged) == Some(cell(row, "step"))
+                && (is_review(cell(charged, "role")) || is_search(charged))
         })
 }
 
@@ -179,6 +181,11 @@ pub(super) fn is_review(role: &str) -> bool {
     let review = Role::Review.as_str();
     role.strip_prefix(review)
         .is_some_and(|rest| ["", "/sub"].contains(&rest) || is_cli_role(role))
+}
+
+/// Whether a cost row is a search of protocol 3's reviewers.
+fn is_search(row: &Row) -> bool {
+    ExecutionKey::parse(cell(row, "agent")).is_some_and(|key| key.of.duty == Duty::Search)
 }
 
 /// The level a risk line's text names, `<level> <reason>`.

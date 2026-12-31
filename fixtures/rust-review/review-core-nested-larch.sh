@@ -149,7 +149,11 @@ case "$domain:$verb" in
     printf 'fixture prune warning\n' >&2
     exit 1
     ;;
-  review:emit-tally|run-log:write-round|progress:note|timing:record-vendor-task)
+  review:emit-tally)
+    [ "$scenario" != "emit-failure" ] || exit 1
+    exit 0
+    ;;
+  run-log:write-round|progress:note|timing:record-vendor-task)
     exit 0
     ;;
   *)

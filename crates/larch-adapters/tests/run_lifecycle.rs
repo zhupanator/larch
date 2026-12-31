@@ -8,9 +8,9 @@ use std::{
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use larch_adapters::run_lifecycle::{
-    FinishRequest, LifecycleHomes, PublishRunRequest, RepositorySyncResult, StartRequest, TerminalResult, finish,
-    has_persisted_context, load, prepare_run_for_publication, publish_run, start,
-    sync_repository_run_logs,
+    FinishRequest, LifecycleHomes, PublishRunRequest, RepositorySyncResult, StartRequest,
+    TerminalResult, finish, has_persisted_context, load, prepare_run_for_publication, publish_run,
+    start, sync_repository_run_logs,
 };
 use larch_core::{
     LifecycleContext, LifecycleOutcome, ObjectPage, ObjectStore, ObjectStoreError,
@@ -658,6 +658,33 @@ async fn kept_logs_survive_a_reused_run_id_and_hold_no_secret() {
 
     let incoming = harness.homes.state.join("larch/run-logs-local/incoming");
     assert_eq!(fs::read_dir(incoming).unwrap().count(), 0);
+}
+
+/// The note on the missing transcript is added to the issues that are there,
+/// whatever their bytes are.
+#[tokio::test]
+async fn the_note_on_a_missing_transcript_keeps_each_byte_of_the_issues() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let harness = Harness::new();
+    let started = harness.start(&harness.local, "review", "odd-issues", None);
+    let issues = started.context.run_dir.join("execution-issues.ndjson");
+    let before = b"{\"body\":\"an odd byte \xff\"}\n";
+    fs::write(&issues, before).unwrap();
+
+    fs::set_permissions(&issues, fs::Permissions::from_mode(0o200)).unwrap();
+    let mut request = finish_request(&harness, "odd-issues");
+    request.active_resolution = &harness.local;
+    let refused = finish(&request, None).await.unwrap_err();
+    assert!(refused.to_string().contains("execution-issues.ndjson"));
+    fs::set_permissions(&issues, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&issues).unwrap(), before);
+
+    let kept = finish_local(&harness, "odd-issues").await.kept_dir.unwrap();
+    let after = fs::read(kept.join("execution-issues.ndjson")).unwrap();
+    let added = after
+        .strip_prefix(before.as_slice())
+        .expect("the old bytes");
+    assert!(String::from_utf8_lossy(added).contains("was unavailable"));
 }
 
 /// A run could otherwise delete kept logs with its staging, or end where no

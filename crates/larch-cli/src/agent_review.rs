@@ -5,6 +5,7 @@
 //! bootstrap. The read-only token budget check runs in process. This module
 //! owns only the review command composition.
 
+use crate::launcher_support::read_to_rewrite;
 use crate::programs::programs;
 use crate::{
     agent_commands::AgentRawArguments,
@@ -561,7 +562,12 @@ impl ReviewArtifacts {
     }
 
     fn append(&self, path: &Path, text: &str) {
-        let existing = self.read(path);
+        let Ok(target) = self.root.confine(path, PathIntent::Write) else {
+            return;
+        };
+        let Some(existing) = read_to_rewrite(target.path()) else {
+            return;
+        };
         self.write(path, &format!("{existing}{text}"));
     }
 
@@ -2796,6 +2802,9 @@ mod tests {
         let artifacts = artifacts(&fixture);
         artifacts.write(artifacts.output(), "first");
         artifacts.append(artifacts.output(), " second");
+        crate::launcher_support::unreadable_stays(artifacts.output(), || {
+            artifacts.append(artifacts.output(), " third");
+        });
         assert_eq!(artifacts.read(artifacts.output()), "first second");
 
         let token_record = artifacts.path(LauncherArtifactKind::TokenRecord);

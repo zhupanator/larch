@@ -20,7 +20,7 @@ use std::{
 
 use indexmap::IndexMap;
 use larch_core::{
-    emit_kv,
+    emit_kv, read_optional_lossy,
     review::{
         BoundaryMode, CompatibilityBoundary, accepted_finding_points_from_classification_fields,
         is_canonical_heading, is_security_block_text, parse_blocks, parse_findings_text,
@@ -165,8 +165,7 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
 }
 
 fn append_text(path: &Path, text: &str) -> Result<(), String> {
-    let existing =
-        fs::read(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let existing = read_optional_lossy(path)?.unwrap_or_default();
     write_text(path, &format!("{existing}{text}"))
 }
 
@@ -914,15 +913,8 @@ fn problem_score(left: &str, right: &str) -> f64 {
     left.intersection(&right).count() as f64 / left.union(&right).count() as f64
 }
 
-fn plan_scope_parity_ok(
-    merged: &str,
-    tagged: Option<&Path>,
-    combined: &str,
-    review_tmpdir: &Path,
-) -> bool {
-    let tagged_inputs = tagged
-        .and_then(|path| file_text(path).ok())
-        .map_or_else(Vec::new, |text| finding_blocks(&text));
+fn plan_scope_parity_ok(merged: &str, tagged: &str, combined: &str, review_tmpdir: &Path) -> bool {
+    let tagged_inputs = finding_blocks(tagged);
     let combined_blocks = finding_blocks(combined);
     let combined_tagged: Vec<String> = combined_blocks
         .iter()
@@ -1042,8 +1034,33 @@ fn apply_aggregate_candidate(
         let _ignored = write_text(&log, "staged merge output empty after successful strip\n");
         return (2, log);
     }
-    let original = file_text(findings_file).unwrap_or_default();
-    if let Err(error) = write_text(findings_file, &merged) {
+    let findings = if input_mode == "plan" {
+        // The split always writes this file: a missing one held findings too.
+        let tagged = tagged_file.map_or(Ok(String::new()), |path| {
+            read_optional_lossy(path)?.ok_or_else(|| format!("{}: it is missing", path.display()))
+        });
+        let tagged = match tagged {
+            Ok(tagged) => tagged,
+            Err(error) => {
+                let log = review_tmpdir.join("aggregator-scope-parity.stderr");
+                let _ignored = write_text(&log, &format!("{error}\n"));
+                return (2, log);
+            }
+        };
+        let renumbered = renumber_findings(&format!("{merged}\n{tagged}"));
+        if !plan_scope_parity_ok(&merged, &tagged, &renumbered, review_tmpdir) {
+            let log = review_tmpdir.join("aggregator-scope-parity.stderr");
+            let _ignored = write_text(&log, "plan scope-reduction parity validation failed\n");
+            return (2, log);
+        }
+        renumbered
+    } else {
+        merged
+    };
+    // Findings that can't be read are not replaced.
+    if let Err(error) =
+        read_optional_lossy(findings_file).and_then(|_| write_text(findings_file, &findings))
+    {
         let log = review_tmpdir.join("aggregator-mv.stderr");
         let _ignored = write_text(&log, &error);
         if allow_outside {
@@ -1058,26 +1075,6 @@ fn apply_aggregate_candidate(
             return (MOVE_FAILED_RC, log);
         }
         return (2, log);
-    }
-    if input_mode == "plan" {
-        let mut combined = file_text(findings_file).unwrap_or_default();
-        if let Some(tagged) = tagged_file.filter(|path| path.is_file())
-            && fs::metadata(tagged).is_ok_and(|metadata| metadata.len() > 0)
-        {
-            combined.push('\n');
-            combined.push_str(&file_text(tagged).unwrap_or_default());
-        }
-        let renumbered = renumber_findings(&combined);
-        if !plan_scope_parity_ok(&merged, tagged_file, &renumbered, review_tmpdir) {
-            let _ignored = write_text(findings_file, &original);
-            let log = review_tmpdir.join("aggregator-scope-parity.stderr");
-            let _ignored = write_text(&log, "plan scope-reduction parity validation failed\n");
-            return (2, log);
-        }
-        if write_text(findings_file, &renumbered).is_err() {
-            let _ignored = write_text(findings_file, &original);
-            return (2, validate_log);
-        }
     }
     (0, validate_log)
 }
@@ -3441,5 +3438,59 @@ mod tests {
         ];
         assert_eq!(reviewer_prune(&filter), ExitCode::SUCCESS);
         assert!(output.is_file());
+    }
+
+    #[test]
+    fn findings_that_cannot_be_read_are_not_replaced() {
+        let directory = tempdir().expect("temporary directory");
+        let root = directory.path().canonicalize().expect("root");
+        let source = root.join("source.md");
+        let candidate = root.join("candidate.md");
+        let findings = root.join("findings.md");
+        fs::write(&source, INPUT).expect("write input");
+        fs::write(&candidate, VALID_OUTPUT).expect("write candidate");
+        fs::write(&findings, "original findings\n").expect("write findings");
+
+        let refused =
+            crate::launcher_support::unreadable_stays(&findings, || append_text(&findings, "more"));
+        assert!(refused.expect_err("refused").contains("findings.md"));
+        let (status, log) = crate::launcher_support::unreadable_stays(&findings, || {
+            apply_aggregate_candidate(
+                &candidate, &source, &findings, &root, "plan", None, false, "",
+            )
+        });
+        assert_eq!(status, 2);
+        assert!(file_text(&log).expect("log").contains("findings.md"));
+
+        let tagged = root.join("tagged.md");
+        fs::write(&tagged, INPUT).expect("write tagged");
+        let (status, log) = crate::launcher_support::unreadable_stays(&tagged, || {
+            apply_aggregate_candidate(
+                &candidate,
+                &source,
+                &findings,
+                &root,
+                "plan",
+                Some(&tagged),
+                false,
+                "",
+            )
+        });
+        assert_eq!(status, 2);
+        assert!(file_text(&log).expect("log").contains("tagged.md"));
+        fs::remove_file(&tagged).expect("lost");
+        let (status, log) = apply_aggregate_candidate(
+            &candidate,
+            &source,
+            &findings,
+            &root,
+            "plan",
+            Some(&tagged),
+            false,
+            "",
+        );
+        assert_eq!(status, 2);
+        assert!(file_text(&log).expect("log").contains("tagged.md"));
+        assert_eq!(file_text(&findings).expect("kept"), "original findings\n");
     }
 }

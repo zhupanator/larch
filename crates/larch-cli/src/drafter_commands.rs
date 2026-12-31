@@ -17,6 +17,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::launcher_support::read_to_rewrite;
 use clap::{Args, Subcommand};
 use larch_adapters::{
     CodexHomeContext, ConfinedPath, PathIntent, TemporaryRoot, atomic_write_utf8_in,
@@ -619,7 +620,9 @@ fn record_codex_usage(
 }
 
 fn append_confined(root: &TemporaryRoot, path: &Path, text: &str) {
-    let existing = read_text(path);
+    let Some(existing) = read_to_rewrite(path) else {
+        return;
+    };
     let _written = atomic_write_utf8_in(root, path, &format!("{existing}{text}"), true, 0o600);
 }
 
@@ -2256,4 +2259,23 @@ fn clone_path_in(keepalive: &Path) -> Option<PathBuf> {
         .find(|(key, _value)| key == "CLONE_PATH")
         .map_or_default(|(_key, value)| value.trim());
     (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TemporaryRoot, append_confined, read_text};
+
+    #[test]
+    fn a_failed_read_leaves_the_drafter_log() {
+        let directory = tempfile::tempdir().expect("root");
+        let directory = directory.path().canonicalize().expect("root");
+        let root = TemporaryRoot::resolve(Some(&directory)).expect("confinement");
+        let log = directory.join("draft.meta");
+        append_confined(&root, &log, "first\n");
+        crate::launcher_support::unreadable_stays(&log, || {
+            append_confined(&root, &log, "second\n");
+        });
+        append_confined(&root, &log, "second\n");
+        assert_eq!(read_text(&log), "first\nsecond\n");
+    }
 }

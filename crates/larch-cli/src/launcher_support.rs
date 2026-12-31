@@ -8,12 +8,12 @@
 //! launcher never re-derives one.
 
 use crate::child_process::ShutdownScope;
-use crate::process_scope::env;
+use crate::process_scope::{env, eprintln};
 use crate::programs::programs;
 use std::{
     ffi::OsString,
     fs,
-    io::Read as _,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -35,6 +35,7 @@ use larch_core::{
     AuthVerdict, ChildEnvironment, ClaudeUsageTotals, ExternalAuthVerdict, LaunchFailureInputs,
     LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, RepositoryRead as _, SafeText,
     VendorProgram, classify_launch_failure, emit_kv, parse_claude_envelope, parse_claude_usage,
+    read_optional_lossy,
 };
 
 use crate::external_agent::{
@@ -267,7 +268,9 @@ impl LauncherArtifacts {
 
     /// Append to one artifact by republishing it.
     pub fn append(&self, path: &Path, text: &str) {
-        let existing = read_text(path);
+        let Some(existing) = read_to_rewrite(path) else {
+            return;
+        };
         self.write(path, &format!("{existing}{text}"));
     }
 
@@ -298,6 +301,31 @@ pub fn read_text(path: &Path) -> String {
     read_optional_utf8_lossy(path)
         .unwrap_or_default()
         .unwrap_or_default()
+}
+
+/// The text of a file that the caller changes and writes back, empty when there
+/// is no file.
+///
+/// `None` says that the file is there and can't be read, which this prints.
+/// The caller then leaves the file as it is.
+pub fn read_to_rewrite(path: &Path) -> Option<String> {
+    match read_optional_lossy(path) {
+        Ok(text) => Some(text.unwrap_or_default()),
+        Err(error) => {
+            eprintln!("nothing was written, since the file can't be read: {error}");
+            None
+        }
+    }
+}
+
+/// Write `bytes` at the end of a private file, which is made when missing.
+/// What the file holds already is neither read nor written.
+pub fn append_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
 }
 
 /// Return whether a path is a regular file with content.
@@ -1135,7 +1163,9 @@ pub fn write_json_lines_confined<T: serde::Serialize>(
 
 /// Append to one file outside an artifact family by republishing it.
 pub fn append_confined(path: &Path, text: &str) {
-    let existing = read_text(path);
+    let Some(existing) = read_to_rewrite(path) else {
+        return;
+    };
     write_confined(path, &format!("{existing}{text}"));
 }
 
@@ -1150,11 +1180,7 @@ pub fn write_confined_checked(path: &Path, text: &str) -> Result<(), String> {
 
 /// Append to one confined file and propagate a read or write failure.
 pub fn append_confined_checked(path: &Path, text: &str) -> Result<(), String> {
-    let existing = match fs::read(path) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.to_string()),
-    };
+    let existing = read_optional_lossy(path)?.unwrap_or_default();
     write_confined_checked(path, &(existing + text))
 }
 
@@ -1391,4 +1417,63 @@ pub fn launch_claude_fix(launch: &ClaudeFixLaunch<'_>) -> i32 {
     );
     emit_launcher_result(artifacts, VendorProgram::Claude, exit_code, true);
     0
+}
+
+/// Run `change` on a file that can be written and not read, and show that each
+/// of its bytes stays.
+#[cfg(test)]
+pub fn unreadable_stays<T>(path: &Path, change: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode of the file");
+    };
+    let before = fs::read(path).expect("bytes before");
+    set_mode(0o200);
+    fs::read(path).expect_err("the test needs a user whom modes bind");
+    let result = change();
+    set_mode(0o600);
+    assert_eq!(fs::read(path).expect("bytes after"), before);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LauncherArtifacts, append_confined, append_confined_checked, append_in_place,
+        read_to_rewrite, unreadable_stays,
+    };
+    use std::fs;
+
+    #[test]
+    fn a_failed_read_leaves_the_file_that_would_be_written_back() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().canonicalize().expect("root").join("agent.log");
+        assert_eq!(read_to_rewrite(&path).as_deref(), Some(""));
+        append_confined(&path, "first\n");
+        let artifacts = LauncherArtifacts::create(&path.display().to_string()).expect("artifacts");
+
+        unreadable_stays(&path, || append_confined(&path, "second\n"));
+        unreadable_stays(&path, || artifacts.append(&path, "second\n"));
+        let refused = unreadable_stays(&path, || append_confined_checked(&path, "second\n"));
+        assert!(refused.expect_err("refused").contains("agent.log"));
+
+        append_confined(&path, "second\n");
+        artifacts.append(&path, "third\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("log"),
+            "first\nsecond\nthird\n"
+        );
+    }
+
+    #[test]
+    fn an_append_in_place_needs_no_read_and_keeps_each_byte() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("compose.env");
+        append_in_place(&path, b"A=\xff\n").expect("made");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).expect("mode");
+        append_in_place(&path, b"B=1\n").expect("appended");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(fs::read(&path).expect("bytes"), b"A=\xff\nB=1\n");
+    }
 }

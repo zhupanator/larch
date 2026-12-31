@@ -65,6 +65,9 @@ fn core_fails_closed_when_the_requested_output_directory_is_a_file() { let fixtu
     let output = Command::new(env!("CARGO_BIN_EXE_larch")) .env("CLAUDE_PLUGIN_ROOT", &plugin) .args(["review", "core", "--mode", "diff", "--output-dir"]) .arg(output_path) .args(["--codex-available", "true", "--cursor-available", "true"]) .output() .expect("run review core with file output");
     assert_eq!(output.status.code(), Some(2)); assert!(stdout(&output).contains("THRESHOLD_REASON=review output directory failed:")); }
 #[test]
+fn core_fails_when_the_tally_cannot_be_published() { let fixture = TempDir::new().expect("fixture"); let plugin = install_plugin(fixture.path()); let output = run_core(&fixture, &plugin, "emit-failure"); assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).contains("THRESHOLD_REASON=emit-tally failed"), "{}", stdout(&output)); }
+#[test]
 fn core_short_circuits_when_the_voting_tally_fails() { let fixture = TempDir::new().expect("fixture"); let plugin = install_plugin(fixture.path()); let output = run_core(&fixture, &plugin, "tally-failure"); assert_eq!(output.status.code(), Some(2));
     assert!(stdout(&output).contains("THRESHOLD_REASON=tally-code-votes failed")); }
 #[test]

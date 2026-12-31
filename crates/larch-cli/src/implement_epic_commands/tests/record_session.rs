@@ -34,7 +34,17 @@ mod record_session_tests {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
-        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        // An epic that a checkpoint wrote to: its state names the protocol.
+        let state = DurableState {
+            table: StateTable {
+                protocol: 2,
+                ..StateTable::new(Vec::new())
+            },
+            ..DurableState::default()
+        };
+        let state = blocks::render_state_for(&state, 2);
+        let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("body");
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", &body);
         world.run.write("protocol", "2\n").expect("protocol");
         let transcript = world.claude_session(ID);
         let request = |id: &str, at: &str, output: u64| {

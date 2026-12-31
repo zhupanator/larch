@@ -68,7 +68,7 @@ mod panel_by_role_tests {
         let start = |down: &[&str], prices: Option<&str>| {
             looped.start_probing(
                 &looped.scratch(),
-                Some("2"),
+                None,
                 &|| Ok(answers(down)),
                 prices,
                 None,

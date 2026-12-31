@@ -792,11 +792,12 @@ mod review_engine_discussing_tests {
                         role,
                         conversation: &conversation,
                         assignment: &whole(),
-                        runs_on: &runs_on("model"),
+                        runs_on: &runs_on("opus"),
                         stand_in: None,
                         review: &[],
                         lost: None,
                         holds: &|_| Ok(true),
+                        ledger: ledger(),
                     },
                     &mut |_, _, stage| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");

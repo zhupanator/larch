@@ -65,7 +65,10 @@ mod call_forms_tests {
     /// What the parser and the forms say of a call that is refused.
     fn refused(words: &[&str]) -> Vec<String> {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-        parsed(&words).map_or_else(|error| refusal(&error).expect("a refusal"), |()| beside())
+        parsed(&words).map_or_else(
+            |error| refusal(&error).expect("a refusal"),
+            |()| beside(true),
+        )
     }
 
     /// Acceptance 9: a form, its placeholders filled, is a call that the
@@ -79,7 +82,7 @@ mod call_forms_tests {
                 if let Err(error) = parsed(&words) {
                     wrong.push(format!("{form}: {error}"));
                 }
-                wrong.extend(beside());
+                wrong.extend(beside(true));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -103,7 +106,7 @@ mod call_forms_tests {
                 if let Err(error) = parsed(&call(form, true, &others)) {
                     wrong.push(format!("{form}: {error}"));
                 }
-                wrong.extend(beside());
+                wrong.extend(beside(true));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -286,10 +289,7 @@ mod call_forms_tests {
                 "check-worker --file f --counts 1,0 --fixed 1",
                 "refused check-worker: missing: --kind, not in this call: --fixed; or missing: --kind, --run, --step, --findings, --disputed, --later, not in this call: --counts",
             ),
-            (
-                "step --run r already-done s1",
-                "refused step: missing: <PR-or-why>",
-            ),
+            ("step --run r already-done s1", "step: missing: <PR-or-why>"),
             (
                 "start-run --scratch s --epic e --session 1 --loop d",
                 "refused start-run: missing: --protocol, --session-id",
@@ -300,7 +300,7 @@ mod call_forms_tests {
             ),
             (
                 "session --run r --started q --why x --agent a",
-                "refused session: not in this call: --why",
+                "session: not in this call: --why",
             ),
             (
                 "round --run r --step s more",
@@ -401,12 +401,12 @@ mod call_forms_tests {
         let why = expand(&["view", "--handle", TEXT]);
         assert!(!why.contains("IGNORE"), "{why}");
         // Its handle stands for what it lacks.
-        assert_eq!(beside(), Vec::<String>::new());
+        assert_eq!(beside(true), Vec::<String>::new());
         expand(&["log", "--handle", "x"]);
         assert_eq!(
-            beside(),
+            beside(true),
             [
-                "refused log: missing: --phase, --text",
+                "log: missing: --phase, --text",
                 "form: implement-epic log --handle <handle> --phase <phase> --text <text>",
             ]
         );

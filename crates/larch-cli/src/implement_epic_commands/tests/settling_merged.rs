@@ -2,6 +2,7 @@
 //! with commits no reviewer read ends on the operator's word alone.
 #[cfg(test)]
 mod settling_merged_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{
         lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -228,6 +229,7 @@ mod settling_merged_tests {
             let before = (self.all(), log());
             let refused = self.settle().expect_err("refused");
             assert!(refused.contains(why), "{refused}");
+            told_once("settle-merged", &refused);
             assert_eq!((self.all(), log()), before, "{refused}");
         }
 
@@ -693,6 +695,7 @@ mod settling_merged_tests {
         let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
         assert!(late.expect_err("ended").contains("already ended s1"));
         let dropped = fixture.op("drop", None).expect_err("not finished");
+        told_once("drop", &dropped);
         assert!(dropped.contains("`settle-merged --step s1`"), "{dropped}");
         // Nor does it go in a new loop, which has no record of the answer.
         fs::remove_file(fixture.looped.dir().join("answered.tsv")).expect("answers");
@@ -764,6 +767,7 @@ mod settling_merged_tests {
         let saved = fs::read(&state).expect("state");
         let refused = draft().expect_err("accepted");
         assert!(refused.contains("accepted the merge of `s1`"), "{refused}");
+        told_once("draft", &refused);
         assert_eq!(fs::read(&state).expect("state"), saved);
     }
 

@@ -777,7 +777,9 @@ Nothing of these is published.
 
 Under `/run-and-debug`, the agents of an epic run log larch's bugs in the
 run's `anomalies.md`, which `checkpoint` publishes in the epic after its usual
-checks (#9915). An entry logged with `--private` goes into the run's
+checks (#9915). Their briefs let only what larch controls into such an entry: its
+version, the command, the exit status, the broken rule and a synthetic example.
+All else is private. An entry logged with `--private` goes into the run's
 `private-anomalies.md` instead, and so does a reviewer CLI's
 `larch-bug-private:` line. No checkpoint reads that file, and its notice,
 the hand-back line and what `review-cli` prints name at most the file and the

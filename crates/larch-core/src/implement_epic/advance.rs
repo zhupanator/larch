@@ -221,12 +221,27 @@ impl Advance {
     /// # Errors
     /// Names what is out of form.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let read: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if read.version != VERSION {
-            return Err(format!("version {} is not {VERSION}", read.version));
-        }
+        let read = of_version(text, |read: &Self| read.version, VERSION)?;
         read.transfer.check()?;
         Ok(read)
+    }
+}
+
+/// The JSON record `text`, whose form must be of the version `want`.
+///
+/// # Errors
+/// Says what of it is damaged, or names the version it has.
+pub(super) fn of_version<T: serde::de::DeserializeOwned>(
+    text: &str,
+    version: impl Fn(&T) -> u32,
+    want: u32,
+) -> Result<T, String> {
+    let read: T = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let found = version(&read);
+    if found == want {
+        Ok(read)
+    } else {
+        Err(format!("version {found} is not {want}"))
     }
 }
 

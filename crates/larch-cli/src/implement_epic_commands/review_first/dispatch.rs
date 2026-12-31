@@ -121,8 +121,22 @@ pub const NO_JOB: Effects<'static> = Effects {
 };
 
 fn start_job(dir: &Path, name: &str, command: &[String]) -> Result<String, String> {
+    start_step_job(dir, name, command, BUDGET_SECONDS)
+}
+
+/// Start the job `name` of the step directory `dir` with the command's words,
+/// for `budget` seconds at most: its `STARTED` line.
+///
+/// # Errors
+/// The job could not be started.
+pub(in crate::implement_epic_commands) fn start_step_job(
+    dir: &Path,
+    name: &str,
+    command: &[String],
+    budget: u32,
+) -> Result<String, String> {
     let dir = dir.display().to_string();
-    let budget = BUDGET_SECONDS.to_string();
+    let budget = budget.to_string();
     let words = [
         "--step",
         name,
@@ -173,16 +187,23 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
 
 /// The newest job of round `round` that ever started, by its files.
 fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
-    let jobs = dir.join("bgjob");
-    let names = match all_file_names(&jobs) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", jobs.display())),
-    };
-    Ok(names
+    Ok(job_files(dir)?
         .iter()
         .filter_map(|name| job_number(name.split('.').next()?, round))
         .max())
+}
+
+/// The names of the files that the jobs of the step directory `dir` left.
+///
+/// # Errors
+/// Names a directory that can't be read.
+pub(in crate::implement_epic_commands) fn job_files(dir: &Path) -> Result<Vec<String>, String> {
+    let jobs = dir.join("bgjob");
+    match all_file_names(&jobs) {
+        Ok(names) => Ok(names),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{}: {error}", jobs.display())),
+    }
 }
 
 /// The one action that goes on from a job under way.

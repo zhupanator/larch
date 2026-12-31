@@ -23,8 +23,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, OpenOptions},
-    io::{Read as _, Write as _},
-    os::unix::fs::MetadataExt as _,
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -398,61 +397,44 @@ pub fn commit_uncommitted_session_setup(
     fs::remove_file(marker.path()).map_err(|error| error.to_string())
 }
 
-/// Remove stale, uncommitted `session setup` directories directly below `root`.
+/// What a session's directory shows of its `session setup`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionSetupState {
+    /// It is committed, or the directory is none of a session's.
+    Settled,
+    /// Its owner is proven gone, so nobody commits it any more.
+    Abandoned,
+    /// It isn't committed, and its owner lives or can't be told.
+    Unfinished,
+}
+
+/// The state of the `session setup` in `directory`, which lies directly below
+/// `root`.
 ///
-/// Recovery is deliberately marker-based rather than age-based: a crash should
-/// be recoverable on the next cleanup pass, while a still-live setup must never
-/// be consumed. Invalid markers, symlinked entries, unsafe roots, directories
-/// of another user, and owners whose liveness cannot be disproven are retained
-/// fail-closed.
+/// It is told by the marker and not by the age: a crash should be recoverable on
+/// the next cleanup pass, while a still-live setup must never be consumed. A
+/// marker that can't be read and an owner whose liveness can't be disproven count
+/// as unfinished.
 #[must_use]
-pub fn recover_uncommitted_session_setups(
+pub fn session_setup_state(
     root: &TemporaryRoot,
+    directory: &Path,
     observer: &dyn SessionSetupOwnerObserver,
-) -> usize {
-    recover_uncommitted_session_setups_with(root, observer, remove_session_tmpdir)
-}
-
-fn recover_uncommitted_session_setups_with(
-    root: &TemporaryRoot,
-    observer: &dyn SessionSetupOwnerObserver,
-    remove: impl Fn(&Path) -> Result<(), String>,
-) -> usize {
-    let Ok(entries) = fs::read_dir(root.path()) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let candidate = entry.path();
-        let Some(owner_pid) = uncommitted_setup_owner(root, &candidate) else {
-            continue;
-        };
-        if uncommitted_setup_owner_liveness(&owner_pid, observer) != OwnerLiveness::Stale {
-            continue;
-        }
-        // Re-read the marker immediately before removal. A setup that raced
-        // from an earlier state toward commit must be retained rather than
-        // deleted using a stale directory observation.
-        if uncommitted_setup_owner(root, &candidate) != Some(owner_pid) {
-            continue;
-        }
-        let Ok(confined) = root.confine(&candidate, PathIntent::Cleanup) else {
-            continue;
-        };
-        if confined.revalidate().is_err() || !is_own(&candidate) {
-            continue;
-        }
-        if remove(confined.path()).is_ok() && fs::symlink_metadata(&candidate).is_err() {
-            removed += 1;
-        }
+) -> SessionSetupState {
+    let is_directory =
+        fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.file_type().is_dir());
+    let marker = fs::symlink_metadata(directory.join(UNCOMMITTED_SESSION_SETUP_MARKER));
+    if !is_directory || marker.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return SessionSetupState::Settled;
     }
-    removed
-}
-
-/// Whether `path` belongs to the user of this process: `/tmp` is shared.
-fn is_own(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
+    let stale = uncommitted_setup_owner(root, directory).is_some_and(|owner| {
+        uncommitted_setup_owner_liveness(&owner, observer) == OwnerLiveness::Stale
+    });
+    if stale {
+        SessionSetupState::Abandoned
+    } else {
+        SessionSetupState::Unfinished
+    }
 }
 
 fn confined_session_directory(
@@ -596,7 +578,7 @@ pub fn append_cleanup_audit(audit_log: &Path, parent_command: &str, target: &str
 /// non-directory, when a job in it is registered still or the registry can't
 /// show that none is, when removal fails, or when the directory survives it.
 pub fn remove_session_tmpdir(target: &Path) -> Result<(), String> {
-    remove_session_tmpdir_with(target, registry_root)
+    remove_session_tmpdir_with(target, registry_root, || true)
 }
 
 /// [`remove_session_tmpdir`] with the job registry at `registry`, not the one
@@ -606,12 +588,29 @@ pub fn remove_session_tmpdir(target: &Path) -> Result<(), String> {
 ///
 /// As [`remove_session_tmpdir`].
 pub fn remove_session_tmpdir_in(target: &Path, registry: &Path) -> Result<(), String> {
-    remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()))
+    remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()), || true)
+}
+
+/// [`remove_session_tmpdir`], or [`remove_session_tmpdir_in`] with a `registry`,
+/// when `may_go` still says so. It is asked last: the wait for the jobs'
+/// registry is over, and no job can start.
+///
+/// # Errors
+///
+/// As [`remove_session_tmpdir`], or when `may_go` refuses.
+pub fn remove_session_tmpdir_if(
+    target: &Path,
+    registry: Option<&Path>,
+    may_go: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let registry = || registry.map_or_else(registry_root, |registry| Ok(registry.to_path_buf()));
+    remove_session_tmpdir_with(target, registry, may_go)
 }
 
 fn remove_session_tmpdir_with(
     target: &Path,
     registry_root: impl FnOnce() -> Result<PathBuf, BgjobError>,
+    may_go: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     let Ok(link_metadata) = fs::symlink_metadata(target) else {
         return Ok(());
@@ -635,6 +634,12 @@ fn remove_session_tmpdir_with(
         .map_err(|error| error.to_string())
         .and_then(|registry| claim_removal(target, &registry))
         .map_err(|why| format!("cleanup-tmpdir failed: {why}; kept {}", target.display()))?;
+    if !may_go() {
+        return Err(format!(
+            "cleanup-tmpdir failed: it may be in use; kept {}",
+            target.display()
+        ));
+    }
     fs::remove_dir_all(target).map_err(|error| format!("cleanup-tmpdir failed: {error}"))?;
     if fs::symlink_metadata(target).is_ok() {
         return Err(format!(
@@ -779,10 +784,10 @@ pub const fn parent_process_id() -> u32 {
 mod tests {
     use super::{
         ImplementTmpdirQuery, SessionIdOutcome, SessionSetupOwner, SessionSetupOwnerObserver,
-        SessionSetupOwnerProbe, commit_uncommitted_session_setup, lock_session_activity,
-        recover_uncommitted_session_setups_with, remove_session_tmpdir_with,
-        resolve_implement_tmpdir, split_ancestor_tail, validate_design_tmpdir, write_session_id,
-        write_uncommitted_session_setup_marker,
+        SessionSetupOwnerProbe, SessionSetupState, commit_uncommitted_session_setup,
+        lock_session_activity, remove_session_tmpdir_if, remove_session_tmpdir_with,
+        resolve_implement_tmpdir, session_setup_state, split_ancestor_tail, validate_design_tmpdir,
+        write_session_id, write_uncommitted_session_setup_marker,
     };
     use crate::TemporaryRoot;
     use larch_core::{ProcessBirthIdentity, allowed_session_roots};
@@ -803,7 +808,7 @@ mod tests {
     }
 
     fn remove_in(target: &Path, registry: &Path) -> Result<(), String> {
-        remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()))
+        remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()), || true)
     }
 
     #[derive(Default)]
@@ -1395,7 +1400,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn uncommitted_recovery_refuses_a_symlinked_session_target() {
+    fn a_symlinked_session_target_has_no_setup_state() {
         let cleanup = tempdir().expect("cleanup root");
         let outside = tempdir().expect("outside root");
         let cleanup_root = TemporaryRoot::resolve(Some(cleanup.path())).expect("cleanup root");
@@ -1409,15 +1414,9 @@ mod tests {
         std::os::unix::fs::symlink(&outside_session, &link).expect("session symlink");
 
         assert_eq!(
-            recover_uncommitted_session_setups_with(
-                &cleanup_root,
-                &OwnerObserver::default(),
-                remove
-            ),
-            0
+            session_setup_state(&cleanup_root, &link, &OwnerObserver::default()),
+            SessionSetupState::Settled
         );
-        assert!(link.is_symlink());
-        assert!(outside_session.is_dir());
     }
 
     #[test]
@@ -1441,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn uncommitted_recovery_requires_birth_identity_and_retains_live_legacy_markers() {
+    fn an_abandoned_setup_is_proven_by_birth_identity_and_never_by_a_live_legacy_marker() {
         let directory = tempdir().expect("temporary root");
         let root = TemporaryRoot::resolve(Some(directory.path())).expect("temporary root");
         let live = root.path().join("live");
@@ -1521,28 +1520,52 @@ mod tests {
             ]),
         };
 
+        let garbled = root.path().join("garbled");
+        let settled = root.path().join("settled");
+        for path in [&garbled, &settled] {
+            fs::create_dir(path).expect("session fixture");
+        }
+        fs::write(garbled.join(super::UNCOMMITTED_SESSION_SETUP_MARKER), "?").expect("marker");
+
+        for (directory, state) in [
+            (&live, SessionSetupState::Unfinished),
+            // A same-second birth-identity mismatch.
+            (&upgraded_stale, SessionSetupState::Abandoned),
+            (&missing, SessionSetupState::Abandoned),
+            // A legacy marker proves no reuse of its PID.
+            (&legacy_reused, SessionSetupState::Unfinished),
+            (&legacy_unproven, SessionSetupState::Unfinished),
+            (&unverifiable, SessionSetupState::Unfinished),
+            (&garbled, SessionSetupState::Unfinished),
+            (&settled, SessionSetupState::Settled),
+        ] {
+            assert_eq!(
+                session_setup_state(&root, directory, &observer),
+                state,
+                "{}",
+                directory.display()
+            );
+        }
+    }
+
+    /// #10567: the last word is had once no job can start.
+    #[test]
+    fn a_removal_asks_once_more_after_the_wait_for_the_jobs() {
+        let directory = tempdir().expect("fixture tempdir");
+        let registry = tempdir().expect("registry");
+        let target = directory.path().join("session");
+        fs::create_dir(&target).expect("session");
+        let refused = remove_session_tmpdir_if(&target, Some(registry.path()), || {
+            assert!(fs::read_dir(registry.path()).expect("registry").count() > 0);
+            false
+        });
+        assert!(refused.is_err_and(|why| why.contains("it may be in use")));
+        assert!(target.is_dir());
         assert_eq!(
-            recover_uncommitted_session_setups_with(&root, &observer, remove),
-            2
+            remove_session_tmpdir_if(&target, Some(registry.path()), || true),
+            Ok(())
         );
-        assert!(live.is_dir(), "matching live owner must survive");
-        assert!(
-            !upgraded_stale.exists(),
-            "a same-second birth-identity mismatch must be reclaimed"
-        );
-        assert!(!missing.exists(), "missing PID marker must be reclaimed");
-        assert!(
-            legacy_reused.is_dir(),
-            "legacy start-time marker stays fail-closed"
-        );
-        assert!(
-            legacy_unproven.is_dir(),
-            "legacy marker stays fail-closed without proof of reuse"
-        );
-        assert!(
-            unverifiable.is_dir(),
-            "an unavailable liveness probe must stay fail-closed"
-        );
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

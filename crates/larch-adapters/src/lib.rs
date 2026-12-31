@@ -97,10 +97,11 @@ pub use session_env::{
 pub use session_lifecycle::{
     CLEANUP_AUDIT_LOG_NAME, ImplementTmpdirQuery, SESSION_ACTIVITY_LOCK_NAME, SessionActivityLock,
     SessionIdOutcome, SessionSetupOwner, SessionSetupOwnerObserver, SessionSetupOwnerProbe,
-    UNCOMMITTED_SESSION_SETUP_MARKER, append_cleanup_audit, commit_uncommitted_session_setup,
-    lock_session_activity, parent_process_id, recover_uncommitted_session_setups,
-    remove_session_tmpdir, remove_session_tmpdir_in, resolve_implement_tmpdir,
-    validate_design_tmpdir, write_session_id, write_uncommitted_session_setup_marker,
+    SessionSetupState, UNCOMMITTED_SESSION_SETUP_MARKER, append_cleanup_audit,
+    commit_uncommitted_session_setup, lock_session_activity, parent_process_id,
+    remove_session_tmpdir, remove_session_tmpdir_if, remove_session_tmpdir_in,
+    resolve_implement_tmpdir, session_setup_state, validate_design_tmpdir, write_session_id,
+    write_uncommitted_session_setup_marker,
 };
 pub use vendor_reviewers::{
     CheckReviewersContext, PanelProbeContext, check_reviewers, prepare_codex_home, probe_panel,

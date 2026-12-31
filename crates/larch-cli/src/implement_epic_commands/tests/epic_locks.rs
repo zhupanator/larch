@@ -1140,7 +1140,7 @@ mod epic_locks_tests {
         let processes = |start, birth| Fixed { start, birth };
         let here = processes("Wed Dec 30 22:14:05 2026", Some(born));
         let moved = processes("Thu Dec 31 07:14:05 2026", Some(born));
-        let newer = loop_line(7, Some(born), dir, "m");
+        let newer = loop_line(7, Some(born), dir, "m").expect("line");
         assert_eq!(newer, format!("7\t-\t/d\tstarted {born}\tm\n"));
         let older = "7\tWed Dec 30 22:14:05 2026\t/d\tm\n";
         for line in [&newer, older, "7\t-\t/d\tm\n"] {
@@ -1169,12 +1169,55 @@ mod epic_locks_tests {
         let own = std::process::id();
         let processes = SystemProcesses::new();
         let birth = processes.birth(own).expect("a birth");
-        let line = loop_line(own, Some(&birth), Path::new("/d"), "m");
+        let line = loop_line(own, Some(&birth), Path::new("/d"), "m").expect("line");
         let held = |line: &str| loop_holder(Some(line), 1, &processes) != LoopHolder::Free;
         assert!(held(&line), "{line}");
         let (kept, last) = birth.rsplit_once(':').expect("a birth");
         let last: u64 = last.parse().expect("a number");
         let other = format!("{kept}:{}", if last == 0 { 1 } else { last - 1 });
         assert!(!held(&line.replace(&birth, &other)), "{other}");
+    }
+
+    /// #10567: only a line with all its cells tells a birth, so none that is cut
+    /// or that a tab in a name splits frees a living holder.
+    #[test]
+    fn a_line_out_of_frame_frees_no_living_loop() {
+        use crate::implement_epic_commands::locks::{LoopHolder, loop_holder, loop_line};
+        let now = Fixed {
+            start: "Wed Dec 30 22:14:05 2026",
+            birth: Some("darwin:1798668845:789"),
+        };
+        let held = |line: &str| {
+            matches!(
+                loop_holder(Some(line), 5, &now),
+                LoopHolder::Live { pid: 7, .. }
+            )
+        };
+        let line = loop_line(7, now.birth, Path::new("/d"), "m").expect("line");
+        let dir = line.find("/d").expect("the directory");
+        for end in dir..=line.len() {
+            assert!(held(&line[..end]), "{:?}", &line[..end]);
+        }
+        for named in ["/a\tstarted darwin:1:2\t/b", "/a\tstarted darwin:1:2"] {
+            let refused = loop_line(7, now.birth, Path::new(named), "m");
+            assert!(refused.is_err_and(|why| why.contains("a tab")), "{named}");
+            let written = format!("7\t-\t{named}\tstarted darwin:1798668845:789\tm\n");
+            assert!(held(&written), "{written}");
+        }
+        // The one of a process that is gone frees it, as before.
+        let other = line.replace("845:789", "845:788");
+        assert!(!held(&other));
+        assert!(!held(other.trim_end()), "as an account's record is read");
+    }
+
+    /// #10567: the first process belongs to the system's own user, so this one may
+    /// not ask it, which tells that it lives.
+    #[test]
+    fn a_holder_that_may_not_be_asked_is_alive() {
+        use crate::implement_epic_commands::locks::{LoopHolder, loop_holder};
+        let processes = SystemProcesses::new();
+        let held = |line| loop_holder(Some(line), 5, &processes) != LoopHolder::Free;
+        assert!(held("1\t-\t/d\tm\n"));
+        assert!(!held("2147483647\t-\t/d\tm\n"));
     }
 }

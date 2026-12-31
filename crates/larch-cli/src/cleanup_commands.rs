@@ -2,15 +2,15 @@
 //!
 //! Cleanup deliberately treats every filesystem entry as hostile.  The only
 //! recursive removals are direct children of canonical session roots, after a
-//! fresh containment/symlink check and a bounded activity scan.  Active
-//! session pointers are collected before the sweep so an old top-level mtime
-//! cannot erase a live run.
+//! fresh containment/symlink check.  One place, [`Cleaning::stays`], decides
+//! whether an entry may go, for its age as for an abandoned setup.  It is asked
+//! before an entry is taken up and again right before it is removed.
 
 use crate::child_process::run_host_utility;
 use larch_adapters::{
-    PathIntent, SessionSetupOwnerObserver, SessionSetupOwnerProbe, SystemProcessIdentityHost,
-    TemporaryRoot, lock_session_activity, probe_working_directories, progress_state, read_utf8,
-    recover_uncommitted_session_setups, remove_session_tmpdir,
+    PathIntent, SessionSetupOwnerObserver, SessionSetupOwnerProbe, SessionSetupState,
+    SystemProcessIdentityHost, TemporaryRoot, lock_session_activity, probe_working_directories,
+    progress_state, read_utf8, remove_session_tmpdir_if, session_setup_state,
 };
 use larch_core::{
     HostUtilityProgram, KeyPolicy, cleanup_cache_sessions_root, parse_allowlisted_env_line,
@@ -25,14 +25,14 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 const DEFAULT_RETENTION_DAYS: u64 = 7;
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_ACTIVITY_ENTRIES: usize = 10_000;
-/// The most entries that a sweep names as kept.
-const MAX_KEPT_NAMES: usize = 20;
+/// The most entries of a root that are named as removed, and as kept.
+const MAX_NAMES: usize = 20;
 const TMP_FALLBACK: &str = "/tmp";
 const TEST_PAUSE_BEFORE_REMOVAL: &str = "LARCH_TEST_CLEANUP_PAUSE_BEFORE_REMOVAL";
 const TEST_REMOVAL_PAUSE_MARKER: &str = ".larch-cleanup-removal-paused";
@@ -76,22 +76,22 @@ pub fn run(arguments: &[OsString]) -> ExitCode {
 
     let cache_root = cache_sessions_root();
     let pointer_root = pointer_sessions_root();
-    let active = active_session_directories(&pointer_root);
-    if active.uncertain {
-        eprintln!(
-            "Warning: a live session pointer could not be validated; skipping age-based cleanup."
-        );
-    }
-    let cache_removed = recover_uncommitted_setups(&cache_root)
-        + sweep_cache_root(&cache_root, &pointer_root, retention, &active);
+    let observer = SystemSetupOwnerObserver {
+        host: SystemProcessIdentityHost::new(),
+    };
+    let cleaning = |temporary| Cleaning {
+        pointers: &pointer_root,
+        observer: &observer,
+        cutoff: cutoff(retention),
+        user: nix::unistd::geteuid().as_raw(),
+        temporary,
+    };
+    let cache_removed = cleaning(false).clean_and_tell(&cache_root);
     println!("CACHE_REMOVED={cache_removed}");
 
     let tmp_removed = temporary_roots()
         .iter()
-        .map(|root| {
-            recover_uncommitted_setups(root)
-                + sweep_temporary_root(root, &pointer_root, retention, &active)
-        })
+        .map(|root| cleaning(true).clean_and_tell(root))
         .sum::<usize>();
     println!("TMP_REMOVED={tmp_removed}");
 
@@ -181,12 +181,11 @@ fn temporary_roots_with(
     fixed: &Path,
 ) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     if let Some(root) = test_root.filter(|value| !value.is_empty()) {
-        return (
-            canonical_directory(&PathBuf::from(root))
-                .into_iter()
-                .collect(),
-            Vec::new(),
-        );
+        let root = PathBuf::from(root);
+        if let Some(root) = canonical_directory(&root) {
+            return (vec![root], Vec::new());
+        }
+        return (Vec::new(), vec![(root, "it is no directory".to_owned())]);
     }
     let mut roots = BTreeSet::new();
     let mut skipped = Vec::new();
@@ -238,19 +237,6 @@ fn canonical_directory(path: &Path) -> Option<PathBuf> {
         .map(|root| root.path().to_owned())
 }
 
-fn recover_uncommitted_setups(path: &Path) -> usize {
-    let Some(root) = canonical_directory(path) else {
-        return 0;
-    };
-    let Ok(root) = TemporaryRoot::resolve(Some(&root)) else {
-        return 0;
-    };
-    let observer = SystemSetupOwnerObserver {
-        host: SystemProcessIdentityHost::new(),
-    };
-    recover_uncommitted_session_setups(&root, &observer)
-}
-
 /// Production identity observer for uncommitted setup recovery.
 ///
 /// Missing PIDs are stale. Any inability to prove a live identity remains
@@ -295,53 +281,73 @@ fn absolute_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-#[derive(Default)]
-struct ActiveSessions {
-    directories: BTreeSet<PathBuf>,
-    uncertain: bool,
-}
-
-fn active_session_directories(cache_root: &Path) -> ActiveSessions {
-    let mut active = ActiveSessions::default();
+/// The directories of the sessions that live, from the environment and the
+/// sessions' pointers in `pointers`.
+///
+/// # Errors
+/// Names a pointer that can't be read, or whose directory can't be told.
+fn live_sessions(pointers: &Path) -> Result<BTreeSet<PathBuf>, PathBuf> {
+    let mut named: Vec<(PathBuf, Vec<OsString>)> = Vec::new();
     for key in ["IMPLEMENT_TMPDIR", "DESIGN_TMPDIR", "SESSION_TMPDIR"] {
         if let Some(value) = env::var_os(key).filter(|value| !value.is_empty()) {
-            add_active_path(&mut active.directories, Path::new(&value));
+            named.push((PathBuf::from(key), vec![value]));
         }
     }
-    let Ok(entries) = fs::read_dir(cache_root) else {
-        if cache_root.exists() {
-            active.uncertain = true;
-        }
-        return active;
+    let entries = match fs::read_dir(pointers) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        entries => Some(entries.map_err(|_| pointers.to_owned())?),
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let path = entry.path();
-        if is_design_pointer_name(&name) {
+    for entry in entries.into_iter().flatten() {
+        let path = entry.map_err(|_| pointers.to_owned())?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let values = if is_design_pointer_name(&name) {
             match fs::canonicalize(&path) {
-                Ok(target) => match read_env_key(&target, "DESIGN_TMPDIR")
+                Ok(target) => read_env_key(&target, "DESIGN_TMPDIR")
                     .or_else(|| read_env_key(&target, "SESSION_TMPDIR"))
-                {
-                    Some(value) => add_active_path(&mut active.directories, Path::new(&value)),
-                    None => active.uncertain = true,
-                },
-                Err(error) if error.kind() != io::ErrorKind::NotFound => active.uncertain = true,
-                Err(_) => {}
+                    .into_iter()
+                    .collect(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => Vec::new(),
             }
-        } else if name.starts_with("current-implement-env-") && name.ends_with(".sh") {
-            match read_env_key(&path, "IMPLEMENT_TMPDIR") {
-                Some(value) => add_active_path(&mut active.directories, Path::new(&value)),
-                None => active.uncertain = true,
-            }
+        } else if is_implement_pointer_name(&name) {
+            read_plain_key(&path, "IMPLEMENT_TMPDIR")
         } else if is_complete_umbrella_pointer_name(&name) {
-            match read_env_key(&path, "COMPLETE_UMBRELLA_TMPDIR") {
-                Some(value) => add_active_path(&mut active.directories, Path::new(&value)),
-                None => active.uncertain = true,
+            read_plain_key(&path, "COMPLETE_UMBRELLA_TMPDIR")
+        } else {
+            continue;
+        };
+        if values.is_empty() {
+            // Its session may just have ended.
+            if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                continue;
+            }
+            return Err(path);
+        }
+        named.push((path, values.into_iter().map(OsString::from).collect()));
+    }
+    let mut live = BTreeSet::new();
+    for (pointer, values) in named {
+        for value in values {
+            // A pointer may name a link: what it leads to is in use.
+            match fs::canonicalize(&value) {
+                Ok(directory) => {
+                    live.insert(directory);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(_) => return Err(pointer),
             }
         }
     }
-    active
+    Ok(live)
+}
+
+fn is_implement_pointer_name(name: &str) -> bool {
+    name.strip_prefix("current-implement-env-")
+        .is_some_and(|rest| rest.strip_suffix(".sh").is_some())
 }
 
 fn is_design_pointer_name(name: &str) -> bool {
@@ -355,294 +361,300 @@ fn is_complete_umbrella_pointer_name(name: &str) -> bool {
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn add_active_path(active: &mut BTreeSet<PathBuf>, path: &Path) {
-    if let Some(path) = canonical_directory(path) {
-        active.insert(path);
-    }
-}
-
+/// The value of `key` in an environment file in the shell's form.
 fn read_env_key(path: &Path, key: &str) -> Option<String> {
-    let path = absolute_path(path)?;
-    let parent = path.parent()?;
-    let file_name = path.file_name()?;
-    let root = TemporaryRoot::resolve(Some(parent)).ok()?;
-    let confined = root.confine(file_name, PathIntent::Read).ok()?;
-    let text = read_utf8(&confined).ok()?;
+    let text = read_pointer(path)?;
     text.lines().find_map(|line| {
         parse_allowlisted_env_line(line, &[key], Some(KeyPolicy::Environment), true)
             .map(|(_key, value)| value)
     })
 }
 
-fn sweep_cache_root(
-    root: &Path,
-    pointer_root: &Path,
-    retention: u64,
-    active: &ActiveSessions,
-) -> usize {
-    sweep_root(
-        root,
-        pointer_root,
-        retention,
-        active,
-        |_| true,
-        None,
-        "cache cleanup",
-    )
-    .removed
+/// What `key` can say in a pointer that larch writes as plain `KEY=value`: the
+/// value as it stands, and the one in the shell's form, which older ones may have.
+fn read_plain_key(path: &Path, key: &str) -> Vec<String> {
+    let plain = read_pointer(path).and_then(|text| {
+        text.lines().find_map(|line| {
+            let value = line.strip_prefix(key)?.strip_prefix('=')?;
+            value.starts_with('/').then(|| value.to_owned())
+        })
+    });
+    let mut values: Vec<String> = plain.into_iter().collect();
+    values.extend(read_env_key(path, key).filter(|value| !values.contains(value)));
+    values
 }
 
-fn sweep_temporary_root(
-    root: &Path,
-    pointer_root: &Path,
-    retention: u64,
-    active: &ActiveSessions,
-) -> usize {
-    let user = nix::unistd::geteuid().as_raw();
-    let swept = swept_temporary_root(root, pointer_root, retention, active, user);
-    for (path, why) in swept.kept.iter().take(MAX_KEPT_NAMES) {
-        eprintln!(
-            "Warning: kept '{}': {}.",
-            on_one_line(&path.display()),
-            on_one_line(why)
-        );
-    }
-    if let Some(more @ 1..) = swept.kept.len().checked_sub(MAX_KEPT_NAMES) {
-        eprintln!(
-            "Warning: kept {more} more in '{}'.",
-            on_one_line(&root.display())
-        );
-    }
-    swept.removed
+fn read_pointer(path: &Path) -> Option<String> {
+    let path = absolute_path(path)?;
+    let parent = path.parent()?;
+    let file_name = path.file_name()?;
+    let root = TemporaryRoot::resolve(Some(parent)).ok()?;
+    let confined = root.confine(file_name, PathIntent::Read).ok()?;
+    read_utf8(&confined).ok()
 }
 
-/// [`sweep_temporary_root`] of what belongs to `user`.
-fn swept_temporary_root(
-    root: &Path,
-    pointer_root: &Path,
-    retention: u64,
-    active: &ActiveSessions,
-    user: u32,
-) -> Swept {
-    sweep_root(
-        root,
-        pointer_root,
-        retention,
-        active,
-        matches_temporary_pattern,
-        Some(user),
-        "tmp-root cleanup",
-    )
-}
-
-/// What a sweep of one root did.
-#[derive(Default)]
-struct Swept {
-    removed: usize,
-    /// Old entries with a name of larch's that may still be somebody's, and why.
-    kept: Vec<(PathBuf, String)>,
-}
+/// What a test says of where processes work, each time it is asked.
+#[cfg(test)]
+type TestPlaces = Box<dyn FnMut() -> Option<Vec<PathBuf>>>;
 
 #[cfg(test)]
 thread_local! {
-    /// Where this test says that processes work, in place of the machine's.
-    static TEST_PLACES: std::cell::RefCell<Option<Result<Vec<PathBuf>, ()>>> =
+    /// What answers this test in place of the machine's processes.
+    static TEST_PLACES: std::cell::RefCell<Option<TestPlaces>> =
         const { std::cell::RefCell::new(None) };
-}
-
-/// Where all processes work, this one too, or `None` when that can't be told.
-fn working_directories() -> Option<Vec<PathBuf>> {
-    #[cfg(test)]
-    if let Some(places) = TEST_PLACES.with(|places| places.borrow().clone()) {
-        return places.ok();
-    }
-    let mut places = probe_working_directories()?;
-    places.extend(env::current_dir());
-    Some(places)
-}
-
-/// Where the processes work, as last read.
-#[derive(Default)]
-struct Workplaces {
-    read: Option<Instant>,
-    /// `None` when they can't be told.
-    places: Option<Vec<PathBuf>>,
-}
-
-impl Workplaces {
-    /// Why the directory `path` may be in use by a process: one works in it, or
-    /// that can't be told. A sweep can take minutes, so an answer counts for a
-    /// second.
-    fn use_of(&mut self, path: &Path) -> Option<&'static str> {
-        if self
-            .read
-            .is_none_or(|read| read.elapsed() >= Duration::from_secs(1))
-        {
-            // Counted from the start of the scan, which can take longer.
-            self.read = Some(Instant::now());
-            self.places = working_directories();
-        }
-        let Some(places) = &self.places else {
-            return Some("whether a process works in it can't be told");
-        };
-        let used = places.iter().any(|place| place.starts_with(path));
-        used.then_some("a process works in it")
-    }
-}
-
-/// Sweep `root`: a temporary one of what belongs to `user`, or the cache.
-fn sweep_root(
-    root: &Path,
-    pointer_root: &Path,
-    retention: u64,
-    active: &ActiveSessions,
-    accepted: impl Fn(&str) -> bool,
-    user: Option<u32>,
-    label: &str,
-) -> Swept {
-    let temporary = user.is_some();
-    let mut swept = Swept::default();
-    if active.uncertain {
-        return swept;
-    }
-    let Some(canonical_root) = canonical_directory(root) else {
-        return swept;
-    };
-    let Ok(root_guard) = TemporaryRoot::resolve(Some(&canonical_root)) else {
-        eprintln!(
-            "Warning: failed to validate '{root}'; skipping {label}.",
-            root = root.display()
-        );
-        return swept;
-    };
-    let Ok(entries) = fs::read_dir(root_guard.path()) else {
-        eprintln!(
-            "Warning: failed to enumerate '{}'; skipping {label}.",
-            root_guard.path().display()
-        );
-        return swept;
-    };
-    let cutoff = cutoff(retention);
-    let mut workplaces = Workplaces::default();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        if !accepted(&name.to_string_lossy()) || active_contains(active, &path) {
-            continue;
-        }
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
-            continue;
-        }
-        if metadata.is_file() && !temporary {
-            continue;
-        }
-        if !older_than(&metadata, cutoff) {
-            continue;
-        }
-        if user.is_some_and(|user| metadata.uid() != user) {
-            let why = "it belongs to another user".to_owned();
-            swept.kept.push((path, why));
-            continue;
-        }
-        if metadata.is_dir() {
-            match look_into(&path, cutoff, temporary) {
-                Look::Old => {}
-                Look::Fresh => continue,
-                Look::Unsure(why) => {
-                    swept.kept.push((path, why));
-                    continue;
-                }
-            }
-        }
-        if !test_pause_before_removal(pointer_root) {
-            continue;
-        }
-        let Ok(_activity_lock) = lock_session_activity(pointer_root) else {
-            continue;
-        };
-        let active = active_session_directories(pointer_root);
-        if active.uncertain || active_contains(&active, &path) {
-            continue;
-        }
-        if root_guard.revalidate().is_err() {
-            continue;
-        }
-        let Ok(refreshed_metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if refreshed_metadata.file_type().is_symlink()
-            || !(refreshed_metadata.is_file() || refreshed_metadata.is_dir())
-            || (refreshed_metadata.is_file() && !temporary)
-            || !older_than(&refreshed_metadata, cutoff)
-            || user.is_some_and(|user| refreshed_metadata.uid() != user)
-            || (refreshed_metadata.is_dir()
-                && !matches!(look_into(&path, cutoff, temporary), Look::Old))
-        {
-            continue;
-        }
-        if temporary
-            && refreshed_metadata.is_dir()
-            && let Some(why) = workplaces.use_of(&path)
-        {
-            swept.kept.push((path, why.to_owned()));
-            continue;
-        }
-        let Ok(confined) = root_guard.confine(&path, PathIntent::Cleanup) else {
-            continue;
-        };
-        if confined.revalidate().is_err() {
-            continue;
-        }
-        swept.remove(confined.path(), refreshed_metadata.is_dir());
-    }
-    swept
-}
-
-impl Swept {
-    fn remove(&mut self, path: &Path, directory: bool) {
-        let removed = if directory {
-            remove_directory(path)
-        } else {
-            fs::remove_file(path).map_err(|error| error.to_string())
-        };
-        match removed {
-            Ok(()) if fs::symlink_metadata(path).is_err() => self.removed += 1,
-            Ok(()) => {}
-            Err(why) => self.kept.push((path.to_owned(), why)),
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
     /// The job registry of this test. The tests of one process share its
     /// environment, and none may write to the home there.
     static TEST_REGISTRY: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn remove_directory(directory: &Path) -> Result<(), String> {
+/// Where all processes work, this one too, or `None` when that can't be told.
+///
+/// Read anew each time, which takes a few milliseconds: an answer that is kept
+/// would miss who came since its scan began.
+fn working_directories() -> Option<Vec<PathBuf>> {
     #[cfg(test)]
-    if let Some(registry) = TEST_REGISTRY.with(|registry| registry.borrow().clone()) {
-        return larch_adapters::remove_session_tmpdir_in(directory, &registry);
+    if let Some(places) = TEST_PLACES.with(|slot| slot.borrow_mut().as_mut().map(|ask| ask())) {
+        return places;
     }
-    remove_session_tmpdir(directory)
+    let mut places = probe_working_directories()?;
+    places.extend(env::current_dir());
+    Some(places)
 }
 
-/// Whether `path` is the directory of a live session, or has one below it.
-fn active_contains(active: &ActiveSessions, path: &Path) -> bool {
-    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
-        return false;
+/// How one kind of root is cleaned.
+struct Cleaning<'a> {
+    /// Where the pointers of the sessions are.
+    pointers: &'a Path,
+    /// Who tells whether the owner of a setup lives.
+    observer: &'a dyn SessionSetupOwnerObserver,
+    /// What is older may go.
+    cutoff: SystemTime,
+    /// Whose entries may go: `/tmp` is shared.
+    user: u32,
+    /// Whether the root is a temporary one, where larch's names may be on what a
+    /// person put there, or the sessions' cache.
+    temporary: bool,
+}
+
+/// Why an entry stays.
+#[derive(Debug)]
+enum Stay {
+    /// It is new, or none of larch's: nothing to tell.
+    Quiet,
+    /// It belongs to another user.
+    Others,
+    /// It is old, but may still be needed.
+    Needed(String),
+}
+
+impl Stay {
+    fn needed(why: impl Into<String>) -> Result<(), Self> {
+        Err(Self::Needed(why.into()))
     }
-    canonical_directory(path).is_none_or(|path| {
-        active
-            .directories
-            .iter()
-            .any(|live| live.starts_with(&path))
-    })
+}
+
+/// What the cleaning of one root did.
+#[derive(Debug, Default)]
+struct Cleaned {
+    /// What is gone, and whether it was an abandoned setup.
+    removed: Vec<(PathBuf, bool)>,
+    kept: Vec<(PathBuf, String)>,
+    /// How many old entries of other users there are.
+    others: usize,
+    /// Why the root, or the rest of it, was skipped.
+    skipped: Option<String>,
+}
+
+impl Cleaning<'_> {
+    /// Clean `root`, and name on stderr what went and what stayed. Returns how
+    /// much went.
+    fn clean_and_tell(&self, root: &Path) -> usize {
+        let cleaned = self.clean(root);
+        for line in cleaned.lines(root) {
+            eprintln!("{line}");
+        }
+        cleaned.removed.len()
+    }
+
+    fn clean(&self, root: &Path) -> Cleaned {
+        let mut cleaned = Cleaned::default();
+        // Without a session there is no cache yet.
+        if self.temporary || fs::symlink_metadata(root).is_ok() {
+            cleaned.skipped = self.clean_into(root, &mut cleaned).err();
+        }
+        cleaned
+    }
+
+    /// # Errors
+    /// Why the root, or the rest of it, is skipped.
+    fn clean_into(&self, root: &Path, cleaned: &mut Cleaned) -> Result<(), String> {
+        let root = absolute_path(root).ok_or("the current directory can't be read")?;
+        let root = TemporaryRoot::resolve(Some(&root)).map_err(|error| error.to_string())?;
+        live_sessions(self.pointers).map_err(|pointer| unread_pointer(&pointer))?;
+        let entries = fs::read_dir(root.path()).map_err(|error| error.to_string())?;
+        for entry in entries {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let setup = session_setup_state(&root, &path, self.observer);
+            let abandoned = setup == SessionSetupState::Abandoned;
+            if !(abandoned || !self.temporary || matches_temporary_pattern(&name)) {
+                continue;
+            }
+            let stays = || self.stays(&path, session_setup_state(&root, &path, self.observer));
+            let result = stays().and_then(|()| {
+                if !test_pause_before_removal(self.pointers) {
+                    return Err(Stay::Quiet);
+                }
+                root.revalidate().map_err(|_| Stay::Quiet)?;
+                self.remove(&root, &path, stays)
+            });
+            // A root that is another one by now, or gone, isn't looked into further.
+            root.revalidate().map_err(|error| error.to_string())?;
+            match result {
+                Ok(()) => cleaned.removed.push((path, abandoned)),
+                Err(Stay::Quiet) => {}
+                Err(Stay::Others) => cleaned.others += 1,
+                Err(Stay::Needed(why)) => cleaned.kept.push((path, why)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `path`, whose session setup is in the state `setup`, may go. This
+    /// alone decides it.
+    ///
+    /// # Errors
+    /// Why it stays.
+    fn stays(&self, path: &Path, setup: SessionSetupState) -> Result<(), Stay> {
+        let abandoned = setup == SessionSetupState::Abandoned;
+        let metadata = fs::symlink_metadata(path).map_err(|_| Stay::Quiet)?;
+        if !(metadata.is_dir() || (metadata.is_file() && self.temporary)) {
+            return Err(Stay::Quiet);
+        }
+        // An abandoned setup may go at any age.
+        let cutoff = (!abandoned).then_some(self.cutoff);
+        if cutoff.is_some_and(|cutoff| !older_than(&metadata, cutoff)) {
+            return Err(Stay::Quiet);
+        }
+        if metadata.uid() != self.user {
+            return Err(Stay::Others);
+        }
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+        {
+            return Stay::needed("it is a lock, and may be held");
+        }
+        if metadata.is_file() {
+            return Ok(());
+        }
+        match look_into(path, cutoff, self.temporary || abandoned) {
+            Look::Old => {}
+            Look::Fresh => return Err(Stay::Quiet),
+            Look::Unsure(why) => return Stay::needed(why),
+        }
+        if setup == SessionSetupState::Unfinished {
+            return Stay::needed(
+                "a session's setup in it isn't finished, and isn't known to have ended",
+            );
+        }
+        let live = live_sessions(self.pointers)
+            .map_err(|pointer| Stay::Needed(unread_pointer(&pointer)))?;
+        if live.iter().any(|directory| directory.starts_with(path)) {
+            return Stay::needed("a session's pointer names it, or a directory in it");
+        }
+        match working_directories() {
+            None => Stay::needed("whether a process works in it can't be told"),
+            Some(places) if places.iter().any(|place| place.starts_with(path)) => {
+                Stay::needed("a process works in it")
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Remove `path`, unless `stays` refuses at the very end.
+    ///
+    /// # Errors
+    /// Why it stays.
+    fn remove(
+        &self,
+        root: &TemporaryRoot,
+        path: &Path,
+        stays: impl Fn() -> Result<(), Stay>,
+    ) -> Result<(), Stay> {
+        // No session can publish a pointer meanwhile.
+        let _activity = lock_session_activity(self.pointers).map_err(Stay::Needed)?;
+        let confined = root
+            .confine(path, PathIntent::Cleanup)
+            .map_err(|error| Stay::Needed(error.to_string()))?;
+        confined
+            .revalidate()
+            .map_err(|error| Stay::Needed(error.to_string()))?;
+        if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            stays()?;
+            return fs::remove_file(confined.path())
+                .map_err(|error| Stay::Needed(error.to_string()));
+        }
+        #[cfg(test)]
+        let registry = TEST_REGISTRY.with(|registry| registry.borrow().clone());
+        #[cfg(not(test))]
+        let registry: Option<PathBuf> = None;
+        let mut last = Ok(());
+        let removed = remove_session_tmpdir_if(confined.path(), registry.as_deref(), || {
+            last = stays();
+            last.is_ok()
+        });
+        last?;
+        removed.map_err(Stay::Needed)
+    }
+}
+
+fn unread_pointer(pointer: &Path) -> String {
+    format!(
+        "whether a session lives can't be told from '{}'",
+        pointer.display()
+    )
+}
+
+impl Cleaned {
+    /// What is told of the cleaning of `root`.
+    fn lines(&self, root: &Path) -> Vec<String> {
+        let root = on_one_line(&root.display());
+        let mut lines = Vec::new();
+        for (path, abandoned) in self.removed.iter().take(MAX_NAMES) {
+            let path = on_one_line(&path.display());
+            let what = if *abandoned {
+                ", a session's setup that never finished"
+            } else {
+                ""
+            };
+            lines.push(format!("Removed '{path}'{what}."));
+        }
+        if let Some(more @ 1..) = self.removed.len().checked_sub(MAX_NAMES) {
+            lines.push(format!("Removed {more} more in '{root}'."));
+        }
+        for (path, why) in self.kept.iter().take(MAX_NAMES) {
+            let path = on_one_line(&path.display());
+            lines.push(format!("Warning: kept '{path}': {}.", on_one_line(why)));
+        }
+        if let Some(more @ 1..) = self.kept.len().checked_sub(MAX_NAMES) {
+            lines.push(format!("Warning: kept {more} more in '{root}'."));
+        }
+        if self.others > 0 {
+            let others = self.others;
+            lines.push(format!(
+                "Warning: kept {others} old entries of other users in '{root}'."
+            ));
+        }
+        if let Some(why) = &self.skipped {
+            let why = on_one_line(why);
+            lines.push(format!(
+                "Warning: skipped '{root}', or the rest of it: {why}."
+            ));
+        }
+        lines
+    }
 }
 
 /// Pause after selecting an eligible directory but before taking the activity
@@ -689,15 +701,15 @@ enum Look {
     Unsure(String),
 }
 
-/// Look into `path`, five levels deep. With `temporary` it is looked through
-/// whole, and a git repository makes it unsure: a clone with a name of larch's
-/// may be a person's, and hold work.
-fn look_into(path: &Path, cutoff: SystemTime, temporary: bool) -> Look {
-    look_through(path, cutoff, temporary)
+/// Look into `path` for what is newer than `cutoff`, five levels deep. With
+/// `whole` it is looked through at every depth, and a git repository makes it
+/// unsure: a clone with a name of larch's may be a person's, and hold work.
+fn look_into(path: &Path, cutoff: Option<SystemTime>, whole: bool) -> Look {
+    look_through(path, cutoff, whole)
         .unwrap_or_else(|error| Look::Unsure(format!("it can't be read: {error}")))
 }
 
-fn look_through(path: &Path, cutoff: SystemTime, temporary: bool) -> Result<Look, io::Error> {
+fn look_through(path: &Path, cutoff: Option<SystemTime>, whole: bool) -> Result<Look, io::Error> {
     let mut unsure = None;
     let mut pending = vec![(path.to_path_buf(), 0_usize)];
     let mut scanned = 0;
@@ -711,17 +723,23 @@ fn look_through(path: &Path, cutoff: SystemTime, temporary: bool) -> Result<Look
         let metadata = fs::symlink_metadata(&current)?;
         if metadata.file_type().is_symlink() {
             unsure = Some("a symbolic link is in it");
-        } else if temporary && current.file_name().is_some_and(|name| name == ".git") {
-            unsure = Some("a git repository is in it");
         }
-        if metadata.modified().is_ok_and(|modified| modified >= cutoff) {
+        if cutoff.is_some_and(|cutoff| !older_than(&metadata, cutoff)) {
             return Ok(Look::Fresh);
         }
-        if !metadata.is_dir() || (depth == 5 && !temporary) {
+        if !metadata.is_dir() || (depth == 5 && !whole) {
             continue;
         }
+        let mut names = BTreeSet::new();
         for child in fs::read_dir(&current)? {
-            pending.push((child?.path(), depth + 1));
+            let child = child?;
+            names.insert(child.file_name());
+            pending.push((child.path(), depth + 1));
+        }
+        let has = |name: &str| names.contains(std::ffi::OsStr::new(name));
+        // A bare one has its parts side by side.
+        if whole && (has(".git") || ["HEAD", "objects", "refs"].into_iter().all(has)) {
+            unsure = Some("a git repository is in it");
         }
     }
     Ok(unsure.map_or(Look::Old, |why| Look::Unsure(why.to_owned())))
@@ -803,7 +821,7 @@ fn stale_design_link(path: &Path) -> bool {
         // name a live session. Retain it; only a missing target is dangling.
         return false;
     };
-    canonical_directory(Path::new(&tmpdir)).is_none()
+    !Path::new(&tmpdir).is_dir()
 }
 
 fn reap_implement_pointers(cache_root: &Path) -> usize {
@@ -824,22 +842,21 @@ fn reap_implement_pointers(cache_root: &Path) -> usize {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("current-implement-env-") && name.ends_with(".sh")
+            is_implement_pointer_name(&name)
         })
         .filter(|entry| {
             let path = entry.path();
             let regular_file = fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink());
-            let Some(tmpdir) = regular_file
-                .then(|| read_env_key(&path, "IMPLEMENT_TMPDIR"))
-                .flatten()
-            else {
+            if !regular_file {
                 return false;
-            };
+            }
+            let named = read_plain_key(&path, "IMPLEMENT_TMPDIR");
             let Ok(confined) = root_guard.confine(&path, PathIntent::Cleanup) else {
                 return false;
             };
-            !Path::new(&tmpdir).is_dir()
+            !named.is_empty()
+                && !named.iter().any(|tmpdir| Path::new(tmpdir).is_dir())
                 && confined.revalidate().is_ok()
                 && fs::remove_file(confined.path()).is_ok()
         })
@@ -858,12 +875,16 @@ fn progress_cleanup(retention: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveSessions, active_session_directories, matches_temporary_pattern, read_env_key,
-        reap_design_links, reap_implement_pointers, sweep_cache_root, sweep_temporary_root,
-        swept_temporary_root, temporary_roots_of, temporary_roots_with, wildcard_match,
+        Cleaned, Cleaning, MAX_NAMES, cutoff, live_sessions, matches_temporary_pattern,
+        read_env_key, reap_design_links, reap_implement_pointers, temporary_roots_of,
+        temporary_roots_with, wildcard_match,
     };
+    use larch_adapters::{
+        SessionSetupOwner, SessionSetupOwnerObserver, SessionSetupOwnerProbe, TemporaryRoot,
+        write_uncommitted_session_setup_marker,
+    };
+    use larch_core::{ProcessBirthIdentity, kv_text};
     use std::{
-        collections::BTreeMap,
         fs,
         os::unix::fs::symlink,
         path::{Path, PathBuf},
@@ -885,11 +906,14 @@ mod tests {
             temporary_roots_of(given(&test), given(&tmpdir)),
             [test.as_path()]
         );
-        // One that isn't there stands for no other.
+        // One that isn't there stands for no other, and is named.
         assert_eq!(
             temporary_roots_of(given(&path.join("none")), given(&tmpdir)),
             [] as [std::path::PathBuf; 0]
         );
+        let none = path.join("none");
+        let (_, skipped) = temporary_roots_with(given(&none), None, &test);
+        assert_eq!(skipped, [(none, "it is no directory".to_owned())]);
         let (roots, skipped) = temporary_roots_with(None, given(&tmpdir), &test);
         assert_eq!((roots, skipped), (vec![test, tmpdir], vec![]));
     }
@@ -964,43 +988,136 @@ mod tests {
         age(path);
     }
 
-    /// #10178: what lies in a `/tmp` that no sweep has reached before. Of the old
-    /// entries with a name of larch's, those that may be somebody's stay.
-    #[test]
-    fn a_sweep_behind_the_fixed_link_spares_what_may_be_in_use() {
-        let directory = tempfile::tempdir().expect("roots");
-        let top = fs::canonicalize(directory.path()).expect("roots");
-        let (fixed, temporary) = (top.join("tmp"), top.join("private/tmp"));
-        let (registry, pointers) = (top.join("registry"), top.join("pointers"));
-        for path in [&temporary, &registry, &pointers] {
-            fs::create_dir_all(path).expect("folder");
+    /// The PIDs of owners of setups: one that is gone, and one that lives.
+    const GONE: u32 = 41;
+    const LIVES: u32 = 42;
+
+    struct Owners;
+
+    impl SessionSetupOwnerObserver for Owners {
+        fn probe(&self, pid: u32) -> SessionSetupOwnerProbe {
+            if pid == LIVES {
+                SessionSetupOwnerProbe::Unverifiable
+            } else {
+                SessionSetupOwnerProbe::Missing
+            }
         }
-        symlink("private/tmp", &fixed).expect("link");
-        super::TEST_REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry));
-        let made = |name: &str| {
-            let path = temporary.join(name);
+    }
+
+    /// A temporary root, with a registry of jobs and pointers of sessions.
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        temporary: PathBuf,
+        registry: PathBuf,
+        pointers: PathBuf,
+    }
+
+    impl Fixture {
+        /// `/tmp` is made up as macOS has it, behind its link.
+        fn new() -> Self {
+            let directory = tempfile::tempdir().expect("roots");
+            let top = fs::canonicalize(directory.path()).expect("roots");
+            let fixture = Self {
+                _directory: directory,
+                temporary: top.join("private/tmp"),
+                registry: top.join("registry"),
+                pointers: top.join("pointers"),
+            };
+            for path in [&fixture.temporary, &fixture.registry, &fixture.pointers] {
+                fs::create_dir_all(path).expect("folder");
+            }
+            symlink("private/tmp", top.join("tmp")).expect("link");
+            let (roots, _) = temporary_roots_with(None, None, &top.join("tmp"));
+            assert_eq!(roots, [fixture.temporary.as_path()]);
+            let registry = fixture.registry.clone();
+            super::TEST_REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry));
+            work_in(|| Some(vec![PathBuf::from("/")]));
+            fixture
+        }
+
+        /// A folder of the root with a file in a folder in it.
+        fn made(&self, name: &str) -> PathBuf {
+            let path = self.temporary.join(name);
             fs::create_dir_all(path.join("in")).expect("folder");
             fs::write(path.join("in/file"), "text").expect("file");
             path
-        };
+        }
+
+        /// One whose setup by the process `owner` isn't finished.
+        fn setup(&self, name: &str, owner: u32) -> PathBuf {
+            let path = self.made(name);
+            let root = TemporaryRoot::resolve(Some(&self.temporary)).expect("root");
+            let birth = ProcessBirthIdentity::Darwin {
+                seconds: 1,
+                microseconds: 2,
+            };
+            let owner = SessionSetupOwner::new(owner, "Mon Jan  1 00:00:00 2024", birth);
+            write_uncommitted_session_setup_marker(&root, &path, &owner.expect("owner"))
+                .expect("marker");
+            path
+        }
+
+        /// The pointer of a session in `directory`, written as larch writes it.
+        fn session(&self, pid: u32, directory: &Path) {
+            let directory = directory.display().to_string();
+            let text = kv_text(&[("IMPLEMENT_TMPDIR", directory.as_str())]).expect("pointer");
+            let pointer = format!("current-implement-env-{pid}.sh");
+            fs::write(self.pointers.join(pointer), text).expect("pointer");
+        }
+
+        fn clean_as(&self, user: u32) -> Cleaned {
+            let cleaning = Cleaning {
+                user,
+                ..cleaning(&self.pointers, true)
+            };
+            cleaning.clean(&self.temporary)
+        }
+
+        /// What a cleaning tells, without the root's path.
+        fn clean(&self) -> Vec<String> {
+            let root = format!("{}/", self.temporary.display());
+            let mut lines = self.clean_as(own()).lines(&self.temporary);
+            for line in &mut lines {
+                *line = line.replace(&root, "");
+            }
+            lines.sort();
+            lines
+        }
+    }
+
+    fn own() -> u32 {
+        nix::unistd::geteuid().as_raw()
+    }
+
+    fn cleaning(pointers: &Path, temporary: bool) -> Cleaning<'_> {
+        Cleaning {
+            pointers,
+            observer: &Owners,
+            cutoff: cutoff(1),
+            user: own(),
+            temporary,
+        }
+    }
+
+    /// What the kernel tells of the processes is tested in larch-adapters.
+    fn work_in(places: impl FnMut() -> Option<Vec<PathBuf>> + 'static) {
+        super::TEST_PLACES.with(|slot| *slot.borrow_mut() = Some(Box::new(places)));
+    }
+
+    /// #10178: what lies in a `/tmp` that no sweep has reached before. Of the old
+    /// entries with a name of larch's, those that may be somebody's stay (#10567).
+    #[test]
+    fn a_sweep_behind_the_fixed_link_spares_what_may_be_in_use() {
+        let fixture = Fixture::new();
+        let made = |name: &str| fixture.made(name);
         // Larch's own, old and unused.
         for name in ["claude-implement-old", "larch-old", "larch-registry-x"] {
             made(name);
         }
-        fs::write(temporary.join("larch-old.log"), "text").expect("file");
-        // Sessions that live: by the path with the link in it, and below a folder.
-        made("claude-implement-live");
-        made("larch-outer");
-        for (pid, live) in [(1, "claude-implement-live"), (2, "larch-outer/in")] {
-            fs::write(
-                pointers.join(format!("current-implement-env-{pid}.sh")),
-                format!("IMPLEMENT_TMPDIR={}\n", fixed.join(live).display()),
-            )
-            .expect("pointer");
-        }
+        fs::write(fixture.temporary.join("larch-old.log"), "text").expect("file");
         // A background job is registered below this one.
         let row = format!("TMPDIR={}\n", made("larch-job").join("gone").display());
-        fs::write(top.join("registry/run-step.env"), row).expect("row");
+        fs::write(fixture.registry.join("run-step.env"), row).expect("row");
         // Others' folders, which no name of larch's covers.
         for name in ["claude-502", "implement-epic-locks.502", ".tmpAbc", "notes"] {
             made(name);
@@ -1009,76 +1126,212 @@ mod tests {
         fs::create_dir(made("larch-clone").join("in/.git")).expect("folder");
         fs::create_dir_all(made("larch-deep").join("1/2/3/4/5/6/.git")).expect("folder");
         fs::write(made("larch-worktree").join(".git"), "gitdir: /x").expect("file");
+        for bare in ["larch-bare.git", "larch-mirrors/1/2/3/4/5/6/x.git"] {
+            let bare = fixture.temporary.join(bare);
+            for part in ["objects", "refs"] {
+                fs::create_dir_all(bare.join(part)).expect("folder");
+            }
+            fs::write(bare.join("HEAD"), "ref: refs/heads/main").expect("file");
+        }
         let below = made("larch-linked").join("1/2/3/4/5/6");
         fs::create_dir_all(&below).expect("folder");
         symlink("/nowhere", below.join("link")).expect("link");
-        symlink(&top, temporary.join("larch-link")).expect("link");
+        symlink(&fixture.registry, fixture.temporary.join("larch-link")).expect("link");
+        // A lock can be held for as long as it likes, and isn't written to.
+        let lock = "larch-codex-login-abc-probe-ada.lock";
+        fs::write(fixture.temporary.join(lock), "").expect("file");
         let used = made("larch-used").join("in");
-        age_all(&temporary);
+        age_all(&fixture.temporary);
         fs::write(made("larch-fresh").join("in/file"), "new").expect("file");
-        age(&temporary.join("larch-fresh"));
+        age(&fixture.temporary.join("larch-fresh"));
 
-        // What the kernel tells of the processes is tested in larch-adapters.
-        let places = |places: Result<_, ()>| {
-            super::TEST_PLACES.with(|slot| *slot.borrow_mut() = Some(places));
-        };
-        places(Ok(vec![PathBuf::from("/"), used.clone()]));
-        let before = names(&temporary);
-        let active = active_session_directories(&pointers);
-        assert!(!active.uncertain);
-        let (roots, _) = temporary_roots_with(None, None, &fixed);
-        assert_eq!(roots, [temporary.as_path()]);
-        let own = nix::unistd::geteuid().as_raw();
-        let swept = swept_temporary_root(&roots[0], &pointers, 1, &active, own);
+        // With no list of the processes only the file goes.
+        fs::write(fixture.temporary.join("larch-first.log"), "").expect("file");
+        age(&fixture.temporary.join("larch-first.log"));
+        work_in(|| None);
+        fs::rename(
+            fixture.temporary.join("larch-old.log"),
+            fixture.temporary.join("notes.log"),
+        )
+        .expect("file");
+        let before = names(&fixture.temporary);
+        let told = fixture.clean();
+        let untold = "Warning: kept 'larch-old': whether a process works in it can't be told.";
+        assert!(told.contains(&untold.to_owned()), "{told:#?}");
+        assert_eq!(names(&fixture.temporary).len(), before.len() - 1);
+        fs::rename(
+            fixture.temporary.join("notes.log"),
+            fixture.temporary.join("larch-old.log"),
+        )
+        .expect("file");
 
-        let left = names(&temporary);
-        let gone: Vec<_> = before.iter().filter(|name| !left.contains(name)).collect();
-        assert_eq!(
-            gone,
-            [
-                "claude-implement-old",
-                "larch-old",
-                "larch-old.log",
-                "larch-registry-x"
-            ]
-        );
-        assert_eq!(swept.removed, 4);
-        let mut kept: BTreeMap<_, _> = swept
-            .kept
-            .iter()
-            .map(|(path, why)| (path.file_name().expect("name").to_str(), why.as_str()))
-            .collect();
-        let job = kept.remove(&Some("larch-job")).expect("the job's");
+        let works = used.clone();
+        work_in(move || Some(vec![PathBuf::from("/"), works.clone()]));
+        let mut told = fixture.clean();
+        let job = told.iter().position(|line| line.contains("larch-job"));
+        let job = told.remove(job.expect("the job's"));
         assert!(job.contains("run-step.env: "), "{job}");
         assert_eq!(
-            kept,
-            BTreeMap::from([
-                (Some("larch-clone"), "a git repository is in it"),
-                (Some("larch-deep"), "a git repository is in it"),
-                (Some("larch-linked"), "a symbolic link is in it"),
-                (Some("larch-used"), "a process works in it"),
-                (Some("larch-worktree"), "a git repository is in it"),
-            ])
+            told,
+            [
+                "Removed 'claude-implement-old'.",
+                "Removed 'larch-old'.",
+                "Removed 'larch-old.log'.",
+                "Removed 'larch-registry-x'.",
+                "Warning: kept 'larch-bare.git': a git repository is in it.",
+                "Warning: kept 'larch-clone': a git repository is in it.",
+                "Warning: kept 'larch-codex-login-abc-probe-ada.lock': it is a lock, and may be held.",
+                "Warning: kept 'larch-deep': a git repository is in it.",
+                "Warning: kept 'larch-linked': a symbolic link is in it.",
+                "Warning: kept 'larch-mirrors': a git repository is in it.",
+                "Warning: kept 'larch-used': a process works in it.",
+                "Warning: kept 'larch-worktree': a git repository is in it.",
+            ]
         );
-
-        // With no list of the processes nothing goes.
-        places(Err(()));
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own);
-        assert_eq!((swept.removed, names(&temporary)), (0, left.clone()));
-
-        // The process ended, so its folder goes, but not with another user's sweep.
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own + 1);
-        assert_eq!((swept.removed, names(&temporary)), (0, left));
-        assert!(
-            swept
-                .kept
-                .iter()
-                .all(|(_, why)| why == "it belongs to another user")
-        );
-        places(Ok(vec![PathBuf::from("/")]));
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own);
+        for name in ["larch-fresh", "larch-link", "larch-used", lock, "notes"] {
+            assert!(
+                names(&fixture.temporary).contains(&name.to_owned()),
+                "{name}"
+            );
+        }
+        // The process ended, so its folder goes.
+        work_in(|| Some(vec![PathBuf::from("/")]));
+        assert_eq!(fixture.clean()[0], "Removed 'larch-used'.");
         assert!(!used.exists());
-        assert_eq!((swept.removed, swept.kept.len()), (1, 5));
+    }
+
+    /// #10567: a process may come while another folder is removed, or the
+    /// registry of the jobs is waited for. No answer is kept, so its age counts
+    /// from the beginning of a scan, and the last one is right before the removal.
+    #[test]
+    fn a_process_that_comes_after_the_first_look_keeps_its_folder() {
+        let fixture = Fixture::new();
+        let folder = fixture.made("larch-late");
+        age_all(&folder);
+        let (asked, late) = (std::rc::Rc::new(std::cell::Cell::new(0)), folder.clone());
+        let asks = std::rc::Rc::clone(&asked);
+        work_in(move || {
+            asks.set(asks.get() + 1);
+            Some(if asks.get() == 1 {
+                Vec::new()
+            } else {
+                vec![late.clone()]
+            })
+        });
+        assert_eq!(
+            fixture.clean(),
+            ["Warning: kept 'larch-late': a process works in it."]
+        );
+        assert!(folder.is_dir());
+        assert_eq!(asked.get(), 2);
+    }
+
+    /// #10567: the writer takes any existing folder, by any path to it.
+    #[test]
+    fn a_session_is_found_behind_a_link_and_by_an_unusual_name() {
+        let fixture = Fixture::new();
+        let linked = fixture.temporary.join("alias");
+        symlink(fixture.made("larch-linked-to"), &linked).expect("link");
+        fixture.session(1, &linked);
+        let mut kept = vec!["larch-linked-to".to_owned()];
+        let odd = [r"in\box", "it's", "a b", "\"x\"", "$HOME", "#x "];
+        for (pid, name) in (2..).zip(odd) {
+            let outer = format!("larch-outer-{pid}");
+            let session = fixture.made(&outer).join(name);
+            fs::create_dir(&session).expect("folder");
+            fixture.session(pid, &session);
+            kept.push(outer);
+        }
+        age_all(&fixture.temporary);
+        let why = "a session's pointer names it, or a directory in it";
+        kept.sort();
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|name| format!("Warning: kept '{name}': {why}."))
+            .collect();
+        assert_eq!(fixture.clean(), kept);
+        // The pointers of living sessions stay too.
+        assert_eq!(reap_implement_pointers(&fixture.pointers), 0);
+        fs::remove_dir_all(fixture.temporary.join("larch-outer-2")).expect("folder");
+        assert_eq!(reap_implement_pointers(&fixture.pointers), 1);
+    }
+
+    /// #10567: an abandoned setup goes at any age and by any name, but only past
+    /// the checks of the sweep, which leaves an unfinished one alone.
+    #[test]
+    fn a_setup_goes_once_its_owner_is_gone_and_nobody_else_needs_it() {
+        let fixture = Fixture::new();
+        fixture.setup("abandoned", GONE);
+        age_all(&fixture.setup("larch-abandoned", GONE));
+        fs::create_dir(fixture.setup("cloned", GONE).join("in/.git")).expect("folder");
+        let used = fixture.setup("used", GONE);
+        work_in(move || Some(vec![used.clone()]));
+        fixture.session(1, &fixture.setup("named", GONE));
+        age_all(&fixture.setup("larch-unfinished", LIVES));
+        fixture.setup("larch-unfinished-new", LIVES);
+        let garbled = fixture.setup("larch-garbled", LIVES);
+        fs::write(
+            garbled.join(larch_adapters::UNCOMMITTED_SESSION_SETUP_MARKER),
+            "?",
+        )
+        .expect("marker");
+        age_all(&garbled);
+
+        // Another user's stay, and none of their names is told.
+        let before = names(&fixture.temporary);
+        let others = fixture.clean_as(own() + 1);
+        assert_eq!((others.removed.len(), others.kept.len()), (0, 0));
+        assert_eq!(
+            others.lines(Path::new("/x")),
+            ["Warning: kept 7 old entries of other users in '/x'."]
+        );
+        assert_eq!(names(&fixture.temporary), before);
+
+        let unfinished = "a session's setup in it isn't finished, and isn't known to have ended";
+        assert_eq!(
+            fixture.clean(),
+            [
+                "Removed 'abandoned', a session's setup that never finished.".to_owned(),
+                "Removed 'larch-abandoned', a session's setup that never finished.".to_owned(),
+                "Warning: kept 'cloned': a git repository is in it.".to_owned(),
+                format!("Warning: kept 'larch-garbled': {unfinished}."),
+                format!("Warning: kept 'larch-unfinished': {unfinished}."),
+                "Warning: kept 'named': a session's pointer names it, or a directory in it."
+                    .to_owned(),
+                "Warning: kept 'used': a process works in it.".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_told_of_a_root_is_bounded_and_names_a_root_that_vanished() {
+        let fixture = Fixture::new();
+        for number in 0..=MAX_NAMES {
+            age_all(&fixture.made(&format!("larch-{number}")));
+        }
+        let told = fixture.clean();
+        assert_eq!(told.len(), MAX_NAMES + 1);
+        let root = fixture.temporary.display();
+        assert_eq!(told[MAX_NAMES], format!("Removed 1 more in '{root}'."));
+
+        fixture.made("larch-x");
+        age_all(&fixture.temporary);
+        let (moved, gone) = (fixture.temporary.clone(), fixture.registry.join("moved"));
+        work_in(move || {
+            let _ = fs::rename(&moved, &gone);
+            Some(Vec::new())
+        });
+        let told = fixture.clean();
+        assert!(
+            told[0].starts_with(&format!("Warning: skipped '{root}'")),
+            "{told:?}"
+        );
+        assert!(fixture.registry.join("moved/larch-x").is_dir());
+        let told = fixture.clean();
+        assert!(
+            told[0].starts_with(&format!("Warning: skipped '{root}'")),
+            "{told:?}"
+        );
     }
 
     fn names(folder: &Path) -> Vec<String> {
@@ -1160,16 +1413,10 @@ mod tests {
         age(fresh_child.parent().expect("fresh parent"));
         age(&stale_tmp);
 
-        assert_eq!(
-            sweep_cache_root(&cache, &cache, 1, &ActiveSessions::default()),
-            1
-        );
+        assert_eq!(cleaning(&cache, false).clean(&cache).removed.len(), 1);
         assert!(!stale_cache.exists());
         assert!(fresh_child.is_file());
-        assert_eq!(
-            sweep_temporary_root(&temporary, &cache, 1, &ActiveSessions::default()),
-            1
-        );
+        assert_eq!(cleaning(&cache, true).clean(&temporary).removed.len(), 1);
         assert!(!stale_tmp.exists());
     }
 
@@ -1186,9 +1433,12 @@ mod tests {
         )
         .expect("unreadable pointer fixture");
 
-        let active = active_session_directories(&cache);
-        assert!(active.uncertain);
-        assert_eq!(sweep_cache_root(&cache, &cache, 1, &active), 0);
+        let cleaned = cleaning(&cache, false).clean(&cache);
+        assert_eq!(cleaned.removed, []);
+        let told = cleaned.lines(&cache).join("\n");
+        for named in [&cache, &cache.join("current-implement-env-42.sh")] {
+            assert!(told.contains(&*named.to_string_lossy()), "{told}");
+        }
         assert!(stale.is_dir());
     }
 
@@ -1210,10 +1460,9 @@ mod tests {
             Some(live.display().to_string())
         );
 
-        let active = active_session_directories(&cache);
-
-        assert!(!active.uncertain);
-        assert_eq!(sweep_cache_root(&cache, &cache, 1, &active), 0);
+        let real = fs::canonicalize(&live).expect("live session");
+        assert_eq!(live_sessions(&cache), Ok([real].into()));
+        assert_eq!(cleaning(&cache, false).clean(&cache).removed, []);
         assert!(live.is_dir());
     }
 
@@ -1234,10 +1483,9 @@ mod tests {
         let pointer = cache.join("current-design-env.sh");
         std::os::unix::fs::symlink(&source, &pointer).expect("legacy design pointer");
 
-        let active = active_session_directories(&cache);
-
-        assert!(!active.uncertain);
-        assert_eq!(sweep_cache_root(&cache, &cache, 1, &active), 0);
+        let real = fs::canonicalize(&live).expect("live session");
+        assert_eq!(live_sessions(&cache), Ok([real].into()));
+        assert_eq!(cleaning(&cache, false).clean(&cache).removed, []);
         assert!(live.is_dir());
     }
 

@@ -924,6 +924,7 @@ async fn read_failure(
         check: check.clone(),
         faults: Err("the check is not a job of GitHub Actions".to_owned()),
         steps_not_run: Some(Vec::new()),
+        outputs: Vec::new(),
     };
     let Some(job) = check.job_id else {
         return failure;
@@ -1026,7 +1027,8 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         if red.look(&mut status, polls + 1 >= max_polls) {
             // Repair can begin while the wait goes on.
             let repository = &arguments.status.repository;
-            let report = read_report(service, repository, &status, cancellation).await;
+            let mut report = read_report(service, repository, &status, cancellation).await;
+            keep_outputs(arguments, &mut report);
             let file = write_failures(arguments, &report);
             eprintln!(
                 "ci_monitor: failed so far: {}; this list is not complete, the wait goes on; what is known: {file}",
@@ -1046,8 +1048,10 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             let repository = &arguments.status.repository;
             let mut result = terminal(status, decision, started);
             if result.status.kind == CiStatusKind::Fail {
-                result.report =
-                    Some(read_report(service, repository, &result.status, cancellation).await);
+                let mut report =
+                    read_report(service, repository, &result.status, cancellation).await;
+                keep_outputs(arguments, &mut report);
+                result.report = Some(report);
             } else {
                 // What failed before counts no more.
                 let _ = fs::remove_file(&arguments.failures_file);
@@ -1146,6 +1150,27 @@ const SHOWN: usize = 30;
 const CHECKS_SHOWN: usize = 100;
 /// The longest value of the result.
 const VALUE_BYTES: usize = 1000;
+
+/// Write the whole output of each step that is not understood beside the file of the
+/// failures. Its last lines alone can miss the first of many faults.
+fn keep_outputs(query: &WaitArguments, report: &mut CiReport) {
+    let mut number = 0;
+    for failure in &mut report.failures {
+        let unread = failure.faults.iter().flat_map(|faults| &faults.unread);
+        let outputs = unread.map(|step| {
+            number += 1;
+            let file = appended(&query.failures_file, &format!(".step-{number}.log"));
+            let file = std::path::absolute(&file).unwrap_or(file);
+            let root = file.parent().unwrap_or_else(|| Path::new("/"));
+            // The download has a limit of its own.
+            step.keep(&file, root, usize::MAX).map_or_else(
+                |error| format!("its whole output could not be written: {error}"),
+                |kept| kept.pointer(&file.display().to_string()),
+            )
+        });
+        failure.outputs = outputs.collect();
+    }
+}
 
 /// Write the file with every failure, and give its path, or nothing if that failed.
 fn write_failures(query: &WaitArguments, report: &CiReport) -> String {
@@ -1554,6 +1579,27 @@ mod tests {
         let runs = [(9, &[("completed", 1)][..]), (8, &[("in_progress", 1)][..])];
         let (result, ..) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(result.decision.action, "evaluate_failure");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_form_leads_to_the_whole_output() {
+        let rows = "E   assert 1 == 2\n".repeat(300);
+        let checks = vec![job(9, 4, "pytest", CheckBucket::Fail)];
+        let logs = [(4, &[log(&rows)][..])];
+        let runs = [(9, &[("completed", 1)][..])];
+        let (result, fields, file) = wait_for(vec![Ok(checks)], &runs, &logs, 1800).await;
+        let step = &result.report.unwrap().failures[0]
+            .faults
+            .clone()
+            .unwrap()
+            .unread[0];
+        assert!(step.whole.contains(&rows));
+        let said = &fields["FAULT_1"];
+        assert!(
+            said.contains("read all 302 lines of the output in "),
+            "{said}"
+        );
+        assert!(file.contains("failures.md.step-1.log: any of them can name another fault"));
     }
 
     #[test]

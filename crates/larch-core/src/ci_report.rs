@@ -11,6 +11,8 @@ pub struct CiFailure {
     pub faults: Result<JobFaults, String>,
     /// The steps that the failure kept from running. Nothing when they could not be read.
     pub steps_not_run: Option<Vec<String>>,
+    /// Where the whole output of each unread step is, in the order of `faults.unread`.
+    pub outputs: Vec<String>,
 }
 
 /// Every failure of the checks of one commit.
@@ -73,9 +75,13 @@ impl CiReport {
                 };
                 to.push(format!("{}: {}", at(&fault.step), describe(fault)));
             }
-            for unread in &faults.unread {
+            for (number, unread) in faults.unread.iter().enumerate() {
                 let why = one_line(&unread.why);
-                lines.push(format!("{}: not understood: {why}", at(&unread.step)));
+                let output = failure.outputs.get(number).map_or("", String::as_str);
+                lines.push(format!(
+                    "{}: not understood: {why}; {output}",
+                    at(&unread.step)
+                ));
             }
         }
         lines.append(&mut gates);
@@ -139,11 +145,12 @@ impl CiReport {
                 };
                 let _ = writeln!(text, "- {step}{}", describe(fault));
             }
-            for unread in &faults.unread {
+            for (number, unread) in faults.unread.iter().enumerate() {
                 let step = one_line(&unread.step);
+                let output = failure.outputs.get(number).map_or("", String::as_str);
                 let _ = writeln!(
                     text,
-                    "- not understood ({step}): {}\n",
+                    "- not understood ({step}): {}\n  {output}\n",
                     one_line(&unread.why)
                 );
                 for line in &unread.end {
@@ -221,6 +228,7 @@ mod tests {
                 .map(|log| read_job_faults(&format!("{log}\nCleaning up orphan processes")))
                 .ok_or_else(|| "HTTP\n400".to_owned()),
             steps_not_run: Some(Vec::new()),
+            outputs: vec!["read all 1 lines".to_owned()],
         }
     }
 
@@ -256,7 +264,7 @@ mod tests {
             [
                 "lint / Run make lint: lint at a.rs:1: x",
                 "lint / Run make lint: lint at b.rs:2: y",
-                "odd: not understood: no known form of a fault",
+                "odd: not understood: no known form of a fault; read all 1 lines",
             ]
         );
         assert!(lines[3].ends_with(": no log could be read: HTTP 400"));
@@ -273,7 +281,7 @@ mod tests {
         assert!(!text.contains(&token) && !lines.concat().contains(&token));
         for part in [
             "\n## lint\n\nhttps://ci.example/lint\n\n- (Run make lint) lint at a.rs:1: x\n- (Run make lint) lint at b.rs:2: y\n",
-            "- not understood (): no known form of a fault\n\n      what\n",
+            "- not understood (): no known form of a fault\n  read all 1 lines\n\n      what\n",
             "\n## Without a result yet\n\n- slow\n",
             "cancelled\n\n- lint / scan [31m\n- odd / its list of steps could not be read\n- later\n",
         ] {

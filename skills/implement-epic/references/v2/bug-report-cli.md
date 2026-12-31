@@ -10,7 +10,7 @@ A debugger follows this run and repairs larch, the tool that called you. When so
 
 `larch-bug: <what was wrong> | <the file or instruction> | <what you did instead>`
 
-That line is published in the epic: name no client code or path in it. For a suspected security problem, or where the evidence is private, write this form, which stays on this machine:
+That line is published in the epic. Write into it only what larch controls: the file or instruction of this call, the rule it broke and a synthetic example. For all else, such as text, names or paths of the repository, and for a suspected security problem, write this form, which stays on this machine:
 
 `larch-bug-private: <what was wrong> | <the file or instruction> | <what you did instead>`
 

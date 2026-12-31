@@ -442,6 +442,9 @@ pub struct FakeState {
     /// before its checks and with the state unlocked: another process acting
     /// while the call is under way.
     pub before: BTreeMap<String, CallHook>,
+    /// A lock file that no caller may hold: an operation fails the test while
+    /// it is there.
+    pub forbidden_lock: Option<std::path::PathBuf>,
     /// GitLab projects' approval lift facts, by project (#9198).
     pub lift_projects: BTreeMap<String, FakeLiftProject>,
     /// What the fake GitLab's lift runs with.
@@ -627,6 +630,9 @@ impl FakeRunForge {
     }
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
+        let lock = self.state().forbidden_lock.clone();
+        let held = lock.filter(|lock| lock.exists());
+        assert!(held.is_none(), "{operation} is called under {held:?}");
         let hook = self.state().before.remove(operation);
         if let Some(CallHook(hook)) = hook {
             hook();

@@ -9,7 +9,7 @@
 //! the first checkpoint (`split`).
 use super::{
     super::names,
-    harness::Harness,
+    harness::{Harness, says},
     play::{Counts, Owner, Session},
     scenario_a::Acts,
     served::serve,
@@ -72,7 +72,7 @@ fn finds(session: &Session, issue: &str, pr: &str, project: &str) -> (&'static s
         .collect();
     let how = [filed[0][0], filed[1][0]].map(str::to_owned);
     let wanted = ["filed", "added"].map(str::to_owned);
-    session.harness.says(&how, &wanted);
+    says(&how, &wanted);
     session.checkpoint();
     let step: &'static str = Box::leak(filed[1][1].to_owned().into_boxed_str());
     (step, filed[0][1].to_owned())
@@ -180,7 +180,7 @@ pub fn children(kind: ForgeKind) -> Harness {
         shown[0].starts_with("waiting question q1 c2 ") && shown[0].contains("closed by a person"),
         "{shown:?}"
     );
-    harness.says(
+    says(
         &session.verb("reopen", &["--person", "c2"]),
         &[
             format!("reopened {} -", issues["c2"]),

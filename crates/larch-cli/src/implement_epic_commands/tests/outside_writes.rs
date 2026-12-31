@@ -9,6 +9,7 @@
 //!   sends a changing request, and the operations that it is for.
 //! - `call <file> <function> <operation> <tests>`: each place that writes, and
 //!   the tests that refuse the write, lose its answer or stop the run at it.
+//!   A push by git is the operation `git-push`.
 //! - `local <file> <function> <operation>`: a call of that name that changes a
 //!   clone on this machine and nothing outside.
 //!
@@ -96,7 +97,9 @@ mod outside_writes_tests {
                     .display()
                     .to_string()
             })
-            .filter(|path| !path.contains("tests") && path.ends_with(".rs"))
+            .filter(|path| {
+                !path.contains("tests") && Path::new(path).extension().is_some_and(|it| it == "rs")
+            })
             .collect();
         files.sort();
         files
@@ -246,6 +249,8 @@ mod outside_writes_tests {
     fn every_write_of_a_run_is_interrupted_by_a_test() {
         let written = written().into_iter().map(str::to_owned).collect();
         let called = callers_of(&written);
+        // What pushes with git, itself or through the clone's function for it.
+        let pushes = Regex::new(r"PushRequest\s\{|\bclone\s*\.push\(").expect("a pattern");
         let mut there = BTreeSet::new();
         // The forges' own file hands each operation on to its adapter.
         let callers = CALLERS.into_iter().flat_map(files);
@@ -254,6 +259,9 @@ mod outside_writes_tests {
                 for found in called.find_iter(&body) {
                     let op = found.as_str().trim_matches(['.', '(']);
                     there.insert(format!("{file} {name} {op}"));
+                }
+                if pushes.is_match(&body) {
+                    there.insert(format!("{file} {name} git-push"));
                 }
             }
         }

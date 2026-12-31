@@ -335,9 +335,11 @@ async fn filed_as(
     marker: Option<&str>,
     body: &str,
 ) -> Result<bool, String> {
-    let is_it = |text: &str| match marker {
-        Some(marker) => text.lines().any(|line| line == marker),
-        None => is_public_comment_of(text, body),
+    let is_it = |text: &str| {
+        marker.map_or_else(
+            || is_public_comment_of(text, body),
+            |marker| text.lines().any(|line| line == marker),
+        )
     };
     let own = async {
         let account = forge.current_user().await?;

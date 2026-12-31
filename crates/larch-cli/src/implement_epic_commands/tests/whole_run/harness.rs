@@ -286,6 +286,14 @@ fn given_values(words: &[String]) -> Vec<(String, Vec<Vec<std::ffi::OsString>>)>
     given
 }
 
+/// `said` is `wanted`. Where the forge loses answers, a verb was called
+/// more than once, and its last call may say that an earlier one did it.
+pub fn says(said: &[String], wanted: &[String]) {
+    if !LOSES_EACH.get() {
+        assert_eq!(said, wanted);
+    }
+}
+
 impl Harness {
     /// The call `argv` by its caller's handle: its explicit arguments, from
     /// [`expand`] as `larch` itself gets them, and the words the agent types.
@@ -993,14 +1001,6 @@ impl Harness {
             .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
         assert_eq!(outcome.code, 0, "{argv:?}: {:?}", outcome.lines);
         outcome.lines
-    }
-
-    /// `said` is `wanted`. Where the forge loses answers, a verb was called
-    /// more than once, and its last call may say that an earlier one did it.
-    pub fn says(&self, said: &[String], wanted: &[String]) {
-        if !LOSES_EACH.get() {
-            assert_eq!(said, wanted);
-        }
     }
 
     /// The loop's settings: the protocol of rule 1, this process as the

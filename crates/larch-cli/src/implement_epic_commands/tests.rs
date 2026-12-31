@@ -155,6 +155,8 @@ pub struct FakeWorkspace {
     pub merged_target: Option<MergedTarget>,
     /// How often a branch was formatted and pushed.
     pub pushed: std::sync::atomic::AtomicU32,
+    /// The answer to the push of a formatted branch is lost.
+    pub loses_push: bool,
 }
 
 impl Workspace for FakeWorkspace {
@@ -182,7 +184,11 @@ impl Workspace for FakeWorkspace {
     ) -> LocalFuture<'a, Formatted> {
         self.pushed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Box::pin(std::future::ready(Ok(self.formatted.clone())))
+        Box::pin(std::future::ready(if self.loses_push {
+            Err("the push's answer was lost".to_owned())
+        } else {
+            Ok(self.formatted.clone())
+        }))
     }
 
     fn recheck<'a>(

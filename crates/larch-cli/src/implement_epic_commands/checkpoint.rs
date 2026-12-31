@@ -1808,8 +1808,8 @@ async fn untold(forge: &dyn RunForge, epic: &str, queued: &str) -> Result<String
         (comments.iter())
             .any(|own| own.author == account.login && is_public_comment_of(&own.body, &body))
     };
-    let ends = queued.match_indices('\n').map(|(at, _)| at + 1);
-    let told = ends.filter(|end| is_told(&queued[..*end])).last();
+    let mut ends = queued.match_indices('\n').map(|(at, _)| at + 1);
+    let told = ends.rfind(|end| is_told(&queued[..*end]));
     Ok(queued[told.unwrap_or(0)..].to_owned())
 }
 

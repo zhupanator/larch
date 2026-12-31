@@ -5,7 +5,7 @@
 //! and e1's issue closes only after all three merge.
 use super::{
     super::names,
-    harness::Harness,
+    harness::{Harness, says},
     play::{Owner, Session},
     scenario_a::{Acts, clean},
     served::serve,
@@ -113,7 +113,7 @@ pub fn scenario_e(kind: ForgeKind) -> Harness {
     let split = session.verb("split-start", &["--step", "e1"]);
     session.checkpoint();
     let parts = filed(&session);
-    harness.says(
+    says(
         &split,
         &[
             format!("posted {}", issues["e1"]),

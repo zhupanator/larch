@@ -585,7 +585,7 @@ pub(super) mod epic_snapshot_tests {
             .epic
             .verb("epic-snapshot --cycle 2")
             .expect_err("no rest");
-        assert!(why.contains("give what cycle 1 left"), "{why}");
+        assert!(why.contains("cycle 1 has no round"), "{why}");
         // What nobody could examine is not lost with an unchanged child.
         let judged = review.dir(1).join("judged.json");
         let whole = fs::read_to_string(&judged).expect("judged");

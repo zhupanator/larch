@@ -62,6 +62,7 @@ const LOCK: &str = ".session.lock";
 const REPLY: &str = "reply";
 mod ending;
 mod grand;
+pub(super) mod phases;
 pub(super) mod results;
 use ending::Ending;
 use results::Of;
@@ -1160,10 +1161,10 @@ struct Pass {
     /// Nothing starts, and the session doesn't end, before the act in the view
     /// that says so is settled.
     barred: bool,
+    /// The landed commits whose check has no good end yet, as printed.
+    owed: Vec<String>,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
-    /// What the present round of the epic's review handed back, in a line.
-    handback: Option<String>,
 }
 
 impl Driver<'_> {
@@ -1183,6 +1184,10 @@ impl Driver<'_> {
         pass.began |= self.unissued(view)?;
         let mut lines = self.verb(&["next", "--run", &self.run_dir()])?.lines;
         pass.verdict = lines.pop().unwrap_or_default();
+        if pass.verdict == phases::REVIEW {
+            // The phase is asked below, once what this pass records is there.
+            "done".clone_into(&mut pass.verdict);
+        }
         let held = self.red_main(&lines, view)?;
         let table = self.run.table()?;
         // A project's repair comes before anything else of it starts or lands.
@@ -1195,7 +1200,7 @@ impl Driver<'_> {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
-                ["red-main", _, "mine", _] => {}
+                ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -1215,6 +1220,7 @@ impl Driver<'_> {
                 ["post-merge", step, project, commit, state] => {
                     let waits = self.post_merge(step, (project, commit), state, view)?;
                     pass.began |= waits.began;
+                    pass.owed.push(line.clone());
                     // Its job runs beside everything else, so only an end that
                     // needs its result waits for it.
                     pass.waits |= waits.runs && pass.verdict == "done";
@@ -1239,7 +1245,7 @@ impl Driver<'_> {
                 .verdict
                 .strip_prefix("drain ")
                 .is_some_and(|left| left != "0");
-        self.review_pass(&mut pass, view)?;
+        self.phases_pass(&mut pass, view)?;
         Ok(pass)
     }
 
@@ -2058,42 +2064,29 @@ impl Driver<'_> {
     /// Why the session ends: nothing is ready and nothing is under way.
     fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
-        let (cause, why) = if let Some(forced) = self.forced()? {
-            forced
-        } else if word == "drain" {
-            (
+        let (cause, why) = match (self.forced()?, word, view.broken.first_key_value()) {
+            (Some(forced), ..) => forced,
+            (_, "drain", _) => (
                 "wind-down",
                 "the session winds down, and no step is left at work".to_owned(),
-            )
-        } else if word == "limit" {
-            (
+            ),
+            (_, "limit", _) => (
                 "limit",
                 format!("the run's limit of {rest} steps is reached"),
-            )
-        } else if word == "held" {
-            ("operator", rest.to_owned())
-        } else if let Some(line) = pass.handback.as_ref().filter(|_| word == "done") {
-            (
+            ),
+            (_, "held", _) => ("operator", rest.to_owned()),
+            (_, "done", _) => (
                 "phase-done",
-                format!("a round of the review is done: {line}"),
-            )
-        } else if word == "done" {
-            let progress = progress::of_run(self.run)?;
-            let phase = progress.map_or("children", |progress| progress.position.phase.as_str());
-            (
-                "phase-done",
-                format!("every step of the phase {phase} is done"),
-            )
-        } else if let Some((step, why)) = view.broken.first_key_value() {
-            (
+                "every phase of the epic is done, and each has its records".to_owned(),
+            ),
+            (_, _, Some((step, why))) => (
                 "infrastructure",
                 format!("no agent of {step} could be started: {why}"),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 "operator",
                 "only the operator, or what a row names, can free a step".to_owned(),
-            )
+            ),
         };
         self.conclude(Ending {
             cause: cause.to_owned(),

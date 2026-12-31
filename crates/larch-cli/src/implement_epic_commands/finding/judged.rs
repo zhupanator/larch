@@ -7,11 +7,16 @@
 //! and others may have filed it before. So a filing that some open issue may be
 //! waits until the session agent has looked at that issue.
 
+mod looked;
+pub(in crate::implement_epic_commands) mod of_epic;
+
 use super::{
     filed_by, issue_url, marked_issue,
     sorted::{ROWS_FILE, issue, record_row, row},
 };
-use crate::implement_epic_commands::{Outcome, Run, Verb, named_step, read_optional_file};
+use crate::implement_epic_commands::{
+    Outcome, Run, Verb, epic_snapshot, named_step, read_optional_file,
+};
 use larch_core::{
     implement_epic::{
         forge::{Issue, RunForge},
@@ -46,6 +51,8 @@ const SECURITY: &str = "about security";
 /// What the session agent says of a filing that waits for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Looked {
+    /// The round of the filing: each round has claims of its own.
+    pub round: u32,
     /// The claim or item, as the command named it.
     pub claim: String,
     /// The issues that it read.
@@ -63,6 +70,12 @@ struct Review {
     found: String,
 }
 
+/// Where the rows of the epic's own review are: beside its records, so that each
+/// session of the loop has them.
+fn filed_in(run: &Run) -> PathBuf {
+    epic_snapshot::folder(run).join(FILED)
+}
+
 fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
     let place = &inventory.place;
     place.check()?;
@@ -73,7 +86,7 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
     // No step has such a name.
     let of_epic = |name: &str, what: &str| Review {
         name: format!("@{name}"),
-        rows: run.dir.join(FILED).join(rows_file(name)),
+        rows: filed_in(run).join(rows_file(name)),
         found: format!(
             "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
         ),
@@ -115,14 +128,19 @@ pub struct Due<'a> {
     filings: Vec<Filing>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
+impl Looked {
+    fn is_of(&self, one: &Filing) -> bool {
+        (self.round, &self.claim) == (one.older.round, &one.older.claim.id)
+    }
+}
+
 impl<'a> Due<'a> {
+    /// Whether `looked` is about one of these.
+    #[must_use]
+    pub fn has(&self, looked: &Looked) -> bool {
+        self.filings.iter().any(|one| looked.is_of(one))
+    }
+
     /// What the judge of `inventory` sent, and once it is `settled` also what the
     /// settlement released or found. `known` are the earlier defects that its
     /// discussion was shown.
@@ -160,13 +178,6 @@ impl<'a> Due<'a> {
 /// # Errors
 /// Another review's claims, before anything is filed, and a forge error; what was
 /// filed before stays recorded.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub async fn file_judged(
     forge: &dyn RunForge,
     run: &Run,
@@ -179,23 +190,28 @@ pub async fn file_judged(
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
-        let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
-            let why = if one.private {
-                SECURITY
-            } else {
-                "not one project's alone"
-            };
+        if let Some(why) = kept_back(one) {
             lines.push(withheld(&one.older, why));
+        }
+        let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
             continue;
         };
         if !there.contains_key(project) {
             there.insert(project.clone(), there_in(forge, run, project).await?);
         }
-        let looked = looked.iter().find(|it| it.claim == one.older.claim.id);
+        let looked = looked.iter().find(|it| it.is_of(one));
         let here = (project.as_str(), &there[project]);
         lines.extend(file_one(forge, run, &review, (one, looked), here, &projects).await?);
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Why `one` goes to no forge, if it doesn't.
+fn kept_back(one: &Filing) -> Option<&'static str> {
+    if one.private {
+        return Some(SECURITY);
+    }
+    one.project.is_none().then_some("not one project's alone")
 }
 
 /// The line of a filing that goes to no forge.
@@ -225,7 +241,7 @@ struct There {
 async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<There, String> {
     let mut issues = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
     let mut recorded = BTreeSet::new();
-    let mut files = in_dir(&run.dir.join(FILED))?;
+    let mut files = in_dir(&filed_in(run))?;
     let steps = in_dir(&run.dir.join("steps"))?;
     files.extend(steps.into_iter().map(|step| step.join(ROWS_FILE)));
     for file in files.into_iter().filter(|it| it.is_file()) {
@@ -248,7 +264,7 @@ async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Ther
 }
 
 /// What lies in `dir`, which may not be there.
-fn in_dir(dir: &Path) -> Result<Vec<PathBuf>, String> {
+pub(in crate::implement_epic_commands) fn in_dir(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let fault = |why: std::io::Error| format!("{}: {why}", dir.display());
     match fs::read_dir(dir) {
         Ok(all) => all.map(|one| Ok(one.map_err(fault)?.path())).collect(),

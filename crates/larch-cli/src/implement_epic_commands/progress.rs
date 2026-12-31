@@ -118,13 +118,6 @@ pub(super) fn of_run(run: &Run) -> Result<Option<Progress>, String> {
 ///
 /// # Errors
 /// Refuses a move that is not legal; fails on a file error.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session command moves the phases with the next part of #9574"
-    )
-)]
 pub(super) fn advance(run: &Run, to: Position) -> Result<(), String> {
     let Some(progress) = of_run(run)? else {
         return Err(format!("{} keeps no phase", run.dir.display()));

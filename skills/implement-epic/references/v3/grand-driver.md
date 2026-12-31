@@ -2,7 +2,7 @@
 
 **Consumer**: The driver of an epic's final review under protocol 3.
 
-**Contract**: The judgments that the driver gives in the final review. The session's command makes the driver's brief of the first sections, from "How you work" to "The map". Each other section goes into the request that needs it. The command checks, records and posts what follows from the answers.
+**Contract**: The judgments that the driver gives in the final review. The session's command makes the driver's brief of the first sections, from "How you work" to "What a check of the repairs brings". Each other section goes into the request that needs it. The command checks, records and posts what follows from the answers.
 
 **When to load**: Filled by `implement-epic grand-review` for an epic of protocol 3.
 
@@ -40,7 +40,7 @@ You settle each finding with the generic reviewer and its peer, by `skills/share
 
 The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what the epic owes, where that is, and in which areas it is searched. Your answer is that file with every question answered. Every reviewer works from it, and nobody can change it after the first of them has read it.
 
-- `ledger`: one obligation for each thing that the epic or a child has to do. Check each proposal against the issue's own words: split one that says two things, and add what the proposal leaves out. Say for each where it applies and how it stands, `satisfied`, `gap`, `untested` or `not-applicable`, by evidence that you have read in the frozen trees: `<tree>/<path>:<line>: <what it shows>`. Look yourself. A child's word that it is done is no evidence. An obligation that is `blocked` stops the review: use it only when nothing can show how it stands.
+- `ledger`: one obligation for each thing that the epic or a child has to do. Check each proposal against the issue's own words: split one that says two things, and add what the proposal leaves out. Say for each where it applies and how it stands, `satisfied`, `gap`, `not_applicable` or `blocked`, by evidence that you have read in the frozen trees: `<tree>/<path>:<line>: <what it shows>`. Look yourself. A child's word that it is done is no evidence. Where a test is missing, the obligation is a `gap`, and its `test_evidence` is `none` with the reason. A `blocked` one stops the review: use it only when nothing can show how it stands.
 - `children`: which children answer an obligation, where the file asks.
 - `about`: which obligations a carried item is about, where the file asks.
 - `interfaces`: each command, file format, schema, API, message or stored state that changed, with who produces and who consumes it in every project, also where the consumer did not change. The defects between children lie there.

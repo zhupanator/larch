@@ -245,6 +245,11 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "work-round --run <run> --work <q> --round <n> --reviewers <clis> [--rule <all-or-all-but-one-or-majority>] [--cap-rule]",
     ),
     (&[Session], "found-sorted --run <run> --step <step>"),
+    (&[Session], "file-older --run <run>"),
+    (
+        &[Session],
+        "file-older --run <run> --step <step> [--looked <file>]",
+    ),
     (&[Session], "move --run <run> --step <step> [--to <epic>]"),
     (&[Session], "reopen --run <run> --person <step>"),
     (

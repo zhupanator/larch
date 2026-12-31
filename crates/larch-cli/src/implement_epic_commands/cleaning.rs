@@ -440,7 +440,13 @@ fn built_in(clone: &Entry) -> Result<Built, String> {
 /// run lists as at work.
 fn find_ended(run: &Run, step: &str) -> Found {
     let mut found = Found::default();
-    let at_work = run.lists().running.iter().any(|name| name == step);
+    let at_work = match run.lists() {
+        Ok(lists) => lists.running.iter().any(|name| name == step),
+        Err(why) => {
+            found.kept.push(why);
+            return found;
+        }
+    };
     let dir_of = |root: &Path| root.join("steps").join(step);
     // A place a symlink leads out of tells nothing about the epic's owners.
     let mut places = Vec::new();

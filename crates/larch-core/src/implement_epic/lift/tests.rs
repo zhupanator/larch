@@ -13,6 +13,15 @@ mod lift_tests {
     }
 
     #[test]
+    fn a_refused_mr_is_added_to_a_list_that_is_not_text() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("state.refused");
+        std::fs::write(&path, b"!7 \xff\n").expect("list");
+        super::super::binding::add_refused(&path, 9).expect("added");
+        assert_eq!(std::fs::read(&path).expect("list"), b"!7 \xff\n!9\n");
+    }
+
+    #[test]
     fn settings_default_under_the_state_home_and_refuse_malformed_values() {
         let settings = lift_settings(lookup(&[("HOME", "/home/u")])).expect("settings");
         assert_eq!(

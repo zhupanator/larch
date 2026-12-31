@@ -9,7 +9,6 @@
 use super::{
     Outcome, RuleArgs, Run, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
-    bindings::env,
     checkpoint::{clean_parts, post_parts},
     locks::{EpicLocks, lock_dir, unlock, write_line},
     read_file,
@@ -25,7 +24,6 @@ use larch_core::implement_epic::{
 use larch_core::{
     DescriptionWriter, check_shared_description_write, redact_issue_description_outbound,
 };
-use std::path::PathBuf;
 
 /// The refusal of `verb` after 5 tries of which at least one found the
 /// description changed.
@@ -143,13 +141,7 @@ pub async fn write_change(
     epic: &str,
     change: &Change<'_>,
 ) -> Result<Written, String> {
-    let owned = env("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let locks = EpicLocks::new(
-        &lock_dir(settings, &owned),
-        forge.kind(),
-        &epic_host(epic)?,
-        epic,
-    );
+    let locks = EpicLocks::new(&lock_dir(settings)?, forge.kind(), &epic_host(epic)?, epic);
     let line = write_line(change.verb(), epic, "-");
     super::moving::hold_epic(pace, &locks.write, &line, epic, None).await?;
     let result = tries(forge, epic, change).await;

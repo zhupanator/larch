@@ -457,7 +457,7 @@ impl<'a> Broken<'a> {
         let mut holds = self.lost_briefs(agents, each_brief)?;
         for old in &self.runs {
             let table = old.table()?;
-            for step in old.lists().running {
+            for step in old.lists()?.running {
                 let has_agent = table
                     .get(&step)
                     .is_some_and(|row| matches!(row.kind, StepKind::Issue | StepKind::Skill));

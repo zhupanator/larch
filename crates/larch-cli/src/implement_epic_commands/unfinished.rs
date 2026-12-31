@@ -393,7 +393,7 @@ pub(super) fn begin(
     identity: &Identity<'_>,
 ) -> Result<(), String> {
     // After a forge failure, from the moves it kept.
-    let (rows, whole) = rows(&run.saved_table()?, &run.lists(), handback, moves);
+    let (rows, whole) = rows(&run.saved_table()?, &run.lists()?, handback, moves);
     // Begun again, here or in a later session: its note may be saved.
     let rest = read(dir)?
         .filter(|kept| kept.digest == identity.digest)

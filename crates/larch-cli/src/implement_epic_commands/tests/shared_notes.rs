@@ -303,9 +303,17 @@ mod shared_notes_tests {
             );
             checkpoint(&world).expect("fits");
             let first = body(&world);
-            for index in 46..=53 {
-                add(&world, &format!("s{index}"), &note(index)).expect("added");
+            add(&world, "s46", &note(46)).expect("added");
+            // Six more as `add` leaves them, which takes a tenth of a second for each.
+            let mut kept = world.run.table().expect("table");
+            for index in 47..=52 {
+                let mut step = kept.steps[45].clone();
+                step.name = format!("s{index}");
+                step.note = note(index);
+                kept.steps.push(step);
             }
+            world.run.save_table(&kept).expect("table");
+            add(&world, "s53", &note(53)).expect("added");
             world
                 .forge
                 .state()

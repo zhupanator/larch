@@ -233,7 +233,8 @@ catches a likely mistake, or because it covers much code.
 
 - A test needs a mark when it is slow and can't be made cheap. Make it cheap
   first: give it the state in place of the steps that lead to it, or move the logic
-  and its test to `larch-core`.
+  and its test to `larch-core`. GitHub fails an unmarked unit test of `larch-cli` above
+  [5 s of processor time](rust-testing.md#heavy-unit-tests).
 - What decides on merging, approvals, review evidence, credentials, and which
   processes are stopped, keeps a cheap test on the Mac.
 - A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run

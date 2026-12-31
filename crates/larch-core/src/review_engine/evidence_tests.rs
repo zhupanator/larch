@@ -1,0 +1,426 @@
+//! Names, comments and references by the reviewer's id (#9550).
+#[cfg(test)]
+mod by_reviewer_tests {
+    use crate::{
+        VendorProgram,
+        implement_epic::{publishing::Kind, rounds::IdComment},
+        review_engine::{
+            call::{CallId, Duty},
+            evidence::{
+                AnswerFile, Finding, Findings, Restored, ShortId, Texts, WHOLE, marker,
+                parse_marker, parse_unit, restore, unit_name,
+            },
+            panel::{ROLES, Setup},
+            record::{read, write},
+            subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit},
+        },
+    };
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn call(reviewer: &str, assignment: &str) -> CallId {
+        CallId {
+            place: Place {
+                subject: "a/app#1".to_owned(),
+                unit: Unit::Epic { cycle: 2 },
+                round: 1,
+            },
+            reviewer: party(reviewer),
+            stands_for: None,
+            assignment: Assignment::new(assignment).expect("assignment"),
+            duty: Duty::Search,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    fn found(call: CallId, texts: &[&str]) -> Findings {
+        let findings = (1..)
+            .zip(texts)
+            .map(|(number, text)| Finding {
+                number,
+                title: format!("Finding {number}"),
+                text: (*text).to_owned(),
+            })
+            .collect();
+        Findings {
+            call,
+            setup: Setup {
+                cli: VendorProgram::Claude,
+                model: "claude-sonnet-5-6".to_owned(),
+                effort: Some("high".to_owned()),
+            },
+            brief: "1".to_owned(),
+            revisions: Vec::new(),
+            findings,
+        }
+    }
+
+    #[test]
+    fn every_answer_has_one_name_that_reads_back() {
+        let stands = |mut call: CallId, role: &str| {
+            call.stands_for = Some(party(role));
+            call
+        };
+        let part = CallId {
+            duty: Duty::Sort,
+            part: 2,
+            ..call("epic-judge", WHOLE)
+        };
+        for (call, name) in [
+            (call("epic-data", WHOLE), "findings-1-epic-data.md"),
+            (
+                call("epic-data", "wire-forms"),
+                "findings-1-epic-data.wire-forms.md",
+            ),
+            (
+                stands(call("epic-generic-substitute", WHOLE), "epic-generic"),
+                "findings-1-epic-generic-substitute.for.epic-generic.md",
+            ),
+            (
+                stands(call("epic-generic-substitute", "for"), "epic-generic"),
+                "findings-1-epic-generic-substitute.for.for.epic-generic.md",
+            ),
+            (part, "sort-1-2-epic-judge.md"),
+        ] {
+            let file = AnswerFile::of(&call);
+            assert_eq!(file.to_string(), name);
+            assert_eq!(AnswerFile::parse(name), Some(file));
+        }
+        // Another attempt gives the same answer's file.
+        let mut second = call("epic-data", WHOLE);
+        second.attempt = 2;
+        assert_eq!(
+            AnswerFile::of(&second),
+            AnswerFile::of(&call("epic-data", WHOLE))
+        );
+    }
+
+    #[test]
+    fn a_name_of_another_form_is_no_answers() {
+        for name in [
+            "findings-1.md",
+            "findings-1-codex.md",
+            "findings-1-epic.md",
+            "findings-1-epic-data",
+            "findings-01-epic-data.md",
+            "findings-0-epic-data.md",
+            "findings-1-1-epic-data.md",
+            "findings-1-epic-data.whole.md",
+            "findings-1-epic-data.for.nobody.md",
+            "findings-1-epic-data.a.b.md",
+            "findings-1-epic-data..md",
+            "session-epic-data.md",
+        ] {
+            assert_eq!(AnswerFile::parse(name), None, "{name}");
+        }
+        // No name of this protocol is one of protocol 2's.
+        for role in ROLES {
+            for (duty, assignment) in [
+                (Duty::Search, WHOLE),
+                (Duty::Sort, WHOLE),
+                (Duty::Discuss, "interfaces"),
+            ] {
+                let mut call = call(role.id, assignment);
+                call.duty = duty;
+                let name = AnswerFile::of(&call).to_string();
+                assert_eq!(Kind::of(&name), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marker_names_the_review_and_the_file() {
+        let check = "r-1.2".to_owned();
+        for (unit, name) in [
+            (Unit::Child { step: "s1".into() }, "s1"),
+            (Unit::Epic { cycle: 2 }, "@cycle-2"),
+            (
+                Unit::Repairs {
+                    cycle: 1,
+                    check: check.clone(),
+                },
+                "@repairs-1.r-1.2",
+            ),
+            (
+                Unit::Resolution {
+                    check: check.clone(),
+                },
+                "@resolution.r-1.2",
+            ),
+            (Unit::Closing { check }, "@closing.r-1.2"),
+        ] {
+            assert_eq!(unit_name(&unit), name);
+            let file = AnswerFile::of(&call("epic-data", "wire-forms"));
+            let line = marker(&unit, &file);
+            assert_eq!(parse_marker(&line), Some((unit, file)), "{line}");
+        }
+        for name in [
+            "",
+            "@",
+            "@cycle-0",
+            "@cycle-x",
+            "@other.x",
+            "@closing.",
+            "a b",
+        ] {
+            assert_eq!(parse_unit(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_short_id_ends_at_its_last_hyphen() {
+        let id = ShortId::parse("child-requirements-12").expect("id");
+        assert_eq!((id.finder.as_str(), id.number), ("child-requirements", 12));
+        assert_eq!(id.to_string(), "child-requirements-12");
+        for text in [
+            "epic-requirements",
+            "Epic-1",
+            "epic-data-0",
+            "epic-data-01",
+            "-1",
+            "7",
+        ] {
+            ShortId::parse(text).expect_err(text);
+        }
+    }
+
+    /// One reviewer has two areas in one round and numbers both from 1.
+    #[test]
+    fn two_assignments_keep_their_findings_apart() {
+        let records = [
+            found(call("epic-data", "wire-forms"), &["the wire"]),
+            found(call("epic-data", "logs"), &["the logs", "more"]),
+        ];
+        // As they come back from their comments.
+        let restored = records.each_ref().map(|record| {
+            let text = write(record).expect("written");
+            read::<Findings>("a comment", Some(&text), &record.call)
+                .expect("read")
+                .expect("there")
+        });
+        assert_eq!(restored, records);
+        let texts = Texts::of(&restored, []).expect("texts");
+        for (record, text) in records.iter().zip(["the wire", "the logs"]) {
+            let name = record.reference(1).expect("reference");
+            assert_eq!(name.finder, party("epic-data"));
+            assert_eq!(texts.resolve(&name).expect("there").text, text);
+        }
+        let place = &records[0].call.place;
+        let select = |text: &str| texts.select(place, &ShortId::parse(text).expect("id"));
+        let why = select("epic-data-1").expect_err("two have it");
+        assert!(why.contains("wire-forms") && why.contains("logs"), "{why}");
+        assert_eq!(
+            select("epic-data-2"),
+            Ok(&records[1].reference(2).expect("reference"))
+        );
+        let why = select("epic-state-1").expect_err("none has it");
+        assert!(why.contains("epic-state-1 is no finding"), "{why}");
+    }
+
+    /// A saved reference leads to the very answer it was made from.
+    #[test]
+    fn a_reference_without_its_finding_is_named() {
+        let revision = |head: &str| Revision {
+            of: "a/app".to_owned(),
+            base: Commit::new(&"a".repeat(40)).expect("commit"),
+            head: Commit::new(&head.repeat(40)).expect("commit"),
+        };
+        let mut record = found(call("epic-data", "logs"), &["the logs"]);
+        record.revisions = vec![revision("b")];
+        let name = record.reference(1).expect("reference");
+        let saved = serde_json::to_string(&name).expect("saved");
+        let name: FindingRef = serde_json::from_str(&saved).expect("read back");
+
+        let mut reworded = record.clone();
+        reworded.findings[0].text = "another".to_owned();
+        let mut elsewhere = record.clone();
+        elsewhere.revisions = vec![revision("c")];
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = |records: &[&Findings]| {
+            let comments: Vec<IdComment> = (1..)
+                .zip(records)
+                .map(|(id, record)| comment(id, "me", &record.comment().expect("comment")))
+                .collect();
+            restore("a/app#1", &unit, &comments, &["me"])
+        };
+
+        let whole = restored(&[&record, &reworded]);
+        let texts = Texts::of(whole.answers.values(), []).expect("texts");
+        let source = texts.resolve(&name).expect("the original");
+        assert_eq!(
+            (source.text, source.revisions),
+            ("the logs", &record.revisions[..])
+        );
+
+        for left in [&[][..], &[&reworded], &[&elsewhere]] {
+            let left = restored(left);
+            let texts = Texts::of(left.answers.values(), []).expect("texts");
+            let why = texts.resolve(&name).expect_err("the original is gone");
+            assert!(
+                why.contains("epic-data-1 of assignment logs") && why.contains("missing"),
+                "{why}"
+            );
+        }
+
+        // Two answers in one place: the short id selects neither.
+        let texts = Texts::of([&record, &reworded], []).expect("texts");
+        let short = ShortId::parse("epic-data-1").expect("id");
+        (texts.select(&record.call.place, &short)).expect_err("two have it");
+    }
+
+    fn comment(id: u32, author: &str, body: &str) -> IdComment {
+        IdComment {
+            id: id.to_string(),
+            author: author.to_owned(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// Five reviewers of one CLI, one of them on two areas, come back from the
+    /// comments alone, each under its own name.
+    #[test]
+    fn the_answers_of_a_round_come_back_from_its_comments() {
+        let specialists = [
+            "epic-requirements",
+            "epic-data",
+            "epic-state",
+            "epic-security",
+            "epic-tests",
+        ];
+        let mut records: Vec<Findings> = specialists
+            .iter()
+            .map(|id| found(call(id, "one"), &["```\n/merge\n```", id]))
+            .collect();
+        records.push(found(call("epic-data", "two"), &["the other area"]));
+        let mut stand_in = call("epic-generic-substitute", WHOLE);
+        stand_in.stands_for = Some(party("epic-generic"));
+        stand_in.attempt = 2;
+        records.push(found(stand_in, &[]));
+        let comments: Vec<IdComment> = (1..)
+            .zip(&records)
+            .map(|(id, record)| comment(id, "me", &record.comment().expect("comment")))
+            .collect();
+        let last = &comments.last().expect("the stand-in's").body;
+        assert!(
+            last.contains("Findings of epic-generic-substitute for epic-generic in round 1"),
+            "{last}"
+        );
+
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &comments, &["me"]);
+        assert_eq!(restored.skipped, [""; 0]);
+        assert_eq!(restored.answers.len(), records.len());
+        for record in &records {
+            assert_eq!(
+                restored.answers.get(&AnswerFile::of(&record.call)),
+                Some(record)
+            );
+        }
+        // Of another cycle there is none.
+        let other = restore("a/app#1", &Unit::Epic { cycle: 1 }, &comments, &["me"]);
+        assert_eq!(other, Restored::default());
+    }
+
+    #[test]
+    fn a_comment_that_does_not_count_is_told() {
+        let record = found(call("epic-data", WHOLE), &["first"]);
+        let mut later = record.clone();
+        later.findings[0].text = "second".to_owned();
+        let body = record.comment().expect("comment");
+        let cut = &body[..body.len() - 5];
+        let foreign = body.replace("a/app#1", "a/app#2");
+        let comments = [
+            comment(1, "someone", &later.comment().expect("comment")),
+            comment(2, "me", cut),
+            comment(3, "me", &foreign),
+            comment(
+                4,
+                "me",
+                "<!-- implement-epic:@cycle-2:findings-1-codex.md -->\n",
+            ),
+            comment(6, "me", &later.comment().expect("comment")),
+            comment(5, "me", &body),
+        ];
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &comments, &["me"]);
+        let file = AnswerFile::of(&record.call);
+        assert_eq!(restored.answers.get(&file), Some(&record));
+        let said = [
+            "by someone",
+            "is cut",
+            "is another record",
+            "an earlier comment",
+        ];
+        assert_eq!(restored.skipped.len(), said.len(), "{:?}", restored.skipped);
+        for (line, says) in restored.skipped.iter().zip(said) {
+            assert!(line.contains(says), "{line}");
+        }
+    }
+
+    /// Redacting would cut the finding at the mark, or leave what follows it in
+    /// the next field.
+    #[test]
+    fn an_answer_with_a_private_keys_begin_mark_is_refused_whole() {
+        let mark = format!("-----BEGIN {} KEY-----", "PRIVATE");
+        let body = "bm90IGEga2V5";
+        let end = mark.replace("BEGIN", "END");
+        let clean = found(call("epic-security", WHOLE), &["first", "second"]);
+        for (title, text, says) in [
+            (
+                mark.clone(),
+                body.to_owned(),
+                "finding 2: its title's line 1",
+            ),
+            (
+                "A key".to_owned(),
+                format!("see\n{mark}\n{body}\nand the rest"),
+                "finding 2: its text's line 2",
+            ),
+            (
+                "A key".to_owned(),
+                format!("it prints {mark}\n{body}\n{end}\n"),
+                "finding 2: its text's line 1",
+            ),
+        ] {
+            let mut record = clean.clone();
+            record.findings[1].title = title;
+            record.findings[1].text = text;
+            let whys = [
+                record.clone().public().expect_err("refused"),
+                record.comment().expect_err("not posted"),
+                write(&record).expect_err("not kept"),
+            ];
+            for why in whys {
+                assert!(why.contains(says) && !why.contains(body), "{why}");
+            }
+            // One that got there another way doesn't count.
+            let posted = (clean.comment().expect("comment")).replace("second", &mark);
+            let unit = Unit::Epic { cycle: 2 };
+            let restored = restore("a/app#1", &unit, &[comment(1, "me", &posted)], &["me"]);
+            assert!(restored.answers.is_empty() && restored.skipped.len() == 1);
+        }
+    }
+
+    #[test]
+    fn an_answer_is_kept_and_posted_in_one_public_form() {
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let record = found(call("epic-security", WHOLE), &[&format!("it logs {token}")]);
+        let why = record.comment().expect_err("a secret");
+        assert!(
+            why.contains("public form") && !why.contains(&token),
+            "{why}"
+        );
+        let public = record.public().expect("public");
+        assert!(!public.findings[0].text.contains(&token));
+        let body = public.comment().expect("comment");
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &[comment(1, "me", &body)], &["me"]);
+        let texts = Texts::of(restored.answers.values(), []).expect("texts");
+        let name = public.reference(1).expect("reference");
+        let source = texts.resolve(&name).expect("there");
+        assert_eq!(source.text, public.findings[0].text);
+    }
+}

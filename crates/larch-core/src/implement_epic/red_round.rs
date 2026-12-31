@@ -747,14 +747,17 @@ impl RedRound {
     }
 
     /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
-    /// the same head has jobs of its own. A wait prints an id as one word.
+    /// the same head has jobs of its own. A wait prints an id as one word, so two that
+    /// differ in white space alone are told apart by their pages.
     #[must_use]
     pub fn has(&self, failed: &[(String, String)]) -> bool {
         let others = self.repeats.iter().chain(&self.unchecked);
         let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
         failed.iter().all(|(id, url)| {
-            self.logged().any(|job| word(&job.id) == word(id))
-                || pages.contains(&clean(url).as_str())
+            let url = clean(url);
+            let is =
+                |job: &Job| word(&job.id) == word(id) && (job.url.is_empty() || job.url == url);
+            self.logged().any(is) || pages.contains(&url.as_str())
         })
     }
 

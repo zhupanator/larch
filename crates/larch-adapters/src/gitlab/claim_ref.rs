@@ -123,7 +123,7 @@ struct Repository {
 impl Repository {
     async fn new(url: &str) -> Result<Self, Failure> {
         let repository = Self {
-            root: tempfile::tempdir().map_err(failed)?,
+            root: tempfile::tempdir().map_err(failed)?, // lint-tempfile-dir: ok gone with the call
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
         };

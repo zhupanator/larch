@@ -372,15 +372,7 @@ impl RepairForge for GitHubRepair<'_> {
     }
 
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
-        Box::pin(async move {
-            // Another provider's check has no job, and its name says enough.
-            if check.job.parse::<u64>().is_err() {
-                return Ok(None);
-            }
-            // Nor does one too large, or one that can't be read now.
-            let log = self.forge.job_log(self.project, &check.job).await;
-            Ok(log.unwrap_or_default())
-        })
+        Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {

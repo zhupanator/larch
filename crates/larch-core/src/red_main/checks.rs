@@ -191,6 +191,24 @@ pub fn judge(commits: &[(String, Vec<Check>)], names_required: bool) -> BranchSt
     }
 }
 
+/// The log of the job behind `check`, by which its failed tests are named.
+///
+/// # Errors
+/// None: a log too large, or one that can't be read now, is none.
+pub async fn log_of(
+    forge: &dyn RunForge,
+    project: &str,
+    check: &Check,
+) -> Result<Option<String>, Failure> {
+    // Another provider's check and a whole pipeline have no job, and the name
+    // says enough.
+    if check.job.parse::<u64>().is_err() {
+        return Ok(None);
+    }
+    let log = forge.job_log(project, &check.job).await;
+    Ok(log.unwrap_or_default())
+}
+
 /// The end of a GitLab pipeline as a check: it passed, or it failed for what no
 /// job shows, such as its configuration.
 fn pipeline_of(read: &DefaultCi) -> Option<Check> {

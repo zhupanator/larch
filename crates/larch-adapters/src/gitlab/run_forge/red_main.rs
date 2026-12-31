@@ -164,27 +164,6 @@ impl<'a> GitLabRepair<'a> {
         };
         look_of(change, self.project, &default_branch, is_queued, checks)
     }
-
-    async fn merge_at(&self, number: u64, head: &str) -> Result<Merge, Failure> {
-        let name = self.change_name(number);
-        let (_, default_branch) = self.place().await?;
-        let change = self.run_forge().read_change(&name).await?;
-        // The next look says what has changed.
-        if change.state != ChangeState::Open || change.base != default_branch {
-            return Ok(Merge::Asked);
-        }
-        if self.run_forge().approval_owed(&name).await? {
-            return Ok(Merge::Refused("a review is required".to_owned()));
-        }
-        if change.mergeable != Mergeability::Clean {
-            let why = "GitLab doesn't allow the merge yet";
-            return Ok(Merge::Refused(why.to_owned()));
-        }
-        // The project's own method merges, whatever is asked for.
-        let forge = self.run_forge();
-        let answer = forge.merge(&name, head, MergeMethod::Merge, None).await;
-        settled(forge, &name, head, MergeCall::Merge, answer).await
-    }
 }
 
 impl RepairForge for GitLabRepair<'_> {
@@ -209,14 +188,7 @@ impl RepairForge for GitLabRepair<'_> {
     }
 
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
-        Box::pin(async move {
-            // A pipeline as a whole has no log.
-            if check.job.parse::<u64>().is_err() {
-                return Ok(None);
-            }
-            let log = self.run_forge().job_log(self.project, &check.job).await;
-            Ok(log.unwrap_or_default())
-        })
+        Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
     fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -251,6 +223,11 @@ impl RepairForge for GitLabRepair<'_> {
             let base = base.map_err(|error| failure(&error))?;
             Ok(base.is_some_and(|base| base == contained))
         })
+    }
+
+    /// GitLab knows no reason for a closed issue; the comment gives it.
+    fn close_issue<'a>(&'a self, number: u64, _: bool, comment: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(self.close(number, comment))
     }
 
     fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
@@ -301,11 +278,6 @@ impl RepairForge for GitLabRepair<'_> {
     ) -> RunFuture<'a, ()> {
         Box::pin(self.add(number, title, more))
     }
-
-    /// GitLab knows no reason for a closed issue; the comment gives it.
-    fn close_issue<'a>(&'a self, number: u64, _: bool, comment: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(self.close(number, comment))
-    }
 }
 
 impl LandForge for GitLabRepair<'_> {
@@ -314,7 +286,26 @@ impl LandForge for GitLabRepair<'_> {
     }
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
-        Box::pin(self.merge_at(number, head))
+        Box::pin(async move {
+            let name = self.change_name(number);
+            let (_, default_branch) = self.place().await?;
+            let change = self.run_forge().read_change(&name).await?;
+            // The next look says what has changed.
+            if change.state != ChangeState::Open || change.base != default_branch {
+                return Ok(Merge::Asked);
+            }
+            if self.run_forge().approval_owed(&name).await? {
+                return Ok(Merge::Refused("a review is required".to_owned()));
+            }
+            if change.mergeable != Mergeability::Clean {
+                let why = "GitLab doesn't allow the merge yet";
+                return Ok(Merge::Refused(why.to_owned()));
+            }
+            // The project's own method merges, whatever is asked for.
+            let forge = self.run_forge();
+            let answer = forge.merge(&name, head, MergeMethod::Merge, None).await;
+            settled(forge, &name, head, MergeCall::Merge, answer).await
+        })
     }
 }
 

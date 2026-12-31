@@ -233,7 +233,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 "CLAUDE_PLUGIN_ROOT" => Some("/p".to_owned()),
                 _ => None,
             };
-            end_printed(&self.dir(), &lookup, &Pace::fake(0), cancel)
+            end_printed(&self.dir(), &lookup, &Pace::fake(0), cancel, None)
         }
 
         /// A directory of approval state that can't be read, a file: each
@@ -1326,6 +1326,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 &Pace::fake(0),
                 None,
                 false,
+                None,
             )
             .expect_err(verdict);
             assert!(error.contains("the forge is down"), "{verdict}: {error}");

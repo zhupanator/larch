@@ -41,6 +41,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             call::{CallId, Duty},
             checked::{Checked, Verdict},
             claims::{Inventory, Sorting},
+            fixed::{Fixed, FixedChange},
             landing::{Accounted, Landing},
             left::{Cause, Change, Touched},
             record::{RecordRef, read, write},
@@ -531,6 +532,39 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.blocks('a', &["claims.json"]);
             fs::remove_file(&claims).expect("removed");
             step.blocks('a', &["nobody has reviewed it"]);
+        }
+    }
+
+    /// A review stands for the branch that the PR was to go to (#9552).
+    #[test]
+    fn a_pr_sent_elsewhere_lands_on_no_review() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let change = step.world.forge.state().changes[&step.pr].clone();
+            let reviewed = Fixed {
+                place: step.place(1),
+                changes: vec![FixedChange {
+                    project: step.project.clone(),
+                    source: step.project.clone(),
+                    branch: change.branch,
+                    target: change.base,
+                    pr: Some(step.pr.clone()),
+                    revision: step.at('a').remove(0),
+                    description: FixedChange::described(&change.title, &change.description),
+                }],
+                texts: Vec::new(),
+                rules: Vec::new(),
+            };
+            save(&folder(&step.dir(), 1), "inputs.json", &reviewed).expect("inputs");
+            step.passes('a');
+            let mut state = step.world.forge.state();
+            state.changes.get_mut(&step.pr).expect("pr").base = "old".to_owned();
+            drop(state);
+            step.blocks('a', &["it goes to `old`"]);
+            step.state(StepState::Agreed);
+            let landed = step.land();
+            assert!(landed.starts_with("blocked "), "{landed}");
         }
     }
 

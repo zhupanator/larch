@@ -30,7 +30,10 @@ pub struct Fixed {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixedChange {
+    /// The project it goes to.
     pub project: String,
+    /// The project that has its branch: another one for a PR from a fork.
+    pub source: String,
     pub branch: String,
     /// The branch it goes to.
     pub target: String,
@@ -64,6 +67,7 @@ impl FixedText {
 pub struct Opened {
     pub pr: String,
     pub project: String,
+    pub source: String,
     pub branch: String,
     pub target: String,
     pub description: Digest,
@@ -81,22 +85,6 @@ impl FixedChange {
     pub fn described(title: &str, description: &str) -> Digest {
         Digest::of(&format!("{}\n\n{}", title.trim(), description.trim()))
     }
-
-    /// What the PR has otherwise than it was reviewed, in words.
-    #[must_use]
-    pub fn differs(&self, now: &Opened) -> Vec<String> {
-        let mut found = Vec::new();
-        if now.target != self.target {
-            found.push(format!(
-                "it goes to `{}`, and was reviewed for `{}`",
-                now.target, self.target
-            ));
-        }
-        if now.description != self.description {
-            found.push("its title or description isn't the one that was reviewed".to_owned());
-        }
-        found
-    }
 }
 
 impl Fixed {
@@ -105,8 +93,52 @@ impl Fixed {
         self.changes.iter().map(|it| it.revision.clone()).collect()
     }
 
+    /// Why the PR `pr`, which goes to `target` now, isn't what was reviewed;
+    /// `None` for one that goes where it did, and for one that isn't of the round.
+    ///
+    /// A change on another one of the round may also go where that one goes: the
+    /// forge moves it there once that one is merged.
+    #[must_use]
+    pub fn elsewhere(&self, pr: &str, target: &str) -> Option<String> {
+        let change = (self.changes.iter()).find(|it| it.pr.as_deref() == Some(pr))?;
+        self.led_away(change, target)
+    }
+
+    fn led_away(&self, change: &FixedChange, target: &str) -> Option<String> {
+        let mut at = change.target.as_str();
+        for _ in &self.changes {
+            if at == target {
+                return None;
+            }
+            let below = |it: &&FixedChange| {
+                it.project == change.project && it.source == it.project && it.branch == at
+            };
+            let Some(below) = self.changes.iter().find(below) else {
+                break;
+            };
+            at = &below.target;
+        }
+        (at != target).then(|| {
+            format!(
+                "it goes to `{target}`, and was reviewed for `{}`",
+                change.target
+            )
+        })
+    }
+
+    /// The PRs of `now` whose title or description was changed after the review
+    /// was given to them.
+    #[must_use]
+    pub fn described_anew(&self, now: &[Opened]) -> Vec<String> {
+        let changed = |it: &&Opened| {
+            let mut own = self.changes.iter();
+            own.any(|own| own.pr.as_ref() == Some(&it.pr) && own.description != it.description)
+        };
+        now.iter().filter(changed).map(|it| it.pr.clone()).collect()
+    }
+
     /// The same inputs with the PRs `now` for the changes that had none, and
-    /// what keeps one of them from its PR. `None` when nothing is new.
+    /// each PR that isn't as it was reviewed. `None` when nothing is new.
     ///
     /// A head that moved keeps nobody: the review stands for the commit that it
     /// read, and the landing has to account for each change since.
@@ -114,11 +146,22 @@ impl Fixed {
     pub fn joined(&self, now: &[Opened]) -> Option<(Self, Vec<String>)> {
         let (mut joined, mut kept) = (self.clone(), Vec::new());
         for change in &mut joined.changes {
-            let own = |it: &&Opened| it.project == change.project && it.branch == change.branch;
-            let Some(opened) = now.iter().find(own).filter(|_| change.pr.is_none()) else {
+            let own = |it: &&Opened| {
+                change.pr.as_ref().map_or_else(
+                    || {
+                        (&it.project, &it.source, &it.branch)
+                            == (&change.project, &change.source, &change.branch)
+                    },
+                    |pr| *pr == it.pr,
+                )
+            };
+            let Some(opened) = now.iter().find(own) else {
                 continue;
             };
-            let differs = change.differs(opened);
+            let mut differs = Vec::from_iter(self.led_away(change, &opened.target));
+            if change.pr.is_none() && opened.description != change.description {
+                differs.push("its title or description isn't the one that was reviewed".to_owned());
+            }
             if differs.is_empty() {
                 change.pr = Some(opened.pr.clone());
                 change.revision.of.clone_from(&opened.pr);
@@ -149,6 +192,7 @@ impl Record for Fixed {
         for change in &self.changes {
             for (part, text) in [
                 ("project", &change.project),
+                ("source", &change.source),
                 ("branch", &change.branch),
                 ("target", &change.target),
             ] {
@@ -185,6 +229,7 @@ mod fixed_tests {
         let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
         FixedChange {
             project: "a/app".to_owned(),
+            source: "a/app".to_owned(),
             branch: branch.to_owned(),
             target: "main".to_owned(),
             pr: pr.map(str::to_owned),
@@ -216,6 +261,7 @@ mod fixed_tests {
         Opened {
             pr: "a/app#2".to_owned(),
             project: "a/app".to_owned(),
+            source: "a/app".to_owned(),
             branch: "keep".to_owned(),
             target: target.to_owned(),
             description: FixedChange::described(title, "It was lost."),
@@ -234,11 +280,46 @@ mod fixed_tests {
             ("a/app#2", 0)
         );
         joined.check().expect("a record");
-        assert_eq!(joined.joined(&[opened("other", "Other")]), None);
+        let anew = [opened("main", "Other")];
+        assert_eq!(
+            (joined.joined(&anew), joined.described_anew(&anew).len()),
+            (None, 1)
+        );
+        let (same, kept) = (joined.joined(&[opened("other", "Keep it")])).expect("moved");
+        assert_eq!((same == joined, kept.len()), (true, 1), "{kept:?}");
+        let fork = Opened {
+            source: "b/app".to_owned(),
+            ..opened("main", "Keep it")
+        };
+        assert_eq!(before.joined(&[fork]), None);
 
         for (target, title) in [("other", "Keep it"), ("main", "Drop it")] {
             let (same, kept) = before.joined(&[opened(target, title)]).expect("told");
             assert_eq!((same == before, kept.len()), (true, 1), "{kept:?}");
+        }
+    }
+
+    /// The upper PR of a stack goes where the lower one went, and nowhere else.
+    #[test]
+    fn a_pr_goes_where_it_was_reviewed_for() {
+        let upper = FixedChange {
+            target: "keep".to_owned(),
+            ..change(Some("a/app#3"), "more")
+        };
+        let stack = fixed(vec![change(Some("a/app#2"), "keep"), upper]);
+        for (pr, target, well) in [
+            ("a/app#2", "main", true),
+            ("a/app#2", "keep", false),
+            ("a/app#3", "keep", true),
+            ("a/app#3", "main", true),
+            ("a/app#3", "other", false),
+            ("a/app#4", "other", true),
+        ] {
+            assert_eq!(
+                stack.elsewhere(pr, target).is_none(),
+                well,
+                "{pr} to {target}"
+            );
         }
     }
 

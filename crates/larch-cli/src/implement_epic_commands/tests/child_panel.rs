@@ -3,11 +3,12 @@
 #[cfg(test)]
 mod child_panel_tests {
     use super::super::{
-        World, names,
+        loop_ledger::loop_ledger_tests::{Loop, value},
+        names,
         whole_run::panel::{Call, FakePanel},
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb,
+        Outcome, ReviewFirstArgs, Run, Verb,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         programs::set_test_programs,
         review_cli::sorting::UNCERTAIN_EXIT,
@@ -28,7 +29,6 @@ mod child_panel_tests {
     use std::{
         cell::RefCell,
         fs,
-        panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
         sync::{
             Arc,
@@ -71,7 +71,8 @@ mod child_panel_tests {
     /// The step `s1`, whose change is in the owner's clone on the branch `keep`,
     /// and is on no forge yet.
     struct Child {
-        world: World,
+        looped: Loop,
+        run: Run,
         machine: Arc<Machine>,
         own: PathBuf,
         /// The words of each job that was started.
@@ -89,12 +90,24 @@ mod child_panel_tests {
         git(dir, &["commit", "-q", "-m", message]);
     }
 
+    /// The run of the loop's session `n`, under protocol 3.
+    fn session(looped: &Loop, n: u32) -> Run {
+        set_test_var(TEST_NEWEST_PROTOCOL, "2");
+        let id = value(&looped.start(), "id").to_owned();
+        let run = Run {
+            dir: looped.run(n, &id),
+        };
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        fs::write(run.path("protocol"), "3\n").expect("protocol");
+        run
+    }
+
     impl Child {
         fn new() -> Self {
             let n = names(ForgeKind::GitHub);
-            let world = World::new(ForgeKind::GitHub, n.epic);
-            set_test_var(TEST_NEWEST_PROTOCOL, "3");
-            fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+            let looped = Loop::new(ForgeKind::GitHub);
+            let run = session(&looped, 1);
+            let world = &looped.world;
             let issue = format!("{}#5", n.app);
             world.forge.add_project(n.app);
             world
@@ -104,7 +117,7 @@ mod child_panel_tests {
             let mut step = Step::new("s1", StepKind::Issue, Some(&issue));
             step.state = StepState::Doing;
             let table = StateTable::new(vec![step]);
-            world.run.save_table(&table).expect("table");
+            run.save_table(&table).expect("table");
 
             let at = world.scratch().join("git");
             fs::create_dir_all(&at).expect("folder");
@@ -145,11 +158,24 @@ mod child_panel_tests {
             set_test_var("PATH", &machine.panel.path());
             let jobs = RefCell::default();
             Self {
-                world,
+                looped,
+                run,
                 machine,
                 own,
                 jobs,
             }
+        }
+
+        /// The session breaks off, and the next one goes on with the state.
+        fn next_session(&mut self) {
+            let table = self.run.table().expect("table");
+            // The loop itself is of protocol 2.
+            fs::write(self.run.path("protocol"), "2\n").expect("protocol");
+            self.looped.end();
+            let next = session(&self.looped, self.run.session().0 + 1);
+            fs::write(self.run.path("protocol"), "3\n").expect("protocol");
+            self.run = next;
+            self.run.save_table(&table).expect("table");
         }
 
         fn head(&self) -> String {
@@ -158,7 +184,7 @@ mod child_panel_tests {
 
         fn args(&self) -> ReviewFirstArgs {
             ReviewFirstArgs {
-                run: self.world.run.dir.clone(),
+                run: self.run.dir.clone(),
                 step: "s1".to_owned(),
                 prs: Vec::new(),
                 add: Vec::new(),
@@ -199,6 +225,17 @@ mod child_panel_tests {
             self.first_by(&args, &[]).expect("the job")
         }
 
+        /// Count the call that `open` names as uncertain as a failed attempt.
+        fn spent(&self, open: &Outcome) -> Outcome {
+            let uncertain = (open.lines.iter()).find(|line| line.starts_with("uncertain "));
+            let who = uncertain.and_then(|line| line.split([' ', ':']).nth(1));
+            let args = ReviewFirstArgs {
+                spent: vec![who.expect("who is uncertain").to_owned()],
+                ..self.args()
+            };
+            self.first_by(&args, &[]).expect("spent")
+        }
+
         /// `program`'s next answer finds nothing in `head`.
         fn finds_nothing(&self, program: &str, head: &str) {
             let body = format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0");
@@ -206,7 +243,7 @@ mod child_panel_tests {
         }
 
         fn step_dir(&self) -> PathBuf {
-            self.world.run.step_dir("s1").expect("step dir")
+            self.run.step_dir("s1").expect("step dir")
         }
 
         fn fixed(&self) -> Fixed {
@@ -219,7 +256,7 @@ mod child_panel_tests {
         /// The findings on record: the change, base and head of each.
         fn findings(&self) -> Vec<(String, String, String)> {
             let mut found = Vec::new();
-            for (_, text) in files(&self.world.run.dir.join("reviews")) {
+            for (_, text) in files(&self.run.dir.join("reviews")) {
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                 if value["record"] == "review-findings" {
                     for one in value["body"]["revisions"].as_array().expect("revisions") {
@@ -235,9 +272,12 @@ mod child_panel_tests {
         fn open(&self, text: &str) -> String {
             let app = names(ForgeKind::GitHub).app;
             let pr = format!("{app}#10");
-            self.world.forge.add_change(&pr, "keep", &self.head());
+            self.looped
+                .world
+                .forge
+                .add_change(&pr, "keep", &self.head());
             let (title, description) = text.split_once("\n\n").expect("a text");
-            let mut state = self.world.forge.state();
+            let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(&pr).expect("pr");
             title.clone_into(&mut change.title);
             description.trim().clone_into(&mut change.description);
@@ -298,7 +338,11 @@ mod child_panel_tests {
         commit(&child.own, "Another");
         let app = names(ForgeKind::GitHub).app;
         let issue = format!("{app}#5");
-        child.world.forge.add_issue(&issue, "Other", "Another aim.");
+        child
+            .looped
+            .world
+            .forge
+            .add_issue(&issue, "Other", "Another aim.");
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &head);
         }
@@ -375,6 +419,7 @@ mod child_panel_tests {
         // Its target is another one now.
         child.open(TEXT);
         child
+            .looped
             .world
             .forge
             .state()
@@ -391,8 +436,113 @@ mod child_panel_tests {
         // Put right, it gets them without a call.
         child.open(TEXT);
         assert_eq!(child.first_by(&args, &[]).expect("joined").code, 0);
-        assert_eq!(of(&child), [pr.clone(), pr]);
+        assert_eq!(of(&child), [pr.clone(), pr.clone()]);
         assert_eq!(child.machine.panel.reads().len(), 2);
+        // From then on its owner may write another text, and send it nowhere else.
+        child.open("Keep it\n\nAs the review said.\n");
+        let changed = child.first_by(&args, &[]).expect("changed");
+        assert!(
+            changed.code == 0 && has(&changed, "changed "),
+            "{:?}",
+            changed.lines
+        );
+        child
+            .looped
+            .world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .base = "old".to_owned();
+        let moved = child.first_by(&args, &[]).expect("moved");
+        assert!(
+            moved.code != 0 && has(&moved, &format!("differs {pr}: ")),
+            "{:?}",
+            moved.lines
+        );
+    }
+
+    /// Acceptance 11: the session after this one has the answers to a commit that
+    /// nobody pushed, and can have the missing one, without the owner's clone.
+    #[test]
+    fn the_next_session_goes_on_with_the_review() {
+        let mut child = Child::new();
+        let head = child.head();
+        child.first();
+        child.machine.killed.store(true, Ordering::SeqCst);
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &head);
+        }
+        assert_ne!(child.job().code, 0);
+        let asked = child.machine.panel.reads().len();
+        fs::remove_dir_all(&child.own).expect("the owner's clone is gone");
+        let fixed = child.fixed();
+        child.next_session();
+
+        let open = child.first();
+        assert_eq!(open.code, UNCERTAIN_EXIT, "{:?}", open.lines);
+        assert_eq!(child.fixed(), fixed);
+        let first = child.spent(&open);
+        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &head);
+        }
+        let job = child.job();
+        assert_eq!(
+            (job.code, job.lines),
+            (0, EMPTY.map(str::to_owned).to_vec())
+        );
+        assert_eq!(child.machine.panel.reads().len(), asked + 1);
+
+        // With both answers nobody is called, and they count for no PR yet.
+        child.next_session();
+        let after = child.first();
+        assert!(
+            EMPTY.iter().all(|line| has(&after, line)) && has(&after, "unopened "),
+            "{:?}",
+            after.lines
+        );
+        assert_eq!(child.machine.panel.reads().len(), asked + 1);
+        // The copy of the commits is one of the step's clones, and no record.
+        assert!(!child.step_dir().join("review-1/commits").exists());
+        assert!(child.step_dir().join("clones/review-commits-1").is_dir());
+    }
+
+    /// A PR from a fork is its clone's, and no branch of the same name in the
+    /// project that it goes to.
+    #[test]
+    fn a_pr_from_a_fork_is_read_from_the_fork() {
+        let child = Child::new();
+        let n = names(ForgeKind::GitHub);
+        let pr = child.open(TEXT);
+        let fork = format!("{}-fork", n.app);
+        let base = git(&child.own, &["rev-parse", "main"]);
+        child.looped.world.forge.add_project(&fork);
+        let mut state = child.looped.world.forge.state();
+        let change = state.changes.get_mut(&pr).expect("pr");
+        change.source_project = Some(fork.clone());
+        change.merge_base = Some(base.clone());
+        drop(state);
+        let args = ReviewFirstArgs {
+            prs: vec![pr.clone()],
+            pr_text: Vec::new(),
+            ..child.args()
+        };
+        let other = child.first_by(&args, &[]);
+        assert!(other.is_err_and(|why| why.contains("has no PR")));
+        let served = child.own.with_file_name("fork.git").display().to_string();
+        git(&child.own, &["remote", "set-url", "origin", &served]);
+        let mut state = child.looped.world.forge.state();
+        state.settings.get_mut(&fork).expect("fork").clone_url = served;
+        drop(state);
+        child.first_by(&args, &[]).expect("fixed");
+        let change = child.fixed().changes.remove(0);
+        assert_eq!(
+            (change.project.as_str(), change.source.as_str()),
+            (n.app, fork.as_str())
+        );
+        assert_eq!(change.revision.base.as_str(), base);
     }
 
     /// Each change of a stack is read against the one below, by the rules of the
@@ -428,6 +578,67 @@ mod child_panel_tests {
         let rules = files(&child.step_dir().join("review-1/inputs/rules"));
         assert_eq!(rules.len(), 1, "{rules:?}");
         assert_eq!(rules[0].1, "Lose nothing.\n");
+    }
+
+    /// Two destinations with other rules in one file: the reader gets both.
+    #[test]
+    fn each_destination_keeps_its_rules() {
+        let child = Child::new();
+        let at = child.own.parent().expect("folder");
+        let served = at.join("served.git").display().to_string();
+        git(at, &["clone", "-q", &served, "older"]);
+        let older = at.join("older");
+        git(&older, &["checkout", "-q", "-b", "old"]);
+        write(&older, "AGENTS.md", "Lose little.\n");
+        commit(&older, "Other rules");
+        git(&older, &["checkout", "-q", "-b", "back"]);
+        write(&older, "src/auth.rs", "fn login() { back() }\n");
+        commit(&older, "Keep it there too");
+        let args = ReviewFirstArgs {
+            clone: vec![child.own.clone(), older],
+            pr_text: vec![at.join("pr.md"); 2],
+            target: vec!["main".to_owned(), "old".to_owned()],
+            ..child.args()
+        };
+        child.first_by(&args, &[]).expect("fixed");
+        let rules = child.step_dir().join("review-1/inputs/rules");
+        assert_eq!(files(&rules).len(), 2);
+        for (name, text) in [
+            ("AGENTS.md", "Lose nothing.\n"),
+            ("change-2/AGENTS.md", "Lose little.\n"),
+        ] {
+            let read = fs::read_to_string(rules.join(name)).expect("rules");
+            assert_eq!(read, text, "{name}");
+        }
+    }
+
+    /// Acceptance 6: a reviewer whose records can't be read takes no line from
+    /// the other one.
+    #[test]
+    fn an_unreadable_reviewer_leaves_the_others_line() {
+        let child = Child::new();
+        let head = child.head();
+        child.first();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &head);
+        }
+        child.job();
+        let records = files(&child.run.dir.join("reviews/s1/child-proposer"));
+        for (name, text) in records {
+            if text.starts_with('{') {
+                fs::write(name, "{").expect("damage");
+            }
+        }
+        let after = child.first();
+        for ended in [after, child.job()] {
+            assert_ne!(ended.code, 0);
+            assert!(has(&ended, EMPTY[0]), "{:?}", ended.lines);
+            assert!(
+                has(&ended, "reviewer child-proposer failed "),
+                "{:?}",
+                ended.lines
+            );
+        }
     }
 
     /// Acceptance 1: nobody adds a reviewer, and an input that was changed after
@@ -466,17 +677,10 @@ mod child_panel_tests {
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &head);
         }
-        assert!(catch_unwind(AssertUnwindSafe(|| child.job())).is_err());
+        assert_ne!(child.job().code, 0);
         let open = child.first();
         assert_eq!(open.code, UNCERTAIN_EXIT, "{:?}", open.lines);
-        let uncertain = (open.lines.iter()).find(|line| line.starts_with("uncertain "));
-        let who = uncertain.and_then(|line| line.split([' ', ':']).nth(1));
-        let who = who.expect("who is uncertain").to_owned();
-        let spent = ReviewFirstArgs {
-            spent: vec![who],
-            ..child.args()
-        };
-        let again = child.first_by(&spent, &[]).expect("again");
+        let again = child.spent(&open);
         assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
 
         child.finds_nothing("codex", &head);
@@ -501,7 +705,7 @@ mod child_panel_tests {
         let child = Child::new();
         let head = child.head();
         child.first();
-        let claude = child.world.scratch().join("panel/bin/claude");
+        let claude = child.looped.world.scratch().join("panel/bin/claude");
         fs::remove_file(claude).expect("Claude Code is gone");
         child.finds_nothing("codex", &head);
         let job = child.job();

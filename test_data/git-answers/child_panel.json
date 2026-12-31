@@ -20,6 +20,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "48f2b4197b58b241d9e9a4ace2ba3fe593add02f",
+        "078123ba9139050c7397e91859457851fb734a52"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "dc02b159ab0b21a8ab847898294392815e48c2cb"
       ],
@@ -40,6 +53,16 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "48f2b4197b58b241d9e9a4ace2ba3fe593add02f",
+        "078123ba9139050c7397e91859457851fb734a52"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex a91569f..3b45533 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() {}\n+fn login() { back() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "dc02b159ab0b21a8ab847898294392815e48c2cb"
       ],
@@ -48,6 +71,18 @@
     }
   ],
   "commits": {
+    "078123ba9139050c7397e91859457851fb734a52": {
+      "parents": [
+        "48f2b4197b58b241d9e9a4ace2ba3fe593add02f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Keep it there too\n",
+      "files": {
+        "AGENTS.md": "100644 1a17bfe3c873ca8a091adbc2821a60e2096baa39",
+        "src/auth.rs": "100644 3b455335fa03fa8fa83e1944973c37d42e24af03"
+      }
+    },
     "354d3cfad5b721bc93d7155bea222f02c2f6e665": {
       "parents": [],
       "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
@@ -55,6 +90,18 @@
       "message": "The start\n",
       "files": {
         "AGENTS.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
+      }
+    },
+    "48f2b4197b58b241d9e9a4ace2ba3fe593add02f": {
+      "parents": [
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Other rules\n",
+      "files": {
+        "AGENTS.md": "100644 1a17bfe3c873ca8a091adbc2821a60e2096baa39",
         "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
       }
     },
@@ -85,6 +132,8 @@
     }
   },
   "blobs": {
+    "1a17bfe3c873ca8a091adbc2821a60e2096baa39": "Lose little.\n",
+    "3b455335fa03fa8fa83e1944973c37d42e24af03": "fn login() { back() }\n",
     "75b0016f7f097d622ba1bfccdae73f6c480c1023": "Lose what you like.\n",
     "a91569fb2e595e4af9ddbd85209e4a6ce92f2e78": "fn login() {}\n",
     "c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa": "fn more() {}\n",

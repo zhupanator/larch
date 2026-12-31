@@ -7,7 +7,7 @@
 
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
-    child_inputs::{Inputs, fix, opened},
+    child_inputs::{Inputs, adopt, cloned, fix, opened},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
 use crate::{
@@ -35,7 +35,7 @@ use crate::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    HeldFile, VendorProgram,
+    HeldFile, VendorProgram, account_vendor,
     implement_epic::{
         cost::prices::{Billing, PriceTable},
         settings::{cli_limits, probe_limits},
@@ -51,8 +51,8 @@ use larch_core::{
     },
 };
 use std::{
+    collections::BTreeSet,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -104,8 +104,9 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     if !waits.is_empty() {
         return Ok(Outcome::ok(round.held_up(waits)?));
     }
-    let (inputs, kept) = round.inputs(args)?;
+    let (inputs, told, stands) = round.inputs(args)?;
     let mut lines = round.panel_lines();
+    lines.extend(told);
     for change in &inputs.fixed.changes {
         let revision = &change.revision;
         lines.push(format!(
@@ -116,7 +117,12 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     let lost = round.lost(&inputs, args)?;
     let ends = round.on_record(&inputs, &lost)?;
     let said = ended(&round.finders, &ends);
-    match together(ends)? {
+    let Ok(found) = together(ends) else {
+        // The line of its reviewer has the reason.
+        lines.extend(said);
+        return Ok(Outcome::with_code(lines, UNANSWERED_EXIT));
+    };
+    match found {
         // The next look tells whether somebody has to be called.
         Searched::NotLaunched(_) | Searched::Stopped | Searched::SignedOut(_) => {
             round.start(args, root, effects, lines)
@@ -147,10 +153,7 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
                     change.revision.of
                 ));
             }
-            let code = if kept.is_empty() { 0 } else { REFUSED_EXIT };
-            lines.extend(kept.iter().map(|why| {
-                format!("differs {why}. The answers don't count until the PR is as it was reviewed")
-            }));
+            let code = if stands { 0 } else { REFUSED_EXIT };
             Ok(Outcome::with_code(lines, code))
         }
     }
@@ -196,21 +199,26 @@ impl<'a> Round<'a> {
         lines
     }
 
-    /// The round's inputs, fixed now if they weren't, and what keeps a change
-    /// from its PR.
-    fn inputs(&self, args: &ReviewFirstArgs) -> Result<(Inputs, Vec<String>), String> {
+    /// The round's inputs, fixed now if they weren't, a line for each PR that
+    /// isn't as it was reviewed, and whether the answers count for all of them.
+    fn inputs(&self, args: &ReviewFirstArgs) -> Result<(Inputs, Vec<String>, bool), String> {
         let _held = self.held()?;
         with_forge(&self.run.epic(), async |forge, _| {
+            adopt(self.run, self.step, &self.place).await?;
             let Some(mut inputs) = Inputs::of(&self.dir, &self.place)? else {
-                return Ok((fix(forge, self.run, args, &self.place).await?, Vec::new()));
+                let fixed = fix(forge, self.run, args, &self.place).await?;
+                return Ok((fixed, Vec::new(), true));
             };
-            if inputs.fixed.changes.iter().all(|it| it.pr.is_some()) {
-                return Ok((inputs, Vec::new()));
-            }
             let now = opened(forge, self.run, args).await?;
             let now: Vec<_> = now.into_iter().map(|(opened, _)| opened).collect();
+            // Its owner may write there what the review changed.
+            let mut told = inputs.fixed.described_anew(&now);
+            for pr in &mut told {
+                pr.insert_str(0, "changed ");
+                pr.push_str(": its title or description isn't the one that was reviewed");
+            }
             let Some((joined, kept)) = inputs.fixed.joined(&now) else {
-                return Ok((inputs, Vec::new()));
+                return Ok((inputs, told, true));
             };
             if joined != inputs.fixed {
                 // Cut off here, the next call does all of it again.
@@ -219,7 +227,10 @@ impl<'a> Round<'a> {
                 }
                 inputs.replace(joined)?;
             }
-            Ok((inputs, kept))
+            told.extend(kept.iter().map(|why| {
+                format!("differs {why}. The answers don't count until the PR is as it was reviewed")
+            }));
+            Ok((inputs, told, kept.is_empty()))
         })
     }
 
@@ -442,20 +453,20 @@ impl<'a> Round<'a> {
             }
         }
         let limits = probe_limits(bindings::env)?;
-        let (probes, _) = setups_bound(Some(&account), &setups, &limits)?;
+        let (probes, admission) = setups_bound(Some(&account), &setups, &limits)?;
         let limits = cli_limits(bindings::env)?;
         let given = call_environment();
-        let commits = inputs.commits();
+        let commits = &inputs.commits;
         let head = (inputs.fixed.changes.last()).ok_or("nothing is to be reviewed")?;
         let head = head.revision.head.as_str();
-        let clone = |call: &CallId| self.clone(call, &commits, head);
+        let clone = |call: &CallId| self.clone(call, commits, head);
         let ends = stoppable(|stop| {
             let with = (&limits, &given);
             let launching = Launching::new((self.run, self.step), &clone, with, stop);
             self.search(
                 &inputs,
                 &[],
-                &|one| called_as(one, &probes),
+                &|one| called_as(one, &probes, &admission.signed_out),
                 (
                     &|call, launch| launching.admit(call, launch),
                     &|call| launching.leave(call),
@@ -464,9 +475,9 @@ impl<'a> Round<'a> {
             )
         })??;
         let lines = ended(&self.finders, &ends);
-        let code = match together(ends)? {
-            Searched::Done { .. } => 0,
-            Searched::Uncertain(_) => UNCERTAIN_EXIT,
+        let code = match together(ends) {
+            Ok(Searched::Done { .. }) => 0,
+            Ok(Searched::Uncertain(_)) => UNCERTAIN_EXIT,
             _ => UNANSWERED_EXIT,
         };
         Ok(Outcome::with_code(lines, code))
@@ -482,17 +493,7 @@ impl<'a> Round<'a> {
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         runtime.block_on(async {
             if !path.is_dir() {
-                let begun = format!("{name}.new");
-                let new = clones.join(&begun);
-                match fs::remove_dir_all(&new) {
-                    Err(error) if error.kind() != ErrorKind::NotFound => {
-                        return Err(format!("{}: {error}", new.display()));
-                    }
-                    _ => {}
-                }
-                let from = commits.to_string_lossy();
-                (Git::new(&clones).clone_into(&from, &begun, &name, None)).await?;
-                fs::rename(&new, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+                cloned(commits, &path, &name).await?;
             }
             Git::new(&path).detach(head).await
         })?;
@@ -501,7 +502,7 @@ impl<'a> Round<'a> {
 }
 
 /// What a reviewer is told of the texts beside its brief.
-const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below.";
+const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. A rule file below `change-<n>/` is the one that change `<n>` goes by.";
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {
@@ -512,13 +513,51 @@ fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     }
 }
 
-/// What `one` runs on, or why it can't be called, by the job's probes.
-fn called_as(one: &Reviewer, probes: &[SetupProbe]) -> Result<RunsOn, Out> {
+/// What `one` runs on, or why it can't be called, by the job's probes and the
+/// vendors in `signed_out`.
+fn called_as(
+    one: &Reviewer,
+    probes: &[SetupProbe],
+    signed_out: &BTreeSet<&'static str>,
+) -> Result<RunsOn, Out> {
+    if signed_out.contains(account_vendor(one.setup.cli).key()) {
+        return Err(Out::SignedOut);
+    }
     let probe = probes.iter().find(|probe| probe.setup == one.setup);
     let probe = probe.ok_or_else(|| Out::Unavailable("not probed".to_owned()))?;
     match &probe.unavailable {
         None => Ok(runs_on(one, probe.billing)),
         Some(why) if why.starts_with("not logged in") => Err(Out::SignedOut),
         Some(why) => Err(Out::Unavailable(why.clone())),
+    }
+}
+
+#[cfg(test)]
+mod called_as_tests {
+    use super::*;
+
+    /// A login that nobody is signed in to stops the review, by whatever words
+    /// it was refused. Another refusal is an outage.
+    #[test]
+    fn a_missing_login_is_no_outage() {
+        let panel = Panel::shipped().expect("the panel");
+        let one = (panel.finders(Level::Child).next()).expect("a finder");
+        let key = account_vendor(one.setup.cli).key();
+        let found = |why: &str, signed_out: &[&'static str]| {
+            let probe = SetupProbe {
+                setup: one.setup.clone(),
+                unavailable: Some(why.to_owned()),
+                billing: Billing::Subscription,
+            };
+            let signed_out = signed_out.iter().copied().collect();
+            called_as(one, &[probe], &signed_out).expect_err("refused")
+        };
+        let refusal = format!("account {key} signed-out: sign in");
+        assert_eq!(found(&refusal, &[key]), Out::SignedOut);
+        assert_eq!(found("not logged in (codex): none", &[]), Out::SignedOut);
+        assert!(matches!(
+            found("not installed", &["other"]),
+            Out::Unavailable(_)
+        ));
     }
 }

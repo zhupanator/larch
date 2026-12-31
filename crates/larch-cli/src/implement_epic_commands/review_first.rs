@@ -37,7 +37,7 @@ use larch_core::implement_epic::{
 };
 use std::path::{Path, PathBuf};
 
-mod child_inputs;
+pub(super) mod child_inputs;
 mod child_panel;
 pub(super) mod clean;
 pub mod dispatch;

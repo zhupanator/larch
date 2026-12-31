@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 const DISCUSSION: &str = "discussion.json";
 const CHOICES: &str = "choices.json";
 const CHOICE_REQUEST: &str = "request-choice-lead.md";
-pub(super) const SETTLEMENT: &str = "settlement.json";
+pub const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
 pub struct Held<'a> {
@@ -256,6 +256,12 @@ impl<'a> Held<'a> {
             lead,
             others,
         })
+    }
+
+    /// Where the lead's request in `exchange` is, or that for its choice.
+    #[must_use]
+    pub fn request(&self, exchange: Option<u8>) -> PathBuf {
+        (self.dir).join(exchange.map_or_else(|| CHOICE_REQUEST.to_owned(), request_file))
     }
 
     /// Write `request` to the lead as `name`, unless it is there.

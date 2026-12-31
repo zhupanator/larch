@@ -93,6 +93,12 @@ impl Fixed {
         self.changes.iter().map(|it| it.revision.clone()).collect()
     }
 
+    /// The PRs of the changes that have one.
+    #[must_use]
+    pub fn prs(&self) -> Vec<String> {
+        self.changes.iter().filter_map(|it| it.pr.clone()).collect()
+    }
+
     /// Why the PR `pr`, which goes to `target` now, isn't what was reviewed;
     /// `None` for one that goes where it did.
     ///

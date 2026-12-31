@@ -496,6 +496,36 @@ impl Git {
         self.fetch(&format!("fetch {branch}"), request).await
     }
 
+    /// Fetch `branch` of the clone at `dir` as the local branch `name`.
+    pub(super) async fn bring_as(
+        &self,
+        dir: &Path,
+        branch: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        let from = dir.to_string_lossy();
+        self.fetch_refs(&from, &format!("+refs/heads/{branch}:refs/heads/{name}"))
+            .await
+    }
+
+    /// Fetch every branch of the clone that this one was made of.
+    pub(super) async fn bring_all(&self) -> Result<(), String> {
+        self.fetch_refs("origin", "+refs/heads/*:refs/remotes/origin/*")
+            .await
+    }
+
+    async fn fetch_refs(&self, remote: &str, refs: &str) -> Result<(), String> {
+        let request = FetchRequest {
+            remote: GitRemote::new(remote).map_err(|error| error.to_string())?,
+            refspec: Some(GitRefspec::new(refs).map_err(|error| error.to_string())?),
+            quiet: true,
+            no_tags: true,
+            mode: FetchMode::Standard,
+        };
+        self.fetch(&format!("fetch {refs} of {remote}"), request)
+            .await
+    }
+
     async fn track(&self, branch: &str) -> Result<(), String> {
         let request = BranchMutationRequest::SetUpstream {
             name: git_ref(branch)?,

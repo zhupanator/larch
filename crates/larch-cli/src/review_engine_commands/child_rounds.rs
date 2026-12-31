@@ -20,7 +20,7 @@ use larch_core::{
         checked::Checked,
         claims::Inventory,
         gate::Agreed,
-        left::{Change, Gaps, Left, Touched},
+        left::{Change, Gaps, Touched},
         material::Origin,
         position::Positions,
         record::{Fault, RecordRef, read_at, write},
@@ -134,6 +134,12 @@ impl Child {
         })
     }
 
+    /// Every round that has begun, in order.
+    #[must_use]
+    pub fn rounds(&self) -> &[Round] {
+        &self.rounds
+    }
+
     /// Ask the review's history something, as for the next operation.
     pub fn history<T>(&self, ask: impl FnOnce(&History<'_>) -> T) -> T {
         let positions = |named: &RecordRef| {
@@ -155,11 +161,12 @@ impl Child {
     ///
     /// # Errors
     /// As [`History::left`].
+    #[cfg(test)]
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method alone is not general over the lifetime of the history"
     )]
-    pub fn left(&self) -> Result<Left, String> {
+    pub fn left(&self) -> Result<larch_core::review_engine::left::Left, String> {
         self.history(|history| history.left())
     }
 }

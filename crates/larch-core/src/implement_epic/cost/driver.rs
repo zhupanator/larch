@@ -351,7 +351,7 @@ pub fn interval(
         starts: counts.starts,
         notices: counts.notices,
         gaps: read.gaps,
-        fault: None,
+        ..Transcript::default()
     };
     let file = AgentFile {
         id: LOOP_AGENT.to_owned(),

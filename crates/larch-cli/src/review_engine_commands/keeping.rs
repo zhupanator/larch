@@ -44,9 +44,13 @@ use std::{
 const ONLY_LOCAL: &str = "only on the machine that ran it: the programs' replies, output and own \
     sessions, the files staged for each call, the discussion's requests and why a negotiator was out";
 
+/// The directory of a run's reviews, below the run's own. The costs read the
+/// conversations there.
+pub const REVIEWS: &str = "reviews";
+
 /// Where the evidence of one review is.
 pub struct Keeper<'a> {
-    /// The directory of the run's reviews.
+    /// The directory of the run's reviews, [`REVIEWS`].
     pub root: &'a Path,
     pub subject: &'a str,
     pub unit: &'a Unit,

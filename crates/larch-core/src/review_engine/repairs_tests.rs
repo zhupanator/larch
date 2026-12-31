@@ -293,6 +293,7 @@ elsewhere: every caller of `read`: none other took a short read
                 against: Vec::new(),
                 changed: None,
                 same: Vec::new(),
+                known: None,
             }],
         };
         let text = write(&positions).expect("written");
@@ -316,6 +317,7 @@ elsewhere: every caller of `read`: none other took a short read
             unfiltered: false,
             beside: Vec::new(),
             disagreement: None,
+            known: None,
         };
         let inventory = no_claims();
         let known = |_: &RecordRef| Ok(positions.clone());

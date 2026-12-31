@@ -6,8 +6,8 @@
 //! a stopped one ended, and no decision on record is asked for again.
 
 use super::driving::{
-    Brought, CONVERSATION, Ended, Out, Work, attempted, counting, drive, keep, load, miss, missed,
-    save,
+    Brought, CONVERSATION, Ended, Ledger, Out, Work, attempted, counting, drive, keep, load, miss,
+    missed, save,
 };
 use crate::run_and_debug_commands::review::held;
 use larch_adapters::GixRepository;
@@ -55,6 +55,8 @@ pub struct Asked<'a> {
     pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
     /// As in [`Work::holds`].
     pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
+    /// As in [`Work::ledger`].
+    pub ledger: Ledger<'a>,
     pub material: &'a Material<'a>,
     pub lines: &'a Lines<'a>,
     /// Most tokens of claims for one judge: [`PART_TOKENS`](larch_core::review_engine::sorting::PART_TOKENS).
@@ -447,6 +449,7 @@ fn ask<T>(
                 // asked again for it.
                 restored: &|_| Ok(Some(None)),
                 holds: asked.holds,
+                ledger: asked.ledger,
             };
             drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(

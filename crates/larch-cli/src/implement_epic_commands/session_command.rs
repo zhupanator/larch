@@ -972,9 +972,9 @@ impl Driver<'_> {
     /// jobs, and leave in `view` what the session must do.
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
-        if let Some(act) = self.barrier(view)? {
+        if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| act.kind != Kind::Start);
-            view.acts.extend(act);
+            view.acts.extend(acts);
             pass.barred = true;
             return Ok(pass);
         }
@@ -1032,22 +1032,22 @@ impl Driver<'_> {
         Ok(pass)
     }
 
-    /// What must be settled before the scheduler may start anything: its act,
-    /// `Some(None)` when that is in `view` already, and `None` for nothing.
-    fn barrier(&self, view: &View) -> Result<Option<Option<Act>>, String> {
+    /// What must be settled before the scheduler may start anything: its acts,
+    /// none of them when they are in `view` already, and `None` for nothing.
+    fn barrier(&self, view: &View) -> Result<Option<Vec<Act>>, String> {
         if !self.run.exists("state.tsv") {
             let why = "the run has no state.tsv. Where `start-run` said `state none`, draft it. Else it was lost: put it back, and start and checkpoint nothing before";
-            return Ok(Some(Some(Act::judge("state", why))));
+            return Ok(Some(vec![Act::judge("state", why)]));
         }
         if progress::check_start(self.run).is_err() {
             let act = self.checkpoint_act("the epic must hold its protocol first");
-            return Ok(Some(Some(act)));
+            return Ok(Some(vec![act]));
         }
         if let Some(act) = self.continuation()? {
-            return Ok(Some(Some(act)));
+            return Ok(Some(vec![act]));
         }
         let inbox = view.acts.iter().any(|act| act.name == "inbox");
-        Ok(inbox.then_some(None))
+        Ok(inbox.then(Vec::new))
     }
 
     /// The continuation this session was given and hasn't read.

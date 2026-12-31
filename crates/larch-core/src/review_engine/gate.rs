@@ -24,6 +24,9 @@ pub struct Agreed {
     pub left: Left,
     /// What a reviewer read last.
     pub reviewed: Vec<Revision>,
+    /// Where the PRs stood at each reading and each answer of the review, the
+    /// oldest first.
+    pub stood: Vec<Vec<Revision>>,
     /// The last round's pushes, in order, which no reviewer has read.
     pub pushes: Vec<Push>,
     /// Of each push, the failed jobs and conflicts it says it repaired that the
@@ -102,11 +105,16 @@ impl Agreed {
             }
             outside.push(own);
         }
+        let stood = history.rounds.iter().flat_map(|round| {
+            let read = round.claims.iter().map(|it| &it.revisions);
+            read.chain(round.repairs.iter().map(|it| &it.repairs.revisions))
+        });
         let claims = history.rounds.iter().filter_map(|it| it.claims.as_ref());
         let settlements = (history.rounds.iter()).filter_map(|it| it.settlement.as_ref());
         Ok(Self {
             left: history.left()?,
             reviewed: read.revisions.clone(),
+            stood: stood.cloned().collect(),
             pushes: last.repairs.clone(),
             outside,
             claims: claims.map(named::<Inventory>).collect::<Result<_, _>>()?,

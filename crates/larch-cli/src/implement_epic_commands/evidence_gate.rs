@@ -27,7 +27,7 @@ use larch_core::{
     checked_run::{CheckState, Verdict as CheckVerdict},
     implement_epic::{
         forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
-        identity::{ObjectSource, StackResult, same_change, stack_change},
+        identity::{ObjectSource, StackResult, Target, same_change, stack_change},
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
         last_line, read_optional, remainder_record,
@@ -67,9 +67,8 @@ pub(super) trait Commits {
     fn touched(&self, before: &Revision, now: &Revision) -> Result<Option<Touched>, String>;
     /// Whether `commit` is there to be read.
     fn holds(&self, commit: &str) -> bool;
-    /// `head` of the PR `pr`, from where it left the target, or `onto`, the
-    /// commit of the target that it merged on.
-    fn revision(&self, pr: &str, head: &str, onto: Option<&str>) -> Result<Revision, String>;
+    /// `head` of the PR `pr`, from where it left the target.
+    fn revision(&self, pr: &str, head: &str) -> Result<Revision, String>;
     /// Whether `base` is a commit that `head` stands on, and the target's or
     /// one of `others`, the other PRs' heads.
     fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String>;
@@ -93,8 +92,6 @@ struct Moved {
     head: String,
     /// It makes the change that the review left.
     same: bool,
-    /// The commit of the target that it merged on.
-    onto: Option<String>,
 }
 
 /// The PRs of a step as they are now, in its order, and the head of each that is
@@ -170,14 +167,7 @@ pub(super) async fn judge(
             why,
         })
     };
-    let first = Place {
-        subject: run.epic(),
-        unit: Unit::Child {
-            step: step.name.clone(),
-        },
-        round: 1,
-    };
-    let agreed = match Child::load(&dir, &first).and_then(|it| it.history(Agreed::of)) {
+    let agreed = match agreed(run, step)? {
         Ok(agreed) => agreed,
         Err(why) => return blocked(why),
     };
@@ -209,6 +199,20 @@ pub(super) async fn judge(
     )))
 }
 
+/// What the review of `step` ended with. The inner error is a review that didn't
+/// end, or whose records can't be read.
+fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
+    let first = Place {
+        subject: run.epic(),
+        unit: Unit::Child {
+            step: step.name.clone(),
+        },
+        round: 1,
+    };
+    let child = Child::load(&run.step_dir(&step.name)?, &first);
+    Ok(child.and_then(|it| it.history(Agreed::of)))
+}
+
 /// What lands, each change of it since the last reading accounted for. The inner
 /// error says what isn't.
 async fn accounted(
@@ -235,7 +239,14 @@ async fn accounted(
         };
         let mut sources = Vec::new();
         for pr in now.prs {
-            sources.push((pr.as_str(), target_of(forge, pr).await?));
+            let mut source = target_of(forge, pr).await?;
+            // The branch that a merged one went into can be gone.
+            let merged = now.changes.get(pr);
+            let merged = merged.filter(|it| it.state == ChangeState::Merged);
+            if let Some(base) = merged.and_then(|it| it.base_commit.clone()) {
+                source.target = Target::Commit(base);
+            }
+            sources.push((pr.as_str(), source));
         }
         match in_git(|| judge.prove(&sources, &moved))? {
             Ok(proven) => agreed.landing(&proven)?,
@@ -246,43 +257,75 @@ async fn accounted(
     Ok(off.map_or(Ok(landing), Err))
 }
 
-/// Why a PR may bring in commits that nobody read, though its own head is as
-/// reviewed: its target no longer holds what it was read on.
+/// Why a PR of `step` may bring in commits that nobody read, though its own head
+/// is as reviewed, and the heads. It is asked once more just before a merge.
+///
+/// # Errors
+/// As [`judge`].
+pub(super) async fn target_lost(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Option<(String, String)>, String> {
+    let heads = vec!["-".to_owned(); step.mr.len()];
+    let now = Now::read(forge, &step.mr, &heads).await?;
+    let why = match agreed(run, step)? {
+        Ok(agreed) => off_target(forge, &now, &agreed).await?,
+        Err(why) => Some(why),
+    };
+    Ok(why.map(|why| (now.heads.join(","), why)))
+}
+
+/// Why a target no longer holds what a PR was read on, at any reading or answer
+/// of the review: an answer's base takes the place of no reviewer's.
 async fn off_target(
     forge: &dyn RunForge,
     now: &Now<'_>,
     agreed: &Agreed,
 ) -> Result<Option<String>, String> {
     let left = &agreed.left.revisions;
+    let mut held: Vec<&Vec<Revision>> = Vec::new();
+    for stood in &agreed.stood {
+        let same = |one: &&Vec<Revision>| {
+            let bases =
+                |of: &[Revision]| -> Vec<Commit> { of.iter().map(|it| it.base.clone()).collect() };
+            bases(one) == bases(stood)
+        };
+        if held.iter().any(same) {
+            continue;
+        }
+        let mut lost = lost_base(forge, now, stood, stood).await?;
+        // A lower PR of the step that was repaired since merged as it was left.
+        if lost.is_some() && stood != left {
+            lost = lost_base(forge, now, stood, left).await?;
+        }
+        if lost.is_some() {
+            return Ok(lost);
+        }
+        held.push(stood);
+    }
+    Ok(None)
+}
+
+/// Why a PR's target doesn't hold its base in `stood`, by protocol 2's rule. A
+/// PR on another one of the step is judged by that one's head in `heads`.
+async fn lost_base(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    stood: &[Revision],
+    heads: &[Revision],
+) -> Result<Option<String>, String> {
     let mut inputs = Inputs::default();
-    for it in left {
+    for it in stood {
         let change = now.changes.get(&it.of).ok_or("a PR was not read")?;
-        let (head, base) = (it.head.as_str(), it.base.as_str());
+        let head = heads.iter().find(|head| head.of == it.of).unwrap_or(it);
+        let (head, base) = (head.head.as_str(), it.base.as_str());
         let mut input = PrInput::of(change, Some(head), Some(base), None);
         input.merged = false;
-        // The records don't name the target. It was another PR of the step where
-        // the base is a commit of that one's own.
-        let project = project_of(&it.of).unwrap_or_default();
-        for lower in left.iter().filter(|lower| lower.of != it.of) {
-            let own = |of: &str| {
-                let of = of.to_owned();
-                async move {
-                    let found = forge.merge_base(project, base, &of).await;
-                    Ok::<_, Failure>(found?.as_deref() == Some(base))
-                }
-            };
-            let Some(branch) = now.changes.get(&lower.of).map(|it| &it.branch) else {
-                continue;
-            };
-            let on = async {
-                Ok(base == lower.head.as_str()
-                    || (own(lower.head.as_str()).await? && !own(lower.base.as_str()).await?))
-            };
-            match there(on.await)? {
-                Ok(true) => input.target.clone_from(branch),
-                Ok(false) => {}
-                Err(why) => return Ok(Some(why)),
-            }
+        match there(stands_on_pr(forge, now, stood, it).await)? {
+            Ok(Some(branch)) => input.target = branch,
+            Ok(None) => {}
+            Err(why) => return Ok(Some(why)),
         }
         inputs.prs.push(input);
     }
@@ -291,12 +334,35 @@ async fn off_target(
         Err(why) => return Ok(Some(why)),
     };
     Ok(found.map(|pr| {
-        let base = agreed.at(&pr).map_or("-", |it| it.base.as_str());
+        let base = stood.iter().find(|it| it.of == pr);
+        let base = base.map_or("-", |it| it.base.as_str());
         let target = now.changes.get(&pr).map_or("-", |it| it.base.as_str());
         format!(
             "{pr} was read on {base}, which its target {target} doesn't hold now, so it can bring in commits that nobody read: give it a target that holds {base}"
         )
     }))
+}
+
+/// The branch of the other PR of the step that `upper` was on: its base is a
+/// commit of that one's own. The review's records don't name a target.
+async fn stands_on_pr(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    stood: &[Revision],
+    upper: &Revision,
+) -> Result<Option<String>, Failure> {
+    let project = project_of(&upper.of).unwrap_or_default();
+    let base = upper.base.as_str();
+    for lower in stood.iter().filter(|lower| lower.of != upper.of) {
+        let (head, start) = (lower.head.as_str(), lower.base.as_str());
+        let own = base == head
+            || (forge.merge_base(project, base, head).await?.as_deref() == Some(base)
+                && forge.merge_base(project, base, start).await?.as_deref() != Some(base));
+        if own {
+            return Ok(now.changes.get(&lower.of).map(|it| it.branch.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// Why what the review left isn't on the PR as the records have it.
@@ -357,13 +423,10 @@ async fn moved(
             Ok(found) => found != StackResult::Differs,
             Err(why) => return Ok(Err(why)),
         };
-        let merged = now.changes.get(pr);
-        let merged = merged.filter(|it| it.state == ChangeState::Merged);
         moved.push(Moved {
             pr: pr.clone(),
             head: head.clone(),
             same,
-            onto: merged.and_then(|it| it.base_commit.clone()),
         });
     }
     Ok(Ok(moved))
@@ -400,7 +463,7 @@ impl Judge<'_> {
                 continue;
             };
             let last = (self.agreed.at(pr)).ok_or_else(|| format!("{pr} was never reviewed"))?;
-            let now = commits.revision(pr, &of.head, of.onto.as_deref())?;
+            let now = commits.revision(pr, &of.head)?;
             let change = commits.touched(last, &now)?;
             let change = change.ok_or_else(|| format!("{pr} didn't move"))?;
             if !of.same {
@@ -546,12 +609,16 @@ struct LandingRed {
 }
 
 /// Keep the red that ended the landing with this `output`, as the findings of
-/// `round` name its jobs.
+/// `round` name its jobs. A manual approval that is awaited and a queue that was
+/// waited for too long are no failure.
 ///
 /// # Errors
 /// Names a file that can't be written.
 pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> Result<(), String> {
-    let Some(Landed::Red { pr, .. }) = Landed::parse(last_line(output)) else {
+    let red = Landed::parse(last_line(output));
+    let Some(Landed::Red { pr, .. }) =
+        red.filter(|it| matches!(it, Landed::Red { status, .. } if status == "failed"))
+    else {
         return Ok(());
     };
     let start = format!("head {pr} ");
@@ -853,13 +920,11 @@ impl Commits for Clone {
         own.is_ok_and(|own| own.resolve_revision(&commit).is_ok())
     }
 
-    fn revision(&self, pr: &str, head: &str, onto: Option<&str>) -> Result<Revision, String> {
-        let onto = onto.unwrap_or(&self.target);
+    fn revision(&self, pr: &str, head: &str) -> Result<Revision, String> {
         self.need(head)?;
-        self.need(onto)?;
         Ok(Revision {
             of: pr.to_owned(),
-            base: Commit::new(&self.git.merge_base(onto, head)?)?,
+            base: Commit::new(&self.git.merge_base(&self.target, head)?)?,
             head: Commit::new(head)?,
         })
     }

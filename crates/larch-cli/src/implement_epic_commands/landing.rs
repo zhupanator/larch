@@ -976,6 +976,28 @@ fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
     Ok(why.map(Landing::Blocked))
 }
 
+/// Where a step lands by its review's evidence, whether its PRs' targets still
+/// hold what the review read them on: a target can be reset without a change of
+/// its name or of a head. `Some` ends the pass before the merge of `pr`.
+async fn target_stands(
+    forge: &dyn RunForge,
+    run: &Run,
+    row: &Step,
+    pr: &str,
+) -> Result<Option<Next>, String> {
+    if !reviewing::by_evidence(run, row)? {
+        return Ok(None);
+    }
+    Ok(
+        match super::evidence_gate::target_lost(forge, run, row).await {
+            Ok(lost) => lost.map(|(head, why)| {
+                Next::Done(Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}"))))
+            }),
+            Err(why) => Some(unread_again(pr, &why)),
+        },
+    )
+}
+
 /// Whether `change` is still the one a merge was decided for: open, marked
 /// ready, at `head`, into `target`, by a merge queue or not.
 fn unchanged(change: &ChangeRequest, head: &str, target: Option<&str>, queue: bool) -> bool {
@@ -1260,6 +1282,9 @@ impl Lander<'_> {
         if let Some(end) = self.regate_reformat().await {
             return Ok(Some(Next::Done(Some(end))));
         }
+        if let Some(next) = target_stands(self.forge, self.run, self.row, &attempt.pr).await? {
+            return Ok(Some(next));
+        }
         Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
     }
 
@@ -1422,7 +1447,7 @@ impl Lander<'_> {
             if self.queue_waited(start) {
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
-                    status: "failed".to_owned(),
+                    status: "timeout".to_owned(),
                     url: change.url,
                 })));
             }
@@ -2043,6 +2068,9 @@ impl Lander<'_> {
             Ok(true) => {}
             Ok(false) => return Ok(Some(Next::Again)),
             Err(why) => return Ok(Some(unread_again(pr, &why))),
+        }
+        if let Some(next) = target_stands(forge, run, row, pr).await? {
+            return Ok(Some(next));
         }
         Ok(held(run, row)?.map(|end| Next::Done(Some(end))))
     }

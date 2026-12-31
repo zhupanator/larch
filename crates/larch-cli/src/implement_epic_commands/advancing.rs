@@ -6,7 +6,7 @@ use super::{
     TransferArgs, Verb, all_file_names,
     binding::with_forge,
     bindings, file_names,
-    landing::{CiResult, ci_wait_at},
+    landing::{CiResult, CiStop, ci_wait_at},
     named_step, one_owner, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
@@ -466,12 +466,7 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         &text,
     )?;
     if !protocol::replaces_by_context(run.protocol()?) {
-        // The same push handed over again is an operation of its own.
-        let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
-        if had.is_some_and(|had| had.end.is_some() && had.transfer == made) {
-            aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
-        }
-        write_record(dir, TRANSFER_FILE, &made)?;
+        keep_transfer(dir, &made)?;
         return Ok(Outcome::ok(vec![
             "transfer: hand back `more` with `next: first review`, and end your turn".to_owned(),
         ]));
@@ -645,6 +640,42 @@ fn go_on(
     file(step, dir, &end)
 }
 
+/// Keep `made` for the operation. The same push handed over again is one of its own.
+fn keep_transfer(dir: &Path, made: &Transfer) -> Result<(), String> {
+    let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
+    if had.is_some_and(|had| had.end.is_some() && had.transfer == *made) {
+        aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
+    }
+    write_record(dir, TRANSFER_FILE, made)
+}
+
+/// The first wait for the CI of `pr` at `head`.
+fn ci_words(run: &Run, step: &str, (pr, head): (&str, &str)) -> CiWaitArgs {
+    CiWaitArgs {
+        run: run.dir.clone(),
+        pr: pr.to_owned(),
+        head: head.to_owned(),
+        start: false,
+        ended: false,
+        step: Some(step.to_owned()),
+    }
+}
+
+/// The wait that is due after that of `words`, which ended red with a job that still
+/// ran: it may fail too, and one round has them all.
+fn to_the_end(words: &CiWaitArgs, waited: &Result<CiResult, CiStop>) -> Option<CiWaitArgs> {
+    let result = waited.as_ref().ok()?;
+    let runs = |line: &String| line.starts_with("running ");
+    (result.verdict == CiVerdict::Red && result.lines.iter().any(runs)).then(|| CiWaitArgs {
+        run: words.run.clone(),
+        pr: words.pr.clone(),
+        head: words.head.clone(),
+        start: false,
+        ended: true,
+        step: None,
+    })
+}
+
 fn held(step: &str, why: &str) -> Outcome {
     Outcome::with_code(vec![format!("held {step}: {}", one_line(why))], HELD_EXIT)
 }
@@ -776,9 +807,9 @@ impl Operation<'_> {
         let (changes, _) = with_forge(&self.run.epic(), async |forge, _| {
             reviewing::current(forge, &made.prs).await
         })?;
-        let had = made.heads.iter().zip(&made.targets);
-        let mut each = changes.iter().zip(had);
-        Ok(each.find_map(|(change, (head, target))| {
+        let mut each = made.open();
+        Ok(each.find_map(|(pr, head, target)| {
+            let change = changes.iter().find(|it| it.reference == *pr)?;
             let now =
                 change.state == ChangeState::Open && change.head == *head && change.base == *target;
             (!now).then(|| {
@@ -822,26 +853,12 @@ impl Operation<'_> {
             .zip(made.heads.iter().cloned())
             .collect();
         for (pr, head) in pairs {
-            let mut words = CiWaitArgs {
-                run: self.run.dir.clone(),
-                pr: pr.clone(),
-                head,
-                start: false,
-                ended: false,
-                step: Some(self.kept.transfer.step.clone()),
-            };
+            let words = ci_words(self.run, &self.kept.transfer.step, (&pr, &head));
             let mut waited = ci_wait_at(&words)?;
-            let runs = |line: &String| line.starts_with("running ");
-            if let Ok(result) = &waited
-                && result.verdict == CiVerdict::Red
-                && result.lines.iter().any(runs)
-            {
+            if let Some(words) = to_the_end(&words, &waited) {
                 if let Some(halt) = self.stopped()? {
                     return Ok(Some(halt));
                 }
-                // A job that still ran may fail too: one round has them all.
-                words.ended = true;
-                words.step = None;
                 waited = ci_wait_at(&words)?;
             }
             if let Some(halt) = self.stopped()? {

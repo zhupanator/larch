@@ -9,7 +9,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 
 | Command | What it does |
 |---|---|
-| `make push-check` | For every push. Runs the linters on the changed files and, at the same time, larch's own rules (`lint all`) over the whole repository. It builds no larch, takes no [turn](#one-at-a-time), and each of the two ends after 60 s. See [Before a push](#before-a-push). |
+| `make push-check` | For every push. Runs the linters on the changed files and, at the same time, larch's own rules (`lint all`) over the whole repository. It builds no larch, takes no [turn](#one-at-a-time), and has a limit of 60 s for each of the two. See [Before a push](#before-a-push). |
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy, their programs [side by side](#side-by-side-in-a-quick-run). A failed linter ends the rest. When it passes, its last line says how many unit and integration tests there were. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
@@ -81,7 +81,7 @@ one for this.
 A part that doesn't end in 60 s has no result, and that is no fault, even if one of its linters
 had found something by then: CI runs all of them again. As in a validation on a Mac, neither
 part gets the logins of the developer. The pinned linters are for Macs. On Linux run
-`pre-commit run --from-ref origin/main --to-ref HEAD`.
+`SKIP=cargo-clippy pre-commit run --from-ref origin/main --to-ref HEAD`.
 
 ## What a quick run leaves out
 

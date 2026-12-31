@@ -717,7 +717,7 @@ pub enum ChildEnvironment {
     LarchBgjobCaffeinate,
     /// Pre-commit hook-skip selector passed to a bounded `pre-commit run`.
     PrecommitSkip,
-    /// Non-incremental Cargo build selector for the bounded Rust Clippy hook.
+    /// Incremental Cargo build selector for the bounded Rust Clippy hook.
     CargoIncremental,
     /// Debug-info suppression for the dev profile of the bounded Rust Clippy hook.
     CargoProfileDevDebug,

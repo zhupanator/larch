@@ -18,17 +18,17 @@ mod audit_epic_forge_scenarios {
         check_publishable, collect_snapshot, persist_remote,
     };
     use larch_core::{
-        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode,
-        AuditGraphState, AuditIssue, AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry,
-        AuditProposal, AuditProposalDraft, AuditSnapshot, IMPLEMENTING_PREFIX, ProcessCancellation,
-        RequirementStatus, audit_epic_label, audit_leaf_identity, audit_snapshot_sha256,
-        audit_source_items, diagnose_audit_proposal,
+        AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode, AuditGraphState, AuditIssue,
+        AuditLeafDraft, AuditLeafState, AuditProposal, AuditProposalDraft, AuditSnapshot,
+        IMPLEMENTING_PREFIX, ProcessCancellation, audit_epic_label, audit_leaf_identity,
+        diagnose_audit_proposal,
         epic_forge::{EpicForge, ForgeProject},
         epic_leaf_opening_text,
         forge::{EpicChildRef, EpicRef},
         gitlab::GitLabProjectPath,
+        review_engine::ledger::Ledger,
     };
-    use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled};
+    use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled, audit_ledger};
     use std::{
         collections::{BTreeMap, BTreeSet},
         future::{Future, ready},
@@ -346,38 +346,6 @@ mod audit_epic_forge_scenarios {
         block_on(collect_snapshot(host, &host.world.epic, "main", SHA)).expect("snapshot")
     }
 
-    /// A ledger with every item satisfied except the first `gaps` items.
-    fn ledger(snapshot: &AuditSnapshot, gaps: usize) -> AuditLedger {
-        AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries: audit_source_items(snapshot)
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    let gap = index < gaps;
-                    AuditLedgerEntry {
-                        id: format!("R-{index:04}"),
-                        source_id: item.id,
-                        requirement: "The requirement holds.".to_owned(),
-                        status: if gap {
-                            RequirementStatus::Gap
-                        } else {
-                            RequirementStatus::Satisfied
-                        },
-                        code_evidence: vec!["src/lib.rs".to_owned()],
-                        test_evidence: if gap {
-                            Vec::new()
-                        } else {
-                            vec!["tests/lib.rs".to_owned()]
-                        },
-                        reason: String::new(),
-                    }
-                })
-                .collect(),
-        }
-    }
-
     fn leaf(snapshot: &AuditSnapshot, title: &str, extra: &str, gap: usize) -> AuditLeafDraft {
         let label = audit_epic_label(&snapshot.epic);
         AuditLeafDraft {
@@ -413,7 +381,7 @@ mod audit_epic_forge_scenarios {
     fn persist(
         host: &FakeHost,
         snapshot: &AuditSnapshot,
-        ledger: &AuditLedger,
+        ledger: &Ledger,
         draft: &AuditProposalDraft,
     ) -> Result<(AuditProposal, usize), String> {
         let mut proposal = diagnose_audit_proposal(snapshot, ledger, draft).expect("draft");
@@ -426,7 +394,7 @@ mod audit_epic_forge_scenarios {
     fn apply(
         host: &FakeHost,
         snapshot: &AuditSnapshot,
-        ledger: &AuditLedger,
+        ledger: &Ledger,
         proposal: &mut AuditProposal,
     ) -> (Result<(), String>, Option<AuditProposal>) {
         let saved = Mutex::new(None);
@@ -451,7 +419,7 @@ mod audit_epic_forge_scenarios {
     fn apply_interrupted(
         host: &FakeHost,
         snapshot: &AuditSnapshot,
-        ledger: &AuditLedger,
+        ledger: &Ledger,
         proposal: &mut AuditProposal,
         saves: usize,
     ) -> (Result<(), String>, Option<AuditProposal>) {
@@ -488,7 +456,7 @@ mod audit_epic_forge_scenarios {
         both_forges(|host| {
             let snapshot = snapshot(&host);
             assert_eq!(snapshot.historical_leaf_numbers.len(), 3);
-            let ledger = ledger(&snapshot, 0);
+            let ledger = audit_ledger(&snapshot, 0);
             let (mut proposal, reused) =
                 persist(&host, &snapshot, &ledger, &draft(Vec::new(), Vec::new()))
                     .expect("persist");
@@ -516,7 +484,7 @@ mod audit_epic_forge_scenarios {
     fn a_corrective_batch_files_assigned_leaves_and_links_them_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 2);
+            let ledger = audit_ledger(&snapshot, 2);
             let first = leaf(&snapshot, "Add the parser", "", 0);
             let second = leaf(&snapshot, "Wire the parser", "", 1);
             let epic = AuditDependencyNode::Existing {
@@ -600,7 +568,7 @@ mod audit_epic_forge_scenarios {
     fn an_exact_open_leaf_is_reused_instead_of_filed_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let existing = host.add_open_issue(&only.title, &only.body);
             let (mut proposal, reused) =
@@ -613,7 +581,7 @@ mod audit_epic_forge_scenarios {
             assert_eq!(host.child_count(), 4);
             // Two exact open copies make reuse ambiguous.
             let snapshot = self::snapshot(&host);
-            let ledger = self::ledger(&snapshot, 1);
+            let ledger = self::audit_ledger(&snapshot, 1);
             let again = leaf(&snapshot, "Add the lexer", "", 0);
             host.add_open_issue(&again.title, &again.body);
             host.add_open_issue(&again.title, &again.body);
@@ -628,7 +596,7 @@ mod audit_epic_forge_scenarios {
     fn a_security_sensitive_gap_is_refused_before_anything_is_filed_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             // Built at run time so no token literal sits in the source.
             let secret = format!(" The leaked token is glpat-{}.", "x".repeat(24));
             let sensitive = leaf(&snapshot, "Rotate the token", &secret, 0);
@@ -679,7 +647,7 @@ mod audit_epic_forge_scenarios {
         // Both projects' iid 2 stay distinct audit sources.
         assert!(snapshot.historical_leaf_numbers.contains(&5002));
         assert!(snapshot.historical_leaf_numbers.contains(&6002));
-        let ledger = ledger(&snapshot, 0);
+        let ledger = audit_ledger(&snapshot, 0);
         let (mut proposal, _) =
             persist(&host, &snapshot, &ledger, &draft(Vec::new(), Vec::new())).expect("persist");
         assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
@@ -689,7 +657,7 @@ mod audit_epic_forge_scenarios {
     fn a_gitlab_batch_refuses_quick_actions_and_epic_edges() {
         let host = FakeHost::gitlab();
         let snapshot = snapshot(&host);
-        let ledger = ledger(&snapshot, 1);
+        let ledger = audit_ledger(&snapshot, 1);
         let quick = leaf(&snapshot, "Close it", "\n/close", 0);
         let error = persist(&host, &snapshot, &ledger, &draft(vec![quick], Vec::new()))
             .expect_err("quick action");
@@ -751,7 +719,7 @@ mod audit_epic_forge_scenarios {
     fn a_changed_snapshot_stops_the_batch_before_mutation_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let (mut proposal, _) =
                 persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
@@ -769,7 +737,7 @@ mod audit_epic_forge_scenarios {
     fn an_unstarted_filing_resets_to_pending_and_an_unproven_one_recovers_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let (mut proposal, _) =
                 persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
@@ -806,7 +774,7 @@ mod audit_epic_forge_scenarios {
     fn a_run_interrupted_after_filing_resumes_without_filing_again_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let (mut proposal, _) =
                 persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
@@ -824,7 +792,7 @@ mod audit_epic_forge_scenarios {
             assert_eq!(host.child_count(), 4);
             // A run interrupted while wiring the graph resumes the same way.
             let snapshot = self::snapshot(&host);
-            let ledger = self::ledger(&snapshot, 1);
+            let ledger = self::audit_ledger(&snapshot, 1);
             let again = leaf(&snapshot, "Add the lexer", "", 0);
             let (mut proposal, _) =
                 persist(&host, &snapshot, &ledger, &draft(vec![again], Vec::new()))
@@ -867,7 +835,7 @@ mod audit_epic_forge_scenarios {
                     _ => host.label_issue(&target, "needs-clarification"),
                 }
                 let snapshot = snapshot(&host);
-                let ledger = ledger(&snapshot, 1);
+                let ledger = audit_ledger(&snapshot, 1);
                 let only = leaf(&snapshot, "Add the parser", "", 0);
                 let edge = AuditDependency {
                     dependent: AuditDependencyNode::Existing {
@@ -912,7 +880,7 @@ mod audit_epic_forge_scenarios {
                 true,
             );
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let edge = AuditDependency {
                 dependent: AuditDependencyNode::Existing {
@@ -932,7 +900,7 @@ mod audit_epic_forge_scenarios {
     fn edges_outside_the_leaf_graph_are_refused_on_both_forges() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let epic = AuditDependencyNode::Existing {
                 number: snapshot.epic.number,
@@ -966,7 +934,7 @@ mod audit_epic_forge_scenarios {
     fn an_edge_to_an_issue_outside_the_leaf_graph_is_refused() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 1);
+            let ledger = audit_ledger(&snapshot, 1);
             let only = leaf(&snapshot, "Add the parser", "", 0);
             let mut proposal =
                 diagnose_audit_proposal(&snapshot, &ledger, &draft(vec![only.clone()], Vec::new()))
@@ -993,7 +961,7 @@ mod audit_epic_forge_scenarios {
     fn a_github_epic_gate_drift_is_refused_and_gitlab_has_no_gate_to_drift() {
         both_forges(|host| {
             let snapshot = snapshot(&host);
-            let ledger = ledger(&snapshot, 0);
+            let ledger = audit_ledger(&snapshot, 0);
             let (mut proposal, _) =
                 persist(&host, &snapshot, &ledger, &draft(Vec::new(), Vec::new()))
                     .expect("persist");

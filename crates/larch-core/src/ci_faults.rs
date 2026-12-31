@@ -11,6 +11,8 @@ use std::{
     sync::LazyLock,
 };
 
+mod test_runners;
+
 /// How many lines of a step that isn't understood are kept.
 const RAW_LINES: usize = 80;
 /// How long a message, or one kept line, may be.
@@ -145,7 +147,7 @@ impl UnreadStep {
 /// What kind of check found a fault.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum FaultKind {
-    /// A test of nextest or `cargo test`.
+    /// A test of nextest, `cargo test`, pytest or `go test`.
     Test,
     /// A shell harness that `make` runs.
     Harness,
@@ -613,6 +615,7 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
         output.whys.push("the step was cancelled".to_owned());
     }
     test_runs(&mut output);
+    test_runners::test_runners(&mut output);
     harnesses(&mut output);
     hooks(&mut output);
     diagnostics(&mut output);

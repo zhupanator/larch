@@ -163,7 +163,7 @@ mod review_engine_covering_tests {
                 ledger: ledger(),
                 restored: &|_| Ok(None),
             };
-            drive(&work, launch)
+            drive(&work, &mut |_, chosen, stage| launch(chosen, stage))
         }
 
         fn launches(

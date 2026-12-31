@@ -729,7 +729,8 @@ mod relocating_tests {
             &|stopped| {
                 let env = &crate::implement_epic_commands::bindings::env;
                 let locks = looping::epic_locks(stopped.looped.epic, env);
-                let line = locks::loop_line(std::process::id(), None, &stopped.old, "x");
+                let line =
+                    locks::loop_line(std::process::id(), None, &stopped.old, "x").expect("line");
                 fs::write(locks.expect("locks").looping, line).expect("lock");
             },
             "new/r",
@@ -751,7 +752,8 @@ mod relocating_tests {
                 set_test_var("TMPDIR", &temporary.display().to_string());
                 let lock = looping(stopped).older_looping.expect("a place");
                 fs::create_dir_all(lock.parent().expect("dir")).expect("dir");
-                let line = locks::loop_line(std::process::id(), None, &stopped.old, "x");
+                let line =
+                    locks::loop_line(std::process::id(), None, &stopped.old, "x").expect("line");
                 fs::write(lock, line).expect("lock");
             },
             "new/r",

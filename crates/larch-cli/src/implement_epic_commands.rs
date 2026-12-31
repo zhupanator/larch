@@ -16,7 +16,7 @@ mod addressing;
         reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
     )
 )]
-mod admission;
+pub mod admission;
 mod advancing;
 mod allowance;
 mod answering;
@@ -964,6 +964,11 @@ pub struct DraftArgs {
     run: PathBuf,
     #[arg(long)]
     file: PathBuf,
+    /// Where each blocker comes from, and why: `<step>`, `<blocker>`,
+    /// `stated|ordered|inferred|merge_after|dropped` and the reason or `-`,
+    /// tab-separated. The forge's blocking links are read and kept anyway.
+    #[arg(long)]
+    blockers: Option<PathBuf>,
     /// The operator declared no skill steps.
     #[arg(long)]
     no_skill_steps: bool,

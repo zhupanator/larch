@@ -97,6 +97,14 @@ use std::{
 
 mod apart;
 pub mod context;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
+    )
+)]
+pub mod launching;
 pub mod lost;
 pub mod panel;
 pub mod sorting;

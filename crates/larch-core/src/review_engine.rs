@@ -30,6 +30,8 @@
 //! * [`remainder`]: what a child's review left, as the file on its PR (#9556).
 //! * [`rounds`]: which operation a child's review needs next (#9556).
 //! * [`settled`]: what the negotiators settled, item by item.
+//! * [`ledger`]: every line of an epic's sources, what it demands, and what
+//!   shows that it is met (#9710).
 //! * [`left`]: what is left after the last round.
 //! * [`landing`]: why a head may land.
 //! * [`posted`]: the reviewers' records in comments, and their way back (#9550).
@@ -66,6 +68,7 @@ pub mod gate;
 #[cfg(test)]
 mod gate_tests;
 pub mod landing;
+pub mod ledger;
 pub mod left;
 pub mod localizing;
 pub mod material;

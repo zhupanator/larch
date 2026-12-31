@@ -1460,18 +1460,37 @@ operator-supplied test-seam trust inputs.
 Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
 On macOS the fixed root `/tmp` is a link to `private/tmp` beside it. That one
-link is followed, and only for the fixed root. A temporary root that is skipped
-is named. An entry of a temporary root is looked through at every depth, and one
-with more than 10,000 entries stays. There, an entry of another user, one with a git
-repository or a symbolic link in it, one in which a process works, and one with
-a registered background job stay whatever their age, and are named.
-The sweep collects session directories named by live environment state and
-current pointers before it considers deletion, then re-reads that pointer
-authority under the activity lease immediately before recursive removal; those
-live directories remain protected regardless of age. An unreadable current
-pointer or unavailable lease makes age-based cleanup fail closed. Retention is
-not a lock for an unknown or unreferenced stale session. Stale private session
-state can be deleted permanently when it passes those gates.
+link is followed, and only for the fixed root.
+
+One place decides whether an entry may go (`Cleaning::stays` in
+`crates/larch-cli/src/cleanup_commands.rs`). It is asked before an entry is taken
+up, and again as the last thing before the removal: under the activity lease, so
+that no session can publish a pointer, and with the registry of jobs locked, so
+that no job can start. Where processes work is read anew each time.
+
+What goes: an entry of the user's with nothing newer than the retention in it,
+which in a temporary root also needs a name of larch's; and at any age and by any
+name the directory of a session setup whose owner is proven gone. These stay, and
+are named with the reason:
+
+- a directory that a session's pointer or the environment names, or that has such
+  a one in it, also behind a link;
+- one in which a process works, or when that can't be told;
+- one with a registered background job;
+- a session setup that isn't finished and whose owner isn't proven gone;
+- one that can't be read, or has a symbolic link in it;
+- a lock (`*.lock`): one that is held isn't written to, so its age tells nothing;
+- in a temporary root, and for an abandoned setup in any, one with a git
+  repository in it, bare or not, or with more than 10,000 entries. There it is
+  looked through at every depth, elsewhere five levels deep.
+
+Entries of other users stay too. Only their number is told, since anybody can
+write a name into `/tmp`. A pointer that can't be read, or an unavailable lease,
+keeps everything. Retention is no lock for a stale session that nothing names.
+What goes is deleted for good. Of each root, stderr names the first 20 entries
+that went and the first 20 that stayed, then how many more there are, and a root
+that is skipped or vanishes meanwhile. A cleanup started at a session's start
+writes that into its log (`scripts/cleanup-sessionstart.md`).
 
 `/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
 `larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no
@@ -1803,7 +1822,7 @@ materialization, field variants, private routing, and checkpoint refusal.
 
 ## Epic
 
-`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
+`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, moves each drafted dependency's reason into the blocked leaf's body, refuses a dependency without one, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
 
 **Proposal storage.** GitHub allows 100 direct sub-issues. Both forges use that limit, a 2 MiB prepared batch and 64 KiB of dependency rows, enough for all 4,950 acyclic pairs. The v2 record stores the approved order as fixed one-based ordinals. Each row names the title, exact title/body identity and state, plus the issue number, URL and id once bound. Edges use pairs of ordinals. The source context stays outside the record.
 
@@ -1846,7 +1865,7 @@ Markers inside balanced code fences bound nothing. Each owner writes only its ow
 
 `/audit-epic` is a standalone, inline audit that does not implement leaves or alter epic or leaf lifecycle fields. Its Rust owner resolves the repository default branch, fetches a detached immutable worktree, and records a bounded GitHub source snapshot from three bounded quoted all-state GitHub searches. The adapter adds `is:issue` and scopes each query to the audited repository. The title search uses `"[LEAF OF N] " in:title state:all`. The two backlink searches use `"This is a leaf of umbrella #N. Read the umbrella in full before acting." in:body state:all` and `"This is a leaf of epic #N. Read the epic in full before acting." in:body state:all`. Every predicate includes `state:all` so closed historical leaves remain discoverable. Audit validates complete search metadata and fails closed at the search bound. Native children and epic-body references are still fetched by number. Pull requests are excluded, and the snapshot is rechecked for freshness before mutation. Target validation rejects pull requests, closed epics, ordinary issues, and nested epic trees whose direct native children carry `[UMBRELLA]`, `[EPIC]`, `[CHIEF UMBRELLA]`, or `[CHIEF EPIC]` titles. An epic may have a native parent, including the chief program epic; that parent relation alone is not nesting. Issue text, labels, repository files, ledger JSON, proposal JSON, and command output remain untrusted data.
 
-The Write hook recognizes the `audit-epic` token and permits Claude Write calls only under the active session root. The core contract rejects duplicate JSON keys, unconfined or oversized files, malformed hashes, incomplete source coverage, missing evidence, invalid identities, duplicate gap ownership, cycles, and unbound dependency endpoints. It does not classify epic title, body, labels, ledger text, or proposed leaf text with the shared security-keyword triage. Before the first mutation, the owner rechecks the audited default SHA, every source fingerprint, the top-level graph, and authorization. If the default SHA advanced while every proposal leaf and graph relation remains pending, persist or apply emits a SHA-bound re-baseline handoff and performs no public mutation. The inline owner then removes the old detached worktree and repeats the complete audit at the new SHA. It never treats model-authored path claims as proof that a changed commit was already examined, and it never rewrites stale SHA bindings in place. Once any exact leaf identity or graph batch is in flight or resolved, recovery retains the original persisted transaction to avoid orphaning or duplicating public leaves. The proposal persists pending/in-flight graph state alongside `pending`, `in_flight`, and resolved leaf identities. Deduplication and recovery inspect at most the 100 most recent open issues, adopt only one exact open title/body match, and never reuse a heuristic duplicate.
+The Write hook recognizes the `audit-epic` token and permits Claude Write calls only under the active session root. The core contract rejects duplicate JSON keys, unconfined or oversized files, malformed hashes, incomplete source coverage, lines excluded as formatting that say something, criteria without an obligation, missing evidence, invalid identities, duplicate gap ownership, cycles, and unbound dependency endpoints. It does not classify epic title, body, labels, ledger text, or proposed leaf text with the shared security-keyword triage. Before the first mutation, the owner rechecks the audited default SHA, every source fingerprint, the top-level graph, and authorization. If the default SHA advanced while every proposal leaf and graph relation remains pending, persist or apply emits a SHA-bound re-baseline handoff and performs no public mutation. The inline owner then removes the old detached worktree and repeats the complete audit at the new SHA. It never treats model-authored path claims as proof that a changed commit was already examined, and it never rewrites stale SHA bindings in place. Once any exact leaf identity or graph batch is in flight or resolved, recovery retains the original persisted transaction to avoid orphaning or duplicating public leaves. The proposal persists pending/in-flight graph state alongside `pending`, `in_flight`, and resolved leaf identities. Deduplication and recovery inspect at most the 100 most recent open issues, adopt only one exact open title/body match, and never reuse a heuristic duplicate.
 
 Every accepted create uses the shared redacting issue owner and orphan rollback. On both forges, persist and apply run one forge-neutral engine over the epic interface; child and blocking operations use each forge's live-mutation gate and relation read-back. Declared `epic <- direct-leaf` edges are owned by the child-attach phase and skipped from the declared-dependency mutator. Persist and apply refuse every other declared edge with an endpoint that is neither a historical nor a new leaf, including any edge to or from the epic and any removal of `epic <- leaf`. Before it files anything, and again before each leaf-to-leaf mutation, the engine re-reads every existing dependent and refuses one that changed identity or closed, that a run owns (a lifecycle title prefix on GitHub, a lifecycle label or status on GitLab), that carries a clarification label, or that holds a larch marker outside the `/triage` block. The dependency writes of both forges share that predicate, `is_protected_dependency_target`, and check it again. Audit edges use `DependencyTargetCheck::SkipKeywordTriage`, so no keyword security triage runs on them. Final verification requires the expected direct-child set, every direct leaf as an epic blocker on GitHub, every declared added edge present in the correct direction, every declared removal absent, and no cycle among the epic's children. Keyword matches alone never terminalize the audit. If model judgment identifies an actual vulnerability or live secret, the audit stops before a public proposal or graph mutation and follows `SECURITY.md` privately. The owner also refuses to persist or apply a leaf whose exact title or body outbound redaction would change. Such a leaf carries a live secret, so its gap is security-sensitive: persist hands off `AUDIT_SECURITY_STOP=true` and publishes nothing, and the skill takes the same private stop.
 

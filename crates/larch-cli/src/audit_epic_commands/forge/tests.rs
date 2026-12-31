@@ -11,15 +11,15 @@ mod audit_epic_forge_tests {
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
-        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditIssue, AuditLeafDraft, AuditLedger,
-        AuditLedgerEntry, AuditProposalDraft, AuditSnapshot, AuditSource, RequirementStatus,
-        audit_epic_label, audit_snapshot_sha256, audit_source_items, build_audit_proposal,
-        epic_leaf_opening_text,
+        AUDIT_PROPOSAL_VERSION, AuditIssue, AuditLeafDraft, AuditProposalDraft, AuditSnapshot,
+        AuditSource, audit_epic_label, build_audit_proposal, epic_leaf_opening_text,
         forge::{EpicChildRef, EpicRef},
         gitlab::{GitLabHost, GitLabNamespacePath, GitLabProject, GitLabProjectPath},
         render_audit_ledger, render_audit_proposal, render_audit_snapshot,
     };
-    use larch_test_support::{GitRepository, IssueTracker, TRACKER_USER, git, serve_gitlab};
+    use larch_test_support::{
+        GitRepository, IssueTracker, TRACKER_USER, audit_ledger, git, serve_gitlab,
+    };
     use std::{fs, path::Path};
 
     fn origin() -> GitLabOrigin {
@@ -111,23 +111,7 @@ mod audit_epic_forge_tests {
             render_audit_snapshot(snapshot).expect("snapshot"),
         )
         .expect("write snapshot");
-        let ledger = AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries: audit_source_items(snapshot)
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| AuditLedgerEntry {
-                    id: format!("R-{index}"),
-                    source_id: item.id,
-                    requirement: "It holds.".to_owned(),
-                    status: RequirementStatus::Satisfied,
-                    code_evidence: vec!["src/lib.rs".to_owned()],
-                    test_evidence: vec!["tests/lib.rs".to_owned()],
-                    reason: String::new(),
-                })
-                .collect(),
-        };
+        let ledger = audit_ledger(snapshot, 0);
         fs::write(
             root.join("ledger.json"),
             render_audit_ledger(&ledger).expect("ledger"),
@@ -180,31 +164,7 @@ mod audit_epic_forge_tests {
             render_audit_snapshot(snapshot).expect("snapshot"),
         )
         .expect("write snapshot");
-        let ledger = AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries: audit_source_items(snapshot)
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| AuditLedgerEntry {
-                    id: format!("R-{index}"),
-                    source_id: item.id,
-                    requirement: "It holds.".to_owned(),
-                    status: if index == 0 {
-                        RequirementStatus::Gap
-                    } else {
-                        RequirementStatus::Satisfied
-                    },
-                    code_evidence: vec!["src/lib.rs".to_owned()],
-                    test_evidence: if index == 0 {
-                        Vec::new()
-                    } else {
-                        vec!["tests/lib.rs".to_owned()]
-                    },
-                    reason: String::new(),
-                })
-                .collect(),
-        };
+        let ledger = audit_ledger(snapshot, 1);
         fs::write(
             root.join("ledger.json"),
             render_audit_ledger(&ledger).expect("ledger"),
@@ -220,7 +180,7 @@ mod audit_epic_forge_tests {
                     epic_leaf_opening_text(&label),
                     snapshot.audited_sha
                 ),
-                gap_ids: vec!["R-0".to_owned()],
+                gap_ids: vec!["R-0000".to_owned()],
             }],
             dependencies: Vec::new(),
             remove_dependencies: Vec::new(),

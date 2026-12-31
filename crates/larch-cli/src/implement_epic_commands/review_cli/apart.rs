@@ -320,6 +320,8 @@ pub(super) fn write_stage(
         }
         for (name, text) in files {
             let path = stage.join(name);
+            let parent = path.parent().unwrap_or(&stage);
+            fs::create_dir_all(parent).map_err(|error| failed(parent, error))?;
             fs::write(&path, text).map_err(|error| failed(&path, error))?;
         }
         return Ok((stage, output));

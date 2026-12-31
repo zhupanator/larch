@@ -18,7 +18,7 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    already_done, answers, blocks, brief, caps, chore, draft, elsewhere,
+    already_done, answers, blockers, blocks, brief, capped, caps, chore, draft, elsewhere,
     forge::{ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
@@ -80,6 +80,19 @@ pub fn draft(args: &DraftArgs) -> Verb {
             return Ok(Outcome::with_code(lines, 1));
         }
         let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
+        let rows = args
+            .blockers
+            .as_deref()
+            .map_or_else(|| Ok(String::new()), read_file)?;
+        let native = forge
+            .epic_links(&epic)
+            .await
+            .map_err(|error| format!("can't read the blocking links of {epic}: {error}"))?;
+        let origins = blockers::check(&table, &rows, &native);
+        check.faults.extend_from_slice(&origins.faults);
+        check.warnings.extend_from_slice(&origins.warnings);
+        let unread = blockers::unread(&table, &rows, &children);
+        check.warnings.extend(unread);
         let pacing = draft::check_parallel(&body, &table);
         check.faults.extend(pacing.faults);
         check.warnings.extend(pacing.warnings);
@@ -113,6 +126,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
             run.write("no-skill-steps", "\n")?;
         }
         run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
+        lines.extend(noted_plan(&run, &table, &origins)?);
         lines.push(format!(
             "draft {} {}",
             table.steps.len(),
@@ -120,6 +134,35 @@ pub fn draft(args: &DraftArgs) -> Verb {
         ));
         Ok(Outcome::ok(lines))
     })
+}
+
+/// The accepted plan's figures and what its blockers' check found, also noted
+/// in the run's log, which takes them to the epic for the operator to read.
+fn noted_plan(
+    run: &Run,
+    table: &StateTable,
+    origins: &blockers::Checked,
+) -> Result<Vec<String>, String> {
+    let mut plan: Vec<String> = blockers::figures(table)
+        .into_iter()
+        .map(|(name, value)| {
+            let name = name.trim_start_matches("PLAN_").to_ascii_lowercase();
+            format!("{} {value}", name.replace('_', "-"))
+        })
+        .collect();
+    plan.extend(origins.changed.iter().map(|text| format!("changed {text}")));
+    let silent = origins.unexplained.iter();
+    plan.extend(silent.map(|text| format!("no-reason {text}")));
+    let log = run.read("log.md");
+    for line in &plan {
+        let note = format!("plan: {line}");
+        // A draft given again says the same.
+        let said = format!(" note: {note}");
+        if !log.lines().any(|had| had.ends_with(&said)) {
+            run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
+        }
+    }
+    Ok(plan)
 }
 
 /// The stderr line of `show` when the steps wait for each other in a cycle.
@@ -737,7 +780,7 @@ pub fn next(run: &Run) -> Verb {
     let recovering: Vec<String> = recovering.into_iter().collect();
     let unstartable = super::session_requests::unstartable(run, &table)?;
     let repaired = super::session_requests::repaired(run, &table);
-    let mut lines = scheduler::next(scheduler::Inputs {
+    let (mut lines, held_back) = scheduler::pass(scheduler::Inputs {
         unstartable: &unstartable,
         repaired: &repaired,
         recovering: &recovering,
@@ -756,6 +799,9 @@ pub fn next(run: &Run) -> Verb {
             .as_ref()
             .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
     })?;
+    for note in capped::changes(&run.read("log.md"), &held_back) {
+        run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
+    }
     // The verdict stays last.
     let verdict = lines.len().saturating_sub(1);
     if unknown.is_some()

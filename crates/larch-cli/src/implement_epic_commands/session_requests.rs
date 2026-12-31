@@ -51,11 +51,14 @@ pub(super) fn red_project(request: &Request) -> String {
     evidence.map_or_else(String::new, |project| project.to_ascii_lowercase())
 }
 
-/// The steps of `table` whose project's default branch this session repairs.
-/// The session command tells of requests that can't be read.
+/// The steps of `table` whose project's default branch an agent of this session
+/// was given to repair. The session command tells of requests that can't be
+/// read, and starts nothing meanwhile.
 pub(super) fn repaired(run: &Run, table: &StateTable) -> Vec<String> {
     let requests = requests_of(&red_dir(run)).unwrap_or_default();
-    let open = requests.iter().filter(|request| request.is_open());
+    let open = requests
+        .iter()
+        .filter(|request| request.is_open() && request.given.is_some());
     let projects: Vec<String> = open.map(red_project).collect();
     let steps = table.steps.iter().filter(|step| of_any(step, &projects));
     steps.map(|step| step.name.clone()).collect()
@@ -175,6 +178,19 @@ impl Evidence {
     pub(super) fn launched(&self, request: &Request) -> Option<String> {
         let agent = self.agent(request).ok()??;
         self.is_own(request).then(|| agent_id(agent).to_owned())
+    }
+
+    /// The agents of this session that repair a red default branch and may
+    /// still act: each project, in small letters, with the agent's id.
+    pub(super) fn red_agents(&self) -> Vec<(String, String)> {
+        let agents = self.own.iter().flatten();
+        let live = agents.filter(|agent| !matches!(agent.end, AgentEnd::Ended));
+        live.filter_map(|agent| {
+            let named = agent.chain.first()?.strip_prefix("red-main ")?;
+            let project = named.split(' ').next()?.to_ascii_lowercase();
+            Some((project, agent_id(agent).to_owned()))
+        })
+        .collect()
     }
 
     fn agent(&self, request: &Request) -> Result<Option<&SessionAgent>, &String> {

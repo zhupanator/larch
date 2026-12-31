@@ -23,7 +23,7 @@ use super::{
     review_first::dispatch::{job_files, start_step_job},
     session_requests::{
         Evidence, FAILED_STARTS, RED, SKILL, back, count, of_any, operation_of, red_dir,
-        red_project, requests_of, save, save_operation, unused_briefs,
+        red_project, repaired, requests_of, save, save_operation, unused_briefs,
     },
     watching::{self, mtime, price_now},
 };
@@ -149,6 +149,8 @@ struct View {
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
     broken: BTreeMap<String, String>,
+    /// The projects that an agent of no request of this run repairs.
+    red: Vec<String>,
 }
 
 impl View {
@@ -241,6 +243,27 @@ pub(super) fn session_at(
     driver.go_on()
 }
 
+/// Whether `run` has a session command and may begin no repair of a red default
+/// branch any more.
+///
+/// # Errors
+/// Names a run whose protocol can't be read.
+pub(super) fn repairs_nothing(run: &Run) -> Result<bool, String> {
+    Ok(protocol::drives_session(run.protocol()?) && halted(run))
+}
+
+/// Whether nothing may land in `run`: the tripwire, or an approval rule that a
+/// landing lifted and no restore has put back.
+fn halted(run: &Run) -> bool {
+    run.exists("tripped") || !approvals_left(run).is_empty()
+}
+
+/// What the last restore of the approvals left, or why it can't be read.
+fn approvals_left(run: &Run) -> String {
+    let left = run.read_kept(APPROVALS_LEFT);
+    left.unwrap_or_else(|why| why).trim().to_owned()
+}
+
 impl Driver<'_> {
     /// One verb of this command's group, with every check it has for anybody.
     fn verb(&self, words: &[&str]) -> Verb {
@@ -274,19 +297,7 @@ impl Driver<'_> {
 
     /// Whether nothing new may begin: the tripwire, or a session winding down.
     fn stopping(&self) -> bool {
-        self.halted() || self.run.exists("draining")
-    }
-
-    /// Whether nothing may land either: the tripwire, or an approval rule that
-    /// a landing lifted and no restore has put back.
-    fn halted(&self) -> bool {
-        self.run.exists("tripped") || !self.approvals_left().is_empty()
-    }
-
-    /// What the last restore of the approvals left, or why it can't be read.
-    fn approvals_left(&self) -> String {
-        let left = self.run.read_kept(APPROVALS_LEFT);
-        left.unwrap_or_else(|why| why).trim().to_owned()
+        halted(self.run) || self.run.exists("draining")
     }
 
     /// Take the host's answer to the last action.
@@ -571,6 +582,14 @@ impl Driver<'_> {
                     view.acts.push(self.confirm_act(&request));
                 }
                 _ => view.hold(&name, "its repair is at work"),
+            }
+        }
+        // `start-run` may have made another run of this session since.
+        let requests = requests_of(&dir)?;
+        for (project, agent) in evidence.red_agents() {
+            if requests.iter().all(|own| own.agent_id() != Some(&agent)) {
+                view.hold(&format!("red-main:{project}"), "its repair is at work");
+                view.red.push(project);
             }
         }
         Ok(())
@@ -1080,8 +1099,9 @@ impl Driver<'_> {
         if let Some(act) = self.continuation()? {
             return Ok(Some(vec![act]));
         }
-        let inbox = view.acts.iter().any(|act| act.name == "inbox");
-        Ok(inbox.then(Vec::new))
+        // Of `red-main` there is a repair that can't be read, and may act.
+        let settled = |act: &Act| !matches!(&*act.name, "inbox" | "red-main");
+        Ok((!view.acts.iter().all(settled)).then(Vec::new))
     }
 
     /// The continuation this session was given and hasn't read.
@@ -1117,6 +1137,7 @@ impl Driver<'_> {
     fn unissued(&self, view: &mut View) -> Result<bool, String> {
         let (table, waiting) = (self.run.table()?, self.run.waiting()?);
         let held = scheduler::held(&table, &waiting);
+        let repaired = repaired(self.run, &table);
         let mut changed = false;
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -1131,6 +1152,7 @@ impl Driver<'_> {
                 step.state,
                 StepState::Todo | StepState::Doing | StepState::Review
             ) && !held.contains(step.name.as_str())
+                && !repaired.contains(&step.name)
                 && scheduler::unfreed_blockers(&table, step).is_empty();
             if !may {
                 self.unlaunch(&dir, &mut request, How::Withdrawn, "its step waits now")?;
@@ -1156,11 +1178,8 @@ impl Driver<'_> {
             }
         }
         let dir = self.dir(RED);
-        let Ok(mut requests) = requests_of(&dir) else {
-            // `look` has told of it. What it says may be at work.
-            return Ok(red.into_iter().map(|(key, ..)| key).collect());
-        };
-        let mut held = Vec::new();
+        let mut requests = requests_of(&dir)?;
+        let mut held = view.red.clone();
         for request in requests.iter_mut().filter(|request| request.is_open()) {
             let key = red_project(request);
             if request.given.is_none() {
@@ -1205,7 +1224,7 @@ impl Driver<'_> {
                 cause: Cause::Red,
                 evidence: vec![project.to_owned(), issues.to_owned()],
             }];
-            request.launch = Some(red_launch(self.ports.root, project));
+            request.launch = Some(red_launch(self.ports.root, project, made));
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.start_act(&request));
@@ -1337,7 +1356,7 @@ impl Driver<'_> {
         // `advance` itself waits for its owner's end: only its own job counts.
         let held = view.holds.get(step);
         let held = held.is_some_and(|why| line != "advance" || why.starts_with("advance"));
-        if held || self.halted() {
+        if held || halted(self.run) {
             return Ok(false);
         }
         if line == "advance"
@@ -1487,7 +1506,7 @@ impl Driver<'_> {
     fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
         let trip = self.run.read_kept("tripped")?;
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
-        let approvals = self.approvals_left();
+        let approvals = approvals_left(self.run);
         let (cause, why) = if !approvals.is_empty() {
             // A merge gate may still be open: this comes before the tripwire.
             ("blocked", format!("failed: {}", one_line(&approvals)))
@@ -1564,10 +1583,16 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// The call that repairs the red default branch of `project`.
-fn red_launch(root: &str, project: &str) -> Launch {
+/// The call that repairs the red default branch of `project` after `made`
+/// others, whose descriptions are never its own.
+fn red_launch(root: &str, project: &str, made: usize) -> Launch {
+    let again = if made == 0 {
+        String::new()
+    } else {
+        format!(" {}", made + 1)
+    };
     Launch {
-        description: format!("red-main {project}"),
+        description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
             "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."

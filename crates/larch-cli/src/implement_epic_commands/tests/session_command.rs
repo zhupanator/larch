@@ -15,7 +15,7 @@ mod session_command_tests {
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
         dispatch,
-        session_command::{Ports, session_at},
+        session_command::{Ports, repairs_nothing, session_at},
         session_requests::{operation_of, reported, requests_of, save},
         steps,
     };
@@ -976,9 +976,66 @@ mod session_command_tests {
         host.agent("id-r", &repair, Says::Ended);
         // Red still: one more, and then no other.
         assert_eq!(host.next(), "start @red-main.2");
-        assert_eq!(host.started("@red-main.2", "id-r2", &repair), "wait -");
-        host.agent("id-r2", &repair, Says::Ended);
+        let again = format!("{repair} 2");
+        assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
+        host.agent("id-r2", &again, Says::Ended);
         assert_eq!(host.next(), "judge red-main");
+    }
+
+    /// Another run of the same session finds the repair that is at work.
+    #[test]
+    fn a_repair_of_another_run_of_the_session_is_the_only_one() {
+        let (host, repair) = red();
+        host.finish("b");
+        host.agent("id-r", &repair, Says::Working);
+        assert_eq!(host.next(), "wait -");
+        host.agent("id-r", &repair, Says::Ended);
+        assert_eq!(host.next(), "start @red-main.1");
+    }
+
+    /// A repair that can't be read may be at work: nothing starts beside it.
+    #[test]
+    fn a_repair_that_cannot_be_read_holds_every_start() {
+        let (host, repair) = red();
+        assert_eq!(host.next(), "start @red-main.1");
+        host.agent("id-r", &repair, Says::Working);
+        let file = host.run.dir.join("red-main/request-1.json");
+        fs::write(&file, "damaged\n").expect("damaged");
+        host.first.borrow_mut().clear();
+        assert_eq!([host.next(), host.next()], ["judge red-main"; 2]);
+    }
+
+    /// A repair that is no longer due gives way to its project's starts.
+    #[test]
+    fn a_repair_never_given_is_dropped_once_green() {
+        let (host, _) = red();
+        host.finish("b");
+        assert_eq!(host.next(), "start @red-main.1");
+        let dir = host.run.dir.join("red-main");
+        let mut cut = requests_of(&dir).expect("requests").remove(0);
+        cut.given = None;
+        save(&dir, &cut).expect("cut");
+        host.first.borrow_mut().clear();
+        assert_eq!(host.next(), "start a.1");
+        let ended = requests_of(&dir).expect("requests").remove(0).ended;
+        assert_eq!(ended.expect("ended").how, How::Withdrawn);
+    }
+
+    /// A start prepared before its project turned red leaves its slot.
+    #[test]
+    fn a_start_prepared_before_the_red_leaves_its_slot() {
+        let (host, repair) = red();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        let red = host.first.take();
+        assert_eq!(host.next(), "start a.1");
+        let dir = host.step_dir("a");
+        let mut cut = requests_of(&dir).expect("requests").remove(0);
+        cut.given = None;
+        save(&dir, &cut).expect("cut");
+        *host.first.borrow_mut() = red;
+        assert_eq!(host.next(), "start @red-main.1");
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
+        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
     }
 
     /// The project under repair leaves the only slot to the others.
@@ -999,6 +1056,7 @@ mod session_command_tests {
         ] {
             let (host, _) = red();
             host.run.write(file, "left it so\n").expect("stop");
+            assert!(repairs_nothing(&host.run).expect("protocol"));
             assert_eq!(host.next(), end);
             assert!(!host.run.dir.join("red-main").exists());
         }

@@ -1512,8 +1512,8 @@ try, by the same read as `/implement-epic`
 and the rulesets of the PR's own base branch require, each check bound to its
 app, and every other check at the head. A required check without a result, and
 any check that failed, was cancelled, still runs or waits for an approval, stops
-the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when every
-check that GitHub shows is green. A skipped or neutral check counts as passed, as
+the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when no
+check goes on, and at the end of its time. A skipped or neutral check counts as passed, as
 it does for GitHub. Where GitHub refuses to show the whole protection or the
 rules, no admin merge is tried: the ordinary one is, which GitHub's own state of
 the PR can refuse. A read that fails otherwise, and an answer that can't be

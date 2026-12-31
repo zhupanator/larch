@@ -94,9 +94,10 @@ struct StepDto {
 impl JobSteps {
     fn not_run(self) -> Vec<String> {
         let is = |step: &StepDto, conclusion| step.conclusion.as_deref() == Some(conclusion);
+        let went = |step: &StepDto| is(step, "success") || is(step, "skipped");
         self.steps
             .into_iter()
-            .skip_while(|step| !is(step, "failure"))
+            .skip_while(went)
             .filter(|step| is(step, "skipped") || is(step, "cancelled"))
             .map(|step| step.name)
             .collect()
@@ -1798,6 +1799,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(job.not_run(), ["scan"]);
+        let job: JobSteps = serde_json::from_str(
+            r#"{"steps":[{"name":"slow","conclusion":"cancelled"},{"name":"scan","conclusion":"skipped"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(job.not_run(), ["slow", "scan"]);
     }
 
     #[test]

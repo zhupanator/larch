@@ -813,15 +813,12 @@ fn take_head(
         MergeGate::Open(gate) => gate,
     };
     let is_result = |check: &OpenCheck| check.state != CheckState::Missing;
-    if status.checks_empty && !head.open.iter().any(is_result) {
-        // Only that nothing is there yet.
-        return;
-    }
-    let was_green = status.failing.is_empty();
-    status.checks_empty = false;
+    // Else only that nothing is there yet.
+    let any = !status.checks_empty || head.open.iter().any(is_result);
+    status.checks_empty = !any;
     let (mut failed, mut cancelled, mut goes_on) = (Vec::new(), Vec::new(), false);
     for check in head.open {
-        let ids = ci_action_ids(repository, &check.url);
+        let ids = ci_action_ids(repository, &check.url).filter(|_| !check.link);
         let row = |name: &str| FailedCheck {
             name: name.to_owned(),
             url: check.url.clone(),
@@ -842,10 +839,9 @@ fn take_head(
             }
         }
     }
-    // Beside a failure a cancelled check is only what that kept from running.
-    if failed.is_empty() {
-        failed = cancelled;
-    }
+    // Beside a failure of its run a cancelled check is only what that kept from running.
+    cancelled.retain(|check| !failed.iter().any(|other| other.run_id == check.run_id));
+    failed.extend(cancelled);
     failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
     status.failing = failed.iter().map(|check| check.name.clone()).collect();
     if let Some(unread) = head.unread {
@@ -854,12 +850,12 @@ fn take_head(
         ));
     }
     let red = !failed.is_empty() && (last || !goes_on);
-    status.kind = if red {
-        CiStatusKind::Fail
-    } else {
-        CiStatusKind::Pending
-    };
-    if was_green || !red {
+    if red {
+        status.kind = CiStatusKind::Fail;
+    } else if any {
+        status.kind = CiStatusKind::Pending;
+    }
+    if any || last || status.kind == CiStatusKind::NoChecks {
         status.open_checks = Some(ci_line(&sanitize_diagnostic_line(&gate.why)));
     }
     let run = failed.iter().find_map(|check| check.run_id);
@@ -903,17 +899,19 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-/// Every failure, and the whole output of each step that is not understood in a file.
-async fn report(
+/// The end of a wait without a pass: every failure, with the whole output of each step
+/// that is not understood in a file, and what has no result.
+async fn ended(
     service: &(impl CiStatusService + ?Sized),
     arguments: &WaitArguments,
-    status: &CiStatus,
+    mut result: WaitResult,
     cancellation: &dyn ProcessCancellation,
-) -> CiReport {
+) -> WaitResult {
     let repository = &arguments.status.repository;
-    let mut report = read_report(service, repository, status, cancellation).await;
+    let mut report = read_report(service, repository, &result.status, cancellation).await;
     keep_outputs(arguments, &mut report);
-    report
+    result.report = Some(report);
+    result
 }
 
 async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
@@ -955,18 +953,14 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             }
         };
         if status.kind == CiStatusKind::NoChecks {
-            return Ok(terminal(
-                status,
-                CiDecision::bail("no-ci-checks-observed"),
-                started,
-            ));
+            let result = terminal(status, CiDecision::bail("no-ci-checks-observed"), started);
+            return Ok(ended(service, arguments, result, cancellation).await);
         }
         let decision = ci_decide(&status, arguments.counters);
         if decision.action != "wait" {
-            let mut result = terminal(status, decision, started);
+            let result = terminal(status, decision, started);
             if result.status.kind == CiStatusKind::Fail {
-                result.report =
-                    Some(report(service, arguments, &result.status, cancellation).await);
+                return Ok(ended(service, arguments, result, cancellation).await);
             }
             return Ok(result);
         }
@@ -976,11 +970,9 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
                 if empty_since.elapsed().as_secs() >= arguments.startup_deadline {
                     let mut no_checks = status;
                     no_checks.kind = CiStatusKind::NoChecks;
-                    return Ok(terminal(
-                        no_checks,
-                        CiDecision::bail("no-ci-checks-observed"),
-                        started,
-                    ));
+                    let decision = CiDecision::bail("no-ci-checks-observed");
+                    let result = terminal(no_checks, decision, started);
+                    return Ok(ended(service, arguments, result, cancellation).await);
                 }
             } else {
                 startup_active = false;
@@ -989,11 +981,9 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         }
         // A read that failed is tried again, also when the time is over.
         if last && unread.is_none() {
-            return Ok(terminal(
-                status,
-                CiDecision::bail("poll-budget-exhausted"),
-                started,
-            ));
+            let decision = CiDecision::bail("poll-budget-exhausted");
+            let result = terminal(status, decision, started);
+            return Ok(ended(service, arguments, result, cancellation).await);
         }
         polls += 1;
         let spent = clock.elapsed().saturating_sub(suspended);
@@ -1331,6 +1321,7 @@ mod tests {
             name: name.to_owned(),
             told: name.to_owned(),
             job: None,
+            link: false,
             url: format!("https://github.com/o/r/actions/runs/{at}"),
             state,
         }
@@ -1605,6 +1596,19 @@ mod tests {
         assert_eq!(status.unchecked, ["CI/docs", "CI/off"]);
         assert_eq!(status.unfinished.len(), 2);
         assert!(status.unfinished[1].ends_with("could not be read: rules"));
+        // A cancelled job of a run without a failure, and a status that links to a job.
+        let mut linked = open("status/b", "9/job/8", Done(Failure));
+        linked.link = true;
+        let timed_out = open("Slow/e2e", "5/job/2", Done(Cancelled));
+        let status = look(vec![linked, timed_out], None, false);
+        let failed = status
+            .failed
+            .iter()
+            .map(|check| (check.run_id, check.job_id));
+        assert_eq!(
+            failed.collect::<Vec<_>>(),
+            [(Some(5), Some(2)), (None, None)]
+        );
         // The answer waits for what goes on, but not for ever.
         for state in [Running, WaitingApproval] {
             for (last, kind) in [(false, CiStatusKind::Pending), (true, CiStatusKind::Fail)] {
@@ -1649,6 +1653,16 @@ mod tests {
             let (_, fields, _) = wait_on(gone(checks, bad()), &[], timeout).await;
             assert_eq!(fields["FAILED_RUN_IDS"], "7");
         }
+        // What the target requires and nobody reports is named at the end of the time.
+        let one = gone(
+            Vec::new(),
+            Ok(refusal("required check lint: missing", None)),
+        );
+        *one.open.lock().unwrap() = [vec![open("lint", "", CheckState::Missing)]].into();
+        let (result, fields, _) = wait_on(one, &[], 10).await;
+        assert_eq!(result.decision.action, "bail");
+        assert_eq!(fields["WITHOUT_RESULT_1"], "lint");
+        assert_eq!(fields["OPEN_CHECKS"], "required check lint: missing");
         // Passed is passed, whatever a poll showed.
         for checks in [vec![lint()], vec![slow()], Vec::new()] {
             let (result, ..) = wait_on(gone(checks, passed()), &[], 10).await;

@@ -39,6 +39,8 @@ pub struct OpenCheck {
     pub told: String,
     /// The forge's id of the job, unless the check stands for a whole run.
     pub job: Option<u64>,
+    /// Whether it is a status that another service set, whose address is only a link.
+    pub link: bool,
     pub url: String,
     pub state: CheckState,
 }
@@ -75,6 +77,7 @@ pub fn head_checks(gate: &Gate) -> HeadChecks {
                     Producer::Run => None,
                     _ => check.job.parse().ok(),
                 },
+                link: check.producer != Producer::Run && check.job.parse::<u64>().is_err(),
                 url: check.url.clone(),
                 state: check.state,
             })

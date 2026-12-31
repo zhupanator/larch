@@ -67,13 +67,22 @@ mod red_main_tests {
     }
 
     #[test]
-    fn a_run_that_winds_down_and_gitlab_ask_nothing() {
-        for (kind, file) in [(ForgeKind::GitHub, "draining"), (ForgeKind::GitLab, "note")] {
-            // A new world replaces the environment of the one before.
-            let world = world(kind);
-            world.run.write(file, "").expect("a file");
-            assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
-        }
+    fn a_run_that_winds_down_asks_nothing() {
+        let world = world(ForgeKind::GitHub);
+        world.run.write("draining", "").expect("a file");
+        assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
+    }
+
+    #[test]
+    fn gitlab_is_asked_and_one_that_takes_no_claim_is_said_once() {
+        let world = world(ForgeKind::GitLab);
+        let (lines, asked) = next(&world, &Ok(Entry::Mine));
+        assert_eq!(asked, ["X/One", "x/two"]);
+        assert_eq!(lines[0], "red-main X/One mine -");
+        // It holds nothing, and isn't asked about again.
+        let own = ["start a issue", "acted"];
+        assert_eq!(next(&world, &Ok(Entry::Refused)).0, own);
+        assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
     }
 
     #[test]

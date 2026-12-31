@@ -7,12 +7,9 @@
 use super::{GitHubRunForge, Method, compare_path, failure, success, text};
 use larch_core::{
     implement_epic::forge::{Failure, FailureKind},
-    red_main::claim::{ClaimWrite, StoredClaim},
+    red_main::claim::{CLAIM_REF, ClaimWrite, StoredClaim},
 };
 use serde_json::{Value, json};
-
-/// Where the record is. Gone while main is green and nobody repairs.
-pub const CLAIM_REF: &str = "refs/larch-repair/v1";
 
 impl GitHubRunForge<'_> {
     /// Read the record, `None` when there is none.

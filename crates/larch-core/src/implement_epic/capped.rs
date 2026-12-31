@@ -15,9 +15,13 @@ pub type Held = BTreeMap<String, Vec<String>>;
 
 fn read(entry: &Entry) -> Option<(&str, &str)> {
     (entry.label == "run" && entry.phase == "note")
-        .then(|| entry.text.strip_prefix("parallel "))
-        .flatten()?
-        .split_once(" holds ")
+        .then(|| noted(&entry.text))
+        .flatten()
+}
+
+/// The project of a note of [`changes`], and the steps it says are held.
+pub(super) fn noted(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix("parallel ")?.split_once(" holds ")
 }
 
 /// The notes to add to the run's log, whose text is `log`, when its lines hold

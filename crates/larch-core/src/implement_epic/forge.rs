@@ -273,6 +273,9 @@ pub struct Issue {
     /// Done status; `None` for any other open issue, and for a closed one
     /// whose close the forge does not describe.
     pub resolution: Option<Resolution>,
+    /// The forge keeps it to some of those who can read its project's other
+    /// issues, or doesn't say.
+    pub members_only: bool,
 }
 
 /// Whose child an issue is, asked of one epic.
@@ -1032,6 +1035,9 @@ pub struct RepoSettings {
     pub squash: SquashPolicy,
     /// The forge says that anyone can read the repository's files.
     pub public_files: bool,
+    /// The forge says that anyone can read its issues and PRs. GitLab can
+    /// keep a single issue to the members: [`Issue::members_only`].
+    pub public_items: bool,
 }
 
 /// The default branch's own CI of a commit (protocol 2's `post-merge`,

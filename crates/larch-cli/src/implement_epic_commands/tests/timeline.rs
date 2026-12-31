@@ -164,6 +164,8 @@ mod timeline_tests {
         let pr = format!("{project}{}7", n.change);
         world.forge.add_project(&project);
         world.forge.add_change(&pr, "feature", HEAD);
+        let issue = format!("{project}#2");
+        world.forge.add_issue(&issue, "A step", "Do it.\n");
         // Protocol 2's gating wait on GitLab needs a configured pipeline.
         world.forge.state().contents.insert(
             format!("{project}:{HEAD}:.gitlab-ci.yml"),
@@ -174,7 +176,7 @@ mod timeline_tests {
             HEAD,
             vec![vec![check("test", Conclusion::Success)]],
         );
-        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+        let mut step = Step::new("s1", StepKind::Issue, Some(&issue));
         step.state = StepState::Agreed;
         step.mr = vec![pr.clone()];
         step.head = vec![HEAD.to_owned()];
@@ -304,8 +306,11 @@ mod timeline_tests {
                 world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
                 world.forge.add_project(n.app);
                 world.forge.add_project(n.lib);
-                if let Some(settings) = world.forge.state().settings.get_mut(n.lib) {
+                for (project, public) in [(n.app, false), (n.lib, public)] {
+                    let mut state = world.forge.state();
+                    let settings = state.settings.get_mut(project).expect("settings");
                     settings.public_files = public;
+                    drop(state);
                 }
                 let step = Step::new("s1", StepKind::Issue, None);
                 let table = StateTable::new(vec![step]);

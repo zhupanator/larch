@@ -759,22 +759,23 @@ pub fn check(args: &super::MoveCheckArgs) -> super::Verb {
 
 fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
     let rows = ledger(dir)?;
-    protocol_two_state(epic, body)?;
+    let protocol = protocol_two_state(epic, body)?;
     ledger::choose_continuation(dir, epic, None, &rows, body)?;
     looping::read_template(
         &looping::session_template(
             Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
-            2,
+            protocol,
         )?,
         Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
     )
     .map(|_| ())
 }
 
-/// Refuse a description whose state is missing or not protocol 2's.
-fn protocol_two_state(epic: &str, body: &str) -> Result<(), String> {
-    blocks::read_state(body)?
-        .map(drop)
+/// The protocol of a description's state. Refuses one that is missing or that
+/// this larch doesn't run.
+fn protocol_two_state(epic: &str, body: &str) -> Result<u8, String> {
+    blocks::read_state(body, &super::bindings::runs())?
+        .map(|state| state.table.protocol)
         .ok_or_else(|| format!("{epic} holds no state"))
 }
 
@@ -1055,7 +1056,7 @@ impl Standing {
 /// and say how to go on.
 fn again(epic: &str, standing: &Standing, pace: &Pace) -> Result<Vec<String>, String> {
     let dir = Path::new(&standing.newest().loop_dir);
-    let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
+    let locks = looping::epic_locks(epic, &super::bindings::env)?;
     keep_up(epic, dir, pace, &locks)?;
     Ok(lines(standing, &body_of(epic)?))
 }
@@ -1209,7 +1210,7 @@ pub(super) fn locked<T>(
     pace: &Pace,
     act: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
+    let locks = looping::epic_locks(epic, &super::bindings::env)?;
     let line = locks::write_line("patch-use", epic, "-");
     #[cfg(test)]
     meanwhile();
@@ -1217,13 +1218,16 @@ pub(super) fn locked<T>(
     let result = (|| {
         let holder = read_optional(&locks.looping)?;
         // No process has the number 0, so any live loop refuses the move.
-        if let LoopHolder::Live { pid, dir } =
-            loop_holder(holder.as_deref(), 0, &SystemProcesses::new())
-        {
-            return Err(format!(
-                "a live loop of {epic} runs: process {pid}, loop {dir}. End it first"
-            ));
+        match loop_holder(holder.as_deref(), 0, &SystemProcesses::new()) {
+            LoopHolder::Free => {}
+            LoopHolder::Live { pid, dir } => {
+                return Err(format!(
+                    "a live loop of {epic} runs: process {pid}, loop {dir}. End it first"
+                ));
+            }
+            LoopHolder::Unknown => return Err(locks::unknown_loop(&locks.looping)),
         }
+        locks.refuse_older_loop(epic, 0, &SystemProcesses::new())?;
         let _ledger = ledger
             .then(|| super::operator_answers::hold_ledger(pace, dir))
             .transpose()?;

@@ -7,8 +7,9 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     finding::{a_child, adopt},
-    read_optional_file,
+    named_step, read_optional_file,
     recording::StateLock,
+    room::unfiled,
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -19,7 +20,7 @@ use larch_core::implement_epic::{
     utc_now,
 };
 use larch_core::redact_issue_text_outbound;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// The owner's split in the step directory.
 const SPLIT_FILE: &str = "split.md";
@@ -88,6 +89,7 @@ fn check(run: &Run, dir: &Path, name: &str) -> Result<Checked, String> {
         .collect::<Result<_, _>>()?;
     let rows = split::parse_rows(&read_optional_file(&dir.join(ROWS_FILE))?)?;
     let table = run.table()?;
+    named_step(&table, name)?;
     let plan = split::plan(&table, name, &parts, &read, &rows)?;
     Ok(Checked {
         text,
@@ -105,12 +107,15 @@ async fn record(forge: &dyn RunForge, run: &Run, dir: &Path, name: &str, checked
         .ok_or_else(|| format!("`{issue}` is no issue"))?
         .to_owned();
     let epic = run.epic();
+    // One that can't be read refuses before a part is filed.
+    run.found()?;
     let settled = match settle(forge, &epic, name, &project, &checked).await {
         Ok(settled) => settled,
         Err(Halt::Refused(why)) => return Ok(refused(&why)),
         Err(Halt::Unsettled(why)) => return Ok(stopped("unsettled", &why)),
         Err(Halt::Failed(why)) => return Err(why),
     };
+    room(forge, run, name, &project, (&checked, &settled)).await?;
     let mut lines = vec![post(forge, issue, name, &checked.text).await?];
     let mut rows = checked.rows.clone();
     let mut issues = Vec::new();
@@ -161,6 +166,32 @@ async fn record(forge: &dyn RunForge, run: &Run, dir: &Path, name: &str, checked
     lines.push(format!("noted {name}"));
     lines.push(format!("split {name} {} parts", checked.parts.len()));
     Ok(Outcome::ok(lines))
+}
+
+/// Check that the description has room for the parts' steps before the first
+/// of them is filed.
+async fn room(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    project: &str,
+    (checked, settled): (&Checked, &Settled),
+) -> Result<(), String> {
+    let mut titles = BTreeMap::new();
+    let parts = checked.parts.iter().skip(1).zip(settled).enumerate();
+    let issues: Vec<Option<String>> = parts
+        .map(|(index, (part, settled))| {
+            let issue = settled.as_ref().map(|(issue, _)| issue.clone());
+            Some(issue.unwrap_or_else(|| {
+                let issue = unfiled(project, index);
+                titles.insert(issue.clone(), part.title.clone());
+                issue
+            }))
+        })
+        .collect();
+    let mut table = run.table()?;
+    split::change_table(&mut table, name, &checked.parts, &issues)?;
+    super::room::check(forge, run, &table, &titles).await
 }
 
 /// What the forge says of each part before anything is written: its issue

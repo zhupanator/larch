@@ -28,7 +28,7 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread},
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, skill_step, step_panel,
+    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step, step_panel,
     sync::NotChild,
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
@@ -58,7 +58,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
         let protocol = run.protocol()?;
         let body = blocks::parts::unfold(forge, &epic, &view.body).await?;
-        let has_state = blocks::read_state(&body)?.is_some();
+        let has_state = blocks::read_state(&body, &super::bindings::runs())?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
@@ -70,6 +70,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
+        table.adopt_shared(run.kept_table()?.shared);
+        let held = table.held_notes();
+        if !held.is_empty() {
+            lines.extend(held.iter().map(|why| format!("fault {why}")));
+            return Ok(Outcome::with_code(lines, 1));
+        }
         let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
         let pacing = draft::check_parallel(&body, &table);
         check.faults.extend(pacing.faults);
@@ -88,6 +94,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         for step in &mut table.steps {
             step.decided_alone.get_or_insert(0);
         }
+        super::room::check(forge, &run, &table, &BTreeMap::new()).await?;
         let lock = StateLock::take(&run, "draft")?;
         // Its work is no draft's, and the old rows would undo it.
         let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
@@ -153,7 +160,7 @@ pub fn split(args: &SplitArgs) -> Verb {
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        run.table()?.get_mut(&args.step)?;
+        named_step(&run.table()?, &args.step)?;
         let issue = forge
             .create_issue(&args.project, &args.title, &body, &[])
             .await
@@ -318,6 +325,7 @@ pub(super) fn step_local(
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     if *op == Op::Start {
+        super::progress::check_start(run)?;
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
     }
     if *op == Op::Drop {
@@ -334,7 +342,7 @@ pub(super) fn step_local(
             }
         }
     }
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let counted = if *op == Op::Start {
         count_start(run, &table, &lists.running, name)?
     } else {
@@ -423,7 +431,7 @@ pub(super) fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
 async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb {
     let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
     note_once(run, name, &format!("done with no PR: {why}"))?;
     run.save_table(&table)?;
@@ -558,18 +566,28 @@ pub fn add(args: &AddArgs) -> Verb {
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
-    step.note = args.note.as_deref().map_or_default(one_line);
-    check_note(&step.note)?;
+    let note = args.note.as_deref().map_or_default(one_line);
+    check_note(&note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
     if let Some(issue) = args.issue.as_deref() {
         chore_guard(&run, &args.step, kind, issue)?;
     }
+    let add = |table: &mut StateTable| {
+        let mut step = step.clone();
+        (step.note, step.shared) = shared_notes::restate(&table.shared, &step, &note)?;
+        add_step(table, step, args.first)
+    };
+    let mut table = run.table()?;
+    add(&mut table)?;
+    with_forge(&run.epic(), async |forge, _| {
+        super::room::check(forge, &run, &table, &BTreeMap::new()).await
+    })?;
     // Read once the forge has answered: a recording may have ended meanwhile.
     let _lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
-    add_step(&mut table, step, args.first)?;
+    add(&mut table)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("added {}", args.step)]))
 }
@@ -604,7 +622,7 @@ pub fn next(run: &Run) -> Verb {
     super::waitlist::recover_holds(run)?;
     let table = run.table()?;
     let waiting = run.waiting()?;
-    let mut running = run.lists().running;
+    let mut running = run.lists()?.running;
     let scripted = scripted_steps(run, &table);
     for name in &scripted {
         larch_core::implement_epic::ops::add(&mut running, name);
@@ -634,6 +652,13 @@ pub fn next(run: &Run) -> Verb {
     for (name, line) in unsure {
         larch_core::implement_epic::ops::add(&mut unfinished, &name);
         held.push(line);
+    }
+    // A step whose note can't be made whole starts nothing (#10051).
+    for step in table.steps.iter().filter(|step| !step.state.is_finished()) {
+        if let Err(why) = shared_notes::whole(step) {
+            larch_core::implement_epic::ops::add(&mut unfinished, &step.name);
+            held.push(format!("held {why}"));
+        }
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
@@ -1010,6 +1035,10 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         findings.as_deref(),
         &mut values,
     )?;
+    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+        // One that can't be read refuses before the agent has a brief.
+        run.lists()?;
+    }
     let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
         owner_number(args, step, &dir, &names, &template, &mut values)?
@@ -1067,14 +1096,17 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .map(|(path, _)| path)
         .or_else(|| panel.file.map(|file| dir.join(file)))
         .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
+    // Read before the brief is there, which alone makes the agent the newest.
+    let lists = matches!(role, brief::Role::Owner | brief::Role::Skill)
+        .then(|| run.lists())
+        .transpose()?;
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
     }
-    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+    if let Some(mut lists) = lists {
         // The step now has an agent: it holds a slot until its hand-back.
         let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
-        let mut lists = run.lists();
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
     }
@@ -2000,7 +2032,7 @@ pub(super) fn add_anomaly(
     instead: &str,
     filed: &str,
 ) -> Result<u32, String> {
-    let text = run.read("anomalies.md");
+    let text = run.read_kept("anomalies.md")?;
     let number = next_anomaly(&text);
     let mut updated = text;
     if !updated.is_empty() && !updated.ends_with("\n\n") {
@@ -2042,9 +2074,12 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     };
     let _lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let mut rows = run.waiting()?;
     let moved = run.moved()?;
+    // Read before anything is saved, as every refusal is.
+    let ledger_path = dir.join(reports::HANDBACK_LEDGER);
+    let ledger = read_optional_file(&ledger_path)?;
     let next = if whole {
         skill_step::record_read(
             &mut table,
@@ -2075,10 +2110,8 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
     let row = handback.row(&skill_agent(&dir, &args.step));
-    let path = dir.join(reports::HANDBACK_LEDGER);
-    let ledger = fs::read_to_string(&path).unwrap_or_default();
     super::write_atomic(
-        &path,
+        &ledger_path,
         &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
     )?;
     let line = RecordLine {
@@ -2289,18 +2322,22 @@ pub fn move_out(args: &MoveArgs) -> Verb {
     {
         return Err("a shared issue or the run's own epic cannot move".to_owned());
     }
+    // One that can't be read refuses before the issue moves.
+    run.moved()?;
     with_forge(&epic, async |forge, _| {
         reparent(forge, &epic, &issue, args.to.as_deref()).await?;
         let _lock = StateLock::take(&run, &args.step)?;
         let mut table = run.table()?;
-        table.steps.retain(|step| step.name != args.step);
-        run.save_table(&table)?;
         let mut moved = run.moved()?;
+        // The step leaves last: until then the move can be made again.
+        moved.retain(|row| row.issue != issue);
         moved.push(MovedRow {
             issue: issue.clone(),
             to: args.to.clone(),
         });
         run.save_moved(&moved)?;
+        table.steps.retain(|step| step.name != args.step);
+        run.save_table(&table)?;
         Ok(Outcome::ok(vec![format!(
             "moved {issue} {}",
             args.to.as_deref().unwrap_or("-")
@@ -2625,6 +2662,7 @@ pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
     check_continuation_file(&run, &args.file, &text)?;
+    super::progress::check_continuation(&run, &text)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
 }

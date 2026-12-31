@@ -843,6 +843,8 @@ pub struct SessionCosts {
     pub gaps: Vec<String>,
     /// The panel's calls under way, priced once they end.
     pub under_way: Vec<String>,
+    /// Whether the rows of the pricing before were all read into these.
+    earlier_read: bool,
 }
 
 /// Protocol 2's `cli:` rows, what of them is missing, and the calls that are
@@ -859,28 +861,39 @@ pub struct CliCosts {
 const PRICED_ROWS: &str = "priced-rows.tsv";
 
 /// The rows the run's last pricing gave; a file that can't be read is a gap.
-fn priced_rows(run: &Run, gaps: &mut Vec<String>) -> Vec<CostRow> {
+/// Says too whether all of them were read, so that a pricing may replace them.
+fn priced_rows(run: &Run, gaps: &mut Vec<String>) -> (Vec<CostRow>, bool) {
     let read = match fs::read_to_string(run.path(PRICED_ROWS)) {
         Ok(text) => parse_costs(&text).map_err(|_| ()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), true),
         Err(_) => Err(()),
     };
     match read {
-        Ok((costs, bad)) if bad.is_empty() => costs.rows,
+        Ok((costs, bad)) if bad.is_empty() => (costs.rows, true),
         read => {
-            gaps.push("the rows of the session's last pricing are unread".to_owned());
-            read.map_or_default(|(costs, _)| costs.rows)
+            gaps.push(format!(
+                "the rows of the session's last pricing are unread in {PRICED_ROWS}"
+            ));
+            (read.map_or_default(|(costs, _)| costs.rows), false)
         }
     }
 }
 
-/// Keep the rows of a pricing for the next.
+/// Keep the rows of a pricing for the next. A file whose rows this pricing
+/// could not all read stays as it is, so each later pricing names it as a gap
+/// too, and none passes for whole without the rows in it.
 ///
 /// # Errors
 /// Fails on a file error.
-pub fn keep_rows(run: &Run, rows: &[AgentRow]) -> Result<(), String> {
+pub fn keep_rows(run: &Run, found: &SessionCosts) -> Result<(), String> {
+    if !found.earlier_read {
+        return Ok(());
+    }
     let (session, key) = run.session();
-    run.write(PRICED_ROWS, &render_agents(&key, session, rows, None))
+    run.write(
+        PRICED_ROWS,
+        &render_agents(&key, session, &found.rows, None),
+    )
 }
 
 /// Whether the run shows that its session started, whatever its transcripts
@@ -946,7 +959,7 @@ pub fn session_costs(
     let (files, mut gaps) = agent_files(&dir);
     let all = read_agents_in(&files, pricing, &step_names(run)?);
     let recorded = recorded_agents(&key, &run.epic(), &mut gaps);
-    let earlier = priced_rows(run, &mut gaps);
+    let (earlier, earlier_read) = priced_rows(run, &mut gaps);
     let members = session_kept(&all, session, &recorded, &earlier, false);
     let driver = all.into_iter().find(|row| row.id == LOOP_AGENT);
     // Only the session's own agents can stop it (#9526).
@@ -965,6 +978,7 @@ pub fn session_costs(
         dir,
         gaps,
         under_way: cli.under_way,
+        earlier_read,
     })
 }
 
@@ -1155,7 +1169,7 @@ pub fn price_session(
     PRICINGS.with(|count| count.set(count.get() + 1));
     let found = session_costs(run, transcripts, pricing)?;
     let loop_row = super::loop_driver::at_checkpoint(run, pricing, now)?;
-    keep_rows(run, &found.rows)?;
+    keep_rows(run, &found)?;
     let trip = judge(run, settings, &found, loop_row.row());
     Ok((trip.lines, trip.tripped))
 }
@@ -1259,7 +1273,11 @@ pub fn keep_verdict(run: &Run, lines: &[String]) -> Result<(), String> {
 pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     let run = Run::open(&args.run)?;
     run.protocol()?;
-    let last: Vec<String> = run.read("trip-lines").lines().map(str::to_owned).collect();
+    let last: Vec<String> = run
+        .read_kept("trip-lines")?
+        .lines()
+        .map(str::to_owned)
+        .collect();
     let Some(text) = &args.set else {
         if last.is_empty() {
             return Ok(Outcome::with_code(
@@ -1282,6 +1300,8 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         ));
     };
     let amount = format!("{}\n", dollars(cents));
+    // It may be removed below: one that can't be read refuses the limit.
+    run.read_kept("tripped")?;
     run.write(super::ledger::TRIPWIRE, &amount)?;
     let mut line = format!("limit {} set", dollars(cents));
     if let Some(dir) = super::loop_driver::loop_dir_of(&run) {
@@ -1290,11 +1310,16 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         line = format!("{line} {}", kept.display());
     }
     let mut lines = vec![line];
+    // Read again: a wait may have tripped meanwhile. One that can't be read now
+    // stays, since the limit is set.
+    let (record, unread) = match run.read_kept("tripped") {
+        Ok(record) => (record, false),
+        Err(why) => (format!("unread {why}"), true),
+    };
     // The trip's own figure decides whether it stands: a later reading may
     // have lost some of what it was made from (#9526).
-    let record = run.read("tripped");
     let record = record.lines().next().unwrap_or("");
-    let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
+    let mut tripped = unread || kept_trip_figure(record).is_some_and(|figure| figure > cents);
     let again = rejudge(&last, cents);
     // A session that was not priced, or whose record can't be read, stopped
     // for no figure: one that still trips is not told in its place (#9795).

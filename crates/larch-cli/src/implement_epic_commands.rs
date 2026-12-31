@@ -53,6 +53,7 @@ mod pacing;
 mod panel_briefs;
 mod posting;
 pub mod programs;
+mod progress;
 mod publishing;
 mod record_session;
 mod recording;
@@ -68,6 +69,7 @@ pub mod review_cli;
 pub mod review_first;
 pub mod reviewers;
 mod reviewing;
+mod room;
 mod round_files;
 mod round_inputs;
 mod round_names;
@@ -76,6 +78,7 @@ mod rule;
 mod same;
 mod scripted;
 mod settling_merged;
+mod shared_note;
 mod splitting;
 mod step_log;
 mod steps;
@@ -97,8 +100,7 @@ mod tests;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
-    protocol,
-    settings::{self, Settings},
+    settings::Settings,
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
         parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
@@ -109,6 +111,7 @@ use larch_core::implement_epic::{
 use std::{
     fs,
     io::Write as _,
+    num::NonZeroU8,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -129,6 +132,20 @@ pub enum ImplementEpicCommand {
     /// an empty line, then the state block. Exits 1 with `show: the steps
     /// wait for each other in a cycle` on stderr when they do.
     Show(RunArgs),
+    /// Keep a note that several steps share once in the state table (#10051).
+    ///
+    /// `--name <name> --file <file>` stores its text, or changes it: the steps
+    /// that name it and aren't finished get the new text, a finished one keeps
+    /// the text it ran with. `--steps <steps>` or `--open` names it in those
+    /// steps, in place of its text where a note has it, else after the note;
+    /// with `--off` it is taken out of them. `--gather` moves the passages that
+    /// notes repeat into shared notes, with every step's whole note unchanged.
+    /// `set` and `add` name one as `|<name>|` in the note they write.
+    /// Prints `stored <name> <steps it reached>`, `named |<name>| <steps>`,
+    /// `left |<name>| <steps>`, or a `gathered <name> <characters> <steps>`
+    /// line each and `state table <before> -> <after> characters`.
+    #[command(name = "shared-note")]
+    SharedNote(SharedNoteArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 3, Plan drafting).
     Split(SplitArgs),
     /// Protocol 2: record an owner's split of its step at the start (#9165).
@@ -628,6 +645,30 @@ pub struct RunArgs {
     /// The session's run directory.
     #[arg(long)]
     run: PathBuf,
+}
+
+#[derive(Args, Default)]
+pub struct SharedNoteArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The shared note's name: letters, digits, `.`, `_`, `-`.
+    #[arg(long, required_unless_present = "gather")]
+    name: Option<String>,
+    /// A file with its text, which is kept on one line.
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// The steps to name it in, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    steps: Vec<String>,
+    /// Every step that isn't finished.
+    #[arg(long, conflicts_with = "steps")]
+    open: bool,
+    /// Take it out of the steps instead.
+    #[arg(long, conflicts_with = "file")]
+    off: bool,
+    /// Move the passages that several notes repeat into shared notes.
+    #[arg(long, conflicts_with_all = ["name", "file", "steps", "open", "off"])]
+    gather: bool,
 }
 
 #[derive(Args)]
@@ -1885,29 +1926,32 @@ pub fn emit(result: Verb) -> ExitCode {
 }
 
 fn dispatch(command: ImplementEpicCommand) -> Verb {
-    refuse_protocol_one(&command)?;
+    refuse_protocol(&command)?;
     if let Some(root) = installation::admit_verb(&command)? {
         return Err(installation::hand_over(&root));
     }
     recovering::admit(&command)?;
     unfinished::admit(&command)?;
+    progress::admit_work(&command)?;
     let step = round_names::step_of(&command);
     round_names::in_result(step, dispatch_verb(command))
 }
 
 /// The protocol check before each command, the one place that refuses for all
 /// of them, before anything is read further or written: a run, its loop or a
-/// loop whose `protocol` file doesn't hold `2`, a new run asked for protocol 1,
-/// and version 58's `round --dir`. `loop-start`, `loop-relocate` and `migrate`
+/// loop whose `protocol` file holds none that this larch runs or that differ, a
+/// new run of such a protocol, and version 58's `round --dir`. `loop-start`, `loop-relocate` and `migrate`
 /// check the loop they find.
-fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
+fn refuse_protocol(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
-    let removed = |what: &str| Err(settings::protocol_1_refused(what));
     match command {
-        C::StartRun(args) if !protocol::runs(args.protocol) => {
-            return removed("a run started without `--protocol 2`");
+        C::StartRun(args) => {
+            bindings::runs().check("the run asked for", args.protocol)?;
         }
-        C::Round(RoundArgs { dir: Some(_), .. }) => return removed("`round --dir`"),
+        // Version 58's call.
+        C::Round(RoundArgs { dir: Some(_), .. }) => {
+            return bindings::runs().check("`round --dir`", 1);
+        }
         _ => {}
     }
     if let Some(dir) = named_loop(command) {
@@ -1917,14 +1961,28 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
     let Some(Ok(run)) = named_run(command).map(Run::open) else {
         return Ok(());
     };
-    check_pin(&run.dir)?;
     // Processes are stopped whatever became of the loop.
     match loop_driver::loop_dir_of(&run) {
         Some(dir) if dir.join("epic").is_file() && !matches!(command, C::StopJobs(_)) => {
-            check_pin(&dir)
+            check_run_of(&dir, &run.dir)
         }
-        _ => Ok(()),
+        _ => check_pin(&run.dir).map(drop),
     }
+}
+
+/// Refuse the run directory `run` of the loop directory `dir` unless this larch
+/// runs the protocol that both are pinned to.
+///
+/// # Errors
+/// That refusal.
+fn check_run_of(dir: &Path, run: &Path) -> Result<(), String> {
+    let (of_run, of_loop) = (check_pin(run)?, check_pin(dir)?);
+    bindings::runs()
+        .agreed(&[
+            (&run.display().to_string(), Some(of_run)),
+            (&dir.display().to_string(), Some(of_loop)),
+        ])
+        .map(drop)
 }
 
 /// The loop directory a verb names. `loop-relocate` checks its own.
@@ -1944,7 +2002,7 @@ fn named_loop(command: &ImplementEpicCommand) -> Option<&Path> {
     }
 }
 
-/// Refuse the loop directory `dir` unless it is protocol 2's.
+/// Refuse the loop directory `dir` unless this larch runs its protocol.
 ///
 /// # Errors
 /// That refusal, for a directory that is no loop's too.
@@ -1952,29 +2010,34 @@ fn check_loop_pin(dir: &Path) -> Result<(), String> {
     if !dir.join("epic").is_file() {
         return Err(format!("{} is no loop directory", dir.display()));
     }
-    check_pin(dir)
+    check_pin(dir).map(drop)
 }
 
-/// Refuse the run or loop directory `dir` unless its `protocol` file holds
-/// `2`: one of another protocol, or whose file is lost or damaged.
+/// The protocol of the run or loop directory `dir`, which its `protocol` file
+/// holds.
 ///
 /// # Errors
-/// That refusal, or the file error.
-pub fn check_pin(dir: &Path) -> Result<(), String> {
+/// Refuses one of a protocol that this larch doesn't run, or whose file is
+/// lost or damaged, and the file error.
+pub fn check_pin(dir: &Path) -> Result<u8, String> {
     let path = dir.join("protocol");
+    let what = dir.display().to_string();
     let found = match fs::read_to_string(&path) {
         Ok(text) => {
             let pin = text.strip_suffix('\n').unwrap_or(&text);
-            let exact = |protocol: u8| protocol::runs(protocol) && pin == protocol.to_string();
-            if pin.parse().is_ok_and(exact) {
-                return Ok(());
+            let exact = |protocol: &NonZeroU8| pin == protocol.to_string();
+            match pin.parse().ok().filter(exact) {
+                Some(protocol) => {
+                    let protocol = protocol.get();
+                    return bindings::runs().check(&what, protocol).map(|()| protocol);
+                }
+                None => format!("holds `{}`", pin.escape_debug()),
             }
-            format!("holds `{}`", pin.escape_debug())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    Err(settings::pin_refused(&dir.display().to_string(), &found))
+    Err(bindings::runs().pin_refused(&what, &found))
 }
 
 /// The run directory a verb names.
@@ -1982,6 +2045,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
         C::Draft(DraftArgs { run, .. })
+        | C::SharedNote(SharedNoteArgs { run, .. })
         | C::Split(SplitArgs { run, .. })
         | C::SplitStart(StepOnlyArgs { run, .. })
         | C::Step(StepArgs { run, .. })
@@ -2088,6 +2152,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
+        C::SharedNote(args) => shared_note::shared_note(&args),
         C::Split(args) => steps::split(&args),
         C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
@@ -2233,6 +2298,15 @@ impl Run {
         granting::read_ledger(&self.path(name))
     }
 
+    /// [`Self::read_kept`] of a table that one command reads often: it is read
+    /// once from the disk while it does not change.
+    ///
+    /// # Errors
+    /// As [`Self::read_kept`].
+    fn read_table(&self, name: &str) -> Result<String, String> {
+        read_unchanged(&self.path(name)).or_else(|_| self.read_kept(name))
+    }
+
     /// Write a file atomically.
     ///
     /// # Errors
@@ -2274,11 +2348,11 @@ impl Run {
     /// The state as `state.tsv` has it, unfinished recordings too.
     ///
     /// # Errors
-    /// Refuses a malformed table.
+    /// Refuses a malformed table, or one that is there but can't be read.
     fn saved_table(&self) -> Result<StateTable, String> {
         #[cfg(test)]
         TABLES_READ.set(TABLES_READ.get() + 1);
-        StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
+        StateTable::parse_for(&self.read_table("state.tsv")?, self.protocol()?)
     }
 
     /// [`Self::saved_table`] from the disk, to prove that a state was saved.
@@ -2384,9 +2458,9 @@ impl Run {
     }
 
     /// # Errors
-    /// Refuses a malformed list.
+    /// Refuses a malformed list, or one that is there but can't be read.
     pub fn found(&self) -> Result<Vec<FoundRow>, String> {
-        parse_found_for(&self.read("found.tsv"), self.protocol()?)
+        parse_found_for(&self.read_table("found.tsv")?, self.protocol()?)
     }
 
     /// # Errors
@@ -2396,9 +2470,9 @@ impl Run {
     }
 
     /// # Errors
-    /// Refuses a malformed list.
+    /// Refuses a malformed list, or one that is there but can't be read.
     pub fn moved(&self) -> Result<Vec<MovedRow>, String> {
-        parse_moved_for(&self.read("moved.tsv"), self.protocol()?)
+        parse_moved_for(&self.read_table("moved.tsv")?, self.protocol()?)
     }
 
     /// # Errors
@@ -2407,13 +2481,15 @@ impl Run {
         self.write("moved.tsv", &render_moved(rows))
     }
 
-    #[must_use]
-    pub fn lists(&self) -> RunLists {
-        RunLists {
-            started: parse_list(&self.read("started")),
-            finished: parse_list(&self.read("finished")),
-            running: parse_list(&self.read("running")),
-        }
+    /// # Errors
+    /// Refuses a list that is there but can't be read.
+    pub fn lists(&self) -> Result<RunLists, String> {
+        let list = |name| self.read_table(name).map(|text| parse_list(&text));
+        Ok(RunLists {
+            started: list("started")?,
+            finished: list("finished")?,
+            running: list("running")?,
+        })
     }
 
     /// # Errors
@@ -2494,12 +2570,12 @@ impl Run {
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// The run's protocol from `<run>/protocol`: always 2.
+    /// The run's protocol from `<run>/protocol`.
     ///
     /// # Errors
     /// As [`check_pin`].
     pub fn protocol(&self) -> Result<u8, String> {
-        check_pin(&self.dir).map(|()| 2)
+        check_pin(&self.dir)
     }
 
     /// The run's settings, read through [`bindings::env`]. Unit tests share
@@ -2574,9 +2650,12 @@ pub fn all_file_names(dir: &Path) -> std::io::Result<Vec<String>> {
 /// The step `name` of `table`.
 ///
 /// # Errors
-/// Refuses a name the table has no step for.
+/// Refuses a name the table has no step for, and a step held because its note
+/// can't be made whole (#10051): nobody reads a note without its shared part.
 pub fn named_step<'a>(table: &'a StateTable, name: &str) -> Result<&'a Step, String> {
-    table.get(name).ok_or_else(|| format!("no step `{name}`"))
+    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
+    larch_core::implement_epic::shared_notes::whole(step)?;
+    Ok(step)
 }
 
 /// Read a file a caller named.

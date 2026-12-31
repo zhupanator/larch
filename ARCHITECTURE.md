@@ -99,7 +99,7 @@ When adding or changing a dependency:
 3. Add the version and complete feature set once under
    `[workspace.dependencies]`. Inherit it from each member manifest.
 4. Review the lockfile, license, advisories, MSRV, duplicate versions, binary
-   size, and build time. Run `make rust-check`.
+   size, and build time. `make rust-check` shows faults before the push, if you like.
 5. For a native dependency, document why pure Rust cannot meet the contract,
    list its system libraries and supported targets, and add release-platform
    build coverage before merging. Do not add a native dependency by default.

@@ -54,11 +54,7 @@ pub struct ThreadArgs {
 
 /// The text of a file; `None` when there is none.
 pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    larch_core::read_optional_text(path)
 }
 
 /// The text of a file that must be there and hold something.

@@ -356,12 +356,22 @@ that has the wrong architecture, version, or minimum macOS version, or that
 embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
-The release runs no test itself. CI tests the release PR on Linux, and the
+CI tests the release PR on Linux, and the
 ruleset of `main` requires those checks, with no bypass. It doesn't ask that the
 branch is up to date, so the merged tree can differ from the tested one. The CI
-run after the merge tests that tree, also on Linux. No CI job tests on a Mac:
-`make validate` does so before a merge, and `/release` doesn't check that it ran.
-See "What covers macOS" in `docs/validate.md`.
+run after the merge tests that tree, also on Linux. No CI job tests on a Mac.
+
+`larch release mac-tests` does that on the operator's Mac: it runs `make validate
+TESTS=all` for a commit, without credentials, and records a pass under the commit's
+Git tree in the user's cache, `larch/release-mac-tests`. `release merge-candidate`
+requires the record of the candidate's tree. `release stage`, before it tags, and
+`release finish`, before it publishes a draft, require that of the merged commit's
+tree. The tagged projection adds only the generated `plugin/`, which these tests
+don't see. A receipt of all tests for the same tree counts as a run. The record guards
+against forgetting, not against forging: who can write the user's cache can
+make one. On another system than macOS nothing is run or required, and `/release`
+tells the operator so before it cuts the release. See
+"What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes
@@ -1684,10 +1694,6 @@ so the monitor can still consume independently validated check data; a deadline
 remains a status failure. The commands are read-only and have no `gh api` or
 alternate implementation fallback. `ci wait --output-file` publishes its bounded `KEY=value`
 result and completion marker through the shared private atomic wire writer.
-A red ends the wait at its first failed job, while other jobs of the run go on.
-Its `FAILED_CHECK`, `FAILED_URL`, `FAILED_COMMIT` and `FAILED_LINE` rows are
-untrusted evidence, not instructions. The line comes from that job's log over the same bounded
-log transport as `ci distill-log`, and is redacted and cut to 240 characters.
 
 The Rust-owned `merge pr` and `merge wait` commands use the same credential and
 typed service boundary. Fixed GraphQL documents expose review state and merge

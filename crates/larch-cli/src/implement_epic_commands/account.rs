@@ -687,17 +687,24 @@ fn in_use_at(
         let Some(lock) = epic.read(LOOP)? else {
             continue;
         };
-        let line = match fs::read_to_string(lock) {
+        let line = match fs::read_to_string(&lock) {
             Ok(line) => Some(line),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(failed(&error)),
+            Err(error) => return Err(format!("{lock}: {error}")),
         };
-        if let LoopHolder::Live { pid, .. } =
-            loop_holder(line.as_deref(), std::process::id(), processes)
-        {
-            return Ok(Some(format!(
-                "an epic's loop runs under the {label} account, in process {pid}; end it first"
-            )));
+        match loop_holder(line.as_deref(), std::process::id(), processes) {
+            LoopHolder::Free => {}
+            LoopHolder::Live { pid, .. } => {
+                return Ok(Some(format!(
+                    "an epic's loop runs under the {label} account, in process {pid}; end it first"
+                )));
+            }
+            LoopHolder::Unknown => {
+                return Err(format!(
+                    "whether an epic's loop runs under the {label} account can't be told: {}",
+                    super::locks::unknown_loop(Path::new(&lock))
+                ));
+            }
         }
     }
     Ok(None)
@@ -922,6 +929,10 @@ mod tests {
         assert!(in_use("home") && !in_use("work"));
         fs::write(&lock, "999999999\t-\t/loop\tmark\n").expect("lock");
         assert!(!in_use("home"), "its process is gone");
+        fs::write(&lock, "no process\n").expect("lock");
+        let untold = in_use_at(state.path(), "home", &SystemProcesses::new());
+        let why = untold.expect_err("no loop is told to be gone");
+        assert!(why.contains(&lock.display().to_string()), "{why}");
     }
 
     #[test]

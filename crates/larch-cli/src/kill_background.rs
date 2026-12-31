@@ -1,7 +1,7 @@
 //! `session kill-background-processes` command boundary.
 
 use crate::bgjob_commands::{JobStop, is_own_job, stop_jobs_under};
-use larch_adapters::{SystemProcessIdentityHost, session_jobs::registered_in};
+use larch_adapters::{SystemProcessIdentityHost, session_jobs::jobs_in};
 use larch_core::{
     IMPLEMENT_TMPDIR_PREFIX, cleanup_cache_sessions_root, daemon_liveness, processes_naming,
     registry_root,
@@ -58,10 +58,14 @@ pub fn end_session_jobs(tmpdir: &Path) -> SessionJobsEnd {
                     JobStop::NotAsked(why) => end
                         .notes
                         .push(format!("background job {step}: not signaled: {why}")),
+                    JobStop::Unread(why) => end.notes.push(format!(
+                        "a background job may be left, since its registration can't be read: {why}"
+                    )),
                 }
             }
             let deadline = Instant::now() + DAEMON_END_WAIT;
-            while registered_in(tmpdir, &registry)
+            while jobs_in(tmpdir, &registry)
+                .jobs
                 .iter()
                 .any(|(_, entry)| !is_own_job(entry) && !daemon_liveness(&host, entry).gone)
                 && Instant::now() < deadline

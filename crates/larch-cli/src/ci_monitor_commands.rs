@@ -14,16 +14,14 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime, ShutdownSignal, wait_for_shutdown_signal},
 };
 use larch_core::{
-    CI_POLL_INTERVAL_SECONDS, CheckObservation, CheckRun, CiCounters, CiDecision, CiFailure,
-    CiStatus, CiStatusKind, ExternalProcessRunner, GitHubActionsError, GitHubActionsErrorKind,
-    GitHubActionsService, GitHubRepositoryRef, ProcessCancellation, ProcessErrorKind,
-    PullRequestCiState, PullRequestMergeState, StatusFailureState, WorkflowRun, bounded_detail,
-    ci_decide, ci_merge_state_conflicted, classify_checks, failing_step, first_failure_line,
-    private_atomic_write,
+    CI_POLL_INTERVAL_SECONDS, CheckRun, CiCounters, CiDecision, CiStatus, CiStatusKind,
+    ExternalProcessRunner, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService,
+    GitHubRepositoryRef, ProcessCancellation, ProcessErrorKind, PullRequestCiState,
+    PullRequestMergeState, StatusFailureState, ci_decide, ci_merge_state_conflicted,
+    classify_checks, private_atomic_write,
 };
 use std::{
     ffi::OsString,
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -99,18 +97,6 @@ trait CiStatusService: Sync {
         git_reference: &str,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<CheckRun>, GitHubActionsError>;
-    async fn read_run(
-        &self,
-        repository: &GitHubRepositoryRef,
-        run_id: u64,
-        cancellation: &dyn ProcessCancellation,
-    ) -> Result<WorkflowRun, GitHubActionsError>;
-    async fn read_job_log(
-        &self,
-        repository: &GitHubRepositoryRef,
-        job_id: u64,
-        cancellation: &dyn ProcessCancellation,
-    ) -> Result<String, GitHubActionsError>;
 }
 
 impl CiStatusService for OctocrabGitHubService {
@@ -131,25 +117,6 @@ impl CiStatusService for OctocrabGitHubService {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<CheckRun>, GitHubActionsError> {
         self.check_runs(repository, git_reference, cancellation)
-            .await
-    }
-
-    async fn read_run(
-        &self,
-        repository: &GitHubRepositoryRef,
-        run_id: u64,
-        cancellation: &dyn ProcessCancellation,
-    ) -> Result<WorkflowRun, GitHubActionsError> {
-        self.workflow_run(repository, run_id, cancellation).await
-    }
-
-    async fn read_job_log(
-        &self,
-        repository: &GitHubRepositoryRef,
-        job_id: u64,
-        cancellation: &dyn ProcessCancellation,
-    ) -> Result<String, GitHubActionsError> {
-        self.download_job_log(repository, job_id, cancellation)
             .await
     }
 }
@@ -225,7 +192,6 @@ pub fn decide(arguments: &Arguments) -> ExitCode {
             kind,
             behind_count: usize::try_from(behind).unwrap_or(usize::MAX),
             failed_run_id: optional_text(&parsed, "--failed-run-id"),
-            failure: None,
             conflicted: conflicted_text.eq_ignore_ascii_case("true"),
             checks_empty: false,
             checks_observed: true,
@@ -585,7 +551,6 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             kind: CiStatusKind::Merged,
             behind_count: 0,
             failed_run_id: None,
-            failure: None,
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -635,13 +600,7 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         tokio::time::sleep(Duration::from_secs(arguments.empty_checks_grace)).await;
         checks = check_runs(service, arguments, &head_reference, cancellation).await?;
     }
-    let (observation, failure) = settle_failure(
-        service,
-        &arguments.repository,
-        classify_checks(&checks, arguments.empty_checks_grace),
-        cancellation,
-    )
-    .await;
+    let observation = classify_checks(&checks, arguments.empty_checks_grace);
     let (behind_count, squash_merged) = behind_state(cwd, arguments).unwrap_or((0, false));
     Ok(CiStatus {
         kind: if squash_merged {
@@ -653,71 +612,12 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         failed_run_id: if squash_merged {
             None
         } else {
-            observation.failed.and_then(|failed| failed.run_id)
+            observation.failed_run_id
         },
-        failure: if squash_merged { None } else { failure },
         conflicted: if squash_merged { false } else { conflicted },
         checks_empty: observation.empty,
         checks_observed: true,
     })
-}
-
-/// The failure of a red, with its commit, or a wait if its job may be running again.
-async fn settle_failure(
-    service: &(impl CiStatusService + ?Sized),
-    repository: &GitHubRepositoryRef,
-    observation: CheckObservation,
-    cancellation: &dyn ProcessCancellation,
-) -> (CheckObservation, Option<CiFailure>) {
-    let Some(failed) = &observation.failed else {
-        return (observation, None);
-    };
-    let run = match failed.run_id.as_deref().and_then(|run| run.parse().ok()) {
-        Some(run) => service.read_run(repository, run, cancellation).await.ok(),
-        None => None,
-    };
-    // While jobs run again, the failures of the attempt before may still show.
-    if failed.run_pending && run.as_ref().is_none_or(|run| run.attempt > 1) {
-        let waiting = CheckObservation {
-            kind: CiStatusKind::Pending,
-            failed: None,
-            empty: false,
-        };
-        return (waiting, None);
-    }
-    let failure = CiFailure {
-        check: failed.name.clone(),
-        url: failed.url.clone(),
-        job_id: failed.job_id,
-        commit: run.map_or_default(|run| run.head_sha),
-        line: String::new(),
-    };
-    (observation, Some(failure))
-}
-
-/// Add the failing test or lint to a red, if GitHub gives the job's log.
-async fn read_failure_line(
-    service: &(impl CiStatusService + ?Sized),
-    repository: &GitHubRepositoryRef,
-    status: &mut CiStatus,
-    cancellation: &dyn ProcessCancellation,
-) {
-    let Some(failure) = &mut status.failure else {
-        return;
-    };
-    let Some(job) = failure.job_id else {
-        return;
-    };
-    // GitHub can need a moment to store the log of a job that has just ended.
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-        if let Ok(log) = service.read_job_log(repository, job, cancellation).await {
-            failure.line = first_failure_line(&failing_step(&log));
-            return;
-        }
-    }
 }
 
 async fn check_runs(
@@ -786,7 +686,7 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         let raw = gather_status(service, runner, cancellation, cwd, &arguments.status)
             .await
             .unwrap_or_else(|_| CiStatus::error());
-        let mut status = match failures.observe(raw) {
+        let status = match failures.observe(raw) {
             Ok(status) => status,
             Err(decision) => return Ok(terminal(CiStatus::error(), decision, started)),
         };
@@ -800,13 +700,6 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         }
         let decision = ci_decide(&status, arguments.counters);
         if decision.action != "wait" {
-            read_failure_line(
-                service,
-                &arguments.status.repository,
-                &mut status,
-                cancellation,
-            )
-            .await;
             return Ok(terminal(status, decision, started));
         }
         if startup_active && status.checks_observed {
@@ -893,10 +786,8 @@ fn emit_decision(decision: CiDecision) {
     println!("BAIL_REASON={}", decision.bail_reason.unwrap_or_default());
 }
 
-/// The result, with four more lines for a red: `FAILED_CHECK`, `FAILED_URL`,
-/// `FAILED_COMMIT` and `FAILED_LINE`.
 fn wait_output(result: &WaitResult, iteration: u64) -> String {
-    let mut text = format!(
+    format!(
         "ACTION={}\nCI_STATUS={}\nBEHIND_COUNT={}\nCONFLICTED={}\nFAILED_RUN_ID={}\nBAIL_REASON={}\nITERATION={}\nELAPSED={}\n",
         result.decision.action,
         result.status.kind.as_str(),
@@ -906,18 +797,7 @@ fn wait_output(result: &WaitResult, iteration: u64) -> String {
         result.decision.bail_reason.unwrap_or_default(),
         iteration,
         result.elapsed,
-    );
-    if let Some(failure) = &result.status.failure {
-        for (key, value) in [
-            ("CHECK", &failure.check),
-            ("URL", &failure.url),
-            ("COMMIT", &failure.commit),
-            ("LINE", &failure.line),
-        ] {
-            let _written = writeln!(text, "FAILED_{key}={}", bounded_detail(value));
-        }
-    }
-    text
+    )
 }
 
 fn clean_wait_files(path: &Path) -> Result<(), String> {
@@ -973,14 +853,12 @@ mod tests {
     struct FakeCiService {
         pulls: Mutex<VecDeque<Result<PullRequestCiState, GitHubActionsError>>>,
         checks: Mutex<VecDeque<Result<Vec<CheckRun>, GitHubActionsError>>>,
-        attempt: Option<u32>,
-        logs: Mutex<VecDeque<String>>,
     }
 
     #[rustfmt::skip]
     impl FakeCiService {
         fn new(pulls: impl IntoIterator<Item = Result<PullRequestCiState, GitHubActionsError>>, checks: impl IntoIterator<Item = Result<Vec<CheckRun>, GitHubActionsError>>) -> Self {
-            Self { pulls: Mutex::new(pulls.into_iter().collect()), checks: Mutex::new(checks.into_iter().collect()), attempt: None, logs: Mutex::default() }
+            Self { pulls: Mutex::new(pulls.into_iter().collect()), checks: Mutex::new(checks.into_iter().collect()) }
         }
     }
 
@@ -991,68 +869,6 @@ mod tests {
         }
         fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<Vec<CheckRun>, GitHubActionsError>> {
             std::future::ready(self.checks.lock().unwrap().pop_front().unwrap())
-        }
-        fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
-            std::future::ready(self.attempt.ok_or_else(offline).map(|attempt| WorkflowRun { database_id: run_id, status: "in_progress".to_owned(), conclusion: None, head_sha: "abc123".to_owned(), event: "pull_request".to_owned(), workflow_name: "CI".to_owned(), attempt }))
-        }
-        fn read_job_log(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<String, GitHubActionsError>> {
-            assert_eq!(job_id, 4);
-            std::future::ready(self.logs.lock().unwrap().pop_front().filter(|log| !log.is_empty()).ok_or_else(offline))
-        }
-    }
-
-    fn offline() -> GitHubActionsError {
-        GitHubActionsError::new(GitHubActionsErrorKind::Transport, "offline")
-    }
-
-    /// One red job of a run whose other job still goes on, and then a green run.
-    async fn red_poll(attempt: Option<u32>, logs: &[&str]) -> WaitResult {
-        let url = |job| Some(format!("https://github.com/o/r/actions/runs/9/job/{job}"));
-        let red = CheckRun {
-            name: "lint".to_owned(),
-            details_url: url(4),
-            bucket: CheckBucket::Fail,
-            ..pass_check()
-        };
-        let going = CheckRun {
-            details_url: url(5),
-            ..pending_check()
-        };
-        let clean = || Ok(pull(false, PullRequestMergeState::Clean));
-        let mut service = FakeCiService::new(
-            [clean(), clean()],
-            [Ok(vec![going, red]), Ok(vec![pass_check()])],
-        );
-        service.attempt = attempt;
-        service.logs = Mutex::new(logs.iter().map(|log| (*log).to_owned()).collect());
-        let fetch = || Ok(ProcessOutputBuilder::success().build());
-        let runner = FakeProcessRunner::new([fetch(), fetch()]);
-        let root = tempfile::tempdir().unwrap();
-        let query = wait_query(60, 0, 0);
-        poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
-            .await
-            .unwrap()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_wait_ends_at_the_first_red_job_and_names_it() {
-        let log = "error: no\n##[error]Process completed with exit code 1.\n";
-        // The log comes a moment after the job's end.
-        let result = red_poll(Some(1), &["", log]).await;
-        assert_eq!(
-            wait_output(&result, 0).split_once("ELAPSED=").unwrap().0,
-            "ACTION=evaluate_failure\nCI_STATUS=fail\nBEHIND_COUNT=0\nCONFLICTED=false\nFAILED_RUN_ID=9\nBAIL_REASON=\nITERATION=0\n"
-        );
-        let more = "\nFAILED_CHECK=lint\nFAILED_URL=https://github.com/o/r/actions/runs/9/job/4\nFAILED_COMMIT=abc123\nFAILED_LINE=";
-        assert!(wait_output(&result, 0).ends_with(&format!("{more}error: no\n")));
-        let without_log = red_poll(Some(1), &[]).await;
-        assert!(wait_output(&without_log, 0).ends_with(&format!("{more}\n")));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_job_that_may_run_again_is_no_failure() {
-        for attempt in [Some(2), None] {
-            assert_eq!(red_poll(attempt, &[]).await.decision.action, "merge");
         }
     }
 

@@ -13,6 +13,7 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
+    progress,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -20,6 +21,7 @@ use super::{
         session_costs,
     },
 };
+use crate::launcher_support::append_in_place;
 use larch_core::implement_epic::{
     authority::{check_writers, session_comments},
     bindings::transcript_id,
@@ -66,9 +68,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             .await
             .map_err(|error| error.to_string())
     });
-    // An old epic is refused before anything is changed.
+    // An epic of another protocol is refused before anything is changed.
     if let Ok(view) = &view {
-        blocks::check_protocol(&view.body)?;
+        agree(args, &view.body)?;
     }
     // Put back what a killed or failed lift left (#9200), before the session
     // does anything, and though the epic can't be read.
@@ -83,6 +85,20 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             Ok(outcome)
         });
     with_restored(started, restored)
+}
+
+/// Refuse a run whose protocol is not the epic's and its loop's.
+fn agree(args: &StartRunArgs, body: &str) -> Result<(), String> {
+    let runs = super::bindings::runs();
+    runs.check("the run asked for", args.protocol)?;
+    let recorded = blocks::check_protocol(body, &runs)?;
+    let pinned = args.loop_dir.as_deref().map(super::check_pin).transpose()?;
+    runs.agreed(&[
+        ("the epic's state block", recorded),
+        ("its loop", pinned),
+        ("the run asked for", Some(args.protocol)),
+    ])
+    .map(drop)
 }
 
 /// Keep in the run what the last restore could not put back, each line as
@@ -125,7 +141,8 @@ fn start_run_with(
             return Err(format!("{epic} is closed"));
         }
         let body = parts::unfold(forge, &epic, &view.body).await?;
-        let loaded = blocks::read_state(&body)?;
+        let loaded = blocks::read_state(&body, &super::bindings::runs())?;
+        progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
         let slug = run_slug(&epic);
         // The run's paths are real, so larch's symlinked-ancestor guards
@@ -157,7 +174,8 @@ fn start_run_with(
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
-        write_protocol(&run, &transcript, &body)?;
+        write_protocol(&run, args.protocol, &transcript, &body)?;
+        progress::begin(&run, &key, loaded.as_ref())?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
         }
@@ -180,6 +198,10 @@ fn start_run_with(
         }
         lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
         lines.push(keep_continuation(&run, &view.body)?);
+        if let Some(text) = blocks::read_block(&view.body, "continuation") {
+            let whose = "the epic's continuation";
+            lines.extend(progress::note_contradiction(&run, &text, whose)?);
+        }
         // Written once the run is whole but for a limited run's count: a
         // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
@@ -528,8 +550,13 @@ pub fn claim_run_dir(
 /// The run's protocol, the epic body's `Parallel:` lines, the start of the
 /// session that wrote its state block (rule 7's threshold, `--loop` or not),
 /// and the loop driver's transcript.
-fn write_protocol(run: &Run, transcript: &std::path::Path, body: &str) -> Result<(), String> {
-    run.write("protocol", "2\n")?;
+fn write_protocol(
+    run: &Run,
+    protocol: u8,
+    transcript: &std::path::Path,
+    body: &str,
+) -> Result<(), String> {
+    run.write("protocol", &format!("{protocol}\n"))?;
     run.write(super::unfinished::KEPT_HERE, "1\n")?;
     run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
     if let Some((_, started)) =
@@ -592,6 +619,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         limit,
         broken_limit,
         migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
+        progress: progress::of_run(run)?,
     })
 }
 
@@ -614,11 +642,30 @@ async fn compose_body(
     epic_closed: bool,
     writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
-    let protocol = run.protocol()?;
-    // The one state-block reader: marks that pair, records it can read.
-    let written = blocks::read_state(body)?;
+    // A block that can't be read stops this before the run's files change.
+    blocks::read_state(body, &super::bindings::runs())?;
     super::unfinished::persist(run)?;
+    let state = state_to_write(run, body)?;
+    composed(
+        forge,
+        run,
+        state,
+        body,
+        (epic_closed, writer),
+        &BTreeMap::new(),
+    )
+    .await
+}
+
+/// The run's state as the next checkpoint writes it into `body`.
+///
+/// # Errors
+/// Names a table of the run, or a state block, that can't be read.
+pub(super) fn state_to_write(run: &Run, body: &str) -> Result<DurableState, String> {
+    // The one state-block reader: marks that pair, records it can read.
+    let written = blocks::read_state(body, &super::bindings::runs())?;
     let mut state = durable(run)?;
+    progress::check_write(run, &state, written.as_ref())?;
     // With the count unknown, or contradicted by the description's own limit
     // line, that line stays.
     if let Some(written) =
@@ -631,6 +678,24 @@ async fn compose_body(
         state.limit = written.limit;
         state.broken_limit = written.broken_limit;
     }
+    Ok(state)
+}
+
+/// `body` with the three blocks a checkpoint writes for `state`, the plan's
+/// changes, and the notes [`compose_body`] gives. `known` holds the titles of
+/// issues that can't be read yet.
+///
+/// # Errors
+/// Refuses a write that breaks the description, and records it can't read.
+pub(super) async fn composed(
+    forge: &dyn RunForge,
+    run: &Run,
+    state: DurableState,
+    body: &str,
+    (epic_closed, writer): (bool, Option<&str>),
+    known: &BTreeMap<String, String>,
+) -> Result<(String, Vec<String>, String), String> {
+    let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let what = blocks::known_what(body);
@@ -641,7 +706,7 @@ async fn compose_body(
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
         (body.to_owned(), previous)
     };
-    let mut titles = BTreeMap::new();
+    let mut titles = known.clone();
     for step in state
         .table
         .steps
@@ -649,6 +714,7 @@ async fn compose_body(
         .filter(|step| !what.contains_key(&step.name))
     {
         if let Some(issue) = &step.issue
+            && !known.contains_key(issue)
             && let Ok(item) = forge.read_issue(issue).await
         {
             titles.insert(issue.clone(), item.title);
@@ -667,6 +733,12 @@ async fn compose_body(
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
+    let before =
+        blocks::read_state(body, &super::bindings::runs())?.map_or_default(|state| state.table);
+    changes.extend(larch_core::implement_epic::shared_notes::changes(
+        &before,
+        &state.table,
+    ));
     let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
     updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
     let continuation = run.read("continue.md");
@@ -675,7 +747,9 @@ async fn compose_body(
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
-    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true) {
+    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true)
+        .and_then(|_| super::progress::check_continuation(run, &continuation))
+    {
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
@@ -995,9 +1069,9 @@ fn costs(
         .unwrap_or_default();
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
     let point = checkpoint_point(&last, requests, tokens, spent, finished);
-    let (text, binding) =
+    let (text, refused) =
         protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, told);
-    lines.extend(binding);
+    lines.extend(refused);
     (Some(text), lines, exit, Some(loop_row))
 }
 
@@ -1012,7 +1086,7 @@ fn price_all(
     let pricing = pricing(run, settings)?;
     let found = session_costs(run, transcripts, &pricing)?;
     let loop_row = at_checkpoint(run, &pricing, now)?;
-    super::watching::keep_rows(run, &found.rows)?;
+    super::watching::keep_rows(run, &found)?;
     Ok((found, pricing, loop_row))
 }
 
@@ -1059,7 +1133,7 @@ fn protocol_two_text(
     over: bool,
     lines: &[String],
     (note, patch): (Option<&str>, Option<&str>),
-) -> (String, Option<String>) {
+) -> (String, Vec<String>) {
     let (session, key) = run.session();
     let rows = &found.rows;
     let identity = Identity::running();
@@ -1069,17 +1143,27 @@ fn protocol_two_text(
         identity.line(),
     ]);
     tagged.extend(patch.map(larch_core::implement_epic::version::patch_line));
-    let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
+    let mut refused: Vec<String> =
+        protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged)
+            .into_iter()
+            .collect();
     tagged.extend(lines.iter().skip(1).cloned());
-    let mut points: Vec<CheckpointLine> = run
-        .read("checkpoint-lines")
-        .lines()
+    let kept = run.read_kept("checkpoint-lines");
+    let mut points: Vec<CheckpointLine> = kept
+        .iter()
+        .flat_map(|text| text.lines())
         .filter_map(CheckpointLine::parse)
         .collect();
     points.push(point);
     let points = thin(&points);
-    let stored: String = points.iter().map(|point| point.render() + "\n").collect();
-    let _ = run.write("checkpoint-lines", &stored);
+    match kept {
+        Ok(_) => {
+            let stored: String = points.iter().map(|point| point.render() + "\n").collect();
+            let _ = run.write("checkpoint-lines", &stored);
+        }
+        // The earlier points stay in the file, and the comment lacks them.
+        Err(why) => refused.push(format!("checkpoint-lines unread {why}")),
+    }
     let named = format!("{key}.{session}");
     let mut parts = vec![
         render_agents(&key, session, rows, loop_row.row()),
@@ -1101,7 +1185,7 @@ fn protocol_two_text(
     ];
     parts.extend(render_drains(&named, &run.read("draining")));
     parts.extend(tagged.into_iter().map(|line| line + "\n"));
-    (parts.join("\n"), binding)
+    (parts.join("\n"), refused)
 }
 
 /// Protocol 2's part of the costs: the prices' read date and the
@@ -1208,7 +1292,7 @@ async fn write_locked(
     let epic = run.epic();
     let (key, started) = session_start(run)?;
     let locks = EpicLocks::new(
-        &lock_dir(settings, &run.dir),
+        &lock_dir(settings)?,
         forge.kind(),
         &epic_host(&epic)?,
         &epic,
@@ -1486,6 +1570,8 @@ pub async fn checkpoint_with(
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
+    // One that can't be read refuses before the body is written.
+    run.read_kept(PLAN_NOTE)?;
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
@@ -1576,6 +1662,19 @@ async fn post_comments(
     lines
 }
 
+/// The changes of the plan that no comment tells yet.
+const PLAN_NOTE: &str = "plan-note.md";
+
+/// Add `line` to the queue at `path`, which can't be read. Only a regular file
+/// is opened: a named pipe would wait for a reader.
+pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("no regular file"));
+    }
+    append_in_place(path, line.as_bytes())
+}
+
+/// Post what changed in the plan, after what is queued in [`PLAN_NOTE`].
 async fn plan_note(
     forge: &dyn RunForge,
     run: &Run,
@@ -1583,22 +1682,31 @@ async fn plan_note(
     rows: &str,
     changes: &[String],
 ) -> Result<String, String> {
-    let queued = run.read("plan-note.md");
+    let mut line = String::new();
+    if !changes.is_empty() {
+        let _ = writeln!(line, "- {}: {}", utc_now(), changes.join("; "));
+    }
+    let path = run.dir.join(PLAN_NOTE);
+    let queued = match run.read_kept(PLAN_NOTE) {
+        Ok(queued) => queued,
+        // The epic has these changes already, so no later checkpoint sees them.
+        Err(why) => {
+            queue_behind(&path, &line).map_err(|error| format!("{why}; {error}"))?;
+            return Ok(format!("plan {rows} unnoted {why}"));
+        }
+    };
     if changes.is_empty() && queued.is_empty() {
         return Ok(format!("plan {rows} unchanged"));
     }
-    let mut note = queued;
-    if !changes.is_empty() {
-        let _ = writeln!(note, "- {}: {}", utc_now(), changes.join("; "));
-    }
+    let note = queued + &line;
     let body = format!("The /implement-epic plan changed:\n\n{note}");
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
-            let _ = std::fs::remove_file(run.dir.join("plan-note.md"));
+            let _ = std::fs::remove_file(&path);
             Ok(format!("plan {rows} noted"))
         }
         Err(why) => {
-            run.write("plan-note.md", &note)?;
+            run.write(PLAN_NOTE, &note)?;
             Ok(format!("plan {rows} unnoted {why}"))
         }
     }
@@ -1794,7 +1902,7 @@ async fn own_change(forge: &dyn RunForge, step: &Step, closer: &str) -> bool {
 /// the run's `running` list, or a live process holds the step's
 /// `landing.lock` or a project's landing lock naming the step of this epic.
 pub(super) fn under_way(run: &Run, step: &str) -> Result<bool, String> {
-    if run.lists().running.iter().any(|name| name == step) {
+    if run.lists()?.running.iter().any(|name| name == step) {
         return Ok(true);
     }
     let epic = run.epic();
@@ -1806,7 +1914,7 @@ pub(super) fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     if ours(&run.dir.join("steps").join(step).join("landing.lock")) {
         return Ok(true);
     }
-    let dir = lock_dir(&Run::settings()?, &run.dir);
+    let dir = lock_dir(&Run::settings()?)?;
     Ok(std::fs::read_dir(dir).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             entry.file_name().to_string_lossy().ends_with(".lock") && ours(&entry.path())

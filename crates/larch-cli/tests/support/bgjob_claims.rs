@@ -8,20 +8,20 @@ use std::process::Output;
 
 const FINALIZE_STATE: &str = "BRANCH_NAME=feature\nPR_NUMBER=\nPR_TITLE=T\nPR_URL=\nISSUE_NUMBER=\nREPO=\nDRAFT=false\nMERGE=false\nDEFERRED=false\nREPO_UNAVAILABLE=true\nPR_CLOSED=false\nDESIGN_ONLY_DONE=false\nBAIL_NEEDS_USER_INPUT=false\nSTALL_TRACKING=false\nDONE_RENAME_APPLIED=false\nEXPECTED_SESSION_ID=owned\nEXPECTED_TMPDIR_BASENAME_PREFIX=other-\n";
 
-fn own_pid() -> i32 {
+pub(super) fn own_pid() -> i32 {
     std::process::id().try_into().expect("pid")
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn signal(pid: i32, signal: nix::sys::signal::Signal) {
+pub(super) fn signal(pid: i32, signal: nix::sys::signal::Signal) {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal).expect("signal");
 }
 
 /// `bgjob start` of `script`, whose `$2` is the file `written` in `tmpdir`.
-fn start_script(
+pub(super) fn start_script(
     sandbox: &Sandbox,
     step: &str,
     tmpdir: &Path,
@@ -43,7 +43,7 @@ fn start_script(
 /// A job that runs until its test makes `written` in its session directory.
 const UNTIL_WRITTEN: &str = r#"until [ -e "$2" ]; do sleep 0.02; done"#;
 
-fn assert_started(mut command: Command) {
+pub(super) fn assert_started(mut command: Command) {
     let output = command.output().expect("bgjob start");
     assert!(output.status.success(), "{output:?}");
 }
@@ -143,7 +143,7 @@ fn operators_tail(sandbox: &mut Sandbox, file: &Path) -> i32 {
 
 /// Whether `pid` still runs. One that has ended is a zombie until its parent
 /// reaps it.
-fn runs(pid: i32) -> bool {
+pub(super) fn runs(pid: i32) -> bool {
     let output = Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()

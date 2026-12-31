@@ -7,8 +7,8 @@ use super::binding::{Pace, epic_host, is_gitlab};
 use super::installation::{self, Admitted};
 use super::ledger::{self, Located, SessionStart};
 use super::locks::{
-    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
-    take_loop,
+    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, older_locks,
+    release_loop, take_loop,
 };
 use super::{
     LoopAnswerArgs, LoopEndArgs, LoopStartArgs, Outcome, Run, Verb,
@@ -277,7 +277,6 @@ fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<S
 /// The epic's locks, as the settings read through `lookup` place them.
 pub(super) fn epic_locks(
     epic: &str,
-    owned: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<EpicLocks, String> {
     let settings = Settings::from_lookup(lookup)?;
@@ -286,12 +285,11 @@ pub(super) fn epic_locks(
     } else {
         ForgeKind::GitHub
     };
-    Ok(EpicLocks::new(
-        &lock_dir(&settings, owned),
-        kind,
-        &epic_host(epic)?,
-        epic,
-    ))
+    let host = epic_host(epic)?;
+    let mut locks = EpicLocks::new(&lock_dir(&settings)?, kind, &host, epic);
+    locks.older_looping =
+        older_locks(&settings).map(|dir| EpicLocks::new(&dir, kind, &host, epic).looping);
+    Ok(locks)
 }
 
 /// The loop's process: `LOOP_PID`, else the nearest ancestor that is no
@@ -339,11 +337,14 @@ pub fn start_loop(
             .map(|view| (view.open, view.body))
             .map_err(|error| error.to_string())
     })?;
-    // An old epic is refused before anything of it is read further; one that
-    // is closed needs no larch at all, as is said below.
-    if open {
-        blocks::check_protocol(&body)?;
-    }
+    let runs = super::bindings::runs();
+    // An epic of another protocol is refused before anything of it is read
+    // further; one that is closed needs no larch at all, as is said below.
+    let recorded = if open {
+        blocks::check_protocol(&body, &runs)?
+    } else {
+        None
+    };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
     let kept = installation::Start {
@@ -363,7 +364,11 @@ pub fn start_loop(
             why
         }
     })?;
-    let Located { dir, new_loop } = located;
+    let Located {
+        dir,
+        new_loop,
+        pinned,
+    } = located;
     if !open {
         return Err(format!("{} is closed: there is no run to start", site.epic));
     }
@@ -371,6 +376,17 @@ pub fn start_loop(
     let body = with_forge(site.epic, async |forge, _| {
         blocks::parts::unfold(forge, site.epic, &body).await
     })?;
+    // A loop's pin holds though the epic has no state yet: its first session
+    // may have stopped before the first checkpoint.
+    let protocol = runs
+        .agreed(&[
+            ("the epic's state block", recorded),
+            (&dir.display().to_string(), pinned),
+        ])?
+        .unwrap_or(runs.newest);
+    if protocol::keeps_phases(protocol) {
+        super::progress::admit(blocks::read_state(&body, &runs)?.as_ref())?;
+    }
     let kept = installation::Start {
         body: &body,
         ..kept
@@ -393,6 +409,7 @@ pub fn start_loop(
         pin: &pin,
         dir: &dir,
         new_loop,
+        protocol,
         key: &loop_key(&host, site.epic),
         body: &body,
         limit,
@@ -418,6 +435,8 @@ struct Two<'a> {
     pin: &'a larch_core::implement_epic::installation::Installation,
     dir: &'a Path,
     new_loop: bool,
+    /// The epic's protocol.
+    protocol: u8,
     key: &'a str,
     body: &'a str,
     /// `--limit <n>`: a new limited run starts at this session.
@@ -444,7 +463,7 @@ fn start_two(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    let template = read_template(&session_template(site.root, 2)?, site.root)?;
+    let template = read_template(&session_template(site.root, two.protocol)?, site.root)?;
     let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
     let prices = price_table(&settings)?;
@@ -453,7 +472,7 @@ fn start_two(
     ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
-    let locks = epic_locks(site.epic, site.scratch, lookup)?;
+    let locks = epic_locks(site.epic, lookup)?;
     stops.watch()?;
     let taken = take_loop(
         pace,
@@ -484,6 +503,7 @@ fn start_two(
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
+                protocol: two.protocol,
                 scratch: site.scratch,
                 body: two.body,
                 comments: &comments,
@@ -668,7 +688,7 @@ fn end_loop_as(
 ) -> Result<Ended, String> {
     check_loop_pin(dir)?;
     let epic = read(dir, "epic").trim().to_owned();
-    let locks = epic_locks(&epic, dir, lookup)?;
+    let locks = epic_locks(&epic, lookup)?;
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let (lines, terminal) = if dir.join(ledger::LEDGER).exists() {

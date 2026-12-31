@@ -2535,10 +2535,7 @@ pub async fn land_given(
     given: Given,
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    let row = table
-        .get(name)
-        .ok_or_else(|| format!("no step `{name}`"))?
-        .clone();
+    let row = super::named_step(&table, name)?.clone();
     let mut step = row.clone();
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
@@ -2659,7 +2656,7 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let locks = lock_dir(&settings, &run.dir);
+    let locks = lock_dir(&settings)?;
     let lock = locks.join(lock_name(host, &project));
     let tickets = locks.join(tickets_name(host, &project));
     let epic = run.epic();
@@ -3036,7 +3033,7 @@ pub async fn record_landing_checked(
         question_reads(run)?;
     }
     let (lock, mut table) = checked.take(run)?;
-    let mut lists = run.lists();
+    let mut lists = run.lists()?;
     let step = table.get_mut(name)?;
     let start = step.clone();
     write_heads(step, &effects.heads)?;

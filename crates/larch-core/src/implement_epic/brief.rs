@@ -1020,7 +1020,7 @@ pub const HANDBACK_KEYS: [&str; 22] = [
 
 /// The verbs that write the state tables or the limits of the run's projects,
 /// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 17] = [
+pub const STATE_VERBS: [&str; 18] = [
     "add",
     "checkpoint",
     "continuation",
@@ -1034,6 +1034,7 @@ pub const STATE_VERBS: [&str; 17] = [
     "reopen",
     "set",
     "settle-merged",
+    "shared-note",
     "skill-record",
     "split",
     "step",
@@ -2374,11 +2375,10 @@ mod tests {
         found.sort();
         let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
         filled.extend(PARTS.iter().map(|(part, _)| format!("v2/{part}.md")));
+        // Protocol 3's, which no run fills before #9577.
+        filled.push("v3/owner.md".to_owned());
         filled.sort();
-        assert_eq!(
-            found, filled,
-            "a file under references/ no protocol-2 role fills"
-        );
+        assert_eq!(found, filled, "a file under references/ that no role fills");
         for (role, file) in FILLS {
             assert!(!REMOVED.contains(&file), "{role} fills removed {file}");
         }

@@ -23,15 +23,15 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    CI_FIXER_STATUS_HEALTH_BAIL, CheckBucket, GitHubActionsError, GitHubActionsErrorKind,
-    GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef, MAIN_HEALTH_DEFAULT_WORKFLOW,
+    CI_FIXER_STATUS_HEALTH_BAIL, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService,
+    GitHubMutationOutcome, GitHubRepositoryRef, MAIN_HEALTH_DEFAULT_WORKFLOW,
     MAIN_HEALTH_RUN_APPEARS_SECONDS, MAIN_HEALTH_RUN_LIST_LIMIT,
     MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS, MAIN_HEALTH_WAIT_TIMEOUT_SECONDS, MainHealthStatus,
     MainHealthWaitStep, ProcessCancellation, WorkflowRun, WorkflowRunFilters, bounded_detail,
-    check_job_id, check_run_id, classify_failed_jobs, classify_main_health, distill_digest,
-    failing_step, main_health_awaits_run, main_health_beside, main_health_flap_status,
-    main_health_wait_step, main_health_without_run, private_atomic_write, red_main::WORKFLOWS,
-    render_failed_job_log, sanitize_diagnostic_line, sanitize_job_list,
+    classify_failed_jobs, classify_main_health, distill_digest, main_health_awaits_run,
+    main_health_beside, main_health_flap_status, main_health_wait_step, main_health_without_run,
+    private_atomic_write, red_main::WORKFLOWS, render_failed_job_log, sanitize_diagnostic_line,
+    sanitize_job_list,
 };
 use std::{
     env,
@@ -540,11 +540,7 @@ fn distill(
             .workflow_run(repository, run_id, cancellation)
             .await?;
         if run.status != "completed" {
-            // An older attempt's failed jobs still show while they run again.
-            if run.attempt > 1 {
-                return Ok(None);
-            }
-            return failed_job_logs(service, repository, run_id, &run.head_sha, cancellation).await;
+            return Ok(None);
         }
         let archive = service
             .download_workflow_logs(repository, run_id, cancellation)
@@ -552,18 +548,9 @@ fn distill(
         let jobs = service
             .workflow_jobs(repository, run_id, cancellation)
             .await?;
-        let failed_jobs: Vec<String> = jobs
-            .iter()
-            .filter(|job| job.is_failed())
-            .map(|job| sanitize_diagnostic_line(&job.name))
-            .filter(|name| !name.is_empty())
-            .collect();
-        Ok(Some((
-            render_failed_job_log(&archive, &failed_jobs),
-            failed_jobs,
-        )))
+        Ok(Some((archive, jobs)))
     });
-    let (raw_log, failed_jobs) = match evidence {
+    let (archive, jobs) = match evidence {
         Ok(Some(evidence)) => evidence,
         Ok(None) => {
             return DistillOutcome {
@@ -575,7 +562,13 @@ fn distill(
         }
         Err((failure, _detail)) => return refuse(failure),
     };
-    let Some(raw_log) = raw_log else {
+    let failed_jobs: Vec<String> = jobs
+        .iter()
+        .filter(|job| job.is_failed())
+        .map(|job| sanitize_diagnostic_line(&job.name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let Some(raw_log) = render_failed_job_log(&archive, &failed_jobs) else {
         return refuse(ReadFailure::Unusable);
     };
     let digest = distill_digest(&run_id.to_string(), repository_slug, &raw_log, &failed_jobs);
@@ -594,51 +587,6 @@ fn distill(
         failed_jobs: failed_jobs.len(),
         bail_class: String::new(),
     }
-}
-
-/// The failing steps of the jobs that failed so far, while others of the run go on.
-///
-/// GitHub has a job's own log once that job has ended, the run's only at its end.
-async fn failed_job_logs(
-    service: &OctocrabGitHubService,
-    repository: &GitHubRepositoryRef,
-    run_id: u64,
-    head_sha: &str,
-    cancellation: &dyn ProcessCancellation,
-) -> Result<Option<(Option<String>, Vec<String>)>, GitHubActionsError> {
-    let run = run_id.to_string();
-    let mut log = String::new();
-    let mut names = Vec::new();
-    let mut unread = None;
-    for check in service
-        .check_runs(repository, head_sha, cancellation)
-        .await?
-    {
-        if check.bucket != CheckBucket::Fail || check_run_id(&check) != Some(&run) {
-            continue;
-        }
-        let Some(job) = check_job_id(&check) else {
-            continue;
-        };
-        let name = sanitize_diagnostic_line(&check.name);
-        match service
-            .download_job_log(repository, job, cancellation)
-            .await
-        {
-            Ok(text) => {
-                for line in failing_step(&text) {
-                    let _written = writeln!(log, "{name}\tfailing step\t{line}");
-                }
-            }
-            // GitHub stores a log a moment after its job's end, so one can be missing.
-            Err(error) => unread = Some(error),
-        }
-        names.push(name);
-    }
-    if let Some(error) = unread.filter(|_| log.is_empty()) {
-        return Err(error);
-    }
-    Ok((!names.is_empty()).then_some((Some(log), names)))
 }
 
 /// Resolve the digest path, refusing anything outside the declared session root.
@@ -838,10 +786,7 @@ fn emit_main_health(status: &MainHealthStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github_service::with_test_github_service;
     use larch_core::{JobClass, WorkflowJob, sanitize_job_list};
-    use larch_test_support::{HttpResponseBuilder, IssueServiceExchange, IssueServiceStub};
-    use std::sync::Arc;
 
     #[rustfmt::skip]
     fn raw(values: &[&str]) -> Arguments { Arguments { arguments: values.iter().map(OsString::from).collect() } }
@@ -894,87 +839,6 @@ mod tests {
         assert!(distill_output_path(&root.path().join("blocked").to_string_lossy(), &declared).is_none());
         assert!(distill_output_path(&digest, "").is_none());
         assert!(distill_output_path(&digest, &outside.path().join("missing").to_string_lossy()).is_none());
-    }
-
-    /// The digest of run 9 in its `attempt`, whose `lint` failed while other jobs go on.
-    fn distill_under_way(attempt: u32, logs: &[Option<&str>]) -> (DistillOutcome, String) {
-        let url = |run, job| format!("https://github.com/o/r/actions/runs/{run}/job/{job}");
-        let check = |name: &str, conclusion: Option<&str>, url: String| {
-            serde_json::json!({
-                "name": name, "conclusion": conclusion, "details_url": url,
-                "status": if conclusion.is_some() { "completed" } else { "in_progress" },
-            })
-        };
-        let run = serde_json::json!({
-            "id": 9, "status": "in_progress", "conclusion": null, "head_sha": "abc",
-            "run_attempt": attempt,
-        });
-        let checks = serde_json::json!({"check_runs": [
-            check("lint", Some("failure"), url(9, 4)),
-            check("unit", Some("failure"), url(9, 5)),
-            check("slow", None, url(9, 6)),
-            check("other run", Some("failure"), url(8, 7)),
-        ]});
-        let status = serde_json::json!({"state": "pending", "total_count": 0, "statuses": []});
-        let get = |path: &str, body: &serde_json::Value| {
-            IssueServiceExchange::json("GET", path, 200, body.to_string()).expect("JSON answer")
-        };
-        let mut answers = vec![get("/repos/o/r/actions/runs/9", &run)];
-        if attempt == 1 {
-            answers.push(get("/repos/o/r/commits/abc/status?per_page=100", &status));
-            let path = "/repos/o/r/commits/abc/check-runs?filter=latest&per_page=100&page=1";
-            answers.push(get(path, &checks));
-            answers.extend((4..).zip(logs).map(|(job, log)| {
-                let answer = HttpResponseBuilder::new(if log.is_some() { 200 } else { 404 })
-                    .header("Content-Type", "text/plain")
-                    .and_then(|answer| answer.body(log.unwrap_or_default()).build())
-                    .expect("log answer");
-                let path = format!("/repos/o/r/actions/jobs/{job}/logs");
-                IssueServiceExchange::new("GET", path, answer)
-            }));
-        }
-        let server = IssueServiceStub::start(answers).expect("loopback GitHub");
-        let base = server.base_url().to_owned();
-        let factory = Arc::new(move || OctocrabGitHubService::with_test_base(&base));
-        let root = tempfile::tempdir().expect("tmpdir");
-        let output = root.path().join("digest.md");
-        let repository = GitHubRepositoryRef::new("o", "r").expect("repository");
-        let outcome = with_test_github_service(factory, || {
-            distill(&repository, "o/r", 9, &output, root.path())
-        });
-        server.finish().expect("every answer was asked for");
-        (outcome, fs::read_to_string(&output).unwrap_or_default())
-    }
-
-    #[test]
-    fn a_run_under_way_gives_the_failing_steps_of_its_failed_jobs() {
-        let log =
-            "fetched\n##[endgroup]\nerror: no\n##[error]Process completed with exit code 1.\n";
-        let (outcome, digest) = distill_under_way(1, &[Some(log), None]);
-        assert_eq!(
-            (outcome.exit_code, outcome.status, outcome.failed_jobs),
-            (0, "ok", 2)
-        );
-        assert!(
-            digest.contains("## Job: lint") && digest.contains("error: no"),
-            "{digest}"
-        );
-        assert!(
-            digest.contains("## Job: unit") && !digest.contains("fetched"),
-            "{digest}"
-        );
-        assert!(!digest.contains("other run"), "{digest}");
-
-        let (outcome, digest) = distill_under_way(1, &[None, None]);
-        assert_eq!(
-            (outcome.exit_code, outcome.status, &*digest),
-            (1, "error", "")
-        );
-        let (outcome, digest) = distill_under_way(2, &[]);
-        assert_eq!(
-            (outcome.exit_code, outcome.status, &*digest),
-            (3, "in_progress", "")
-        );
     }
 
     #[test]

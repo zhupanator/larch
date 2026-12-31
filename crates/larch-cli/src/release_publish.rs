@@ -300,6 +300,7 @@ fn finish_with(
         .release(&slug, &tag)?
         .ok_or_else(|| "staged release is missing".to_owned())?;
     let action = if release.is_draft() {
+        services.require_mac_tests(merged_commit)?;
         let validated = services.validate_assets(version, repo, pr, source_commit, true)?;
         require_same_release(&release, &validated)?;
         require_may_become_current(services, &slug, version, source_commit)?;
@@ -691,6 +692,13 @@ mod tests {
         }
         fn plugin_version_at(&self, _revision: &str) -> Result<String, String> {
             Ok(self.merged_version.clone())
+        }
+        fn require_mac_tests(&self, commit: &str) -> Result<(), String> {
+            assert_eq!(commit, MERGED);
+            if self.failure == Some("mac-tests") {
+                return Err("the Mac tests have not passed".to_owned());
+            }
+            Ok(())
         }
     }
 
@@ -1364,6 +1372,22 @@ mod tests {
                 ["fetch", "validate-draft"]
             );
         }
+    }
+
+    /// What is out already can only be completed.
+    #[test]
+    fn a_draft_without_a_pass_on_the_mac_is_not_published() {
+        let untested = |release| FakeServices {
+            release: RefCell::new(release),
+            failure: Some("mac-tests"),
+            ..FakeServices::default()
+        };
+        for run in [finish, resume] {
+            let services = untested(state(7, true, false, false, "v1.2.3"));
+            assert!(run(&services).unwrap_err().contains("have not passed"));
+            assert_eq!(services.events.borrow().as_slice(), ["fetch"]);
+        }
+        assert_eq!(resume(&untested(published())), Ok("resume-published"));
     }
 
     #[test]

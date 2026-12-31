@@ -5,12 +5,12 @@
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
-use larch_core::checked_run::{CheckCommand, CheckEnd, CheckRecord, Reader, Reading, Stream, Verdict, judge};
-use larch_test_support::write_program;
+use larch_core::checked_run::{CheckCommand, CheckEnd, CheckRecord, Reader, Reading, Stream, Verdict, judge, EXIT_UNSUPPORTED};
+use larch_test_support::{git, write_program};
 use std::{
     fs,
     io::Read as _,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread::sleep,
@@ -21,6 +21,13 @@ use tempfile::TempDir;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const PASS: &str = "printf '\\nrunning 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\\n'\nprintf '    Finished `test` profile [unoptimized] target(s) in 0.50s\\n     Running unittests src/lib.rs (x)\\n' >&2\n";
+
+/// The same run, with a filter that no test matched.
+fn no_test() -> String {
+    let none = PASS.replace("1 test\\ntest a ... ok\\n", "0 tests\\n").replace("1 passed", "0 passed");
+    assert_ne!(none, PASS);
+    none
+}
 
 struct Sandbox(TempDir);
 
@@ -36,6 +43,45 @@ impl Sandbox {
             sandbox.program("cargo", script);
         }
         sandbox
+    }
+
+    /// The same with a commit, whose checks write a line to `ran` in the sandbox.
+    fn committed(script: &str) -> Self {
+        let sandbox = Self::new("");
+        let repo = sandbox.path("repo");
+        fs::remove_dir_all(repo.join(".git")).expect("no repository yet");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        sandbox.commit("a.rs", "one");
+        sandbox.program("cargo", &format!("echo \"$*\" >> {}\n{script}", sandbox.path("ran").display()));
+        sandbox
+    }
+
+    fn commit(&self, file: &str, text: &str) {
+        let repo = self.path("repo");
+        fs::write(repo.join(file), text).expect(file);
+        git(&repo, &["add", file]);
+        git(&repo, &["commit", "-q", "-m", text]);
+    }
+
+    /// How many checks really ran.
+    fn ran(&self) -> usize {
+        fs::read_to_string(self.path("ran")).unwrap_or_default().lines().count()
+    }
+
+    /// `checks owed` for `words`, demanded by a rule of the repository.
+    fn owed(&self, words: &[&[&str]]) -> (Option<i32>, String) {
+        let checks: Vec<_> = words.iter().map(|words| serde_json::json!({"rule": "AGENTS.md:1", "words": words})).collect();
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks});
+        let file = self.path("demanded.json");
+        fs::write(&file, list.to_string()).expect("list");
+        self.other("owed", &["--demanded", &file.display().to_string()])
+    }
+
+    /// Another command of `checks` on the same checkout and step.
+    fn other(&self, verb: &str, words: &[&str]) -> (Option<i32>, String) {
+        let mut command = self.command(words);
+        verb.clone_into(&mut command[2]);
+        told(&self.spawnable(&command).output().expect(verb))
     }
 
     fn program(&self, name: &str, script: &str) {
@@ -930,4 +976,576 @@ fn the_line_of_each_brief_hides_no_end() {
         assert!(answer.contains("not shown"), "{answer}");
         assert_eq!(sandbox.bytes("stderr.log").len(), 60_000 + "error: last\n".len());
     }
+}
+
+/// A check that passed on a tree isn't run again there, by whoever asks.
+#[test]
+fn a_check_runs_once_on_a_tree() {
+    let sandbox = Sandbox::committed(PASS);
+    let once = |words: &[&str]| {
+        let (code, answer) = sandbox.run(&[&["--once"], words].concat());
+        assert_eq!(code, Some(0), "{answer}");
+        assert!(answer.starts_with("check passed: "), "{answer}");
+        (answer.contains("not run again"), sandbox.ran())
+    };
+    let (a, b) = (["cargo", "test", "a"], ["cargo", "test", "b"]);
+    assert_eq!(once(&a), (false, 1));
+    assert_eq!(once(&a), (true, 1));
+    // A successor's launch of its own finds a record of its own.
+    let (_, answer) = sandbox.run(&["--once", "--launch", "next", "cargo", "test", "a"]);
+    assert!(answer.contains("passed on this tree (") && answer.contains("checks/1)"), "{answer}");
+    let (code, found) = sandbox.other("find", &["--launch", "next", "cargo", "test", "a"]);
+    assert_eq!(code, Some(0), "{found}");
+    assert_eq!(sandbox.ran(), 1);
+    // Another set of tests, another tree, and a tool that changed.
+    assert_eq!(once(&b), (false, 2));
+    sandbox.commit("a.rs", "two");
+    assert_eq!(once(&a), (false, 3));
+    assert_eq!(once(&a), (true, 3));
+    sandbox.program("rustc", "exit 0");
+    assert_eq!(once(&a), (false, 4));
+    // Back at the first tree with the first tools.
+    for file in ["bin/rustc", "bin/rustc.text"] {
+        fs::remove_file(sandbox.path(file)).expect(file);
+    }
+    sandbox.commit("a.rs", "one");
+    assert_eq!(once(&a), (true, 4));
+    // A change that no commit holds, and a file that Git doesn't know.
+    fs::write(sandbox.path("repo/a.rs"), "three").expect("change");
+    assert_eq!(once(&a), (false, 5));
+    assert_eq!(once(&a), (false, 6));
+    fs::write(sandbox.path("repo/a.rs"), "one").expect("change");
+    fs::write(sandbox.path("repo/new.rs"), "").expect("new");
+    assert_eq!(once(&a), (false, 7));
+    fs::remove_file(sandbox.path("repo/new.rs")).expect("new");
+    // Without the flag a check always runs, as an owner of protocol 2 expects.
+    let (_, answer) = sandbox.run(&a);
+    assert!(!answer.contains("not run again"), "{answer}");
+    assert_eq!(sandbox.ran(), 8);
+}
+
+#[test]
+fn no_run_without_a_proven_pass_counts_for_a_later_one() {
+    for script in [
+        "exit 1",
+        "echo v9",
+        &no_test(),
+        "kill -9 $$",
+    ] {
+        let sandbox = Sandbox::committed(script);
+        for ran in 1..=2 {
+            let (_, answer) = sandbox.run(&["--once", "cargo", "test"]);
+            assert!(!answer.contains("not run again"), "{answer}");
+            assert_eq!(sandbox.ran(), ran, "{script}");
+        }
+    }
+    // An unfinished run: larch itself is gone, and nothing says how it ended.
+    let sandbox = Sandbox::committed(PASS);
+    sandbox.run(&["cargo", "test"]);
+    fs::remove_file(sandbox.path("step/checks/1/result.json")).expect("result");
+    let (_, answer) = sandbox.run(&["--once", "cargo", "test"]);
+    assert!(!answer.contains("not run again"), "{answer}");
+    assert_eq!(sandbox.ran(), 2);
+}
+
+#[test]
+fn what_the_repository_demands_is_passed_or_missing_on_the_tree() {
+    let test: &[&str] = &["cargo", "test"];
+    let sandbox = Sandbox::committed(PASS);
+    let (code, answer) = sandbox.owed(&[]);
+    assert_eq!(code, Some(0), "{answer}");
+    let (code, answer) = sandbox.owed(&[test]);
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("missing cargo test: no run of it"), "{answer}");
+    sandbox.run(test);
+    let (code, answer) = sandbox.owed(&[test]);
+    assert_eq!(code, Some(0), "{answer}");
+    assert!(answer.contains("passed cargo test [AGENTS.md:1]"), "{answer}");
+    assert_eq!(sandbox.ran(), 1, "owed runs nothing");
+    sandbox.commit("a.rs", "two");
+    assert_eq!(sandbox.owed(&[test]).0, Some(8), "another tree");
+    for (script, why) in [
+        (no_test().as_str(), "ran no test"),
+        ("kill -9 $$", "ended by a signal"),
+    ] {
+        let sandbox = Sandbox::committed(script);
+        sandbox.run(test);
+        let (code, answer) = sandbox.owed(&[test]);
+        assert_eq!(code, Some(8), "{answer}");
+        assert!(answer.contains(why), "{answer}");
+    }
+}
+
+/// The owner's word stands for an output that larch doesn't know, and for a
+/// program that it doesn't run. It is told apart from a pass.
+#[test]
+fn the_owner_vouches_for_what_larch_cannot_read_and_for_nothing_else() {
+    let sandbox = Sandbox::committed("exit 1");
+    sandbox.program("make", "echo all fine");
+    let lint: &[&str] = &["make", "lint"];
+    let vouch = |check: &str| {
+        let larch = sandbox.command(&[])[0].clone();
+        let check = sandbox.path("step/checks").join(check).display().to_string();
+        let words = [&larch, "checks", "vouch", "--check", &check, "--text", "it says all fine"].map(str::to_owned);
+        told(&sandbox.spawnable(&words).output().expect("vouch"))
+    };
+    assert_eq!(sandbox.run(lint).0, Some(80));
+    let (code, answer) = sandbox.owed(&[lint]);
+    assert_eq!(code, Some(8), "{answer}");
+    let (code, answer) = vouch("1");
+    assert_eq!(code, Some(0), "{answer}");
+    let (code, answer) = sandbox.owed(&[lint]);
+    assert_eq!(code, Some(7), "{answer}");
+    assert!(answer.contains("vouched make lint: it says all fine"), "{answer}");
+    assert_eq!(vouch("1").0, Some(1), "one word for one run");
+    sandbox.run(&["cargo", "test"]);
+    let (code, answer) = vouch("2");
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("this one is failed"), "{answer}");
+
+    let npm: &[&str] = &["npm", "test"];
+    assert_eq!(sandbox.owed(&[npm]).0, Some(8));
+    let hand = ["--text", "12 tests passed", "--", "npm", "test"];
+    fs::write(sandbox.path("repo/new.rs"), "").expect("new");
+    assert_eq!(sandbox.other("vouch", &hand).0, Some(1), "no tree");
+    fs::remove_file(sandbox.path("repo/new.rs")).expect("new");
+    let (code, answer) = sandbox.other("vouch", &hand);
+    assert_eq!(code, Some(0), "{answer}");
+    let (code, answer) = sandbox.owed(&[npm]);
+    assert_eq!(code, Some(7), "{answer}");
+    let (code, answer) = sandbox.other("vouch", &["--text", "fine", "--", "cargo", "test"]);
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("run it there"), "{answer}");
+}
+
+/// What a check does to its checkout ends its worth for the tree, also once the
+/// checkout is clean again. A failure still ends an earlier pass.
+#[test]
+fn a_run_that_changed_its_checkout_counts_only_against_the_tree() {
+    let test: &[&str] = &["cargo", "test"];
+    let sandbox = Sandbox::committed(&format!("[ -e ../quiet ] || date >> made.rs\n[ ! -e ../bad ] || exit 1\n{PASS}"));
+    let clean = || fs::remove_file(sandbox.path("repo/made.rs")).expect("made.rs");
+    assert_eq!(sandbox.run(test).0, Some(0));
+    assert!(!sandbox.record().held);
+    clean();
+    let (code, answer) = sandbox.owed(&[test]);
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("no run of it on this tree"), "{answer}");
+    fs::write(sandbox.path("quiet"), "").expect("quiet");
+    assert_eq!(sandbox.run(test).0, Some(0));
+    assert_eq!(sandbox.owed(&[test]).0, Some(0));
+    fs::remove_file(sandbox.path("quiet")).expect("quiet");
+    fs::write(sandbox.path("bad"), "").expect("bad");
+    assert_eq!(sandbox.run(test).0, Some(1));
+    clean();
+    let (code, answer) = sandbox.owed(&[test]);
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("its last run failed"), "{answer}");
+    let (_, answer) = sandbox.run(&["--once", "cargo", "test"]);
+    assert!(!answer.contains("not run again"), "{answer}");
+}
+
+/// The tools and settings a check runs with, each changed under an earlier pass.
+#[test]
+fn a_changed_tool_or_setting_ends_a_pass() {
+    let sandbox = Sandbox::committed(PASS);
+    let home = sandbox.path("home");
+    let toolchain = home.join(".rustup/toolchains/own/bin");
+    let (library, own) = (sandbox.path("shared/target/lib/libstd.rlib"), home.join(".rustup/toolchains/own"));
+    for directory in [&toolchain, &own.join("lib"), library.parent().expect("lib")] {
+        fs::create_dir_all(directory).expect("toolchain");
+    }
+    symlink(sandbox.path("shared"), own.join("lib/rustlib")).expect("a shared library");
+    symlink(&own, sandbox.path("shared/loop")).expect("a loop");
+    fs::write(&library, "std").expect("library");
+    write_program(&toolchain.join("rustc"), "#!/bin/sh\nexit 0\n");
+    let run = |more: &[(&str, &str)]| {
+        let words = sandbox.command(&["--once", "cargo", "test"]);
+        let mut command = sandbox.spawnable(&words);
+        command.env("HOME", &home);
+        for key in ["RUSTUP_HOME", "CARGO_HOME", "XDG_CONFIG_HOME", "DISPLAY", "SSH_AUTH_SOCK"] {
+            command.env_remove(key);
+        }
+        command.envs(more.iter().copied());
+        let (code, answer) = told(&command.output().expect("larch"));
+        assert_eq!(code, Some(0), "{answer}");
+        answer.contains("not run again")
+    };
+    assert!(!run(&[]));
+    assert!(run(&[]));
+    assert!(!run(&[("SSH_AUTH_SOCK", "/one/session")]), "a check may need an agent");
+    assert!(run(&[("SSH_AUTH_SOCK", "/another/session")]));
+    assert!(!run(&[("DISPLAY", "")]), "set to nothing isn't absent");
+    assert!(run(&[]));
+    let rustc = toolchain.join("rustc");
+    fs::remove_file(&rustc).expect("rustc");
+    fs::write(&rustc, "another").expect("rustc");
+    assert!(!run(&[]), "a toolchain rebuilt in its place");
+    fs::write(&library, "another").expect("library");
+    assert!(!run(&[]), "a library deep in it");
+    fs::create_dir_all(sandbox.path(".cargo")).expect("above");
+    fs::write(sandbox.path(".cargo/config.toml"), "[build]\n").expect("config");
+    assert!(!run(&[]), "Cargo's settings above the checkout");
+    assert!(run(&[]));
+    // Settings that can't be read are no settings that are known.
+    fs::create_dir(sandbox.path("rust-toolchain")).expect("no file");
+    assert!(!run(&[]));
+    assert!(!run(&[]));
+    fs::remove_dir(sandbox.path("rust-toolchain")).expect("no file");
+    // So do settings in the checkout that Git ignores.
+    fs::write(sandbox.path("repo/.git/info/exclude"), ".cargo\n").expect("exclude");
+    fs::create_dir(sandbox.path("repo/.cargo")).expect("ignored");
+    fs::write(sandbox.path("repo/.cargo/config.toml"), "[net]\n").expect("config");
+    assert!(!run(&[]), "ignored settings");
+    assert!(run(&[]));
+    // The same text at another place may name another program.
+    fs::rename(sandbox.path(".cargo/config.toml"), sandbox.path(".cargo/config")).expect("config");
+    assert!(!run(&[]));
+}
+
+/// The same words choose other files once the commits they name are others.
+#[test]
+fn a_check_of_chosen_files_counts_for_these_files_alone() {
+    let sandbox = Sandbox::committed("exit 1");
+    sandbox.program("pre-commit", "echo x >> ../hooks\nprintf 'lint.....Passed\\n'\n");
+    let hooks = || fs::read_to_string(sandbox.path("hooks")).expect("hooks").lines().count();
+    let check: &[&str] = &["pre-commit", "run", "--from-ref", "HEAD~1", "--to-ref", "HEAD"];
+    let once = [&["--once"], check].concat();
+    let repo = sandbox.path("repo");
+    git(&repo, &["checkout", "-q", "-b", "one"]);
+    sandbox.commit("x.py", "x");
+    sandbox.commit("y.py", "y");
+    // The same behind another program, which the owner runs by hand. The branch's
+    // name only begins like `HEAD`, and `--to-ref` may be no option at all.
+    git(&repo, &["branch", "HEAD-base", "HEAD~1"]);
+    let by_hand = [
+        [&["env", "SKIP=slow"], check].concat(),
+        [&["cargo", "xtask"], check].concat(),
+        vec!["env", "A=1", "pre-commit", "run", "--from-ref", "HEAD-base", "--to-ref", "HEAD"],
+        vec!["rg", "-q", "--", "--to-ref", "a.rs"],
+    ];
+    for words in &by_hand {
+        let word = [&["--text", "all passed", "--"], &words[..]].concat();
+        let (code, answer) = sandbox.other("vouch", &word);
+        assert_eq!(code, Some(0), "{answer}");
+        assert_eq!(sandbox.owed(&[words]).0, Some(7), "{words:?}");
+    }
+    let (code, answer) = sandbox.run(&once);
+    assert_eq!(code, Some(0), "{answer}");
+    sandbox.run(&once);
+    assert_eq!(hooks(), 1);
+    assert_eq!(sandbox.owed(&[check]).0, Some(0));
+    // The same tree in one commit, whose parent is another. `main` stays, and so
+    // does what the branch has in common with it.
+    git(&repo, &["checkout", "-q", "-b", "two", "main"]);
+    fs::write(repo.join("x.py"), "x").expect("x");
+    git(&repo, &["add", "x.py"]);
+    sandbox.commit("y.py", "y");
+    let (code, answer) = sandbox.owed(&[check]);
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("another base"), "{answer}");
+    git(&repo, &["branch", "-f", "HEAD-base", "HEAD~1"]);
+    for (words, owed) in by_hand.iter().zip([8, 8, 8, 7]) {
+        let (code, answer) = sandbox.owed(&[words]);
+        assert_eq!(code, Some(owed), "{words:?}: {answer}");
+    }
+    sandbox.run(&once);
+    assert_eq!(hooks(), 2);
+}
+
+/// A record that can't be read makes the check run again, under the launch's own
+/// name. It brings no older pass back.
+#[test]
+fn a_damaged_record_brings_no_pass_back() {
+    for name in ["result.json", "vouched.json"] {
+        let sandbox = Sandbox::committed(PASS);
+        sandbox.run(&["cargo", "test"]);
+        sandbox.program("cargo", "exit 1");
+        sandbox.run(&["cargo", "test"]);
+        sandbox.program("cargo", PASS);
+        fs::write(sandbox.path("step/checks/2").join(name), "{").expect(name);
+        let (code, answer) = sandbox.run(&["--once", "--launch", "next", "cargo", "test"]);
+        assert_eq!(code, Some(0), "{name}: {answer}");
+        assert!(!answer.contains("not run again"), "{name}: {answer}");
+        assert_eq!(sandbox.owed(&[&["cargo", "test"]]).0, Some(1), "{name}: nothing can be told");
+    }
+}
+
+/// An empty run stays one, whatever else its output holds, and so does one whose
+/// test failed before the output broke off.
+#[test]
+fn no_word_makes_an_empty_or_failed_run_good() {
+    no_word_for(&format!("{}echo 'odd line'\n", no_test()));
+    no_word_for("printf '\\nrunning 1 test\\ntest a ... FAILED\\nodd line\\n'\n");
+}
+
+fn no_word_for(script: &str) {
+    let sandbox = Sandbox::committed(script);
+    let (code, answer) = sandbox.run(&["cargo", "test"]);
+    assert_eq!(code, Some(80), "{answer}");
+    let larch = sandbox.command(&[])[0].clone();
+    let check = sandbox.path("step/checks/1").display().to_string();
+    let words = [&larch, "checks", "vouch", "--check", &check, "--text", "fine"].map(str::to_owned);
+    let (code, answer) = told(&sandbox.spawnable(&words).output().expect("vouch"));
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("that nothing ran"), "{answer}");
+    assert!(!sandbox.path("step/checks/1/vouched.json").exists());
+}
+
+#[test]
+fn a_make_target_below_the_top_is_vouched_for_by_hand() {
+    let sandbox = Sandbox::committed("exit 1");
+    fs::create_dir(sandbox.path("repo/sub")).expect("sub");
+    sandbox.commit("sub/Makefile", "test:");
+    let hand = ["--directory", "sub", "--text", "3 passed", "--", "make", "test"];
+    let (code, answer) = sandbox.other("vouch", &hand);
+    assert_eq!(code, Some(0), "{answer}");
+    let list = serde_json::json!({"read": ["a"], "checks": [{"rule": "a:1", "words": ["make", "test"], "directory": "sub"}]});
+    let file = sandbox.path("demanded.json");
+    fs::write(&file, list.to_string()).expect("list");
+    let (code, answer) = sandbox.other("owed", &["--demanded", &file.display().to_string()]);
+    assert_eq!(code, Some(7), "{answer}");
+    assert!(answer.contains("vouched make test: 3 passed"), "{answer}");
+}
+
+/// What the owner writes reaches other agents.
+#[test]
+fn no_secret_of_the_owner_is_kept_or_shown() {
+    for secret in [["ghp_", &"a1B2".repeat(9)].concat(), ["glpat-", &"a1B2".repeat(5)].concat()] {
+        let sandbox = Sandbox::committed(PASS);
+        let word = format!("TOKEN={secret}");
+        let (code, answer) = sandbox.other("vouch", &["--text", "fine", "--", "env", &word, "./test.sh"]);
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+        assert!(!sandbox.path("step/checks/1").exists(), "nothing is recorded");
+        let (code, answer) = sandbox.owed(&[&["env", &word, "./test.sh"]]);
+        assert_eq!(code, Some(8), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+        let (code, answer) = sandbox.other("vouch", &["--text", &word, "--", "./test.sh"]);
+        assert_eq!(code, Some(0), "{answer}");
+        let kept = fs::read_to_string(sandbox.path("step/checks/1/vouched.json")).expect("word");
+        assert!(!kept.contains(&secret), "{kept}");
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [{"rule": word, "words": []}]});
+        fs::write(sandbox.path("bad.json"), list.to_string()).expect("list");
+        let (code, answer) = sandbox.other("owed", &["--demanded", &sandbox.path("bad.json").display().to_string()]);
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+    }
+}
+
+/// The calls of `## Checks` in the brief of protocol 3's owner, filled in.
+struct Brief {
+    calls: Vec<Vec<String>>,
+    /// Its example of a list of demanded checks.
+    list: String,
+}
+
+impl Brief {
+    fn read() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/implement-epic/references/v3/owner.md");
+        let text = fs::read_to_string(path).expect("owner.md");
+        let (_, checks) = text.split_once("\n## Checks\n").expect("its part on checks");
+        let (_, fence) = checks.split_once("```text\n").expect("its calls");
+        let (fence, _) = fence.split_once("```").expect("their end");
+        let calls = fence.lines().map(|line| {
+            let words = line.strip_prefix("\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ").expect("larch.sh");
+            words.split(' ').map(str::to_owned).collect()
+        });
+        let (_, list) = checks.split_once("```json\n").expect("its list");
+        let (list, _) = list.split_once("```").expect("the list's end");
+        Self { calls: calls.collect(), list: list.to_owned() }
+    }
+
+    /// The call that starts as `start`, over the sandbox's clone and step.
+    fn call(&self, sandbox: &Sandbox, start: &str, given: &[(&str, &str)], check: &[&str]) -> (Option<i32>, String) {
+        let call = self.calls.iter().find(|call| call.join(" ").starts_with(start)).expect(start);
+        let mut words = vec![sandbox.command(&[])[0].clone()];
+        for word in call {
+            if word == "<words>" {
+                words.extend(check.iter().map(|word| (*word).to_owned()));
+                continue;
+            }
+            let mut word = word
+                .replace("<clone>", &sandbox.path("repo").display().to_string())
+                .replace("{{step_dir}}", &sandbox.path("step").display().to_string());
+            for (name, value) in given {
+                word = word.replace(name, value);
+            }
+            assert!(!word.contains(['<', '{']), "{word}: nothing fills it");
+            words.push(word);
+        }
+        told(&sandbox.spawnable(&words).output().expect("larch"))
+    }
+}
+
+/// The owner of protocol 3 as its brief has it check a step. The test plays its
+/// judgment: which package a change affects, and what the instructions demand.
+struct ScriptedOwner {
+    sandbox: Sandbox,
+    brief: Brief,
+    launches: u32,
+}
+
+impl ScriptedOwner {
+    const WHOLE: [&'static str; 3] = ["cargo", "test", "--workspace"];
+
+    /// Two packages, whose test `one` or `two` fails until it is repaired.
+    fn new(instructions: &str) -> Self {
+        let sandbox = Sandbox::committed(&format!(
+            "case \"$*\" in *' one') grep -q repaired a/lib.rs;; *' two') grep -q repaired b/lib.rs;; esac || exit 101\n{PASS}"
+        ));
+        for package in ["a", "b"] {
+            fs::create_dir(sandbox.path("repo").join(package)).expect(package);
+            sandbox.commit(&format!("{package}/lib.rs"), "broken");
+        }
+        sandbox.commit("AGENTS.md", instructions);
+        let origin = sandbox.path("origin.git");
+        git(&sandbox.path("repo"), &["init", "-q", "--bare", &origin.display().to_string()]);
+        git(&sandbox.path("repo"), &["remote", "add", "origin", &origin.display().to_string()]);
+        let demanded: Vec<_> = instructions
+            .contains("cargo test --workspace")
+            .then(|| serde_json::json!({"rule": "AGENTS.md:1", "words": Self::WHOLE}))
+            .into_iter()
+            .collect();
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": demanded});
+        fs::write(sandbox.path("step/demanded.json"), list.to_string()).expect("demanded.json");
+        Self { sandbox, brief: Brief::read(), launches: 0 }
+    }
+
+    fn check(&mut self, words: &[&str]) -> Option<i32> {
+        self.launches += 1;
+        let name = format!("check-{}", self.launches);
+        self.brief.call(&self.sandbox, "checks run", &[("<name>", &name)], words).0
+    }
+
+    fn write(&self, package: &str, text: &str) {
+        fs::write(self.sandbox.path("repo").join(package).join("lib.rs"), text).expect(package);
+    }
+
+    fn git(&self, words: &[&str]) -> String {
+        git(&self.sandbox.path("repo"), words)
+    }
+
+    fn owed(&self) -> (Option<i32>, String) {
+        self.brief.call(&self.sandbox, "checks owed", &[], &[])
+    }
+
+    /// Commits, runs what is missing at that commit, and pushes it.
+    fn push(&mut self, message: &str) {
+        self.git(&["commit", "-qam", message]);
+        let reviewed = self.git(&["rev-parse", "HEAD"]);
+        let (code, answer) = self.owed();
+        if code == Some(8) {
+            assert!(answer.contains("missing cargo test --workspace"), "{answer}");
+            assert_eq!(self.check(&Self::WHOLE), Some(0));
+        }
+        let (code, answer) = self.owed();
+        assert_eq!(code, Some(0), "{answer}");
+        self.git(&["push", "-q", "origin", "HEAD:step"]);
+        assert_eq!(git(&self.sandbox.path("origin.git"), &["rev-parse", "step"]), reviewed);
+    }
+
+    /// The checks that really ran since the last call.
+    fn ran(&self) -> Vec<String> {
+        let ran = fs::read_to_string(self.sandbox.path("ran")).unwrap_or_default();
+        fs::write(self.sandbox.path("ran"), "").expect("ran");
+        ran.lines().map(str::to_owned).collect()
+    }
+}
+
+/// #10467: a round with two repairs, then a change of one file, in a repository
+/// that demands a full run before a push and in one that demands nothing.
+#[test]
+fn an_owner_checks_what_it_changes_and_once_what_the_push_demands() {
+    for (instructions, whole) in [
+        ("Before each push run `cargo test --workspace`.\n", &["test --workspace"][..]),
+        ("Write short commit messages.\n", &[]),
+    ] {
+        let mut owner = ScriptedOwner::new(instructions);
+        let then_whole = |affected: &[&'static str]| [affected, whole].concat();
+        for (package, test) in [("a", "one"), ("b", "two")] {
+            let test = ["cargo", "test", "-p", package, test];
+            assert_eq!(owner.check(&test), Some(101), "it fails without the repair");
+            owner.write(package, "repaired");
+            assert_eq!(owner.check(&test), Some(0));
+        }
+        owner.push("Repair both");
+        let affected = ["test -p a one", "test -p a one", "test -p b two", "test -p b two"];
+        assert_eq!(owner.ran(), then_whole(&affected), "{instructions}");
+
+        // A successor on the same tree, and the same content in a new commit.
+        owner.git(&["commit", "-q", "--allow-empty", "-m", "No change"]);
+        assert_eq!(owner.owed().0, Some(0));
+        if !whole.is_empty() {
+            assert_eq!(owner.check(&ScriptedOwner::WHOLE), Some(0));
+        }
+        assert_eq!(owner.ran(), Vec::<String>::new(), "{instructions}");
+
+        // One file more: its own tests, and what the next push demands.
+        owner.write("b", "repaired well");
+        assert_eq!(owner.check(&["cargo", "test", "-p", "b"]), Some(0));
+        owner.git(&["commit", "-qam", "One file"]);
+        assert_eq!(owner.owed().0, Some(if whole.is_empty() { 0 } else { 8 }));
+        owner.git(&["reset", "-q", "--soft", "HEAD~1"]);
+        owner.push("One file");
+        assert_eq!(owner.ran(), then_whole(&["test -p b"]), "{instructions}");
+    }
+}
+
+/// A demanded check that can't show a pass keeps the owner from its push, and
+/// the brief's two calls for the owner's word do what it says of them.
+#[test]
+fn the_owners_brief_leaves_no_way_round_a_missing_check() {
+    let mut owner = ScriptedOwner::new("Before each push run `cargo test --workspace`.\n");
+    let whole = ScriptedOwner::WHOLE;
+    owner.sandbox.program("cargo", &no_test());
+    owner.check(&whole);
+    let (code, answer) = owner.owed();
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("ran no test"), "{answer}");
+    let word = |start: &str, check: &str, words: &[&str]| {
+        let log = owner.sandbox.path("step/checks").join(check).display().to_string();
+        owner.brief.call(&owner.sandbox, start, &[("<log>", &log), ("<seen>", "fine")], words)
+    };
+    let (code, answer) = word("checks vouch --check", "1", &[]);
+    assert_eq!(code, Some(1), "{answer}");
+    let (code, answer) = word("checks vouch --repo-root", "1", &whole);
+    assert_eq!(code, Some(1), "{answer}");
+    let (code, answer) = word("checks vouch --repo-root", "1", &["npm", "test"]);
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(owner.owed().0, Some(8));
+}
+
+/// The brief's own example of a list: the same words at the top and below it,
+/// and a variable that `checks run` wouldn't hand on. No run stands for another.
+#[test]
+fn each_check_of_the_briefs_list_is_passed_by_its_own_run_alone() {
+    let owner = ScriptedOwner::new("Three rules.");
+    let sandbox = &owner.sandbox;
+    fs::create_dir(sandbox.path("repo/api")).expect("api");
+    sandbox.commit("api/lib.rs", "api");
+    sandbox.program("make", "[ -n \"$CI\" ] || echo fewer tests");
+    fs::write(sandbox.path("step/demanded.json"), &owner.brief.list).expect("demanded.json");
+    let missing = || {
+        let (_, answer) = owner.owed();
+        answer.lines().filter(|line| line.starts_with("missing ")).count()
+    };
+    assert_eq!(missing(), 3);
+    assert_eq!(sandbox.run(&["cargo", "test"]).0, Some(0));
+    assert_eq!(missing(), 2, "the top's run is not that of api");
+    assert_eq!(sandbox.run(&["--directory", "api", "cargo", "test"]).0, Some(0));
+    assert_eq!(missing(), 1);
+    // Without its variable the target is another check.
+    assert_eq!(sandbox.run(&["make", "test"]).0, Some(80));
+    let vouch = |start: &str, words: &[&str]| {
+        let log = sandbox.path("step/checks/3").display().to_string();
+        owner.brief.call(sandbox, start, &[("<log>", &log), ("<seen>", "12 passed")], words)
+    };
+    let (code, answer) = vouch("checks vouch --check", &[]);
+    assert_eq!((code, missing()), (Some(0), 1), "{answer}");
+    let words = ["env", "CI=1", "make", "test"];
+    assert_eq!(sandbox.run(&words).0, Some(EXIT_UNSUPPORTED.into()), "it is run by hand");
+    let (code, answer) = vouch("checks vouch --repo-root", &words);
+    assert_eq!((code, missing()), (Some(0), 0), "{answer}");
+    assert_eq!(owner.owed().0, Some(7));
 }

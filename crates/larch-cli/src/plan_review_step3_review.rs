@@ -26,6 +26,7 @@ use crate::{
     argparse_compat::{ParsedCommandLine, parse_required_with_help},
     design_step0_commands::entrypoint,
     implement_child_seam::delegate_larch_with_options,
+    plan_review_commands::STATE_UNREAD,
 };
 
 const PROG: &str = "plan-review step3-review";
@@ -719,6 +720,10 @@ fn run_child(root: &Path, parsed: &Step3ReviewArgs) -> ExitCode {
         return finish(ExitCode::from(1));
     }
     let loop_rc = run.status().code().unwrap_or(1);
+    if loop_rc == i32::from(STATE_UNREAD) {
+        // It has no result, and a made-up one would end the review.
+        return finish(ExitCode::FAILURE);
+    }
     let normalized = nested(
         &[
             OsString::from("plan-review"),
@@ -1049,7 +1054,7 @@ fn usage_die(program: &str, error: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        PROG, ResumeState, canonical_file, loop_stderr_summary, parse_step3_review,
+        PROG, ResumeState, STATE_UNREAD, canonical_file, loop_stderr_summary, parse_step3_review,
         plan_fingerprint, positive, read_round_count, resume_state_validate, resume_state_write,
         split_adapter_suffix, step3_review, validate_resume, write_resume,
     };
@@ -1557,6 +1562,42 @@ mod tests {
         ]);
         assert_eq!(environment, expected);
         assert!(!environment.contains_key("LARCH_LIVE_MUTATION_OK"));
+    }
+
+    #[test]
+    fn child_makes_up_no_result_for_a_loop_that_could_not_read_its_state() {
+        let (_sandbox, root) = design();
+        fs::write(root.join("plan-review-scope-anchor.txt"), "anchor\n").expect("anchor");
+        let merge = root.join("merge.env");
+        install_larch(move |args, _env| {
+            let called =
+                |domain: &str, verb: &str| args.windows(2).any(|pair| pair == [domain, verb]);
+            if called("scope-anchor", "validate") {
+                return Ok(output(0, "OK=true\n"));
+            }
+            assert!(called("plan-review", "run"), "{args:?}");
+            Ok(output_with_stderr(
+                i32::from(STATE_UNREAD),
+                "",
+                "unreadable\n",
+            ))
+        });
+        let _guard = HookGuard;
+        let code = step3_review(&step3_args(
+            &root,
+            &[
+                "--bgjob-child",
+                "--merge-result-env",
+                &merge.display().to_string(),
+            ],
+        ));
+        assert_eq!(code, std::process::ExitCode::FAILURE);
+        assert!(!merge.exists());
+        assert!(!root.join(".step3-review-result.env").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("plan-review-loop-stderr.log")).expect("log"),
+            "unreadable\n"
+        );
     }
 
     #[test]

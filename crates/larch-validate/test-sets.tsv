@@ -65,6 +65,12 @@ larch-cli/integration	bgjob::status_reports_a_live_registry_row_and_rejects_unsa
 larch-cli/integration	bgjob::stop_ends_a_term_resistant_job_and_a_running_wait_says_stopped	github	2.69 s from start to end, seven others beside it
 larch-cli/integration	bgjob::stop_ends_the_job_of_a_dead_daemon_with_a_stopped_result	github	2.84 s from start to end, seven others beside it
 larch-cli/integration	bgjob::stop_signals_no_process_that_is_not_the_recorded_one	github	3.91 s from start to end, seven others beside it
+larch-cli/integration	bgjob::tracking::a_budget_that_ends_while_nothing_can_be_written_is_enforced_once_it_can	github	13.87 s from start to end on a busy Mac
+larch-cli/integration	bgjob::tracking::a_job_whose_heartbeat_cannot_be_written_stays_supervised_and_in_its_budget	github	6.29 s from start to end, alone on a busy Mac
+larch-cli/integration	bgjob::tracking::a_recovered_result_has_no_row_of_an_earlier_attempt	github	9.20 s from start to end, alone on a busy Mac
+larch-cli/integration	bgjob::tracking::a_row_that_can_be_written_again_is_renewed_after_one_note	github	8.72 s from start to end, alone on a busy Mac
+larch-cli/integration	bgjob::tracking::adapt_publishes_the_finished_work_of_a_dead_daemon_and_never_repeats_it	github	9.65 s from start to end, alone on a busy Mac
+larch-cli/integration	bgjob::tracking::reap_removes_a_row_without_its_session_only_once_its_job_is_gone	github	14.73 s from start to end, alone on a busy Mac
 larch-cli/integration	calibration_commands::malformed_manifest_messages_are_frozen	mac	covers much code that no other test of the Mac does
 larch-cli/integration	checks_run::a_job_ends_with_the_checks_status_and_holds_the_answer	github	0.89 s from start to end, seven others beside it
 larch-cli/integration	checks_run::an_error_after_a_flood_on_both_streams_is_kept_and_shown	github	0.91 s from start to end, seven others beside it
@@ -617,6 +623,14 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenari
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_checkpoint_before_the_hand_back_leaves_the_issue_closed	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_holds_across_a_conflict_that_changes_nothing_of_the_step	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_that_is_gone_before_the_landing_is_asked_for_again	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_part_a_restart_and_the_rest_close_the_issue_once	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_question_ends_with_the_approval	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_approval_that_the_owner_found_missing_can_be_lifted	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_owner_resolves_the_conflict_of_its_own_landing	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::generated_sequences_land_as_the_model_says	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::a_transferred_stack_is_agreed_in_its_order	github	12017 opens and 2186 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_owed_approval_holds_the_landing_of_a_transferred_step	github	10879 opens and 2190 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_uncertain_merge_of_a_transferred_step_is_sent_once	github	13085 opens and 2442 file changes

@@ -821,7 +821,7 @@ mod landing_v2_tests {
                 }
                 table.steps.push(other);
                 landing.world.run.save_table(&table).expect("table");
-                let locks = lock_dir(&Run::settings().expect("settings"), &landing.world.run.dir);
+                let locks = lock_dir(&Run::settings().expect("settings")).expect("locks");
                 let lock = locks.join(lock_name("forge.test", &landing.project));
                 fs::create_dir_all(&locks).expect("locks");
                 fs::write(

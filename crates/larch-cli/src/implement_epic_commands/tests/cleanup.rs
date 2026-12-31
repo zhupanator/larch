@@ -1121,7 +1121,7 @@ mod cleanup_tests {
             let (world, _) = world(kind, StepState::Dropped);
             let dir = world.run.step_dir("s1").expect("dir");
             let clone = repo_in(&dir, "s1");
-            let mut lists = world.run.lists();
+            let mut lists = world.run.lists().expect("lists");
             lists.running = vec!["s1".to_owned()];
             world.run.save_lists(&lists).expect("lists");
             checkpoint_cleaning(&world);

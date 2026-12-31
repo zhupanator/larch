@@ -11,7 +11,7 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 | [jq](https://jqlang.github.io/jq/) | `.json` | JSON syntax validation |
 | [actionlint](https://github.com/rhysd/actionlint) | `.yml`, `.yaml` | GitHub Actions workflow validation |
 | [rustfmt](https://github.com/rust-lang/rustfmt) | `.rs` | Workspace formatting through `make rust-fmt`, using the toolchain pinned in `rust-toolchain.toml`. |
-| [Clippy](https://github.com/rust-lang/rust-clippy) | Changed Rust packages and targets | The default pre-commit hook calls the Rust-owned `scripts/larch.sh checks rust-clippy` with the absolute repository root and changed paths. It uses locked Cargo metadata to select only the affected default production targets or integration-test, example, benchmark, and binary targets. A shared target-family module selects every target in that family. It runs one default-feature Clippy configuration with warnings denied, incremental compilation off, and dev/test debug information off. CI separately runs `make rust-clippy` with its exhaustive all-target/all-feature contract. `clippy.toml` refuses direct flushes to disk outside `larch_core::durable` and the registry writer of `larch-lint`. |
+| [Clippy](https://github.com/rust-lang/rust-clippy) | Changed Rust packages and targets | The default pre-commit hook calls the Rust-owned `scripts/larch.sh checks rust-clippy` with the absolute repository root and changed paths. It uses locked Cargo metadata to select only the affected default production targets or integration-test, example, benchmark, and binary targets. A shared target-family module selects every target in that family. It runs one default-feature Clippy configuration with warnings denied, incremental compilation on, and dev/test debug information off. CI separately runs `make rust-clippy` with its exhaustive all-target/all-feature contract. `clippy.toml` refuses direct flushes to disk outside `larch_core::durable` and the registry writer of `larch-lint`. |
 | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `Cargo.lock`, Cargo manifests | CI checks advisories, allowed licenses, duplicate versions, wildcard requirements, and dependency sources through `deny.toml`. |
 | [agnix](https://github.com/agent-sh/agnix) | `SKILL.md`, `CLAUDE.md`, agent configs | AI agent configuration linting (config: `.agnix.toml`). The full repository scan is manual locally; the dedicated CI job runs it in strict mode. |
 | [lintlang](https://github.com/hermes-labs-ai/lintlang) | `agents/`, `.claude/agents/`, `skills/`, `.claude/skills/` | Static language checks for agent and skill prompts. CI runs the pinned release in the consolidated `agent-lint` job, reports HIGH and CRITICAL findings, and fails on either severity. |
@@ -60,7 +60,7 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 
 Install the pinned toolchain with [rustup](https://rustup.rs/). The
 `rust-toolchain.toml` file installs the required `rustfmt` and Clippy
-components. Run `make rust-check` after Rust changes. It discovers the changed
+components. `make rust-check` is an optional look at Rust changes before the push. It discovers the changed
 paths and invokes the same bounded targeted-Clippy driver as pre-commit. It does
 not build every target, run tests, or create coverage artifacts. CI owns the
 exhaustive lint, build, test, dependency-policy, and coverage lanes behind the
@@ -184,7 +184,8 @@ of its commit for the Rust tests, and `contains-pins` uses the same one.
 `make validate` runs every check of this page and the tests on one commit, and
 publishes a receipt. `make validate-quick` runs the linters on the changed files,
 Clippy and the tests of the affected packages. Both leave the slowest tests to
-GitHub. See [Validation on the Mac](validate.md).
+GitHub. Neither is required before a push. `AGENTS.md` names what is. See
+[Validation on the Mac](validate.md).
 
 ## Shellcheck Engine
 
@@ -389,7 +390,7 @@ Some regression tests intentionally short-circuit on the enforced CI runners and
 
 ### macOS bash 3.2 regression coverage
 
-The PR creation surface now lives in `scripts/larch.sh pr create`. `make validate` runs its Rust and black-box parity tests on a Mac before the merge, so file-backed body handling, `--repo` threading, and fork-mode behavior are verified on the platform larch ships for. GitHub's CI tests on Linux only. What no Mac covers is in `docs/validate.md`, "What covers macOS".
+The PR creation surface now lives in `scripts/larch.sh pr create`. GitHub's CI runs its Rust and black-box parity tests before the merge, on Linux only. They cover file-backed body handling, `--repo` threading, and fork-mode behavior. `make validate` runs them on a Mac, the platform larch ships for. What to run there, and what no Mac covers, is in `docs/validate.md`, "What covers macOS".
 
 ## Makefile Targets
 

@@ -115,6 +115,7 @@ pub mod origins;
 pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;
+pub mod phases;
 pub mod preparation;
 pub mod protocol;
 pub mod publishing;
@@ -131,6 +132,7 @@ pub mod same;
 pub mod scheduler;
 pub mod settings;
 pub mod settle;
+pub mod shared_notes;
 pub mod skill_paths;
 pub mod skill_step;
 pub mod sorting;
@@ -151,13 +153,7 @@ pub mod work;
 /// # Errors
 /// Names the file when any other read failure occurs.
 pub fn read_optional_file(path: &std::path::Path) -> Result<String, String> {
-    std::fs::read_to_string(path).or_else(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Ok(String::new())
-        } else {
-            Err(format!("{}: {error}", path.display()))
-        }
-    })
+    read_optional(path).map(Option::unwrap_or_default)
 }
 
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
@@ -190,11 +186,7 @@ pub fn utc_past(now: &str, earlier: &str) -> String {
 /// # Errors
 /// Names a file that is there and can't be read.
 pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    crate::read_optional_text(path)
 }
 
 /// The entries of the directory `dir`; `None` when it doesn't exist.

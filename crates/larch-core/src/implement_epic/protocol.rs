@@ -6,6 +6,100 @@
 //! 2 runs. Protocol 3 can be reached from tests only: it gives protocol 2's
 //! answer until the leaf of #10465 that changes a behavior changes its answer.
 
+/// The protocol that a new epic takes, and the newest that a released larch
+/// runs.
+pub const ACTIVE: u8 = 2;
+
+/// The oldest protocol that this larch runs.
+const OLDEST: u8 = 2;
+
+/// What the larch that runs can go on with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Runs {
+    /// The newest protocol it runs, which a new epic takes.
+    pub newest: u8,
+    /// Its version, for the messages.
+    pub version: String,
+}
+
+impl Runs {
+    /// Refuse `what`, whose records are of `protocol`, unless this larch runs
+    /// that protocol.
+    ///
+    /// # Errors
+    /// Names the protocol, the version of this larch and what to do.
+    pub fn check(&self, what: &str, protocol: u8) -> Result<(), String> {
+        let Self { newest, version } = self;
+        if (OLDEST..=*newest).contains(&protocol) {
+            return Ok(());
+        }
+        let own = if *newest == OLDEST {
+            format!("protocol {OLDEST} alone")
+        } else {
+            format!("protocols {OLDEST} to {newest}")
+        };
+        let last = if protocol < OLDEST {
+            " (larch 61.4.0 is the last that does: docs/implement-epic.md, \"Epics run by larch 58\", says how)"
+        } else {
+            ""
+        };
+        Err(format!(
+            "{what} is of protocol {protocol}, and this larch, {version}, runs {own}: nothing was changed. Go on with it in a larch that runs protocol {protocol}{last}"
+        ))
+    }
+
+    /// What this larch says of `what`, a run or loop directory whose `protocol`
+    /// file `found` something that pins no protocol.
+    #[must_use]
+    pub fn pin_refused(&self, what: &str, found: &str) -> String {
+        format!(
+            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names; where it names none, the one in the `protocol` file of its run or loop, or `{OLDEST}` if no record names one",
+            self.version
+        )
+    }
+
+    /// The one protocol that `records` name, each by what it is, where any
+    /// names one. An epic, its loop and its run never differ.
+    ///
+    /// # Errors
+    /// Names two that contradict each other, the version of this larch and
+    /// what to do.
+    pub fn agreed(&self, records: &[(&str, Option<u8>)]) -> Result<Option<u8>, String> {
+        let mut named = records
+            .iter()
+            .filter_map(|(what, protocol)| Some((*what, (*protocol)?)));
+        let Some((first, protocol)) = named.next() else {
+            return Ok(None);
+        };
+        match named.find(|(_, other)| *other != protocol) {
+            None => Ok(Some(protocol)),
+            Some((what, other)) => Err(format!(
+                "{first} is of protocol {protocol} and {what} of protocol {other}: nothing was changed by this larch, {}. An epic keeps the protocol it was begun with, so find out which of the two was changed, and put it back",
+                self.version
+            )),
+        }
+    }
+}
+
+/// The behaviors that protocol 3 brings.
+const fn since_three(protocol: u8) -> bool {
+    protocol >= 3
+}
+
+/// Whether the epic's state holds its phase, what is outstanding, and the run
+/// and machine that answer for it.
+#[must_use]
+pub const fn keeps_phases(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
+/// Whether no step starts before the first checkpoint, which makes the epic
+/// itself hold its protocol.
+#[must_use]
+pub const fn needs_first_checkpoint(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2
@@ -15,7 +109,7 @@ const fn since_two(protocol: u8) -> bool {
 /// and a later one's belong to a later larch.
 #[must_use]
 pub const fn runs(protocol: u8) -> bool {
-    protocol == 2
+    protocol == ACTIVE
 }
 
 /// The records' forms: tables read by column name, with every column, waiting

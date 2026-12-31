@@ -3489,3 +3489,6 @@ fn a_new_code_scanning_alert_turns_main_red() {
         assert_eq!(findings(&answer, 0), unread, "{answer}");
     }
 }
+
+#[test]
+fn probe_fails() { let text = String::from("a"); assert!(text.len() == 0); }

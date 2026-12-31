@@ -492,8 +492,10 @@ pub fn new_defects(settlement: &Settlement) -> Result<New, String> {
 }
 
 /// What the `rounds` of one review confirmed, for the next discussion: each
-/// defect once, under its first name. `told` are their findings. A defect is
-/// private when any occurrence of it in these rounds or findings is.
+/// defect once, under its first name.
+///
+/// `told` are their findings. A defect is private when any occurrence of it in
+/// these rounds or findings is.
 ///
 /// # Errors
 /// A condition whose text isn't there, rounds of several reviews, and a round

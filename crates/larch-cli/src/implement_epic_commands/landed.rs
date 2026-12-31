@@ -421,9 +421,11 @@ async fn outer_of(
 ///
 /// # Errors
 /// As the work.
-fn in_git<T: Send>(work: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+pub(super) fn in_git<T: Send>(
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
     let result = std::thread::scope(|scope| scope.spawn(programs::handed_on(work)).join());
-    programs::joined(result, "the Git work of a landing's record")?
+    programs::joined(result, "the Git work of a landing")?
 }
 
 /// The bare clones of the refs that landings are on, each fetched once.

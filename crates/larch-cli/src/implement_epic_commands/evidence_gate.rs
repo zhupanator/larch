@@ -8,10 +8,11 @@
 
 use super::{
     Run, all_file_names,
+    landed::in_git,
     lift_carry::{Bare, target_of},
     one_owner, programs, red_round, remainders,
     review_cli::ReviewClone,
-    same::{LocalGit, is_ancestor},
+    same::LocalGit,
     write_atomic,
 };
 use crate::review_engine_commands::{
@@ -19,7 +20,7 @@ use crate::review_engine_commands::{
     child_rounds::{Child, touched},
     driving::save,
 };
-use larch_adapters::{GixRepository, runtime::LarchRuntime};
+use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     checked_run::{CheckState, Verdict as CheckVerdict},
     implement_epic::{
@@ -528,13 +529,6 @@ pub(super) fn owe(run: &Run, step: &str, head: &str, why: &str) -> Result<(), St
     one_owner::owe(&dir, &due)
 }
 
-/// Run `work`, whose Git work has runtimes of its own, on a thread apart from
-/// the forge call's.
-fn in_git<T: Send>(work: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
-    let result = std::thread::scope(|scope| scope.spawn(programs::handed_on(work)).join());
-    programs::joined(result, "the Git work of the review's gate")?
-}
-
 /// Opens the commits of a PR.
 pub(super) type OpenCommits =
     Arc<dyn Fn(&ObjectSource) -> Result<Box<dyn Commits>, String> + Send + Sync>;
@@ -583,12 +577,6 @@ impl Clone {
             _ => Ok(()),
         }
     }
-
-    fn is_below(&self, one: &str, other: &str) -> Result<bool, String> {
-        let repository = GixRepository::open_ignoring_environment(&self.dir)
-            .map_err(|error| error.to_string())?;
-        is_ancestor(&repository, one, other)
-    }
 }
 
 impl Commits for Clone {
@@ -615,15 +603,15 @@ impl Commits for Clone {
     fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String> {
         self.need(base)?;
         self.need(head)?;
-        if !self.is_below(base, head)? {
+        if !self.git.is_ancestor(base, head)? {
             return Ok(false);
         }
-        if self.is_below(base, &self.target)? {
+        if self.git.is_ancestor(base, &self.target)? {
             return Ok(true);
         }
         for other in others {
             self.need(other)?;
-            if self.is_below(base, other)? {
+            if self.git.is_ancestor(base, other)? {
                 return Ok(true);
             }
         }
@@ -640,7 +628,7 @@ impl Commits for Clone {
         self.need(head)?;
         let with = with.unwrap_or(&self.target);
         self.need(with)?;
-        if !self.is_below(with, &self.target)? {
+        if !self.git.is_ancestor(with, &self.target)? {
             return Ok(None);
         }
         Ok((self.git.replay(head, with)?.is_none()).then(|| with.to_owned()))

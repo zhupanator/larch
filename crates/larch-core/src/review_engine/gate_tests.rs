@@ -58,7 +58,7 @@ mod review_engine_gate_tests {
         for child in [&clean, &discarded, &exhausted] {
             let evidence = agreed(child).expect("agreed").landing(&[]).expect("lands");
             assert_eq!(evidence.prs[0].lands, commit('a'));
-            assert!(evidence.prs[0].since.is_empty());
+            assert_eq!(evidence.prs[0].since, []);
             write(&evidence).expect("a record");
         }
 

@@ -6,7 +6,7 @@
 //! rebase, a break and a resumed run. Where there is no reflog, only the
 //! history of `HEAD` counts.
 
-use std::{fs, path::Path};
+use std::{fs, mem, path::Path};
 
 use larch_adapters::{FetchMode, FetchRequest, GitRefspec, GitRemote, GixRepository};
 use larch_core::{ObjectId, RepositoryRead as _, Revision};
@@ -24,51 +24,61 @@ const LOOKED_FOR: usize = 100;
 /// What others did, and how to take it in.
 pub fn own_tip(root: &Path, remote: &str, branch: &str, tip: Option<&str>) -> Result<(), String> {
     let repository = GixRepository::discover(root).map_err(|error| error.to_string())?;
-    let places: Vec<String> = log_of(&repository, &format!("refs/heads/{branch}"))
-        .into_iter()
-        .map(|(place, _)| place)
-        .collect();
+    let commit = |id: &str| repository.resolve_revision(&Revision::new(id.as_bytes()));
+    let is_in = |older: &str, newer: &str| {
+        older == newer
+            || commit(older)
+                .and_then(|older| repository.is_ancestor(&older, &commit(newer)?))
+                .unwrap_or(false)
+    };
+    let log = log_of(&repository, &format!("refs/heads/{branch}"));
+    let tracking = format!("{remote}/{branch}");
+    // Where the branch began here. What was there by then is of an earlier
+    // branch of its name, unless this one began as the remote's.
+    let began = log
+        .last()
+        .filter(|entry| entry.is_first)
+        .filter(|entry| !entry.what.starts_with("clone:") && !entry.what.contains(&tracking))
+        .map(|entry| entry.commit.clone());
+    let places: Vec<String> = log.into_iter().map(|entry| entry.commit).collect();
     let place_of = |commit: &str| places.iter().position(|place| place == commit);
-    // What was on the remote since the last push from here, that push too, and of
-    // it where the local branch was last. An earlier branch of this name isn't
-    // in the log of this one.
+    // What was on the remote since the last push of this branch, that push too,
+    // and was taken in here, but isn't there any more. Whoever has gone back to
+    // the tip here too since then knows of it.
     let mut was_pushed = false;
-    let known = log_of(&repository, &format!("refs/remotes/{remote}/{branch}"))
+    let gone = log_of(&repository, &format!("refs/remotes/{tracking}"))
         .into_iter()
-        .take_while(|(_, what)| !std::mem::replace(&mut was_pushed, what == "update by push"))
-        .filter_map(|(commit, _)| Some((place_of(&commit)?, commit)))
-        .min()
-        .map(|(_, commit)| commit);
+        .take_while(|entry| {
+            let is_last = entry.what == "update by push" && place_of(&entry.commit).is_some();
+            !mem::replace(&mut was_pushed, is_last)
+        })
+        .map(|entry| entry.commit)
+        .filter(|known| tip.is_none_or(|tip| !is_in(known, tip)))
+        .filter(|known| !began.as_ref().is_some_and(|began| is_in(known, began)))
+        .find(|known| {
+            let last = places.iter().position(|place| is_in(known, place));
+            last.is_some_and(|last| {
+                tip.is_none_or(|tip| {
+                    place_of(tip).map_or_else(|| is_in(tip, known), |place| place > last)
+                })
+            })
+        });
     let Some(tip) = tip else {
-        return known.map_or(Ok(()), |known| {
+        return gone.map_or(Ok(()), |gone| {
             Err(format!(
                 "nothing was pushed: others deleted {branch} on {remote}, which was at {}. If it is to be there again, push it with your own Git, then go on",
-                short(&known)
+                short(&gone)
             ))
         });
     };
-    if let Some(known) = known.filter(|known| known != tip) {
-        let commit = |id: &str| repository.resolve_revision(&Revision::new(id.as_bytes()));
-        let is_in = |older: &str, newer: &str| {
-            commit(older)
-                .and_then(|older| repository.is_ancestor(&older, &commit(newer)?))
-                .unwrap_or(false)
-        };
-        // Whoever has gone back there too since then knows of it.
-        let was_before = place_of(tip).map_or_else(
-            || is_in(tip, &known),
-            |place| Some(place) > place_of(&known),
-        );
-        let is_back = was_before && !is_in(&known, tip);
-        if is_back {
-            let head = commit("HEAD").map_or_else(|_| "HEAD".to_owned(), |head| head.to_hex());
-            return Err(format!(
-                "nothing was pushed: others put {branch} on {remote} back from {} to {}. To go on from there: `git fetch {remote} {branch}`, `git reset --hard FETCH_HEAD`, then `git cherry-pick` what was committed here since, up to {}. Or push with your own Git what is to be there again",
-                short(&known),
-                short(tip),
-                short(&head)
-            ));
-        }
+    if let Some(gone) = gone {
+        let head = commit("HEAD").map_or_else(|_| "HEAD".to_owned(), |head| head.to_hex());
+        return Err(format!(
+            "nothing was pushed: others put {branch} on {remote} back from {} to {}. To go on from there: `git fetch {remote} {branch}`, `git reset --hard FETCH_HEAD`, then `git cherry-pick` what was committed here since, up to {}. Or push with your own Git what is to be there again",
+            short(&gone),
+            short(tip),
+            short(&head)
+        ));
     }
     // What was pushed from here was such a place itself.
     if place_of(tip).is_some() {
@@ -150,8 +160,16 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-/// Where `reference` was and why, by its reflog, the last one first.
-fn log_of(repository: &GixRepository, reference: &str) -> Vec<(String, String)> {
+/// A line of a reflog: where the reference went and why.
+struct Entry {
+    commit: String,
+    what: String,
+    /// Whether the reference was made then.
+    is_first: bool,
+}
+
+/// The reflog of `reference`, the last line first.
+fn log_of(repository: &GixRepository, reference: &str) -> Vec<Entry> {
     let log = repository_path(&repository.location().common_dir)
         .join("logs")
         .join(reference);
@@ -161,7 +179,13 @@ fn log_of(repository: &GixRepository, reference: &str) -> Vec<(String, String)> 
         .rev()
         .filter_map(|line| {
             let (ids, what) = line.split_once('\t').unwrap_or((line, ""));
-            Some((ids.split(' ').nth(1)?.to_owned(), what.to_owned()))
+            let mut ids = ids.split(' ');
+            let before = ids.next()?;
+            Some(Entry {
+                commit: ids.next()?.to_owned(),
+                what: what.to_owned(),
+                is_first: before.bytes().all(|digit| digit == b'0'),
+            })
         })
         .collect()
 }

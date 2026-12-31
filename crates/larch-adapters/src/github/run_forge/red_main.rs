@@ -1,6 +1,6 @@
 //! GitHub for [`larch_core::red_main::enter`] (#10291).
 
-mod landing;
+pub mod landing;
 
 use super::{
     AUTHORIZATION, Conclusion, GitHubRunForge, Method, encode_path_segment, failure, job_entry,

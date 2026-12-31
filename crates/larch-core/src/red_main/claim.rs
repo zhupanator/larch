@@ -5,6 +5,7 @@
 //! This module decides what the next record is; it reads and writes nothing.
 
 use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, WORKFLOWS, shown};
+use crate::implement_epic::forge;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -558,13 +559,13 @@ pub const CLAIM_REF: &str = "refs/larch-repair/v1";
 /// the address of the project's repository.
 #[derive(Clone, Copy, Debug)]
 pub struct ClaimStore {
-    pub read: fn(&str) -> Result<Option<StoredClaim>, Failure>,
+    pub read: fn(&str) -> Result<Option<StoredClaim>, forge::Failure>,
     /// Replace the record of commit `before` by `after`, or remove it.
     pub write: WriteClaim,
 }
 
 pub type WriteClaim =
-    fn(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWrite, Failure>;
+    fn(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWrite, forge::Failure>;
 
 /// What became of a change of the record.
 #[derive(Clone, Debug, Eq, PartialEq)]

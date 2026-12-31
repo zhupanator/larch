@@ -3,7 +3,7 @@
 //! only Git can write, so the caller gives its store.
 
 use super::{GitLabRunForge, failure, issue_parts, other, project, redact_issue_text_outbound};
-use crate::github::run_forge::red_main::landing::{bare, checks_of, look_of, settled};
+use crate::github::{bare, checks_of, look_of, settled};
 use larch_core::{
     gitlab::{GitLabIssue, GitLabState},
     implement_epic::{
@@ -114,9 +114,8 @@ impl<'a> GitLabRepair<'a> {
         let text = |text: &str| redact_issue_text_outbound(text).map_err(other);
         let update = super::GitLabIssueUpdate {
             title: title.map(text).transpose()?,
-            description: Some(format!("{body}{more}"))
-                .filter(|_| !is_full)
-                .map(|body| text(&body))
+            description: (!is_full)
+                .then(|| text(&format!("{body}{more}")))
                 .transpose()?,
             add_labels: Vec::new(),
             remove_labels: Vec::new(),
@@ -236,10 +235,11 @@ impl RepairForge for GitLabRepair<'_> {
         Box::pin(async move {
             let look = self.read_look(number, None).await?;
             // In another branch it repairs nothing here.
-            let is_ours = look.is_ours;
-            Ok(Some(look.now)
-                .filter(|_| is_ours)
-                .unwrap_or(ChangeNow::Closed))
+            Ok(if look.is_ours {
+                look.now
+            } else {
+                ChangeNow::Closed
+            })
         })
     }
 

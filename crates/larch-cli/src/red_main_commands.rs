@@ -13,12 +13,13 @@ use crate::{
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
     SystemProcessIdentityHost,
+    forge::GitLabOrigin,
     github::{GitHubRepair, GitHubRunForge},
     gitlab::{GitLabRepair, GitLabRunForge},
 };
 use larch_core::{
     ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost, RecordedProcessIdentity,
-    gitlab::{GitLabLifecycleConfig, GitLabOrigin},
+    gitlab::GitLabLifecycleConfig,
     implement_epic::forge::Failure,
     private_atomic_write, read_live_process_identity,
     red_main::{

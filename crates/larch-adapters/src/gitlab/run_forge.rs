@@ -65,6 +65,7 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
+    red_main::{claim::ClaimStore, enter::red_run},
     redact_issue_text_outbound,
 };
 use serde_json::Value;

@@ -3,7 +3,7 @@
 
 use super::{SCAN, Workflow};
 use crate::implement_epic::{
-    ci::{Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer},
+    ci::{Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer, missing_check},
     forge::{Commit, DefaultCi, Failure, RunForge},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -191,6 +191,25 @@ pub fn judge(commits: &[(String, Vec<Check>)], names_required: bool) -> BranchSt
     }
 }
 
+/// The end of a GitLab pipeline as a check: it passed, or it failed for what no
+/// job shows, such as its configuration.
+fn pipeline_of(read: &DefaultCi) -> Option<Check> {
+    let is_shown = || read.checks.iter().any(|own| own.failed() && own.required);
+    let conclusion = match read.status.as_str() {
+        "success" => Conclusion::Success,
+        "failed" if !is_shown() => Conclusion::Failure,
+        _ => return None,
+    };
+    Some(Check {
+        workflow: "pipeline".to_owned(),
+        state: CheckState::Done(conclusion),
+        completed: read.checks.iter().filter_map(|own| own.completed).max(),
+        url: read.url.clone(),
+        producer: Producer::Run,
+        ..missing_check("run".to_owned())
+    })
+}
+
 /// Read `branch`, the default one of `project`, by the checks of its newest
 /// commits, without those of the workflow `beside`, which is judged by its runs.
 ///
@@ -208,12 +227,15 @@ pub async fn read(
     while let Some(at) = next.filter(|_| commits.len() < MOST_COMMITS) {
         let Commit { id, parents } = forge.commit(project, &at).await?;
         let read = forge.default_ci(project, &id, branch, None).await?;
+        let read = read.unwrap_or_default();
+        let whole = pipeline_of(&read);
         let DefaultCi {
             mut checks,
             requires,
             undecided,
             ..
-        } = read.unwrap_or_default();
+        } = read;
+        checks.extend(whole);
         if !checks.is_empty() {
             names_required = requires;
         }

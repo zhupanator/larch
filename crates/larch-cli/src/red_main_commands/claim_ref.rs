@@ -4,12 +4,9 @@
 //! with a lease does. So the record is the message of an empty commit under
 //! [`CLAIM_REF`], written with the person's own Git and its login.
 
-use crate::{
-    implement_epic_commands::{
-        clone::printed,
-        programs::{Programs, handed_on, joined, programs},
-    },
-    temp_path::path_text,
+use crate::implement_epic_commands::{
+    clone::printed,
+    programs::{Programs, handed_on, joined, programs},
 };
 use larch_adapters::{
     CheckoutRequest, CommitMessage, CommitRequest, ConfigMutationRequest, FetchMode, FetchRequest,
@@ -207,7 +204,8 @@ impl Repository {
             .resolve_revision(&Revision::new(name))
             .map_err(failed)?;
         let commit = repository.object(&id).map_err(failed)?;
-        let commit = String::from_utf8_lossy(commit.data()).into_owned();
+        let commit = commit.ok_or_else(|| failed(format!("{CLAIM_REF} names no commit")))?;
+        let commit = String::from_utf8_lossy(&commit.data).into_owned();
         let (_, text) = commit
             .split_once("\n\n")
             .ok_or_else(|| failed(format!("{CLAIM_REF} names a commit without a message")))?;

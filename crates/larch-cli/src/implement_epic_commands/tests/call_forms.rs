@@ -204,6 +204,22 @@ mod call_forms_tests {
             work.contains("form: implement-epic brief --run <run> --work"),
             "{work}"
         );
+        // The family is chosen before a wrong role is told.
+        for call in [
+            "review-cli --run r --work q1 --role check",
+            "review-cli --run r --inputs f --role check",
+        ] {
+            let told = told(call);
+            assert!(
+                told.contains("--cli, --brief, --round, --attempt"),
+                "{told}"
+            );
+            assert!(told.contains("doesn't take: --role"), "{told}");
+            assert!(
+                told.contains("form: implement-epic review-cli --run <run> --work"),
+                "{told}"
+            );
+        }
     }
 
     #[test]

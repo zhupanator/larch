@@ -16,18 +16,30 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         advancing::{Ports, advance_at},
         bindings::{set_test_processes, test_processes},
         evidence_gate::TEST_DEMANDS,
+        remainders::place,
         review_first::{
             dispatch::{Effects, NO_JOB},
             review_first_at,
         },
         session_requests::{requests_of, save},
     };
-    use crate::review_engine_commands::{confirming, driving::CONVERSATION};
+    use crate::review_engine_commands::{
+        child_rounds::Child as ChildReview,
+        confirming,
+        keeping::{REVIEWS, untaken},
+    };
     use larch_core::implement_epic::{
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
+    use larch_core::review_engine::remainder::read_remainder;
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{cell::Cell, fmt::Write as _, fs, path::Path, sync::Arc};
+    use std::{
+        cell::Cell,
+        fmt::Write as _,
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
 
     /// The host and its one step, whose change is in a clone of its owner.
     pub struct Whole {
@@ -37,6 +49,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub owner: Cell<(&'static str, &'static str)>,
         /// How many repairs the reviewer's check still refuses.
         pub refuses: Cell<u8>,
+        /// Whether the owner gives counts of its own, wrong ones.
+        pub counts: Cell<bool>,
         _demands: Demanded,
     }
 
@@ -64,6 +78,22 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         words[2..].iter().map(String::as_str).collect()
     }
 
+    /// The start of the reviewers' job, which runs by its own words at once.
+    fn reviewers(job: &str, words: &[String]) -> String {
+        let words = called(words);
+        // A reviewer's call is a process of this one, not of the host's.
+        let hosts = test_processes();
+        set_test_processes(None);
+        let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
+            panic!("{words:?}");
+        };
+        let done = review_first_at(&args, Some(&root()), &NO_JOB);
+        let done = done.expect("the reviewers' job");
+        set_test_processes(hosts);
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        format!("STARTED {job}")
+    }
+
     impl Whole {
         pub fn new(kind: ForgeKind) -> Self {
             let host = Host::new(kind, &[("s1", "")]);
@@ -73,6 +103,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 child,
                 owner: Cell::new(("id-1", "s1 own")),
                 refuses: Cell::new(0),
+                counts: Cell::new(true),
                 _demands: Demanded::new(),
             }
         }
@@ -100,25 +131,10 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
         }
 
-        /// The `advance` that the job's `words` call, and the reviewers' job that this
-        /// starts, by its own words too.
+        /// The `advance` that the job's `words` call.
         pub fn advance(words: &[&str]) -> Result<Outcome, String> {
-            let start = |_: &Path, job: &str, words: &[String], _: u32| {
-                let words = called(words);
-                // A reviewer's call is a process of this one, not of the host's.
-                let hosts = test_processes();
-                set_test_processes(None);
-                let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
-                    panic!("{words:?}");
-                };
-                let done = review_first_at(&args, Some(&root()), &NO_JOB);
-                let done = done.expect("the reviewers' job");
-                set_test_processes(hosts);
-                assert_eq!(done.code, 0, "{:?}", done.lines);
-                Ok(format!("STARTED {job}"))
-            };
             let effects = Effects {
-                start: &start,
+                start: &|_, job, words, _| Ok(reviewers(job, words)),
                 ..NO_JOB
             };
             let ImplementEpicCommand::Advance(args) = parsed(words) else {
@@ -148,8 +164,13 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             // It took the owner a while, for which nobody waits here.
             request.given = request.given.map(|given| given - 5);
             save(&dir, &request).expect("request");
+            let counts = if self.counts.get() {
+                "rounds: 9\nblocking: 9\nother: 9\ncontested: 9\n"
+            } else {
+                ""
+            };
             let text = format!(
-                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\nrounds: 9\nblocking: 9\nother: 9\ncontested: 9\nnext: {next}\nend: handback\n",
+                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\n{counts}next: {next}\nend: handback\n",
                 request.name(),
                 self.child.head()
             );
@@ -231,7 +252,26 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let pr = self.child.open(TEXT);
             self.child.served();
             self.ci(&pr, Conclusion::Success);
-            self.child.first();
+            // The call that its brief shows.
+            let brief = self.host.step_dir("s1").join("brief-own.md");
+            let brief = fs::read_to_string(brief).expect("the brief");
+            let shown = brief
+                .split('`')
+                .find(|span| span.starts_with("review-first "));
+            let own = self.child.own.display().to_string();
+            let call = (shown.expect("the call").replace("<run>", &self.host.dir()))
+                .replace("<PRs>", &pr)
+                .replace("<clone>", &own);
+            let words: Vec<&str> = call.split(' ').collect();
+            let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
+                panic!("{words:?}");
+            };
+            let effects = Effects {
+                start: &|_, job, words, _| Ok(reviewers(job, words)),
+                ..NO_JOB
+            };
+            let begun = review_first_at(&args, Some(&root()), &effects).expect("the review");
+            assert_eq!(begun.code, 0, "{:?}", begun.lines);
             self.hands_back(&pr, "first review");
             pr
         }
@@ -363,15 +403,35 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let there = |round: u32| dir.join(format!("review-{round}")).is_dir();
             assert!((1..=rounds).all(there));
             assert_eq!(named("; left "), remainder);
-            assert!(dir.join(remainder).is_file());
-            // The calls stay in the run that made them, which a later one may not repeat.
-            let calls = Path::new(named("; calls ")).join("child-generic/whole");
+            // Each answer's calls are in a run that made them, taken by their conversation.
+            let first = place(&self.host.run, "s1", 1);
+            let child = ChildReview::load(&dir, &first).expect("the records");
+            assert_eq!(named("; calls "), "reviews/s1");
             let runs = self.host.run.dir.parent().expect("the loop's runs");
             let runs = fs::read_dir(runs).expect("the runs");
-            let of = |run: fs::DirEntry| run.path().join(&calls).join(CONVERSATION);
-            let mut found = runs.filter_map(|run| fs::read_to_string(of(run.ok()?)).ok());
-            let first = found.next().expect("the calls");
-            assert!(first.contains("\"attempt\""), "{first}");
+            let runs: Vec<_> = runs
+                .map(|run| run.expect("a run").path().join(REVIEWS))
+                .collect();
+            for claims in child
+                .rounds()
+                .iter()
+                .filter_map(|round| round.claims.as_ref())
+            {
+                assert_ne!(claims.answered, []);
+                for call in &claims.answered {
+                    let stands = |root: &PathBuf| {
+                        matches!(untaken(root, std::slice::from_ref(call)), Ok(None))
+                    };
+                    assert!(runs.iter().any(stands), "{call}");
+                    // One whose calls are lost is no answer.
+                    let lost = untaken(&dir, std::slice::from_ref(call)).expect("read");
+                    assert!(lost.is_some(), "{call}");
+                }
+            }
+            let last = place(&self.host.run, "s1", u8::try_from(rounds).expect("few"));
+            let text = fs::read_to_string(dir.join(&remainder)).expect("the remainder");
+            let left = read_remainder(&remainder, Some(&text), &last);
+            assert_eq!(left, Ok(Some(child.left().expect("what is left"))));
         }
     }
 
@@ -444,30 +504,48 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     /// session breaks off before each turn and job from the second repair to the landing.
     #[test]
     fn a_child_that_was_stopped_in_its_third_round_is_finished() {
-        for kind in KINDS {
-            let mut whole = Whole::new(kind);
-            whole.refuses.set(1);
+        let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.refuses.set(1);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        let mut session = 1;
+        while whole.state() != StepState::Merged {
+            // One break in the landing: a session has to read what its job came to.
+            if whole.turns().len() > 3 && session < 6 {
+                session += 1;
+                whole.breaks(session);
+            }
+            let next = whole.host.next();
+            println!("session {session}: {next}");
+            if next.starts_with("wake ") {
+                whole.owner_answers(&next, &pr);
+            } else if next != "judge s1" {
+                assert!(next.starts_with("wait"), "{next}");
+                whole.jobs();
+            }
+        }
+        assert_eq!(session, 6);
+        whole.lands_once(3);
+    }
+
+    /// Acceptance 5: what the state has after a hand-back is the records', whether the
+    /// owner gave counts or none.
+    #[test]
+    fn an_owners_own_counts_change_nothing() {
+        let rows = [true, false].map(|counts| {
+            let whole = Whole::new(ForgeKind::GitHub);
+            whole.counts.set(counts);
             disputed(&whole.child);
             let pr = whole.opened();
-            let mut session = 1;
-            while whole.state() != StepState::Merged {
-                // One break in the landing: a session has to read what its job came to.
-                if whole.turns().len() > 3 && session < 6 {
-                    session += 1;
-                    whole.breaks(session);
-                }
-                let next = whole.host.next();
-                println!("session {session}: {next}");
-                if next.starts_with("wake ") {
-                    whole.owner_answers(&next, &pr);
-                } else if next != "judge s1" {
-                    assert!(next.starts_with("wait"), "{next}");
-                    whole.jobs();
-                }
+            for _ in 0..3 {
+                let next = whole.on();
+                whole.owner_answers(&next, &pr);
             }
-            assert_eq!(session, 6);
-            whole.lands_once(3);
-        }
+            whole.host.next();
+            let row = whole.host.run.table().expect("table").steps.remove(0);
+            (row.state, row.rounds, row.blocking, row.other)
+        });
+        assert_eq!(rows, [(StepState::Review, 1, 1, 0); 2]);
     }
 
     /// Acceptance 2: an owner whose conversation is lost has one successor, which

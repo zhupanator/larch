@@ -424,11 +424,9 @@ fn hold_to_evidence(
         owner.rounds = of("rounds").unwrap_or(0);
         // Without a round of review there is nothing to count.
         let begun = owner.rounds > 0;
-        // One that the owner of an unfinished step leaves out moves nothing.
-        let unfinished = matches!(owner.verdict, Verdict::More | Verdict::Escalate);
-        let given = |own: Option<u32>| begun && (own.is_some() || !unfinished);
-        owner.blocking = of("blocking").filter(|_| given(owner.blocking));
-        owner.other = of("other").filter(|_| given(owner.other));
+        // With one the step is in review, whether the owner gave a count or not.
+        owner.blocking = of("blocking").filter(|_| begun);
+        owner.other = of("other").filter(|_| begun);
         handback.contested = of("contested").unwrap_or(0);
         handback.reviewers = (known.into_iter())
             .find(|(key, _)| begun && *key == "reviewers")

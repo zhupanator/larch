@@ -33,7 +33,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 1. **Clone** with `clone --handle <handle>`, `--prs <PRs>` for branches that exist. Its `cloned` line has the path. Read the issue, and the repository's instructions for contributors.
 2. **Write** what the issue asks, and nothing beside it. Another bug that you meet is a `found:` line, unless its repair is under ten lines in files you change anyway. Name the branch `<issue number>-<short name>` unless the repository says otherwise, and never rewrite what is pushed. Put no secret into a commit, not even one for a test.
 3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the two lists below: the epic's final review reads them, so bring them up to date with each repair. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
-4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first.
+4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --prs <PRs> --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first.
 
 ```markdown
 ## Changed interfaces

@@ -73,6 +73,7 @@ pub(super) mod review_engine_keeping_tests {
             run,
             prices: &PRICES,
             now: &|| AT.to_owned(),
+            admit: &|_, _| Ok(()),
         }
     }
 

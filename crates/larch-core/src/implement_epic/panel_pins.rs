@@ -66,6 +66,17 @@ pub enum Cli {
     Fable,
 }
 
+/// The three Claude names of protocol 2 are one CLI.
+impl From<VendorProgram> for Cli {
+    fn from(program: VendorProgram) -> Self {
+        match program {
+            VendorProgram::Codex => Self::Codex,
+            VendorProgram::Cursor => Self::Cursor,
+            VendorProgram::Claude => Self::Opus,
+        }
+    }
+}
+
 impl Cli {
     /// Every CLI, in probe order.
     pub const ALL: [Self; 5] = [

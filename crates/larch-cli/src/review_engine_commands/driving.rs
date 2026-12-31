@@ -78,7 +78,13 @@ pub struct Ledger<'a> {
     pub prices: &'a PriceTable,
     /// The time, `YYYY-MM-DDTHH:MM:SSZ`.
     pub now: &'a (dyn Fn() -> String + Sync),
+    /// Waits until the call may start, before anything of its launch is on
+    /// record. Its error means that nothing was launched.
+    pub admit: &'a Admit<'a>,
 }
+
+/// As [`Ledger::admit`]. Several calls ask at the same time.
+pub type Admit<'a> = dyn Fn(&CallId, &Launch) -> Result<(), String> + Sync + 'a;
 
 /// Why a reviewer can't be called, as the session's probe found it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -175,7 +181,12 @@ pub fn drive<T>(
             },
         };
         match next {
-            Next::Launch(chosen) => kept.launch(work, (&id, &chosen), launch)?,
+            Next::Launch(chosen) => {
+                if let Err(why) = (work.ledger.admit)(&id, &chosen) {
+                    return Ok(Ended::NotLaunched(why));
+                }
+                kept.launch(work, (&id, &chosen), launch)?;
+            }
             Next::Uncertain(open) => {
                 let Some(reply) = reply(work.dir, &open)? else {
                     if work.lost != Some(&open) {

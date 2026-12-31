@@ -1385,6 +1385,7 @@ mod tests {
             "sort-existing.md",
             "search.md",
             "focus.md",
+            "generic.md",
         ] {
             let path = format!("skills/shared/review/{name}");
             assert_eq!(super::normalize_read_path(&json!(path), repo), Some(path));

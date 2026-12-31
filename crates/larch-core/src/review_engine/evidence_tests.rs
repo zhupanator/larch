@@ -50,6 +50,8 @@ mod by_reviewer_tests {
             .map(|(number, text)| Finding {
                 number,
                 title: format!("Finding {number}"),
+                at: format!("src/a.rs:{number}"),
+                older: None,
                 text: (*text).to_owned(),
             })
             .collect();
@@ -62,6 +64,7 @@ mod by_reviewer_tests {
             },
             brief: "1".to_owned(),
             revisions: Vec::new(),
+            read: Vec::new(),
             findings,
         }
     }

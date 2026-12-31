@@ -31,7 +31,9 @@ pub use ops::{
     RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest, SubmoduleRequest,
     TagMutationRequest, VersionRequest, WordDiffRequest, WorktreeRequest,
 };
-pub use repository::{GixRepository, SubmoduleCheckout, is_full_ref_name, unified_blob_diff};
+pub use repository::{
+    EntryKind, GixRepository, SubmoduleCheckout, is_full_ref_name, unified_blob_diff,
+};
 pub use validate::{
     GitConfigKey, GitFilePath, GitPath, GitRef, GitRefspec, GitRemote, GitToken, GitUrl,
     WorktreePath,

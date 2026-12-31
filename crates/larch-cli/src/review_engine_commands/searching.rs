@@ -1,0 +1,339 @@
+//! A round's searches (#9553): every finder at the same time, each in its own
+//! conversation, and the repository's rules that each of them reads.
+
+use super::{
+    covering::{Cover, Covered, cover},
+    driving::{Out, Work, counting},
+    keeping::{Keeper, restored},
+    sorting::{Launcher, at_once},
+};
+use crate::implement_epic_commands::review_cli::ReviewClone;
+use larch_adapters::{EntryKind, GixRepository};
+use larch_core::{
+    GitPath, ObjectId, RepositoryError, RepositoryRead as _, Revision as GitRevision,
+    balanced_fence_line_indices,
+    review_engine::{
+        call::{CallId, Duty},
+        conversation::{Launched, Missed, RunsOn},
+        evidence::{AnswerFile, Findings},
+        left::Gap,
+        panel::{Panel, Reviewer},
+        searching::{Material, Texts, read_answer},
+        subject::{Assignment, Party, Place, Revision},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+};
+
+/// What a round's finders are asked.
+pub struct Asked<'a> {
+    pub keeper: &'a Keeper<'a>,
+    pub place: &'a Place,
+    /// Each finder with what it is assigned.
+    pub finders: &'a [(Party, Assignment)],
+    pub material: &'a Material<'a>,
+    pub panel: &'a Panel,
+    /// What a reviewer runs on, or why it can't be called.
+    pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
+    /// As in [`Cover::takes_part`].
+    pub takes_part: &'a [Party],
+    /// As in [`Work::holds`].
+    pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
+    /// The launches to count as lost, as in [`Work::lost`].
+    pub lost: &'a [Launched],
+}
+
+/// How a round's searches ended. Only the first goes on to the judge. After the
+/// others the same command asks again only those that didn't answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Searched {
+    Done {
+        /// In the order of [`Asked::finders`].
+        answers: Vec<Findings>,
+        /// The proposers that are out.
+        gaps: Vec<Gap>,
+        /// Whose work a stand-in did, and why.
+        replaced: Vec<Missed>,
+    },
+    /// As [`Covered::NoReviewer`]: there is no review.
+    NoReviewer(Vec<Missed>),
+    SignedOut(Party),
+    Stopped,
+    NotLaunched(String),
+    Uncertain(Vec<Launched>),
+}
+
+/// Have every finder of the round search, all at the same time.
+///
+/// # Errors
+/// What [`cover`] and [`Keeper::answer`] refuse.
+pub fn search(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Searched, String> {
+    let ends = at_once(asked.finders, |finder| one(asked, finder, launch));
+    let (mut answers, mut gaps, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
+    let mut uncertain = Vec::new();
+    let mut halted = None;
+    for end in ends {
+        let other = match end? {
+            Covered::Answered { answer, instead_of } => {
+                answers.push(answer);
+                replaced.extend(instead_of);
+                continue;
+            }
+            Covered::Gap(gap) => {
+                gaps.push(gap);
+                continue;
+            }
+            Covered::Uncertain(open) => {
+                uncertain.push(*open);
+                continue;
+            }
+            Covered::NoReviewer(missed) => Searched::NoReviewer(missed),
+            Covered::SignedOut(party) => Searched::SignedOut(party),
+            Covered::Stopped => Searched::Stopped,
+            Covered::NotLaunched(why) => Searched::NotLaunched(why),
+        };
+        halted = halted.or(Some(other));
+    }
+    Ok(if !uncertain.is_empty() {
+        Searched::Uncertain(uncertain)
+    } else if let Some(halted) = halted {
+        halted
+    } else {
+        Searched::Done {
+            answers,
+            gaps,
+            replaced,
+        }
+    })
+}
+
+fn one(
+    asked: &Asked<'_>,
+    (finder, assignment): &(Party, Assignment),
+    launch: &Launcher<'_>,
+) -> Result<Covered<Findings>, String> {
+    let call = CallId {
+        place: asked.place.clone(),
+        reviewer: finder.clone(),
+        stands_for: None,
+        assignment: assignment.clone(),
+        duty: Duty::Search,
+        part: 1,
+        attempt: 1,
+    };
+    let dir = asked.keeper.conversation(finder, assignment);
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let before = before(asked, &call)?;
+    let revisions = asked.material.revisions;
+    let bound = serde_json::to_string_pretty(revisions).map_err(|error| error.to_string())?;
+    let texts = Texts::of(&call)?;
+    let version = texts.version();
+    let with = Cover {
+        dir: &dir,
+        panel: asked.panel,
+        runs_on: asked.runs_on,
+        takes_part: asked.takes_part,
+    };
+    cover(&call, &with, &mut |call, runs_on| {
+        let setup = &asked.panel.reviewer(&call.reviewer)?.setup;
+        let fits = |answer: &Findings| {
+            if answer.revisions == revisions {
+                Ok(())
+            } else {
+                Err(format!("{} searched other commits", answer.call))
+            }
+        };
+        counting(asked.lost, |lost| {
+            let work = Work {
+                dir: &dir,
+                call,
+                runs_on,
+                bound: &bound,
+                files: &|chosen, refused| texts.files(asked.material, chosen, refused),
+                read: &|reply| {
+                    let of = (&reply.of.call, setup, version.as_str());
+                    read_answer(of, revisions, before, &reply.answer)
+                },
+                lost,
+                holds: asked.holds,
+                restored: &|of| {
+                    let answer = restored::<Findings>(&dir, &of.call)?;
+                    answer.as_ref().map_or(Ok(()), fits)?;
+                    Ok(answer)
+                },
+            };
+            (asked.keeper).answer(&work, &fits, &mut |chosen, stage| {
+                launch(call, chosen, stage)
+            })
+        })
+    })
+}
+
+/// How many findings the role raised on its assignment in the rounds before,
+/// itself or by its stand-in.
+fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
+    let mut count = 0;
+    for round in 1..call.place.round {
+        let mut own = AnswerFile::of(call);
+        own.round = round;
+        let mut files = vec![own.clone()];
+        if let Some(substitute) = asked.panel.substitute(&call.reviewer) {
+            files.push(AnswerFile {
+                reviewer: Party::new(substitute.role.id)?,
+                stands_for: Some(call.reviewer.clone()),
+                ..own
+            });
+        }
+        for file in files {
+            let kept: Option<Findings> = asked.keeper.kept(&file)?;
+            count += kept.map_or(0, |it| it.findings.len());
+        }
+    }
+    u32::try_from(count).map_err(|error| error.to_string())
+}
+
+/// The names of the files that hold a repository's rules, at its top and in the
+/// directories of what changed.
+const RULE_FILES: [&str; 5] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "ARCHITECTURAL_INVARIANTS.md",
+    "ARCHITECTURAL_GUIDELINES.md",
+];
+
+/// The rule files that bind a change of the files `changed`, whole, as they
+/// stand at the base of `revision`: those of the top, those of each directory
+/// above a changed file, and those that one of them imports by a line
+/// `@<path>`. One that is a symlink stands under the name of the file it leads
+/// to. Those that lead to none there are named in one file of their own. An import
+/// that is no file of the repository is left out. A repository without any rule
+/// file gives none.
+///
+/// # Errors
+/// A commit or a file that can't be read, and a rule file that is no UTF-8.
+pub fn rule_files(
+    clone: &ReviewClone<'_>,
+    revision: &Revision,
+    changed: &BTreeSet<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let base = revision.base.as_str();
+    let failed =
+        |error: &dyn std::fmt::Display| format!("cannot read the rules at {base}: {error}");
+    let repository = clone.repository()?;
+    let commit = repository
+        .resolve_revision(&GitRevision::new(base))
+        .map_err(|error| failed(&error))?;
+    let mut directories = BTreeSet::from([""]);
+    for path in changed {
+        let ends = path.match_indices('/').map(|(at, _)| &path[..=at]);
+        directories.extend(ends);
+    }
+    let mut due: Vec<String> = (directories.iter())
+        .flat_map(|directory| RULE_FILES.map(|name| format!("{directory}{name}")))
+        .rev()
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut found = BTreeMap::new();
+    let mut gone = String::new();
+    while let Some(named) = due.pop() {
+        if !seen.insert(named.clone()) {
+            continue;
+        }
+        let path = match leads(&repository, &commit, &named).map_err(|error| failed(&error))? {
+            Led::File(path) => path,
+            Led::Nowhere => continue,
+            Led::Lost => {
+                let _ = writeln!(gone, "- `{named}`");
+                continue;
+            }
+        };
+        if path != named {
+            due.push(path);
+            continue;
+        }
+        let text = (repository.blob_at_commit(&commit, &GitPath::new(path.as_bytes())))
+            .map_err(|error| failed(&error))?
+            .ok_or_else(|| failed(&format!("{path} is gone")))?;
+        let text = String::from_utf8(text).map_err(|_| failed(&format!("{path} is no UTF-8")))?;
+        let directory = path.rfind('/').map_or("", |at| &path[..=at]);
+        due.extend(imports(&text).map(|import| format!("{directory}{import}")));
+        found.insert(path, text);
+    }
+    if !gone.is_empty() {
+        let text =
+            format!("These rule files lead by a symlink to no file of the repository:\n\n{gone}");
+        found.insert(LOST.to_owned(), text);
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// The name under which the rule files stand that a symlink loses.
+const LOST: &str = "symlinks-that-lead-nowhere.md";
+/// The most symlinks followed for one path, as an operating system has such a
+/// limit too.
+const LINKS: usize = 40;
+
+/// Where a path leads.
+enum Led {
+    File(String),
+    /// Nothing has that name, or no file has.
+    Nowhere,
+    /// A symlink on the way leads to no file of the repository.
+    Lost,
+}
+
+/// Where `path` leads at `commit`, part by part as an operating system goes: a
+/// `..` behind a symlink is the directory above the one it leads to.
+fn leads(
+    repository: &GixRepository,
+    commit: &ObjectId,
+    path: &str,
+) -> Result<Led, RepositoryError> {
+    let mut due: Vec<String> = path.split('/').rev().map(str::to_owned).collect();
+    let mut at: Vec<String> = Vec::new();
+    let mut links = 0;
+    while let Some(part) = due.pop() {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if at.pop().is_none() {
+                break;
+            }
+            continue;
+        }
+        at.push(part);
+        let path = at.join("/");
+        let name = GitPath::new(path.as_bytes());
+        match repository.entry_kind_at_commit(commit, &name)? {
+            Some(EntryKind::Directory) => {}
+            Some(EntryKind::File) if due.is_empty() => return Ok(Led::File(path)),
+            Some(EntryKind::Symlink) if links < LINKS => {
+                links += 1;
+                let to = repository.blob_at_commit(commit, &name)?;
+                let to = to.and_then(|to| String::from_utf8(to).ok());
+                let Some(to) = to.filter(|to| !to.starts_with('/')) else {
+                    break;
+                };
+                at.pop();
+                due.extend(to.split('/').rev().map(str::to_owned));
+            }
+            _ => break,
+        }
+    }
+    Ok(if links > 0 { Led::Lost } else { Led::Nowhere })
+}
+
+/// The paths that `text` imports, one a line. An example in a fence is none.
+fn imports(text: &str) -> impl Iterator<Item = &str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    (lines.into_iter().enumerate())
+        .filter(move |(at, _)| !fenced.contains(at))
+        .filter_map(|(_, line)| line.trim().strip_prefix('@'))
+        .filter(|path| !path.starts_with(['/', '~']) && !path.contains(char::is_whitespace))
+}

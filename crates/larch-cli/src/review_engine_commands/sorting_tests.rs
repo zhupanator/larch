@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod review_engine_sorting_tests {
     use super::super::{
-        driving::{Brought, Out},
-        sorting::{Asked, Sorted, Trees, sort},
+        driving::{Brought, CONVERSATION, Out},
+        sorting::{Asked, Restored, Sorted, Trees, begin, sort},
     };
     use larch_core::review_engine::{
         call::{CallId, Duty},
@@ -11,7 +11,7 @@ mod review_engine_sorting_tests {
         decision::Decision,
         panel::{Panel, Reviewer},
         record::write,
-        sorting::{Material, PART_TOKENS},
+        sorting::{Material, PART_TOKENS, Plan},
         subject::{Assignment, Commit, Digest, FindingRef, Party, Place, Revision, Unit},
     };
     use larch_test_support::{RunFolder, git};
@@ -84,6 +84,7 @@ mod review_engine_sorting_tests {
         calls: Mutex<Vec<String>>,
         out: Vec<(&'static str, Out)>,
         lost: Vec<Launched>,
+        restored: Option<(Plan, Option<Inventory>)>,
     }
 
     impl Round {
@@ -146,6 +147,7 @@ mod review_engine_sorting_tests {
                 calls: Mutex::default(),
                 out: Vec::new(),
                 lost: Vec::new(),
+                restored: None,
             }
         }
 
@@ -162,6 +164,26 @@ mod review_engine_sorting_tests {
         }
 
         fn sort(&self, says: &Says<'_>) -> Result<Sorted, String> {
+            self.with(|asked| {
+                sort(asked, &|call: &CallId, chosen: &Launch, stage: &Path| {
+                    let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+                    assert!(stage.join("issue.md").is_file());
+                    self.calls.lock().expect("calls").push(format!(
+                        "{} {} {}",
+                        call.reviewer,
+                        call.assignment,
+                        chosen.resume.as_deref().unwrap_or("new")
+                    ));
+                    Ok(says(call, &brief))
+                })
+            })
+        }
+
+        fn begun(&self) -> Result<Option<Plan>, String> {
+            self.with(begin)
+        }
+
+        fn with<T>(&self, go: impl FnOnce(&Asked<'_>) -> T) -> T {
             let root = self.folder.path();
             let panel = Panel::shipped().expect("panel");
             let runs_on = |one: &Reviewer| {
@@ -169,11 +191,7 @@ mod review_engine_sorting_tests {
                     return Err(out.clone());
                 }
                 Ok(RunsOn {
-                    setup: larch_core::review_engine::panel::Setup {
-                        cli: one.setup.cli,
-                        model: one.setup.model.clone(),
-                        effort: one.setup.effort.clone(),
-                    },
+                    setup: one.setup.clone(),
                     account: "own".to_owned(),
                 })
             };
@@ -192,18 +210,12 @@ mod review_engine_sorting_tests {
                 lines: &|name| Ok(usize::from(name == "src/a.rs")),
                 limit: self.limit,
                 lost: &self.lost,
+                restored: (self.restored.as_ref()).map(|(plan, sorted)| Restored {
+                    plan,
+                    sorted: sorted.as_ref(),
+                }),
             };
-            sort(&asked, &|call: &CallId, chosen: &Launch, stage: &Path| {
-                let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
-                assert!(stage.join("issue.md").is_file());
-                self.calls.lock().expect("calls").push(format!(
-                    "{} {} {}",
-                    call.reviewer,
-                    call.assignment,
-                    chosen.resume.as_deref().unwrap_or("new")
-                ));
-                Ok(says(call, &brief))
-            })
+            go(&asked)
         }
 
         fn done(&self, says: &Says<'_>) -> Inventory {
@@ -313,6 +325,73 @@ mod review_engine_sorting_tests {
         };
         fs::remove_dir_all(round.folder.path().join("sort-1-1")).expect("no answer");
         assert!(round.sort(&nobody).is_err(), "nothing shows the decision");
+    }
+
+    /// Another machine has the posted claims and conversations, but no reply. A
+    /// posted result stands, and an answer from before it is not asked for again.
+    #[test]
+    fn a_sorting_goes_on_where_the_replies_are_not() {
+        let round = Round::split(2);
+        let stopped = round.sort(&|_, brief| {
+            if ids(brief) == ["001"] {
+                all(brief, KEEP)
+            } else {
+                ends(Ran::Stopped)
+            }
+        });
+        assert_eq!(stopped, Ok(Sorted::Stopped));
+        let plan = round.begun().expect("begun").expect("a plan");
+        let mut there = Round::split(2);
+        for part in ["sort-1-1", "sort-1-2"] {
+            let to = there.folder.path().join(part);
+            fs::create_dir_all(&to).expect("directory");
+            let from = round.folder.path().join(part).join(CONVERSATION);
+            fs::copy(from, to.join(CONVERSATION)).expect("restored");
+        }
+        let why = there.sort(&nobody).expect_err("no plan");
+        assert!(why.contains("about which claims"), "{why}");
+        let mut whole = Round::child(2);
+        whole.folder = there.folder;
+        fs::remove_dir_all(whole.folder.path().join("sort-1-1")).expect("only the second");
+        assert!(whole.sort(&nobody).is_err(), "today's one part isn't its");
+        there.folder = whole.folder;
+        let first = there.folder.path().join("sort-1-1");
+        fs::create_dir_all(&first).expect("directory");
+        let from = round.folder.path().join("sort-1-1").join(CONVERSATION);
+        fs::copy(from, first.join(CONVERSATION)).expect("restored");
+        // The parts are those of the plan, whatever the limit is here.
+        there.limit = PART_TOKENS;
+        there.restored = Some((plan.clone(), None));
+        let sorted = there.done(&|call, brief| {
+            if call.duty == Duty::Join {
+                return says("none");
+            }
+            assert_eq!(ids(brief), ["002"], "the first part was answered");
+            all(brief, KEEP)
+        });
+        assert_eq!(unfiltered(&sorted), 1);
+
+        let back = |sorted: &Inventory| Some((plan.clone(), Some(sorted.clone())));
+        there.restored = back(&sorted);
+        assert_eq!(there.done(&nobody), sorted);
+        let mut third = Round::split(2);
+        third.restored = back(&third.inventory);
+        assert!(third.sort(&nobody).is_err(), "it isn't sorted");
+        assert!(!third.folder.path().join("round-1/claims.json").exists());
+        third.restored = back(&sorted);
+        assert_eq!(third.done(&nobody), sorted);
+        for count in [0, 1] {
+            let mut other = Round::split(count);
+            other.restored = back(&sorted);
+            let why = other.sort(&nobody).expect_err("other claims");
+            assert!(why.contains("other claims"), "{why}");
+            assert!(!other.folder.path().join("round-1/claims.json").exists());
+        }
+        let mut other = Round::split(2);
+        other.restored = back(&sorted);
+        other.material[0].1.push_str(" And more.");
+        let why = other.sort(&nobody).expect_err("another issue text");
+        assert!(why.contains("another judge, brief or material"), "{why}");
     }
 
     /// A second command finds the round taken, and changes nothing.

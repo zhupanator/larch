@@ -177,6 +177,19 @@ pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
     text
 }
 
+/// The lines of `answer` between its markers, whose first names the heads of
+/// `revisions`.
+pub(super) fn about<'a>(answer: &'a str, revisions: &[Revision]) -> Result<Vec<&'a str>, Fault> {
+    crate::implement_epic::panel_answer::no_key_mark(answer)?;
+    let lines = between_markers(answer).map_err(Fault::new)?;
+    let heads: Vec<Option<String>> = (revisions.iter())
+        .map(|it| Some(it.head.to_string()))
+        .collect();
+    let first = lines.first().copied().unwrap_or_default();
+    check_heads(first, &heads).map_err(Fault::new)?;
+    Ok(lines)
+}
+
 /// Read a checker's `answer` to `call`.
 ///
 /// # Errors
@@ -187,12 +200,7 @@ pub fn read_answer(
     revisions: &[Revision],
     answer: &str,
 ) -> Result<Checked, Fault> {
-    crate::implement_epic::panel_answer::no_key_mark(answer)?;
-    let lines = between_markers(answer).map_err(Fault::new)?;
-    let heads: Vec<Option<String>> = (revisions.iter())
-        .map(|it| Some(it.head.to_string()))
-        .collect();
-    check_heads(lines[0], &heads).map_err(Fault::new)?;
+    let lines = about(answer, revisions)?;
     let mut above = lines.iter().take_while(|line| !line.starts_with("## "));
     if above.any(|line| line.starts_with("unread:")) {
         return Err(Fault::new(

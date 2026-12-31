@@ -11,7 +11,7 @@ use super::{
     landing::{Accounted, Landing, LandingPr, Since},
     left::{Cause, Change, Left, Touched},
     record::{Record, RecordRef, write},
-    repairs::{Answer, Due, Push},
+    repairs::{Answer, Push},
     rounds::{History, Next, ROUNDS},
     settled::Settlement,
     subject::{Digest, Place, Revision},
@@ -26,6 +26,9 @@ pub struct Agreed {
     pub reviewed: Vec<Revision>,
     /// The last round's pushes, in order, which no reviewer has read.
     pub pushes: Vec<Push>,
+    /// Of each push, the failed jobs and conflicts it says it repaired that the
+    /// round didn't ask for: they came up after it.
+    pub outside: Vec<Vec<Cause>>,
     claims: Vec<RecordRef>,
     settlements: Vec<RecordRef>,
 }
@@ -86,15 +89,18 @@ impl Agreed {
         let read = last.claims.as_ref().ok_or("nobody reviewed anything")?;
         let round = read.place.round;
         let settled = history.due(round, last)?;
+        let mut outside = Vec::new();
         for (at, push) in last.repairs.iter().enumerate() {
-            for due in repaired(push) {
-                if matches!(due.cause, Cause::Item(_)) && (at > 0 || !settled.contains(due)) {
-                    return Err(format!(
-                        "{} is called repaired after round {round}, which didn't settle it so",
-                        due.cause
-                    ));
-                }
+            let fixed = (push.repairs.due.iter().zip(&push.repairs.answers))
+                .filter(|(_, answer)| matches!(answer, Answer::Fixed(_)))
+                .filter(|(due, _)| at > 0 || !settled.contains(due));
+            let own: Vec<Cause> = fixed.map(|(due, _)| due.cause.clone()).collect();
+            if let Some(item) = own.iter().find(|it| matches!(it, Cause::Item(_))) {
+                return Err(format!(
+                    "{item} is called repaired after round {round}, which didn't settle it so"
+                ));
             }
+            outside.push(own);
         }
         let claims = history.rounds.iter().filter_map(|it| it.claims.as_ref());
         let settlements = (history.rounds.iter()).filter_map(|it| it.settlement.as_ref());
@@ -102,6 +108,7 @@ impl Agreed {
             left: history.left()?,
             reviewed: read.revisions.clone(),
             pushes: last.repairs.clone(),
+            outside,
             claims: claims.map(named::<Inventory>).collect::<Result<_, _>>()?,
             settlements: settlements
                 .map(named::<Settlement>)
@@ -193,11 +200,4 @@ impl Agreed {
         landing.check()?;
         Ok(landing)
     }
-}
-
-/// What `push` says it repaired.
-pub fn repaired(push: &Push) -> impl Iterator<Item = &Due> {
-    (push.repairs.due.iter().zip(&push.repairs.answers))
-        .filter(|(_, answer)| matches!(answer, Answer::Fixed(_)))
-        .map(|(due, _)| due)
 }

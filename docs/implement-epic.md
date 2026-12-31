@@ -1944,6 +1944,20 @@ Inactive: no command reaches it before protocol 3 can be chosen (#9556). The cod
 - **Where it is.** The run's account posts it on the child's first PR, only while the PRs stand where the review ended. The command reads it back, and then names it in the note of the step's row: `review left <file>:<digest>[+<digest>…]`. So the epic's state says which file there has to be. A new session reads it by that name. A file that is missing, changed, cut or another step's is unreadable. It is never taken as `none`, and neither is a row that names no file.
 - **It ends in every case.** No dispute and no spent round becomes a question or a waiting row. An approval that the project demands and a missing login wait as before.
 
+### Protocol 3's landing gate
+
+Inactive: no command reaches it before protocol 3 can be chosen (#9557). The code is `gate` in `crates/larch-core/src/review_engine/` and `evidence_gate` in `crates/larch-cli/src/implement_epic_commands/`. It takes the place of [`reviewed`'s rules](#the-reviewed-gate) for an issue step, in the same calls: `record` before the agreement, `land`, `land --check` and `reviewed`. Protocol 2's gate stays as it is. Neither reads the other's evidence.
+
+- **What lands** is the head that an independent reviewer read last, with every later change accounted for. The gate reads the [records of the rounds](#protocol-3s-rounds-and-what-they-leave) and concludes from them alone that the review ended. A claim that nobody sorted, settled or repaired, a decision on other commits, a repair that a check still has to read, and a record that is missing or damaged each block, by name.
+- **A change after the last reading** is one of three. It was checked in a later round. It is the same change on a newer commit of the target, which is proven again on the complete trees, as `checks same` does. Or it is a last repair, for which no round was left.
+- **A last repair** opens the gate only by what larch finds itself. It fetches the PR's commits, makes the change between the two full heads again and compares it with the record, with its paths and its digest. The round settled the defect or found it not repaired. A failed job is in a `red-<n>.json` of that PR at the head that the review left, or at one that makes the same change. A failed check is in the step's own records, on such a commit without any change beside it. A conflict is one that git finds with that commit of the target. The same is asked when the author's answers are kept, so an invented cause is refused before it is on record.
+- **What the review left** has to be on the PR, as the step's row names it, and to be what the records give. Comments that can't be read block.
+- **Anything else blocks**, with the two heads and the paths, and with what is permitted: `round <n> checks it` where something failed at the reviewed head and a round is left, a last repair where none is left, and else that it is taken back. The gate says which one from its evidence. Nobody gives it a round's number.
+- **A block goes to the step's owner.** The step goes back to `review`, and the owner's next request names a file with the reason. No person is asked. Only an approval that the forge misses waits for one.
+- **A head that moves while it lands** passes the same gate again before it merges.
+- **The evidence** is kept as `review-landing.json` in the step directory: the last round, its claims and settlements, what was left, and for each PR the head read last, the head that lands, and every change between them with the reason why it may land.
+- **CI, approvals, `blocked_by` and `merge_after`** are not in it, since they can change until the merge. The landing reads them then, on the head that lands, as [for protocol 2](#6-landing-and-lifts). It doesn't matter whether CI ended before the review or after it. A red head that the review read lands once its last repair is green.
+
 ## 5. The panel and review
 
 ### Reviewers

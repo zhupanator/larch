@@ -34,14 +34,17 @@ use larch_core::{
         timeline::is_full_sha,
     },
     review_engine::{
-        gate::{Agreed, Permitted, repaired},
+        gate::{Agreed, Permitted},
         left::{Cause, Touched},
         record::Record as _,
         remainder::remainder,
         subject::{Commit, Digest, Place, Revision, Unit},
     },
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The evidence for the landing, in the step directory.
 const EVIDENCE: &str = "review-landing.json";
@@ -269,7 +272,7 @@ impl Judge<'_> {
     /// something that larch saw fail.
     fn pushes(&self, opened: &Opened<'_>) -> Result<Result<(), String>, String> {
         let mut before = &self.agreed.reviewed;
-        for push in &self.agreed.pushes {
+        for (push, outside) in self.agreed.pushes.iter().zip(&self.agreed.outside) {
             let now = &push.repairs.revisions;
             let changed: Vec<&Touched> = push.changes.iter().filter(|it| !it.equivalent).collect();
             for change in &changed {
@@ -277,11 +280,11 @@ impl Judge<'_> {
                     return Ok(Err(why));
                 }
             }
-            for due in repaired(push).filter(|_| !changed.is_empty()) {
+            for cause in outside.iter().filter(|_| !changed.is_empty()) {
                 let mut seen = false;
                 for (pr, commits) in opened {
                     if let Some(from) = before.iter().find(|it| it.of == *pr) {
-                        seen = seen || failed_before(self.dir, &**commits, &due.cause, from)?;
+                        seen = seen || failed_before(self.dir, &**commits, cause, from)?;
                     }
                 }
                 if !seen {
@@ -289,7 +292,7 @@ impl Judge<'_> {
                     let paths: Vec<&str> = paths.map(String::as_str).collect();
                     return Ok(Err(format!(
                         "{}, so nothing accounts for the last repair that changed {}",
-                        unseen(&due.cause),
+                        unseen(cause),
                         paths.join(", ")
                     )));
                 }
@@ -481,7 +484,7 @@ fn failed_checks(dir: &Path) -> Result<Vec<(String, String)>, String> {
 pub fn hold_to_failure(
     dir: &Path,
     clone: &Path,
-    causes: &[&Cause],
+    causes: &[Cause],
     (before, now): (&[Revision], &[Revision]),
 ) -> Result<(), String> {
     in_git(|| {
@@ -538,7 +541,8 @@ fn in_git<T: Send>(work: impl FnOnce() -> Result<T, String> + Send) -> Result<T,
 }
 
 /// Opens the commits of a PR.
-pub(super) type OpenCommits = fn(&ObjectSource) -> Result<Box<dyn Commits>, String>;
+pub(super) type OpenCommits =
+    Arc<dyn Fn(&ObjectSource) -> Result<Box<dyn Commits>, String> + Send + Sync>;
 
 /// The commits of the PR that `source` is of, fetched from its project.
 fn fetched(source: &ObjectSource) -> Result<Box<dyn Commits>, String> {
@@ -553,19 +557,19 @@ fn fetched(source: &ObjectSource) -> Result<Box<dyn Commits>, String> {
 
 #[cfg(not(test))]
 fn opener() -> OpenCommits {
-    fetched
+    Arc::new(fetched)
 }
 
 #[cfg(test)]
 fn opener() -> OpenCommits {
-    TEST_COMMITS.get().unwrap_or(fetched)
+    TEST_COMMITS.with_borrow(|own| own.clone().unwrap_or_else(|| Arc::new(fetched)))
 }
 
 #[cfg(test)]
 thread_local! {
     /// What a test's PRs have for commits.
-    pub(super) static TEST_COMMITS: std::cell::Cell<Option<OpenCommits>> =
-        const { std::cell::Cell::new(None) };
+    pub(super) static TEST_COMMITS: std::cell::RefCell<Option<OpenCommits>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// [`Commits`] in a clone: the owner's, or a bare one that fetches a commit it

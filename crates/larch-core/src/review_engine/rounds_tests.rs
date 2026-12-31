@@ -211,7 +211,6 @@ pub mod review_engine_rounds_tests {
                 stands_for: None,
                 claims: name(&claims),
                 shown: Vec::new(),
-                calls: Vec::new(),
                 items: (kept.iter())
                     .map(|claim| Position {
                         item: id(claim),

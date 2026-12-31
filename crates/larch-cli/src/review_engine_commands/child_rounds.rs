@@ -17,8 +17,8 @@ use crate::{
 use larch_core::review_engine::{
     checked::Checked,
     claims::Inventory,
-    gate::repaired,
-    left::{Cause, Change, Gaps, Left, Touched},
+    gate::Agreed,
+    left::{Change, Gaps, Left, Touched},
     material::Origin,
     position::Positions,
     record::{Fault, RecordRef, read_at, write},
@@ -246,14 +246,15 @@ pub async fn keep_repairs(
         repairs: repairs.clone(),
         changes,
     };
-    if place.round == ROUNDS && push.needs_check() {
-        // Nobody checks it, so what it repairs has to be on record.
-        let causes: Vec<&Cause> = repaired(&push).map(|due| &due.cause).collect();
-        hold_to_failure(dir, clone.dir(), &causes, (&before, &repairs.revisions))?;
-    }
     last.repairs.push(push.clone());
     let number = last.repairs.len();
     child.history(|history| history.next(&[]))?;
+    if place.round == ROUNDS && push.needs_check() {
+        // Nobody checks it, so what it repairs has to be on record.
+        let agreed = child.history(Agreed::of)?;
+        let causes = agreed.outside.last().map_or(&[][..], Vec::as_slice);
+        hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
+    }
     save(&own, &repairs_file(number), &push)
 }
 

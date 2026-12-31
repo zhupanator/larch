@@ -17,7 +17,7 @@ use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     LIFECYCLE_CONTEXT_BASENAME, LIFECYCLE_SCHEMA_VERSION, LifecycleContext, LifecycleError,
     LifecycleOutcome, ManifestDocument, ManifestUpdate, ManifestV2Seed, ObjectStore,
-    ObjectStoreError, RunLogLayout, RunLogLock, RunLogSlug, RunLogStorageMode,
+    ObjectStoreError, RedactionResult, RunLogLayout, RunLogLock, RunLogSlug, RunLogStorageMode,
     RunLogStorageResolution, ToolRepositoryStorage, UNIVERSAL_EXECUTION_ISSUES,
     UNIVERSAL_FINAL_REPORT, UNIVERSAL_SESSION_TRANSCRIPT, read_optional_bytes, redact,
     validate_run_log_slug,
@@ -1780,28 +1780,49 @@ enum Unreadable {
     Refuse,
 }
 
+/// The text of a file to scrub, what redaction makes of it, and the file's
+/// metadata; `None` for a file to leave alone.
+fn read_to_scrub(
+    path: &Path,
+    unreadable: Unreadable,
+) -> Result<Option<(String, RedactionResult, fs::Metadata)>, LifecycleError> {
+    let (bytes, metadata) = match read_stable_regular_file(path) {
+        Ok(read) => read,
+        Err(_) if unreadable == Unreadable::Skip => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (text, is_exact) = match String::from_utf8(bytes) {
+        Ok(text) => (text, true),
+        // One invalid byte must not hide the secrets around it.
+        Err(error) => (
+            String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            false,
+        ),
+    };
+    let result = redact(&text);
+    // A file with nothing to redact keeps its exact bytes.
+    let is_left = !is_exact && result.text() == text;
+    Ok((!is_left).then_some((text, result, metadata)))
+}
+
 fn scrub_tree(root: &Path, unreadable: Unreadable) -> Result<(u64, u64), LifecycleError> {
     let mut violations = 0_u64;
     let mut files_scrubbed = 0_u64;
     for path in tree_files(root)? {
-        let (bytes, metadata) = match read_stable_regular_file(&path) {
-            Ok(read) => read,
-            Err(_) if unreadable == Unreadable::Skip => continue,
-            Err(error) => return Err(error),
+        let Some(read) = read_to_scrub(&path, unreadable)? else {
+            continue;
         };
-        let original = match String::from_utf8(bytes) {
-            Ok(text) => text,
-            // One invalid byte must not hide the secrets around it. A file with
-            // nothing to redact keeps its exact bytes.
-            Err(error) => {
-                let text = String::from_utf8_lossy(error.as_bytes()).into_owned();
-                if redact(&text).text() == text {
-                    continue;
-                }
-                text
-            }
+        // Another process may append to a log of a live tree. So a file to
+        // change is read again with the log's lock, held until it is written.
+        let (_lock, read) = if unreadable == Unreadable::Skip && read.1.text() != read.0 {
+            let lock = RunLogLock::acquire(&path).map_err(LifecycleError::new)?;
+            (Some(lock), read_to_scrub(&path, Unreadable::Refuse)?)
+        } else {
+            (None, Some(read))
         };
-        let result = redact(&original);
+        let Some((original, result, metadata)) = read else {
+            continue;
+        };
         let discovered = u64::try_from(result.findings().values().sum::<usize>())
             .map_err(|_| LifecycleError::new("secret scrub violation count overflowed"))?;
         violations = violations

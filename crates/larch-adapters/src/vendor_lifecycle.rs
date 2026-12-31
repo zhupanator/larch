@@ -171,8 +171,9 @@ struct OwnedLock {
 impl OwnedLock {
     fn remove(&self) -> Result<(), StartupLockError> {
         match lock_time(&self.path) {
-            Ok(made) if made != self.made => Ok(()),
-            _ => remove_lock(&self.path),
+            Ok(made) if made == self.made => remove_lock(&self.path),
+            Ok(_) => Ok(()),
+            Err(error) => absent_is_success(Err(error)).map_err(Into::into),
         }
     }
 }

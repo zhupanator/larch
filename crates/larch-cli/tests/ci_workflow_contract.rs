@@ -2552,6 +2552,10 @@ fn a_push_to_main_runs_all_tests() {
             assert!(keys.len() == 2 || keys[2..] == ["threads-required"], "{keys:?}");
         }
     }
+    // The first value that fits a test counts, so the higher priority stands first.
+    let rows = profiles["default"]["overrides"].as_array().expect("overrides");
+    let order = rows.iter().map(|row| row["priority"].as_integer());
+    assert!(order.is_sorted_by(|one, next| one >= next));
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));

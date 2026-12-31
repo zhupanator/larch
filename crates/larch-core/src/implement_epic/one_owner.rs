@@ -95,12 +95,13 @@ pub fn join(due: &mut Vec<Due>, more: Vec<Due>) {
     }
 }
 
-/// Whether `due` still counts for a step whose PRs are at `heads`: a red of
-/// another head is history, and the run of the new head tells what is left.
+/// Whether `due` still counts for a step whose PRs are at `heads`: a red or a
+/// conflict of another head is history, and the new head's own tells what is left.
 #[must_use]
 pub fn still_counts(due: &Due, heads: &[String]) -> bool {
-    let head = due.head.as_ref().filter(|_| due.cause == Cause::Red);
-    head.is_none_or(|head| heads.is_empty() || heads.contains(head))
+    due.head
+        .as_ref()
+        .is_none_or(|head| heads.is_empty() || heads.contains(head))
 }
 
 /// The name of the file that holds something due, `number` its own: free, or

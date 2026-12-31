@@ -76,15 +76,14 @@ pub fn record(args: &RecordArgs) -> Verb {
     let handed_back = match open.filter(|_| own_requests) {
         // Its owner has had other turns since its brief, each with a hand-back.
         Some(open) => {
-            let answered = back(&run, &dir, &open)? != Back::Nothing;
-            if !answered && mtime(reply_path) < open.given {
+            if mtime(reply_path) < open.given {
                 return Err(format!(
                     "{} was written before {} was given, and is no answer to it: nothing was changed",
                     reply_path.display(),
                     open.name()
                 ));
             }
-            answered
+            back(&run, &dir, &open)? != Back::Nothing
         }
         None => modified(&file).is_some_and(|written| written > brief),
     };

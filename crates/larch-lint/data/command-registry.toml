@@ -7650,7 +7650,7 @@ rust = ["rebalance-tests run"]
 [[callers]]
 path = ".claude/skills/release/SKILL.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "merge wait", "pr create", "release build-assets", "release clean-up", "release cut", "release ensure-policy", "release finish", "release install-local", "release merge-candidate", "release open-pr", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release redact-notes", "release restart-state", "release set-version", "release stage", "release stage-candidate", "release start-assets", "session local-cleanup"]
+rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "merge wait", "pr create", "release build-assets", "release clean-up", "release cut", "release ensure-policy", "release finish", "release install-local", "release mac-tests", "release merge-candidate", "release open-pr", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release redact-notes", "release restart-state", "release set-version", "release stage", "release stage-candidate", "release start-assets", "session local-cleanup"]
 
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"

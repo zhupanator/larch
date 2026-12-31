@@ -143,6 +143,7 @@ crates/larch-cli/src/pr_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/push_network.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/push_rebase.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_common.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/release_mac_tests.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_plugin_runtime.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_prepare.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_publish.rs	gix-read	#7671	typed-read

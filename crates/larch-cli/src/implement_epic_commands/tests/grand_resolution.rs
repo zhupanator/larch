@@ -153,7 +153,7 @@ mod grand_resolution_tests {
             let (known, state) = (BTreeMap::new(), durable(run).expect("the state"));
             let forge = &*epic.world.forge;
             let written = block_on(composed(forge, run, state, "", (false, None), &known));
-            let (body, _, _) = written.expect("a body");
+            let body = written.expect("a body").body;
             forge.add_issue(n.epic, "the epic", &body);
             let snapshot = freeze(&epic_snapshot::folder(run), &n);
             Self {

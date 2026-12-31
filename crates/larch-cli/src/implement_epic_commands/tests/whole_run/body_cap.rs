@@ -143,6 +143,8 @@ fn drained_session(
 pub fn body_cap(kind: ForgeKind) -> Harness {
     let harness = Harness::new(kind);
     let n = names(kind);
+    // Everyone reads its files, so the epic shows each step in full.
+    harness.world.forge.add_project(n.app);
     let table = worst_table(&n);
     for number in 2..=101 {
         harness.child(n.app, number);

@@ -287,6 +287,7 @@ mod accounts_tests {
                     (ACTION, "confirm" | "start" | "wake" | "stop")
                     | ("session", "host" | "judgment" | "wait")
                     | ("owner" | "driver", "repair" | "position" | "judgment")
+                    | ("red-main agent", "repair")
                     // A look of an agent that nobody can wake.
                     | ("owner's wait", "wait") => {}
                     _ => panic!("woken for {line}"),

@@ -19,7 +19,7 @@ use super::{
         one_line, optional, parse_rows_by_name, project_of, reference_step, render_rows,
     },
     timeline::is_full_sha,
-    unreviewed,
+    unreviewed, withheld_words,
 };
 use crate::{hex_lower, redact_issue_description_outbound};
 use sha2::{Digest as _, Sha256};
@@ -824,11 +824,64 @@ impl Landed {
         }
     }
 
+    /// Call the branch `from` of `project` `to` in each table. Of two targets
+    /// that are one then, the one recorded first stays with what came later
+    /// there: the next look finds the rest again.
+    pub fn rename_branch(&mut self, project: &str, from: &str, to: &str) {
+        let at = |branch: &str| {
+            let is = |it: &Target| it.project == project && it.branch == branch;
+            self.targets.iter().position(is)
+        };
+        if let (Some(one), Some(other)) = (at(from), at(to))
+            && one != other
+        {
+            let twice = if one < other { to } else { from };
+            self.targets.remove(one.max(other));
+            self.later
+                .retain(|it| it.project != project || it.branch != twice);
+        }
+        let targets = self.targets.iter_mut();
+        let landings = self.landings.iter_mut();
+        let later = self.later.iter_mut();
+        let branches = targets
+            .map(|it| (it.project.clone(), &mut it.branch))
+            .chain(landings.map(|it| (it.project().to_owned(), &mut it.branch)))
+            .chain(later.map(|it| (it.project.clone(), &mut it.branch)));
+        for (_, branch) in branches.filter(|(of, branch)| of == project && *branch == from) {
+            to.clone_into(branch);
+        }
+    }
+
+    /// Give the withheld branches their names where `other`, a record of the
+    /// same epic, has them: by a landing on them, or by where they stood.
+    pub fn name_by(&mut self, other: &Self) {
+        for (project, withheld) in withheld_words::branches(self) {
+            let landed = self.landings.iter().filter(|it| it.branch == withheld);
+            let landed = landed
+                .filter(|it| it.project() == project)
+                .filter_map(|it| other.get(&it.pr).map(|it| &it.branch));
+            let started = self.targets.iter().filter(|it| it.branch == withheld);
+            let started = started.filter(|it| it.project == project).flat_map(|own| {
+                let same = |it: &&Target| (&it.project, &it.start) == (&own.project, &own.start);
+                other.targets.iter().filter(same).map(|it| &it.branch)
+            });
+            let name = landed
+                .chain(started)
+                .find(|name| !matches!(name.as_str(), "" | "-") && !withheld_words::is_branch(name))
+                .cloned();
+            if let Some(name) = name {
+                self.rename_branch(&project, &withheld, &name);
+            }
+        }
+    }
+
     /// Take over from `other`, the record of an earlier run of the same epic,
     /// the rows that this one lacks: a run can end before it is kept. Where it
     /// brings a landing it looked at the branch last, so what came later there
     /// is taken from it too.
-    pub fn adopt(&mut self, other: Self) {
+    pub fn adopt(&mut self, mut other: Self) {
+        self.name_by(&other);
+        other.name_by(self);
         let key = |target: &Target| (target.project.clone(), target.branch.clone());
         let mut newer = BTreeSet::new();
         for landing in other.landings {
@@ -937,6 +990,12 @@ impl Landed {
     /// Keep `now`, or what it tells of the landing that is on record: a line
     /// for what differs.
     fn put(&mut self, now: Landing) -> Option<String> {
+        if let Some(withheld) = (self.get(&now.pr).map(|kept| kept.branch.clone()))
+            .filter(|branch| withheld_words::is_branch(branch))
+            && !matches!(now.branch.as_str(), "" | "-")
+        {
+            self.rename_branch(now.project(), &withheld, &now.branch);
+        }
         let Some(kept) = self.landings.iter_mut().find(|kept| kept.pr == now.pr) else {
             self.landings.push(now);
             return None;

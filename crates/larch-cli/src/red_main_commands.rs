@@ -7,7 +7,10 @@ use crate::{
     blocker_commands::resolve_repo_for,
     github_service::{ServiceFailure, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
-    implement_epic_commands::{binding::lift_watch, bindings::larch_state_dir},
+    implement_epic_commands::{
+        binding::lift_watch,
+        bindings::{self, larch_state_dir},
+    },
 };
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
@@ -17,7 +20,8 @@ use larch_adapters::{
     gitlab::{GitLabRepair, GitLabRunForge, claim_ref::CLAIMS},
 };
 use larch_core::{
-    ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost, RecordedProcessIdentity,
+    ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost,
+    RecordedProcessIdentity,
     gitlab::GitLabLifecycleConfig,
     implement_epic::forge::Failure,
     private_atomic_write, read_live_process_identity,
@@ -30,7 +34,6 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
-    env,
     fmt::Write as _,
     fs,
     os::unix::fs::DirBuilderExt as _,
@@ -147,6 +150,15 @@ fn wait(
 /// # Errors
 /// Why nothing is known.
 pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
+    #[cfg(test)]
+    if let Some(answers) = TEST_ENTER.with_borrow(Clone::clone) {
+        let place = Place {
+            project: project.to_owned(),
+            gitlab: None,
+        };
+        let (_, token) = Sessions::open(&place)?;
+        return Ok(answers(project, &token));
+    }
     let gitlab = is_gitlab.then(|| {
         current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
     });
@@ -169,6 +181,16 @@ pub fn issues(entered: &Entered) -> Vec<String> {
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     let place = Place::of(arguments.repo.as_deref())?;
     enter_at(&place, arguments.skill, arguments.may_merge)
+}
+
+/// What a test has the forge answer about a project's default branch to the session
+/// with a token.
+#[cfg(test)]
+pub type TestEnter = std::rc::Rc<dyn Fn(&str, &str) -> Entered>;
+
+#[cfg(test)]
+thread_local! {
+    pub static TEST_ENTER: std::cell::RefCell<Option<TestEnter>> = const { std::cell::RefCell::new(None) };
 }
 
 fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Entered, String> {
@@ -286,6 +308,37 @@ impl Place {
     }
 }
 
+/// The process of the session that this command runs for: the one that its call names,
+/// or else the one that Claude Code names to every command of a session.
+///
+/// # Errors
+/// Neither names a live process.
+pub fn session_process() -> Result<RecordedProcessIdentity, String> {
+    #[cfg(not(test))]
+    let host = SystemProcessIdentityHost::new();
+    // A test starts no `ps`: its sessions have these two processes.
+    #[cfg(test)]
+    let host = {
+        use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
+        let live = [FAKE_DAEMON_PID, FAKE_CHILD_PID].map(|pid| (pid, FakeProcess::Live));
+        FakeProcessHost::new(&live)
+    };
+    [ENV_LARCH_CLAUDE_PID, ENV_CLAUDE_PID]
+        .into_iter()
+        .filter_map(bindings::env)
+        .find_map(|pid| live(&host, &pid))
+        .ok_or_else(|| {
+            format!(
+                "neither {ENV_LARCH_CLAUDE_PID} nor {ENV_CLAUDE_PID} names the session's process"
+            )
+        })
+}
+
+fn live(host: &dyn ProcessIdentityHost, pid: &str) -> Option<RecordedProcessIdentity> {
+    let pid = pid.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+    read_live_process_identity(host, pid, "")
+}
+
 /// The sessions of this machine that asked about one repository. Each has a
 /// file with its process, named by its token.
 struct Sessions {
@@ -301,21 +354,13 @@ impl Sessions {
                 .join("red-main")
                 .join(short_hash(&place.project.to_ascii_lowercase())),
         };
-        let host = SystemProcessIdentityHost::new();
-        let pid = env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default();
-        let token = sessions.start(&host, &pid)?;
+        let token = sessions.start(&session_process()?)?;
         Ok((sessions, token))
     }
 
-    /// Write down the session of process `pid`, and return its token. The same
+    /// Write down the session of `process`, and return its token. The same
     /// process always gets the same one.
-    fn start(&self, host: &dyn ProcessIdentityHost, pid: &str) -> Result<String, String> {
-        let process = pid
-            .parse::<i32>()
-            .ok()
-            .filter(|pid| *pid > 0)
-            .and_then(|pid| read_live_process_identity(host, pid, ""))
-            .ok_or_else(|| format!("{ENV_LARCH_CLAUDE_PID} names no process of a session"))?;
+    fn start(&self, process: &RecordedProcessIdentity) -> Result<String, String> {
         let born = process
             .birth_identity
             .as_ref()
@@ -326,7 +371,7 @@ impl Sessions {
             process.pid,
             self.directory.display()
         ));
-        let text = serde_json::to_string(&process).map_err(|error| error.to_string())?;
+        let text = serde_json::to_string(process).map_err(|error| error.to_string())?;
         self.write(&token, &text)?;
         Ok(token)
     }
@@ -380,7 +425,7 @@ fn make_private(directory: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sessions, answer, wait};
+    use super::{Sessions, answer, live, wait};
     use larch_core::red_main::{
         claim::{Seen, short_hash},
         enter::{Entered, Entry},
@@ -399,7 +444,10 @@ mod tests {
         let [own, other] = [FAKE_DAEMON_PID, FAKE_CHILD_PID];
         let both = &FakeProcessHost::new(&[(own, FakeProcess::Live), (other, FakeProcess::Live)]);
         let one = &FakeProcessHost::new(&[(own, FakeProcess::Live)]);
-        let start = |pid: i32| sessions.start(both, &pid.to_string()).expect("a token");
+        let start = |pid: i32| {
+            let process = live(both, &pid.to_string()).expect("live");
+            sessions.start(&process).expect("a token")
+        };
         let (token, ended) = (start(own), start(other));
         assert_eq!(start(own), token);
         assert_ne!(ended, token);
@@ -415,7 +463,7 @@ mod tests {
         assert!(file.exists());
         sessions.clean(one, None);
         assert!(!file.exists() && sessions.directory.join(token).exists());
-        assert!(sessions.start(one, "").is_err() && sessions.start(one, "0").is_err());
+        assert_eq!((live(one, ""), live(one, "0")), (None, None));
     }
 
     #[test]

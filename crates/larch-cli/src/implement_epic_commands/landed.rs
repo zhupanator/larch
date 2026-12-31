@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
     lift_carry::CarryGit as _,
     protocol,
     table::{StateTable, Step, StepKind, project_of},
+    withheld_words,
 };
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -67,6 +68,53 @@ pub(super) fn begin(
             }
         }
     }
+    run.write(LANDED, &landed.render())
+}
+
+/// Give the withheld branches of `landed` their names again, as the forge has
+/// them: a landing's is the one that its PR merged into, and one that nothing
+/// landed on is where a step starts, the project's default branch. One that
+/// can't be read now, or can't be that one, stays withheld.
+pub(super) async fn name_branches(forge: &dyn RunForge, landed: &mut Landed) {
+    for (project, withheld) in withheld_words::branches(landed) {
+        let own = landed.landings.iter();
+        let own = own.filter(|it| it.project() == project && it.branch == withheld);
+        let prs: Vec<String> = own.map(|landing| landing.pr.clone()).collect();
+        let mut name = None;
+        for pr in &prs {
+            if let Ok(change) = forge.read_change(pr).await {
+                name = Some(change.base);
+                break;
+            }
+        }
+        if prs.is_empty() {
+            let settings = forge.settings(&project).await.ok();
+            name = (settings.map(|settings| settings.default_branch))
+                .filter(|name| !withheld_words::PLAIN_BRANCHES.contains(&name.as_str()));
+        }
+        if let Some(name) = name {
+            landed.rename_branch(&project, &withheld, &name);
+        }
+    }
+}
+
+/// [`name_branches`] of the `run`'s record, where the forge could not tell them
+/// before.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) async fn name_again(forge: &dyn RunForge, run: &Run) -> Result<(), String> {
+    let Some(mut named) = of_run(run)? else {
+        return Ok(());
+    };
+    if withheld_words::branches(&named).is_empty() {
+        return Ok(());
+    }
+    name_branches(forge, &mut named).await;
+    let _lock = StateLock::take(run, LANDED)?;
+    let mut landed = read(run)?;
+    // Another command may have recorded one meanwhile: that is kept.
+    landed.name_by(&named);
     run.write(LANDED, &landed.render())
 }
 
@@ -256,6 +304,7 @@ pub(super) fn after(
 /// # Errors
 /// A run file that can't be read or written.
 pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
+    name_again(forge, run).await?;
     let Some(landed) = of_run(run)? else {
         return Ok(Vec::new());
     };

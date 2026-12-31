@@ -1007,7 +1007,7 @@ mod repair_children_tests {
             let known = std::collections::BTreeMap::new();
             let forge = &*rounds.epic.world.forge;
             let written = block_on(composed(forge, run, state, "", (false, None), &known));
-            let (body, _, _) = written.expect("body");
+            let body = written.expect("body").body;
             assert!(body.contains("Repair C1-R1-F1"), "{body}");
             assert!(!body.contains("repair the pages"), "{body}");
         }

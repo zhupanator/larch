@@ -12,6 +12,7 @@ use super::super::{
     ops::{Effect, Op, RunLists, apply, remove},
     owed_check, protocol,
     table::{StateTable, Step, StepState, WaitingRow},
+    withheld_words::LIFT_WITHDRAWN,
 };
 use super::{
     Verdict, approval_row, record_lines, set_kept_fields, short::COUNTS, v2::OwnerHandbackV2,
@@ -328,7 +329,7 @@ pub fn approval(handback: &OwnerHandbackV2, since: &str) -> WaitingRow {
 /// lift keeps its approval row and asks no lift question.
 #[must_use]
 pub fn approval_line(pr: &str, why: &str) -> Option<String> {
-    (!why.starts_with("lift withdrawn:")).then(|| format!("approval {pr}"))
+    (!why.starts_with(LIFT_WITHDRAWN)).then(|| format!("approval {pr}"))
 }
 
 /// Once every move is made: `red_after` added, the CI check of each merged

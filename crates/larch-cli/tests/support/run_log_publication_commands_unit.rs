@@ -68,6 +68,7 @@ fn result_formatters_cover_success_and_failure_envelopes() {
         cache_dir: root.path().join("cache"),
         remote_status: RemotePublicationStatus::Created,
         cache_status: CachePublicationStatus::Promoted,
+        scrub_violations: 0,
     };
     assert!(publish_outcome(Ok(publication), 3).eq(&ExitCode::SUCCESS));
     assert!(publish_outcome(Err("failed".to_owned()), 3).eq(&ExitCode::FAILURE));

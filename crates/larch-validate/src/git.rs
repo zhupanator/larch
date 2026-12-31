@@ -172,16 +172,22 @@ impl<'a> Git<'a> {
         Ok(found.map(|(commit, _)| commit))
     }
 
-    /// How far main is ahead, and which of the crates `of` it has changed since. It asks the
-    /// remote for a short time only if there is more to fetch.
-    pub fn behind(&self, of: &BTreeSet<String>) -> Result<Option<String>, String> {
+    /// How far main is ahead, and which of the crates changed here it has changed since. It
+    /// asks the remote for a short time whether there is more to fetch.
+    pub fn behind(&self) -> Result<Option<String>, String> {
         let ahead = self.git(&["rev-list", "--count", &format!("HEAD..{MAIN}")])?;
         let changed = self.git(&["diff", "--name-only", &format!("HEAD...{MAIN}")])?;
-        let in_both: BTreeSet<&str> = changed
-            .lines()
-            .filter_map(|path| path.strip_prefix("crates/")?.split('/').next())
-            .filter(|name| of.contains(*name))
+        let krate = |path: &str| {
+            let (name, _) = path.strip_prefix("crates/")?.split_once('/')?;
+            Some(name.to_owned())
+        };
+        let of: BTreeSet<String> = self
+            .changed()?
+            .iter()
+            .filter_map(|path| krate(path))
             .collect();
+        let mut in_both: BTreeSet<String> = changed.lines().filter_map(krate).collect();
+        in_both.retain(|name| of.contains(name));
         let mut asks = self.step("git", &["ls-remote", REMOTE, "refs/heads/main"])?;
         asks.within = Some(Duration::from_secs(5));
         let known = self.id(MAIN)?;
@@ -201,7 +207,7 @@ impl<'a> Git<'a> {
                 "main is {ahead} commits ahead, in other crates{since}"
             )),
             (_, false) => {
-                let in_both: Vec<&str> = in_both.into_iter().collect();
+                let in_both: Vec<String> = in_both.into_iter().collect();
                 let in_both = in_both.join(" and ");
                 Some(format!(
                     "main is {ahead} commits ahead, in {in_both} too{since}. Merge main first: CI checks what comes of both"
@@ -505,20 +511,20 @@ mod tests {
 
     #[test]
     fn main_ahead_in_the_same_crate_asks_for_a_merge() {
-        let of = BTreeSet::from(["larch-cli".to_owned()]);
         let behind = |ahead: &'static str, path: &'static str, now: char| {
             let host = FakeHost::default();
             host.answers(move |line| {
                 let text = match line {
                     _ if line.starts_with("git rev-list") => ahead.to_owned(),
-                    _ if line.starts_with("git diff") => path.to_owned(),
+                    _ if line.contains(&format!("...{MAIN}")) => path.to_owned(),
+                    _ if line.starts_with("git diff") => "crates/larch-cli/b.rs".to_owned(),
                     _ if line.starts_with("git ls-remote") => format!("{}\tmain\n", id(now)),
                     _ => id('1'),
                 };
                 Some((Some(0), text))
             });
             Git::new(&host, Path::new("/clone"))
-                .behind(&of)
+                .behind()
                 .expect("an answer")
         };
         assert_eq!(behind("0", "", '1'), None);

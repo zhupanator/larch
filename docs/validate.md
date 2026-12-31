@@ -80,9 +80,8 @@ secrets.
   files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: one of this
   clone, one that a validation of any clone on this Mac has kept, or the shared one in
   `~/.cache/larch-validate/push/larch`, which the first push-check with the rules of main puts there.
-  If there is none, it builds larch after the tests, when the Mac has room. Else the
-  findings of one with other rules are advice, and without any larch it says that the rules
-  were not checked.
+  If there is none, it builds larch after the tests, when the Mac has room. Without room the
+  findings of one with other rules are advice, and the end says that the rules were not checked.
 - **Main**: how many commits main is ahead, and whether they change the same crates. Then
   merge main first, since CI checks what comes of both. This is no fault.
 - **Clippy** of the changed crates and all their tests. It goes on past a lint, so it also finds

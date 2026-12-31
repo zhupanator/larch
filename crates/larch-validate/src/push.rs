@@ -80,13 +80,11 @@ pub fn check(
             .is_some_and(compile::Plan::has_room_for_builds);
     let mut scanned = true;
     let mut faults = std::thread::scope(|scope| {
-        if let Some(plan) = &plan {
-            scope.spawn(|| {
-                if let Ok(Some(behind)) = Git::new(host, root).behind(&plan.affected) {
-                    tell(&behind);
-                }
-            });
-        }
+        scope.spawn(|| {
+            if let Ok(Some(behind)) = Git::new(host, root).behind() {
+                tell(&behind);
+            }
+        });
         let scan = (!builds).then(|| scope.spawn(|| policy(&parts, state)));
         let compile = scope.spawn(|| {
             let faults = plan.as_ref().map(|plan| compile::faults(&parts, plan));
@@ -130,7 +128,7 @@ pub fn check(
     compile::tidy(&parts);
     if !scanned {
         tell(
-            "\nlarch's own rules were NOT checked: no larch is built, or it had no result. CI checks them",
+            "\nlarch's own rules were NOT checked: no larch that has them gave a result. CI checks them",
         );
     }
     if faults.is_empty() {
@@ -335,17 +333,21 @@ fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Op
     }
     // A validation can have replaced it since it was chosen.
     let judges = chosen_as_same && same_rules(host, root, &from, &larch);
-    if judges {
+    // A shared one can be replaced meanwhile, so each clone gives only its own.
+    if judges && from == root {
         keep(host, root, state, &larch);
     }
-    if faults.is_empty() || judges {
+    if judges {
         return Some(faults);
+    }
+    if faults.is_empty() {
+        return None;
     }
     tell(&format!(
         "advice only, since this larch was built from other rules than this clone has: {}",
         faults.join("\n")
     ));
-    Some(Vec::new())
+    None
 }
 
 /// The files that make the rules.

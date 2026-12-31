@@ -50,7 +50,7 @@ const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.
 
 /// What a run compiles and tests, and its place on the Mac.
 pub struct Plan {
-    pub affected: BTreeSet<String>,
+    affected: BTreeSet<String>,
     own: BTreeSet<String>,
     /// What the test programs get, or nothing if there is room for Clippy alone.
     with: Option<Vec<String>>,

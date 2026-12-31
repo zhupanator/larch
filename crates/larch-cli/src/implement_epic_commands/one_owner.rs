@@ -15,7 +15,7 @@ use super::{
     named_step, read_file, read_optional_file,
     recovering::loop_of,
     session_requests::{back, count, last_request, requests_of},
-    steps::unanswered_fix_round,
+    steps::{at_current_heads, unanswered_fix_round},
     watching::mtime,
     write_atomic,
 };
@@ -23,7 +23,7 @@ use larch_adapters::remove_file_if_present;
 use larch_core::{
     implement_epic::{
         advance::evidence,
-        brief::{NextPhase, Phase, RoundWork},
+        brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
@@ -34,7 +34,7 @@ use larch_core::{
     },
     read_optional_text,
 };
-use std::{fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 pub(super) use larch_core::implement_epic::one_owner::join;
 
@@ -49,6 +49,10 @@ const WAITS: &str = "owner-waits";
 /// [`super::session_requests::count`]'s name for the waits of owners in their
 /// turns, apart from what they are woken for.
 const WAIT_OF: &str = "owner's wait";
+/// What held the step when it was last looked at.
+const HELD: &str = "held.md";
+/// The number of the request whose turn its owner has ended.
+const TURN_OVER: &str = "turn-over";
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
@@ -139,11 +143,49 @@ pub(super) fn take(dir: &Path, number: u32, heads: &[String]) -> Result<Vec<Due>
             moved => moved.map_err(|error| unread(&dir.join(name), &error))?,
         }
     }
+    taken(dir, number)
+}
+
+/// Everything that request `number` took, before it was given or since.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn taken(dir: &Path, number: u32) -> Result<Vec<Due>, String> {
     owed(dir)?
         .iter()
         .filter(|(_, by, _)| *by == Some(number))
         .map(|(_, _, name)| read_due(dir, name))
         .collect()
+}
+
+/// Keep what holds the step of the directory `dir`, one line each, for the
+/// request that its owner gets once nothing does.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn keep_held(dir: &Path, holds: &[String]) -> Result<(), String> {
+    let (path, text) = (dir.join(HELD), holds.join("\n") + "\n");
+    if holds.is_empty() || read_optional_file(&path)? == text {
+        return Ok(());
+    }
+    write_atomic(&path, &text)
+}
+
+/// That the step was held until now, by what: for request `number`, which
+/// takes the record.
+///
+/// # Errors
+/// Names a file that can't be moved.
+pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> {
+    let own = dir.join(format!("held-{number}.md"));
+    match fs::rename(dir.join(HELD), &own) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        moved => moved.map_err(|error| unread(&own, &error))?,
+    }
+    // A preparation that was cut off took it before.
+    Ok(own
+        .exists()
+        .then(|| Due::new(Cause::Unblocked, vec![own.display().to_string()])))
 }
 
 /// What the step's records say is due where nothing else does: the round its
@@ -180,12 +222,17 @@ pub(super) fn left_due(dir: &Path) -> Result<Option<Due>, String> {
 
 fn is_conflict(findings: &str) -> bool {
     Record::parse(findings).is_some_and(|record| record.target.is_some())
-        || findings.contains("blocking: a conflict with ")
+        || is_headed(findings, " blocking: a conflict with ")
 }
 
 fn is_red(findings: &str) -> bool {
+    is_headed(findings, " blocking: the job ")
+}
+
+/// Whether a finding is headed so: its text may quote anything.
+fn is_headed(findings: &str, what: &str) -> bool {
     let mut lines = findings.lines();
-    lines.any(|line| line.starts_with("## ") && line.contains(" blocking: the job "))
+    lines.any(|line| line.starts_with("## ") && line.contains(what))
 }
 
 /// [`Request::role`] of a step's owner.
@@ -274,6 +321,9 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             let text = read_file(file)?;
             evidence(&text).map_err(|why| unread(file, &why))?;
             write_atomic(&dir.join(ACCOUNT), &text)?;
+            if let Some(open) = open {
+                write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;
+            }
             ended = true;
         }
         if let Some(open) = open.filter(|_| !answered) {
@@ -306,6 +356,22 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
     }
 }
 
+/// Whether the owner of `request` has done all that its turn asks for, its
+/// hand-back written: it may still be at its account.
+pub(super) fn is_over(run: &Run, dir: &Path, request: &Request) -> Result<bool, String> {
+    let over = read_optional_file(&dir.join(TURN_OVER))?;
+    Ok(over.trim() == request.number.to_string() || waiting(run, dir).is_some())
+}
+
+/// The step `row` with its PRs at the heads that they have on the forge: an
+/// owner may have pushed past the recorded ones and got no further.
+///
+/// # Errors
+/// Names a PR that can't be read.
+pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<Step, String> {
+    at_current_heads(run, row, dir, Role::Owner, &BTreeMap::new())
+}
+
 /// Why an owner that waits in its turn has nothing more to wait for.
 fn over(run: &Run, step: &str, requests: &[Request]) -> Result<Option<String>, String> {
     let table = run.table()?;
@@ -319,23 +385,47 @@ fn over(run: &Run, step: &str, requests: &[Request]) -> Result<Option<String>, S
         return Ok(Some("the session ends".to_owned()));
     }
     let key = run.session().1;
-    let later = match loop_of(run) {
-        Some(dir) => ledger(&dir)?.last().is_some_and(|last| last.id != key),
-        None => false,
+    let last = match loop_of(run) {
+        Some(dir) => ledger(&dir)?.pop(),
+        None => None,
     };
-    Ok(later.then(|| "another session has the step".to_owned()))
+    Ok(last.and_then(|last| {
+        if last.id != key {
+            Some("another session has the step".to_owned())
+        } else {
+            (last.verdict != "-").then(|| "the session has ended".to_owned())
+        }
+    }))
 }
 
 /// The open request as its owner reads it, with everything that came since.
 fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request) -> Verb {
     let table = run.table()?;
     let row: &Step = named_step(&table, step)?;
+    let (now, unread) = match current(run, row, dir) {
+        Ok(now) => (now, None),
+        Err(why) => (row.clone(), Some(why)),
+    };
+    // Without the forge nothing says that a red is history.
+    let heads: &[String] = if unread.is_none() { &now.head } else { &[] };
     let mut due = open.due.clone();
-    join(&mut due, take(dir, open.number, &row.head)?);
+    join(&mut due, take(dir, open.number, heads)?);
     let mut lines = vec![format!("request {}", open.name())];
     lines.extend(due.iter().map(Due::line));
-    let heads = row.mr.iter().zip(&row.head);
-    lines.extend(heads.map(|(pr, head)| format!("pr {pr} {head}")));
+    let heads = now.mr.iter().zip(&now.head);
+    lines.extend(heads.map(|(pr, head)| {
+        let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);
+        match recorded.filter(|(_, recorded)| *recorded != head) {
+            Some((_, recorded)) => format!("pr {pr} {head}, pushed since {recorded}"),
+            None => format!("pr {pr} {head}"),
+        }
+    }));
+    if let Some(why) = unread {
+        let why = one_line(&why);
+        lines.push(format!(
+            "note the heads are the recorded ones, look at the PRs first: {why}"
+        ));
+    }
     // The run and the handle change with the session; the owner stays.
     lines.push(format!("run {}", run.dir.display()));
     lines.push(format!("step_dir {}", dir.display()));

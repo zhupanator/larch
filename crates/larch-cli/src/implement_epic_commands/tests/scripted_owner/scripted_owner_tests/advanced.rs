@@ -11,6 +11,8 @@ use crate::implement_epic_commands::{
     AdvanceArgs, Outcome, Run, Verb,
     advancing::{Ports, advance_at, refuse_owner},
     binding::Pace,
+    bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+    one_owner::left_due,
     tests::block_on,
     watching::watch_once,
 };
@@ -18,6 +20,7 @@ use larch_core::implement_epic::{
     advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
     ci::Conclusion,
     forge::{ChangeState, ForgeKind, Mergeability},
+    requests::Cause,
     settings::Settings,
 };
 use std::{
@@ -187,6 +190,31 @@ fn a_red_and_a_conflict_are_fixed(kind: ForgeKind) {
     advance(&owner);
     let said = handback(&owner, "next");
     assert!(said.starts_with("round 1 fix: "), "{said}");
+}
+
+/// #9829: the one owner reads which PR is in conflict, in which round. What a
+/// finding quotes is no cause.
+fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    set_test_var(TEST_NEWEST_PROTOCOL, "3");
+    owner.world.run.write("protocol", "3\n").expect("protocol");
+    (owner.world.forge.state().changes)
+        .get_mut(&owner.pr)
+        .expect("pr")
+        .mergeable = Mergeability::Conflict;
+    advance(&owner);
+    owner.s1("record", &[]);
+    let due = left_due(&owner.dir).expect("due").expect("a round");
+    let findings = owner.dir.join("findings-1.md").display().to_string();
+    assert_eq!((due.cause, due.evidence), (Cause::Conflict, vec![findings]));
+    let text = owner.read("findings-1.md");
+    assert!(text.contains(&format!("{}: the forge", owner.pr)), "{text}");
+
+    let quoted = "## 1. blocking: wrong\nIt says `## 1. blocking: a conflict with main`.\n";
+    owner.write("findings-1.md", quoted);
+    let due = left_due(&owner.dir).expect("due").expect("a round");
+    assert_eq!(due.cause, Cause::Repair);
 }
 
 /// Acceptance 3 and 7: nothing starts beside an owner, over a hand-back that
@@ -921,6 +949,7 @@ on_both! {
     infra_on_github infra_on_gitlab an_infrastructure_red_is_escalated;
     clean_on_github clean_on_gitlab a_clean_step_is_agreed;
     red_on_github red_on_gitlab a_red_and_a_conflict_are_fixed;
+    conflict_on_github conflict_on_gitlab a_conflict_reaches_the_one_owner;
 }
 
 on_github! {

@@ -16,7 +16,7 @@ pub(super) mod session_command_tests {
         checkpoint::start_run,
         dispatch,
         replying::modified,
-        session_command::{Ports, session_at},
+        session_command::{Ports, repairs_nothing, session_at},
         session_requests::{operation_of, reported, requests_of, save},
         steps,
     };
@@ -25,6 +25,7 @@ pub(super) mod session_command_tests {
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
         forge::ForgeKind,
         handback::recording::{RecordLine, digest, last_record},
+        operator_answers::ANSWERED_HEADER_60,
         requests::{How, owner_of},
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -300,6 +301,7 @@ pub(super) mod session_command_tests {
             self.after(&["--started", name, "--agent", id])
         }
 
+        /// The answer of `step`'s agent, its account after it.
         pub fn hand_back(&self, step: &str, verdict: &str, next: &str, pr: Option<(&str, &str)>) {
             let (pr, head) = pr.unwrap_or(("-", "-"));
             let done_by = if verdict == "already-done" { "x" } else { "-" };
@@ -312,6 +314,9 @@ pub(super) mod session_command_tests {
                 fs::write(&file, text).expect("answer");
                 self.after_given(step, &file);
             }
+            let requests = requests_of(&self.step_dir(step)).expect("requests");
+            let last = requests.last().map_or(0, |last| last.number);
+            fs::write(self.step_dir(step).join("turn-over"), last.to_string()).expect("over");
         }
 
         /// A hand-back of `step`, whose end the test wrote itself, as recorded.
@@ -383,7 +388,7 @@ pub(super) mod session_command_tests {
         }
 
         /// The operator's question holds `step`.
-        fn ask(&self, step: &str) {
+        pub fn ask(&self, step: &str) {
             let row = WaitingRow {
                 kind: WaitingKind::Question,
                 reference: "q1".to_owned(),
@@ -527,6 +532,7 @@ pub(super) mod session_command_tests {
         let start = Host::now();
         let pace = Pace::fake_then(start, move |now| {
             if now - start == 20 {
+                fs::write(file.with_file_name("turn-over"), "1").expect("over");
                 fs::write(&file, "step: a\nverdict: more\n").expect("handback");
             }
         });
@@ -970,36 +976,164 @@ pub(super) mod session_command_tests {
         assert_eq!(operation.expect("its own").key, host.run.session().1);
     }
 
+    /// A session on a project whose default branch is red, `a` of it and `b` of
+    /// another project.
+    fn red() -> (Host, String) {
+        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        let app = names(ForgeKind::GitHub).app;
+        let forge = &host.looped.world.forge;
+        forge.add_project("a/other");
+        forge.add_issue("a/other#3", "b", "A leaf.\n");
+        host.row("b", |step| step.issue = Some("a/other#3".to_owned()));
+        *host.first.borrow_mut() = vec![format!("red-main {app} mine {app}#90")];
+        (host, format!("red-main {app}"))
+    }
+
     /// The repair of a red default branch comes before its project's starts,
     /// once, and what follows waits for its end.
     #[test]
     fn a_red_default_branch_holds_its_projects_starts() {
-        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
-        let app = names(ForgeKind::GitHub).app;
-        host.looped.world.forge.add_project("a/other");
-        host.looped
-            .world
-            .forge
-            .add_issue("a/other#3", "b", "A leaf.\n");
-        host.row("b", |step| step.issue = Some("a/other#3".to_owned()));
-        let red = format!("red-main {app} mine {app}#90");
-        *host.first.borrow_mut() = vec![red];
+        let (host, repair) = red();
         let lines = host.call(&[]);
-        assert_eq!(lines[0], "action judge red-main", "{lines:?}");
+        assert_eq!(lines[0], "action start @red-main.1", "{lines:?}");
         assert!(
-            lines.contains(&format!("description red-main {app}")),
+            lines.contains(&format!("description {repair}")),
             "{lines:?}"
         );
-        host.agent("id-r", &format!("red-main {app}"), Says::Working);
-        assert_eq!(host.next(), "start b.1");
+        assert!(!lines.iter().any(|line| line.starts_with("model ")));
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
         assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
         // Green again, and its agent still works.
         host.first.borrow_mut().clear();
         assert_eq!(host.next(), "wait -");
-        host.agent("id-r", &format!("red-main {app}"), Says::Ended);
+        host.agent("id-r", &repair, Says::Ended);
         assert_eq!(host.next(), "start a.1");
-        *host.first.borrow_mut() = vec![format!("red-main {app} claimed -")];
+        *host.first.borrow_mut() = vec![format!("{repair} claimed -")];
+        let app = names(ForgeKind::GitHub).app;
         assert_eq!(host.started("a.1", "id-a", "a own"), format!("judge {app}"));
+        // The host's action, and the model that repairs.
+        let counts = reported(&host.run, String::new()).expect("counts");
+        assert!(counts.contains("host: 5 (start 3, wait 2)"), "{counts}");
+        let of_it = "Requests of the red-main agent: 1 (repair 1)";
+        assert!(counts.contains(of_it), "{counts}");
+    }
+
+    /// A repair whose call nothing shows is asked about, and never made twice.
+    #[test]
+    fn a_repair_that_nothing_shows_is_confirmed() {
+        let (host, repair) = red();
+        host.finish("b");
+        let before = Pace::fake(Host::now() - 2000);
+        let lines = host.call_at(&before, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action start @red-main.1");
+        assert_eq!([host.next(), host.next()], ["confirm @red-main.1"; 2]);
+        host.agent("id-r", &repair, Says::Quiet);
+        assert_eq!(host.next(), "wait -");
+        host.agent("id-r", &repair, Says::Ended);
+        // Red still: one more, and then no other.
+        assert_eq!(host.next(), "start @red-main.2");
+        let again = format!("{repair} 2");
+        assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
+        host.agent("id-r2", &again, Says::Ended);
+        assert_eq!(host.next(), "judge red-main");
+    }
+
+    /// Another run of the same session finds the repair that is at work.
+    #[test]
+    fn a_repair_of_another_run_of_the_session_is_the_only_one() {
+        let (host, repair) = red();
+        host.finish("b");
+        host.agent("id-r", &repair, Says::Working);
+        assert_eq!(host.next(), "wait -");
+        host.agent("id-r", &repair, Says::Ended);
+        assert_eq!(host.next(), "start @red-main.1");
+    }
+
+    /// A repair that can't be read may be at work: nothing starts beside it.
+    #[test]
+    fn a_repair_that_cannot_be_read_holds_every_start() {
+        let (host, repair) = red();
+        assert_eq!(host.next(), "start @red-main.1");
+        host.agent("id-r", &repair, Says::Working);
+        let file = host.run.dir.join("red-main/request-1.json");
+        fs::write(&file, "damaged\n").expect("damaged");
+        host.first.borrow_mut().clear();
+        assert_eq!([host.next(), host.next()], ["judge red-main"; 2]);
+    }
+
+    /// A repair that is no longer due gives way to its project's starts.
+    #[test]
+    fn a_repair_never_given_is_dropped_once_green() {
+        let (host, _) = red();
+        host.finish("b");
+        assert_eq!(host.next(), "start @red-main.1");
+        let dir = host.run.dir.join("red-main");
+        let mut cut = requests_of(&dir).expect("requests").remove(0);
+        cut.given = None;
+        save(&dir, &cut).expect("cut");
+        host.first.borrow_mut().clear();
+        assert_eq!(host.next(), "start a.1");
+        let ended = requests_of(&dir).expect("requests").remove(0).ended;
+        assert_eq!(ended.expect("ended").how, How::Withdrawn);
+    }
+
+    /// A start prepared before its project turned red leaves its slot.
+    #[test]
+    fn a_start_prepared_before_the_red_leaves_its_slot() {
+        let (host, repair) = red();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        let red = host.first.take();
+        assert_eq!(host.next(), "start a.1");
+        let dir = host.step_dir("a");
+        let mut cut = requests_of(&dir).expect("requests").remove(0);
+        cut.given = None;
+        save(&dir, &cut).expect("cut");
+        *host.first.borrow_mut() = red;
+        assert_eq!(host.next(), "start @red-main.1");
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
+        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
+    }
+
+    /// The project under repair leaves the only slot to the others.
+    #[test]
+    fn a_red_project_takes_no_slot() {
+        let (host, repair) = red();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        assert_eq!(host.next(), "start @red-main.1");
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
+    }
+
+    /// No repair begins once nothing new may, for it lands too.
+    #[test]
+    fn a_stopped_session_repairs_no_default_branch() {
+        for (file, end) in [
+            ("tripped", "end tripwire"),
+            ("approvals-left", "end blocked"),
+        ] {
+            let (host, _) = red();
+            host.run.write(file, "left it so\n").expect("stop");
+            assert!(repairs_nothing(&host.run).expect("protocol"));
+            assert_eq!(host.next(), end);
+            assert!(!host.run.dir.join("red-main").exists());
+        }
+    }
+
+    /// An answer that only words tie to a question leaves that question open,
+    /// and holds nothing else.
+    #[test]
+    fn an_unmatched_answer_stops_nobody_else() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        host.ask("b");
+        let row = "/an/earlier/run\tq1\t-\t-\t-\t-\tYes.\tMay it go on?";
+        let answers = host.looped.dir().join("answered.tsv");
+        fs::write(&answers, format!("{ANSWERED_HEADER_60}\n{row}\n")).expect("answered");
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "judge unmatched");
+        assert_eq!(host.next(), "wait -");
+        host.finish("a");
+        host.hand_back_read("a");
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "end operator");
     }
 
     /// A preparation cut off after the brief, before and after the step moved,
@@ -1129,6 +1263,7 @@ pub(super) mod session_command_tests {
             assert_eq!(host.next(), "start a.1");
             assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
             fs::write(host.step_dir("a").join("handback.md"), "no form\n").expect("handback");
+            fs::write(host.step_dir("a").join("turn-over"), "1").expect("over");
             assert_eq!(host.next(), "record a");
             verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
             // Its agent may still act.

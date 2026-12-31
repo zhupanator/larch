@@ -846,13 +846,25 @@ fn rows_to_own(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
 /// # Errors
 /// Names a run of no loop, or a loop or run file that can't be read.
 pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    // An owner that waits in its turn acts on nothing until it is asked.
+    let waits = one_owner::waiting(run, &run.dir.join("steps").join(step));
+    left_but(run, step, waits.map(|id| format!("agent-{id}")).as_deref())
+}
+
+/// What of `step` isn't proven to have ended, as [`may_act`], with an owner
+/// that waits in its turn: it takes the next request, also a successor's.
+///
+/// # Errors
+/// As [`may_act`].
+pub(super) fn not_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    left_but(run, step, None)
+}
+
+fn left_but(run: &Run, step: &str, waits: Option<&str>) -> Result<Vec<String>, String> {
     let dir = loop_of(run).ok_or("the run is no loop's")?;
     let rows = rows_to_own(run, &dir)?;
     let own = rows.len() - 1;
     let confirmed = settled(&dir)?;
-    // An owner that waits in its turn acts on nothing until it is asked.
-    let waits = one_owner::waiting(run, &run.dir.join("steps").join(step));
-    let waits = waits.map(|id| format!("agent-{id}"));
     let mut left = Vec::new();
     for (at, row) in rows.iter().enumerate() {
         let session = Broken::read(run, &dir, row)?;
@@ -867,7 +879,7 @@ pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
                 .into_iter()
                 .filter(|hold| hold.all_steps().iter().any(|name| name == step))
                 .filter(|hold| at != own || !hold.what.starts_with(&asking))
-                .filter(|hold| hold.kind != Kind::Running || waits.as_ref() != Some(&hold.who))
+                .filter(|hold| hold.kind != Kind::Running || waits != Some(hold.who.as_str()))
                 .filter(|hold| !confirmed.contains(&(hold.id.clone(), hold.who.clone())))
                 .map(|hold| format!("{} {}", hold.who, hold.what)),
         );

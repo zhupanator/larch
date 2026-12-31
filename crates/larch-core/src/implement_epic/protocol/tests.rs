@@ -159,6 +159,7 @@ mod protocol_tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &waiting,
             running: &["review".to_owned()],

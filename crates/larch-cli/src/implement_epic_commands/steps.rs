@@ -662,8 +662,10 @@ pub fn next(run: &Run) -> Verb {
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let unstartable = super::session_requests::unstartable(run, &table)?;
+    let repaired = super::session_requests::repaired(run, &table);
     let mut lines = scheduler::next(scheduler::Inputs {
         unstartable: &unstartable,
+        repaired: &repaired,
         recovering: &recovering,
         unfinished: &unfinished,
         table: &table,
@@ -758,7 +760,7 @@ fn answered(names: &[String], round: u32) -> bool {
 ///
 /// # Errors
 /// Names a PR the forge cannot read, or gives no head of.
-fn at_current_heads(
+pub(super) fn at_current_heads(
     run: &Run,
     step: &Step,
     dir: &Path,

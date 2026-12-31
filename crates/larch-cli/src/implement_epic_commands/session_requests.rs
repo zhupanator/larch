@@ -18,7 +18,7 @@ use larch_core::{
             Back, Channel, How, OPERATION_FILE, Operation, Request, Seen, Turn, counts,
             failed_starts,
         },
-        table::{StateTable, Step, StepState, one_line},
+        table::{StateTable, Step, StepState, one_line, project_of},
     },
     read_optional_text,
 };
@@ -35,6 +35,43 @@ const TURNS: &str = "turns.tsv";
 
 /// [`Request::role`] of a skill step's agent. An issue step's is its `owner`.
 pub(super) const SKILL: &str = "skill";
+
+/// What stands for a step in the requests that repair a red default branch. No
+/// step has such a name.
+pub(super) const RED: &str = "@red-main";
+
+/// The directory of the requests that repair a red default branch.
+pub(super) fn red_dir(run: &Run) -> PathBuf {
+    run.dir.join("red-main")
+}
+
+/// The project whose default branch `request` repairs, in small letters.
+pub(super) fn red_project(request: &Request) -> String {
+    let evidence = request.due.first().and_then(|due| due.evidence.first());
+    evidence.map_or_else(String::new, |project| project.to_ascii_lowercase())
+}
+
+/// The steps of `table` whose project's default branch an agent of this session
+/// was given to repair. The session command tells of requests that can't be
+/// read, and starts nothing meanwhile.
+pub(super) fn repaired(run: &Run, table: &StateTable) -> Vec<String> {
+    let requests = requests_of(&red_dir(run)).unwrap_or_default();
+    let open = requests
+        .iter()
+        .filter(|request| request.is_open() && request.given.is_some());
+    let projects: Vec<String> = open.map(red_project).collect();
+    let steps = table.steps.iter().filter(|step| of_any(step, &projects));
+    steps.map(|step| step.name.clone()).collect()
+}
+
+/// Whether `step` is of one of `projects`, named in small letters.
+pub(super) fn of_any(step: &Step, projects: &[String]) -> bool {
+    let mut references = step.issue.iter().chain(&step.mr);
+    references.any(|reference| {
+        let project = project_of(reference).map(str::to_ascii_lowercase);
+        project.is_some_and(|project| projects.contains(&project))
+    })
+}
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
@@ -161,16 +198,17 @@ impl Evidence {
         self.is_own(request).then(|| agent.id().to_owned())
     }
 
-    /// This session's repairs of a red default branch: each project with
-    /// whether its agent may still act.
-    pub(super) fn red_repairs(&self) -> Result<Vec<(String, bool)>, String> {
-        let agents = self.own.as_ref().map_err(Clone::clone)?;
-        let repairs = agents.iter().filter_map(|agent| {
-            let project = agent.chain.first()?.strip_prefix("red-main ")?;
-            let acts = !matches!(agent.end, AgentEnd::Ended);
-            Some((project.to_ascii_lowercase(), acts))
-        });
-        Ok(repairs.collect())
+    /// The agents of this session that repair a red default branch and may
+    /// still act: each project, in small letters, with the agent's id.
+    pub(super) fn red_agents(&self) -> Vec<(String, String)> {
+        let agents = self.own.iter().flatten();
+        let live = agents.filter(|agent| !matches!(agent.end, AgentEnd::Ended));
+        live.filter_map(|agent| {
+            let named = agent.chain.first()?.strip_prefix("red-main ")?;
+            let project = named.split(' ').next()?.to_ascii_lowercase();
+            Some((project, agent.id().to_owned()))
+        })
+        .collect()
     }
 
     fn agent(&self, request: &Request) -> Result<Option<&SessionAgent>, &String> {

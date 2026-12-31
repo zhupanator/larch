@@ -6,7 +6,7 @@ use super::{
     TransferArgs, Verb, all_file_names,
     binding::with_forge,
     bindings, file_names,
-    landing::{CiResult, ci_wait_at},
+    landing::{CiResult, ci_wait_at, landing_findings_v2},
     named_step, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
@@ -41,6 +41,7 @@ use larch_core::implement_epic::{
         Verdict,
         recording::{RecordLine, digest, last_record},
     },
+    landing::Outcome as Landing,
     protocol, read_optional,
     rounds::round_of_any,
     scheduler,
@@ -842,7 +843,11 @@ impl Operation<'_> {
             }
             CiVerdict::Manual => Some(again(&result.lines.join(" "))),
             CiVerdict::Conflict => {
-                let round = self.round("")?;
+                let round = if protocol::keeps_owner(self.run.protocol()?) {
+                    self.conflict(pr)?
+                } else {
+                    self.round("")?
+                };
                 Some(Ending::More(format!(
                     "round {round} fix: {pr} conflicts with its target: run merge-target for round {round}"
                 )))
@@ -881,6 +886,21 @@ impl Operation<'_> {
             (0, None) => self.post(round, &format!("findings-{round}.md")),
             _ => again(&format!("round {round} of the red CI is {last}")),
         })
+    }
+
+    /// The round of a conflict of `pr`, with its findings as a landing's: they
+    /// tell the step's one owner what is due.
+    fn conflict(&mut self, pr: &str) -> Result<u32, String> {
+        let landing = Landing::Conflict {
+            pr: pr.to_owned(),
+            why: format!("{pr}: the forge reports a conflict with its target"),
+        };
+        let text = with_forge(&self.run.epic(), async |forge, _| {
+            landing_findings_v2(forge, &self.kept.transfer.heads, &landing, "").await
+        })?;
+        let round = self.round(&text)?;
+        write_atomic(&self.dir.join(format!("findings-{round}.md")), &text)?;
+        Ok(round)
     }
 
     /// The round of a red or a conflict, taken once whatever is cut.

@@ -395,6 +395,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table,
             waiting: pass.waiting,
             running: &running,

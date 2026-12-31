@@ -2221,6 +2221,10 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
 /// `next`: the scheduler's lines, those of a red default branch first.
 fn next_steps(run: &Run) -> Verb {
     let enter = &crate::red_main_commands::enter_for_epic;
+    if session_command::repairs_nothing(run)? {
+        // Asking takes the repair on.
+        return steps::next(run);
+    }
     red_main::before_steps(run, steps::next(run)?, enter)
 }
 

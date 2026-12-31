@@ -1063,7 +1063,7 @@ fn still_by(now: Authorized, authorization: &Authorization) -> Result<(), String
             now.kind.as_str(),
             now.reference
         )),
-        Authorized::No(why) => Err(why),
+        Authorized::No(why) | Authorized::Unread(why) => Err(why),
         Authorized::NotCarried(record) => Err(format!("not carried: {record}")),
     }
 }
@@ -2000,7 +2000,7 @@ impl Lander<'_> {
         };
         match first {
             Authorized::Yes(_) => {}
-            Authorized::No(why) => {
+            Authorized::No(why) | Authorized::Unread(why) => {
                 self.log("note", &format!("lift none {}: {why}", attempt.pr))?;
                 return Ok(required(attempt, review.why));
             }
@@ -2052,7 +2052,7 @@ impl Lander<'_> {
         .await;
         let authorization = match again {
             Authorized::Yes(authorization) => authorization,
-            Authorized::No(why) => {
+            Authorized::No(why) | Authorized::Unread(why) => {
                 self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
                 return Ok(required(attempt, format!("lift withdrawn: {why}")));
             }

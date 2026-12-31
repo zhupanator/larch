@@ -478,12 +478,21 @@ mod grand_driver_tests {
             state.issues.len()
         };
         let before = issues();
+        let comments = || {
+            let state = host.looped.world.forge.state();
+            state
+                .issues
+                .values()
+                .map(|it| it.comments.len())
+                .sum::<usize>()
+        };
+        let told = comments();
         for issue in host.looped.world.forge.state().issues.values_mut() {
             issue.body = issue.body.replace("in a/app#1 -->", "in old/app#1 -->");
         }
         review_of(&host, &[], true).0.expect("a round");
         assert_eq!(host.run.table().expect("table").steps.len(), 2);
-        assert_eq!(issues(), before);
+        assert_eq!((issues(), comments()), (before, told));
     }
 
     /// The record that `from` is `a/app` now, for the loop of the review in `all`.
@@ -521,7 +530,17 @@ mod grand_driver_tests {
         assert_eq!(host.how(KEY), [None]);
         let fresh = shown(&host).1;
         assert_ne!(fresh, request);
+        // A stop after its text was written once more, and before that was recorded.
+        host.run.save_found(&[]).expect("rows");
+        let place = dir(&host.run, 1);
+        let before = fs::read_to_string(place.join("stand-round-1.json")).expect("stand");
+        review_of(&host, &[], true).0.expect("a round");
+        assert_ne!(shown(&host).1, fresh);
+        fs::write(place.join("stand-round-1.json"), before).expect("the older one");
+        let fresh = shown(&host).1;
         told(&host, Some(("round-1/repairs", &positions(&fresh, GROUP))));
+        let done = review_of(&host, &[], true).0.expect("a round").lines;
+        assert!(done.contains(&"done".to_owned()), "{done:?}");
     }
 
     /// The groups of a run that broke off before they were filed are filed by the

@@ -293,7 +293,7 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
     let newest = requests_of(&dir)?.last().map_or(0, |last| last.attempt);
     if newest != 0 && newest != args.attempt {
         return Err(format!(
-            "driver {} is not driver {newest}, which has the cycle now",
+            "driver {} doesn't have the cycle any more",
             args.attempt
         ));
     }
@@ -344,6 +344,9 @@ fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(), String> {
     let (of, asked) = open
         .find(|(of, asked)| format!("{of}/{}", asked.name) == name)
         .ok_or_else(|| format!("`{name}` is not asked, or is answered already"))?;
+    // A stop may have come between its new text and this record.
+    let read = epic_snapshot::folder(run).join(&asked.file);
+    let read = self::asked(run, &asked.name, &read)?;
     match of.strip_prefix("round-").and_then(|it| it.parse().ok()) {
         Some(round) if asked.name == REPAIRS => {
             // The job files them: this is the driver's own call.
@@ -366,7 +369,7 @@ fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(), String> {
         None => write_atomic(&dir.join(answer_file(of, &asked.name)), answer)?,
     }
     let mut done = answered(&dir)?;
-    done.insert(answered_line(of, &asked));
+    done.extend([&asked, &read].map(|it| answered_line(of, it)));
     let text = done.into_iter().collect::<Vec<_>>().join("\n");
     write_atomic(&dir.join(ANSWERS), &(text + "\n"))?;
     log(run, cycle, &format!("answered {name}"))
@@ -726,15 +729,17 @@ pub(super) fn handed_back(run: &Run, at: Position) -> Result<Option<Handback>, S
         let result = result.ok_or("the round is said to be done, and has no result")?;
         Ok((result, review.findings()?))
     })?;
-    let (driver, whole) = assignments(&dir, at.round)?;
-    let made = Handback::new(result, &all, driver);
+    let moves = relocating::moves(run)?;
+    let (driver, gone) = assignments(&dir, at.round)?;
+    let made = Handback::new(result, &all, driver, &moves)?;
     let path = dir.join(format!("{HANDBACK}{}{JSON}", at.round));
     let Some(text) = read_optional_text(&path)? else {
         write_atomic(&path, &made.render()?)?;
         return Ok(Some(made));
     };
     let kept = Handback::parse(&text).map_err(|why| unread(&path, &why))?;
-    let now = kept.with(&made, whole).map_err(|why| unread(&path, &why))?;
+    let now = kept.with(&made, &gone, &moves);
+    let now = now.map_err(|why| unread(&path, &why))?;
     if now != kept {
         write_atomic(&path, &now.render()?)?;
     }
@@ -742,13 +747,13 @@ pub(super) fn handed_back(run: &Run, at: Position) -> Result<Option<Handback>, S
 }
 
 /// The driver's agents up to `round`, each with what it was asked for and what it ran
-/// on, in whichever sessions its turns were, and whether every session's prices
-/// are there.
+/// on, in whichever sessions its turns were, and the agents of whom the prices of a
+/// session are gone. The costs are of a whole agent, not of its turns.
 ///
 /// # Errors
 /// Names a run whose prices can't be read. One that is gone, or was never priced,
 /// shows nothing.
-fn assignments(dir: &Path, round: u8) -> Result<(Vec<Assignment>, bool), String> {
+fn assignments(dir: &Path, round: u8) -> Result<(Vec<Assignment>, BTreeSet<String>), String> {
     let mut requests = requests_of(dir)?;
     let is_later = |due: &Due| {
         let of = asked_in(due).and_then(|(of, _)| of.strip_prefix("round-")?.parse::<u8>().ok());
@@ -756,11 +761,12 @@ fn assignments(dir: &Path, round: u8) -> Result<(Vec<Assignment>, bool), String>
     };
     requests.retain(|it| !it.due.iter().any(is_later));
     let runs: BTreeSet<&str> = requests.iter().map(|it| it.run.as_str()).collect();
-    let (mut rows, mut whole) = (Vec::new(), true);
+    let (mut rows, mut gone) = (Vec::new(), BTreeSet::new());
     for run in runs {
         let path = Path::new(run).join("priced-rows.tsv");
         let Some(text) = read_optional_text(&path)? else {
-            whole = false;
+            let own = requests.iter().filter(|it| it.run == run);
+            gone.extend(own.filter_map(|it| it.agent_id().map(str::to_owned)));
             continue;
         };
         let (costs, bad) = parse_costs(&text).map_err(|why| unread(&path, &why))?;
@@ -785,5 +791,5 @@ fn assignments(dir: &Path, round: u8) -> Result<(Vec<Assignment>, bool), String>
             observed: models.into_iter().collect(),
         }
     });
-    Ok((all.collect(), whole))
+    Ok((all.collect(), gone))
 }

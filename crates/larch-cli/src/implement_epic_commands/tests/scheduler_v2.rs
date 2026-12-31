@@ -10,7 +10,7 @@ mod scheduler_v2_tests {
     use crate::implement_epic_commands::{
         BriefArgs, DraftArgs, Outcome, ParallelArgs, SetArgs, StartRunArgs, StepArgs, StepOnlyArgs,
         WaitingAddArgs,
-        checkpoint::start_run,
+        checkpoint::{finish_epic, start_run},
         landing::{land, record_landing},
         pacing::parallel,
         steps::{self, HANDBACK_RECORDED},
@@ -95,6 +95,7 @@ mod scheduler_v2_tests {
         let drafted = steps::draft(&DraftArgs {
             run: world.run.dir.clone(),
             file,
+            blockers: None,
             no_skill_steps: false,
         });
         (world, drafted)
@@ -503,6 +504,9 @@ mod scheduler_v2_tests {
                             "warning parallel: {} is the project of no issue or reformat step of the draft, so its line caps nothing until a step has an issue there",
                             n.lib
                         ),
+                        "longest-chain 1 of 1: a".to_owned(),
+                        "can-start 1".to_owned(),
+                        "layers 1".to_owned(),
                         "draft 1 1".to_owned(),
                     ]
                 )
@@ -653,6 +657,165 @@ mod scheduler_v2_tests {
                 Err(malformed_parallel(&format!("Parallel: {} 0", n.app)))
             );
             assert_eq!(body(), before);
+        }
+    }
+
+    /// `draft --blockers` on the world of `rows`, whose state file it takes
+    /// again.
+    fn draft_again(world: &World, blockers: &str) -> (u8, Vec<String>) {
+        let file = world.run.dir.join("blockers.tsv");
+        std::fs::write(&file, blockers).expect("blockers");
+        let mut out = steps::draft(&DraftArgs {
+            run: world.run.dir.clone(),
+            file: world.run.dir.join("draft.tsv"),
+            blockers: Some(file),
+            no_skill_steps: false,
+        })
+        .expect("draft");
+        out.lines.retain(|line| !line.starts_with("warning "));
+        (out.code, out.lines)
+    }
+
+    /// #10466: the draft's figures, and its blockers' sources and links.
+    #[test]
+    fn a_draft_prints_its_figures_and_keeps_stated_and_linked_blockers() {
+        for kind in KINDS {
+            let names: Vec<String> = (1..=17).map(|n| format!("s{n}")).collect();
+            let blocked: Vec<&str> = (1..=17)
+                .map(|n| match n {
+                    2..=10 => names[n - 2].as_str(),
+                    12 | 13 => "s11",
+                    14 => "s12,s13",
+                    _ => "-",
+                })
+                .collect();
+            let rows: Vec<_> = (0..17)
+                .map(|n| {
+                    let number = u32::try_from(n).expect("small") + 2;
+                    let issue = issue(kind, "app", number);
+                    (names[n].as_str(), "issue", issue, blocked[n], "-")
+                })
+                .collect();
+            let (world, out) = drafted(kind, "Plan.\n", &rows);
+            lines(out);
+            let (code, said) = draft_again(
+                &world,
+                "s2\ts1\tstated\t-\ns3\ts2\tinferred\tits type\ns15\ts1\tdropped\tno shared code\n",
+            );
+            assert_eq!(code, 0, "{said:?}");
+            assert_eq!(
+                said[..3],
+                [
+                    "longest-chain 10 of 17: s1 > s2 > s3 > s4 > s5 > s6 > s7 > s8 > s9 > s10",
+                    "can-start 5",
+                    "layers 5 3 2 1 1 1 1 1 1 1",
+                ]
+            );
+            assert!(said[3].starts_with("hint "), "{said:?}");
+            assert_eq!(
+                said[4],
+                "changed s15 needs nothing of s1, and doesn't wait for it to start: no shared code"
+            );
+            assert_eq!(said[5], "no-reason s2 waits for s1 (stated)");
+            assert!(!said.iter().any(|line| line.contains("s3 waits for s2")));
+            assert!(said.last().expect("last").starts_with("draft 17 "));
+            let log = world.run.read("log.md");
+            assert!(
+                log.contains("note: plan: changed s15 needs nothing of s1"),
+                "{log}"
+            );
+            assert_eq!(log.matches("plan: can-start 5").count(), 1, "{log}");
+
+            // A link that the draft lost, and a stated blocker it lost.
+            let on = issue(kind, "app", 16);
+            let from = issue(kind, "app", 2);
+            let mut state = world.forge.state();
+            state.issues.get_mut(&on).expect("s15").blocked_by = vec![from.clone()];
+            drop(state);
+            let (code, said) = draft_again(&world, "s16\ts1\tstated\t-\n");
+            assert_eq!(code, 1);
+            assert_eq!(
+                said,
+                [
+                    "fault blockers: step `s16`: its blocked_by must keep `s1`".to_owned(),
+                    format!(
+                        "fault step `s15`: {on} is blocked by {from} on the forge, so its blocked_by names `s1`"
+                    ),
+                ]
+            );
+        }
+    }
+
+    /// #10466: `merge_after` holds no start.
+    #[test]
+    fn an_order_holds_the_merge_and_never_the_start() {
+        for kind in KINDS {
+            let rows = [
+                ("a", "issue", issue(kind, "app", 2), "-", "-"),
+                ("b", "issue", issue(kind, "app", 3), "-", "-"),
+                ("c", "issue", issue(kind, "app", 4), "a", "-"),
+            ];
+            let world = world(kind, &rows);
+            set(&world, "b", "merge_after=a");
+            assert_eq!(next(&world), ["start a issue", "start b issue", "go"]);
+        }
+    }
+
+    /// #10466: what a `Parallel:` line alone holds back is noted when it
+    /// changes, and its time ends the epic's summary.
+    #[test]
+    fn the_time_a_parallel_line_held_steps_back_is_in_the_summary() {
+        for kind in KINDS {
+            let n = names(kind);
+            let rows = [
+                ("w1", "issue", issue(kind, "app", 2), "-", "-"),
+                ("w2", "issue", issue(kind, "app", 3), "-", "-"),
+                ("w3", "issue", issue(kind, "app", 4), "w2", "-"),
+            ];
+            let (world, out) = drafted(kind, &cap_app(kind, 1), &rows);
+            lines(out);
+            next(&world);
+            next(&world);
+            let held = format!("note: parallel {} holds w2", n.app);
+            let log = world.run.read("log.md");
+            assert_eq!(log.matches(&held).count(), 1, "{log}");
+            let done = |count: usize| {
+                let mut table = world.run.table().expect("table");
+                for step in table.steps.iter_mut().take(count) {
+                    step.state = StepState::Done;
+                }
+                world.run.save_table(&table).expect("save");
+            };
+            done(1);
+            next(&world);
+            let log = world.run.read("log.md");
+            assert!(
+                log.contains(&format!("parallel {} holds none", n.app)),
+                "{log}"
+            );
+
+            // Two hours of it, then every step done.
+            let at = |time: &str, holds: &str| {
+                let text = format!("parallel {} holds {holds}", n.app);
+                larch_core::implement_epic::timeline::line(time, "note", &text) + "\n"
+            };
+            let log = at("2026-01-01T00:00:00Z", "w2") + &at("2026-01-01T02:05:00Z", "none");
+            world.run.write("log.md", &log).expect("log");
+            done(3);
+            for number in 2..=4 {
+                let reference = issue(kind, "app", number);
+                let mut state = world.forge.state();
+                state.issues.get_mut(&reference).expect("child").open = false;
+            }
+            let out =
+                block_on(finish_epic(world.dyn_forge(), &world.run, "Shipped.")).expect("finish");
+            assert_eq!(out.code, 0, "{:?}", out.lines);
+            let line = format!(
+                "The line `Parallel: {}` held ready steps back for 2 h 5 min.",
+                n.app
+            );
+            let summary = world.run.read("summary.md");
+            assert!(summary.contains(&line), "{summary}");
         }
     }
 

@@ -82,7 +82,18 @@ For a still-managed source in prepared-partition mode, validate that the three i
 
 Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. The helper checks batch grammar, a 2 MiB input, a 64 KiB dependency file, edge indices, duplicate edges and cycles. It reads only contained regular files. The dependency file holds all 4,950 possible edges. Any failure preserves the parent artifacts and stops before leaf filing.
 
-Outside prepared-partition mode, draft only the generic leaf batch at `$EPIC_TMPDIR/drafted-batch.md` and the optional one-based dependency rows at `$EPIC_TMPDIR/drafted-deps.tsv`. Each batch item is `### <title>` followed by its complete leaf-specific body. Do not add `[LEAF OF N]`, the fixed opening, identities, lifecycle state, or proposal JSON. Use an empty dependency file when there are no edges. Then compose and persist all runtime artifacts through the Rust owner before any leaf filing:
+Outside prepared-partition mode, draft only the generic leaf batch at `$EPIC_TMPDIR/drafted-batch.md` and the one-based dependency rows at `$EPIC_TMPDIR/drafted-deps.tsv`, each `<blocker>`, `<blocked>` and the reason, tab-separated. Each batch item is `### <title>` followed by its complete leaf-specific body. Do not add `[LEAF OF N]`, the fixed opening, identities, lifecycle state, or proposal JSON. Use an empty dependency file when there are no edges.
+
+Draft the plan as wide as the work allows:
+
+- A leaf is blocked by another only when it can't be written or tested before that one has landed. The reason names what it needs from it: a function, a format, a page.
+- If the two only touch the same place, or read better in one order, give no row. When the order of merging matters, say in the later leaf's body which leaf it merges after and why.
+- When a leaf only needs to know how another's part will look, agree on that interface now: write it into both leaves and give no row.
+- Keep every blocker that the source issue states or the operator ordered.
+- Write no `Depends on` or `Blocked by` section yourself: the composer adds the rows and their reasons to each blocked leaf as `## Blocked by`.
+- Write a `Parallel: <project> <n>` line only for a reason you name beside it, such as a small CI.
+
+Then compose and persist all runtime artifacts through the Rust owner before any leaf filing:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic persist-proposal \
@@ -94,11 +105,11 @@ Outside prepared-partition mode, draft only the generic leaf batch at `$EPIC_TMP
   --deps-output "$EPIC_TMPDIR/persisted-deps.tsv"
 ```
 
-Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. On `approvals-lift-section`, a drafted leaf carries an approvals-lift section: take it out and ask for approval again. On `blocked-leaf-holds-larch-marker`, a leaf that another leaf blocks quotes a `<!-- larch:` marker, which would refuse its edge after filing: reword the quote and ask for approval again. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
+Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. Keep `LONGEST_CHAIN`, `CAN_START`, `LAYERS` and any `PLAN_HINT` for Step 2. On `PLAN_HINT`, look once more at each blocker of the longest chain and compose again if one goes. On `dependency-without-reason`, stderr names the leaves: give the reason, or drop the row. On `approvals-lift-section`, a drafted leaf carries an approvals-lift section: take it out and ask for approval again. On `blocked-leaf-holds-larch-marker`, a leaf that another leaf blocks quotes a `<!-- larch:` marker, which would refuse its edge after filing: reword the quote and ask for approval again. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
 
 ## Step 2 — Approval
 
-Show one `AskUserQuestion` containing the proposed epic and leaf titles. On resume, include every pending title and full body from the rebuilt batch and the recorded edges by title. On rejection, clean scratch state and stop before GitHub mutation. With `--skip-approve` / `-s`, record approval and proceed directly to Step 3 through the identical path. In prepared-partition mode, the parent already approved the exact persisted proposal, so proceed without another question.
+Show one `AskUserQuestion` containing the proposed epic and leaf titles, and for a newly drafted plan its figures: the longest chain with its leaves, how many leaves can start at once, the leaves per layer, and the hint if there is one. On resume, include every pending title and full body from the rebuilt batch and the recorded edges by title. On rejection, clean scratch state and stop before GitHub mutation. With `--skip-approve` / `-s`, record approval and proceed directly to Step 3 through the identical path. In prepared-partition mode, the parent already approved the exact persisted proposal, so proceed without another question.
 
 ## Step 3 — File leaves and verify child execution
 
@@ -207,9 +218,9 @@ Add `--group "$GROUP"` when the operator named a group. Otherwise the epic goes 
 - `personal-namespace`: the project is in a personal namespace, which has no group epics; ask for `--group`;
 - `epics-unavailable`: the group offers no epics.
 
-`BLOCKING_LINKS=false` means the group cannot be shown to offer blocking links, so draft no dependency rows.
+`BLOCKING_LINKS=false` means the group cannot be shown to offer blocking links, so draft no dependency rows, and state each blocker with its reason in the blocked leaf's body.
 
-**G2 — Draft and approve.** Draft `$EPIC_TMPDIR/drafted-batch.md` and `$EPIC_TMPDIR/drafted-deps.tsv` as in Step 1's standard path, then run Step 2.
+**G2 — Draft and approve.** Draft `$EPIC_TMPDIR/drafted-batch.md` and `$EPIC_TMPDIR/drafted-deps.tsv` as in Step 1's standard path. Run G3's command with `--check-only true` added: it creates nothing, refuses a batch that can't become leaves, and prints the figures. Then run Step 2.
 
 **G3 — Create.** Create the epic and its record in one step:
 

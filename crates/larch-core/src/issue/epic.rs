@@ -43,6 +43,7 @@ use std::{
 
 pub mod lift_removal;
 pub mod parts;
+pub mod reasons;
 
 /// Marker that proves a body carries a durable epic proposal record.
 pub const UMBRELLA_PROPOSAL_TOKEN: &str = "larch:umbrella-proposal";

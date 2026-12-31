@@ -360,20 +360,26 @@ jobs:
         with:
           path: /usr/local/bin/agnix
           key: ${{ steps.main-cache-keys.outputs.agnix }}
-      - uses: ./.github/actions/agent-tools-bootstrap
+      - id: agent-tools
+        uses: ./.github/actions/agent-tools-bootstrap
       - name: Run agent-lint
         run: agent-lint --pedantic .
+      # A red linter keeps no other one from running.
       - name: Run agnix
+        if: ${{ !cancelled() && steps.agent-tools.outcome == 'success' }}
         run: agnix . --strict --target claude-code --config .agnix.toml
       - name: Install lintlang
+        id: lintlang
+        if: ${{ !cancelled() && steps.agent-tools.outcome == 'success' }}
         env:
           PIP_RETRIES: "5"
           PIP_DEFAULT_TIMEOUT: "30"
         run: pip install -r .github/workflows/requirements-agent-linters.txt
-      - name: Verify lintlang
-        run: lintlang --version
       - name: Run lintlang
-        run: lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail
+        if: ${{ !cancelled() && steps.lintlang.outcome == 'success' }}
+        run: |
+          lintlang --version
+          lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail
 
   # Rust format and Clippy lane. Repository policy runs in the coverage
   # execution lane, while cargo-deny remains independent.
@@ -897,7 +903,7 @@ jobs:
         run: |
           set -euo pipefail
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
-          cargo nextest run \
+          cargo nextest run --no-fail-fast \
             --binaries-metadata "$target/nextest/binaries-metadata.json" \
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
@@ -1136,25 +1142,40 @@ jobs:
           CACHE_CANDIDATES_RESULT: ${{ needs.rust-full-cache-candidates.result }}
         run: |
           set -euo pipefail
-          test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
-          test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
-          test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
+          # Each one is named, not only the first.
+          red=0
+          test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; red=1; }
+          test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; red=1; }
+          test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; red=1; }
           candidates=skipped
           if [ "$EVENT_NAME" = merge_group ]; then candidates=success; fi
-          test "$CACHE_CANDIDATES_RESULT" = "$candidates" || { printf '::error::rust-full cache candidates result=%s\n' "$CACHE_CANDIDATES_RESULT"; exit 1; }
-          test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-          test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
-          test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
-          test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-          test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-          test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
-          test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
+          test "$CACHE_CANDIDATES_RESULT" = "$candidates" || { printf '::error::rust-full cache candidates result=%s\n' "$CACHE_CANDIDATES_RESULT"; red=1; }
+          test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; red=1; }
+          test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; red=1; }
+          test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; red=1; }
+          test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; red=1; }
+          test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; red=1; }
+          test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; red=1; }
+          test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; red=1; }
+          exit "$red"
+      # Such a build is made only so that the tests run all the same.
+      - name: Refuse a build that only passed with lints as warnings
+        if: ${{ !cancelled() && contains(needs.*.outputs.lints, 'true') }}
+        run: |
+          printf '::error::rustc refused a lint: see the jobs that compile the test programs or the doctests\n'
+          exit 1
+      # The two checks below depend on some of the jobs alone. A red one among the others
+      # keeps neither from running, and neither keeps the other.
       - name: Download the counters, the git answers and the programs for the report
+        id: results
+        if: ${{ !cancelled() && needs.rust-full-report-programs.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: "@(rust-coverage-report|rust-coverage-profiles-*|whole-run-git-*)"
           path: ${{ runner.temp }}/results
-      - name: Compare the stored git answers of the whole runs
+      - name: Unpack the programs for the report
+        id: kit
+        if: ${{ !cancelled() && steps.results.outcome == 'success' }}
         run: |
           set -euo pipefail
           kit="$RUNNER_TEMP/rust-coverage-report"
@@ -1165,12 +1186,24 @@ jobs:
             exit 1
           }
           cp -r "$kit/repository/." "$GITHUB_WORKSPACE/"
+      - name: Compare the stored git answers of the whole runs
+        if: ${{ !cancelled() && steps.kit.outcome == 'success' && needs.rust-full-whole-run-git.result == 'success' }}
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/rust-coverage-report"
           for ((part = 1; part <= RUST_WHOLE_RUN_GIT_PARTS; part++)); do
             cat "$RUNNER_TEMP/results/whole-run-git-$part/whole-run-git-$part.txt"
           done > "$RUNNER_TEMP/whole-run-git.txt"
           LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-git-%4m.profraw" \
             "$kit/store-git" whole-run check "$RUNNER_TEMP/whole-run-git.txt"
       - name: Report Rust coverage and enforce the line gate
+        # Without the counters of every shard the share says nothing.
+        if: >-
+          ${{ !cancelled() && steps.kit.outcome == 'success'
+          && (github.event_name == 'push' || needs.rust-full-policy.result == 'success')
+          && needs.rust-full-shards.result == 'success'
+          && needs.rust-full-integration-shards.result == 'success'
+          && needs.rust-full-other-shards.result == 'success' }}
         run: |
           set -euo pipefail
           results="$RUNNER_TEMP/results"
@@ -1180,7 +1213,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             # On main the tests alone have to reach the floor.
             sources=()
-            rm -r -- "$results/rust-coverage-profiles-policy"
+            rm -rf -- "$results/rust-coverage-profiles-policy"
           fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")
@@ -1619,6 +1652,7 @@ jobs:
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       - name: Scan git history
         id: scan-history
+        if: ${{ !cancelled() && steps.prepare-gitleaks.outcome == 'success' }}
         env:
           # Only the new commits, to avoid false positives from historical
           # test-fixture keys in the main branch.
@@ -1642,18 +1676,23 @@ jobs:
           test -f .gitleaks.toml && test ! -L .gitleaks.toml
           # When git fails, gitleaks logs an error and still exits 0.
           scan_history() {
-            run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-color --log-opts "$1" 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+            local red=0
+            run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-color --log-opts "$1" 2>&1 | tee "$RUNNER_TEMP/gitleaks.log" || red=1
             if grep -q ' ERR ' "$RUNNER_TEMP/gitleaks.log"; then
               echo "::error::gitleaks could not read the history"
-              return 1
+              red=1
             fi
+            return "$red"
           }
+          # The second scan runs also when the first one is red.
+          red=0
           # By default git shows no diff for a merge. This shows what a merge
           # adds to the one that git makes of its two parents.
-          scan_history "--remerge-diff ${BASE}..HEAD"
+          scan_history "--remerge-diff ${BASE}..HEAD" || red=1
           # Git can't do that for more than two parents.
-          scan_history "--diff-merges=first-parent --min-parents=3 ${BASE}..HEAD"
+          scan_history "--diff-merges=first-parent --min-parents=3 ${BASE}..HEAD" || red=1
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
+          exit "$red"
       - name: Record gitleaks phase timing metadata
         if: always()
         run: |

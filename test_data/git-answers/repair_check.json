@@ -1,0 +1,221 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3"
+      ],
+      "code": 0,
+      "stdout": "1\t1\ta.txt\u00001\t0\tlater.txt\u00001\t0\trepair.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "a2510a3d3e0166568bd30d49cd0eba61e72f9a45",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3"
+      ],
+      "code": 0,
+      "stdout": "1\t1\ta.txt\u00001\t0\trepair.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "a6fe382a0fca31f1bab4f1a1d91ebcb959147499",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91"
+      ],
+      "code": 0,
+      "stdout": "1\t1\ta.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "a6fe382a0fca31f1bab4f1a1d91ebcb959147499",
+        "a2510a3d3e0166568bd30d49cd0eba61e72f9a45"
+      ],
+      "code": 0,
+      "stdout": "1\t1\ta.txt\u00001\t0\tlater.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3",
+        "--",
+        ":(top,exclude,literal)a.txt",
+        ":(top,exclude,literal)repair.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/later.txt b/later.txt\nnew file mode 100644\nindex 0000000..e974158\n--- /dev/null\n+++ b/later.txt\n@@ -0,0 +1 @@\n+later\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3",
+        "--",
+        ":(top,literal)a.txt",
+        ":(top,literal)repair.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex b19a1e9..49f33a8 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-ours\n+both\ndiff --git a/repair.txt b/repair.txt\nnew file mode 100644\nindex 0000000..14254c1\n--- /dev/null\n+++ b/repair.txt\n@@ -0,0 +1 @@\n+repair\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "a2510a3d3e0166568bd30d49cd0eba61e72f9a45",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3",
+        "--",
+        ":(top,literal)a.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex 950b81b..49f33a8 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-theirs\n+both\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3",
+        "--",
+        ":(top,literal)a.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex b19a1e9..49f33a8 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-ours\n+both\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f280b9c544c2486a7af273f9ee98c9f959abd610",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex de6fb52..49f33a8 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1 @@\n-<<<<<<< ec3b09cee5216e16821eacd28c65cca16a1cef8d\n-ours\n-=======\n-theirs\n->>>>>>> a2510a3d3e0166568bd30d49cd0eba61e72f9a45\n+both\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "main"
+      ],
+      "head": "ec3b09cee5216e16821eacd28c65cca16a1cef8d",
+      "branch": "pr",
+      "refs": {
+        "refs/heads/main": "a2510a3d3e0166568bd30d49cd0eba61e72f9a45"
+      },
+      "code": 1,
+      "stdout": "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree df5efa83d8efade17e57d7b4d0189cf7e98c173b\nparents 74a75f5cebb8dc64c77017dfd8f1c3f054de3c91\nchanged a.txt\n100644 5626abf0f72e58d7a153368ba57db4c673c0e171 1 a.txt\n100644 b19a1e93bec1317dc6097229e12afaffbfa74dc2 2 a.txt\n100644 950b81b7eee953d050aa05a641f8e056c85dd1bd 3 a.txt\n100644 e974158c2b867531a738941c09dbb50427e7dc6d 0 later.txt\n100644 14254c1600b3b1019d7f97ea8452c767a7742165 0 repair.txt\nfile a.txt\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n\nMERGE_HEAD\na2510a3d3e0166568bd30d49cd0eba61e72f9a45\nMERGE_MSG\nMerge branch 'main' into pr\n\n# Conflicts:\n#\ta.txt\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d",
+        "a2510a3d3e0166568bd30d49cd0eba61e72f9a45"
+      ],
+      "code": 1,
+      "stdout": "f280b9c544c2486a7af273f9ee98c9f959abd610\u0000a.txt\u0000"
+    }
+  ],
+  "commits": {
+    "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91": {
+      "parents": [
+        "a6fe382a0fca31f1bab4f1a1d91ebcb959147499"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "the change\n",
+      "files": {
+        "a.txt": "100644 b19a1e93bec1317dc6097229e12afaffbfa74dc2"
+      }
+    },
+    "a2510a3d3e0166568bd30d49cd0eba61e72f9a45": {
+      "parents": [
+        "a6fe382a0fca31f1bab4f1a1d91ebcb959147499"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "the target\n",
+      "files": {
+        "a.txt": "100644 950b81b7eee953d050aa05a641f8e056c85dd1bd",
+        "later.txt": "100644 e974158c2b867531a738941c09dbb50427e7dc6d"
+      }
+    },
+    "a6fe382a0fca31f1bab4f1a1d91ebcb959147499": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "a.txt": "100644 5626abf0f72e58d7a153368ba57db4c673c0e171"
+      }
+    },
+    "bb85ec303cf7d755caa1af4516c28271aa6980a3": {
+      "parents": [
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d",
+        "a2510a3d3e0166568bd30d49cd0eba61e72f9a45"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into pr\n\n# Conflicts:\n#\ta.txt\n",
+      "files": {
+        "a.txt": "100644 49f33a8c6e8bb31f5d7c68f9c298cac55ec7cd85",
+        "later.txt": "100644 e974158c2b867531a738941c09dbb50427e7dc6d",
+        "repair.txt": "100644 14254c1600b3b1019d7f97ea8452c767a7742165"
+      }
+    },
+    "ec3b09cee5216e16821eacd28c65cca16a1cef8d": {
+      "parents": [
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "the repair\n",
+      "files": {
+        "a.txt": "100644 b19a1e93bec1317dc6097229e12afaffbfa74dc2",
+        "repair.txt": "100644 14254c1600b3b1019d7f97ea8452c767a7742165"
+      }
+    }
+  },
+  "trees": {
+    "f280b9c544c2486a7af273f9ee98c9f959abd610": {
+      "a.txt": "100644 de6fb52ee2b31bac5f4b3077f0570e222194183e",
+      "later.txt": "100644 e974158c2b867531a738941c09dbb50427e7dc6d",
+      "repair.txt": "100644 14254c1600b3b1019d7f97ea8452c767a7742165"
+    }
+  },
+  "blobs": {
+    "14254c1600b3b1019d7f97ea8452c767a7742165": "repair\n",
+    "49f33a8c6e8bb31f5d7c68f9c298cac55ec7cd85": "both\n",
+    "5626abf0f72e58d7a153368ba57db4c673c0e171": "one\n",
+    "950b81b7eee953d050aa05a641f8e056c85dd1bd": "theirs\n",
+    "b19a1e93bec1317dc6097229e12afaffbfa74dc2": "ours\n",
+    "de6fb52ee2b31bac5f4b3077f0570e222194183e": "<<<<<<< ec3b09cee5216e16821eacd28c65cca16a1cef8d\nours\n=======\ntheirs\n>>>>>>> a2510a3d3e0166568bd30d49cd0eba61e72f9a45\n",
+    "e974158c2b867531a738941c09dbb50427e7dc6d": "later\n"
+  }
+}

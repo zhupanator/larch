@@ -3,7 +3,7 @@
 //! review a repair, and an independent judge sort what it found (#9990).
 //! Neither writes to a forge.
 
-mod review;
+pub mod review;
 
 use crate::implement_epic_commands::{Outcome, Verb, bindings, emit};
 use clap::{Args, Subcommand};

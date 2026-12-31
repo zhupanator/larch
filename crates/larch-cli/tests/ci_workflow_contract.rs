@@ -335,6 +335,29 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
+    // Two red jobs are both named, and a red one keeps no check from running that
+    // doesn't need it.
+    let red = |job: &str| {
+        let red = ["rust-full-doctests", "rust-full-policy"].contains(&job);
+        if red { "failure" } else { "success" }.to_owned()
+    };
+    let (passes, says) = gate_answers(&[gate_case("rust-coverage", "merge_group", &red)]).remove(0);
+    assert!(!passes);
+    assert_contains_all(
+        &says,
+        &[
+            "::error::rust-full doctests result=failure\n",
+            "::error::rust-full policy result=failure\n",
+        ],
+    );
+    let coverage = section(&workflow, "\n  rust-coverage:");
+    let conditions: Vec<_> = coverage.split("        if: ").skip(1).collect();
+    assert_eq!(conditions.len(), 5);
+    for condition in conditions {
+        assert!(condition.contains("${{ !cancelled() && "), "{condition}");
+        let condition = condition.split("}}").next().expect("condition");
+        assert!(!condition.contains("doctests"), "{condition}");
+    }
     for part in ["unit", "integration", "other"] {
         assert_contains_all(
             &workflow,
@@ -594,7 +617,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
         &makefile,
         &[
             "\nCARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --\n",
-            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\t$(CARGO_RUN_LARCH) generate check\n",
+            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\tred=0; \\\n\t$(CARGO_RUN_LARCH) generate check || red=1; \\\n",
         ],
     );
     let shards = makefile
@@ -797,14 +820,15 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
         &[
             "          start_from_state &&\n",
             "          { compile || {\n",
-            "            start_from_nothing &&\n            compile\n",
+            "            start_from_nothing &&\n            { compile || ",
         ],
     );
     // A second try is for a failed compilation alone, not for a failed doctest.
     assert!(function("run_doctests() (").ends_with(concat!(
         "          if [ \"$RUST_COVERAGE_EXECUTION_ROLE\" = doctests ]; then\n",
         "            start_from_state &&\n",
-        "            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; }; }\n",
+        "            { RUSTDOC=true doctests || { start_from_nothing &&\n",
+        "              { RUSTDOC=true doctests || { only_warn_of_lints && RUSTDOC=true doctests; }; }; }; }\n",
         "          fi &&\n",
         "          doctests",
     )));
@@ -879,6 +903,10 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         "            RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
     assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
+    // The build after two red ones ships nothing either.
+    let (before, after) = action.split_once("        only_warn_of_lints() {\n").expect("function");
+    let (_, after) = after.split_once("\n        }\n").expect("function");
+    let others = [before, after].concat();
     // Both refuse each `#![feature]`, as the ordinary compiler does, also one with an
     // `allow(stable_features)` beside it.
     for word in [
@@ -886,7 +914,7 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         "-Zthreads",
         " -Zallow-features= -Fstable-features ",
     ] {
-        assert_eq!(action.matches(word).count(), 1);
+        assert_eq!(others.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }
     // The larch that runs /release stays on the operator's Mac.
@@ -932,12 +960,12 @@ fn clippy_runs(
         &format!(
             "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
              $RUSTC_WRAPPER bin/clippy-driver rustc\n\
-             [ \"$(wc -l < runs)\" -gt {failures} ]\n"
+             [ \"$(wc -l < runs)\" -gt {failures} ] || {{ cat message; exit 1; }}\n"
         ),
     );
     larch_test_support::write_program(
         &bin.join("cargo"),
-        "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
+        "#!/bin/bash\n[ \"$1\" = clippy ] && echo \"$CARGO_BUILD_WARNINGS $*\" >> shown && exit 0\n[ \"$*\" = 'clean --workspace' ]\n",
     );
     larch_test_support::write_program(
         &bin.join("clippy-driver"),
@@ -969,6 +997,54 @@ fn clippy_runs(
     )
 }
 
+/// A build that only passed with lints as warnings lets the tests run, and stays red.
+#[test]
+fn a_build_with_a_lint_runs_the_tests_and_stays_red() {
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    assert_contains_all(
+        &action,
+        &[
+            "    value: ${{ steps.phases.outputs.lints }}\n",
+            "    - name: Run Rust coverage phases\n      id: phases\n",
+            "            { compile || { only_warn_of_lints && compile; }; }\n",
+            "              { RUSTDOC=true doctests || { only_warn_of_lints && RUSTDOC=true doctests; }; }; }; }\n",
+        ],
+    );
+    assert_eq!(action.matches("--cap-lints").count(), 1);
+    let (_, function) = action.split_once("        only_warn_of_lints() {\n").expect("function");
+    let (function, _) = function.split_once("\n        }\n").expect("function");
+    let root = tempfile::tempdir().expect("directory");
+    for (may_warn, code) in [("true", 0), ("false", 1)] {
+        let script = format!("f() {{\n{function}\n}}\nf && \"$RUSTC_WORKSPACE_WRAPPER\" echo a");
+        let output = isolated("bash", root.path())
+            .args(["-c", &script])
+            .env("RUNNER_TEMP", root.path())
+            .env("GITHUB_OUTPUT", root.path().join("output"))
+            .env("COVERAGE_LINTS_MAY_WARN", may_warn)
+            .output()
+            .expect("run it");
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        let compiled = said.ends_with("a -Zthreads=8 -Zallow-features= --cap-lints=warn\n");
+        assert_eq!(compiled, code == 0, "{said}");
+    }
+    let output = fs::read_to_string(root.path().join("output")).expect("output");
+    assert_eq!(output, "lints=true\n");
+    assert_contains_all(
+        &read(".github/workflows/rust-coverage-build.yaml"),
+        &[
+            "        value: ${{ jobs.build.outputs.lints }}\n",
+            "      lints: ${{ steps.coverage.outputs.lints }}\n",
+            "      - uses: ./.github/actions/rust-coverage\n        id: coverage\n",
+            "      COVERAGE_LINTS_MAY_WARN: ${{ !inputs.from-nothing }}\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&read(".github/workflows/ci.yaml"), "\n  rust-coverage:"),
+        &["        if: ${{ !cancelled() && contains(needs.*.outputs.lints, 'true') }}\n"],
+    );
+}
+
 /// What Clippy finds stays red, and a good change doesn't turn red by the state.
 #[test]
 fn clippy_checks_again_from_nothing_after_a_failure() {
@@ -992,6 +1068,24 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
     fs::write(root.path().join("target"), "").expect("file");
     let (_, seen) = clippy_runs(root.path(), false, true, 0);
     assert_eq!(seen, ["0"]);
+}
+
+/// A lint in a library keeps what uses it from being checked, so CI shows the lints of
+/// that too. What Clippy says of a green change doesn't depend on it.
+#[test]
+fn a_red_clippy_also_checks_what_uses_a_library_with_a_lint() {
+    let shown = |failures, target: &str| {
+        let root = tempfile::tempdir().expect("directory");
+        let message = format!("error: could not compile `a` ({target}) due to 1 previous error\n");
+        fs::write(root.path().join("message"), message).expect("message");
+        let (green, _) = clippy_runs(root.path(), false, true, failures);
+        assert_eq!(green, failures < 2);
+        fs::read_to_string(root.path().join("shown")).ok()
+    };
+    let all = "deny clippy --workspace --all-targets --all-features --locked --keep-going -- --cap-lints warn\n";
+    assert_eq!(shown(2, "lib").as_deref(), Some(all));
+    assert_eq!(shown(2, "test \"integration\""), None);
+    assert_eq!(shown(1, "lib"), None);
 }
 
 /// Runs a wrapper of `root` as Cargo does, with `program` for the compiler, and gives
@@ -1797,7 +1891,7 @@ fn pull_request_stream(fork: usize, update: bool) -> String {
 fn gitleaks_log_options(base: &str, head: &str) -> Vec<String> {
     step_script(".github/workflows/ci.yaml", "Scan git history")
         .lines()
-        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix('"'))
+        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix("\" || red=1"))
         .map(|options| options.replace("${BASE}", base).replace("HEAD", head))
         .collect()
 }
@@ -3091,6 +3185,8 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     };
     let full = scans(AFTER_MERGE, "Scan the full git history");
     assert_eq!(full.len(), 2);
+    // The second scan runs also when the first one is red.
+    assert!(full.iter().all(|scan| scan.ends_with(" || red=1")));
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
 }
 

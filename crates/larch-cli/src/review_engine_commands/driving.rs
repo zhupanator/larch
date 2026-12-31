@@ -1,0 +1,349 @@
+//! One reviewer's call at one duty, in its open conversation (#9830).
+//!
+//! Each step is on disk before the next one: the choice, the launch, the reply
+//! and the conversation with what the call used. The same work asked for again
+//! goes on where a stopped one ended. It launches no call that has a reply, and
+//! none that may have run until its caller counts that one as lost.
+
+use crate::{
+    implement_epic_commands::round_files::write_durable, run_and_debug_commands::review::held,
+};
+use larch_adapters::vendor_reviewers::PanelCallResult;
+use larch_core::{
+    implement_epic::panel_answer::Fault,
+    review_engine::{
+        call::{CallId, Duty},
+        conversation::{
+            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
+            Reply, RunsOn, Spent, State,
+        },
+        record::{Record, read, write},
+        subject::Unit,
+    },
+    reviewer_panel::Outcome,
+};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+/// A conversation's file in its reviewer's directory.
+pub const CONVERSATION: &str = "conversation.json";
+/// The files a call reads, in its directory.
+const STAGE: &str = "stage";
+
+/// The files of a call launched so, by their paths. The text says why the last
+/// attempt's answer could not be read.
+pub type Files<'a> = dyn Fn(&Launch, Option<&str>) -> Vec<(String, String)> + 'a;
+
+/// What one reviewer is asked, and where its conversation is.
+pub struct Work<'a, T> {
+    /// The directory of the reviewer's conversation. One call at a time runs
+    /// in it.
+    pub dir: &'a Path,
+    /// The first attempt.
+    pub call: &'a CallId,
+    pub runs_on: &'a RunsOn,
+    /// What the answer will be about, such as commits. The same call for
+    /// another text is refused.
+    pub bound: &'a str,
+    pub files: &'a Files<'a>,
+    /// Read an answer. It gives the same for the same reply.
+    pub read: &'a dyn Fn(&Reply) -> Result<T, Fault>,
+    /// Count this launch, whose end nobody knows, as a failed attempt. It is
+    /// one that [`Ended::Uncertain`] named, and holds for no other.
+    pub lost: Option<&'a Launched>,
+}
+
+/// How the work ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Ended<T> {
+    Answered(T),
+    /// Every attempt failed: why the last one did.
+    Failed(String),
+    /// Someone stopped the call. The same work asked for again launches it
+    /// again, as the same attempt. So it does after the next two.
+    Stopped,
+    /// The program is not signed in to the account chosen.
+    SignedOut,
+    /// The launch was refused before anything ran.
+    NotLaunched(String),
+    /// This launch may have run and been paid for, and left no reply.
+    Uncertain(Box<Launched>),
+}
+
+/// What a launched call brought.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Brought {
+    pub ran: Ran,
+    pub answer: String,
+    pub session: Option<String>,
+    pub spent: Spent,
+}
+
+impl From<PanelCallResult> for Brought {
+    fn from(result: PanelCallResult) -> Self {
+        let why = result.outcome.reason();
+        Self {
+            ran: match result.outcome {
+                Outcome::Answered => Ran::Answered,
+                Outcome::SessionLost | Outcome::OtherSession => Ran::SessionLost { why },
+                Outcome::Stopped => Ran::Stopped,
+                Outcome::NotLoggedIn => Ran::SignedOut,
+                Outcome::TimedOut { .. }
+                | Outcome::RateLimited
+                | Outcome::Capacity
+                | Outcome::Failed { .. }
+                | Outcome::RunnerError { .. }
+                | Outcome::NoSession => Ran::Failed { why },
+            },
+            answer: result.answer,
+            session: result.session_id,
+            spent: Spent {
+                usage: result.usage,
+                whole: result.usage_whole,
+                thread: result.codex_thread,
+                total: result.codex_total,
+            },
+        }
+    }
+}
+
+/// Have `work` answered, in at most [`ATTEMPTS`] calls. `launch` runs one in
+/// the directory of its files. Its error means that nothing was launched.
+///
+/// # Errors
+/// Another call runs in the conversation, a record can't be read or written,
+/// or the call was begun for something else.
+pub fn drive<T>(
+    work: &Work<'_, T>,
+    launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+) -> Result<Ended<T>, String> {
+    if work.call.attempt != 1 {
+        return Err(format!("{} is no first attempt", work.call));
+    }
+    let _held = held(work.dir)?;
+    let mut kept = Kept::open(work)?;
+    bind(work)?;
+    let mut id = work.call.clone();
+    loop {
+        match kept.conversation.plan(&id, work.runs_on)? {
+            Next::Launch(chosen) => kept.launch(work, (&id, &chosen), launch)?,
+            Next::Uncertain(open) => {
+                let Some(reply) = reply(work.dir, &open)? else {
+                    if work.lost != Some(&open) {
+                        return Ok(Ended::Uncertain(Box::new(open)));
+                    }
+                    (kept.conversation).end(&open.call, End::Superseded, None, None)?;
+                    kept.save()?;
+                    continue;
+                };
+                if let Some(ended) = kept.settle(work, &reply)? {
+                    return Ok(ended);
+                }
+            }
+            Next::Answered(by) => {
+                let reply = reply(work.dir, &by)?.ok_or_else(|| format!("{by} has no reply"))?;
+                let answer = (work.read)(&reply).map_err(|fault| fault.to_string())?;
+                return Ok(Ended::Answered(answer));
+            }
+            Next::Ended(_) if id.attempt < ATTEMPTS => id.attempt += 1,
+            Next::Ended(end) => {
+                return Ok(Ended::Failed(match end {
+                    End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
+                    End::Superseded | End::Answered => "nobody knows how it ended".to_owned(),
+                }));
+            }
+        }
+    }
+}
+
+/// The conversation and where it is kept.
+struct Kept<'a> {
+    dir: &'a Path,
+    conversation: Conversation,
+}
+
+impl<'a> Kept<'a> {
+    /// The conversation as it is on disk, with the charge of every late reply.
+    fn open<T>(work: &Work<'a, T>) -> Result<Self, String> {
+        let id = ConversationId::of(work.call);
+        let conversation = load(work.dir, CONVERSATION, &id)?;
+        let mut kept = Self {
+            dir: work.dir,
+            conversation: conversation.unwrap_or_else(|| Conversation::new(work.call)),
+        };
+        let superseded = State::Ended {
+            end: End::Superseded,
+            charge: Charge::Unknown,
+        };
+        let late: Vec<Launched> = (kept.conversation.calls.iter())
+            .filter(|call| call.state == superseded)
+            .map(Call::launched)
+            .collect();
+        for of in late {
+            if let Some(reply) = reply(kept.dir, &of)? {
+                (kept.conversation).end(&of.call, End::Superseded, None, Some(&reply.spent))?;
+                kept.save()?;
+            }
+        }
+        Ok(kept)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        save(self.dir, CONVERSATION, &self.conversation)
+    }
+
+    /// Launch the call `id` as `chosen` and keep its reply. What it was is
+    /// settled from the reply alone.
+    fn launch<T>(
+        &mut self,
+        work: &Work<'_, T>,
+        (id, chosen): (&CallId, &Launch),
+        launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+    ) -> Result<(), String> {
+        self.save()?;
+        let refused = self.conversation.refused_before(id);
+        let stage = stage(self.dir, id, &(work.files)(chosen, refused))?;
+        let of = self.conversation.start(id)?;
+        self.save()?;
+        let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {
+            ran: Ran::NotLaunched { why },
+            answer: String::new(),
+            session: None,
+            spent: Spent {
+                whole: true,
+                ..Spent::default()
+            },
+        });
+        let reply = Reply {
+            of,
+            ran: brought.ran,
+            answer: brought.answer,
+            session: brought.session,
+            spent: brought.spent,
+        };
+        save(self.dir, &reply_file(&reply.of), &reply)
+    }
+
+    /// Record what became of the call of `reply`, with what it used, at once.
+    /// One that was no attempt ends the work for now.
+    fn settle<T>(&mut self, work: &Work<'_, T>, reply: &Reply) -> Result<Option<Ended<T>>, String> {
+        let end = match &reply.ran {
+            Ran::Answered => match (work.read)(reply) {
+                Ok(_) => End::Answered,
+                Err(fault) => End::Refused {
+                    why: fault.correction(),
+                },
+            },
+            Ran::SessionLost { why } => End::SessionLost { why: why.clone() },
+            Ran::Failed { why } => End::Failed { why: why.clone() },
+            Ran::Stopped => return self.halted(reply, Ended::Stopped),
+            Ran::SignedOut => return self.halted(reply, Ended::SignedOut),
+            Ran::NotLaunched { why } => {
+                return self.halted(reply, Ended::NotLaunched(why.clone()));
+            }
+        };
+        let session = reply.session.as_deref();
+        (self.conversation).end(&reply.of.call, end, session, Some(&reply.spent))?;
+        self.save()?;
+        Ok(None)
+    }
+
+    /// Leave the call of `reply` to be launched again, what it used counted.
+    fn halted<T>(&mut self, reply: &Reply, ended: Ended<T>) -> Result<Option<Ended<T>>, String> {
+        let signed_out = reply.ran == Ran::SignedOut;
+        (self.conversation).again(&reply.of.call, signed_out, &reply.spent)?;
+        self.save()?;
+        Ok(Some(ended))
+    }
+}
+
+/// The directory of one duty and part of a round, below the conversation's.
+fn below(id: &CallId) -> String {
+    let duty = match id.duty {
+        Duty::Search => "search",
+        Duty::Sort => "sort",
+        Duty::Join => "join",
+        Duty::Position => "position",
+        Duty::Discuss => "discuss",
+        Duty::Check => "check",
+    };
+    let below = match &id.place.unit {
+        Unit::Repairs { check, .. } => format!("repairs/{check}/"),
+        Unit::Child { .. } | Unit::Epic { .. } | Unit::Resolution { .. } | Unit::Closing { .. } => {
+            String::new()
+        }
+    };
+    format!("{below}{duty}-{}-{}", id.place.round, id.part)
+}
+
+fn call_dir(id: &CallId) -> String {
+    format!("{}/{}-{}", below(id), id.reviewer, id.attempt)
+}
+
+/// Each launch has its own, so that no stop makes an earlier one's reply its.
+fn reply_file(of: &Launched) -> String {
+    format!("{}/reply-{}.json", call_dir(&of.call), of.launch)
+}
+
+fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
+    load(dir, &reply_file(of), of)
+}
+
+/// Keep what the call is about, or refuse one that was begun for something
+/// else: its reply would answer that.
+fn bind<T>(work: &Work<'_, T>) -> Result<(), String> {
+    let name = format!("{}/asked.json", below(work.call));
+    match text(&work.dir.join(&name))? {
+        None => keep(work.dir, &name, work.bound.as_bytes()),
+        Some(before) if before == work.bound => Ok(()),
+        Some(_) => Err(format!("{} was begun for something else", work.call)),
+    }
+}
+
+/// Write the files of a call anew, and give their directory.
+fn stage(dir: &Path, id: &CallId, files: &[(String, String)]) -> Result<PathBuf, String> {
+    let stage = dir.join(call_dir(id)).join(STAGE);
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", stage.display());
+    match fs::remove_dir_all(&stage) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(&error)),
+        _ => {}
+    }
+    for (name, text) in files {
+        let path = Path::new(name);
+        if !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(failed(&format!("`{name}` is no path below it")));
+        }
+        let path = stage.join(path);
+        let parent = path.parent().unwrap_or(&stage);
+        fs::create_dir_all(parent).map_err(|error| failed(&error))?;
+        fs::write(&path, text).map_err(|error| failed(&error))?;
+    }
+    Ok(stage)
+}
+
+fn text(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
+    let text = text(&dir.join(name))?;
+    read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
+}
+
+fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {
+    keep(dir, name, write(record)?.as_bytes())
+}
+
+fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    write_durable(dir, name, bytes, None)
+}

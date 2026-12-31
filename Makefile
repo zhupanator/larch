@@ -139,7 +139,7 @@ rust-fmt:
 	cargo fmt --all -- --check
 
 rust-clippy:
-	$(SHARED_TURN) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+	$(SHARED_TURN) cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
 
 rust-build:
 	$(SHARED_TURN) cargo build --workspace --all-targets --all-features --locked
@@ -979,9 +979,11 @@ test-run-external-agent:
 # CI gives the larch that it has built already.
 CARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --
 agent-sync:
-	$(CARGO_RUN_LARCH) generate check
-	$(CARGO_RUN_LARCH) lint rule topology-rule-paths
-	$(CARGO_RUN_LARCH) lint rule focus-area-enum
+	red=0; \
+	$(CARGO_RUN_LARCH) generate check || red=1; \
+	$(CARGO_RUN_LARCH) lint rule topology-rule-paths || red=1; \
+	$(CARGO_RUN_LARCH) lint rule focus-area-enum || red=1; \
+	exit $$red
 
 # Opt-in /research evaluation harness (closes #419 under umbrella #413). NOT a
 # lint prerequisite — runs ~20 questions × ~30-60s each, costs real tokens.

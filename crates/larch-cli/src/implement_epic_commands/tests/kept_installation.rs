@@ -545,7 +545,7 @@ mod kept_installation_tests {
         );
         // A scratch directory that lost the loop of an epic at work.
         let kept = Kept::new(ForgeKind::GitHub);
-        let state = blocks::render_state_written(&DurableState::default(), "59.0.0");
+        let state = blocks::render_state_written(&DurableState::default(), 2, "59.0.0");
         let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("body");
         kept.world
             .forge

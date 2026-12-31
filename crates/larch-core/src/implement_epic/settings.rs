@@ -275,34 +275,15 @@ pub fn prices_setting(lookup: impl Fn(&str) -> Option<String>) -> Option<String>
         .filter(|path| !path.is_empty())
 }
 
-/// Parse a run protocol number: `1` or `2`.
+/// Parse a run protocol number: `1`, `2` or `3`.
 #[must_use]
 pub fn parse_protocol(text: &str) -> Option<u8> {
     match text.trim() {
         "1" => Some(1),
         "2" => Some(2),
+        "3" => Some(3),
         _ => None,
     }
-}
-
-/// What larch says of `what`, a run or loop directory whose `protocol` file
-/// `found` something else than `2`: nothing of it is changed.
-#[must_use]
-pub fn pin_refused(what: &str, found: &str) -> String {
-    format!(
-        "{what}: its `protocol` file {found}, and this larch runs protocol 2 alone: nothing was changed. If it is of protocol 2, put the file back with the one line `2`; larch 61.4.0 is the last version that runs protocol 1"
-    )
-}
-
-/// What larch says of `what`, a run, loop or epic of protocol 1, which is
-/// larch 58's: this larch neither goes on with it nor changes it.
-///
-/// larch 61.4.0 is the last that ends such a run and migrates such an epic.
-#[must_use]
-pub fn protocol_1_refused(what: &str) -> String {
-    format!(
-        "{what} is of protocol 1, larch 58's, which this larch no longer runs: it was left as it is. larch 61.4.0 is the last version that can finish or migrate it: start /implement-epic on the epic with that version (docs/implement-epic.md, \"Epics run by larch 58\", says how)"
-    )
 }
 
 /// The protocol a new loop takes, always 2: `PROTOCOL` unset, blank or `2`,
@@ -311,16 +292,13 @@ pub fn protocol_1_refused(what: &str) -> String {
 /// Kept apart from [`Settings`] because only `loop-start` reads it.
 ///
 /// # Errors
-/// Refuses `1` as removed, and any value other than `2` as malformed.
+/// Refuses any value other than `2`.
 pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
         .map_or(Ok(2), |text| match parse_protocol(&text) {
             Some(protocol) if protocol::runs(protocol) => Ok(protocol),
-            Some(_) => Err(format!(
-                "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
-            )),
-            None => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
+            _ => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
         })
 }
 
@@ -615,13 +593,7 @@ mod tests {
         for setting in [&[][..], &[("PROTOCOL", " ")], &[("PROTOCOL", "2")]] {
             assert_eq!(protocol_setting(lookup(setting)), Ok(2));
         }
-        assert_eq!(
-            protocol_setting(lookup(&[("PROTOCOL", "1")])),
-            Err(format!(
-                "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
-            ))
-        );
-        for value in ["3", "two", "0", "12"] {
+        for value in ["1", "3", "two", "0", "12"] {
             assert_eq!(
                 protocol_setting(lookup(&[("PROTOCOL", value)])),
                 Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),

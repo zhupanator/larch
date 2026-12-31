@@ -19,7 +19,7 @@ const REASONS: [&str; 14] = [
     "Why the session agent never stops an owner",
     "Why round files are trusted from the run's account alone",
     "Why a lift needs the operator's recorded word",
-    "Why a protocol is pinned per loop",
+    "Why a protocol is pinned to the epic",
 ];
 
 /// Each `## ` section of the page: its heading and its text.

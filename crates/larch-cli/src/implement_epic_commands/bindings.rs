@@ -13,6 +13,7 @@ use larch_core::{
     implement_epic::{
         bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
         is_token,
+        protocol::{self, Runs},
         settings::ENV_PREFIX,
     },
 };
@@ -53,6 +54,26 @@ pub fn set_test_var(name: &str, value: &str) {
             .get_or_insert_with(BTreeMap::new)
             .insert(name.to_owned(), value.to_owned());
     });
+}
+
+/// What a test sets with [`set_test_var`] to run protocol 3, which nothing
+/// else can.
+#[cfg(test)]
+pub const TEST_NEWEST_PROTOCOL: &str = "newest protocol of this test";
+
+/// The protocols this larch runs: up to the active one. No flag, setting or
+/// variable of a released larch changes that.
+#[must_use]
+pub fn runs() -> Runs {
+    let newest = protocol::ACTIVE;
+    #[cfg(test)]
+    let newest = test_env()
+        .and_then(|values| values.get(TEST_NEWEST_PROTOCOL)?.parse().ok())
+        .unwrap_or(newest);
+    Runs {
+        newest,
+        version: super::version::Identity::running().version,
+    }
 }
 
 /// An environment variable the transcript and binding rules read, and the

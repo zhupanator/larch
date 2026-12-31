@@ -58,7 +58,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
         let protocol = run.protocol()?;
         let body = blocks::parts::unfold(forge, &epic, &view.body).await?;
-        let has_state = blocks::read_state(&body)?.is_some();
+        let has_state = blocks::read_state(&body, &super::bindings::runs())?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
@@ -325,6 +325,7 @@ pub(super) fn step_local(
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     if *op == Op::Start {
+        super::progress::check_start(run)?;
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
     }
     if *op == Op::Drop {
@@ -2658,6 +2659,7 @@ pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
     check_continuation_file(&run, &args.file, &text)?;
+    super::progress::check_continuation(&run, &text)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
 }

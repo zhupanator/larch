@@ -180,7 +180,7 @@ async fn tries(forge: &dyn RunForge, epic: &str, change: &Change<'_>) -> Result<
     let mut lost: Option<String> = None;
     for attempt in 0..=limits::EPIC_WRITE_TRIES {
         let before = read(forge, epic).await?;
-        blocks::check_protocol(&before)?;
+        blocks::check_protocol(&before, &super::bindings::runs())?;
         if let Some(sent_on) = lost.take() {
             moved |= sent_on != before;
         }

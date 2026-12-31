@@ -121,11 +121,7 @@ pub(super) fn step_of(command: &ImplementEpicCommand) -> Option<(PathBuf, String
         C::Checks(args) => return by_dir(checks::step_dir_of(args)?),
         _ => return None,
     };
-    let run = match command {
-        C::Record(args) => &args.run,
-        _ => super::named_run(command)?,
-    };
-    Some((run.to_path_buf(), step.clone()))
+    Some((super::named_run(command)?.to_path_buf(), step.clone()))
 }
 
 /// `result`, what a verb of `step` prints, with the rounds in it named. A

@@ -15,7 +15,7 @@ mod protocol_tests {
     #[test]
     fn each_question_has_its_answer_under_each_protocol() {
         type Question = fn(u8) -> bool;
-        let brought_by_two: [(&str, Question); 24] = [
+        let brought_by_two: [(&str, Question); 22] = [
             ("has_named_records", has_named_records),
             ("heads_its_state", heads_its_state),
             ("checks_blockers_at_landing", checks_blockers_at_landing),
@@ -64,7 +64,7 @@ mod protocol_tests {
         let asked = source.matches("pub const fn ").count();
         assert_eq!(
             asked,
-            brought_by_two.len() + brought_by_three.len() + 3,
+            brought_by_two.len() + brought_by_three.len() + of_two_alone.len() + 2,
             "a question without a test"
         );
     }

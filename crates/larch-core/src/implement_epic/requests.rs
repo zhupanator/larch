@@ -5,6 +5,7 @@
 //! A step has at most one open request. The step's owner isn't stored a second
 //! time: it is the agent of its newest acknowledged start.
 
+use super::advance::of_version;
 use super::utc_seconds;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write as _};
@@ -263,10 +264,7 @@ impl Request {
     /// # Errors
     /// Says what of the record is damaged.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let read: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if read.version != VERSION {
-            return Err(format!("version {} is not {VERSION}", read.version));
-        }
+        let read = of_version(text, |read: &Self| read.version, VERSION)?;
         if read.due.is_empty() {
             return Err("it says nothing that is due".to_owned());
         }
@@ -431,12 +429,7 @@ impl Operation {
     /// # Errors
     /// Says what of the record is damaged.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let read: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if read.version == VERSION {
-            Ok(read)
-        } else {
-            Err(format!("version {} is not {VERSION}", read.version))
-        }
+        of_version(text, |read: &Self| read.version, VERSION)
     }
 
     /// # Errors

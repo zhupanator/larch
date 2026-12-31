@@ -19,7 +19,7 @@ use super::{
     recording::RecordLock,
     recovering::{self, may_act},
     replying::{jobs_stopped, modified},
-    review_first::dispatch::start_step_job,
+    review_first::dispatch::{job_files, start_step_job},
     session_requests::{Evidence, back, count, operation_of, requests_of, save, save_operation},
     watching::{self, mtime, price_now},
 };
@@ -52,12 +52,14 @@ const SKILL: &str = "skill";
 /// How many starts of a step the host may fail in one session.
 const FAILED_STARTS: usize = 2;
 
+type StartJob<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, String>;
+
 /// What the command does outside the run's files, as a test replaces it.
 pub(super) struct Ports<'a> {
     pub verb: &'a dyn Fn(ImplementEpicCommand) -> Verb,
     /// Starts a job of the step's directory, by its name and its command's
     /// words, for so many seconds.
-    pub start: &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, String>,
+    pub start: StartJob<'a>,
     /// The plugin's root.
     pub root: &'a str,
 }
@@ -352,7 +354,7 @@ impl Driver<'_> {
             // Answered before.
             return Ok(());
         };
-        if self.job_state(&dir, &operation.job).is_some() {
+        if job_state(&dir, &operation.job).is_some() {
             return Err(format!("{name} still runs: nothing was changed"));
         }
         larch_adapters::remove_file_if_present(&dir.join(OPERATION_FILE))
@@ -644,7 +646,7 @@ impl Driver<'_> {
         let state = if evidence.holds(&step.name) {
             Some("uncertain: its session broke off".to_owned())
         } else {
-            self.job_state(dir, &operation.job)
+            job_state(dir, &operation.job)
         };
         if let Some(state) = state {
             view.hold(&step.name, &format!("{name} {state}"));
@@ -681,15 +683,6 @@ impl Driver<'_> {
             ],
         ));
         Ok(())
-    }
-
-    /// Why the job `job` of `dir` isn't known to have ended.
-    fn job_state(&self, dir: &Path, job: &str) -> Option<String> {
-        let (jobs, unread) = live_jobs(dir);
-        if jobs.iter().any(|live| live == job) {
-            return Some("running".to_owned());
-        }
-        unread.map(|why| format!("uncertain: {why}"))
     }
 
     /// Ask each late agent to stop, once, by the rules of `deadline --late`,
@@ -729,7 +722,7 @@ impl Driver<'_> {
             return Ok(());
         };
         let said = self.of_step("deadline", step, &["--late"])?.lines;
-        let line = said.last().map(String::as_str).unwrap_or_default();
+        let line = said.last().map_or_default(String::as_str);
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match word {
             "stop" => request.asked = Some(now),
@@ -807,36 +800,13 @@ impl Driver<'_> {
         let causes: Vec<&str> = request.due.iter().map(|due| due.cause.as_str()).collect();
         let mut lines = vec![format!("why {}", causes.join(","))];
         lines.extend(self.whose(request));
-        lines.extend(self.launched(request));
+        lines.extend(launched(request));
         lines.push(format!(
             "expects {}",
             self.dir(&request.step).join(&request.expects).display()
         ));
         lines.extend(self.answers(request));
         Act::new(Kind::Start, &request.name(), "-", lines)
-    }
-
-    fn launched(&self, request: &Request) -> Vec<String> {
-        let Some(launch) = &request.launch else {
-            return Vec::new();
-        };
-        let mut lines = vec![format!("description {}", launch.description)];
-        lines.extend(
-            launch
-                .agent_type
-                .iter()
-                .map(|kind| format!("agent-type {kind}")),
-        );
-        lines.push(format!("model {}", launch.model));
-        lines.extend(
-            launch
-                .effort
-                .iter()
-                .map(|effort| format!("effort {effort}")),
-        );
-        lines.push(format!("prompt {}", launch.prompt));
-        lines.push(format!("brief {}", launch.brief));
-        lines
     }
 
     fn answers(&self, request: &Request) -> [String; 2] {
@@ -852,7 +822,7 @@ impl Driver<'_> {
             "why nothing says whether this Agent call was made: make no second one".to_owned(),
         ];
         lines.extend(self.whose(request));
-        lines.extend(self.launched(request));
+        lines.extend(launched(request));
         lines.extend(self.answers(request));
         Act::new(Kind::Confirm, &request.name(), "-", lines)
     }
@@ -1254,6 +1224,39 @@ impl Driver<'_> {
     }
 }
 
+/// Why the job `job` of `dir` isn't known to have ended.
+fn job_state(dir: &Path, job: &str) -> Option<String> {
+    let (jobs, unread) = live_jobs(dir);
+    if jobs.iter().any(|live| live == job) {
+        return Some("running".to_owned());
+    }
+    unread.map(|why| format!("uncertain: {why}"))
+}
+
+/// The arguments of the Agent call of `request`.
+fn launched(request: &Request) -> Vec<String> {
+    let Some(launch) = &request.launch else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("description {}", launch.description)];
+    lines.extend(
+        launch
+            .agent_type
+            .iter()
+            .map(|kind| format!("agent-type {kind}")),
+    );
+    lines.push(format!("model {}", launch.model));
+    lines.extend(
+        launch
+            .effort
+            .iter()
+            .map(|effort| format!("effort {effort}")),
+    );
+    lines.push(format!("prompt {}", launch.prompt));
+    lines.push(format!("brief {}", launch.brief));
+    lines
+}
+
 /// The one wait for everything under way.
 fn wait_act(view: &View, pass: &Pass) -> Act {
     let mut lines = vec!["why agents or jobs are at work, and nothing else is ready".to_owned()];
@@ -1303,17 +1306,11 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
 
 /// The number of the next job of `verb` in the step directory `dir`.
 fn next_job(dir: &Path, verb: &str) -> Result<u32, String> {
-    let jobs = dir.join("bgjob");
-    let names = match all_file_names(&jobs) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(format!("{}: {error}", jobs.display())),
-    };
     let number = |name: &String| -> Option<u32> {
         let rest = name.strip_prefix(verb)?.strip_prefix('-')?;
         rest.split('.').next()?.parse().ok()
     };
-    Ok(names
+    Ok(job_files(dir)?
         .iter()
         .filter_map(number)
         .max()

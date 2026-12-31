@@ -2179,6 +2179,12 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     }
 }
 
+/// `next`: the scheduler's lines, those of a red default branch first.
+fn next_steps(run: &Run) -> Verb {
+    let enter = &crate::red_main_commands::enter_for_epic;
+    red_main::before_steps(run, steps::next(run)?, enter)
+}
+
 fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
     use ImplementEpicCommand as C;
     match command {
@@ -2192,11 +2198,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
-        C::Next(args) => {
-            let run = Run::open(&args.run)?;
-            let enter = &crate::red_main_commands::enter_for_epic;
-            red_main::before_steps(&run, steps::next(&run)?, enter)
-        }
+        C::Next(args) => next_steps(&Run::open(&args.run)?),
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),

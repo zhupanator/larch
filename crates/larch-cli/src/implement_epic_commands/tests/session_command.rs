@@ -227,7 +227,7 @@ mod session_command_tests {
 
         fn refused(&self, words: &[&str]) -> String {
             let pace = Pace::fake(Self::now());
-            self.call_at(&pace, words).err().expect("refused")
+            self.call_at(&pace, words).expect_err("refused")
         }
 
         /// The agent `id`, described `description`, as the host's records say.
@@ -580,7 +580,7 @@ mod session_command_tests {
         host.run.save_waiting(&[row]).expect("row");
         assert_eq!(host.next(), "start c.1");
         assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");
-        assert!(host.jobs.borrow().started.is_empty());
+        assert_eq!(host.jobs.borrow().started.len(), 0);
         host.run.save_waiting(&[]).expect("settled");
         // The landing is a job of the session's, once, and holds its step.
         assert_eq!(host.next(), "wait -");
@@ -681,7 +681,7 @@ mod session_command_tests {
         let (looped, run) = first(ForgeKind::GitHub);
         set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
         let run = run.dir.display().to_string();
-        let why = verb(&["session", "--run", &run]).err().expect("refused");
+        let why = verb(&["session", "--run", &run]).expect_err("refused");
         assert!(why.contains("protocol 2 has no `session` command"), "{why}");
     }
 }

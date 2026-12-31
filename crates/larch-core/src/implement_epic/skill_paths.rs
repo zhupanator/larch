@@ -2,12 +2,13 @@
 //! change, and whose history an audit reads.
 
 /// The skill and its briefs, its Rust rules, its commands (the directory and
-/// the `.rs` file beside it), and its contract.
-pub const SKILL_PATHS: [&str; 4] = [
+/// the `.rs` file beside it), and its two contracts.
+pub const SKILL_PATHS: [&str; 5] = [
     "skills/implement-epic/",
     "crates/larch-core/src/implement_epic/",
     "crates/larch-cli/src/implement_epic_commands",
     "docs/implement-epic.md",
+    "docs/implement-epic-protocol-2.md",
 ];
 
 /// Whether the file at `path` is one of the skill's.

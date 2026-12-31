@@ -661,7 +661,7 @@ How each reviewer's command-line calls went, a row for each reviewer of the tabl
 
 A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
-A launch under protocol 3, which is inactive, has a key of its own form ([What protocol 3's reviewers cost](implement-epic.md#what-protocol-3s-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
+A launch under protocol 3 has a key of its own form ([What the reviewers cost](implement-epic.md#what-the-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
 
 A cost row whose `cli:` key has yet another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
@@ -1158,7 +1158,7 @@ A refusal prints `refused <why>` on stderr and exits 1. These come before any CL
 
 ### The reviewers
 
-The models and efforts are the `review` rows, and for a vote the `discuss` rows, of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
+The models and efforts are the `review` rows, and for a vote the `discuss` rows, of `/implement-epic`'s [pins](implement-epic-protocol-2.md#4-the-panel-and-review), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic-protocol-2.md#3-reviewer-calls), which gives each CLI read-only tools.
 
 Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the review's pinned model. One that is down is not called: the line is `failed unavailable <why>`.
 

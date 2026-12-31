@@ -122,7 +122,7 @@ Scope is narrow by design:
 - Count only four narrow eager phrase patterns beyond mandatory/direct read clauses: `session-setup-output.md` setup use, `external-reviewers.md` procedure use, session-start `step-name-registry.tsv` reads, and `final-summary-emit.md` follow instructions.
 - Harvest only the matched directive clause from matching lines. Later citations, harness docs, and unrelated non-markdown references on the same line do not enter the closure.
 
-The `epic-*` groups are `/implement-epic`'s loop driver, session, owner, fixer and skill-step agents, its review, discussion and check briefs, and the judge's two sorting briefs. A PR that grows one raises its limit in `agent-lint.toml` to the new measurement and gives the old and the new figure in its description. These groups measure the source files. What an agent gets once the placeholders are filled is measured in the scripted runs: see [How protocol 2 is measured](implement-epic.md#how-protocol-2-is-measured).
+The `epic-*` groups are `/implement-epic`'s loop driver, session, owner, fixer and skill-step agents, its review, discussion and check briefs, and the judge's two sorting briefs. A PR that grows one raises its limit in `agent-lint.toml` to the new measurement and gives the old and the new figure in its description. These groups measure the source files. What an agent gets once the placeholders are filled is measured in the scripted runs: see [How protocol 2 is measured](implement-epic-protocol-2.md#how-protocol-2-is-measured).
 
 ### Policy-rule details
 

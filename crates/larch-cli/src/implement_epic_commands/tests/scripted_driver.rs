@@ -231,7 +231,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "`spend`",
             "`limit` and `tripwire`, each when it isn't `none`",
             "`skill`, when it says `older than the run's` or `stale`",
-            "each `panel<TAB><cli><TAB>unavailable<TAB><why>` line",
+            "each `panel<TAB><reviewer><TAB>unavailable<TAB><why>` line",
         ] {
             assert!(
                 text.contains(&format!("- {key}")),

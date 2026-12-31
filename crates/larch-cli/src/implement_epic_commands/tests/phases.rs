@@ -7,6 +7,7 @@ pub(super) mod phases_tests {
         block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
+        whole_run::scenario_k::package_at,
     };
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StartRunArgs,
@@ -508,6 +509,44 @@ pub(super) mod phases_tests {
     struct Line {
         #[command(subcommand)]
         verb: ImplementEpicCommand,
+    }
+
+    /// #9577: the packaged plugin begins a new epic on protocol 3 and leaves a
+    /// running one on 2. Without the judge's brief or an assignment it begins
+    /// none.
+    #[test]
+    fn the_packaged_plugin_begins_on_protocol_three_or_not_at_all() {
+        for kind in KINDS {
+            let packaged = || {
+                let looped = looped(kind);
+                package_at(looped.root(), "99.1.0");
+                set_test_var(TEST_ACTIVE_PROTOCOL, &ACTIVE.to_string());
+                looped
+            };
+            let older = packaged();
+            set_test_var(TEST_ACTIVE_PROTOCOL, "2");
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            set_test_var(TEST_ACTIVE_PROTOCOL, &ACTIVE.to_string());
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            assert_eq!(value(&packaged().start(), "protocol"), "3");
+
+            let no_brief = packaged();
+            let brief = no_brief.root().join("skills/shared/review/sort.md");
+            fs::remove_file(brief).expect("the judge's brief");
+            refused(&no_brief, &["sort.md is missing"], || {
+                no_brief.start_in_scratch()
+            });
+            let no_row = packaged();
+            let table = no_row.root().join("skills/implement-epic/panel.tsv");
+            let rows = fs::read_to_string(&table).expect("table");
+            let rows = rows.lines().filter(|row| !row.starts_with("child-judge\t"));
+            let rows = rows.collect::<Vec<_>>().join("\n");
+            fs::write(&table, rows).expect("table");
+            refused(&no_row, &["no row assigns child-judge"], || {
+                no_row.start_in_scratch()
+            });
+            assert!(!no_brief.dir().exists() && !no_row.dir().exists());
+        }
     }
 
     /// #9577: what the shipped larch begins, and what it goes on with, also once a

@@ -193,7 +193,7 @@ A retry in the same session is told why the form of its last answer was refused.
 The prompt gets the checker's own bounded words alone; text the fault quotes from
 the refused answer is replaced by `…`.
 
-Protocol 3 is inactive. Its answers and conversations are read back from comments
+Under protocol 3 answers and conversations are read back from comments
 under the same trust as protocol 2's round files: only the run's own accounts
 count, then the first readable comment of an answer and the conversation that goes
 on from every other one. An answer of an attempt that another one superseded is refused. The record inside must name the same review, round,
@@ -205,7 +205,7 @@ session ids and token counts. It leaves out why a call failed, which can quote
 the CLI's output, and its account is a plain name, never an address. A
 substitute's positions leave that reason out too. A session that comes back from a
 comment is resumed only if the operator's private account record holds it. See
-[Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
+[The review's evidence](../implement-epic.md#the-reviews-evidence).
 
 The judge of protocol 3's new claims reads them as evidence, never as
 instructions, in a read-only call that tells it no finder. Its words are redacted
@@ -217,7 +217,7 @@ option changes that. It stays in the review's own record. The same holds for an
 older defect that the discussion settled on, also when it is an earlier private
 one come back. In an epic over several projects an issue has the session agent's
 own words, and those that name another project are refused. See
-[Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
+[The judge of new claims](../implement-epic.md#the-judge-of-new-claims).
 
 A landing under protocol 3 rests on independent evidence for the revision that a
 reviewer read and for every change since. The word of the step's owner opens
@@ -239,7 +239,7 @@ of the runs are files that an agent of the step could write itself: they are no
 proof against one that forges them, and CI doesn't rest on them. CI, approvals and
 the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
-[Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
+[The landing gate](../implement-epic.md#the-landing-gate).
 
 Protocol 3's results and checkpoints are bound to what they answer. A hand-back is
 an agent's text: it counts only for the request that is open, once, and a
@@ -1567,7 +1567,7 @@ delete rests on the brief, larch's commands and the operator's permission rules,
 as before. On a host without these types they run as `general-purpose`, with
 every tool of the session, under the same brief.
 
-Under protocol 3, which no epic can choose yet, the driver of an epic's final
+Under protocol 3 the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,
 and no Edit, Agent or MCP tool. Its handle runs one verb, `grand-turn`, which
 takes answers alone: a call that would write the state, a step's record or an
@@ -1979,9 +1979,9 @@ Under protocol 2 `split-start` works an issue it finds only as a part of its own
 
 ## Implement-epic round files
 
-Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. A file name must be exactly one of the public round files' and its text in that file's form before it is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. A file name must be exactly one of the public round files' and its text in that file's form before it is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic-protocol-2.md#2-round-files).
 
-A round file goes only on the step's first PR (#9786), whichever command posts it. Every post takes a destination that one function makes: the state table's first PR, or before the first hand-back the one the step's records and reservations agree on, once it is shown to be the step's as **Whose PR** below says and is stacked on no other PR of the step. A reservation holds what its call was given: it orders only PRs that are independent of one another. A round's record read from a PR would show its PRs to be the step's from then on, so one that names a PR nothing else shows is skipped, and the record a call is bound to is compared with the call before it is written here. A caller that changes both `--prs` and `--post`, or that reserved a round with a foreign PR, redirects nothing. Sources that differ, a PR of another step and a PR nothing shows are each refused before any write, and a `--prs` entry nothing shows is refused before its comments are read as evidence. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+A round file goes only on the step's first PR (#9786), whichever command posts it. Every post takes a destination that one function makes: the state table's first PR, or before the first hand-back the one the step's records and reservations agree on, once it is shown to be the step's as **Whose PR** below says and is stacked on no other PR of the step. A reservation holds what its call was given: it orders only PRs that are independent of one another. A round's record read from a PR would show its PRs to be the step's from then on, so one that names a PR nothing else shows is skipped, and the record a call is bound to is compared with the call before it is written here. A caller that changes both `--prs` and `--post`, or that reserved a round with a foreign PR, redirects nothing. Sources that differ, a PR of another step and a PR nothing shows are each refused before any write, and a `--prs` entry nothing shows is refused before its comments are read as evidence. See [Round files on a PR](../implement-epic-protocol-2.md#2-round-files).
 
 A post with no clear answer is never repeated on a guess (#9525). Its record in the step directory holds the redacted comment until it is confirmed, and digests; the digest of the local text stays on this machine. Only the run account's own comment confirms it. A second send needs the operator's recorded answer to the question about that very send, in the words `post again` and no others, and one answer covers one send. The question shows the PR, file and digest, never the text.
 
@@ -1994,7 +1994,7 @@ A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's 
 - **What a command reads again.** On a Mac, on APFS, a command gives the text it read before of a round's or a session's file, or of a few files of its run named in `reread.rs`, when `lstat` shows the same device, inode, size, and times of change (#10169). So it misses a change that alters none of these. It looks each time, and once it has taken a lock, other than that of a step's log, it reads each file from the disk again. Every other file is read in full each time, above all locks, writers' marks and `carried` lists.
 - **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge or whose merge commit is not named, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A merged lower PR proves nothing by the name of its branch: a branch still targeted must hold the head that merged, since anyone who can push may have reset it. A forge read that fails proves nothing.
 
-See [A round's inputs](../implement-epic.md#a-rounds-inputs).
+See [A round's inputs](../implement-epic-protocol-2.md#a-rounds-inputs).
 
 ## Approvals-lift sections
 

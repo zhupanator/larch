@@ -1,4 +1,4 @@
-# /implement-epic reviewer pins: one row per role and CLI (docs/implement-epic.md, "Reviewers").
+# /implement-epic reviewer pins: one row per role and CLI of protocol 2 (docs/implement-epic-protocol-2.md, "The panel and review").
 # Codex and Fable pins read 2026-12-14, the Opus and Sonnet pins 2026-12-27. One pin per role and CLI keeps every session of a run on the same models.
 # codex gpt-6.3-astra high: the operator's choice on 2026-12-14, the newest astra model `codex debug models` listed.
 # sonnet claude-sonnet-5-6 high: every step's second reviewer, in Cursor's place since #9990.

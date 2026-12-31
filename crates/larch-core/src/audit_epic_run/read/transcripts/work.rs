@@ -166,7 +166,11 @@ impl Printed {
             {
                 Self::Brief
             }
-            _ if path.ends_with("docs/implement-epic.md") => Self::Contract,
+            _ if path.ends_with("docs/implement-epic.md")
+                || path.ends_with("docs/implement-epic-protocol-2.md") =>
+            {
+                Self::Contract
+            }
             _ => Self::Source,
         }
     }

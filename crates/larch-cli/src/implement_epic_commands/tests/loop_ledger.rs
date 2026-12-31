@@ -1707,7 +1707,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         );
         assert_eq!(
             settle(&next, "o/r#5", Some("x")),
-            Err("--answer: approval rows take no answer under protocol 2".to_owned())
+            Err("--answer: approval rows take no answer".to_owned())
         );
         assert_eq!(file(&next, "waiting.tsv"), listed);
         assert_eq!(file(&looped.dir(), "answered.tsv"), recorded);

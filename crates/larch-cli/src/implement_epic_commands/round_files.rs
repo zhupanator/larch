@@ -812,7 +812,7 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     let pr = args
         .pr
         .as_deref()
-        .ok_or_else(|| "round-post needs --pr under protocol 2".to_owned())?;
+        .ok_or_else(|| "round-post needs --pr".to_owned())?;
     check_pr(&run, pr)?;
     if let Some(question) = &args.answered {
         return posting::resolve(args, question, pr);

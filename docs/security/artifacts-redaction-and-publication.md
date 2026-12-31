@@ -896,7 +896,7 @@ a link leads to nothing. Briefs, logs, hand-backs, raw reviewer output and trans
 have no public name and are never posted. A refusal names the file, its kind or
 the PR, never the text. What passes is posted through the shared redaction. The
 list and the destination are in
-[Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+[Round files on a PR](../implement-epic-protocol-2.md#2-round-files).
 
 No round file with a private key's BEGIN mark is posted, since what follows the
 mark may be a key that no redaction can be proved to take out. The refusal names
@@ -906,12 +906,12 @@ that an older larch kept is set aside in the step directory (#10119).
 
 ## Findings of an epic's final review
 
-Protocol 3 (#9565, inactive until #9577) posts what a round of an epic's final
+Protocol 3 (#9565) posts what a round of an epic's final
 review found in each project where the epic landed, on an issue or PR of that
 project. The owner of the posts is
 `crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
 records are made is in [Protocol 3's
-discussion](../implement-epic.md#protocol-3s-discussion).
+discussion](../implement-epic.md#the-discussion-of-a-reviews-claims).
 
 A project's record holds nothing of another project of the epic. Where there
 are several, no settled text is copied: the driver words each finding anew for
@@ -934,7 +934,7 @@ read, and a posted record is never changed.
 
 ## Repair children of a final review
 
-Protocol 3 (#9566, inactive until #9577) files a child issue for each group of
+Protocol 3 (#9566) files a child issue for each group of
 such findings. The owner is
 `crates/larch-cli/src/implement_epic_commands/repair_children.rs`, and the texts
 are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
@@ -961,7 +961,7 @@ can write to the project. Every text goes through the shared redaction.
 
 ## The list of a red CI run
 
-`checks red` of protocol 3 (#10500, inactive until #9577) keeps what the logs of
+`checks red` of protocol 3 (#10500) keeps what the logs of
 a red run's failed jobs show, in the step directory: `red-<n>.json`,
 `red-<n>.md` and `findings-<n>.md`. The output of a step that larch doesn't read
 in full is kept whole beside them, in `red-<n>-<job id>-<k>.log` (#10483), a

@@ -93,7 +93,9 @@ Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, a
 
 ## The reviewers of `/implement-epic`
 
-`LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2: which model reviews, and what a call costs. Protocol 3, which is inactive, has two tables of its own, `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. `LARCH_IMPLEMENT_EPIC_CODEX_PLACES` and `LARCH_IMPLEMENT_EPIC_CLAUDE_PLACES` say how many reviewer calls of protocol 3 may run at once on Codex and on Claude Code over the whole run. Each is a whole number above 0, and 10 when it is not set. See [The places of protocol 3's reviewer calls](implement-epic.md#the-places-of-protocol-3s-reviewer-calls), [Reviewers](implement-epic.md#reviewers), [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) and [Prices](implement-epic.md#prices).
+Which model reviews, and what a call costs, is in `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. `LARCH_IMPLEMENT_EPIC_CODEX_PLACES` and `LARCH_IMPLEMENT_EPIC_CLAUDE_PLACES` say how many reviewer calls may run at once on Codex and on Claude Code over the whole run. Each is a whole number above 0, and 10 when it is not set. See [The places of reviewer calls](implement-epic.md#the-places-of-reviewer-calls), [The reviewers](implement-epic.md#the-reviewers) and [Prices](implement-epic.md#prices).
+
+`LARCH_IMPLEMENT_EPIC_PROTOCOL` names the protocol of an epic that has no records yet: `3`, as when it is not set, or `2` to begin it on [protocol 2](implement-epic-protocol-2.md). An epic that has begun keeps its own. `LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2 ([its reviewers](implement-epic-protocol-2.md#4-the-panel-and-review)).
 
 ## Long checks on a busy machine
 
@@ -111,9 +113,9 @@ The last line has the command and the CI check on one line. It counts once the d
 
 ## Permission of `checks run`
 
-`/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`, and under protocol 3, which no epic can choose yet, `larch:epic-driver` too. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.
+`/implement-epic` starts its agents as the types `larch:epic-session`, `larch:epic-child-owner`, `larch:epic-driver` and `general-purpose`, and for an epic of protocol 2 `larch:epic-owner` and `larch:epic-fixer`. An `Agent(...)` permission rule that names allowed types must allow all of them. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer of protocol 2 is the third layer below the operator's session.
 
-The step owners and fixers of `/implement-epic` run their local checks through
+The step owners of `/implement-epic` run their local checks through
 `scripts/larch.sh checks run`, which needs no entry beyond the one that permits
 `scripts/larch.sh`. It starts `cargo`, `pre-commit`, `agent-lint` and `make`
 itself, so an entry or a denial for those programs does not apply to a check it

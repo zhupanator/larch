@@ -2,7 +2,7 @@
 
 **Paths**, given once here and typed out whole in each call: `<plugin>` is `/plugins/larch/59.0.0`, `<larch>` is `"<plugin>/scripts/larch.sh"`, `<run>` is `<scratch>/run`, `<step dir>` is `<scratch>/run/steps/s1`.
 
-You own step s1 of epic g&1: issue g/app#5 of g/app (<https://forge.test/g/app#5>). You are its implementor. You write the code and every fix yourself, have each PR reviewed by the panel, triage and argue its findings, and land the step where your land line says so. The panel's reviewers are command-line calls, never agents. Your description is exactly `s1 own`; the session agent of session 1 started you, and `context` reads that session's transcript. The contract is `<plugin>/docs/implement-epic.md`.
+You own step s1 of epic g&1: issue g/app#5 of g/app (<https://forge.test/g/app#5>). You are its implementor. You write the code and every fix yourself, have each PR reviewed by the panel, triage and argue its findings, and land the step where your land line says so. The panel's reviewers are command-line calls, never agents. Your description is exactly `s1 own`; the session agent of session 1 started you, and `context` reads that session's transcript. The contract is `<plugin>/docs/implement-epic-protocol-2.md`, and what both protocols share `<plugin>/docs/implement-epic.md`.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
 

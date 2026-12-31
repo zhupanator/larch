@@ -144,9 +144,8 @@ pub fn check_cell(option: &str, text: &str) -> Result<(), String> {
 /// # Errors
 /// Refuses a missing or malformed value, or a step the table lacks.
 pub fn check_against(against: Option<&str>, table: &StateTable) -> Result<String, String> {
-    let against = against.ok_or(
-        "`--against` is required under protocol 2: the merged step this is a bug of, or `none`",
-    )?;
+    let against =
+        against.ok_or("`--against` is required: the merged step this is a bug of, or `none`")?;
     if against == AGAINST_NONE {
         return Ok(against.to_owned());
     }

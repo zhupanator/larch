@@ -4,7 +4,7 @@
 
 **Contract**: The judgments that the driver gives in the final review. The session's command makes the driver's brief of the first sections, from "How you work" to "The map". Each other section goes into the request that needs it. The command checks, records and posts what follows from the answers.
 
-**When to load**: Never by hand before #9577 makes protocol 3 the default. It grows with the leaves of epic #10465.
+**When to load**: Filled by `implement-epic grand-review` for an epic of protocol 3.
 
 ---
 

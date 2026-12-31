@@ -53,13 +53,14 @@ pub const NONE: &str = "None.";
 pub const UNKNOWN_ANOMALIES: &str = "The drivers' anomalies are unknown.";
 
 /// What a proposal may change: `/implement-epic`'s own paths and the audit's.
-pub const CHANGE_PATHS: [&str; 8] = {
-    let [skill, rules, commands, contract] = SKILL_PATHS;
+pub const CHANGE_PATHS: [&str; 9] = {
+    let [skill, rules, commands, contract, protocol_2] = SKILL_PATHS;
     [
         skill,
         rules,
         commands,
         contract,
+        protocol_2,
         "skills/audit-epic-run/",
         "crates/larch-core/src/audit_epic_run/",
         "crates/larch-cli/src/audit_epic_run_commands.rs",

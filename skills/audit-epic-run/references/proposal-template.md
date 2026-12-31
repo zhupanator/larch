@@ -12,7 +12,7 @@
 - Under a heading with nothing to say, write the line `None.`.
 - Number the changes 1, 2, … with the dearest saving first. With no change to propose, write `None.` under *Proposed changes*.
 - *The skill's text* names a path under one of these, and quotes the passage:
-  - `skills/implement-epic/`, `crates/larch-core/src/implement_epic/`, `crates/larch-cli/src/implement_epic_commands` and its `.rs` file, `docs/implement-epic.md`;
+  - `skills/implement-epic/`, `crates/larch-core/src/implement_epic/`, `crates/larch-cli/src/implement_epic_commands` and its `.rs` file, `docs/implement-epic.md`, `docs/implement-epic-protocol-2.md`;
   - `skills/audit-epic-run/`, `crates/larch-core/src/audit_epic_run/`, `crates/larch-cli/src/audit_epic_run_commands.rs`, `docs/audit-epic-run.md`. A figure you needed and didn't have is itself a change to propose.
 - A source is one of:
   - an evidence id in backticks, from `evidence.tsv` or a round file that `rounds` copied: `` `costs:20260102T030405Z-9f3a` ``;

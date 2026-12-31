@@ -2239,7 +2239,7 @@ async fn settle_reopened(
 pub fn reopen(args: &ReopenArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let step = args.person.as_deref().ok_or_else(|| {
-        "reopen needs --person <step>: under protocol 2 the checkpoint's sync leaves a step's own close by its PR closed and reopens any other PR's close, and a person's close needs the operator's word".to_owned()
+        "reopen needs --person <step>: the checkpoint's sync leaves a step's own close by its PR closed and reopens any other PR's close, and a person's close needs the operator's word".to_owned()
     })?;
     with_forge(&run.epic(), async |forge, _| {
         reopen_issue(forge, &run, step).await

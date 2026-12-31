@@ -2414,7 +2414,7 @@ mod tests {
         found.sort();
         let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
         filled.extend(PARTS.iter().map(|(part, _)| format!("v2/{part}.md")));
-        // Protocol 3's, which no run fills before #9577.
+        // Protocol 3's.
         filled.extend(
             [
                 "v3/grand-driver.md",

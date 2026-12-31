@@ -55,6 +55,12 @@ fn copy(from: &Path, to: &Path) {
 /// `cache`.
 pub fn package(cache: &Path, version: &str) -> PathBuf {
     let root = cache.join(version);
+    package_at(&root, version);
+    root
+}
+
+/// The packaged plugin of `version` without `/implement`, in `root`.
+pub fn package_at(root: &Path, version: &str) {
     for part in PACKAGE {
         copy(&plugin_root().join(part), &root.join(part));
     }
@@ -72,7 +78,6 @@ pub fn package(cache: &Path, version: &str) -> PathBuf {
     let mode = fs::Permissions::from_mode(0o755);
     fs::set_permissions(root.join("bin/larch"), mode).expect("mode");
     assert!(!root.join("skills/implement").exists());
-    root
 }
 
 /// A session of the loop, begun by the release that is running.

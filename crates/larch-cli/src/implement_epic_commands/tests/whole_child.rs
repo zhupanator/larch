@@ -637,7 +637,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(whole.turns(), ["start s1.1"]);
             assert_eq!(whole.child.machine.panel.reads().len(), 4 * 5 + 3);
             assert_eq!(whole.host.run.table().expect("table").steps[0].rounds, 1);
-            assert_ne!(told(&whole), 0);
+            // Each of the two outages is told once.
+            assert_eq!(told(&whole), 2);
         }
     }
 

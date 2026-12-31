@@ -40,7 +40,7 @@ pub struct Waits<'a> {
     pub stops: &'a dyn Fn() -> bool,
     /// Whether something other than a reviewer can go on now.
     pub stirs: &'a dyn Fn() -> Result<bool, String>,
-    /// Told once of whom the review waits for, and since when.
+    /// Told once in each outage of whom the review waits for, and since when.
     pub tell: &'a Tell<'a>,
 }
 
@@ -57,7 +57,7 @@ impl Waits<'_> {
         mut goes: impl FnMut() -> Result<T, String>,
     ) -> Result<(T, bool), String> {
         let began = (self.now)();
-        let mut told = false;
+        let mut told = None;
         // One that a job before waited for is tried at once.
         self.renew()?;
         loop {
@@ -75,9 +75,9 @@ impl Waits<'_> {
             if (self.stops)() || until - began > JOB_SECONDS {
                 return Ok((stood, true));
             }
-            if !told {
+            if told.as_ref() != Some(&since) {
                 (self.tell)(&who, &since)?;
-                told = true;
+                told = Some(since);
             }
             let mut stirred = false;
             while !stirred && (self.now)() < until {

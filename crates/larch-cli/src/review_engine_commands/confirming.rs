@@ -4,7 +4,7 @@
 use super::{
     checks::{list_in, vouched_on},
     child_rounds::{begin, folder, kept},
-    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, save, text, wrote},
+    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, ended_as, save, text, wrote},
     keeping::restored,
 };
 use crate::{
@@ -182,7 +182,7 @@ pub fn confirm(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Con
                 launch,
             );
             if !other.get() {
-                return ended;
+                return ended_as(asked.dir, (asked.call, &call), ended?);
             }
         }
         call.part += 1;

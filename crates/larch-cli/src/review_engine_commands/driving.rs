@@ -286,6 +286,25 @@ pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
     save(dir, CONVERSATION, &conversation)
 }
 
+/// How the work `now` ended, which was asked for as `first`. Where that has an answer
+/// to another question, `now` is a later part of it, and a miss of its own: a review
+/// waits for the part that has no answer.
+///
+/// # Errors
+/// As [`miss`].
+pub(super) fn ended_as<T>(
+    dir: &Path,
+    (first, now): (&CallId, &CallId),
+    ended: Ended<T>,
+) -> Result<Ended<T>, String> {
+    if first != now
+        && let Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) = &ended
+    {
+        miss(dir, now, why)?;
+    }
+    Ok(ended)
+}
+
 /// Let `act` change the conversation in `dir`, whose record is there.
 ///
 /// # Errors

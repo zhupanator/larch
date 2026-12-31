@@ -1543,10 +1543,14 @@ mod known_cost_tests {
             ..file("agent-x", "agent-x", None, &[paid("msg_x", 3, 8)])
         });
         let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
-        let members = session_members(&read_agents_in(&files, &table, &[]), 1, &[]);
-        assert_eq!(sum(&members), Amount::Known((1 + 2 + 2) * DOLLAR));
-        let named = |id: &str| members.gaps.iter().any(|gap| gap.contains(id));
-        assert!(named("x") && named("a.2"), "{:?}", members.gaps);
+        // With its files the sender is in doubt, and without them what it woke.
+        for (count, doubted) in [(3, "agent x may be"), (2, "agent a.2 may be")] {
+            let rows = read_agents_in(&files[..count], &table, &[]);
+            let members = session_members(&rows, 1, &[]);
+            assert_eq!(sum(&members), Amount::Known((1 + 2 + 2) * DOLLAR));
+            let gaps = &members.gaps;
+            assert!(gaps.iter().any(|gap| gap.contains(doubted)), "{gaps:?}");
+        }
     }
 
     #[test]

@@ -814,7 +814,6 @@ fn direct_child_process_ids(_parent: i32) -> io::Result<Vec<i32>> {
     Ok(Vec::new())
 }
 
-#[must_use]
 pub fn probe_system_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOutput {
     if process_id <= 0 {
         return ProcessBirthIdentityProbeOutput::Missing;

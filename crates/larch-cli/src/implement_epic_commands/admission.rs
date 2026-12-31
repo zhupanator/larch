@@ -10,7 +10,6 @@ use super::{
     round_files::write_durable,
 };
 use crate::run_and_debug_commands::review::held_in_turn;
-use larch_adapters::probe_system_process_birth_identity;
 use larch_core::{
     ProcessBirthIdentityProbeOutput, ProcessEvent, ProcessEventKind, ProcessIdentityHost,
     ProcessObserver, VendorProgram, collect_process_group_members_checked, hex_lower,
@@ -60,7 +59,7 @@ impl Ends for Machine {
 
 /// The process `pid`, while it is there.
 fn process(pid: i32) -> Option<Process> {
-    match probe_system_process_birth_identity(pid) {
+    match process_host().probe_process_birth_identity(pid) {
         ProcessBirthIdentityProbeOutput::Identity(birth) if birth.is_valid() => {
             Some(Process { pid, birth })
         }
@@ -263,12 +262,14 @@ impl ProcessObserver for Watch {
 #[cfg(test)]
 mod admission_tests {
     use super::{POLL, Place, Places, Process, process};
-    use crate::implement_epic_commands::bindings::set_test_env;
+    use crate::implement_epic_commands::bindings::{set_test_env, set_test_processes};
     use larch_core::{ProcessEvent, ProcessEventKind, VendorProgram};
+    use larch_test_support::{FakeProcesses, OnTerm};
     use std::{
-        os::unix::process::CommandExt as _,
-        process::{Child, Command},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -285,17 +286,16 @@ mod admission_tests {
         process(i32::try_from(std::process::id()).expect("pid")).expect("identity")
     }
 
-    fn sleeping() -> (Child, Process) {
-        let child = (Command::new("/bin/sleep").arg("60").process_group(0))
-            .spawn()
-            .expect("sleep");
-        let pid = i32::try_from(child.id()).expect("pid");
-        (child, process(pid).expect("identity"))
-    }
-
-    fn end(mut child: Child) {
-        child.kill().expect("kill");
-        child.wait().expect("wait");
+    /// The machine's processes for this test, and what starts one there.
+    fn machine() -> (Arc<FakeProcesses>, impl Fn() -> Process) {
+        let processes = Arc::new(FakeProcesses::default());
+        set_test_processes(Some(processes.clone()));
+        let table = processes.clone();
+        let start = move || {
+            let pid = table.start(std::path::Path::new("/"), OnTerm::Ends);
+            process(pid).expect("identity")
+        };
+        (processes, start)
     }
 
     /// A place at once, or none.
@@ -308,8 +308,9 @@ mod admission_tests {
     #[test]
     fn a_reviewer_outlives_its_launcher_at_its_place() {
         let dir = tempfile::tempdir().expect("dir");
-        let ((launcher, its), (reviewer, runs)) = (sleeping(), sleeping());
-        let killed = places(&dir, 1, its);
+        let (processes, start) = machine();
+        let (launcher, reviewer) = (start(), start());
+        let killed = places(&dir, 1, launcher.clone());
         let place = now(&killed, "first").expect("place");
         let watch = place.watch();
         watch.observe(ProcessEvent::new(
@@ -319,18 +320,19 @@ mod admission_tests {
             0,
             0,
         ));
-        watch.spawned(runs.pid);
+        watch.spawned(reviewer.pid);
         // A killed process drops nothing.
         std::mem::forget(place);
-        end(launcher);
-        let other = places(&dir, 1, own());
+        processes.end(launcher.pid);
+        let other = places(&dir, 1, start());
         assert!(now(&other, "second").is_none());
         assert_eq!(other.uncertain().expect("read"), Vec::<String>::new());
-        end(reviewer);
+        processes.end(reviewer.pid);
         let second = now(&other, "second").expect("the place is free");
         assert!(now(&other, "third").is_none(), "it is given back once");
         drop(second);
         assert!(now(&other, "third").is_some());
+        set_test_processes(None);
     }
 
     /// One that was killed between the start of its program and the record of it
@@ -338,16 +340,18 @@ mod admission_tests {
     #[test]
     fn an_uncertain_start_keeps_its_place() {
         let dir = tempfile::tempdir().expect("dir");
-        let (launcher, its) = sleeping();
-        let place = now(&places(&dir, 1, its), "first").expect("place");
+        let (processes, start) = machine();
+        let launcher = start();
+        let place = now(&places(&dir, 1, launcher.clone()), "first").expect("place");
         place.starting().expect("recorded");
         std::mem::forget(place);
-        end(launcher);
-        let other = places(&dir, 1, own());
+        processes.end(launcher.pid);
+        let other = places(&dir, 1, start());
         assert!(now(&other, "second").is_none());
         assert_eq!(other.uncertain().expect("read"), ["first"]);
         other.forget("first").expect("given back");
         assert!(now(&other, "second").is_some());
+        set_test_processes(None);
     }
 
     /// Acceptance 2 and 5: at most two calls run at once, and a call waits for as

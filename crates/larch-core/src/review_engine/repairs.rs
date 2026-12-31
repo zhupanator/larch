@@ -7,10 +7,11 @@
 //! Whether a repair is right is for the reviewer that checks it.
 
 use super::{
+    discussion::Sources,
     left::Cause,
-    position::Positions,
-    record::{Fault, Record, RecordRef},
-    settled::{Item, Settled, Wording},
+    position::Required,
+    record::Record,
+    settled::{Item, Settled},
     subject::{
         Commit, Evidence, EvidenceKind, Place, Revision, Severity, check_evidence, distinct, filled,
     },
@@ -38,15 +39,12 @@ pub struct Due {
 }
 
 impl Due {
-    /// What `item` asks for, `None` when nothing is to be repaired. `positions`
-    /// gives the record that an unchanged condition refers to.
+    /// What `item` asks for, `None` when nothing is to be repaired. `sources`
+    /// has the texts that an unchanged condition refers to.
     ///
     /// # Errors
     /// Names the item whose condition can't be resolved.
-    pub fn of(
-        item: &Item,
-        positions: &dyn Fn(&RecordRef) -> Result<Positions, Fault>,
-    ) -> Result<Option<Self>, String> {
+    pub fn of(item: &Item, sources: &Sources<'_>) -> Result<Option<Self>, String> {
         let Settled::Repair {
             severity,
             condition,
@@ -55,26 +53,21 @@ impl Due {
         else {
             return Ok(None);
         };
-        let required = match &condition.required {
-            Wording::Text(text) => text.clone(),
-            Wording::Position { record, item: of } => {
-                let unresolved = |why: String| format!("item {}'s condition: {why}", item.id);
-                let positions = positions(record).map_err(|fault| unresolved(fault.to_string()))?;
-                positions
-                    .condition(of)
-                    .ok_or_else(|| {
-                        unresolved(format!("{} has no condition for {of}", positions.id()))
-                    })?
-                    .to_owned()
-            }
+        let condition = (sources.condition(condition))
+            .map_err(|why| format!("item {}'s condition: {why}", item.id))?;
+        let Required::Text(mut required) = condition.required else {
+            return Err(format!("item {}'s condition has no text", item.id));
         };
+        if let Some(contract) = condition.contract {
+            let _ = write!(required, "\nIt changes a documented contract: {contract}");
+        }
         Ok(Some(Self {
             cause: Cause::Item(item.id.clone()),
             severity: *severity,
-            failure: condition.failure.clone(),
+            failure: condition.failure,
             required,
-            cases: condition.cases.clone(),
-            proof: condition.proof.clone(),
+            cases: condition.cases,
+            proof: condition.proof,
         }))
     }
 

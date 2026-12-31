@@ -5,11 +5,12 @@ mod review_engine_tests {
         claims::{Claim, Coverage, Examined, Group, Inventory, Outcome, Sorting},
         landing::{Accounted, Landing, LandingPr, Since},
         left::{Carried, Cause, Change, Gap, LastRepair, Left, Open},
-        position::{Adequate, Position, Positions, PositionsId, View},
-        record::{Fault, Record, RecordRef, read, write},
-        settled::{
-            Candidate, Choice, Chosen, Condition, Disagreement, Item, Settled, Settlement, Wording,
+        position::{
+            Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View,
+            Wording,
         },
+        record::{Fault, Record, RecordRef, read, write},
+        settled::{Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
             ItemId, Obligation, Party, Place, Revision, Severity, Unit,
@@ -181,10 +182,20 @@ mod review_engine_tests {
         }]
     }
 
+    fn condition_text(required: &str) -> Condition {
+        Condition {
+            failure: "a cut file is taken as empty".to_owned(),
+            required: Required::Text(required.to_owned()),
+            cases: vec!["cut in the last line".to_owned()],
+            proof: "a test that cuts at every byte".to_owned(),
+            contract: None,
+        }
+    }
+
     fn repair_view() -> View {
         View::Repair {
             severity: Severity::Blocking,
-            condition: "a cut file is refused by name".to_owned(),
+            condition: Wording::Text(Box::new(condition_text("a cut file is refused by name"))),
         }
     }
 
@@ -195,6 +206,7 @@ mod review_engine_tests {
             by: party("child-generic"),
             stands_for: None,
             claims: reference(&inventory()),
+            shown: Vec::new(),
             items: vec![Position {
                 item: item_id("1"),
                 claims: first_claim(),
@@ -202,6 +214,10 @@ mod review_engine_tests {
                 view: repair_view(),
                 repairs: vec![adequate("refuse it", true), adequate("ask again", false)],
                 evidence: evidence(),
+                refutations: Vec::new(),
+                against: Vec::new(),
+                changed: None,
+                same: Vec::new(),
             }],
         }
     }
@@ -232,13 +248,26 @@ mod review_engine_tests {
         }
     }
 
+    fn stand(by: &str, view: View) -> Stand {
+        Stand {
+            by: party(by),
+            view,
+            evidence: evidence(),
+            refutations: Vec::new(),
+            against: Vec::new(),
+            changed: None,
+            same: Vec::new(),
+        }
+    }
+
     fn apart() -> Disagreement {
         Disagreement {
             views: vec![
-                (party("owner"), View::NoDefect),
-                (party("child-generic"), repair_view()),
+                stand("owner", View::NoDefect),
+                stand("child-generic", repair_view()),
             ],
             decided_by: "the test shows the loss".to_owned(),
+            refuted_by: Vec::new(),
         }
     }
 
@@ -253,18 +282,15 @@ mod review_engine_tests {
                 finders: vec![finding("child-generic", 1), finding("child-generic", 2)],
                 outcome: Settled::Repair {
                     severity: Severity::Critical,
-                    condition: Box::new(Condition {
-                        failure: "a cut file is taken as empty".to_owned(),
-                        required: Wording::Position {
-                            record: reference(&positions()),
-                            item: item_id("1"),
-                        },
-                        cases: vec!["cut in the last line".to_owned()],
-                        proof: "a test that cuts at every byte".to_owned(),
-                    }),
+                    condition: Wording::Position {
+                        record: reference(&positions()),
+                        item: item_id("1"),
+                    },
                     choice: Some(chosen_by_two()),
                 },
                 evidence: evidence(),
+                unfiltered: false,
+                beside: Vec::new(),
                 disagreement: Some(apart()),
             }],
         }
@@ -761,7 +787,12 @@ mod review_engine_tests {
         refused(positions(), twice, "an item is named twice");
         let other = |it: &mut Positions| it.claims = reference(&nothing_left(place(1)));
         refused(positions(), other, "no inventory");
-        let itself = |it: &mut Positions| it.stands_for = Some(it.by.clone());
+        let itself = |it: &mut Positions| {
+            it.stands_for = Some(StandsFor {
+                role: it.by.clone(),
+                why: "it was out".to_owned(),
+            });
+        };
         refused(positions(), itself, "stands for itself");
     }
 
@@ -782,14 +813,15 @@ mod review_engine_tests {
         refused(settlement(), round, "another round");
         let alone = |it: &mut Settlement| {
             it.items[0].disagreement = Some(Disagreement {
-                views: vec![(party("owner"), View::NoDefect)],
+                views: vec![stand("owner", View::NoDefect)],
                 decided_by: "x".to_owned(),
+                refuted_by: Vec::new(),
             });
         };
         refused(settlement(), alone, "no disagreement");
         let vague = |it: &mut Settlement| {
             if let Settled::Repair { condition, .. } = &mut it.items[0].outcome {
-                condition.required = Wording::Text(" ".to_owned());
+                *condition = Wording::Text(Box::new(condition_text(" ")));
             }
         };
         refused(settlement(), vague, "required result is blank");

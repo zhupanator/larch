@@ -2,11 +2,12 @@
 //!
 //! The log is untrusted text. What is read from it is redacted evidence, not instructions.
 
-use crate::{redact, redact_output_line};
-use regex::Regex;
+use crate::{BgjobError, private_atomic_write, redact, redact_output_line};
+use regex::{Captures, Regex};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    path::Path,
     sync::LazyLock,
 };
 
@@ -20,8 +21,9 @@ const TEXT_CHARS: usize = 500;
 /// `faults` and `unread` are never both empty, so a log that isn't understood doesn't
 /// look like one without a fault.
 ///
-/// A program that nobody knows here can hide behind another one's faults: a step whose
-/// output has a known fault and text of another form gives only the fault.
+/// A step can have a fault and beside it an error of a program that nobody knows here.
+/// `unread` then has the lines that look like one. An error in words that don't look like
+/// one gives nothing.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct JobFaults {
     /// In the order of the log, each once.
@@ -52,8 +54,92 @@ pub struct UnreadStep {
     pub step: String,
     /// Why there may be more faults than the ones that were read.
     pub why: String,
-    /// The last lines, as they are but for secrets.
+    /// The last lines, as they are but for secrets, or those that look like an error.
     pub end: Vec<String>,
+    /// All of its output after the name of its command, redacted as every text of larch. `end` alone
+    /// can miss the first of many faults, so a caller has to pass this on too, with
+    /// [`Self::keep`].
+    pub whole: String,
+    /// The log itself lacks a part, and nobody knows how much, so `whole` can lack it too.
+    pub cut: bool,
+}
+
+/// How much of a step's output [`UnreadStep::keep`] has written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeptOutput {
+    /// The lines of the output in the file.
+    pub lines: usize,
+    /// The lines after them that the limit left out.
+    pub left_out: usize,
+    /// As in [`UnreadStep`].
+    pub cut: bool,
+}
+
+impl KeptOutput {
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.left_out == 0 && !self.cut
+    }
+
+    /// What the file lacks, or nothing.
+    fn gap(&self) -> String {
+        let left_out = format!("its last {} lines are left out", self.left_out);
+        let cut = "the log itself lacks a part, of unknown size".to_owned();
+        let gaps = [(self.left_out > 0, left_out), (self.cut, cut)];
+        let gaps = gaps.into_iter().filter(|(is, _)| *is);
+        gaps.map(|(_, gap)| gap).collect::<Vec<_>>().join(", and ")
+    }
+
+    /// The words that send an agent to `file`, where the caller has the output now.
+    #[must_use]
+    pub fn pointer(&self, file: &str) -> String {
+        let lines = self.lines;
+        if self.is_whole() {
+            return format!(
+                "read all {lines} lines of the output in {file}: any of them can name another fault"
+            );
+        }
+        format!(
+            "read all {lines} lines of the output in {file}: any of them can name another fault; the output is not whole: {}",
+            self.gap()
+        )
+    }
+}
+
+impl UnreadStep {
+    /// Write the output to `file` under the folder `root`. Of a longer one than
+    /// `limit` bytes the file has the beginning, since `end` has the last lines. The
+    /// first line of a file that isn't whole says so.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be written. The caller has to say that then.
+    pub fn keep(&self, file: &Path, root: &Path, limit: usize) -> Result<KeptOutput, BgjobError> {
+        if std::fs::symlink_metadata(file).is_ok_and(|file| file.is_symlink()) {
+            return Err(BgjobError::Invalid(
+                "the output's file is a link".to_owned(),
+            ));
+        }
+        let mut end = self.whole.len();
+        if end > limit {
+            // Whole lines alone.
+            end = self.whole.floor_char_boundary(limit);
+            end = self.whole[..end].rfind('\n').map_or(0, |line| line + 1);
+        }
+        let (text, rest) = self.whole.split_at(end);
+        let kept = KeptOutput {
+            lines: text.lines().count(),
+            left_out: rest.lines().count(),
+            cut: self.cut,
+        };
+        if kept.is_whole() {
+            private_atomic_write(file, text, root)?;
+        } else {
+            let text = format!("[larch: this output is not whole: {}]\n{text}", kept.gap());
+            private_atomic_write(file, &text, root)?;
+        }
+        Ok(kept)
+    }
 }
 
 /// What kind of check found a fault.
@@ -197,6 +283,22 @@ const GROUP: &str = "##[group]Run ";
 const ERROR: &str = "##[error]";
 const EXIT: &str = "Process completed with exit code";
 const CUT: &str = "the log stops before the end of the job";
+/// How programs start or end the line of an error. Words such as "failed" within a line
+/// don't count: ordinary red logs have them in warnings and in the output of tests.
+static ERROR_LIKE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(concat!(
+        r"^\s*(?:\S+: ){0,2}(?i:error|fatal|fatal error)(?:\[\S+\])?[:!]",
+        r"|\berror [A-Z]+\d+: |^npm (?:ERR!|error) |^curl: \(\d+\) |^\[ERROR\] |^panic: ",
+        r"|^\s*(?:\S+: )?(?:\w+\.)*\w*(?:Error|Exception): ",
+        r"|^\s*(?:-+ )?(?:FAIL|FAILED|not ok|ERROR)\b|\bFAILED$",
+        r"|\bpanicked at \S|^Traceback \(",
+        r"|: (?i:command not found|not found|no such file or directory|permission denied)$",
+    ))
+});
+
+/// GitLab's runner writes it where it stops to keep the log.
+const GITLAB_LIMIT: &str = "Job's log exceeded limit of ";
+const LIMIT: &str = "the forge stopped to keep the log at its limit";
 const GITLAB_FAILED: &str = "ERROR: Job failed";
 /// GitHub writes it when a job has ended, whatever its result.
 const GITHUB_END: &str = "Cleaning up orphan processes";
@@ -213,6 +315,8 @@ const STOPPED: [&str; 5] = [
 #[derive(Default)]
 struct Step {
     name: String,
+    /// What GitHub ran, in its first line: `Run make lint`.
+    command: String,
     lines: Vec<String>,
     /// What GitHub says of a step of a composite action. A step that may fail has
     /// succeeded.
@@ -260,13 +364,17 @@ pub fn read_job_faults(log: &str) -> JobFaults {
     let all: Vec<&str> = text.lines().collect();
     if hidden {
         let why = "a private key without an end hides a part of the log";
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
     }
+    let cut = hidden || end == Err(CUT) || end == Err(LIMIT);
     if let Err(why) = end {
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
     } else if found.faults.is_empty() && found.unread.is_empty() {
         let why = "no step of the log ends with an error";
-        found.unread.push(unread("", why, &all));
+        found.unread.push(unread("", why, &all, &text));
+    }
+    for step in &mut found.unread {
+        step.cut = cut;
     }
     found
 }
@@ -278,7 +386,9 @@ fn github_steps(log: &str) -> FailedSteps {
     let mut steps = vec![Step::default()];
     // The composite actions under way: the name, and where their steps start.
     let mut actions: Vec<(&str, usize)> = Vec::new();
-    let mut header = false;
+    // A group that can be the header of a step, until its end.
+    let mut header: Option<Vec<&str>> = None;
+    let mut command = "";
     let mut ended = false;
     for line in log.lines() {
         if let Some(name) = START.captures(line) {
@@ -297,11 +407,19 @@ fn github_steps(log: &str) -> FailedSteps {
             }
             steps.push(Step::named(actions.last().map_or("", |(name, _)| name)));
         } else if line.starts_with(GROUP) {
-            // The commands and settings of the step follow, not its output.
-            header = true;
-            steps.push(Step::named(actions.last().map_or("", |(name, _)| name)));
-        } else if header {
-            header = line != "##[endgroup]";
+            command = line.trim_start_matches("##[group]");
+            print(&mut steps, header.replace(vec![line]));
+        } else if let Some(group) = &mut header {
+            group.push(line);
+            if line == "##[endgroup]" {
+                let group = header.take().filter(|group| !is_header(group));
+                if group.is_none() {
+                    let mut step = Step::named(actions.last().map_or("", |(name, _)| name));
+                    command.clone_into(&mut step.command);
+                    steps.push(step);
+                }
+                print(&mut steps, group);
+            }
         } else if line == GITHUB_END {
             ended = true;
         } else {
@@ -311,12 +429,30 @@ fn github_steps(log: &str) -> FailedSteps {
             }
         }
     }
+    print(&mut steps, header);
     steps.retain(|step| {
         let blank = step.lines.iter().all(String::is_empty);
         let error = || step.lines.iter().any(|line| line.starts_with(ERROR));
         !blank && step.failed.unwrap_or_else(error)
     });
     (steps, ended.then_some(()).ok_or(CUT))
+}
+
+/// Whether GitHub wrote this group: the commands of a step, whose first one is in the
+/// group's name too, or the settings of an action. A program can print a group whose name
+/// starts with the same word, and that is output.
+fn is_header(group: &[&str]) -> bool {
+    let own = &group[1..group.len() - 1];
+    own.first().is_none_or(|line| {
+        matches!(*line, "with:" | "env:") || group[0].strip_prefix(GROUP) == Some(line)
+    })
+}
+
+/// Add a group that is no header to the output of the last step.
+fn print(steps: &mut [Step], group: Option<Vec<&str>>) {
+    if let (Some(step), Some(group)) = (steps.last_mut(), group) {
+        step.lines.extend(group.into_iter().map(str::to_owned));
+    }
 }
 
 fn gitlab_steps(log: &str) -> FailedSteps {
@@ -353,6 +489,7 @@ fn gitlab_steps(log: &str) -> FailedSteps {
         }
     }
     let ended = match end {
+        _ if log.lines().any(|line| line.starts_with(GITLAB_LIMIT)) => Err(LIMIT),
         None => Err(CUT),
         Some(end) if end.starts_with("Job succeeded") => {
             return (Vec::new(), Err("the log says that the job succeeded"));
@@ -481,6 +618,11 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
             output.whys.push(why.to_owned());
         }
     }
+    let missed = if output.whys.is_empty() {
+        missed(&output)
+    } else {
+        Vec::new()
+    };
     output.faults.sort_by_key(|(line, _)| *line);
     for (_, mut fault) in output.faults {
         fault.step.clone_from(&step.name);
@@ -490,10 +632,75 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
             found.faults.push(fault);
         }
     }
-    if !output.whys.is_empty() {
-        let why = output.whys.join("; ");
-        found.unread.push(unread(&step.name, &why, &lines));
+    let (why, lines) = if !output.whys.is_empty() {
+        (output.whys.join("; "), &lines)
+    } else if !missed.is_empty() {
+        let why = "beside the faults these lines look like an error too";
+        (why.to_owned(), &missed)
+    } else {
+        return;
+    };
+    let whole = format!("{}\n{}", step.command, step.lines.join("\n"));
+    found.unread.push(unread(
+        &step.name,
+        &why,
+        lines,
+        whole.trim_start_matches('\n'),
+    ));
+}
+
+/// The lines that look like an error of a program whose form nobody knows here.
+fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
+    let unnamed = unnamed_targets(output);
+    let missed = output.free().filter(|(index, line)| {
+        if MAKE.is_match(line) {
+            return unnamed.contains(index);
+        }
+        let of_others = |found: Captures<'_>| OUTCOME.is_match(&found[3]);
+        ERROR_LIKE.is_match(line) && !DIAGNOSTIC.captures(line).is_some_and(of_others)
+    });
+    missed.map(|(_, line)| line).collect()
+}
+
+/// The lines with which `make` names a failed target that has no fault. A target's line
+/// comes after its output, or before it when the two are different streams.
+///
+/// Two faults in one piece of output can be of two targets that ran at once, or of one
+/// alone. So only one target gets them: a needless remark costs less than a lost fault.
+fn unnamed_targets(output: &Output<'_>) -> HashSet<usize> {
+    let mut targets = Vec::new();
+    let mut inner = 0;
+    for (index, line) in output.free().filter(|(_, line)| MAKE.is_match(line)) {
+        let depth = line
+            .strip_prefix("make[")
+            .and_then(|line| line.split(']').next());
+        let depth = depth
+            .and_then(|depth| depth.parse().ok())
+            .unwrap_or(0_usize);
+        // The line of a `make` that ran another one only repeats that one's.
+        if depth >= inner {
+            targets.push(index);
+        }
+        inner = depth;
     }
+    // Whether the output before each target, and after the last one, has a fault that is
+    // of no other target.
+    let mut has_fault = vec![false; targets.len() + 1];
+    for (at, _) in &output.faults {
+        has_fault[targets.partition_point(|target| target < at)] = true;
+    }
+    let mut unnamed = HashSet::new();
+    for (number, target) in targets.into_iter().enumerate() {
+        let own = if has_fault[number] {
+            number
+        } else {
+            number + 1
+        };
+        if !std::mem::take(&mut has_fault[own]) {
+            unnamed.insert(target);
+        }
+    }
+    unnamed
 }
 
 fn fault(kind: FaultKind, name: &str, place: &str, message: &str) -> Fault {
@@ -506,7 +713,7 @@ fn fault(kind: FaultKind, name: &str, place: &str, message: &str) -> Fault {
     }
 }
 
-fn unread(step: &str, why: &str, lines: &[&str]) -> UnreadStep {
+fn unread(step: &str, why: &str, lines: &[&str], whole: &str) -> UnreadStep {
     let first = lines.len().saturating_sub(RAW_LINES);
     let why = if first == 0 {
         why.to_owned()
@@ -520,6 +727,8 @@ fn unread(step: &str, why: &str, lines: &[&str]) -> UnreadStep {
         step: step.to_owned(),
         why,
         end: lines[first..].iter().map(|line| short(line)).collect(),
+        whole: whole.trim_end().to_owned() + "\n",
+        cut: false,
     }
 }
 
@@ -862,6 +1071,14 @@ fn harnesses(output: &mut Output<'_>) {
         if rows.is_empty() {
             rows.extend(total);
         }
+        // Another program can print FAIL for a package or a file, and its tests elsewhere.
+        let of_larch = own
+            .clone()
+            .any(|at| output.lines[at].starts_with("LARCH_HARNESS_"));
+        if !of_larch && !rows.is_empty() {
+            let why = format!("the output of {name} can have more than its lines with FAIL");
+            output.whys.push(why);
+        }
         // The other lines can be those of a compiler or a linter that the harness ran.
         if rows.is_empty() && !has_tests {
             let why = format!("the harness {name} names no failure in a known form");
@@ -925,6 +1142,11 @@ fn failed_hook(output: &mut Output<'_>, body: Range<usize>, title: &str) {
     if hook.faults.is_empty() && !has_tests {
         hook.whys.push(format!("no known form in the hook {name}"));
     }
+    if hook.whys.is_empty() && !missed(&hook).is_empty() {
+        hook.whys.push(format!(
+            "the hook {name} has more lines that look like an error"
+        ));
+    }
     let faults = hook.faults.into_iter();
     output
         .faults
@@ -947,6 +1169,7 @@ fn ends_diagnostic(line: &str) -> bool {
         ]
         .iter()
         .any(|start| start.is_match(line))
+        || !line.starts_with(' ') && ERROR_LIKE.is_match(line)
 }
 
 /// Errors in the form of rustc: of the compiler, Clippy, rustfmt and agent-lint.
@@ -1086,6 +1309,7 @@ fn places(output: &mut Output<'_>) {
         };
         if let Some(fault) = placed(kind, "", line) {
             output.faults.push((index, fault));
+            output.take(index..index + 1);
             read += 1;
         } else if !line.trim().is_empty() && (in_policy || policy.is_none() && alone) {
             others += 1;

@@ -1,11 +1,13 @@
 #[cfg(test)]
 mod review_engine_repairs_tests {
     use super::super::{
+        claims::{Inventory, Sorting},
+        discussion::Sources,
         left::Cause,
-        position::{Position, Positions, View},
+        position::{Condition, Position, Positions, Required, View, Wording},
         record::{Fault, RecordRef, read, write},
         repairs::{Answer, Because, Due, Repairs, Shown, answered, asked, refusal},
-        settled::{Condition, Item, Settled, Wording},
+        settled::{Item, Settled},
         subject::{
             ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, ItemId, Party, Place,
             Revision, Severity, Unit,
@@ -251,13 +253,20 @@ elsewhere: every caller of `read`: none other took a short read
                 place: place(),
                 digest: Digest::of(""),
             },
+            shown: Vec::new(),
             items: vec![Position {
                 item: id.clone(),
                 claims: vec![claim.clone()],
                 regrouped: None,
                 view: View::Repair {
                     severity: Severity::Blocking,
-                    condition: "refuse it by name".to_owned(),
+                    condition: Wording::Text(Box::new(Condition {
+                        failure: "a cut file reads as empty".to_owned(),
+                        required: Required::Text("refuse it by name".to_owned()),
+                        cases: Vec::new(),
+                        proof: "cut it".to_owned(),
+                        contract: None,
+                    })),
                 },
                 repairs: Vec::new(),
                 evidence: vec![Evidence {
@@ -265,6 +274,10 @@ elsewhere: every caller of `read`: none other took a short read
                     reference: "src/a.rs:3".to_owned(),
                     shows: "it drops the tail".to_owned(),
                 }],
+                refutations: Vec::new(),
+                against: Vec::new(),
+                changed: None,
+                same: Vec::new(),
             }],
         };
         let text = write(&positions).expect("written");
@@ -274,21 +287,30 @@ elsewhere: every caller of `read`: none other took a short read
             finders: Vec::new(),
             outcome: Settled::Repair {
                 severity: Severity::Blocking,
-                condition: Box::new(Condition {
-                    failure: "a cut file reads as empty".to_owned(),
-                    required: Wording::Position {
-                        record: RecordRef::of(&positions, &text),
-                        item: ItemId::new(of).expect("item id"),
-                    },
-                    cases: Vec::new(),
-                    proof: "cut it".to_owned(),
-                }),
+                condition: Wording::Position {
+                    record: RecordRef::of(&positions, &text),
+                    item: ItemId::new(of).expect("item id"),
+                },
                 choice: None,
             },
             evidence: Vec::new(),
+            unfiltered: false,
+            beside: Vec::new(),
             disagreement: None,
         };
+        let inventory = Inventory {
+            place: place(),
+            revisions: revisions(),
+            answered: Vec::new(),
+            coverage: Vec::new(),
+            claims: Vec::new(),
+            sorting: Sorting::Pending,
+        };
         let known = |_: &RecordRef| Ok(positions.clone());
+        let known = Sources {
+            inventory: &inventory,
+            positions: &known,
+        };
         let due = Due::of(&settled("7b-1"), &known).expect("resolved");
         assert_eq!(due.expect("a repair").required, "refuse it by name");
         let wrong = Due::of(&settled("7b-2"), &known).expect_err("no such item");
@@ -298,6 +320,10 @@ elsewhere: every caller of `read`: none other took a short read
                 name: "positions".to_owned(),
                 why: "cut".to_owned(),
             })
+        };
+        let gone = Sources {
+            inventory: &inventory,
+            positions: &gone,
         };
         assert!(Due::of(&settled("7b-1"), &gone).is_err());
         let refuted = Item {

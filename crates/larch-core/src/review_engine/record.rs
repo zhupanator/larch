@@ -178,6 +178,12 @@ impl RecordRef {
         }
     }
 
+    /// Whether this names a `T` of `place`.
+    #[must_use]
+    pub fn is_of<T: Record>(&self, place: &Place) -> bool {
+        self.names::<T>() && self.place == *place
+    }
+
     /// Whether it names a record of kind `T`.
     #[must_use]
     pub fn names<T: Record>(&self) -> bool {

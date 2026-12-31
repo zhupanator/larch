@@ -3,7 +3,8 @@
 use super::{
     record::{Record, RecordRef},
     subject::{
-        ClaimRef, Evidence, ItemId, Party, Place, Severity, check_evidence, distinct, filled,
+        ClaimId, ClaimRef, Evidence, EvidenceKind, ItemId, Party, Place, Severity, check_evidence,
+        distinct, filled,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -21,10 +22,20 @@ pub struct Positions {
     pub exchange: u8,
     pub by: Party,
     /// The negotiator whose duty `by` has taken over.
-    pub stands_for: Option<Party>,
+    pub stands_for: Option<StandsFor>,
     /// The [`super::claims::Inventory`] it answers.
     pub claims: RecordRef,
+    /// The positions of exchange 1 that exchange 2 showed. None in exchange 1.
+    pub shown: Vec<RecordRef>,
     pub items: Vec<Position>,
+}
+
+/// Whom a stand-in stands for, and why that one gave no answer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandsFor {
+    pub role: Party,
+    pub why: String,
 }
 
 /// Whose positions of a round, and in which exchange.
@@ -66,6 +77,101 @@ pub struct Position {
     /// 18). None in a child's review, whose owner chooses.
     pub repairs: Vec<Adequate>,
     pub evidence: Vec<Evidence>,
+    /// What refutes the claimed failure, or a higher severity (contract 10):
+    /// several where one item holds several failures.
+    pub refutations: Vec<Refutation>,
+    /// In exchange 2, what the other's refutations leave open: one for each that
+    /// it answers.
+    pub against: Vec<Evidence>,
+    /// In exchange 2, the evidence that changed this negotiator's mind.
+    pub changed: Option<Evidence>,
+    /// Whether each claim that is to be filed, and was marked as perhaps the
+    /// same, is this defect.
+    pub same: Vec<Same>,
+}
+
+/// Evidence that refutes: its `shows` is the failure it refutes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refutation {
+    pub evidence: Evidence,
+    /// The negotiator's judgment: why that rules the failure out.
+    pub judgment: String,
+}
+
+/// Whether a claim marked as perhaps the same is one defect with the item.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Same {
+    pub claim: ClaimRef,
+    pub one_defect: bool,
+}
+
+/// What a repair must achieve. The owner chooses how.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Condition {
+    /// The concrete failure.
+    pub failure: String,
+    /// The result required in its place.
+    pub required: Required,
+    /// The cases it covers, counterexamples among them.
+    pub cases: Vec<String>,
+    /// What tells a real repair from a superficial one.
+    pub proof: String,
+    /// The documented contract that a repair has to change, and why.
+    pub contract: Option<String>,
+}
+
+/// A required result.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Required {
+    Text(String),
+    /// What a finder proposed, unchanged: a text of a claim of the round, by
+    /// its place in the claim, from 0.
+    Proposal {
+        claim: ClaimId,
+        text: usize,
+    },
+}
+
+/// A condition of its own, or the unchanged one of a position.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Wording {
+    Text(Box<Condition>),
+    /// The condition that `item` has in that [`Positions`].
+    Position {
+        record: RecordRef,
+        item: ItemId,
+    },
+}
+
+impl Condition {
+    pub(super) fn check(&self, what: &str) -> Result<(), String> {
+        filled(what, "failure", &self.failure)?;
+        filled(what, "proof of a repair", &self.proof)?;
+        if let Required::Text(text) = &self.required {
+            filled(what, "required result", text)?;
+        }
+        if let Some(contract) = &self.contract {
+            filled(what, "changed contract", contract)?;
+        }
+        self.cases
+            .iter()
+            .try_for_each(|case| filled(what, "case", case))
+    }
+}
+
+impl Wording {
+    pub(super) fn check(&self, what: &str) -> Result<(), String> {
+        match self {
+            Self::Text(condition) => condition.check(what),
+            Self::Position { record, .. } if record.names::<Positions>() => Ok(()),
+            Self::Position { .. } => Err(format!("{what}: its condition refers to no positions")),
+        }
+    }
 }
 
 /// A repair that would meet the condition, as the negotiator sees it.
@@ -84,7 +190,7 @@ pub enum View {
     /// Needed in this change: how bad it is, and what a repair must achieve.
     Repair {
         severity: Severity,
-        condition: String,
+        condition: Wording,
     },
     /// A defect older than the change and outside the required work. Without a
     /// severity it isn't serious.
@@ -100,14 +206,14 @@ pub enum View {
 }
 
 impl Position {
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         let what = format!("item {}", self.item);
         if self.claims.is_empty() {
             return Err(format!("{what} is about no claim"));
         }
         distinct(&format!("a claim of {what}"), &self.claims)?;
         match &self.view {
-            View::Repair { condition, .. } => filled(&what, "condition", condition)?,
+            View::Repair { condition, .. } => condition.check(&what)?,
             View::NotNeeded { why, .. } => filled(&what, "reason", why)?,
             View::Older { .. } | View::NoDefect => {}
         }
@@ -124,19 +230,29 @@ impl Position {
         if self.repairs.iter().filter(|it| it.supported).count() > 1 {
             return Err(format!("{what}: two repairs are supported"));
         }
-        check_evidence(&what, &self.evidence, true)
-    }
-}
-
-impl Positions {
-    /// What a repair of `item` must achieve, in this negotiator's words.
-    #[must_use]
-    pub fn condition(&self, item: &ItemId) -> Option<&str> {
-        let position = self.items.iter().find(|it| it.item == *item)?;
-        match &position.view {
-            View::Repair { condition, .. } => Some(condition),
-            View::Older { .. } | View::NotNeeded { .. } | View::NoDefect => None,
+        distinct(
+            &format!("a claim beside {what}"),
+            self.same.iter().map(|it| &it.claim),
+        )?;
+        for refutation in &self.refutations {
+            let what = format!("{what}'s refutation");
+            check_evidence(&what, std::slice::from_ref(&refutation.evidence), true)?;
+            filled(&what, "judgment", &refutation.judgment)?;
+            if refutation.evidence.kind == EvidenceKind::Run {
+                return Err(format!(
+                    "{what} is neither a test, nor a contract's text, nor code"
+                ));
+            }
         }
+        if self.against.iter().any(|it| it.kind == EvidenceKind::Run) {
+            return Err(format!(
+                "{what}: a run answers no refutation; `against` takes a test, a contract's text or code"
+            ));
+        }
+        for one in self.against.iter().chain(&self.changed) {
+            check_evidence(&what, std::slice::from_ref(one), true)?;
+        }
+        check_evidence(&what, &self.evidence, self.refutations.is_empty())
     }
 }
 
@@ -157,11 +273,21 @@ impl Record for Positions {
         if !(1..=EXCHANGES).contains(&self.exchange) {
             return Err(format!("there is no exchange {}", self.exchange));
         }
-        if self.stands_for.as_ref() == Some(&self.by) {
-            return Err(format!("{} stands for itself", self.by));
+        if let Some(other) = &self.stands_for {
+            if other.role == self.by {
+                return Err(format!("{} stands for itself", self.by));
+            }
+            filled(&self.by.to_string(), "reason to stand in", &other.why)?;
         }
-        if !self.claims.names::<super::claims::Inventory>() || self.claims.place != self.place {
+        if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the positions answer no inventory of their round".to_owned());
+        }
+        let own = |it: &RecordRef| it.is_of::<Self>(&self.place);
+        if (self.exchange == 1) != self.shown.is_empty() || !self.shown.iter().all(own) {
+            return Err(
+                "positions name those of exchange 1 that they were shown, in exchange 2 alone"
+                    .to_owned(),
+            );
         }
         distinct("an item", self.items.iter().map(|it| &it.item))?;
         self.items.iter().try_for_each(Position::check)

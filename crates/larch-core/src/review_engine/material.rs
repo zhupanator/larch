@@ -104,10 +104,20 @@ pub fn files(
 
 fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> String {
     let mut text = format!("{}\n\n## Your session\n\n", shared_text(CHECK));
-    if launch.resume.is_some() {
-        text.push_str("You reviewed this change before, in this conversation. Read what changed since. The first review's material is in `review/` where you need it again.\n");
+    text.push_str(&session(launch, "Read what changed since. The first review's material is in `review/` where you need it again.", refused));
+    text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
+    text.push_str(&form(material.repairs, &revisions(material.changes)));
+    text.push_str("```\n");
+    text
+}
+
+/// What a reviewer is told of its session, with what `goes_on` says to one that
+/// continues, and why its last answer was `refused`.
+pub(super) fn session(launch: &Launch, goes_on: &str, refused: Option<&str>) -> String {
+    let mut text = if launch.resume.is_some() {
+        format!("You reviewed this change before, in this conversation. {goes_on}\n")
     } else {
-        text.push_str(match launch.began {
+        let began = match launch.began {
             Began::First => "This is your first call in this review.",
             Began::Lost => {
                 "An earlier session of yours reviewed this change. It can't be continued, and you know nothing of it."
@@ -118,18 +128,17 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
             Began::StandIn => {
                 "You stand in for a reviewer that can't be called. You know nothing of its session."
             }
-        });
-        text.push_str(" Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n");
-    }
+        };
+        format!(
+            "{began} Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n"
+        )
+    };
     if let Some(why) = refused {
         let _ = writeln!(
             text,
             "\nYour last answer could not be read: {why}. Give the whole answer again."
         );
     }
-    text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
-    text.push_str(&form(material.repairs, &revisions(material.changes)));
-    text.push_str("```\n");
     text
 }
 

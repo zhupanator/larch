@@ -1,0 +1,520 @@
+#[cfg(test)]
+mod review_engine_discussing_tests {
+    use super::super::{
+        discussing::{Held, Negotiated, Negotiator, Step},
+        driving::Brought,
+    };
+    use larch_core::{
+        VendorProgram,
+        implement_epic::sorting::Decision,
+        review_engine::{
+            asking::REQUEST,
+            call::{CallId, Duty},
+            claims::{Claim, Group, Inventory, Outcome, Sorting},
+            conversation::{Launch, Ran, RunsOn, Setup, Spent},
+            discussion::{Discussion, Seat},
+            record::{RecordRef, write},
+            settled::{Settled, Settlement},
+            subject::{
+                Assignment, ClaimId, Commit, FindingRef, Party, Place, Revision, Severity, Unit,
+            },
+        },
+    };
+    use larch_test_support::RunFolder;
+    use std::{cell::RefCell, fs, path::Path};
+
+    const ASTRA: &str = "child-generic";
+    const STAND_IN: &str = "child-generic-substitute";
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn whole() -> Assignment {
+        Assignment::new("whole").expect("assignment")
+    }
+
+    fn call(reviewer: &str, duty: Duty) -> CallId {
+        CallId {
+            place: Place {
+                subject: "acme/widgets#7".to_owned(),
+                unit: Unit::Child {
+                    step: "7b".to_owned(),
+                },
+                round: 1,
+            },
+            reviewer: party(reviewer),
+            stands_for: None,
+            assignment: whole(),
+            duty,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    /// `count` kept claims of Sonnet, each long enough to need a part of its own
+    /// where a part is small.
+    fn inventory(count: u32) -> Inventory {
+        let search = call("child-proposer", Duty::Search);
+        let id = |number: u32| ClaimId::new(&format!("B{number:03}")).expect("claim id");
+        Inventory {
+            place: search.place.clone(),
+            revisions: vec![Revision {
+                of: "acme/widgets#12".to_owned(),
+                base: Commit::new(&"a".repeat(40)).expect("commit"),
+                head: Commit::new(&"b".repeat(40)).expect("commit"),
+            }],
+            answered: vec![search.clone()],
+            coverage: Vec::new(),
+            claims: (1..=count)
+                .map(|number| Claim {
+                    id: id(number),
+                    title: format!("title {number}"),
+                    at: format!("src/a.rs:{number}"),
+                    texts: vec![format!("failure {number}")],
+                    from: vec![FindingRef {
+                        place: search.place.clone(),
+                        finder: search.reviewer.clone(),
+                        assignment: whole(),
+                        number,
+                    }],
+                    older: None,
+                })
+                .collect(),
+            sorting: Sorting::Ended {
+                calls: vec![call("child-judge", Duty::Sort)],
+                groups: (1..=count)
+                    .map(|number| Group {
+                        claims: vec![id(number)],
+                        outcome: Outcome::Decided {
+                            decision: Decision::KeepHarm,
+                            fact: "it loses the rest".to_owned(),
+                        },
+                    })
+                    .collect(),
+                maybe_same: Vec::new(),
+            },
+        }
+    }
+
+    fn runs_on(model: &str) -> RunsOn {
+        RunsOn {
+            setup: Setup {
+                program: VendorProgram::Codex,
+                model: model.to_owned(),
+                effort: None,
+            },
+            account: "own".to_owned(),
+        }
+    }
+
+    /// A round's directory, the reviewer's conversation, and the calls made.
+    struct Round {
+        folder: RunFolder,
+        inventory: Inventory,
+        part_chars: usize,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl Round {
+        fn new(count: u32, part_chars: usize) -> Self {
+            let folder = RunFolder::new();
+            for dir in ["round", "astra"] {
+                fs::create_dir_all(folder.path().join(dir)).expect("directory");
+            }
+            Self {
+                folder,
+                inventory: inventory(count),
+                part_chars,
+                calls: RefCell::default(),
+            }
+        }
+
+        fn dir(&self) -> std::path::PathBuf {
+            self.folder.path().join("round")
+        }
+
+        fn with<T>(&self, act: impl Fn(&Held<'_>) -> T) -> T {
+            let claims = RecordRef::of(&self.inventory, &write(&self.inventory).expect("claims"));
+            let seat = Seat {
+                role: party(ASTRA),
+                stand_in: Some(party(STAND_IN)),
+            };
+            let mut discussion =
+                Discussion::new(claims, party("owner"), vec![seat]).expect("discussion");
+            discussion.part_chars = self.part_chars;
+            let dir = self.dir();
+            act(&Held::open(&dir, discussion, &self.inventory).expect("open"))
+        }
+
+        fn next(&self) -> Result<Step, String> {
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method's path would fix one lifetime"
+            )]
+            self.with(|held| held.next())
+        }
+
+        fn settled(&self) -> Settlement {
+            match self.next().expect("next") {
+                Step::Settled(settled) => *settled,
+                Step::Ask { .. } => panic!("something is still asked"),
+            }
+        }
+
+        /// The exchange, and whether the lead and Astra are asked in it.
+        fn asks(&self) -> (u8, bool, bool) {
+            match self.next().expect("next") {
+                Step::Ask {
+                    exchange,
+                    lead,
+                    others,
+                } => (exchange, lead.is_some(), !others.is_empty()),
+                Step::Settled(_) => panic!("nothing is asked"),
+            }
+        }
+
+        fn owner(&self, exchange: u8, items: &str) -> Result<(), String> {
+            let file = self.dir().join(format!("request-{exchange}-lead.md"));
+            let request = fs::read_to_string(file).expect("request");
+            self.with(|held| held.lead_answers(exchange, &answer(&request, items)))
+        }
+
+        /// Call Astra, whose calls end as `ends` says of each.
+        fn negotiate(
+            &self,
+            ends: &dyn Fn(&CallId, &Path, &str) -> Result<Brought, String>,
+        ) -> Result<Negotiated, String> {
+            let conversation = self.folder.path().join("astra");
+            let (own, other) = (runs_on("astra"), runs_on("opus"));
+            let assignment = whole();
+            let review = [("diff.patch".to_owned(), "the diff".to_owned())];
+            self.with(|held| {
+                held.negotiate(
+                    &Negotiator {
+                        role: &party(ASTRA),
+                        conversation: &conversation,
+                        assignment: &assignment,
+                        runs_on: &own,
+                        stand_in: Some(&other),
+                        review: &review,
+                        lost: None,
+                    },
+                    &mut |call: &CallId, chosen: &Launch, stage: &Path| {
+                        let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                        assert!(stage.join("review/diff.patch").is_file());
+                        self.calls.borrow_mut().push(format!(
+                            "{} {:?} {} {}",
+                            call.reviewer,
+                            call.duty,
+                            call.part,
+                            chosen.resume.as_deref().unwrap_or("new")
+                        ));
+                        ends(call, stage, &request)
+                    },
+                )
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.take()
+        }
+    }
+
+    fn answer(request: &str, items: &str) -> String {
+        let binding = request.lines().next().expect("binding");
+        format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
+    }
+
+    fn brought(answer: String) -> Brought {
+        Brought {
+            ran: Ran::Answered,
+            answer,
+            session: Some("s1".to_owned()),
+            spent: Spent {
+                whole: true,
+                ..Spent::default()
+            },
+        }
+    }
+
+    fn failed(why: &str) -> Brought {
+        Brought {
+            ran: Ran::Failed {
+                why: why.to_owned(),
+            },
+            ..brought(String::new())
+        }
+    }
+
+    fn repair(item: u32) -> String {
+        format!(
+            "## R1-B{item:03}. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n"
+        )
+    }
+
+    fn refuted(item: u32) -> String {
+        format!(
+            "## R1-B{item:03}. no defect\nrefuted: contract docs/a.md:7: a loss\njudgment: it is the promised result\n"
+        )
+    }
+
+    /// The items a request asks about.
+    fn asked(request: &str) -> Vec<u32> {
+        let headings = request
+            .lines()
+            .filter_map(|line| line.strip_prefix("## R1-B"));
+        headings
+            .filter_map(|rest| rest.get(..3)?.parse().ok())
+            .collect()
+    }
+
+    fn all_repairs(request: &str) -> Brought {
+        let items: String = asked(&request[request.find("# The items").expect("items")..])
+            .into_iter()
+            .map(repair)
+            .collect();
+        brought(answer(request, &items))
+    }
+
+    /// Both are asked at once, and each request stays the same whoever answers
+    /// first. A contract's text that the owner doesn't answer decides.
+    #[test]
+    fn what_the_contract_refutes_is_not_repaired() {
+        for owner_first in [true, false] {
+            let round = Round::new(2, 100_000);
+            assert_eq!(round.asks(), (1, true, true));
+            let before = fs::read_to_string(round.dir().join("request-1-lead.md")).expect("text");
+            let owner = || round.owner(1, &(repair(1) + &repair(2))).expect("taken");
+            let astra = || {
+                let ended = round.negotiate(&|_, _, request| {
+                    assert!(!request.contains("refuse it") && !request.contains("child-proposer"));
+                    Ok(brought(answer(request, &(refuted(1) + &repair(2)))))
+                });
+                assert_eq!(ended, Ok(Negotiated::Answered));
+            };
+            if owner_first {
+                owner();
+                assert_eq!(round.asks(), (1, false, true));
+                astra();
+            } else {
+                astra();
+                assert_eq!(round.asks(), (1, true, false));
+                let after = fs::read_to_string(round.dir().join("request-1-lead.md"));
+                assert_eq!(after.expect("text"), before);
+                owner();
+            }
+            assert_eq!(round.asks(), (2, true, true));
+            round.owner(2, &repair(1)).expect("taken");
+            let ended = round.negotiate(&|_, _, request| {
+                assert_eq!(
+                    asked(&request[request.find("# The items").expect("items")..]),
+                    [1]
+                );
+                assert!(request.contains("> required: refuse it"));
+                Ok(brought(answer(request, &refuted(1))))
+            });
+            assert_eq!(ended, Ok(Negotiated::Answered));
+            let settled = round.settled();
+            assert_eq!(settled.items[0].outcome, Settled::Refuted);
+            assert!(settled.items[0].disagreement.is_some());
+            assert!(matches!(
+                settled.items[1].outcome,
+                Settled::Repair {
+                    severity: Severity::Blocking,
+                    ..
+                }
+            ));
+            assert_eq!(
+                round.calls(),
+                [
+                    format!("{ASTRA} Position 1 new"),
+                    format!("{ASTRA} Discuss 1 s1")
+                ]
+            );
+            // Asked again, nothing is called and nothing changes.
+            assert_eq!(
+                round.negotiate(&|_, _, _| Err("called".to_owned())),
+                Ok(Negotiated::Answered)
+            );
+            assert_eq!(round.settled(), settled);
+            round.owner(2, &repair(1)).expect("the same answer again");
+            let other = round
+                .owner(2, &refuted(1).replace("a loss", "x"))
+                .expect_err("another");
+            assert!(other.contains("changed its mind"), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_changed_request_or_settlement_is_refused() {
+        let round = Round::new(2, 100_000);
+        round.asks();
+        let swap = |text: &str| {
+            (text.replace("failure 1", "failure X"))
+                .replace("failure 2", "failure 1")
+                .replace("failure X", "failure 2")
+        };
+        let path = round.dir().join("request-1-lead.md");
+        let text = fs::read_to_string(&path).expect("request");
+        fs::write(&path, swap(&text)).expect("altered");
+        let refused = round
+            .owner(1, &(repair(1) + &repair(2)))
+            .expect_err("altered");
+        assert!(
+            refused.contains("not the request that was made"),
+            "{refused}"
+        );
+        let refused = round.next().expect_err("not put right unseen");
+        assert!(refused.contains("not the request that was made"));
+        fs::remove_file(&path).expect("removed");
+        round.asks();
+        round
+            .owner(1, &(repair(1) + &repair(2)))
+            .expect("the true request");
+
+        // A reviewer's file altered during its call uses up that call.
+        let ended = round.negotiate(&|call, stage, request| {
+            if call.attempt == 1 && round.calls.borrow().len() == 1 {
+                fs::write(stage.join(REQUEST), swap(request)).expect("altered");
+            }
+            Ok(all_repairs(request))
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(round.calls().len(), 2);
+        let settled = round.settled();
+        assert_eq!(settled.items.len(), 2);
+
+        let path = round.dir().join("settlement.json");
+        let text = fs::read_to_string(&path).expect("settlement");
+        fs::write(&path, text.replacen("blocking", "critical", 1)).expect("altered");
+        let refused = round.next().expect_err("altered");
+        assert!(refused.contains("R1-B001 differs"), "{refused}");
+    }
+
+    #[test]
+    fn a_stand_in_goes_on_where_the_negotiator_failed() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let ended = round.negotiate(&|call, _, request| {
+            if call.reviewer.as_str() == ASTRA && call.part == 2 {
+                return Ok(failed("no answer"));
+            }
+            Ok(all_repairs(request))
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(
+            round.calls(),
+            [
+                format!("{ASTRA} Position 1 new"),
+                format!("{ASTRA} Position 2 s1"),
+                format!("{ASTRA} Position 2 s1"),
+                format!("{STAND_IN} Position 2 new"),
+            ]
+        );
+        let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
+        assert!(kept.expect("kept").contains("no answer"), "why it stood in");
+        // It answers the second exchange too, in its own conversation.
+        assert_eq!(round.asks(), (2, true, true));
+        round.owner(2, &(refuted(1) + &refuted(2))).expect("taken");
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(
+            round.calls(),
+            [
+                format!("{STAND_IN} Discuss 1 s1"),
+                format!("{STAND_IN} Discuss 2 s1")
+            ]
+        );
+        assert!(
+            round
+                .settled()
+                .items
+                .iter()
+                .all(|it| it.outcome == Settled::Refuted)
+        );
+    }
+
+    #[test]
+    fn without_an_independent_negotiator_nothing_is_settled() {
+        let round = Round::new(1, 100_000);
+        round.asks();
+        round.owner(1, &repair(1)).expect("taken");
+        let ended = round.negotiate(&|_, _, _| Ok(failed("out")));
+        assert_eq!(ended, Ok(Negotiated::Nobody("out".to_owned())));
+        assert_eq!(round.calls().len(), 4, "two attempts each");
+        assert_eq!(round.asks(), (1, false, true));
+    }
+
+    /// In two parts no position is shown before both are in, and a stop between
+    /// them repeats no answered call.
+    #[test]
+    fn two_parts_are_revealed_together_after_a_stop() {
+        let round = Round::new(2, 1);
+        round.asks();
+        let ended = round.negotiate(&|call, _, request| {
+            Ok(if call.part == 2 {
+                Brought {
+                    ran: Ran::Stopped,
+                    ..brought(String::new())
+                }
+            } else {
+                all_repairs(request)
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Stopped));
+        let refused = round.negotiate(&|_, _, _| Err("no room".to_owned()));
+        assert_eq!(refused, Ok(Negotiated::NotLaunched("no room".to_owned())));
+        assert_eq!(round.asks(), (1, true, true));
+        assert!(
+            !round
+                .dir()
+                .join(format!("positions-1-{ASTRA}.json"))
+                .exists()
+        );
+        round.owner(1, &(repair(1) + &repair(2))).expect("taken");
+        round.calls();
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(round.calls(), [format!("{ASTRA} Position 2 s1")]);
+        assert_eq!(round.settled().items.len(), 2);
+    }
+
+    /// A stand-in that was stopped goes on with its reason on record.
+    #[test]
+    fn a_stopped_stand_in_goes_on() {
+        let round = Round::new(2, 1);
+        round.asks();
+        let ended = round.negotiate(&|call, _, request| {
+            Ok(match (call.reviewer.as_str(), call.part) {
+                (ASTRA, _) => failed("no answer"),
+                (_, 1) => all_repairs(request),
+                _ => Brought {
+                    ran: Ran::Stopped,
+                    ..brought(String::new())
+                },
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Stopped));
+        round.calls();
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(round.calls(), [format!("{STAND_IN} Position 2 s1")]);
+        let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
+        assert!(kept.expect("kept").contains("no answer"));
+        round.owner(1, &(repair(1) + &repair(2))).expect("taken");
+        assert_eq!(round.settled().items.len(), 2);
+    }
+
+    #[test]
+    fn a_round_that_kept_nothing_asks_nobody() {
+        let round = Round::new(0, 100_000);
+        assert_eq!(round.settled().items, []);
+        assert_eq!(
+            round.negotiate(&|_, _, _| Err("called".to_owned())),
+            Ok(Negotiated::Answered)
+        );
+        assert_eq!(round.calls(), Vec::<String>::new());
+    }
+}

@@ -277,7 +277,21 @@ pub const fn prices_driver_apart(protocol: u8) -> bool {
 /// Whether a disputed finding is settled by a vote of the panel.
 #[must_use]
 pub const fn has_vote(protocol: u8) -> bool {
-    since_two(protocol)
+    since_two(protocol) && !since_three(protocol)
+}
+
+/// Refuse a command of the vote where nobody votes.
+///
+/// # Errors
+/// Says how such an epic settles what is disputed.
+pub fn check_vote(protocol: u8) -> Result<(), String> {
+    if has_vote(protocol) {
+        Ok(())
+    } else {
+        Err(format!(
+            "protocol {protocol} has no vote: its negotiators settle a review's claims by discussion"
+        ))
+    }
 }
 
 /// Whether a fixer may make a round's fixes in the owner's place.

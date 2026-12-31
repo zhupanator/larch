@@ -5,6 +5,7 @@
 //! state table or forge by itself. This module holds the records its parts
 //! share, one type and one reader each (#9548):
 //!
+//! * [`asking`]: what a negotiator is asked, and how its answer is read (#9554).
 //! * [`call`]: the identity of one reviewer call.
 //! * [`checks`]: which run of a check counts, and which demanded one is missing
 //!   (#10467), no record of its own.
@@ -13,6 +14,8 @@
 //! * [`claims`]: a round's claims, their groups and the judge's decisions.
 //! * [`conversation`]: one reviewer's conversation in one review, its sessions,
 //!   calls and usage (#9830).
+//! * [`discussion`]: who takes positions on a round's claims, and what they
+//!   settle (#9554).
 //! * [`figures`]: what the repairs of a review cost (#9830).
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
@@ -24,6 +27,7 @@
 //! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
 //! * [`subject`]: what was reviewed, and the names the records use.
 
+pub mod asking;
 pub mod call;
 pub mod checked;
 #[cfg(test)]
@@ -35,6 +39,9 @@ pub mod claims;
 pub mod conversation;
 #[cfg(test)]
 mod conversation_tests;
+pub mod discussion;
+#[cfg(test)]
+mod discussion_tests;
 pub mod figures;
 pub mod landing;
 pub mod left;

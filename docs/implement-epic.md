@@ -3249,11 +3249,11 @@ CI starts as early as the repository allows (#10524):
 | The instructions | The owner's list | When it runs |
 |---|---|---|
 | demand it before a push, quick or long | `demanded.json` | before the push, which waits for it |
-| demand or name it without saying when, and CI doesn't run it on the pull request | `demanded.json` | the same, since nothing else would judge it |
+| demand or name it, whatever moment they give but the merge, and CI doesn't run it on the pull request | `demanded.json` | the same, since nothing else would judge it |
 | name it, not before a push, and CI runs it too | `beside-ci.json` | after the push, on the pushed commit, beside CI |
 | demand it before the merge alone | `demanded-merge.json` | once at the agreed head |
 
-A repository that wants its CI spared says "before each push run `make test`", and is obeyed. One that wants CI at once says "push first; `make test` may run beside CI", or names no moment. Nothing in `beside-ci.json` holds back a push or a merge, and the gate doesn't read it: CI judges those checks. The owner repairs what such a check finds at once, and pushes the repair with everything that the ended CI run names. Only what a quick check finds within seconds of the push is pushed at once, where a new push ends the young run, and not after the review's last round: a repair there needs a failure on record. The reviewer that confirms the lists also says whether a check is left out that CI doesn't run.
+A repository that wants its CI spared says "before each push run `make test`", and is obeyed. One that wants CI at once says "push first; `make test` may run beside CI", or names no moment. Nothing in `beside-ci.json` holds back a push or a merge, and the gate doesn't read it: CI judges those checks. The owner repairs what such a check finds at once, waits with `ci-wait` for the run at the pushed head, and pushes the repair with everything that the ended run names, or alone after a green one. Only what a quick check finds within seconds of the push is pushed at once, where a new push ends the young run, and not after the review's last round: a repair there needs a failure on record. The reviewer that confirms the lists also says whether a check is left out that CI doesn't run.
 
 ```text
 larch.sh checks run --once <the other arguments of checks run>

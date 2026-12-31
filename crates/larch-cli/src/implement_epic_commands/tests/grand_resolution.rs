@@ -530,6 +530,14 @@ mod grand_resolution_tests {
             step.mr = prs.to_vec();
             step.head = prs.iter().map(|_| "5ea1ed0".to_owned()).collect();
             run.save_table(&table).expect("table");
+            let forge = &self.epic.world.forge;
+            for pr in prs.iter().filter(|_| state == StepState::Done) {
+                if !forge.state().changes.contains_key(pr) {
+                    forge.add_change(pr, "fix", "5ea1ed0");
+                    let mut state = forge.state();
+                    state.changes.get_mut(pr).expect("a PR").state = ChangeState::Merged;
+                }
+            }
         }
 
         /// The PR of `step`, which makes operation `number`.

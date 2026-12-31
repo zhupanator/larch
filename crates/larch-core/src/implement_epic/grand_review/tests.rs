@@ -471,14 +471,20 @@ mod told_tests {
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Written { repair: word },
+                    chosen: Chosen::Written {
+                        repair: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Infeasible { why: word },
+                    chosen: Chosen::Infeasible {
+                        why: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
@@ -800,9 +806,11 @@ mod told_tests {
         };
         let by_driver = Chosen::ByDriver { candidate: 0 };
         let written = Chosen::Written {
+            breaks: Vec::new(),
             repair: "way d".to_owned(),
         };
         let open = Chosen::Infeasible {
+            breaks: Vec::new(),
             why: "the format is fixed".to_owned(),
         };
         for (item, candidates, chosen) in [

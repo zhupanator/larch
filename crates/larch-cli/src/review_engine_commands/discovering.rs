@@ -27,8 +27,9 @@ use larch_core::{
         evidence::Findings,
         examined::{Looked, NONE},
         left::Gap,
+        material::PrChange,
         record::write,
-        searching::{Material, StillFails, collect_with},
+        searching::{Material, StillFails, collect_with, is_architecture, staged},
         subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
@@ -334,45 +335,91 @@ impl Brief {
     }
 }
 
-/// The rule files of each repository that `it` has a part of, as they are after
-/// the epic, under the name of their tree.
+/// The rule files of each repository that `it` has a part of, under the name of their
+/// tree: the architecture files as the epic found them, which it can't loosen for
+/// itself, and the others as they are after it.
 fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
     let about = it.paths(given.map);
     let is_own = |path: &TreePath| it.part.kind == Kind::Whole || about.contains(path);
-    rules_after((given.snapshot, given.trees), &is_own)
+    let changed = by_tree(given.snapshot, &is_own);
+    let found: Vec<Revision> = (given.snapshot.revisions.iter())
+        .map(Pinned::revision)
+        .collect();
+    let after: Vec<Revision> = (found.iter())
+        .map(|it| Revision {
+            base: it.head.clone(),
+            ..it.clone()
+        })
+        .collect();
+    let mut rules = rules_at(given.trees, &after, &changed)?;
+    rules.retain(|(name, _)| !is_architecture(name));
+    let found = rules_at(given.trees, &found, &changed)?;
+    rules.extend(found.into_iter().filter(|(name, _)| is_architecture(name)));
+    Ok(rules)
 }
 
-/// The rule files of each repository of `snapshot`, in the folder of its trees, that
-/// has a changed path which `is_own`: as they are after the epic, under the name of
-/// their tree.
-pub(super) fn rules_after(
-    (snapshot, trees): (&Snapshot, &Path),
+/// The changed paths of `snapshot` which are `is_own`, by the name of their tree.
+fn by_tree(
+    snapshot: &Snapshot,
     is_own: &dyn Fn(&TreePath) -> bool,
-) -> Result<Vec<(String, String)>, String> {
-    let all = snapshot.paths();
-    let mut changed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for path in all.keys() {
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in snapshot.paths().keys() {
         if is_own(path) {
             let (tree, name) = path.as_str().split_once('/').unwrap_or_default();
-            changed.entry(tree).or_default().insert(name.to_owned());
+            let own = changed.entry(tree.to_owned()).or_default();
+            own.insert(name.to_owned());
         }
     }
+    changed
+}
+
+/// The rule files above the `changed` paths of each tree in the folder `trees`, at the
+/// base of its revision, under the name of the tree.
+fn rules_at(
+    trees: &Path,
+    revisions: &[Revision],
+    changed: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Vec<(String, String)>, String> {
     let runner = programs();
     let mut rules = Vec::new();
-    for pinned in &snapshot.revisions {
-        let tree = pinned.tree();
-        let Some(changed) = changed.get(tree.as_str()) else {
+    for revision in revisions {
+        let tree = &revision.of;
+        let Some(changed) = changed.get(tree) else {
             continue;
         };
-        let clone = ReviewClone::new(&trees.join(&tree), &runner);
-        let after = Revision {
-            base: pinned.head.clone(),
-            ..pinned.revision()
-        };
-        let own = rule_files(&clone, &after, changed)?;
+        let clone = ReviewClone::new(&trees.join(tree), &runner);
+        let own = rule_files(&clone, revision, changed)?;
         rules.extend((own.into_iter()).map(|(name, text)| (format!("{tree}/{name}"), text)));
     }
     Ok(rules)
+}
+
+/// Add to `material` the architecture files above everything that the epic changed, as
+/// it found them: for those who check, judge and discuss in its final review. `since`
+/// is what a check reads anew; without it the snapshot's own trees are read.
+///
+/// # Errors
+/// A commit or a file that can't be read.
+pub fn add_architecture(
+    material: &mut Vec<(String, String)>,
+    (snapshot, trees): (&Snapshot, &Path),
+    since: &[PrChange],
+) -> Result<(), String> {
+    let mut changed = by_tree(snapshot, &|_| true);
+    for change in since {
+        let own = changed.entry(change.now.of.clone()).or_default();
+        own.extend(change.files.iter().map(|(_, path)| path.clone()));
+    }
+    let revisions: Vec<Revision> = if since.is_empty() {
+        snapshot.revisions.iter().map(Pinned::revision).collect()
+    } else {
+        since.iter().map(|it| it.now.clone()).collect()
+    };
+    let rules = rules_at(trees, &revisions, &changed)?.into_iter();
+    let rules = rules.filter(|(name, _)| is_architecture(name));
+    material.extend(rules.map(|(name, text)| (staged(&name), text)));
+    Ok(())
 }
 
 /// What each answer says of what it was assigned, where its evidence is in the

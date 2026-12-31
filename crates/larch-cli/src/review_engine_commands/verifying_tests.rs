@@ -25,11 +25,12 @@ pub mod review_engine_verifying_tests {
             conversation::Ran,
             material::{Origin, PrChange},
             record::take,
-            subject::{Place, Revision, Severity},
+            subject::{Commit, Place, Revision, Severity},
         },
     };
+    use larch_test_support::git;
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -181,6 +182,7 @@ pub mod review_engine_verifying_tests {
                 }],
                 prs: Vec::new(),
                 left: Vec::new(),
+                described: BTreeMap::from([(REPAIR.to_owned(), "# It holds\n".to_owned())]),
             }
         }
 
@@ -213,7 +215,9 @@ pub mod review_engine_verifying_tests {
                 now: revision,
                 goes_on: true,
                 pushes: Vec::new(),
-                files: vec![(Origin::Own, "src/a.rs".to_owned())],
+                files: ["src/a.rs", "db/b.rs"]
+                    .map(|it| (Origin::Own, it.to_owned()))
+                    .into(),
                 own: "+two\n".to_owned(),
                 target: String::new(),
                 resolutions: String::new(),
@@ -227,6 +231,7 @@ pub mod review_engine_verifying_tests {
                     map: &self.map,
                     changes: &changes,
                     trees: &trees,
+                    described: &self.subject(check_place(EPIC, 1)).described,
                 },
                 &calls,
             )
@@ -311,6 +316,49 @@ pub mod review_engine_verifying_tests {
                 ended: None,
             };
             review.course().expect("a course").due
+        }
+    }
+
+    /// Behavior 6 of #10626: the check of a repair, its judge and those who discuss have
+    /// the rules above what the repair alone touched, and the text of its PR.
+    #[test]
+    fn a_check_reads_the_rules_where_the_repair_went() {
+        let mut cycle = Cycle::new();
+        let tree = cycle.epic.folder.path().join("cycle-1/trees").join(TREE);
+        let name = "db/ARCHITECTURAL_GUIDELINES.md";
+        fs::create_dir(tree.join("db")).expect("db");
+        fs::write(tree.join(name), "### G-1: Say why\n").expect("a rule");
+        git(&tree, &["add", "-A"]);
+        git(&tree, &["commit", "-q", "-m", "x"]);
+        let there = Commit::new(&git(&tree, &["rev-parse", "HEAD"])).expect("commit");
+        let pinned = &mut cycle.epic.snapshot.revisions[0];
+        (pinned.start, pinned.head) = (there.clone(), there);
+        let duties = Mutex::new(BTreeSet::new());
+        let says = |call: &CallId, stage: &Path| {
+            duties
+                .lock()
+                .expect("duties")
+                .insert(format!("{:?}", call.duty));
+            let review = match call.duty {
+                Duty::Sort => stage.to_path_buf(),
+                _ => stage.join("review"),
+            };
+            for (file, text) in [
+                (format!("rules/{TREE}/{name}"), "### G-1: Say why\n"),
+                ("epic/changes/a~app-12.md".to_owned(), "# It holds\n"),
+            ] {
+                let read = fs::read_to_string(review.join(&file));
+                assert_eq!(read.expect("beside the brief"), text, "{call}: {file}");
+            }
+            match call.duty {
+                Duty::Check => checks(stage, |_| true, LOCK),
+                _ => agrees(call, stage),
+            }
+        };
+        cycle.verified(&says);
+        let duties = duties.into_inner().expect("duties");
+        for duty in ["Check", "Sort", "Position"] {
+            assert!(duties.contains(duty), "{duties:?}");
         }
     }
 

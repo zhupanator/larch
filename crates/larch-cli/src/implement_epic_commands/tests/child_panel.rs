@@ -314,7 +314,7 @@ pub mod child_panel_tests {
         }
 
         /// The PR's title and description are `text` now.
-        fn reword(&self, pr: &str, text: &str) {
+        pub fn reword(&self, pr: &str, text: &str) {
             let (title, description) = text.split_once("\n\n").expect("a text");
             let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(pr).expect("pr");

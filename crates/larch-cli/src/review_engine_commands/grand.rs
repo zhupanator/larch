@@ -10,7 +10,7 @@
 //! another session too, goes on where the last one ended.
 
 use super::{
-    discovering::rules_after,
+    discovering::add_architecture,
     discussing::{Held as Discussed, Negotiated, Negotiator, Step},
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
@@ -22,7 +22,7 @@ use larch_core::{
     OrderedJson,
     implement_epic::{
         epic_snapshot::{
-            Pinned, Role, Snapshot, Source,
+            Pinned, Role, Snapshot, Source, file_name,
             map::{Judged, Map},
         },
         grand_result::{GrandResult, unexamined, with_gaps},
@@ -38,7 +38,6 @@ use larch_core::{
         localizing::project_in,
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
-        searching::{is_architecture, staged},
         sorting::{Material, PART_TOKENS},
         subject::{Assignment, Commit, Digest, ItemId, Party, Place, Revision},
     },
@@ -241,10 +240,13 @@ impl Review<'_> {
             Err(stand) => return Ok(stand),
         };
         let (place, dir) = (self.place(), self.dir());
+        let trees = self.cycle().join("trees");
+        let mut material = material;
+        add_architecture(&mut material, (self.snapshot, &trees), &[])?;
         let settling = Settling {
             place: &place,
             dir: &dir,
-            trees: &self.cycle().join("trees"),
+            trees: &trees,
             snapshot: self.snapshot,
             map: &map,
             material: &material,
@@ -592,10 +594,7 @@ impl Settling<'_> {
         let spec = spec(self.snapshot);
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees(&found.revisions)?;
-        let (mut material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
-        let rules = rules_after((self.snapshot, self.trees), &|_| true)?;
-        let rules = rules.into_iter().filter(|(name, _)| is_architecture(name));
-        material.extend(rules.map(|(name, text)| (staged(&name), text)));
+        let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
         let asked = sorting::Asked {
             dir: self.dir,
             conversation: &conversation,
@@ -896,7 +895,8 @@ repairs that nobody checked, disagreements, serious defects that are open and ga
 /// The same for the judge, who may know no earlier judgment.
 const JUDGES_SCOPE: &str = scope!(
     "`epic/carried.md` has the facts and the evidence of what the children's reviews and the last \
-cycle handed on. None of it is settled for you."
+cycle handed on. None of it is settled for you. `epic/changes/` has the title and description \
+of each PR."
 );
 
 /// `material` for the judge: of what was handed on it has the facts alone, by
@@ -952,6 +952,9 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
     files.push((CARRIED.to_owned(), format!("{carried}\n")));
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
+        if !one.description.is_empty() {
+            files.push((description_file(&one.pr), one.description.clone()));
+        }
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();
         let (before, last) = (commit(&one.before), commit(&one.last));
         let _ = writeln!(
@@ -986,6 +989,11 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
     }
     files.push(("epic/changes.md".to_owned(), changes));
     Ok(files)
+}
+
+/// The file with the title and description of `pr`.
+pub fn description_file(pr: &str) -> String {
+    format!("epic/changes/{}.md", file_name(pr))
 }
 
 fn source_file(source: &Source) -> String {

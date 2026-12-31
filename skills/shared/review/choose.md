@@ -29,11 +29,15 @@ What two of you take for a known defect is that defect come back. It isn't count
 
 No repair of the items below is wanted by two negotiators who knew all that it must achieve. The discussion is over, and the driver decides alone. What a repair must achieve is settled and stands below each item. The repair is checked against it afterwards.
 
+Whichever you choose or write breaks no entry of an `ARCHITECTURAL_INVARIANTS.md`, and departs from an `ARCHITECTURAL_GUIDELINES.md` only where the entry's own exception holds. What nobody can repair within them is infeasible.
+
 Give each item one heading and nothing that doesn't apply:
 
-- `## C1-R1-B001. as 2`: the repair with that number. Where negotiators named adequate ones, choose the smallest of them that meets the settled condition whole and breaks no entry of the repository's architecture files.
+- `## C1-R1-B001. as 2`: the repair with that number. Where negotiators named adequate ones, choose the smallest of them that meets the settled condition whole.
 - `## C1-R1-B001. written`, with a line `repair: <what is changed, and where>`: only where nobody named one. Write the smallest that meets the settled condition.
 - `## C1-R1-B001. infeasible: <why>`: only where nobody named one, and none is possible. The defect stays open with that reason.
+
+Where each repair that stands below an item breaks such an entry, you may write one or call it infeasible all the same. Then add a line for each of them, in their order: `breaks: 1 <the entry's file>:<line>: <how that repair breaks it>`.
 
 End with your answer between the two marker lines. Copy the request's first line:
 

@@ -587,6 +587,8 @@ pub struct Change {
     pub within: Option<String>,
     /// Of the PR's title and description.
     pub text: Digest,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub said: Vec<Said>,
     /// Empty for one that is unknown or within another.
     pub paths: Vec<Touched>,
@@ -649,6 +651,7 @@ impl Change {
             standing: landed.standing(&landing.pr).to_string(),
             within: landing.within.clone(),
             text: Digest::of(text),
+            description: text.to_owned(),
             said: said(&landing.pr, text),
             paths: touched(&tree, files)?,
             tree,

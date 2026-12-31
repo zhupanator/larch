@@ -5,7 +5,7 @@
 //! operation follows the other here: nobody is woken to collect or to sort.
 
 use super::{
-    child_inputs::Inputs,
+    child_inputs::{Inputs, description, rules_since},
     child_panel::{Calls, Round, WHOLE},
     child_requests::{Commits, Request, stands},
 };
@@ -44,7 +44,7 @@ use larch_core::{
         record::{RecordRef, write},
         repairs::{Repairs, asked},
         rounds::Next,
-        searching::collect,
+        searching::{collect, staged},
         sorting::{Material as SortMaterial, PART_TOKENS},
         subject::{Assignment, Commit, Party, Place, Revision},
     },
@@ -169,7 +169,7 @@ impl Round<'_> {
                 Next::Settle { round } => {
                     let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
                     let claims = claims.ok_or("nothing is to be settled")?;
-                    let review = Self::texts(&child, inputs, round)?;
+                    let review = self.texts(&child, inputs, round)?;
                     let stood = self.settled(claims, &review, hands, worked)?;
                     if stood.is_some() {
                         return Ok(stood.unwrap_or_else(|| Stand::Asks.into()));
@@ -254,19 +254,54 @@ impl Round<'_> {
     }
 
     /// The whole material of round `round`, by the paths beside a brief: what the
-    /// first round read, and of each later one what was asked and what changed.
-    fn texts(child: &Child, inputs: &Inputs, round: u8) -> Result<Vec<(String, String)>, String> {
+    /// first round read, and of each later one what was asked, what changed, and what
+    /// the PRs' descriptions said then.
+    fn texts(
+        &self,
+        child: &Child,
+        inputs: &Inputs,
+        round: u8,
+    ) -> Result<Vec<(String, String)>, String> {
         let [mut files, rules] = inputs.texts()?;
-        files.extend((rules.into_iter()).map(|(path, text)| (format!("rules/{path}"), text)));
+        files.extend((rules.into_iter()).map(|(path, text)| (staged(&path), text)));
         for of in 2..=round {
             let repairs = repairs_before(child, of)?;
             files.push((format!("round-{of}/asked.md"), asked(&repairs.due)));
             files.push((format!("round-{of}/answers.md"), repairs.text()));
-            for (number, change) in (1..).zip(Self::changed(child, inputs, of)?) {
+            let told = self.described(inputs, of)?.into_iter();
+            files.extend(told.map(|(name, text)| (format!("round-{of}/{name}"), text)));
+            let changes = Self::changed(child, inputs, of)?;
+            add_rules(&mut files, inputs, &changes)?;
+            for (number, change) in (1..).zip(changes) {
                 files.push((format!("round-{of}/own-{number}.patch"), change.own));
             }
         }
         Ok(files)
+    }
+
+    /// The title and description of each PR as they stood when the check of round
+    /// `round` began: a repair can change them too.
+    fn described(&self, inputs: &Inputs, round: u8) -> Result<Vec<(String, String)>, String> {
+        let mut all = Vec::new();
+        for (number, change) in (1..).zip(&inputs.fixed.changes) {
+            let Some(pr) = &change.pr else {
+                continue;
+            };
+            let kept = format!("pr-{round}-{number}.md");
+            let told = if let Some(told) = text(&self.dir.join(&kept))? {
+                told
+            } else {
+                let now = with_forge(&self.run.epic(), async |forge, _| {
+                    let now = forge.read_change(pr).await;
+                    now.map_err(|error| format!("cannot read {pr}: {error}"))
+                })?;
+                let told = description(&now.title, &now.description);
+                keep(&self.dir, &kept, told.as_bytes())?;
+                told
+            };
+            all.push((format!("pr-{number}.md"), told));
+        }
+        Ok(all)
     }
 
     /// What changed of each PR for the check of round `round`.
@@ -348,12 +383,13 @@ impl Round<'_> {
     fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
         let repairs = repairs_before(child, round)?;
         let changes = Self::changed(child, inputs, round)?;
-        let review = Self::texts(child, inputs, round - 1)?;
+        let mut review = self.texts(child, inputs, round - 1)?;
+        add_rules(&mut review, inputs, &changes)?;
         let before: Vec<Inventory> = (child.rounds().iter())
             .filter_map(|it| it.claims.clone())
             .collect();
-        let descriptions = (review.iter()).filter(|(name, _)| is_description(name));
-        let mut note: String = descriptions.map(|(_, text)| text.as_str()).collect();
+        let descriptions = self.described(inputs, round)?;
+        let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
         note.push_str(&self.told(round)?);
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
@@ -408,7 +444,7 @@ impl Round<'_> {
     fn sorted(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
         let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
         let claims = claims.ok_or("nothing is to be sorted")?;
-        let files = Self::texts(child, inputs, round)?;
+        let files = self.texts(child, inputs, round)?;
         let spec: Vec<&str> = (files.iter())
             .map(|(name, _)| name.as_str())
             .filter(|name| is_requirement(name))
@@ -723,9 +759,19 @@ pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, Strin
     (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
 }
 
-/// Whether `name` is the description of a change, in its owner's words.
-fn is_description(name: &str) -> bool {
-    name.starts_with("pr-")
+/// Add to `files` the rule files above what `changes` touched that they lack.
+fn add_rules(
+    files: &mut Vec<(String, String)>,
+    inputs: &Inputs,
+    changes: &[PrChange],
+) -> Result<(), String> {
+    for (path, text) in rules_since(inputs, changes)? {
+        let name = staged(&path);
+        if files.iter().all(|(known, _)| *known != name) {
+            files.push((name, text));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a sentence of the file `name` can show that a claim is false (contract 7).
@@ -734,7 +780,7 @@ fn is_requirement(name: &str) -> bool {
 }
 
 /// What a judge is told of the texts beside its brief.
-const FILES: &str = "The rules are below `rules/`. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, and what the repairs changed.";
+const FILES: &str = "The rules are below `rules/`: where they differ, each change has its own in `rules/change-<n>/`. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, what the repairs changed, and in its own `pr-<n>.md` each description as it was then: the last one counts.";
 
 #[cfg(test)]
 mod requirement_tests {

@@ -329,6 +329,7 @@ mod review_engine_tests {
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            described: std::collections::BTreeMap::new(),
             place: check_place(EPIC, 3),
             revisions: inventory().revisions,
             repairs: vec![Repaired {
@@ -695,9 +696,11 @@ mod review_engine_tests {
         ];
         let infeasible = |why: &str| Chosen::Infeasible {
             why: why.to_owned(),
+            breaks: Vec::new(),
         };
         let written = || Chosen::Written {
             repair: "d".to_owned(),
+            breaks: Vec::new(),
         };
         let good = [
             with(&two, Chosen::Supported { candidate: 0 }),

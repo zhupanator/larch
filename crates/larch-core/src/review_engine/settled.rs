@@ -6,6 +6,7 @@
 use super::{
     position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
+    searching::is_architecture,
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
         filled,
@@ -72,8 +73,8 @@ impl Record for Choices {
                     Err(format!("{what}: nobody chooses a repair that two support"))
                 }
                 Chosen::ByDriver { .. } => Ok(()),
-                Chosen::Written { repair } => filled(&what, "repair", repair),
-                Chosen::Infeasible { why } => filled(&what, "reason", why),
+                Chosen::Written { repair, .. } => filled(&what, "repair", repair),
+                Chosen::Infeasible { why, .. } => filled(&what, "reason", why),
             }
         })
     }
@@ -150,10 +151,19 @@ pub enum Chosen {
     Supported { candidate: usize },
     /// None had two supporters: the driver chose among the adequate ones.
     ByDriver { candidate: usize },
-    /// None was adequate: the driver wrote this one.
-    Written { repair: String },
-    /// None was adequate, and none is possible: the defect stays open.
-    Infeasible { why: String },
+    /// None was adequate: the driver wrote this one. For each candidate `breaks` names
+    /// the architecture entry that rules it out, as `<number> <file>:<line>: <why>`.
+    Written {
+        repair: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        breaks: Vec<String>,
+    },
+    /// None was adequate, as above, and none is possible: the defect stays open.
+    Infeasible {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        breaks: Vec<String>,
+    },
 }
 
 impl Choice {
@@ -174,8 +184,13 @@ impl Choice {
         match chosen {
             Chosen::Supported { candidate } => wanted == Some(*candidate),
             Chosen::ByDriver { candidate } => wanted.is_none() && *candidate < candidates.len(),
-            // Each candidate is one that somebody calls adequate.
-            Chosen::Written { .. } | Chosen::Infeasible { .. } => candidates.is_empty(),
+            // Each candidate is one that somebody calls adequate, so each needs what
+            // rules it out.
+            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => {
+                wanted.is_none()
+                    && breaks.len() == candidates.len()
+                    && (1..).zip(breaks).all(|(number, it)| rules_out(number, it))
+            }
         }
     }
 
@@ -186,7 +201,7 @@ impl Choice {
             Chosen::Supported { candidate } | Chosen::ByDriver { candidate } => {
                 self.candidates.get(*candidate).map(|it| it.repair.as_str())
             }
-            Chosen::Written { repair } => Some(repair),
+            Chosen::Written { repair, .. } => Some(repair),
             Chosen::Infeasible { .. } => None,
         }
     }
@@ -212,8 +227,8 @@ impl Choice {
             all.iter().flat_map(|it| &it.supported_by),
         )?;
         match &self.chosen {
-            Chosen::Written { repair } => filled(what, "driver's repair", repair)?,
-            Chosen::Infeasible { why } => filled(what, "reason without a repair", why)?,
+            Chosen::Written { repair, .. } => filled(what, "driver's repair", repair)?,
+            Chosen::Infeasible { why, .. } => filled(what, "reason without a repair", why)?,
             Chosen::Supported { .. } | Chosen::ByDriver { .. } => {}
         }
         if Self::leaves(all, &self.chosen) {
@@ -222,6 +237,16 @@ impl Choice {
             Err(format!("{what}: its repair wasn't chosen as it says"))
         }
     }
+}
+
+/// Whether `line` says which architecture entry the candidate `number` breaks.
+fn rules_out(number: usize, line: &str) -> bool {
+    let entry = line.strip_prefix(&format!("{number} "));
+    let mut parts = entry.unwrap_or_default().splitn(3, ':').map(str::trim);
+    let (file, at, why) = (parts.next(), parts.next(), parts.next());
+    file.is_some_and(is_architecture)
+        && at.is_some_and(|it| it.parse::<usize>().is_ok_and(|it| it > 0))
+        && why.is_some_and(|it| !it.is_empty())
 }
 
 /// Positions that stayed apart to the end.

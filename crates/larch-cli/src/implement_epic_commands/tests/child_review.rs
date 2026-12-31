@@ -341,24 +341,35 @@ pub mod child_review_tests {
     const RULES: [(&str, &str); 2] = [
         (
             INVARIANTS,
-            "# Invariants\n\n### I-1: keep() has one caller\n",
+            "# Invariants\n\n### I-1: login() calls keep_both()\n",
         ),
         (
             GUIDELINES,
-            "# Guidelines\n\n### G-1: Say why a login is kept\n- Deviate when: it is a test.\n",
+            "# Guidelines\n\n### G-1: Say why a login is kept\n- Deviate when: there is one login.\n",
         ),
     ];
+
+    /// A reviewer's whole answer, whose lines are `body`.
+    fn marked(body: &str) -> String {
+        format!("<<<IMPLEMENT-EPIC-ANSWER\n{body}\nIMPLEMENT-EPIC-ANSWER>>>")
+    }
+
+    /// Whether `text` names the exception of G-1, which holds in every change here.
+    fn is_excused(text: &str) -> bool {
+        text.contains("Departs from G-1: there is one login.")
+    }
 
     /// What a judge that goes by its brief in `stage` says of the one claim, that the
     /// change breaks line 3 of the rule file `name` and does no other harm.
     fn by_its_brief(stage: &Path, name: &str) -> String {
         let read = |name: &str| fs::read_to_string(stage.join(name));
         let brief = read("brief.md").expect("the judge's brief");
-        let kept = format!("an entry of an `{name}`: `KEEP | requirement`");
+        let file = name.rsplit('/').next().expect("a file");
+        let kept = format!("an entry of an `{file}`: `KEEP | requirement`");
         let is_told = brief.contains(&kept) && brief.contains(&format!("\n- `rules/{name}`\n"));
         if !is_told || !read(&format!("rules/{name}")).is_ok_and(|text| text.contains("-1: ")) {
             "B001 | DISCARD | minor | only a rule is broken".to_owned()
-        } else if name == GUIDELINES && read("pr-1.md").expect("the PR").contains("G-1") {
+        } else if name == GUIDELINES && is_excused(&read("pr-1.md").expect("the PR")) {
             format!(
                 "B001 | DISCARD | false | rules/{name}:4 has the exception, and the PR names it"
             )
@@ -405,24 +416,95 @@ pub mod child_review_tests {
         }
     }
 
-    /// Acceptance 2 and 4 of #10626: so is one that departs from a guideline, unless the
-    /// PR names the exception that holds. Without the files a finding that names one is
-    /// judged as any other.
+    /// Acceptance 2 of #10626: so is one that departs from a guideline. Its exception
+    /// holds here, so naming it in the description is the repair, and an empty commit
+    /// stands for that. The checker reads the description as it is then.
+    #[test]
+    fn a_guidelines_exception_is_named_afterwards() {
+        for kind in KINDS {
+            let (child, pr) = breaks((kind, &RULES), GUIDELINES, TEXT);
+            let asks = child.settled(&request(&child.first()));
+            child.reword(
+                &pr,
+                &format!("{TEXT}\nDeparts from G-1: there is one login.\n"),
+            );
+            let says = "Name the exception of G-1";
+            git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+            child.served();
+            child.stands(&child.own, &pr);
+            let head = child.head();
+            let answer = repaired(ITEM, &head);
+            child.answers(&asks.id, &answer).expect("taken");
+            let to_check = head.clone();
+            (child.machine.panel).answer_by(move |_, stage| {
+                let note = fs::read_to_string(stage.join("note.md")).expect("the note");
+                let done = if is_excused(&note) {
+                    "done"
+                } else {
+                    "not done"
+                };
+                Some(marked(&format!(
+                    "heads: {to_check}\n## {ITEM}. {done}: its name\nnew: 0"
+                )))
+            });
+            assert_eq!(child.job().code, 0);
+            agreed(&child.first(), 2);
+        }
+    }
+
+    /// Acceptance 2 and 4 of #10626: only the exception by its name saves a departure.
+    /// Without the files a finding that names one is judged as any other.
     #[test]
     fn a_departure_from_a_guideline_needs_its_exception() {
-        let excused = format!("{TEXT}\nDeparts from G-1: it is a test.\n");
-        for (rules, text, is_kept) in [
-            (&RULES[..], TEXT, true),
-            (&RULES[..], &excused, false),
-            (&[], TEXT, false),
+        let with = |line: &str| format!("{TEXT}\n{line}\n");
+        let excused = with("Departs from G-1: there is one login.");
+        for (kind, rules, text, is_kept) in [
+            (ForgeKind::GitHub, &RULES[..], with("G-1"), true),
+            (
+                ForgeKind::GitHub,
+                &RULES[..],
+                with("Departs from G-1: it is a test."),
+                true,
+            ),
+            (ForgeKind::GitHub, &RULES[..], excused.clone(), false),
+            (ForgeKind::GitLab, &RULES[..], excused, false),
+            (ForgeKind::GitHub, &[], TEXT.to_owned(), false),
         ] {
-            let (child, _) = breaks((ForgeKind::GitHub, rules), GUIDELINES, text);
+            let (child, _) = breaks((kind, rules), GUIDELINES, &text);
             let after = child.first();
             assert_eq!(has(&after, "request "), is_kept, "{:?}", after.lines);
             if !is_kept {
                 agreed(&after, 1);
             }
         }
+    }
+
+    /// Behavior 6 of #10626: a repair that goes to a directory with rules of its own is
+    /// checked and judged by them, as they stood before the change.
+    #[test]
+    fn a_repair_is_held_to_the_rules_where_it_goes() {
+        const THERE: &str = "db/ARCHITECTURAL_INVARIANTS.md";
+        let rule = "# Invariants\n\n### I-1: Nothing is written here\n";
+        let (child, pr) = Child::under(ForgeKind::GitHub, &[(THERE, rule)]).opened(TEXT);
+        let (_, first) = child.asked();
+        let repair = child.settled(&first);
+        write(&child.own, "db/log.rs", "fn log() {}\n");
+        write(&child.own, THERE, "# Invariants\n");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
+        (child.machine.panel).answer_by(move |program, stage| {
+            Some(if program == "claude" {
+                by_its_brief(stage, THERE)
+            } else {
+                let beside = stage.join("review/rules").join(THERE);
+                assert_eq!(fs::read_to_string(beside).expect("the rules"), rule);
+                marked(&format!("heads: {head}\n## {ITEM}. done: it is\n## new 1. db is written\nat: db/log.rs:1\nIt breaks {THERE}:3.\nAssumption: none\nRepair: write elsewhere\nnew: 1"))
+            })
+        });
+        assert_eq!(child.job().code, 0);
+        let again = request(&child.first());
+        let text = fs::read_to_string(&again.evidence).expect("the request");
+        assert!(text.contains("R2-B001"), "{text}");
     }
 
     /// Acceptance 5: a red CI goes to the owner with the settled findings, one that

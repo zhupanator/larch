@@ -7,9 +7,12 @@
 
 use super::{
     covering::{Cover, Covered, cover},
+    discovering::add_architecture,
     discussing::Held as Discussed,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material},
+    grand::{
+        Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, description_file, make, material,
+    },
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
@@ -35,7 +38,7 @@ use larch_core::{
         subject::{Assignment, Party, Place},
     },
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// What a check reads, kept before its first call.
 pub const SUBJECT: &str = "subject.json";
@@ -53,6 +56,8 @@ pub struct Merged<'a> {
     pub changes: &'a [PrChange],
     /// The folder of the trees at the commits that are read now, by their names.
     pub trees: &'a Path,
+    /// The title and description of each PR that is checked, by its reference.
+    pub described: &'a BTreeMap<String, String>,
 }
 
 /// One check of it.
@@ -245,7 +250,10 @@ impl Merged<'_> {
             subject: &of.place.subject,
             unit: &of.place.unit,
         };
-        let material = material(self.snapshot, self.map)?;
+        let mut material = material(self.snapshot, self.map)?;
+        let told = self.described.iter();
+        material.extend(told.map(|(pr, text)| (description_file(pr), text.clone())));
+        add_architecture(&mut material, (self.snapshot, self.trees), self.changes)?;
         let checked = match self.checked(of, &keeper, (&material, &known), calls)? {
             Ok(checked) => checked,
             Err(held) => return Ok(Err(Stand::Held(held))),

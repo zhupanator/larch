@@ -25,7 +25,7 @@ use crate::review_engine::{
     subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
 };
 use serde::{Deserialize, Serialize};
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// A finding whose condition is to be checked, and the repair that is for it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -52,6 +52,9 @@ pub struct Subject {
     /// has read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Carried>,
+    /// The title and description of each PR that is checked, by its reference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub described: BTreeMap<String, String>,
 }
 
 impl Record for Subject {

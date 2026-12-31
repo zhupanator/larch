@@ -24,6 +24,7 @@ use super::{
     write_atomic,
 };
 use crate::review_engine_commands::{
+    discovering::add_architecture,
     driving::{Work, drive, save, written},
     grand::{Calls, GENERIC, Held, PEER, Question as ToDriver, Stand, material, take_judgment},
     keeping::{Keeper, REVIEWS},
@@ -868,7 +869,13 @@ impl Job<'_> {
             panel: &self.panel,
             calls,
         };
-        let material = material(&self.snapshot, &self.map)?;
+        let mut material = material(&self.snapshot, &self.map)?;
+        let frozen = &asking.frozen;
+        add_architecture(
+            &mut material,
+            (&self.snapshot, &frozen.trees),
+            &frozen.changes,
+        )?;
         let roles = [Party::new(GENERIC)?, Party::new(PEER)?];
         let others = several.answers(&roles, &|dir, call, runs_on, lost| {
             let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
@@ -983,6 +990,7 @@ impl Job<'_> {
         };
         let beside = beside.into_iter().map(commits).collect();
         let owing = Owing {
+            described: epic_check::described(self.run, &prs)?,
             place,
             revisions: frozen.revisions.clone(),
             prs,
@@ -1048,6 +1056,7 @@ impl Job<'_> {
             map: &map,
             changes: &frozen.changes,
             trees: &frozen.trees,
+            described: &owing.described,
         };
         let (repairs, note) = (owing.repairs()?, owing.note());
         let of = Check {

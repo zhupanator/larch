@@ -56,7 +56,7 @@ pub struct UnreadStep {
     pub why: String,
     /// The last lines, as they are but for secrets, or those that look like an error.
     pub end: Vec<String>,
-    /// All of its output without its secrets, after the name of its command. `end` alone
+    /// All of its output after the name of its command, redacted as every text of larch. `end` alone
     /// can miss the first of many faults, so a caller has to pass this on too, with
     /// [`Self::keep`].
     pub whole: String,
@@ -115,10 +115,16 @@ impl UnreadStep {
     ///
     /// Fails when the file can't be written. The caller has to say that then.
     pub fn keep(&self, file: &Path, root: &Path, limit: usize) -> Result<KeptOutput, BgjobError> {
+        if std::fs::symlink_metadata(file).is_ok_and(|file| file.is_symlink()) {
+            return Err(BgjobError::Invalid(
+                "the output's file is a link".to_owned(),
+            ));
+        }
         let mut end = self.whole.len();
         if end > limit {
+            // Whole lines alone.
             end = self.whole.floor_char_boundary(limit);
-            end = self.whole[..end].rfind('\n').map_or(end, |line| line + 1);
+            end = self.whole[..end].rfind('\n').map_or(0, |line| line + 1);
         }
         let (text, rest) = self.whole.split_at(end);
         let kept = KeptOutput {
@@ -282,11 +288,11 @@ const CUT: &str = "the log stops before the end of the job";
 static ERROR_LIKE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(concat!(
         r"^\s*(?:\S+: ){0,2}(?i:error|fatal|fatal error)(?:\[\S+\])?[:!]",
-        r"|\berror [A-Z]+\d+: |^npm ERR!|^curl: \(\d+\) ",
+        r"|\berror [A-Z]+\d+: |^npm (?:ERR!|error) |^curl: \(\d+\) |^\[ERROR\] |^panic: ",
         r"|^\s*(?:\S+: )?(?:\w+\.)*\w*(?:Error|Exception): ",
         r"|^\s*(?:-+ )?(?:FAIL|FAILED|not ok|ERROR)\b|\bFAILED$",
         r"|\bpanicked at \S|^Traceback \(",
-        r"|: (?i:command not found|no such file or directory|permission denied)$",
+        r"|: (?i:command not found|not found|no such file or directory|permission denied)$",
     ))
 });
 
@@ -380,7 +386,9 @@ fn github_steps(log: &str) -> FailedSteps {
     let mut steps = vec![Step::default()];
     // The composite actions under way: the name, and where their steps start.
     let mut actions: Vec<(&str, usize)> = Vec::new();
-    let mut header = false;
+    // A group that can be the header of a step, until its end.
+    let mut header: Option<Vec<&str>> = None;
+    let mut command = "";
     let mut ended = false;
     for line in log.lines() {
         if let Some(name) = START.captures(line) {
@@ -399,14 +407,19 @@ fn github_steps(log: &str) -> FailedSteps {
             }
             steps.push(Step::named(actions.last().map_or("", |(name, _)| name)));
         } else if line.starts_with(GROUP) {
-            // The commands and settings of the step follow, not its output.
-            header = true;
-            let mut step = Step::named(actions.last().map_or("", |(name, _)| name));
-            line.trim_start_matches("##[group]")
-                .clone_into(&mut step.command);
-            steps.push(step);
-        } else if header {
-            header = line != "##[endgroup]";
+            command = line.trim_start_matches("##[group]");
+            print(&mut steps, header.replace(vec![line]));
+        } else if let Some(group) = &mut header {
+            group.push(line);
+            if line == "##[endgroup]" {
+                let group = header.take().filter(|group| !is_header(group));
+                if group.is_none() {
+                    let mut step = Step::named(actions.last().map_or("", |(name, _)| name));
+                    command.clone_into(&mut step.command);
+                    steps.push(step);
+                }
+                print(&mut steps, group);
+            }
         } else if line == GITHUB_END {
             ended = true;
         } else {
@@ -416,12 +429,32 @@ fn github_steps(log: &str) -> FailedSteps {
             }
         }
     }
+    print(&mut steps, header);
     steps.retain(|step| {
         let blank = step.lines.iter().all(String::is_empty);
         let error = || step.lines.iter().any(|line| line.starts_with(ERROR));
         !blank && step.failed.unwrap_or_else(error)
     });
     (steps, ended.then_some(()).ok_or(CUT))
+}
+
+/// Whether GitHub wrote this group: the commands of a step, whose first one is in the
+/// group's name too, or the settings of an action. A program can print a group whose name
+/// starts with the same word, and that is output.
+fn is_header(group: &[&str]) -> bool {
+    let own = &group[1..group.len() - 1];
+    let setting = |line: &&str| line.starts_with(' ') || *line == "with:" || *line == "env:";
+    own.iter().all(setting)
+        || own
+            .first()
+            .is_some_and(|line| group[0].strip_prefix(GROUP) == Some(line))
+}
+
+/// Add a group that is no header to the output of the last step.
+fn print(steps: &mut [Step], group: Option<Vec<&str>>) {
+    if let (Some(step), Some(group)) = (steps.last_mut(), group) {
+        step.lines.extend(group.into_iter().map(str::to_owned));
+    }
 }
 
 fn gitlab_steps(log: &str) -> FailedSteps {
@@ -587,7 +620,11 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
             output.whys.push(why.to_owned());
         }
     }
-    let missed = missed(&output);
+    let missed = if output.whys.is_empty() {
+        missed(&output)
+    } else {
+        Vec::new()
+    };
     output.faults.sort_by_key(|(line, _)| *line);
     for (_, mut fault) in output.faults {
         fault.step.clone_from(&step.name);
@@ -623,13 +660,13 @@ fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
     // before the end of the target's output or after it.
     let unnamed = |index: usize| {
         let at = ends.partition_point(|end| *end < index);
-        let start = at.checked_sub(1).map_or(0, |before| ends[before] + 1);
-        let end = ends.get(at + 1).copied().unwrap_or(output.lines.len());
-        let around = start..end;
-        let printed = |(line, text): &(usize, &str)| {
-            around.contains(line) && *line != index && !text.trim().is_empty()
-        };
-        free.iter().any(printed) && !output.faults.iter().any(|(at, _)| around.contains(at))
+        let before = at.checked_sub(1).map(|before| ends[before]);
+        // The line of a `make` that ran another one only repeats that one's.
+        let repeats = before == index.checked_sub(1)
+            && before.is_some_and(|before| output.lines[before].starts_with("make["));
+        let around = before.map_or(0, |before| before + 1)
+            ..ends.get(at + 1).copied().unwrap_or(output.lines.len());
+        !repeats && !output.faults.iter().any(|(at, _)| around.contains(at))
     };
     let missed = free.iter().filter(|(index, line)| {
         if MAKE.is_match(line) {
@@ -1009,12 +1046,6 @@ fn harnesses(output: &mut Output<'_>) {
         if rows.is_empty() {
             rows.extend(total);
         }
-        // The other lines can be those of a compiler or a linter that the harness ran.
-        if rows.is_empty() && !has_tests {
-            let why = format!("the harness {name} names no failure in a known form");
-            output.whys.push(why);
-            rows.push(last.unwrap_or_else(|| (index, String::new())));
-        }
         // Another program can print FAIL for a package or a file, and its tests elsewhere.
         let of_larch = own
             .clone()
@@ -1022,6 +1053,12 @@ fn harnesses(output: &mut Output<'_>) {
         if !of_larch && !rows.is_empty() {
             let why = format!("the output of {name} can have more than its lines with FAIL");
             output.whys.push(why);
+        }
+        // The other lines can be those of a compiler or a linter that the harness ran.
+        if rows.is_empty() && !has_tests {
+            let why = format!("the harness {name} names no failure in a known form");
+            output.whys.push(why);
+            rows.push(last.unwrap_or_else(|| (index, String::new())));
         }
         for (at, row) in rows {
             let fault = fault(FaultKind::Harness, name, "", &row);
@@ -1080,6 +1117,11 @@ fn failed_hook(output: &mut Output<'_>, body: Range<usize>, title: &str) {
     if hook.faults.is_empty() && !has_tests {
         hook.whys.push(format!("no known form in the hook {name}"));
     }
+    if hook.whys.is_empty() && !missed(&hook).is_empty() {
+        hook.whys.push(format!(
+            "the hook {name} has more lines that look like an error"
+        ));
+    }
     let faults = hook.faults.into_iter();
     output
         .faults
@@ -1102,6 +1144,7 @@ fn ends_diagnostic(line: &str) -> bool {
         ]
         .iter()
         .any(|start| start.is_match(line))
+        || !line.starts_with(' ') && ERROR_LIKE.is_match(line)
 }
 
 /// Errors in the form of rustc: of the compiler, Clippy, rustfmt and agent-lint.
@@ -1241,6 +1284,7 @@ fn places(output: &mut Output<'_>) {
         };
         if let Some(fault) = placed(kind, "", line) {
             output.faults.push((index, fault));
+            output.take(index..index + 1);
             read += 1;
         } else if !line.trim().is_empty() && (in_policy || policy.is_none() && alone) {
             others += 1;

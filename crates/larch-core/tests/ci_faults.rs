@@ -334,7 +334,6 @@ fn the_output_of_a_test_names_no_failure() {
     assert_eq!(found.faults[0].name, "a real");
 }
 
-/// The coverage build prints the logs of several checks one after the other.
 #[test]
 fn the_whole_output_of_an_unread_step_can_be_kept() {
     let token = format!("ghp_{}", "a".repeat(36));
@@ -397,6 +396,10 @@ fn an_unknown_error_beside_a_fault_is_said() {
         "tool: fatal: repository not found",
         "src/a.ts(3,4): error TS2322: Type 'string' is not assignable",
         "npm ERR! code ELIFECYCLE",
+        "npm error code ERESOLVE",
+        "sh: 1: eslint: not found",
+        "[ERROR] Failed to execute goal",
+        "panic: runtime error: index out of range",
         "curl: (22) The requested URL returned an error",
         "ValueError: no such key",
         "--- FAIL: TestParse (0.00s)",
@@ -416,6 +419,24 @@ fn an_unknown_error_beside_a_fault_is_said() {
 }
 
 #[test]
+fn nothing_hides_an_unknown_error() {
+    // A target without any output.
+    let make = "Diff in a.rs:5:\n-x\n+y\nmake: *** [Makefile:3: format] Error 1\nmake: *** [Makefile:9: docs] Error 2";
+    // A hook, and a compiler's block.
+    let hook = "Check words....Failed\n- hook id: words\n- exit code: 1\n\na.rs:1: bad\nValueError: missing key";
+    let block = "error[E0425]: cannot find value `x`\n  --> a.rs:1:2\nValueError: missing key";
+    for output in [make, hook, block] {
+        let found = github(output);
+        assert_eq!(faults(&found).len(), 1, "{output}");
+        assert!(why(&found).contains("look like an error"), "{found:?}");
+    }
+    // A group of the program that starts like the header of a step.
+    let found = github("before\n##[group]Run tests\nValueError: missing key\n##[endgroup]\nafter");
+    let whole = "Run make x\nbefore\n##[group]Run tests\nValueError: missing key\n##[endgroup]\nafter\n";
+    assert!(found.unread[0].whole.starts_with(whole), "{found:?}");
+}
+
+#[test]
 fn what_tells_of_a_known_fault_is_no_unknown_error() {
     let found = github(concat!(
         "warning: failed to connect to jobserver from environment variable\n",
@@ -425,13 +446,16 @@ fn what_tells_of_a_known_fault_is_no_unknown_error() {
         "For more information about this error, try `rustc --explain E0425`.\n",
         "error: could not compile `larch-core` (lib) due to 1 previous error\n",
         "warning: build failed, waiting for other jobs to finish...\n",
+        "src/foo.c:12:4: error: expected expression\n",
+        "make[1]: *** [Makefile:7: foo.o] Error 1\nmake: *** [Makefile:2: all] Error 2\n",
         // Two streams: the line of `make` can come before the output of its target.
         "make: *** [Makefile:119: rust-fmt] Error 1\n",
         "Diff in a.rs:5:\n-x\n+y",
     ));
-    assert_eq!(rows(&found).len(), 2);
+    assert_eq!(rows(&found).len(), 3);
 }
 
+/// The coverage build prints the logs of several checks one after the other.
 #[test]
 fn one_program_hides_no_fault_of_another() {
     let run = |test: &str| {

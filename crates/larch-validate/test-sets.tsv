@@ -65,6 +65,7 @@ larch-cli/integration	bgjob::status_reports_a_live_registry_row_and_rejects_unsa
 larch-cli/integration	bgjob::stop_ends_a_term_resistant_job_and_a_running_wait_says_stopped	github	2.69 s from start to end, seven others beside it
 larch-cli/integration	bgjob::stop_ends_the_job_of_a_dead_daemon_with_a_stopped_result	github	2.84 s from start to end, seven others beside it
 larch-cli/integration	bgjob::stop_signals_no_process_that_is_not_the_recorded_one	github	3.91 s from start to end, seven others beside it
+larch-cli/integration	bgjob::tracking::a_budget_that_ends_while_nothing_can_be_written_is_enforced_once_it_can	github	13.87 s from start to end on a busy Mac
 larch-cli/integration	bgjob::tracking::a_job_whose_heartbeat_cannot_be_written_stays_supervised_and_in_its_budget	github	6.29 s from start to end, alone on a busy Mac
 larch-cli/integration	bgjob::tracking::a_recovered_result_has_no_row_of_an_earlier_attempt	github	9.20 s from start to end, alone on a busy Mac
 larch-cli/integration	bgjob::tracking::a_row_that_can_be_written_again_is_renewed_after_one_note	github	8.72 s from start to end, alone on a busy Mac

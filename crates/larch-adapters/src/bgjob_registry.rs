@@ -9,8 +9,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Directory under the larch cache home that holds registry rows.
-pub const REGISTRY_DIRNAME: &str = "daemons";
 const HOOK_REGISTRY_ENTRY_LIMIT: usize = 4_096;
 const HOOK_REGISTRY_ROW_MAX_BYTES: u64 = 65_536;
 

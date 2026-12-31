@@ -13,16 +13,9 @@ Never treat the `bgjob wait` shell exit code, `BGJOB_STATUS=DONE` alone, launche
 
 ## Clock and sleep invariant
 
-The daemon measures runtime budgets, owner grace, and wake grace with a
-suspend-pausing monotonic clock. It writes `HEARTBEAT_EPOCH` on every monitor
-poll. Wall-clock epochs are used only for logs and cross-process TTLs such as
-registry-heartbeat staleness and foreground wait-lease freshness.
-
-When a wall-clock jump reveals that the host slept, the daemon refreshes the
-registry heartbeat, resets owner validation, and grants one wait-lease window
-before it may orphan the child. Advancing the wall clock without advancing the
-monotonic clock never spends the runtime budget. A foreground waiter must still
-repeat the documented wait command to refresh its lease after resume.
+Time that the host sleeps spends no runtime budget. After it, the daemon grants one
+wait-lease window before it may orphan the child, so repeat the documented wait
+command to refresh the lease.
 
 ## Stopping a job
 
@@ -52,21 +45,7 @@ the limits below, and returns once they are confirmed gone.
 
 ## A repeated `bgjob adapt`
 
-`bgjob adapt` launches a step's job, joins the one that runs, or returns the
-result of one that finished. With `--input-fingerprint` it answers only for a job
-of the same inputs:
-
-- `BGJOB_ERROR=input-fingerprint-mismatch`: a job of other inputs still has the
-  step. Neither its `STARTED` nor its result is yours. Wait for its end, or stop
-  it, before you ask again. The result of an ended job of other inputs is cleared,
-  and the work starts fresh.
-- A job whose daemon died is recovered first. What its worker finished is
-  returned, not done again. Work starts fresh only when there is no result to
-  return and every process of the old job is proven gone. That is also so with
-  `--replace-completed-result`, except that without a fingerprint nothing shows
-  whose inputs a recovered result has, so it is replaced.
-- `BGJOB_ERROR=registry-recovery-failed`: that recovery could not be finished.
-  The step's stderr log says why, and nothing was started.
+It joins the step's running job or returns its result, with `--input-fingerprint` only for the same inputs. `BGJOB_ERROR=input-fingerprint-mismatch`: a job of other inputs still has the step; `bgjob wait` for its end, then ask again. A dead daemon's job is recovered first: finished work is returned, not repeated. `BGJOB_ERROR=registry-recovery-failed`: that failed; nothing started.
 
 ## Logs of each start
 
@@ -104,13 +83,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
   bash "${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-5-review.sh" --tmpdir "$IMPLEMENT_TMPDIR"
 ```
 
-Expected launcher stdout is exactly one line shaped like:
-
-```text
-BGJOB_STATUS=STARTED STEP=implement-step5-review PGID=12345
-```
-
-No banner, summary, or extra progress text may be printed by the launcher wrapper.
+The launcher wrapper prints only the `STARTED` line of step 1.
 
 ## Repeated wait example
 
@@ -148,17 +121,9 @@ After `DONE`, parse all rows and read `$IMPLEMENT_TMPDIR/bgjob/implement-step5-r
 
 Do not apply the generic `BGJOB_RC=0` success gate to `ship route-exit`. Step 8 reads the direct ship outcome KVs and numeric driver rc from the bgjob result env. The orchestrator validates those route inputs rather than treating `BGJOB_RC=0` alone as success.
 
-## Failed heartbeats and rows that stay
+## Failed heartbeats and kept rows
 
-A daemon that can't write its heartbeat, as on a full disk, notes
-`BGJOB_TEARDOWN_CONTEXT=heartbeat-failed` once in the step's stderr log and goes on
-watching the job within its budget. It writes again at its next look. A daemon that
-lost its registry row still ends its job.
-
-`bgjob reap` removes the rows of ended jobs. For each row that it can't read it prints
-`BGJOB_KEPT=<path>: <reason>; <remedy>` and exits 2. When only the session directory
-is gone, as after a reboot, it removes the row once every process of the job is
-proven gone, and until then keeps it with that line.
+A daemon that can't write its heartbeat notes `heartbeat-failed` in the stderr log and goes on. `bgjob reap` prints `BGJOB_KEPT=<path>: <reason>; <remedy>` for a row that it keeps.
 
 ## Parallel external lanes
 

@@ -583,8 +583,20 @@ mod commands_tests {
             format!("{:?}", ExitCode::SUCCESS)
         );
 
+        for text in ["{}\n", "{\"q1\": \"yes\"}\n"] {
+            test_write_fixture(&answers, text);
+            run_dispatch(&test_arguments(&[
+                "--implement-tmpdir",
+                dir.path().to_str().expect("utf8"),
+                "--coder",
+                "codex",
+                "--answers",
+                answers.to_str().expect("utf8"),
+            ]));
+        }
+
         let calls = observed.lock().expect("adapter argv lock").clone();
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 5);
         let plain_arguments = render_arguments(&calls[0]);
         let arguments = render_arguments(&calls[1]);
         let empty_answers_arguments = render_arguments(&calls[2]);
@@ -599,6 +611,23 @@ mod commands_tests {
                 .any(|argument| argument == "--answers")
         );
         assert_empty_answers_routing(&empty_answers_arguments);
+        // Answers name themselves, so that other work is never taken for theirs.
+        assert!(
+            !plain_arguments
+                .iter()
+                .any(|argument| argument == "--input-fingerprint")
+        );
+        let answered = option_value(&arguments, "--input-fingerprint");
+        assert_eq!(
+            answered,
+            option_value(&render_arguments(&calls[3]), "--input-fingerprint")
+        );
+        for other in [&calls[2], &calls[4]] {
+            assert_ne!(
+                answered,
+                option_value(&render_arguments(other), "--input-fingerprint")
+            );
+        }
         assert_eq!(&arguments[..2], ["bgjob", "adapt"]);
         assert_eq!(
             option_value(&arguments, "--step"),

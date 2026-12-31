@@ -14,7 +14,7 @@ use larch_adapters::{
     progress_state::{self, ProgressPaths},
     statusline::{self, InstallOutcome, StatuslineEnvironment},
 };
-use larch_core::STATUSLINE_DISABLE_ENV;
+use larch_core::{ENV_BGJOB_REGISTRY_ROOT, STATUSLINE_DISABLE_ENV, registry_root_path};
 use std::{
     env,
     ffi::OsString,
@@ -476,9 +476,11 @@ fn home_directory() -> PathBuf {
 fn statusline_environment() -> StatuslineEnvironment {
     StatuslineEnvironment {
         cache_home: cache_home(),
-        bgjob_registry_root: env::var_os("LARCH_BGJOB_REGISTRY_ROOT")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from),
+        // The daemons', which don't follow the cache home of the progress state.
+        bgjob_registry_root: registry_root_path(
+            env::var_os(ENV_BGJOB_REGISTRY_ROOT),
+            env::var_os("HOME"),
+        ),
         lines: env::var("LARCH_STATUSLINE_LINES").ok(),
         stale_after_s: env::var("LARCH_STATUSLINE_STALE_AFTER_S").ok(),
         hide_after_s: env::var("LARCH_STATUSLINE_HIDE_AFTER_S").ok(),

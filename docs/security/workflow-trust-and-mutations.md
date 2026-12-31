@@ -122,8 +122,8 @@ operator checkout.
 It treats a call as a background launch only when `tool_input.run_in_background`
 is `true`; a foreground call whose command text names the flag is allowed.
 Malformed events, unresolved cwd identity, and unreadable regular rows fail
-closed. The denial names the row and `larch.sh bgjob reap`, which removes the row of an
-ended job or says why it stays. The combinator-free `scripts/larch.sh bgjob wait` form remains the only
+closed. The denial for a readable row names it and `larch.sh bgjob reap`, which removes
+the row of an ended job or says why it stays. The combinator-free `scripts/larch.sh bgjob wait` form remains the only
 active-registry carve-out.
 
 #### Advisory-hook runtime boundary
@@ -677,8 +677,9 @@ A write that fails while the claim and the row are still the daemon's ends nothi
 it is noted once, and the daemon goes on within the job's budget (#9940). A heartbeat
 never makes a registry that is gone again, nor writes into one that replaced the
 one it claimed its slot in; the end of a job does make one, since a stop stores
-its evidence there before it signals. A stop that fails because the registry went
-meanwhile is tried once more in a new one. When the daemon can't prove that
+its evidence there before it signals. While that can't be stored, because the
+registry went or takes no write, the stop signals nothing further, and the daemon stays
+and tries again. When the daemon can't prove that
 end, it leaves the row for a later recovery.
 
 A session directory is removed only while no launch is under way and no job in it
@@ -708,9 +709,9 @@ write, and one that is not counts as unreadable. While a row is unreadable,
 `BGJOB_RECOVERY=retryable`. `adapt` returns or clears a published result only
 once the job of a row without a live daemon is proven gone. It passes such a row
 to the shared recovery, and starts a replacement only when that has proven every
-process group gone. A caller that names its inputs gets neither the running job nor
+process group gone and no result is left to return. A caller that names its inputs gets neither the running job nor
 the result of other ones: `input-fingerprint-mismatch` refuses it while that job has
-its row. A start without a fingerprint removes the one of an earlier start. Without `HOME` and
+its row. An `adapt` start without a fingerprint removes the one of an earlier start. Without `HOME` and
 without an explicit root, larch refuses instead of using a shared path.
 
 `start` and `adapt` reject a bare worker program unless it resolves to an executable on

@@ -2335,14 +2335,27 @@ fn end_job(
             Err(confirmation.reason)
         }
     };
-    match end() {
-        // The registry went since the look above. The same groups go on with
-        // what they learned and whom they asked.
-        Err(reason) if reason == EVIDENCE_NOT_STORED => {
-            registry_root().map_err(|error| one_line(&error))?;
-            end()
+    let mut is_noted = false;
+    loop {
+        match end() {
+            // The registry went since the look above, or takes no write. Without
+            // this daemon nobody would end the job, so it tries until it can
+            // store what it needs. The same groups go on with what they learned
+            // and whom they asked.
+            Err(reason) if reason == EVIDENCE_NOT_STORED => {
+                if !std::mem::replace(&mut is_noted, true) {
+                    append_teardown_diagnostic_at(
+                        request.log_dir,
+                        request.step,
+                        request.reason,
+                        &reason,
+                    );
+                }
+                thread::sleep(STOP_LOOK);
+                let _ = registry_root();
+            }
+            ended => return ended,
         }
-        ended => ended,
     }
 }
 

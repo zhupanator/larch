@@ -876,7 +876,7 @@ retains its normal teardown responsibilities.
 
 larch's hook denies a Bash call with `run_in_background: true` while the registry of
 background jobs has a row for the clone, except for the documented `bgjob wait`. The
-denial names the row's file.
+denial names the file of a row that it can read.
 
 The row normally goes when its job ends. A row left behind is cleared by
 `scripts/larch.sh bgjob reap`, which each session start runs too. It also removes a

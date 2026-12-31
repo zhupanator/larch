@@ -6,7 +6,7 @@
 //! renders an empty line rather than failing the session.
 
 use crate::{
-    PathIntent, SystemProcessIdentityHost, TemporaryRoot, atomic_write_utf8, bgjob_registry,
+    PathIntent, SystemProcessIdentityHost, TemporaryRoot, atomic_write_utf8,
     ensure_directory_chain,
     progress_state::{self, ProgressPaths},
 };
@@ -29,7 +29,7 @@ use std::{
 pub struct StatuslineEnvironment {
     /// Resolved larch cache home holding progress state.
     pub cache_home: PathBuf,
-    /// Background-job registry root, when overridden.
+    /// Registry root that the job daemons of this user use, if there is one.
     pub bgjob_registry_root: Option<PathBuf>,
     /// Rendered line budget from `LARCH_STATUSLINE_LINES`.
     pub lines: Option<String>,
@@ -244,20 +244,14 @@ fn has_live_bgjob(
     run_id: &str,
     environment: &StatuslineEnvironment,
 ) -> bool {
-    let Some(root) = environment.bgjob_registry_root.clone().or_else(|| {
-        paths
-            .clone_dir()
-            .parent()
-            .and_then(Path::parent)
-            .map(|larch| larch.join(bgjob_registry::REGISTRY_DIRNAME))
-    }) else {
+    let Some(root) = &environment.bgjob_registry_root else {
         return false;
     };
     has_live_entry_at(
         &SystemProcessIdentityHost::new(),
         paths.clone_identity(),
         run_id,
-        &root,
+        root,
     )
 }
 

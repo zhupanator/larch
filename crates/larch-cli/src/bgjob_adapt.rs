@@ -759,10 +759,9 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             self.replacement_registry_check(&snapshot)?;
             if completed.is_none() {
                 // What a recovery just published, nobody has seen, so there is
-                // nothing to replace when it is of these very inputs.
+                // nothing to replace unless it is of other inputs.
                 completed = self.read_completed_result()?;
-                if !self.options.input_fingerprint.is_empty()
-                    && !self.is_of_other_inputs()?
+                if !self.is_of_other_inputs()?
                     && let Some(output) = completed
                 {
                     return Ok(output);
@@ -2074,8 +2073,7 @@ mod tests {
             ("theirs", false, true),
             ("theirs", true, true),
             ("", false, true),
-            // Nothing shows that the caller has seen the inputs of that work.
-            ("", true, false),
+            ("", true, true),
             ("mine", false, false),
             ("mine", true, false),
         ] {

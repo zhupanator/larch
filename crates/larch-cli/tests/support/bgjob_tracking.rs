@@ -276,6 +276,43 @@ fn a_job_whose_heartbeat_cannot_be_written_stays_supervised_and_in_its_budget() 
     assert_group_gone(entry.child.pgid, "a job past its budget");
 }
 
+/// The registry still takes no write when the budget is over. Nothing is signaled
+/// without its evidence, and the daemon stays until it can store that.
+#[test]
+fn a_budget_that_ends_while_nothing_can_be_written_is_enforced_once_it_can() {
+    let sandbox = Sandbox::new();
+    let step = "unstored-evidence";
+    let tmpdir = sandbox.session(step);
+    let barriers = sandbox.session("barriers");
+    arm(&barriers, "before-worker-reap");
+    let mut start = start_script(&sandbox, step, &tmpdir, "1", own_pid(), "sleep 600");
+    start
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
+    assert_started(start);
+    let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
+    let _end = EndOf(entry.clone());
+    wait_for_look(&barriers.join("before-worker-reap.reached"), &entry);
+    let read_only = ReadOnly::new(sandbox.registry());
+    release(&barriers, "before-worker-reap");
+    let note = "BGJOB_TEARDOWN_CONTEXT=timeout\nBGJOB_TEARDOWN_REASON=stop-evidence-not-stored\n";
+    let deadline = Instant::now() + DEADLINE;
+    let log = || fs::read_to_string(&entry.stderr_log).expect("log");
+    while !log().contains(note) {
+        assert!(runs(entry.daemon.pid), "the daemon ended before its job: {}", log());
+        assert!(Instant::now() < deadline, "the budget never ended: {}", log());
+        sleep(QUICK_POLL);
+    }
+    // Long enough for a daemon that gives up to be gone.
+    sleep(Duration::from_secs(1));
+    assert!(runs(entry.daemon.pid) && runs(entry.child.pid), "{}", log());
+    drop(read_only);
+    let ended = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(ended.contains("BGJOB_RC=timeout\n"), "{ended:?}");
+    assert_group_gone(entry.child.pgid, "a job past its budget");
+    assert_eq!(log().matches(note).count(), 1, "{}", log());
+}
+
 /// A longer failure is noted once, and the next write renews the row.
 #[test]
 fn a_row_that_can_be_written_again_is_renewed_after_one_note() {

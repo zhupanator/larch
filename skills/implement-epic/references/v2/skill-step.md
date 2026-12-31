@@ -26,7 +26,7 @@ Keep these in {{step_dir}}:
 - `skill-run`: the skill's run directory;
 - `stopped`: the skill's message, if it stops.
 
-`reports.md` has one writer, the helper below. Never edit it. A `\## ` line in it is a report's own heading.
+`reports.md` has one writer, the helper below. Never edit it.
 
 ## Reports
 

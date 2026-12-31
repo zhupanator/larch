@@ -26,6 +26,7 @@ use clap::Args;
 use larch_adapters::{
     FetchMode, FetchRequest, GitCliError, GitCliResult, GitPath, GitRef, GitRefspec, GitRemote,
     GitUrl, GixRepository, InitRequest, MergeTreeRequest, RangeDiffRequest, RemoteMutationRequest,
+    unified_blob_diff,
 };
 use larch_core::{
     RepositoryRead as _, Revision,
@@ -33,6 +34,7 @@ use larch_core::{
         forge::RunForge,
         identity::{ObjectSource, Target, head_ref},
         is_token,
+        landed::{FileChange, LandedGit},
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
         reviewed::HandMerge,
@@ -42,7 +44,7 @@ use larch_core::{
     },
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -220,7 +222,7 @@ impl Bare {
             .ok_or_else(|| format!("the target {name} can't be read"))
     }
 
-    fn fetch_ref(&self, source: &str, into: &str) -> Result<(), String> {
+    pub(super) fn fetch_ref(&self, source: &str, into: &str) -> Result<(), String> {
         let request = FetchRequest {
             remote: GitRemote::new("origin").map_err(text)?,
             refspec: Some(GitRefspec::new(format!("+{source}:{into}")).map_err(text)?),
@@ -292,9 +294,18 @@ pub(super) fn merged_tree(
 }
 
 /// [`CarryGit`] over the bare clone.
-struct BareGit<'a> {
+pub(super) struct BareGit<'a> {
     bare: &'a Bare,
     repository: GixRepository,
+}
+
+impl<'a> BareGit<'a> {
+    pub(super) fn open(bare: &'a Bare) -> Result<Self, String> {
+        Ok(Self {
+            bare,
+            repository: bare.repository()?,
+        })
+    }
 }
 
 impl BareGit<'_> {
@@ -309,6 +320,35 @@ impl BareGit<'_> {
             .into_iter()
             .next()
             .ok_or_else(|| format!("{name} is no commit"))
+    }
+
+    /// The lines that differ between the two objects of a file, or both ids
+    /// where one is no text.
+    fn changed_lines(
+        &self,
+        ids: [Option<&larch_core::ObjectId>; 2],
+    ) -> Result<Vec<String>, String> {
+        let mut blobs = [Vec::new(), Vec::new()];
+        let mut text_only = true;
+        for (id, blob) in ids.into_iter().zip(&mut blobs) {
+            let Some(id) = id else { continue };
+            match self.repository.object(id).map_err(text)? {
+                Some(object) if object.kind == larch_core::ObjectKind::Blob => *blob = object.data,
+                // A submodule's commit is none of this repository's objects.
+                _ => text_only = false,
+            }
+            text_only &= !blob.contains(&0) && std::str::from_utf8(blob).is_ok();
+        }
+        let [before, after] = &blobs;
+        if !text_only {
+            let named = |id: Option<&larch_core::ObjectId>| {
+                id.map_or_else(|| "-".to_owned(), larch_core::ObjectId::to_hex)
+            };
+            return Ok(ids.into_iter().map(named).collect());
+        }
+        let diff = unified_blob_diff(before, after).map_err(text)?;
+        let changed = diff.lines().filter(|line| line.starts_with(['-', '+']));
+        Ok(changed.map(str::to_owned).collect())
     }
 
     fn reference(name: &str) -> Result<GitRef, String> {
@@ -410,6 +450,57 @@ impl CarryGit for BareGit<'_> {
     }
 }
 
+impl LandedGit for BareGit<'_> {
+    fn changes(&self, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
+        let (from, to) = (self.tree(from)?, self.tree(to)?);
+        let changes = self
+            .repository
+            .tree_changes(&self.id(&from)?, &self.id(&to)?)
+            .map_err(text)?;
+        let name =
+            |path: &larch_core::GitPath| String::from_utf8_lossy(path.as_bytes()).into_owned();
+        let mut files = Vec::new();
+        for change in changes.entries() {
+            let modes = [&change.old_mode, &change.new_mode].map(|mode| {
+                mode.as_ref()
+                    .map_or_else(|| "-".to_owned(), |mode| format!("{mode:?}"))
+            });
+            files.push(FileChange {
+                path: name(&change.path),
+                from: change.source_path.as_ref().map(name),
+                modes,
+                lines: self.changed_lines([change.old_id.as_ref(), change.new_id.as_ref()])?,
+            });
+        }
+        Ok(files)
+    }
+
+    fn line(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        let commits = self
+            .repository
+            .walk_commits_range(&self.id(from)?, &self.id(to)?, OWN_LIMIT)
+            .map_err(text)?;
+        if commits.len() >= OWN_LIMIT {
+            return Err(format!("{from}..{to} has {OWN_LIMIT} commits or more"));
+        }
+        let parents: BTreeMap<String, Option<String>> = commits
+            .iter()
+            .map(|commit| {
+                let parent = commit.parents.first().map(larch_core::ObjectId::to_hex);
+                (commit.id.to_hex(), parent)
+            })
+            .collect();
+        let mut line = Vec::new();
+        let mut at = Some(self.id(to)?.to_hex());
+        while let Some(commit) = at.filter(|commit| parents.contains_key(commit)) {
+            at = parents.get(&commit).cloned().flatten();
+            line.push(commit);
+        }
+        line.reverse();
+        Ok(line)
+    }
+}
+
 /// The paths where each merge differs from what git makes of its parents,
 /// those git leaves in conflict among them (#9910).
 ///
@@ -420,10 +511,7 @@ pub(super) fn resolved_paths(
     merges: &[HandMerge],
 ) -> Result<Vec<String>, String> {
     let bare = Bare::fetch(source)?;
-    let git = BareGit {
-        bare: &bare,
-        repository: bare.repository()?,
-    };
+    let git = BareGit::open(&bare)?;
     let mut paths = BTreeSet::new();
     for merge in merges {
         let (made, conflicted) = git.merge_tree(&merge.parent, &merge.target)?;

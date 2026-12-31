@@ -266,6 +266,20 @@ mod review_engine_searching_tests {
         assert!(told.contains("finding 1 has no `Situation:`, `Expected:`, `Actual:`"));
     }
 
+    /// Item 6: only a label's own stress goes, and a blank line changes nothing.
+    #[test]
+    fn a_findings_words_stay_as_they_were_written() {
+        let body = "### 1. a leak\n\nat: src/**/a.rs:3\n\n**older**: `2**32` was there\n\nSituation: src/**/*.rs\n**Expected:** a **strong** one\nActual: x ** 2 ** 3\nAssumption: none\nRepair: z\nread: a\nfindings: 1";
+        let found = read(&call("epic-data"), 0, body).expect("read");
+        let one = &found.findings[0];
+        assert_eq!(one.at, "src/**/a.rs:3");
+        assert_eq!(one.older.as_deref(), Some("`2**32` was there"));
+        assert_eq!(
+            one.text,
+            "Situation: src/**/*.rs\nExpected: a **strong** one\nActual: x ** 2 ** 3\nAssumption: none\nRepair: z"
+        );
+    }
+
     /// What models make of the form, and still say what is asked.
     #[test]
     fn stressed_labels_and_parts_of_several_lines_are_read() {

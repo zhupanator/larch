@@ -327,6 +327,18 @@ mod review_engine_searching_tests {
             ("api/v1/AGENTS.md", "api"),
             ("web/AGENTS.md", "web"),
         ]);
+        // Rules shared by a symlink, one that leads out, and imports that are none.
+        let link = |to: &str, name: &str| {
+            std::os::unix::fs::symlink(to, dir.join(name)).expect("link");
+        };
+        fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
+        link("docs/team.md", "AGENTS.md");
+        link("../out.md", "CONTRIBUTING.md");
+        let linked = commit(&[
+            ("docs/team.md", "@style.md\n@../docs\n"),
+            ("CLAUDE.md", "```\n@web/AGENTS.md\n```\n"),
+        ]);
+        fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
         let head = commit(&[("AGENTS.md", "new")]);
         let runner = FakeProcessRunner::default();
         let clone = ReviewClone::new(dir, &runner);
@@ -339,6 +351,20 @@ mod review_engine_searching_tests {
             };
             rule_files(&clone, &revision, &changed).expect("rules")
         };
+        let shared = rules(&linked);
+        let names: Vec<&str> = shared.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "CLAUDE.md",
+                "CONTRIBUTING.md",
+                "api/v1/AGENTS.md",
+                "docs/style.md",
+                "docs/team.md"
+            ]
+        );
+        assert!(shared[1].1.contains("leads to no file"));
+        assert!(shared[4].1.starts_with("@style.md"));
         let found = rules(&base);
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(

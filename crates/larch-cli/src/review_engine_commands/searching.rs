@@ -9,7 +9,8 @@ use super::{
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_core::{
-    GitPath, RepositoryRead as _, Revision as GitRevision,
+    GitPath, RepositoryErrorKind, RepositoryRead as _, Revision as GitRevision,
+    balanced_fence_line_indices,
     review_engine::{
         call::{CallId, Duty},
         conversation::{Launched, Missed, RunsOn},
@@ -202,7 +203,10 @@ const RULE_FILES: [&str; 5] = [
 /// The rule files that bind a change of the files `changed`, whole, as they
 /// stand at the base of `revision`: those of the top, those of each directory
 /// above a changed file, and those that one of them imports by a line
-/// `@<path>`. A repository without any gives none.
+/// `@<path>`. One that is a symlink stands under the name of the file it leads
+/// to, and one that leads to none there says so in place of its text. An import
+/// that is no file of the repository is left out. A repository without any rule
+/// file gives none.
 ///
 /// # Errors
 /// A commit or a file that can't be read, and a rule file that is no UTF-8.
@@ -229,29 +233,51 @@ pub fn rule_files(
         .collect();
     let mut seen = BTreeSet::new();
     let mut found = BTreeMap::new();
+    let mut links = BTreeMap::new();
     while let Some(path) = due.pop() {
         if !seen.insert(path.clone()) {
             continue;
         }
         let name = GitPath::new(path.as_bytes());
-        let Some(text) = repository
-            .blob_at_commit(&commit, &name)
-            .map_err(|error| failed(&error))?
-        else {
-            continue;
+        let text = match repository.blob_at_commit(&commit, &name) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            // A directory or a submodule.
+            Err(error) if error.kind() == RepositoryErrorKind::ObjectType => continue,
+            Err(error) => return Err(failed(&error)),
         };
         let text = String::from_utf8(text).map_err(|_| failed(&format!("{path} is no UTF-8")))?;
         let directory = path.rfind('/').map_or("", |at| &path[..=at]);
+        let link = repository.is_symlink_at_commit(&commit, &name);
+        if link.map_err(|error| failed(&error))? {
+            let to = within(directory, &text);
+            due.extend(to.clone());
+            links.insert(path, to);
+            continue;
+        }
         due.extend(imports(&text).filter_map(|import| within(directory, import)));
         found.insert(path, text);
+    }
+    for path in links.keys() {
+        let mut to = links[path].as_ref();
+        for _ in &links {
+            to = to.and_then(|name| links.get(name).map_or(Some(name), Option::as_ref));
+        }
+        if to.is_none_or(|name| !found.contains_key(name)) {
+            let gone = "This rule file is a symlink that leads to no file of the repository.\n";
+            found.insert(path.clone(), gone.to_owned());
+        }
     }
     Ok(found.into_iter().collect())
 }
 
-/// The paths that `text` imports, one a line.
+/// The paths that `text` imports, one a line. An example in a fence is none.
 fn imports(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix('@'))
+    let lines: Vec<&str> = text.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    (lines.into_iter().enumerate())
+        .filter(move |(at, _)| !fenced.contains(at))
+        .filter_map(|(_, line)| line.trim().strip_prefix('@'))
         .filter(|path| !path.is_empty() && !path.contains(char::is_whitespace))
 }
 

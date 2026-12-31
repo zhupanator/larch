@@ -353,6 +353,17 @@ fn read_list(lines: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// What stands behind `label` in `line`, as it was written. Some models make the
+/// line a list's, or stress the label.
+fn behind<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+    let line = line.trim_start_matches("- ");
+    if let Some(rest) = line.strip_prefix(label) {
+        return Some(rest);
+    }
+    let rest = (line.strip_prefix("**")?).strip_prefix(label.trim_end_matches(':'))?;
+    (rest.strip_prefix(":**")).or_else(|| rest.strip_prefix("**:"))
+}
+
 /// A finding while its lines are read.
 struct Raised {
     title: String,
@@ -377,11 +388,12 @@ impl Raised {
         }
     }
 
-    fn line(&mut self, line: &str, fenced: bool) {
-        // Some models stress a label.
-        let bare = line.trim_start_matches("- ").replacen("**", "", 2);
-        let labelled = |label: &str| bare.strip_prefix(label).filter(|_| !fenced);
+    fn line(&mut self, mut line: &str, fenced: bool) {
+        let labelled = |label: &str| behind(line, label).filter(|_| !fenced);
         if self.text.is_empty() {
+            if line.trim().is_empty() {
+                return;
+            }
             if let Some(at) = labelled(AT) {
                 at.trim().trim_matches('`').clone_into(&mut self.at);
                 return;
@@ -392,21 +404,22 @@ impl Raised {
             }
         }
         let filled = |text: &str| !text.trim().is_empty();
-        let mut line = line;
+        let mut named = "";
         if let Some((part, rest)) =
             (PARTS.iter().enumerate()).find_map(|(part, label)| Some((part, labelled(label)?)))
         {
             self.part = Some(part);
             self.parts[part] = Some(filled(rest));
-            line = &bare;
-        } else if labelled(RULES).is_some() {
+            (named, line) = (PARTS[part], rest);
+        } else if let Some(rest) = labelled(RULES) {
             self.part = None;
-            line = &bare;
+            (named, line) = (RULES, rest);
         } else if let Some(part) = self.part
             && filled(line)
         {
             self.parts[part] = Some(true);
         }
+        self.text.push_str(named);
         self.text.push_str(line);
         self.text.push('\n');
     }

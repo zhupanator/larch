@@ -364,6 +364,21 @@ impl GixRepository {
         Ok(entries.files)
     }
 
+    /// Return whether the entry of `path` at a commit is a symlink, whose blob is
+    /// the path it leads to. A path that isn't there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, object-type, or tree-read failure.
+    pub fn is_symlink_at_commit(
+        &self,
+        commit: &ObjectId,
+        path: &GitPath,
+    ) -> Result<bool, RepositoryError> {
+        let entry = file_entry(&self.local()?, commit, path)?;
+        Ok(entry.is_some_and(|(mode, _)| mode.is_link()))
+    }
+
     /// Return the object ID of one regular-file or symlink tree entry at a commit.
     ///
     /// This is the identity-only counterpart to [`RepositoryRead::blob_at_commit`].
@@ -378,27 +393,12 @@ impl GixRepository {
         commit: &ObjectId,
         path: &GitPath,
     ) -> Result<Option<ObjectId>, RepositoryError> {
-        if path.as_bytes().is_empty() || path.as_bytes().contains(&0) {
-            return Err(error(RepositoryErrorKind::InvalidInput));
-        }
         let repository = self.local()?;
-        let commit = repository
-            .find_commit(gix_id(commit, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::MissingObject))?;
-        let tree = commit
-            .tree()
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
-        let Some(entry) = tree
-            .lookup_entry(path.as_bytes().split(|byte| *byte == b'/'))
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-        else {
+        let Some((_, id)) = file_entry(&repository, commit, path)? else {
             return Ok(None);
         };
-        if !entry.mode().is_blob_or_symlink() {
-            return Err(error(RepositoryErrorKind::ObjectType));
-        }
-        entry
-            .object()
+        repository
+            .find_object(id)
             .map(|object| Some(object_id(object.id.as_ref())))
             .map_err(|_| error(RepositoryErrorKind::MissingObject))
     }
@@ -1167,27 +1167,12 @@ impl RepositoryRead for GixRepository {
         commit: &ObjectId,
         path: &GitPath,
     ) -> Result<Option<Vec<u8>>, RepositoryError> {
-        if path.as_bytes().is_empty() || path.as_bytes().contains(&0) {
-            return Err(error(RepositoryErrorKind::InvalidInput));
-        }
         let repository = self.local()?;
-        let commit = repository
-            .find_commit(gix_id(commit, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::MissingObject))?;
-        let tree = commit
-            .tree()
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
-        let Some(entry) = tree
-            .lookup_entry(path.as_bytes().split(|byte| *byte == b'/'))
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-        else {
+        let Some((_, id)) = file_entry(&repository, commit, path)? else {
             return Ok(None);
         };
-        if !entry.mode().is_blob_or_symlink() {
-            return Err(error(RepositoryErrorKind::ObjectType));
-        }
-        entry
-            .object()
+        repository
+            .find_object(id)
             .map(|object| Some(object.data.clone()))
             .map_err(|_| error(RepositoryErrorKind::MissingObject))
     }
@@ -1205,6 +1190,33 @@ impl RepositoryRead for GixRepository {
             Err(error(RepositoryErrorKind::InvalidRef))
         }
     }
+}
+
+/// The mode and object of the regular file or symlink `path` at `commit`.
+fn file_entry(
+    repository: &gix::Repository,
+    commit: &ObjectId,
+    path: &GitPath,
+) -> Result<Option<(gix::object::tree::EntryMode, gix::ObjectId)>, RepositoryError> {
+    if path.as_bytes().is_empty() || path.as_bytes().contains(&0) {
+        return Err(error(RepositoryErrorKind::InvalidInput));
+    }
+    let commit = repository
+        .find_commit(gix_id(commit, repository.object_hash())?)
+        .map_err(|_| error(RepositoryErrorKind::MissingObject))?;
+    let tree = commit
+        .tree()
+        .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+    let Some(entry) = tree
+        .lookup_entry(path.as_bytes().split(|byte| *byte == b'/'))
+        .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
+    else {
+        return Ok(None);
+    };
+    if !entry.mode().is_blob_or_symlink() {
+        return Err(error(RepositoryErrorKind::ObjectType));
+    }
+    Ok(Some((entry.mode(), entry.object_id())))
 }
 
 /// Return whether `name` is a complete, well-formed reference name.

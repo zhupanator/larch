@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Output,
 };
@@ -440,6 +441,21 @@ fn route_exit_retries_no_checks_after_phase14_and_fails_on_unsafe_outputs() {
     let retry = ship(retry_tmp.path(), &["ship", "route-exit"]);
     assert_eq!(retry.status.code(), Some(2));
     assert!(output_text(&retry.stderr).contains("transient retry counter"));
+
+    // A count that can't be told authorizes no further attempt.
+    let count_tmp = RunFolder::new();
+    let count = count_tmp.path().join("ship-pr-net-retries-python.count");
+    write_result(count_tmp.path(), "BGJOB_RC=6\noutcome=TRANSIENT_NETWORK\n");
+    for (bytes, mode) in [("1\n", 0o200), ("two\n", 0o600), ("-1\n", 0o600)] {
+        fs::write(&count, bytes).expect("count");
+        fs::set_permissions(&count, fs::Permissions::from_mode(mode)).expect("mode");
+        let refused = ship(count_tmp.path(), &["ship", "route-exit"]);
+        fs::set_permissions(&count, fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(refused.status.code(), Some(2), "{bytes}");
+        assert!(output_text(&refused.stderr).contains("ship-pr-net-retries-python.count"));
+        assert!(!output_text(&refused.stdout).contains("reship"));
+        assert_eq!(fs::read_to_string(&count).expect("count"), bytes);
+    }
 
     let handoff_tmp = RunFolder::new();
     fs::create_dir(handoff_tmp.path().join(".ship-route-exit-handoff.env")).expect("handoff dir");

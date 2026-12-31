@@ -48,7 +48,7 @@ use crate::collector_commands::{
 };
 use crate::launcher_support::{
     LauncherArtifacts, confined_target, is_control_character, is_positive_int, parse_presence,
-    validate_site, write_confined,
+    read_to_rewrite, validate_site, write_confined,
 };
 use crate::runtime_entrypoint::plugin_root_directory;
 
@@ -1706,9 +1706,17 @@ fn write_counter(path: &str, combined_fallback: u64) {
     if path.is_empty() {
         return;
     }
-    let prior = read_lossy(Path::new(path))
-        .and_then(|raw| parse_uint(raw.trim()))
-        .unwrap_or_default();
+    let Some(raw) = read_to_rewrite(Path::new(path)) else {
+        return;
+    };
+    let prior = if raw.is_empty() {
+        0
+    } else if let Some(count) = parse_uint(raw.trim()) {
+        count
+    } else {
+        eprintln!("the fallbacks were not counted, since {path} holds no count");
+        return;
+    };
     write_confined(
         Path::new(path),
         &format!("{}\n", prior.saturating_add(combined_fallback)),
@@ -2406,5 +2414,19 @@ while :; do sleep 0.1; done
         assert_eq!(values.get("STATUS").map(String::as_str), Some("last"));
         assert_eq!(values.get("").map(String::as_str), Some("empty-key"));
         assert_eq!(values.len(), 2);
+    }
+
+    #[test]
+    fn a_fallback_count_that_cannot_be_told_is_left_alone() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().canonicalize().expect("root").join("fallbacks");
+        let name = path.display().to_string();
+        super::write_counter(&name, 2);
+        super::write_counter(&name, 3);
+        assert_eq!(std::fs::read_to_string(&path).expect("count"), "5\n");
+        crate::launcher_support::unreadable_stays(&path, || super::write_counter(&name, 1));
+        std::fs::write(&path, "five\n").expect("malformed");
+        super::write_counter(&name, 1);
+        assert_eq!(std::fs::read_to_string(&path).expect("count"), "five\n");
     }
 }

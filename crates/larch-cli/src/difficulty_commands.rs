@@ -377,7 +377,7 @@ pub fn write_bootstrap_record(
         escalated_round: None,
     })?;
     let merged =
-        merge_existing_record_fields(record, &load_record_data(output), &blank_merge_explicit());
+        merge_existing_record_fields(record, &load_record_data(output)?, &blank_merge_explicit());
     write_record_map(output, &merged)
 }
 
@@ -641,7 +641,7 @@ fn write_record_inner(
 ) -> Result<Map<String, Value>, String> {
     let floors = load_floors()?;
     if parsed.flag("--refresh-existing") {
-        let existing = load_record_data(output);
+        let existing = load_record_data(output)?;
         let _rating = validate_rating_object(&Value::Object(existing))?;
         let mut paths = read_changed_paths(nonempty_path(parsed, "--changed-paths-file"));
         if paths.is_empty()
@@ -707,7 +707,7 @@ fn write_record_inner(
         override_tier: &override_tier,
         panel_tier: &panel_tier,
     };
-    let merged = merge_existing_record_fields(built, &load_record_data(output), &explicit);
+    let merged = merge_existing_record_fields(built, &load_record_data(output)?, &explicit);
     write_record_map(output, &merged)?;
     Ok(merged)
 }
@@ -817,7 +817,7 @@ fn audit_roll(parsed: &ParsedCommandLine, record_file: &Path) -> Result<Option<i
             .map(Some)
             .map_err(|_| "invalid-audit-roll".to_owned());
     }
-    if load_record_data(record_file).is_empty() {
+    if load_record_data(record_file)?.is_empty() {
         return Ok(Some(AUDIT_DENOMINATOR));
     }
     Ok(Some(sample_audit_roll()))

@@ -20,7 +20,7 @@ use larch_adapters::phase_detail;
 use larch_core::{
     BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions, has_unclosed_fence,
     is_accepted_fileable_block, is_security_block_text, normalize_oos_block_header,
-    oos_block_identity, parse_oos_blocks,
+    oos_block_identity, parse_oos_blocks, read_optional_lossy,
     review::{
         ItemContext, LedgerRow, VoteCell, alias_ballot_id, code_review_classification_header,
         ledger_root, normalize_output_base, parse_judge_vote_text, proposer_map_item_mismatch,
@@ -2203,7 +2203,7 @@ fn append_oos_pool_candidate(pool_file: &Path, artifact: &str) -> Result<(), Str
     if identity.is_empty() {
         return Ok(());
     }
-    let existing = read_text(pool_file).unwrap_or_default();
+    let existing = read_optional_lossy(pool_file)?.unwrap_or_default();
     if aggregate_blocks(&existing)
         .iter()
         .any(|block| aggregate_block_identity(block) == identity)
@@ -2519,13 +2519,13 @@ fn aggregate_parent(
     review_tmpdir.to_path_buf()
 }
 
-/// Refuse to select single blocks from a file that leaves a code fence unclosed.
+/// The text of a file, refused when a code fence in it is left unclosed.
 ///
 /// Its records cannot be told apart, so the whole text is kept in `sidecar`.
-fn refuse_unclosed_fence(source: &Path, sidecar: &Path) -> Result<(), String> {
-    let text = read_text(source).unwrap_or_default();
+fn read_closed_fences(source: &Path, sidecar: &Path) -> Result<String, String> {
+    let text = read_optional_lossy(source)?.unwrap_or_default();
     if !has_unclosed_fence(&text) {
-        return Ok(());
+        return Ok(text);
     }
     let _added = retain_privately(sidecar, &[format!("{}\n", text.trim_end())])?;
     Err(format!(
@@ -2540,31 +2540,23 @@ fn promote_aggregate_oos_pool(
     main_agent: Option<&Path>,
     sidecar: &Path,
 ) -> Result<(), String> {
-    for source in main_agent.into_iter().chain([pool]) {
-        refuse_unclosed_fence(source, sidecar)?;
-    }
-    let sink_text = read_text(sink).unwrap_or_default();
+    let main_agent_text = main_agent
+        .map(|source| read_closed_fences(source, sidecar))
+        .transpose()?
+        .unwrap_or_default();
+    let pool_text = read_closed_fences(pool, sidecar)?;
+    let sink_text = read_optional_lossy(sink)?.unwrap_or_default();
     let mut seen = aggregate_blocks(&sink_text)
         .iter()
         .map(|block| aggregate_block_identity(block))
         .collect::<HashSet<_>>();
-    let mut candidates = Vec::new();
-    if let Some(main_agent) = main_agent.filter(|path| path.is_file()) {
-        candidates.extend(
-            aggregate_blocks(&read_text(main_agent).unwrap_or_default())
-                .into_iter()
-                .filter(|block| !is_security_block_text(block)),
-        );
-    }
-    if pool.is_file() {
-        candidates.extend(
-            aggregate_blocks(&read_text(pool).unwrap_or_default())
-                .into_iter()
-                .filter(|block| {
-                    !is_security_block_text(block) && is_accepted_fileable_block(block)
-                }),
-        );
-    }
+    let mut candidates = aggregate_blocks(&main_agent_text);
+    candidates.retain(|block| !is_security_block_text(block));
+    candidates.extend(
+        aggregate_blocks(&pool_text)
+            .into_iter()
+            .filter(|block| !is_security_block_text(block) && is_accepted_fileable_block(block)),
+    );
     let mut next = next_oos_number(&sink_text);
     let mut promoted = Vec::new();
     for block in candidates {
@@ -2757,12 +2749,14 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(1);
     } else if request.oos_file.is_file() {
         if oos_accepted_count > 0 {
-            if let Err(error) = refuse_unclosed_fence(&request.oos_file, &sidecar) {
-                eprintln!("emit-tally: {error}");
-                return ExitCode::from(1);
-            }
-            let serialized =
-                serialize_accepted_oos(&read_text(&request.oos_file).unwrap_or_default());
+            let oos = match read_closed_fences(&request.oos_file, &sidecar) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("emit-tally: {error}");
+                    return ExitCode::from(1);
+                }
+            };
+            let serialized = serialize_accepted_oos(&oos);
             if let Err(error) = write_text(&oos_accepted_file, &serialized.text) {
                 eprintln!("emit-tally: {error}");
                 return ExitCode::from(1);
@@ -3077,5 +3071,39 @@ mod tests {
         assert_eq!(format_score(1.234_567), "1.23457");
         assert_eq!(format_score(0.000_001), "1e-06");
         assert_eq!(format_score(999_999.9), "1e+06");
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_pool_and_the_accepted_observations() {
+        use super::{append_oos_pool_candidate, promote_aggregate_oos_pool};
+        use std::fs;
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("root");
+        let block = |title: &str| {
+            format!(
+                "### OOS_1: {title}\n- **Concern**: {title} is wrong\n- **Suggested change**: repair it\n- **Severity**: major\nVote tally: Result=accepted Fileable=true\n"
+            )
+        };
+        let (sink, pool) = (root.join("accepted.md"), root.join("pool.md"));
+        fs::write(&sink, block("Earlier")).expect("sink");
+        fs::write(&pool, block("Pooled")).expect("pool");
+        let refused = crate::launcher_support::unreadable_stays(&pool, || {
+            append_oos_pool_candidate(&pool, &block("Other"))
+        });
+        assert!(refused.expect_err("refused").contains("pool.md"));
+        let refused = crate::launcher_support::unreadable_stays(&sink, || {
+            promote_aggregate_oos_pool(&sink, &pool, None, &root.join("sidecar.md"))
+        });
+        assert!(refused.expect_err("refused").contains("accepted.md"));
+        let own = root.join("main-agent.md");
+        fs::write(&own, block("Own")).expect("main agent");
+        for source in [&pool, &own] {
+            let refused = crate::launcher_support::unreadable_stays(source, || {
+                promote_aggregate_oos_pool(&sink, &pool, Some(&own), &root.join("sidecar.md"))
+            });
+            let name = source.file_name().expect("name").to_string_lossy();
+            assert!(refused.expect_err("refused").contains(&*name));
+            assert_eq!(fs::read_to_string(&sink).expect("sink"), block("Earlier"));
+        }
     }
 }

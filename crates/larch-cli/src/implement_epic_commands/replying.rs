@@ -332,18 +332,19 @@ pub(super) fn stop_step_jobs(
     let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
-        stop_jobs_under(dir, &registry, Some(grace), "implement-epic", reason)
+        Ok(stop_jobs_under(
+            dir,
+            &registry,
+            Some(grace),
+            "implement-epic",
+            reason,
+        ))
     })
 }
 
-/// What the stop of one step directory gave. One that failed shows nothing of
-/// the step's jobs, so any may still run.
-pub(super) fn outcomes_of(stop: Result<Vec<(String, JobStop)>, String>) -> Vec<(String, JobStop)> {
-    stop.unwrap_or_else(|why| vec![(UNREAD_JOB.to_owned(), JobStop::Unread(why))])
-}
-
 /// [`stop_step_jobs`] with `stop` stopping the jobs of one step directory,
-/// so a test can play a job that outlives its KILL.
+/// so a test can play a job that outlives its KILL, and a stop that failed. That
+/// one shows nothing of the step's jobs, so any may still run.
 ///
 /// # Errors
 /// Names a log that could not be written.
@@ -351,7 +352,7 @@ pub(super) fn stop_step_jobs_with(
     run: &Run,
     steps: &[(String, PathBuf)],
     reason: &str,
-    stop: impl Fn(&Path) -> Vec<(String, JobStop)> + Sync,
+    stop: impl Fn(&Path) -> Result<Vec<(String, JobStop)>, String> + Sync,
 ) -> Result<Vec<String>, String> {
     let stop = &stop;
     // Every step's stop is started before any is waited on, so the whole
@@ -359,11 +360,18 @@ pub(super) fn stop_step_jobs_with(
     let outcomes: Vec<Vec<(String, JobStop)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = steps
             .iter()
-            .map(|(_, dir)| scope.spawn(handed_on(move || stop(dir))))
+            .map(|(_, dir)| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, handed_on(move || stop(dir)))
+                    .map_err(|error| format!("a step's stop did not start: {error}"))
+            })
             .collect();
         let mut outcomes = Vec::new();
         for handle in handles {
-            outcomes.push(outcomes_of(joined(handle.join(), "a step's stop")));
+            let outcome = handle.and_then(|handle| joined(handle.join(), "a step's stop")?);
+            outcomes.push(
+                outcome.unwrap_or_else(|why| vec![(UNREAD_JOB.to_owned(), JobStop::Unread(why))]),
+            );
         }
         outcomes
     });

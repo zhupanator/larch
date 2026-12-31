@@ -165,6 +165,7 @@ pub(super) mod epic_snapshot_tests {
                     private: false,
                     findings: Vec::new(),
                     why: wrong.to_owned(),
+                    older: false,
                 }],
             };
             let dir = folder(run).join(unit_name(&checked.place.unit));

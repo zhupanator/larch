@@ -197,6 +197,51 @@ mod audit_epic_run_figures_steps_tests {
         );
     }
 
+    /// Protocol 3's reviewers have roles and keys of their own. Of theirs, a
+    /// search in the step's own review counts, and no other call.
+    #[test]
+    fn a_step_that_protocol_threes_reviewers_searched_is_reviewed() {
+        let world = read_world(Some(&ISSUES));
+        let row = |step: &'static str, agent: &'static str, role: &'static str| {
+            [
+                ("session", K2),
+                ("agent", agent),
+                ("item", step),
+                ("role", role),
+                ("cost", "0.5000"),
+            ]
+        };
+        let epics = row(
+            "@cycle-1",
+            "cli:@cycle-1:findings-1-epic-code:1.1:r1",
+            "search-epic-code",
+        );
+        let sorted = row(
+            "s3",
+            "cli:s3:sort-1-child-generic:1.1:r1",
+            "sort-child-generic",
+        );
+        let searched = row(
+            "s3",
+            "cli:s3:findings-1-child-generic:1.1:r1",
+            "search-child-generic",
+        );
+        craft(&world, &[&epics, &sorted]);
+        printed(&args(&world));
+        assert_eq!(step(&world, "s3", REVIEW), ["-"; 6]);
+        assert_eq!(quality(&world, ["Steps reviewed"]), ["0"]);
+
+        craft(&world, &[&epics, &sorted, &searched]);
+        printed(&args(&world));
+        assert_eq!(step(&world, "s3", REVIEW), ["1", "5", "5", "5", "5", "5"]);
+        assert_eq!(
+            quality(&world, ["Steps reviewed", "Mean rounds a step"]),
+            ["1", "1.00"]
+        );
+        let [reviewed] = values(&world, "Session against session", "Of them reviewed", [K2]);
+        assert_eq!(reviewed, "1");
+    }
+
     #[test]
     fn a_step_in_review_with_no_figure_yet_counts_once_a_review_is_charged_to_it() {
         let world = read_world(None);

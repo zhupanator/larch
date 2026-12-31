@@ -8,7 +8,7 @@
 //! `waiting for:` lines.
 
 use super::{
-    Found, dash, dashes,
+    Found, agent_and_line, dash, dashes,
     lines::{Call, Driver, Line, Source, Transcript},
     plain_id, utc,
 };
@@ -20,7 +20,10 @@ use crate::{
     },
     implement_epic::cost::waiting_notices,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    ops::Bound::{Excluded, Unbounded},
+};
 
 pub const CONTEXT_COLUMNS: [&str; 10] = [
     "session",
@@ -113,15 +116,48 @@ pub(super) fn rows_of<'a>(session: &'a Session, role: &'a str) -> impl Iterator<
         .filter(move |row| cell(row, "role") == role)
 }
 
-/// The ids of the session's owners, fixers and skill-step agents that are
-/// plain names.
+/// The ids of the session's owners, fixers and skill-step agents whose agent
+/// is a plain name.
 #[must_use]
 pub fn agent_ids(session: &Session) -> BTreeSet<&str> {
     rows_of(session, OWNER)
         .chain(rows_of(session, FIXER))
         .chain(rows_of(session, SKILL))
-        .filter_map(|row| plain_id(cell(row, "agent")))
+        .map(|row| cell(row, "agent"))
+        .filter(|id| plain_id(agent_and_line(id).0).is_some())
         .collect()
+}
+
+/// Where the rows of each woken agent begin in its transcript, by the agent.
+pub(in super::super) fn wakes(sessions: &[Session]) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut wakes: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (agent, line) in sessions.iter().flat_map(agent_ids).map(agent_and_line) {
+        if line > 0 {
+            wakes.entry(agent.to_owned()).or_default().insert(line);
+        }
+    }
+    wakes
+}
+
+/// Leave each row of a woken agent its own part of the transcript: up to the
+/// next of `wakes`, whichever session's. Blank lines count for none, as where
+/// the costs were read.
+pub(in super::super) fn cut(found: &mut Found, wakes: &BTreeMap<String, BTreeSet<usize>>) {
+    found.agents.retain(|id, text| {
+        let (agent, from) = agent_and_line(id);
+        let Some(wakes) = wakes.get(agent) else {
+            return true;
+        };
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let next = wakes.range((Excluded(from), Unbounded)).next();
+        let to = next.map_or(lines.len(), |next| lines.len().min(*next));
+        let part = lines.get(from..to).unwrap_or_default().join("\n");
+        *text = part;
+        !text.is_empty()
+    });
 }
 
 /// The ids of the agents that the skill-step agents among `agents`, the

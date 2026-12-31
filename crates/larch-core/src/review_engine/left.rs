@@ -9,6 +9,7 @@ use super::{
         filled,
     },
 };
+use crate::private_key_line;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -70,6 +71,20 @@ pub enum Cause {
     Job(String),
     /// A conflict with the target's commit.
     Conflict(Commit),
+}
+
+impl Cause {
+    /// The job that a forge or a validation calls `name`. An answer, and every
+    /// text for people, has to name it, so one with a private key's BEGIN mark
+    /// goes by its digest.
+    #[must_use]
+    pub fn job(name: &str) -> Self {
+        Self::Job(if private_key_line(name).is_some() {
+            format!("with a key's mark in its name, {}", Digest::of(name))
+        } else {
+            name.to_owned()
+        })
+    }
 }
 
 /// The name an answer has it by: `7b-1`, `job CI/test`, `conflict <commit>`.

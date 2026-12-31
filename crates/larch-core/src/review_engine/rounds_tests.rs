@@ -299,6 +299,7 @@ pub mod review_engine_rounds_tests {
                 .filter_map(|(from, to)| touched(&from, to))
                 .map(|change| Touched {
                     equivalent,
+                    paths: if equivalent { Vec::new() } else { change.paths },
                     ..change
                 })
                 .collect();
@@ -672,6 +673,12 @@ pub mod review_engine_rounds_tests {
             assert_eq!(child.next().is_ok(), stands, "{head} {equivalent}");
         }
 
+        // Nor may a record say both.
+        let mut both = start.clone();
+        both.push(answer('b').expect("left"), true);
+        both.last().repairs[0].changes[0].paths = vec!["src/a.rs".to_owned()];
+        both.next().expect_err("the same, and changed");
+
         // A repair that leaves the PR's change as it was keeps the review.
         let mut child = start.clone();
         let conflict = [due(Cause::Conflict(commit('e')))];
@@ -895,6 +902,30 @@ pub mod review_engine_rounds_tests {
             );
             assert_eq!(any(&text).expect("a record").gaps.len(), 1);
         }
+
+        // Everywhere else too, also where a line must stay one, and in the
+        // name of a job.
+        let mut child = Child::searched('a', 1);
+        child.sorted(&[KEEP]);
+        child.settled(true, true);
+        due(Cause::Job(begin.clone())).check().expect_err("no name");
+        let named = [
+            due(Cause::job(&begin)),
+            due(Cause::job(&format!("{begin} 2"))),
+        ];
+        child.repaired('b', &named);
+        child.checked(true, 0);
+        child.repaired('c', &named);
+        child.checked(true, 0);
+        child.repaired('d', &named);
+        let mut left = child.left().expect("left");
+        assert_eq!(left.repairs.len(), 2);
+        left.repairs[0].changes[0].paths = vec![format!("src/{begin}")];
+        left.repairs[0].fix.cases[0][0].reference = format!("test {begin}");
+        left.disagreements[0].about = vec![format!("src/a.rs:3: {begin}")];
+        let text = whole(&left);
+        assert!(!text.contains(&begin), "{text}");
+        assert_eq!(any(&text).expect("a record").repairs.len(), 2);
         let text = format!("## job x. left: infrastructure: it said {begin}\n");
         let asked = [due(job("x"))];
         let faults = answered((&place(1), &at('a')), &asked, &text, &|_| true);

@@ -48,7 +48,15 @@ pub fn file_name(round: u32, part: usize) -> String {
 pub fn remainder(left: &Left) -> Result<Vec<String>, String> {
     let public = |text: &str| redact_issue_text_outbound(text).map_err(|error| error.to_string());
     let mut value = serde_json::to_value(left).map_err(|error| error.to_string())?;
-    each_text(&mut value, &|text| public(&before_a_line(text)))?;
+    each_text(&mut value, &|text| {
+        let public = public(&before_a_line(text))?;
+        // What has to be one line stays one.
+        Ok(if text.contains('\n') {
+            public
+        } else {
+            public.replace('\n', " ")
+        })
+    })?;
     let left: Left = serde_json::from_value(value).map_err(|error| error.to_string())?;
     let kept = public(&write(&left)?)?;
     let left = read::<Left>("the record without its secrets", Some(&kept), &left.place)

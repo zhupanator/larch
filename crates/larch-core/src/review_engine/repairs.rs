@@ -89,6 +89,11 @@ impl Due {
         if what.contains(['\n', '\r']) || what.trim_end().len() != what.len() {
             return Err(format!("{what:?} is no name on one line"));
         }
+        if private_key_line(&what).is_some() {
+            return Err(
+                "a job's name has a private key's BEGIN mark, and no answer can name it".to_owned(),
+            );
+        }
         filled(&what, "failure", &self.failure)?;
         filled(&what, "required result", &self.required)?;
         filled(&what, "proof of a repair", &self.proof)?;
@@ -416,7 +421,16 @@ impl Record for Push {
 
     fn check(&self) -> Result<(), String> {
         self.repairs.check()?;
-        (self.changes.iter()).try_for_each(|it| it.change.check())
+        self.changes.iter().try_for_each(|it| {
+            if it.equivalent && !it.paths.is_empty() {
+                return Err(format!(
+                    "{} is said to be the same, and {} changed",
+                    it.change.pr,
+                    it.paths.join(", ")
+                ));
+            }
+            it.change.check()
+        })
     }
 }
 

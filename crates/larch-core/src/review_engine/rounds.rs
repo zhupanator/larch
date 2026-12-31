@@ -287,6 +287,7 @@ impl History<'_> {
         let mut before = of.claims.as_ref().map(|it| it.revisions.as_slice());
         let mut done: Vec<(&Cause, &Commit)> = Vec::new();
         for push in &of.repairs {
+            push.check()?;
             push.follows(before.unwrap_or_default())?;
             before = Some(&push.repairs.revisions);
             for (due, answer) in push.repairs.due.iter().zip(&push.repairs.answers) {

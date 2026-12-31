@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
-use larch_core::checked_run::{CheckCommand, CheckEnd, CheckRecord, Reader, Reading, Stream, Verdict, judge};
+use larch_core::checked_run::{CheckCommand, CheckEnd, CheckRecord, Reader, Reading, Stream, Verdict, judge, EXIT_UNSUPPORTED};
 use larch_test_support::{git, write_program};
 use std::{
     fs,
@@ -1313,7 +1313,11 @@ fn no_secret_of_the_owner_is_kept_or_shown() {
 }
 
 /// The calls of `## Checks` in the brief of protocol 3's owner, filled in.
-struct Brief(Vec<Vec<String>>);
+struct Brief {
+    calls: Vec<Vec<String>>,
+    /// Its example of a list of demanded checks.
+    list: String,
+}
 
 impl Brief {
     fn read() -> Self {
@@ -1326,12 +1330,14 @@ impl Brief {
             let words = line.strip_prefix("\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ").expect("larch.sh");
             words.split(' ').map(str::to_owned).collect()
         });
-        Self(calls.collect())
+        let (_, list) = checks.split_once("```json\n").expect("its list");
+        let (list, _) = list.split_once("```").expect("the list's end");
+        Self { calls: calls.collect(), list: list.to_owned() }
     }
 
     /// The call that starts as `start`, over the sandbox's clone and step.
     fn call(&self, sandbox: &Sandbox, start: &str, given: &[(&str, &str)], check: &[&str]) -> (Option<i32>, String) {
-        let call = self.0.iter().find(|call| call.join(" ").starts_with(start)).expect(start);
+        let call = self.calls.iter().find(|call| call.join(" ").starts_with(start)).expect(start);
         let mut words = vec![sandbox.command(&[])[0].clone()];
         for word in call {
             if word == "<words>" {
@@ -1487,4 +1493,38 @@ fn the_owners_brief_leaves_no_way_round_a_missing_check() {
     let (code, answer) = word("checks vouch --repo-root", "1", &["npm", "test"]);
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(owner.owed().0, Some(8));
+}
+
+/// The brief's own example of a list: the same words at the top and below it,
+/// and a variable that `checks run` wouldn't hand on. No run stands for another.
+#[test]
+fn each_check_of_the_briefs_list_is_passed_by_its_own_run_alone() {
+    let owner = ScriptedOwner::new("Three rules.");
+    let sandbox = &owner.sandbox;
+    fs::create_dir(sandbox.path("repo/api")).expect("api");
+    sandbox.commit("api/lib.rs", "api");
+    sandbox.program("make", "[ -n \"$CI\" ] || echo fewer tests");
+    fs::write(sandbox.path("step/demanded.json"), &owner.brief.list).expect("demanded.json");
+    let missing = || {
+        let (_, answer) = owner.owed();
+        answer.lines().filter(|line| line.starts_with("missing ")).count()
+    };
+    assert_eq!(missing(), 3);
+    assert_eq!(sandbox.run(&["cargo", "test"]).0, Some(0));
+    assert_eq!(missing(), 2, "the top's run is not that of api");
+    assert_eq!(sandbox.run(&["--directory", "api", "cargo", "test"]).0, Some(0));
+    assert_eq!(missing(), 1);
+    // Without its variable the target is another check.
+    assert_eq!(sandbox.run(&["make", "test"]).0, Some(80));
+    let vouch = |start: &str, words: &[&str]| {
+        let log = sandbox.path("step/checks/3").display().to_string();
+        owner.brief.call(sandbox, start, &[("<log>", &log), ("<seen>", "12 passed")], words)
+    };
+    let (code, answer) = vouch("checks vouch --check", &[]);
+    assert_eq!((code, missing()), (Some(0), 1), "{answer}");
+    let words = ["env", "CI=1", "make", "test"];
+    assert_eq!(sandbox.run(&words).0, Some(EXIT_UNSUPPORTED.into()), "it is run by hand");
+    let (code, answer) = vouch("checks vouch --repo-root", &words);
+    assert_eq!((code, missing()), (Some(0), 0), "{answer}");
+    assert_eq!(owner.owed().0, Some(7));
 }

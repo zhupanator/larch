@@ -17,13 +17,24 @@ You check your change twice: with the tests it affects while you work, and once,
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks vouch --repo-root <clone> --tmpdir {{step_dir}} --text <seen> -- <words>
 ```
 
-`<words>` are the check's own, one check a call, with no pipe and no second command. `<name>` is new for each launch. A check of a subdirectory gets `--directory <its path in the clone>` before the `--`.
+`<words>` are the check's own, one check a call, with no pipe and no second command. `<name>` is new for each launch. A check of a subdirectory gets `--directory <its path in the clone>` before the `--`. `checks run` hands a check only the variables it knows, so a check that needs one of its own has it among its words: `env CI=1 make test`. Such a check is run by hand.
 
 - **While you work**, run the smallest tests that show the change right or wrong, then those of the modules and packages it affects. Show a repair by a test that fails without it. Run no whole suite here.
-- **What else has to run** is the repository's to say. Read its instructions once, and write what they demand before a push to `{{step_dir}}/demanded.json`: `{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:27", "words": ["cargo", "test"]}]}`. `read` names every file you read for it. Where they demand nothing, `checks` is empty, and nothing more runs. Name the command that gives the verdict, not one that only starts the work. Read them again when your change or the target branch changed them.
+- **What else has to run** is the repository's to say. Read its instructions once, and write what they demand before a push to `{{step_dir}}/demanded.json`, in the form below. `read` names every file you read for it. A check that isn't of the top has its `directory`, the same as its launch, and one that needs a variable has it in its words. Where they demand nothing, `checks` is empty, and nothing more runs. Name the command that gives the verdict, not one that only starts the work. Read them again when your change or the target branch changed them, or when your change now meets a condition of theirs.
+- **What is due only before the merge** goes to `{{step_dir}}/demanded-merge.json`, in the same form. Run it once at the head that is agreed, and ask `owed` with that file. A check of another platform, or one that only CI can run, stays required: name it in your hand-over with the place where it has to run. Nothing on this machine stands in for it.
 - **Once for the push.** Repair everything that is due first, commit, then run what `owed` calls `missing`, and push when it exits 0 or 7. A result counts only for a clean checkout, so commit before you check. The review may start on that commit beside the run. It holds for the pushed head only when that is the same commit.
 - **Never twice.** What passed on a tree counts there for you, a successor and the session: `--once` then runs nothing and says so. After a change run again what it affects, and what is demanded for the new push.
 - **CI is the full check** where it runs the suite. Make no local copy of it, and take no local result for it.
 - **Missing isn't passed.** A demanded check that ran no test, was cut short or can't run is `missing` (exit 8). Put it right, or say in your hand-over which one is missing and why. While one is missing, the head isn't agreed.
 - **Your own word** is for a check that exited 0 with an output larch can't read (`--check`, with the log its answer names), and for one larch calls `unsupported` that you ran by hand on the commit. `<seen>` is what the output showed, never what you expect. The reviewer reads it.
 - **A check that may take longer than 160 s**, or waits for a turn first, is a job of the same command with `--timeout-s 7200`. Go on with other work of the step, or end your turn. Don't wait for it in your turn.
+
+The form of a list:
+
+```json
+{"read": ["AGENTS.md"], "checks": [
+  {"rule": "AGENTS.md:27", "words": ["cargo", "test"]},
+  {"rule": "AGENTS.md:28", "directory": "api", "words": ["cargo", "test"]},
+  {"rule": "AGENTS.md:29", "words": ["env", "CI=1", "make", "test"]}
+]}
+```

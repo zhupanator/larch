@@ -360,7 +360,10 @@ pub fn render(
     view: Option<&dyn LineSource>,
 ) -> String {
     if record.repeats.is_some()
-        || matches!(record.verdict, Verdict::Passed | Verdict::NotApplicable)
+        || matches!(
+            record.verdict,
+            Verdict::Passed | Verdict::NotApplicable | Verdict::LeftToCi
+        )
     {
         // Of an unread one the clause on the earlier run says it.
         let why = if record.why.is_empty() || record.verdict == Verdict::Unread {

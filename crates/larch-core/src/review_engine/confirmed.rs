@@ -57,12 +57,27 @@ pub struct Tail {
     pub lines: Vec<String>,
 }
 
+/// One demanded check that didn't run, since the machine had no room and the repository
+/// leaves it to CI then.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LeftToCi {
+    /// The PR.
+    pub of: String,
+    /// The check and the head it is due at.
+    pub check: String,
+    /// The CI check that has to be green at the head that lands.
+    pub by: String,
+    pub why: String,
+}
+
 /// The demanded checks of a step at its heads, when none of them is missing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Demands {
     /// The lists by name, as the owner wrote them; `None` for one that isn't there.
     pub lists: Vec<(String, Option<String>)>,
     pub words: Vec<OwnersWord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LeftToCi>,
     /// For each repair that no round checks and that a listed check accounts for, the
     /// failed runs of it.
     pub repaired: Vec<String>,
@@ -208,6 +223,7 @@ impl Demands {
             repaired.push_str("No check accounts for such a repair.\n");
         }
         files.push(("repaired.md".to_owned(), repaired));
+        files.push(("left-to-ci.md".to_owned(), self.left_to_ci()));
         for (_, text) in &mut files {
             let redacted = redact_secrets(text).text().to_owned();
             *text = redacted;
@@ -256,6 +272,21 @@ impl Demands {
             text.push_str("Nothing rests on the owner's word.\n");
         }
         text
+    }
+
+    fn left_to_ci(&self) -> String {
+        let lines = self.left.iter().map(|it| {
+            format!(
+                "- {}: {}: it did not run. The CI check `{}` judges it: {}\n",
+                it.of, it.check, it.by, it.why
+            )
+        });
+        let text: String = lines.collect();
+        if text.is_empty() {
+            "No check is left to CI.\n".to_owned()
+        } else {
+            text
+        }
     }
 
     fn form(&self) -> String {

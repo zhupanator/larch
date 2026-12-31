@@ -26,6 +26,7 @@ use super::{
     answering::{Answers, answers, settle as settle_request},
     binding::with_forge,
     checkpoint::marked_by_run,
+    evidence_gate::{self, When},
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
     named_step,
@@ -905,12 +906,23 @@ impl Walk<'_> {
         } else {
             reviewing::local(self.run, row, &row.mr, &row.head).map_err(unread)?
         };
-        let verdict = match local {
+        let mut verdict = match local {
             Some(verdict) => verdict,
             None => reviewing::gate(forge_of(forge)?, self.run, row, &row.mr, &row.head, carried)
                 .await
                 .map_err(unread)?,
         };
+        if matches!(verdict, Gate::Reviewed(_))
+            && reviewing::by_evidence(self.run, row).map_err(unread)?
+        {
+            let left = evidence_gate::left_lost(forge_of(forge)?, self.run, row, When::Agreed);
+            if let Some(why) = left.await.map_err(unread)? {
+                verdict = Gate::Blocked {
+                    head: row.head.join(","),
+                    why,
+                };
+            }
+        }
         if let Gate::Blocked { head, why } = &verdict {
             reviewing::owe_block(self.run, row, head, why).map_err(Stop::Failed)?;
             return Ok(Some(verdict.line(step)));

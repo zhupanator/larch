@@ -32,7 +32,7 @@ pub fn before_steps(
     enter: &dyn Fn(&str) -> Result<Entered, String>,
 ) -> Verb {
     // A run that winds down begins nothing.
-    if is_gitlab(&run.epic()) || run.exists("draining") {
+    if run.exists("draining") {
         return Ok(next);
     }
     if bindings::env(ENV_LARCH_CLAUDE_PID).is_none() {
@@ -40,7 +40,7 @@ pub fn before_steps(
         return Ok(next);
     }
     let table = run.table()?;
-    // GitHub takes a name in any case.
+    // A forge takes a name in any case.
     let left = run.read(LEFT).to_ascii_lowercase();
     let projects: BTreeMap<String, &str> = table
         .steps
@@ -53,6 +53,14 @@ pub fn before_steps(
     let mut lines = Vec::new();
     for project in projects.into_values() {
         match enter(project) {
+            // As where a project takes no ref but branches and tags. Said once,
+            // and the run goes on without a claim.
+            Ok(own) if own.entry == Entry::Refused && is_gitlab(&run.epic()) => {
+                let why = own.problem.unwrap_or_default();
+                eprintln!("red-main {project} is red, and no session can claim its repair: {why}");
+                let left = format!("{}{project}\n", run.read(LEFT));
+                run.write(LEFT, &left)?;
+            }
             Ok(own) => lines.extend(line(project, &own)),
             Err(why) => eprintln!("red-main {project} unknown: {why}"),
         }

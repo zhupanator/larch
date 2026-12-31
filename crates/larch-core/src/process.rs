@@ -52,6 +52,8 @@ pub enum HostUtilityProgram {
     Make,
     /// Run the repository's `pre-commit` hooks over the changed-file selection.
     PreCommit,
+    /// How busy the machine is: a fixed question to the system's own tools.
+    MachineLoad,
 }
 
 /// Approved GitHub CLI operations used to acquire the active `gh` credential.
@@ -128,6 +130,7 @@ impl HostUtilityProgram {
             Self::Python3 | Self::Pytest => "python3",
             Self::Make => "make",
             Self::PreCommit => "pre-commit",
+            Self::MachineLoad => "sh",
         }
     }
 
@@ -143,6 +146,7 @@ impl HostUtilityProgram {
             Self::Pytest => "analyze-bugs.runtime-pytest",
             Self::Make => "analyze-bugs.runtime-harness",
             Self::PreCommit => "checks.pre-commit-run",
+            Self::MachineLoad => "checks.machine-load-probe",
         }
     }
 
@@ -173,6 +177,9 @@ impl HostUtilityProgram {
             }
             Self::PreCommit => {
                 "bounded repository pre-commit hook execution required to validate the changed-file selection for /implement relevant checks"
+            }
+            Self::MachineLoad => {
+                "bounded fixed query of load, processors and memory pressure required before a long check starts"
             }
         }
     }

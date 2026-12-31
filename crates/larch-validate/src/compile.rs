@@ -4,10 +4,11 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::checks::{COMPILER_STATE_MIB, old_compiler_state};
 use crate::host::{Host, Step};
+use crate::machine_room::{ASK, LOAD, Machine, PROCESSORS, begin, place};
 use crate::push::Parts;
 use crate::queue::{lock, try_lock};
 use crate::quick::packages;
@@ -25,28 +26,20 @@ const MORE_S: u64 = 20;
 /// Of larch-cli's modules this one needs three times as long as all others together.
 const LONG: &str = "implement_epic_commands::";
 
-/// Processors that one run needs, and the memory in GB, by the measurements of #10056.
-const PROCESSORS: u64 = 4;
+/// The memory in GB that one run needs, by the measurements of #10056.
 const MEMORY_GB: u64 = 10;
-/// The load average up to which there is room, for each processor. macOS shares them fairly:
-/// Clippy took 28 s and the build 26 s at a load of 30 on 18 processors, with none idle, and
-/// 23 s and 21 s at a load of 17.
-const LOAD: u64 = 2;
-/// The same for Clippy alone, which finds the most of what fails in CI and needs the least.
+/// The load average up to which there is room for Clippy alone, for each processor. It finds
+/// the most of what fails in CI and needs the least. For all of a run it is [`LOAD`].
 const CLIPPY_LOAD: u64 = 3;
 /// What the system and everything else has.
 const OTHERS_GB: u64 = 24;
 const FREE_DISK_GB: u64 = 40;
 /// How many run at once at most. `LARCH_PUSH_RUNS` sets another number.
 const RUNS: u64 = 5;
-/// So long a run doesn't show yet in the load average.
-const NEW: Duration = Duration::from_secs(30);
 
-/// The pressure on the memory (1 is none), the memory, the processors, the free disk in KiB
-/// and the load average of the last minute.
-const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.logicalcpu
-    df -k . | awk 'NR == 2 { print $4 }'
-    sysctl -n vm.loadavg | awk '{ print int($2) }'";
+/// The memory and the free disk in KiB, asked for behind [`ASK`].
+const MORE: &str = "sysctl -n hw.memsize
+    df -k . | awk 'NR == 2 { print $4 }'";
 
 /// What a run compiles and tests, and its place on the Mac.
 pub struct Plan {
@@ -403,7 +396,7 @@ pub fn room(host: &impl Host, root: &Path, state: &Path) -> Result<Room, String>
     let places = state.join("push");
     fs::create_dir_all(&places).map_err(|error| error.to_string())?;
     let _looks = lock(&places.join("look"))?;
-    let mut look = Step::new("look", root, &["sh", "-ec", LOOK]);
+    let mut look = Step::new("look", root, &["sh", "-ec", &format!("{ASK}\n{MORE}")]);
     look.within = Some(Duration::from_secs(15));
     let (code, said) = host.capture(&look)?;
     let free = Free::of(&said).filter(|_| code == Some(0));
@@ -412,24 +405,13 @@ pub fn room(host: &impl Host, root: &Path, state: &Path) -> Result<Room, String>
     let runs = runs.and_then(|runs| runs.parse().ok());
     let runs =
         runs.unwrap_or_else(|| RUNS.min(free.memory_gb.saturating_sub(OTHERS_GB) / MEMORY_GB));
-    let (mut mine, mut new) = (None, 0);
-    for number in 1..=runs {
-        let path = places.join(number.to_string());
-        if let Some(place) = try_lock(&path)? {
-            mine = mine.or(Some(place));
-        } else {
-            let began = fs::metadata(&path).and_then(|file| file.modified());
-            let shows = began.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= NEW));
-            new += u64::from(!shows);
-        }
-    }
+    let (mine, new) = place(&places, runs)?;
     let mine = mine.ok_or_else(|| format!("{runs} others compile already"))?;
     let threads = free.threads(new)?;
-    mine.set_modified(SystemTime::now())
-        .map_err(|error| error.to_string())?;
+    begin(&mine)?;
     Ok(Room {
         place: mine,
-        load: free.load,
+        load: free.machine.load,
         threads,
     })
 }
@@ -437,46 +419,33 @@ pub fn room(host: &impl Host, root: &Path, state: &Path) -> Result<Room, String>
 /// How many threads the tests get, or none if there is room for Clippy alone.
 type Threads = Option<&'static str>;
 
-/// What `LOOK` says.
+/// What [`ASK`] and [`MORE`] say.
 #[derive(Debug, PartialEq, Eq)]
 struct Free {
-    pressure: u32,
+    machine: Machine,
     memory_gb: u64,
     disk_gb: u64,
-    processors: u64,
-    load: u64,
 }
 
 impl Free {
     fn of(said: &str) -> Option<Self> {
-        let numbers: Vec<u64> = said
-            .lines()
-            .map_while(|line| line.trim().parse().ok())
-            .collect();
-        let [pressure, memory, processors, disk, load] = numbers[..] else {
-            return None;
-        };
+        let machine = Machine::of(said)?;
+        let mut more = said.lines().skip(3).map(|line| line.trim().parse::<u64>());
         Some(Self {
-            pressure: pressure.try_into().ok()?,
-            memory_gb: memory >> 30,
-            disk_gb: disk >> 20,
-            processors,
-            load,
+            machine,
+            memory_gb: more.next()?.ok()? >> 30,
+            disk_gb: more.next()?.ok()? >> 20,
         })
     }
 
     /// How many test threads there is room for, beside `new` runs that don't show yet.
     fn threads(&self, new: u64) -> Result<Threads, String> {
-        let load = self.load + new * PROCESSORS;
-        if self.pressure != 1 {
-            Err("the Mac is short of memory".to_owned())
-        } else if self.disk_gb < FREE_DISK_GB {
+        let load = self.machine.room(CLIPPY_LOAD, new)?;
+        if self.disk_gb < FREE_DISK_GB {
             Err(format!("the disk has less than {FREE_DISK_GB} GB free"))
-        } else if load > CLIPPY_LOAD * self.processors {
-            Err(format!("the Mac is busy, its load is {load}"))
-        } else if load > LOAD * self.processors {
+        } else if load > LOAD * self.machine.processors {
             Ok(None)
-        } else if load > self.processors {
+        } else if load > self.machine.processors {
             Ok(Some("4"))
         } else {
             Ok(Some("8"))
@@ -489,6 +458,7 @@ mod tests {
     use super::*;
     use crate::fake::starts;
     use crate::host::{CALL, Machine};
+    use std::time::SystemTime;
 
     fn paths(all: &[&str]) -> Vec<String> {
         all.iter().map(|&one| one.to_owned()).collect()
@@ -616,7 +586,10 @@ mod tests {
         let said = |pressure, disk: u64, load| {
             let memory = 64_u64 << 30;
             let disk = disk << 20;
-            Free::of(&format!("{pressure}\n{memory}\n18\n{disk}\n{load}\n")).expect("numbers")
+            Free::of(&format!(
+                "{pressure}\n18\n{{ {load}.90 9.00 9.00 }}\n{memory}\n{disk}\n"
+            ))
+            .expect("numbers")
         };
         assert_eq!(said(1, 700, 14).threads(0), Ok(Some("8")));
         assert_eq!(said(1, 700, 14).threads(2), Ok(Some("4")));
@@ -626,6 +599,6 @@ mod tests {
         assert!(said(1, 700, 54).threads(1).is_err());
         assert!(said(2, 700, 1).threads(0).is_err());
         assert!(said(1, 30, 1).threads(0).is_err());
-        assert_eq!(Free::of("1\n64\nno number\n"), None);
+        assert_eq!(Free::of("1\n18\n{ 2.00 }\n64\nno number\n"), None);
     }
 }

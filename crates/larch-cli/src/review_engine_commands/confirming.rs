@@ -15,7 +15,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checks::Demand,
-        confirmed::{Confirmed, Demands, OwnersWord},
+        confirmed::{Confirmed, Demands, LeftToCi, OwnersWord},
         conversation::{ATTEMPTS, Launched, RunsOn},
         subject::{Place, Revision},
     },
@@ -77,15 +77,18 @@ pub fn demands(of: &Stands<'_>) -> Result<Demands, String> {
             "{DEMANDED} isn't in the step's directory: nothing says which checks the repository demands"
         ));
     }
-    let mut words = Vec::new();
+    let (mut words, mut left) = (Vec::new(), Vec::new());
     for at in of.revisions {
         for (name, _) in lists.iter().filter(|(_, text)| text.is_some()) {
-            words.extend(stands_at(of, name, at)?);
+            let stood = stands_at(of, name, at)?;
+            words.extend(stood.0);
+            left.extend(stood.1);
         }
     }
     Ok(Demands {
         lists,
         words,
+        left,
         repaired: of.repaired.to_vec(),
         revisions: of.revisions.to_vec(),
     })
@@ -94,7 +97,11 @@ pub fn demands(of: &Stands<'_>) -> Result<Demands, String> {
 /// How the list `name` stands at a PR's head, in a clone of the step that has it. A
 /// clone that wasn't fetched for long can choose the files of a check by an old
 /// base, so another one is asked too before a check is missing.
-fn stands_at(of: &Stands<'_>, name: &str, at: &Revision) -> Result<Vec<OwnersWord>, String> {
+fn stands_at(
+    of: &Stands<'_>,
+    name: &str,
+    at: &Revision,
+) -> Result<(Vec<OwnersWord>, Vec<LeftToCi>), String> {
     let mut why = format!(
         "no clone of the step has {}, so its demanded checks can't be told",
         at.head
@@ -114,8 +121,8 @@ fn stands_at(of: &Stands<'_>, name: &str, at: &Revision) -> Result<Vec<OwnersWor
         let Ok(head) = place.repository.resolve_revision(&head) else {
             continue;
         };
-        match vouched_on(&place, &head, &of.step_dir.join(name)) {
-            Ok(words) => return Ok(words),
+        match vouched_on(&place, &head, &of.step_dir.join(name), &at.of) {
+            Ok(stood) => return Ok(stood),
             Err(missing) => why = missing,
         }
     }

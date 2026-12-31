@@ -38,6 +38,7 @@ pub use release::{
     PublicReleaseAsset, PublicReleaseDownloader, ReleaseFuture, ReleaseOperations,
     ReleaseServiceError, ReleaseTransport, RepoSlug, find_asset, validate_download_redirect,
 };
+pub(crate) use run_forge::red_main::landing::{bare, checks_of, look_of, settled};
 pub use run_forge::{GitHubRunForge, red_main::GitHubRepair};
 pub(crate) use run_forge::{settled_read, tried};
 

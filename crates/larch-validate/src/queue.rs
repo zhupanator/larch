@@ -22,12 +22,13 @@
 //! `last-turn` beside `requests/` says whether the last turn was that of a heavy run.
 //! Clean-ups and quick runs leave it as it is.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::children;
 use crate::host::Host;
+pub use crate::machine_room::{lock, try_lock};
 
 const KEPT: usize = 20;
 
@@ -141,34 +142,6 @@ pub fn hand_program(request: &Request, identity: &str) -> Result<PathBuf, String
         .and_then(|_| fs::rename(&new, &program))
         .map_err(|error| format!("{}: {error}", program.display()))?;
     Ok(program)
-}
-
-fn open_lock(path: &Path) -> Result<File, String> {
-    File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// The lock on `path`, or none while another holds it.
-pub fn try_lock(path: &Path) -> Result<Option<File>, String> {
-    let file = open_lock(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
-/// The lock on `path`, once nobody else holds it.
-pub fn lock(path: &Path) -> Result<File, String> {
-    let file = open_lock(path)?;
-    file.lock()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(file)
 }
 
 impl Request {

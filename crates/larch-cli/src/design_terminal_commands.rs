@@ -21,6 +21,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::launcher_support::append_in_place;
 use larch_adapters::github::{IssueMutationOwner, LiveMutationRequest, check_live_mutation_auth};
 use larch_adapters::validate_design_tmpdir;
 use larch_core::{
@@ -1800,19 +1801,15 @@ fn clean_status_token(status: &str) -> String {
 
 fn append_env_file(compose_env: &Path, source: &Path) {
     if let Ok(bytes) = fs::read(source) {
-        let mut existing = fs::read(compose_env).unwrap_or_default();
-        existing.extend_from_slice(&bytes);
-        let _ = fs::write(compose_env, existing);
+        let _ = append_in_place(compose_env, &bytes);
     }
 }
 
 fn append_fallback(ctx: &FailureCtx, reason: &str) {
-    let compose_env = ctx.compose_env();
-    let mut existing = fs::read(&compose_env).unwrap_or_default();
-    existing.extend_from_slice(b"STALL_RECOVERY_REPORT_STATUS=fallback-print-required\n");
-    existing
-        .extend_from_slice(format!("STALL_RECOVERY_REPORT_FALLBACK_REASON={reason}\n").as_bytes());
-    let _ = fs::write(&compose_env, existing);
+    let rows = format!(
+        "STALL_RECOVERY_REPORT_STATUS=fallback-print-required\nSTALL_RECOVERY_REPORT_FALLBACK_REASON={reason}\n"
+    );
+    let _ = append_in_place(&ctx.compose_env(), rows.as_bytes());
 }
 
 // `status` is a plain env-file KV string, so the larch status-routing lint forbids
@@ -2584,10 +2581,11 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        FailureCtx, SummaryCtx, classify_input, clean_status_token, failure_report_with,
-        file_tier_a_after_compose, is_terminal_publish_outcome, kv_last_value,
-        ledger_row_has_escalation_evidence, preferred_bgjob_result_input, read_result_env,
-        read_source_env_value, reconcile_failed_publish_tail_report, record_terminal_summary_error,
+        FailureCtx, SummaryCtx, append_env_file, append_fallback, classify_input,
+        clean_status_token, failure_report_with, file_tier_a_after_compose,
+        is_terminal_publish_outcome, kv_last_value, ledger_row_has_escalation_evidence,
+        preferred_bgjob_result_input, read_result_env, read_source_env_value,
+        reconcile_failed_publish_tail_report, record_terminal_summary_error,
         resolve_read_result_env_source, resolve_report_repo, stage_terminal_state_with,
         step_final_summary_with, upsert_final_summary_from_disk, valid_var_name,
         validated_publish_state, validated_salvage_publish_result,
@@ -3698,6 +3696,35 @@ mod tests {
         assert!(
             report.contains("STATUS=reconcile-failed"),
             "report: {report}"
+        );
+    }
+
+    #[test]
+    fn rows_are_added_to_a_compose_env_without_a_change_of_what_it_holds() {
+        let session = tempfile::tempdir().expect("session");
+        let runner = VerbRunner::new();
+        let ctx = FailureCtx {
+            runner: &runner,
+            plugin_root: PathBuf::new(),
+            design_tmpdir: session.path().to_path_buf(),
+            outcome: "failed-publish-tail".to_owned(),
+            repo: "owner/name".to_owned(),
+        };
+        let before = b"REPORT=\xff\n";
+        fs::write(ctx.compose_env(), before).expect("compose env");
+        let source = session.path().join("more.env");
+        fs::write(&source, "MORE=1\n").expect("source");
+
+        append_env_file(&ctx.compose_env(), &source);
+        append_fallback(&ctx, "no-network");
+
+        let after = fs::read(ctx.compose_env()).expect("compose env");
+        assert_eq!(
+            after.strip_prefix(before.as_slice()),
+            Some(
+                b"MORE=1\nSTALL_RECOVERY_REPORT_STATUS=fallback-print-required\nSTALL_RECOVERY_REPORT_FALLBACK_REASON=no-network\n"
+                    .as_slice()
+            )
         );
     }
 }

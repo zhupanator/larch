@@ -744,6 +744,16 @@ pub enum ChildEnvironment {
     CargoTargetDir,
     /// Where the caller's pre-commit keeps its hooks.
     PreCommitHome,
+    // Where the caller's toolchains for other languages are.
+    JavaHome,
+    GoPath,
+    GoRoot,
+    VirtualEnv,
+    CondaPrefix,
+    AndroidHome,
+    DotnetRoot,
+    PyenvRoot,
+    NvmDir,
 }
 
 impl ChildEnvironment {
@@ -880,6 +890,15 @@ impl ChildEnvironment {
             Self::RustupToolchain => "RUSTUP_TOOLCHAIN",
             Self::CargoTargetDir => "CARGO_TARGET_DIR",
             Self::PreCommitHome => "PRE_COMMIT_HOME",
+            Self::JavaHome => "JAVA_HOME",
+            Self::GoPath => "GOPATH",
+            Self::GoRoot => "GOROOT",
+            Self::VirtualEnv => "VIRTUAL_ENV",
+            Self::CondaPrefix => "CONDA_PREFIX",
+            Self::AndroidHome => "ANDROID_HOME",
+            Self::DotnetRoot => "DOTNET_ROOT",
+            Self::PyenvRoot => "PYENV_ROOT",
+            Self::NvmDir => "NVM_DIR",
         }
     }
 

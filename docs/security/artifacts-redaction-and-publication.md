@@ -826,7 +826,12 @@ stays in the private run directory: nothing of it is pushed or published.
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
-it.
+it. It names the file paths of a step's merges and conflicts only when every
+project of the step is the epic's own, or the forge says that anyone can read
+its files. Elsewhere, or when that can't be established, it gives their count,
+and withholds the cause of a landing's conflict whole (#9971). The issue that
+`split` files names its epic only as a digest, since its project may have other
+readers.
 
 ## `/implement-epic` saved clones
 
@@ -926,6 +931,33 @@ The text stays in the review's directory on the machine of the run.
 Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
 read, and a posted record is never changed.
+
+## Repair children of a final review
+
+Protocol 3 (#9566, inactive until #9577) files a child issue for each group of
+such findings. The owner is
+`crates/larch-cli/src/implement_epic_commands/repair_children.rs`, and the texts
+are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
+
+An issue, or the comment on an issue that is used, holds the texts of its own
+project alone. The driver's words are checked for names of the epic's other
+projects. If a repair waits for one in another project, its issue has only a
+digest of that issue's reference. The plan of an epic that isn't in the repair's
+project, so of every group's epic on GitLab, calls it `Repair C1-R1-F1`, never by
+its issue's title.
+
+If one finding of a group is private, or the driver's words read like a security
+matter, the issue has only the names and severities of the findings. The title,
+the reason, the files, the reasons for the order and any related issue are
+withheld too. Other
+findings of that group that aren't private keep their text. The private text goes
+to `private-<finding>.md` in the step's directory on the machine of the run, for
+the step's owner alone, before the step can start. If it is missing there and
+the text is on another machine, a line says so.
+
+An issue counts as filed by the run only when the run's own account wrote it and
+it has the marker. An issue that the driver names is used only when its author
+can write to the project. Every text goes through the shared redaction.
 
 ## The list of a red CI run
 

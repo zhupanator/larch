@@ -81,8 +81,8 @@ pub async fn wait(forge: &dyn RunForge, pace: &Pace, pr: &str) -> Option<String>
     loop {
         match forge.red_main(project).await {
             Ok(None) => return None,
-            Ok(Some(run)) if pace.now() >= end => {
-                return Some(format!("main is red {project} run {run}"));
+            Ok(Some(by)) if pace.now() >= end => {
+                return Some(format!("main is red {project} {by}"));
             }
             Err(why) if pace.now() >= end => return Some(format!("main can't be read: {why}")),
             Ok(Some(_)) | Err(_) => pace.sleep(LOOK_SECONDS).await,

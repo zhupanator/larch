@@ -75,6 +75,7 @@
 
 pub mod advance;
 pub mod agreement;
+pub mod already_done;
 pub mod answers;
 pub mod approvals;
 pub mod attempt;
@@ -136,6 +137,7 @@ pub mod red_round;
 pub mod reformat;
 pub mod relocation;
 pub mod remainder_record;
+pub mod repair_children;
 pub mod reports;
 pub mod requests;
 pub mod reread;
@@ -162,6 +164,7 @@ pub mod unreviewed;
 pub mod version;
 pub mod waiting;
 pub mod watch;
+pub mod withheld_paths;
 pub mod work;
 
 /// Read a file that may be absent: an absent file reads as empty.

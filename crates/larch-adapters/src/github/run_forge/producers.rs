@@ -117,17 +117,22 @@ pub struct BranchRequired {
     pub outlined: bool,
 }
 
+/// Whether `file` is `path`, or `path` in another repository.
+fn is_at(file: &str, path: &str) -> bool {
+    let before = file.strip_suffix(path);
+    before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
+}
+
 impl BranchRequired {
+    /// Whether `file`, a run's own, is that of a required workflow.
+    pub fn runs(&self, file: &str) -> bool {
+        self.workflows.iter().any(|path| is_at(file, path))
+    }
+
     /// The required workflows with no run among the files `ran`, as the names
     /// of missing checks.
     pub fn workflows_without(&self, ran: &BTreeSet<String>) -> impl Iterator<Item = String> {
-        let runs = move |path: &str| {
-            let of = |file: &String| {
-                let before = file.strip_suffix(path);
-                before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
-            };
-            ran.iter().any(of)
-        };
+        let runs = move |path: &str| ran.iter().any(|file| is_at(file, path));
         let missing = self.workflows.iter().filter(move |path| !runs(path));
         missing.map(|path| format!("workflow {path}"))
     }

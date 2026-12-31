@@ -6,6 +6,7 @@ use larch_core::{
     implement_epic::{
         approvals::{LINEAR_HISTORY, Ruleset},
         ci::{Check, CheckState, Optional},
+        ci_absence::{Absence, Evidence, Unshown},
         forge::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
             Mergeability, RunFuture,
@@ -19,16 +20,25 @@ use larch_core::{
     },
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 impl GitHubRepair<'_> {
-    async fn read_look(&self, number: u64, needs_checks: bool) -> Result<Look, Failure> {
+    async fn read_look(&self, number: u64, waited: Option<u64>) -> Result<Look, Failure> {
         let name = self.issue_name(number);
         let default_branch = self.forge.settings(self.project).await?.default_branch;
         let change = self.forge.read_change(&name).await?;
-        let is_open = needs_checks && change.state == ChangeState::Open;
-        let is_queued = is_open && change.queue && self.forge.queued(&name).await?;
-        let checks = if is_open {
-            checks_of(self.forge.gating_ci(&name, &change.head).await?)
+        let waited = waited.filter(|_| change.state == ChangeState::Open);
+        let is_queued = waited.is_some() && change.queue && self.forge.queued(&name).await?;
+        let checks = if let Some(waited) = waited {
+            let gate = self.forge.gating_ci(&name, &change.head).await?;
+            // Without a check the evidence says whether some are to come.
+            match bare(&gate) {
+                None => checks_of(gate),
+                Some(unshown) => {
+                    let evidence = self.forge.evidence(&name).await?;
+                    absent(&evidence, (&change.head, &change.base), unshown, waited)
+                }
+            }
         } else {
             Checks::Waiting
         };
@@ -164,6 +174,31 @@ fn merge_of(answer: MergeResult) -> Merge {
     }
 }
 
+/// The checks of a head that has none, after `waited` seconds.
+fn absent(
+    evidence: &Evidence,
+    (head, base): (&str, &str),
+    unshown: &Unshown,
+    waited: u64,
+) -> Checks {
+    let is_now = evidence.is_of(head, base) && evidence.saw(unshown, &BTreeSet::new());
+    match evidence.decide(waited, false) {
+        Absence::NoCi(_) if is_now => Checks::Passed,
+        _ => Checks::Waiting,
+    }
+}
+
+/// What the gate of a head without a check couldn't show.
+fn bare(gate: &Gate) -> Option<&Unshown> {
+    match gate {
+        Gate::Ours {
+            checks, unshown, ..
+        } => checks.is_empty().then_some(unshown),
+        Gate::Absent(unshown) => Some(unshown),
+        _ => None,
+    }
+}
+
 /// The checks of a head. One that nobody has to wait for still counts once it
 /// has failed.
 fn checks_of(gate: Gate) -> Checks {
@@ -236,8 +271,8 @@ fn look_of(
 }
 
 impl LandForge for GitHubRepair<'_> {
-    fn look(&self, number: u64, needs_checks: bool) -> RunFuture<'_, Look> {
-        Box::pin(self.read_look(number, needs_checks))
+    fn look(&self, number: u64, waited: Option<u64>) -> RunFuture<'_, Look> {
+        Box::pin(self.read_look(number, waited))
     }
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
@@ -247,14 +282,14 @@ impl LandForge for GitHubRepair<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{checks_of, merge_of};
+    use super::{absent, bare, checks_of, merge_of};
     use crate::github::run_forge::{
         GitHubRunForge, red_main::GitHubRepair, tests::github_run_forge_tests::scripted,
     };
     use larch_core::{
         implement_epic::{
             ci::{CheckState, Conclusion, Optional, missing_check},
-            ci_absence::Unshown,
+            ci_absence::{Evidence, Expected, Unshown},
             forge::{Gate, MergeResult, Review, ReviewKind},
         },
         red_main::{
@@ -263,6 +298,7 @@ mod tests {
         },
     };
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
 
     type Answer = (&'static str, &'static str, u16, Value);
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -334,7 +370,7 @@ mod tests {
             let (service, _) = scripted(vec![repo(), ("GET", PULL, 200, pull), state]);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
-            let look = GitHubRepair::new(&forge, "o/r", 0).look(5, true).await;
+            let look = GitHubRepair::new(&forge, "o/r", 0).look(5, Some(0)).await;
             let expected = commit.map(|commit| Look {
                 now: ChangeNow::Merged {
                     head: HEAD.to_owned(),
@@ -523,6 +559,34 @@ mod tests {
             assert_eq!(checks_of(gate(vec![good(), one])), expected);
         }
         assert_eq!(checks_of(Gate::NotYet), Checks::Waiting);
+    }
+
+    #[test]
+    fn a_head_without_a_check_passes_only_once_none_is_to_come() {
+        let unread = Unshown {
+            unread: Some("the rules of main".to_owned()),
+            ..Unshown::default()
+        };
+        let none = Unshown::default();
+        let late = Expected::Checks("a push workflow".to_owned());
+        for (expected, unshown, head, waited, checks) in [
+            (Expected::Nothing, &none, HEAD, 30, Checks::Waiting),
+            (Expected::Nothing, &none, HEAD, 60, Checks::Passed),
+            (Expected::Nothing, &none, COMMIT, 60, Checks::Waiting),
+            (Expected::Nothing, &unread, HEAD, 60, Checks::Waiting),
+            (late, &none, HEAD, 3_000, Checks::Waiting),
+        ] {
+            let evidence = Evidence {
+                head: HEAD.to_owned(),
+                target: "main".to_owned(),
+                unshown: unshown.clone(),
+                present: BTreeSet::new(),
+                expected,
+            };
+            let gate = Gate::Absent(unshown.clone());
+            let unshown = bare(&gate).expect("no check");
+            assert_eq!(absent(&evidence, (head, "main"), unshown, waited), checks);
+        }
     }
 
     #[test]

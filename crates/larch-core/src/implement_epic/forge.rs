@@ -1030,6 +1030,8 @@ pub struct RepoSettings {
     /// The forge's clone URL.
     pub clone_url: String,
     pub squash: SquashPolicy,
+    /// The forge says that anyone can read the repository's files.
+    pub public_files: bool,
 }
 
 /// The default branch's own CI of a commit (protocol 2's `post-merge`,
@@ -1062,8 +1064,14 @@ pub struct DefaultCi {
     /// The ids of the workflow runs a newer run of the same commit replaced
     /// (GitHub), whose jobs `checks` no longer lists.
     pub replaced: BTreeSet<String>,
-    /// The files of the workflows that have a run at the commit (GitHub).
-    pub workflows: BTreeSet<String>,
+    /// The files of the workflows that have a run at the commit, by run id
+    /// (GitHub).
+    pub workflows: BTreeMap<String, String>,
+    /// Whether the branch requires a check; `None` when that isn't known.
+    pub requires: Option<bool>,
+    /// The failed jobs whose run hasn't ended, by job id (GitHub): it can still
+    /// pass without them.
+    pub undecided: BTreeSet<String>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,
@@ -1239,7 +1247,7 @@ pub async fn cached_account(
     Ok(cache.get_or_init(|| read).clone())
 }
 
-/// The body-only write of an epic whose description still equals `before`.
+/// The body-only write of an epic or an issue whose description still equals `before`.
 ///
 /// # Errors
 /// A conflict when the description changed since it was read.
@@ -1251,7 +1259,7 @@ pub fn body_write<P: Clone>(
     if snapshot.body != before {
         return Err(Failure::new(
             FailureKind::Conflict,
-            "the epic description changed since it was read",
+            "the description changed since it was read",
         ));
     }
     Ok(crate::IssueMutationRequest::replace_body(
@@ -1334,6 +1342,13 @@ pub trait RunForge: Send + Sync {
     fn write_epic_body<'a>(
         &'a self,
         epic: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()>;
+    /// Write an issue's body if it still equals `before`.
+    fn write_issue_body<'a>(
+        &'a self,
+        issue: &'a str,
         before: &'a str,
         after: &'a str,
     ) -> RunFuture<'a, ()>;
@@ -1520,9 +1535,17 @@ pub trait RunForge: Send + Sync {
     /// on GitLab its merge setting. What a PR's own target requires is in
     /// [`Self::gating_ci`].
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool>;
-    /// The run that says that `project`'s default branch is red, as
-    /// [`crate::red_main`] reads it; none on GitLab.
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>>;
+    /// Whether a workflow ran for a push to `branch` since `since`, in seconds
+    /// since 1970 (GitHub). GitLab is never asked, and says yes.
+    fn ran_on_push<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        since: i64,
+    ) -> RunFuture<'a, bool>;
+    /// The run or the commit by which `project`'s default branch is red and holds
+    /// a merge, as [`crate::red_main`] reads it; none on GitLab.
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits) and
     /// otherwise merges the base in.
@@ -1739,6 +1762,9 @@ macro_rules! impl_run_forge {
             fn write_epic_body<'a>(&'a self, epic: &'a str, before: &'a str, after: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.write_epic_body(epic, before, after))
             }
+            fn write_issue_body<'a>(&'a self, issue: &'a str, before: &'a str, after: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.write_issue_body(issue, before, after))
+            }
 
             fn epic_children<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Issue>> {
                 Box::pin(self.epic_children(epic))
@@ -1912,7 +1938,11 @@ macro_rules! impl_run_forge {
                 Box::pin(self.requires_checks(project))
             }
 
-            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<u64>> {
+            fn ran_on_push<'a>(&'a self, project: &'a str, branch: &'a str, since: i64) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.ran_on_push(project, branch, since))
+            }
+
+            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.red_main(project))
             }
 

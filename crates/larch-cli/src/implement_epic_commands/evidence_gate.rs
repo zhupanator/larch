@@ -14,6 +14,7 @@ use super::{
     lift_carry::{Bare, target_of},
     one_owner, programs, red_round, remainders,
     review_cli::ReviewClone,
+    review_first::child_inputs::goes_elsewhere,
     same::LocalGit,
     write_atomic,
 };
@@ -330,7 +331,7 @@ async fn accounted(
             Err(why) => return Ok(Err(why)),
         }
     };
-    let off = off_target(forge, now, agreed).await?;
+    let off = off_target(forge, dir, now, agreed).await?;
     Ok(off.map_or(Ok(landing), Err))
 }
 
@@ -347,7 +348,7 @@ pub(super) async fn target_lost(
     let heads = vec!["-".to_owned(); step.mr.len()];
     let now = Now::read(forge, &step.mr, &heads).await?;
     let why = match agreed(run, step)? {
-        Ok(agreed) => match off_target(forge, &now, &agreed).await? {
+        Ok(agreed) => match off_target(forge, &run.step_dir(&step.name)?, &now, &agreed).await? {
             Some(why) => Some(why),
             None => match demands_of(run, step, &agreed, &[]) {
                 Ok(Some(demands)) => not_green(forge, &now, &demands).await?,
@@ -364,9 +365,17 @@ pub(super) async fn target_lost(
 /// of the review: an answer's base takes the place of no reviewer's.
 async fn off_target(
     forge: &dyn RunForge,
+    dir: &Path,
     now: &Now<'_>,
     agreed: &Agreed,
 ) -> Result<Option<String>, String> {
+    let open = (now.changes.values()).filter(|it| it.state != ChangeState::Merged);
+    let goes: Vec<_> = open
+        .map(|it| (it.reference.as_str(), it.base.as_str()))
+        .collect();
+    if let Some(why) = goes_elsewhere(dir, agreed.place(), &goes)? {
+        return Ok(Some(why));
+    }
     let left = &agreed.left.revisions;
     let mut held: Vec<&Vec<Revision>> = Vec::new();
     for stood in &agreed.stood {

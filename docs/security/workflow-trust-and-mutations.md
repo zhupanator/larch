@@ -1082,7 +1082,9 @@ there `after-merge` runs lint and dependency policy.
 
 `larch red-main enter` reads the push runs of the workflows `CI` and `Main from
 nothing` on the default branch. When the newest result of one is red, one session
-claims the repair. The claim
+claims the repair. In a repository where one of the two has no run, the checks of
+the newest commits decide too, whatever their names and whoever reports them
+(#10537), as described below. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
 wins. `/implement` and
@@ -1105,6 +1107,27 @@ land their steps, so they may merge a repair too.
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
+- Checks decide like this. Required checks do, and those of a required workflow.
+  Where the branch requires none, every check does but one that its run passed
+  without. Each counts by its newest result in the 3 newest commits, or in up to
+  10 while one runs without a result. One that is missing, runs, waits for a
+  person, was skipped or cancelled, or failed on the forge's own machines says
+  nothing, and neither does a failed job that isn't required while its run goes
+  on. The state is open, neither green nor red, while a check that runs has no
+  result, and when the checks or what the branch requires can't be read. A
+  workflow `CI` that has runs is judged by them, as in larch's own repository.
+  Code scanning, the workflow `CodeQL` or GitHub's own app, counts only where it
+  is required. The log of a failed job is read for the names of tests; without
+  one the name of the check is the failure. No job is run again. A repair is
+  proven only by the checks that failed, each by its workflow or provider and its
+  name: it needs a newer good result on a commit with the repair, or, for a run
+  that failed without a job, a newer good run of its workflow. The issue doesn't list what other checks cover. Red
+  checks hold a merge only while a session's claim is less than an hour old and
+  its repair isn't merged, so nobody waits for a branch that nobody repairs, and
+  the next commits can show that a repair works.
+- A repair whose head has no check merges only once larch would take that head for
+  one without CI. Until then, and when that can't be read, `land` waits, and at the
+  end of its time leaves the pull request to a person.
 - A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
   new alerts, and an alert can be a false alarm that a person has to dismiss. The
   command files one ordinary issue with the numbers of the alerts, once `main` is
@@ -1485,14 +1508,23 @@ are named with the reason:
 - a session setup that isn't finished and whose owner isn't proven gone;
 - one that can't be read, or has a symbolic link in it;
 - a lock (`*.lock`): one that is held isn't written to, so its age tells nothing;
+- one that has, at any depth, a lock that is held, a lock that is a directory, or a
+  session's setup that isn't finished and whose owner isn't proven gone: `TMPDIR`
+  or the cache of a session may lie in it. A lock file that nobody holds doesn't
+  count there, since ended sessions leave theirs;
+- one that was old at the first look and has something new in it at the last,
+  right before the removal, as when the end of a dead background job was recorded
+  in it. It counts as new from then on;
 - in a temporary root, and for an abandoned setup in any, one with a git
-  repository in it, bare or not, or with more than 10,000 entries. There it is
-  looked through at every depth, elsewhere five levels deep.
+  repository in it, bare or not;
+- one with more than 10,000 entries: it can't be looked through.
 
 Entries of other users stay too. Only their number is told, since anybody can
-write a name into `/tmp`. A pointer that can't be read, or an unavailable lease,
-keeps everything. Retention is no lock for a stale session that nothing names.
-What goes is deleted for good. Of each root, stderr names the first 20 entries
+write a name into `/tmp`. A pointer that can't be read or whose value is empty or
+no absolute path, or an unavailable lease, keeps everything. A stale pointer itself
+goes only when what it names is proven gone: a look-up that fails for another
+reason, or such a value, keeps it. Retention is no lock for a stale session that
+nothing names. What goes is deleted for good. Of each root, stderr names the first 20 entries
 that went and the first 20 that stayed, then how many more there are, and a root
 that is skipped or vanishes meanwhile. A cleanup started at a session's start
 writes that into its log (`scripts/cleanup-sessionstart.md`).

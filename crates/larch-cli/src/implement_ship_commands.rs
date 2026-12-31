@@ -85,8 +85,10 @@ const OOS_PROGRAM: &str = "cli.py implement step-8-oos-checkpoint";
 const OOS_USAGE: &str = "usage: cli.py implement step-8-oos-checkpoint [-h]";
 const OOS_HELP: &str = "usage: cli.py implement step-8-oos-checkpoint [-h]\n\noptions:\n  -h, --help  show this help message and exit";
 const SHIP_STEP: &str = "implement-step8-ship";
-/// Several waits for CI of two hours, each with an hour for its logs, and one for the merge.
-const SHIP_BUDGET_SECONDS: u32 = 43_200;
+/// More than all the waits of a run can take, about 45 hours: 21 of two hours for CI, one
+/// before each of 20 rebases and one after, an hour for the logs of a red, and two for the
+/// merge. Each wait has its own limit.
+const SHIP_BUDGET_SECONDS: u32 = 172_800;
 const SEED_OPTIONS: [&str; 10] = [
     "--merge",
     "--draft",

@@ -22,7 +22,7 @@ pub mod review_engine_rounds_tests {
 
     const PR: &str = "acme/widgets#12";
 
-    fn commit(digit: char) -> Commit {
+    pub fn commit(digit: char) -> Commit {
         Commit::new(&digit.to_string().repeat(40)).expect("commit")
     }
 
@@ -30,7 +30,7 @@ pub mod review_engine_rounds_tests {
         Party::new(id).expect("party")
     }
 
-    fn place(round: u8) -> Place {
+    pub fn place(round: u8) -> Place {
         Place {
             subject: "acme/widgets#7".to_owned(),
             unit: Unit::Child {
@@ -40,7 +40,7 @@ pub mod review_engine_rounds_tests {
         }
     }
 
-    fn at(head: char) -> Vec<Revision> {
+    pub fn at(head: char) -> Vec<Revision> {
         vec![Revision {
             of: PR.to_owned(),
             base: commit('0'),
@@ -151,12 +151,12 @@ pub mod review_engine_rounds_tests {
             claims.answered = ["child-generic", "child-proposer"]
                 .map(|by| call(1, Duty::Search, by))
                 .to_vec();
-            for claim in &mut claims.claims {
+            for (number, claim) in (1..).zip(&mut claims.claims) {
                 claim.from = vec![FindingRef {
                     place: place(1),
                     finder: party("child-proposer"),
                     assignment: Assignment::new("whole").expect("assignment"),
-                    number: 1,
+                    number,
                     record: Digest::of("findings"),
                 }];
             }
@@ -299,7 +299,7 @@ pub mod review_engine_rounds_tests {
         }
 
         /// Keep `repairs` with what their push changed since the one before.
-        fn push(&mut self, repairs: Repairs, equivalent: bool) {
+        pub fn push(&mut self, repairs: Repairs, equivalent: bool) {
             let before = self.history(|history| history.revisions().map(<[Revision]>::to_vec));
             let pairs = before.expect("revisions").into_iter();
             let changes = (pairs.zip(&repairs.revisions))
@@ -385,7 +385,7 @@ pub mod review_engine_rounds_tests {
         }
     }
 
-    fn repairs(round: u8, head: char, due: &[Due]) -> Repairs {
+    pub fn repairs(round: u8, head: char, due: &[Due]) -> Repairs {
         let mut text = String::new();
         for due in due {
             let _ = write!(

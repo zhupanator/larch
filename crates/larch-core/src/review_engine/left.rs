@@ -74,6 +74,15 @@ pub enum Cause {
 }
 
 impl Cause {
+    /// The settled item, where it is one.
+    #[must_use]
+    pub const fn item(&self) -> Option<&ItemId> {
+        match self {
+            Self::Item(id) => Some(id),
+            Self::Job(_) | Self::Conflict(_) => None,
+        }
+    }
+
     /// The job that a forge or a validation calls `name`. An answer, and every
     /// text for people, has to name it, so one with a private key's BEGIN mark
     /// goes by its digest.

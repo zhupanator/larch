@@ -1,0 +1,965 @@
+//! The `reviewed` gate of protocol 3 (#9557): what lands is what a reviewer
+//! read, and each change since is accounted for.
+//!
+//! [`Agreed`] says from the review's records alone whether it ended. The rest is
+//! verified here: each push since the last reading against the commits, what it
+//! repairs against larch's own record of the failure, where each PR stands on its
+//! target, and what the review left against its file on the PR. The owner's word
+//! opens nothing.
+
+use super::{
+    Run, all_file_names,
+    landed::in_git,
+    lift_carry::{Bare, target_of},
+    one_owner, programs, red_round, remainders,
+    review_cli::ReviewClone,
+    same::LocalGit,
+    write_atomic,
+};
+use crate::review_engine_commands::{
+    checks::recorded,
+    child_rounds::{Child, touched},
+    driving::save,
+};
+use larch_adapters::runtime::LarchRuntime;
+use larch_core::{
+    RepositoryRead as _, Revision as GitRevision,
+    checked_run::{CheckState, Verdict as CheckVerdict},
+    implement_epic::{
+        forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
+        identity::{ObjectSource, StackResult, Target, same_change, stack_change},
+        inputs::{self, Inputs, PrInput},
+        landing::Outcome as Landed,
+        last_line, read_optional, remainder_record,
+        requests::{Cause as Owed, Due},
+        reviewed::Verdict,
+        same::{self, SameGit as _},
+        table::{Step, project_of},
+        timeline::is_full_sha,
+    },
+    review_engine::{
+        gate::{Agreed, Permitted},
+        landing::Landing,
+        left::{Cause, Touched},
+        record::Record as _,
+        remainder::remainder,
+        subject::{Commit, Digest, Place, Revision, Unit},
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// The evidence for the landing, in the step directory.
+const EVIDENCE: &str = "review-landing.json";
+/// How the file of a red that a landing met begins; its round follows.
+const LANDING_RED: &str = "landing-red-";
+/// The directory of a step's checks, in the step directory.
+const CHECKS: &str = "checks";
+
+/// What the gate asks of a PR's commits.
+pub(super) trait Commits {
+    /// What the PR changed itself between two revisions, and whether it is the
+    /// same change on a newer commit of the target.
+    fn touched(&self, before: &Revision, now: &Revision) -> Result<Option<Touched>, String>;
+    /// Whether `commit` is there to be read.
+    fn holds(&self, commit: &str) -> bool;
+    /// `head` of the PR `pr`, from where it left the target.
+    fn revision(&self, pr: &str, head: &str) -> Result<Revision, String>;
+    /// Whether `base` is a commit that `head` stands on, and the target's or
+    /// one of `others`, the other PRs' heads.
+    fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String>;
+    /// Whether `head` makes the change of `before`.
+    fn same(&self, before: &str, head: &str) -> Result<bool, String>;
+    /// The commit the target is at, when `head` conflicts with it, or with
+    /// the target's commit `with`.
+    fn conflict(&self, head: &str, with: Option<&str>) -> Result<Option<String>, String>;
+}
+
+/// Everything that judging one step takes.
+struct Judge<'a> {
+    agreed: &'a Agreed,
+    seen: &'a [Failed],
+    open: OpenCommits,
+}
+
+/// A PR whose head isn't where the review left it.
+struct Moved {
+    pr: String,
+    head: String,
+    /// It makes the change that the review left.
+    same: bool,
+}
+
+/// The PRs of a step as they are now, in its order, and the head of each that is
+/// judged.
+struct Now<'a> {
+    prs: &'a [String],
+    heads: Vec<String>,
+    changes: BTreeMap<String, ChangeRequest>,
+}
+
+impl<'a> Now<'a> {
+    async fn read(
+        forge: &dyn RunForge,
+        prs: &'a [String],
+        heads: &[String],
+    ) -> Result<Self, String> {
+        let (mut now, mut changes) = (Vec::new(), BTreeMap::new());
+        for (pr, head) in prs.iter().zip(heads) {
+            let change = forge.read_change(pr).await;
+            let mut change = change.map_err(|failure| failure.to_string())?;
+            // One that merged is judged at the head it merged at.
+            if head != "-" {
+                change.head = head.to_ascii_lowercase();
+            }
+            now.push(change.head.clone());
+            changes.insert(pr.clone(), change);
+        }
+        Ok(Self {
+            prs,
+            heads: now,
+            changes,
+        })
+    }
+}
+
+/// What the forge answered about commits that the review's records name. The
+/// inner error is one that it doesn't have: that is no failure to try again.
+fn there<T>(found: Result<T, Failure>) -> Result<Result<T, String>, String> {
+    match found {
+        Ok(found) => Ok(Ok(found)),
+        Err(failure)
+            if matches!(
+                failure.kind,
+                FailureKind::NotFound | FailureKind::RelatedNotFound
+            ) =>
+        {
+            Ok(Err(format!(
+                "a commit that the review's records name can't be read: {failure}"
+            )))
+        }
+        Err(failure) => Err(failure.to_string()),
+    }
+}
+
+/// Judge `step` landing `heads` on `prs`, by the evidence of its review alone.
+/// With `keep`, the evidence for a landing is kept in the step directory.
+///
+/// # Errors
+/// A forge read that fails, and a commit that can't be read. A record that can't
+/// be read blocks.
+pub(super) async fn judge(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    (prs, heads): (&[String], &[String]),
+    keep: bool,
+) -> Result<Verdict, String> {
+    let dir = run.step_dir(&step.name)?;
+    let now = Now::read(forge, prs, heads).await?;
+    let blocked = |why: String| {
+        Ok(Verdict::Blocked {
+            head: now.heads.join(","),
+            why,
+        })
+    };
+    let agreed = match agreed(run, step)? {
+        Ok(agreed) => agreed,
+        Err(why) => return blocked(why),
+    };
+    let left = &agreed.left.revisions;
+    if prs.is_empty() || left.len() != prs.len() || !prs.iter().all(|pr| agreed.at(pr).is_some()) {
+        let read: Vec<&str> = left.iter().map(|it| it.of.as_str()).collect();
+        return blocked(format!(
+            "the review is of [{}], not of [{}]",
+            read.join(","),
+            prs.join(",")
+        ));
+    }
+    // A change that nothing accounts for comes first: what the review left is put
+    // on record only where it left the PR.
+    let landing = match accounted(forge, &dir, &agreed, &now).await? {
+        Ok(landing) => landing,
+        Err(why) => return blocked(why),
+    };
+    if let Some(why) = unpublished(forge, run, step, prs, &agreed).await? {
+        return blocked(why);
+    }
+    if keep {
+        landing.check()?;
+        save(&dir, EVIDENCE, &landing)?;
+    }
+    Ok(Verdict::Reviewed(format!(
+        "round {} read it last, and each change since is accounted for",
+        agreed.place().round
+    )))
+}
+
+/// What the review of `step` ended with. The inner error is a review that didn't
+/// end, or whose records can't be read.
+fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
+    let first = Place {
+        subject: run.epic(),
+        unit: Unit::Child {
+            step: step.name.clone(),
+        },
+        round: 1,
+    };
+    let child = Child::load(&run.step_dir(&step.name)?, &first);
+    Ok(child.and_then(|it| it.history(Agreed::of)))
+}
+
+/// What lands, each change of it since the last reading accounted for. The inner
+/// error says what isn't.
+async fn accounted(
+    forge: &dyn RunForge,
+    dir: &Path,
+    agreed: &Agreed,
+    now: &Now<'_>,
+) -> Result<Result<Landing, String>, String> {
+    let moved = match moved(forge, now, agreed).await? {
+        Ok(moved) => moved,
+        Err(why) => return Ok(Err(why)),
+    };
+    let landing = if moved.is_empty() && agreed.pushes.is_empty() {
+        agreed.landing(&[])?
+    } else {
+        let seen = match failed(dir) {
+            Ok(seen) => seen,
+            Err(why) => return Ok(Err(why)),
+        };
+        let judge = Judge {
+            agreed,
+            seen: &seen,
+            open: opener(),
+        };
+        let mut sources = Vec::new();
+        for pr in now.prs {
+            let mut source = target_of(forge, pr).await?;
+            // The branch that a merged one went into can be gone.
+            let merged = now.changes.get(pr);
+            let merged = merged.filter(|it| it.state == ChangeState::Merged);
+            if let Some(base) = merged.and_then(|it| it.base_commit.clone()) {
+                source.target = Target::Commit(base);
+            }
+            sources.push((pr.as_str(), source));
+        }
+        match in_git(|| judge.prove(&sources, &moved))? {
+            Ok(proven) => agreed.landing(&proven)?,
+            Err(why) => return Ok(Err(why)),
+        }
+    };
+    let off = off_target(forge, now, agreed).await?;
+    Ok(off.map_or(Ok(landing), Err))
+}
+
+/// Why a PR of `step` may bring in commits that nobody read, though its own head
+/// is as reviewed, and the heads. It is asked once more just before a merge.
+///
+/// # Errors
+/// As [`judge`].
+pub(super) async fn target_lost(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Option<(String, String)>, String> {
+    let heads = vec!["-".to_owned(); step.mr.len()];
+    let now = Now::read(forge, &step.mr, &heads).await?;
+    let why = match agreed(run, step)? {
+        Ok(agreed) => off_target(forge, &now, &agreed).await?,
+        Err(why) => Some(why),
+    };
+    Ok(why.map(|why| (now.heads.join(","), why)))
+}
+
+/// Why a target no longer holds what a PR was read on, at any reading or answer
+/// of the review: an answer's base takes the place of no reviewer's.
+async fn off_target(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    agreed: &Agreed,
+) -> Result<Option<String>, String> {
+    let left = &agreed.left.revisions;
+    let mut held: Vec<&Vec<Revision>> = Vec::new();
+    for stood in &agreed.stood {
+        let same = |one: &&Vec<Revision>| {
+            let bases =
+                |of: &[Revision]| -> Vec<Commit> { of.iter().map(|it| it.base.clone()).collect() };
+            bases(one) == bases(stood)
+        };
+        if held.iter().any(same) {
+            continue;
+        }
+        let mut lost = lost_base(forge, now, stood, stood).await?;
+        // A lower PR of the step that was repaired since merged as it was left.
+        if lost.is_some() && stood != left {
+            lost = lost_base(forge, now, stood, left).await?;
+        }
+        if lost.is_some() {
+            return Ok(lost);
+        }
+        held.push(stood);
+    }
+    Ok(None)
+}
+
+/// Why a PR's target doesn't hold its base in `stood`, by protocol 2's rule. A
+/// PR on another one of the step is judged by that one's head in `heads`.
+async fn lost_base(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    stood: &[Revision],
+    heads: &[Revision],
+) -> Result<Option<String>, String> {
+    let mut inputs = Inputs::default();
+    for it in stood {
+        let change = now.changes.get(&it.of).ok_or("a PR was not read")?;
+        let head = heads.iter().find(|head| head.of == it.of).unwrap_or(it);
+        let (head, base) = (head.head.as_str(), it.base.as_str());
+        let mut input = PrInput::of(change, Some(head), Some(base), None);
+        input.merged = false;
+        match there(stands_on_pr(forge, now, stood, it).await)? {
+            Ok(Some(branch)) => input.target = branch,
+            Ok(None) => {}
+            Err(why) => return Ok(Some(why)),
+        }
+        inputs.prs.push(input);
+    }
+    let found = match there(inputs::retargeted(forge, &inputs, &now.changes).await)? {
+        Ok(found) => found,
+        Err(why) => return Ok(Some(why)),
+    };
+    Ok(found.map(|pr| {
+        let base = stood.iter().find(|it| it.of == pr);
+        let base = base.map_or("-", |it| it.base.as_str());
+        let target = now.changes.get(&pr).map_or("-", |it| it.base.as_str());
+        format!(
+            "{pr} was read on {base}, which its target {target} doesn't hold now, so it can bring in commits that nobody read: give it a target that holds {base}"
+        )
+    }))
+}
+
+/// The branch of the other PR of the step that `upper` was on: its base is a
+/// commit of that one's own. The review's records don't name a target.
+async fn stands_on_pr(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    stood: &[Revision],
+    upper: &Revision,
+) -> Result<Option<String>, Failure> {
+    let project = project_of(&upper.of).unwrap_or_default();
+    let base = upper.base.as_str();
+    for lower in stood.iter().filter(|lower| lower.of != upper.of) {
+        let (head, start) = (lower.head.as_str(), lower.base.as_str());
+        let own = base == head
+            || (forge.merge_base(project, base, head).await?.as_deref() == Some(base)
+                && forge.merge_base(project, base, start).await?.as_deref() != Some(base));
+        if own {
+            return Ok(now.changes.get(&lower.of).map(|it| it.branch.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// Why what the review left isn't on the PR as the records have it.
+async fn unpublished(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    prs: &[String],
+    agreed: &Agreed,
+) -> Result<Option<String>, String> {
+    let file = "what the review left isn't on record: publish it";
+    let Some(named) = remainder_record::of(step) else {
+        return Ok(Some(file.to_owned()));
+    };
+    let texts = remainder(&agreed.left)?;
+    let digests = texts.iter().map(|text| Digest::of(text).to_string());
+    if named.round != u32::from(agreed.place().round) || !digests.eq(named.digests.iter().cloned())
+    {
+        return Ok(Some(format!(
+            "the step names another record of what the review left than its rounds give: {file}"
+        )));
+    }
+    let pr = step.mr.first().or_else(|| prs.first());
+    let pr = pr.ok_or("the step has no PR")?;
+    let shown = remainders::read_named(forge, run, (&step.name, pr), &named).await?;
+    Ok(shown.err())
+}
+
+/// The PRs whose heads aren't where the review left them. The inner error is a
+/// push that is called the same and is not, or a commit that isn't there.
+async fn moved(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    agreed: &Agreed,
+) -> Result<Result<Vec<Moved>, String>, String> {
+    for push in &agreed.pushes {
+        for it in push.changes.iter().filter(|it| it.equivalent) {
+            let (pr, from, to) = (&it.change.pr, &it.change.from, &it.change.to);
+            match there(same_change(forge, pr, from.as_str(), to.as_str()).await)? {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(Err(format!(
+                        "{pr}: {to} is on record as the change of {from}, and isn't"
+                    )));
+                }
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+    }
+    let step = remainders::step_prs(&agreed.left);
+    let mut moved = Vec::new();
+    for (pr, head) in now.prs.iter().zip(&now.heads) {
+        let Some(last) = agreed.at(pr).filter(|it| it.head.as_str() != head) else {
+            continue;
+        };
+        let found = stack_change(forge, &step, pr, last.head.as_str(), head).await;
+        let same = match there(found)? {
+            Ok(found) => found != StackResult::Differs,
+            Err(why) => return Ok(Err(why)),
+        };
+        moved.push(Moved {
+            pr: pr.clone(),
+            head: head.clone(),
+            same,
+        });
+    }
+    Ok(Ok(moved))
+}
+
+/// Each PR with its commits.
+type Opened<'a> = Vec<(&'a str, Box<dyn Commits>)>;
+
+impl Judge<'_> {
+    /// The revisions that the PRs of `moved` land at. The inner error says what
+    /// nothing accounts for.
+    fn prove(
+        &self,
+        sources: &[(&str, ObjectSource)],
+        moved: &[Moved],
+    ) -> Result<Result<Vec<(Revision, Digest)>, String>, String> {
+        let mut opened = Vec::new();
+        for (pr, source) in sources {
+            opened.push((*pr, (self.open)(source)?));
+        }
+        for (pr, commits) in &opened {
+            if let Some(gone) = self.gone(pr, &**commits) {
+                return Ok(Err(format!(
+                    "{pr}: {gone}, which the review's records name, can't be read"
+                )));
+            }
+        }
+        if let Err(why) = self.pushes(&opened)? {
+            return Ok(Err(why));
+        }
+        let mut proven = Vec::new();
+        for (pr, commits) in &opened {
+            let Some(of) = moved.iter().find(|it| it.pr == *pr) else {
+                continue;
+            };
+            let last = (self.agreed.at(pr)).ok_or_else(|| format!("{pr} was never reviewed"))?;
+            let now = commits.revision(pr, &of.head)?;
+            let change = commits.touched(last, &now)?;
+            let change = change.ok_or_else(|| format!("{pr} didn't move"))?;
+            if !of.same {
+                return Ok(Err(self.unaccounted(&**commits, last, &change)?));
+            }
+            proven.push((now, change.change.digest));
+        }
+        Ok(Ok(proven))
+    }
+
+    /// A commit of `pr` that the records name and that isn't there.
+    fn gone(&self, pr: &str, commits: &dyn Commits) -> Option<&Commit> {
+        let since = self.agreed.pushes.iter();
+        let since = since.flat_map(|it| it.repairs.revisions.iter());
+        (self.agreed.reviewed.iter().chain(since))
+            .filter(|it| it.of == pr)
+            .flat_map(|it| [&it.base, &it.head])
+            .find(|commit| !commits.holds(commit.as_str()))
+    }
+
+    /// Whether the pushes that no reviewer read did what their records say, for
+    /// something that larch saw fail.
+    fn pushes(&self, opened: &Opened<'_>) -> Result<Result<(), String>, String> {
+        let mut before = &self.agreed.reviewed;
+        for (push, outside) in self.agreed.pushes.iter().zip(&self.agreed.outside) {
+            let now = &push.repairs.revisions;
+            let changed: Vec<&Touched> = push.changes.iter().filter(|it| !it.equivalent).collect();
+            for change in &changed {
+                if let Err(why) = as_recorded(opened, (before, now), change)? {
+                    return Ok(Err(why));
+                }
+            }
+            for cause in outside.iter().filter(|_| !changed.is_empty()) {
+                let (mut seen, mut gone) = (false, Vec::new());
+                for (pr, commits) in opened {
+                    if let Some(from) = before.iter().find(|it| it.of == *pr) {
+                        let at = (&**commits, from);
+                        seen = seen || failed_before(self.seen, at, cause, &mut gone)?;
+                    }
+                }
+                if !seen {
+                    let paths = changed.iter().flat_map(|it| it.paths.iter());
+                    let paths: Vec<&str> = paths.map(String::as_str).collect();
+                    return Ok(Err(format!(
+                        "{}, so nothing accounts for the last repair that changed {}",
+                        unseen(cause, &gone),
+                        paths.join(", ")
+                    )));
+                }
+            }
+            before = now;
+        }
+        Ok(Ok(()))
+    }
+
+    /// What is wrong with `change`, which follows `last`, and what may become
+    /// of it.
+    fn unaccounted(
+        &self,
+        commits: &dyn Commits,
+        last: &Revision,
+        change: &Touched,
+    ) -> Result<String, String> {
+        let mut gone = Vec::new();
+        let failed = failure_at(self.seen, (commits, last), &mut gone)?;
+        let paths = if change.paths.is_empty() {
+            "in its target's files alone".to_owned()
+        } else {
+            change.paths.join(", ")
+        };
+        let next = match (self.agreed.permitted(failed.is_some()), failed) {
+            (Permitted::Check { round }, Some(failed)) => format!(
+                "if it repairs {failed}, answer that, and round {round} checks it; else take it back"
+            ),
+            (Permitted::LastRepair, Some(failed)) => format!(
+                "no round is left: if it repairs {failed}, answer that, which puts it on record as a last repair; else take it back"
+            ),
+            _ => format!(
+                "larch has no failed job, check or conflict at {} that it could repair{}: take it back",
+                last.head,
+                uncompared(&gone)
+            ),
+        };
+        Ok(format!(
+            "nothing accounts for the change of {} from {} to {}: {paths}; {next}",
+            last.of, last.head, change.change.to
+        ))
+    }
+}
+
+/// Whether a push made `change`, as its record says, between the revisions
+/// `before` and `now` of the step's PRs.
+fn as_recorded(
+    opened: &Opened<'_>,
+    (before, now): (&[Revision], &[Revision]),
+    change: &Touched,
+) -> Result<Result<(), String>, String> {
+    let pr = change.change.pr.as_str();
+    let commits = opened.iter().find(|(of, _)| *of == pr).map(|(_, it)| it);
+    let own = |of: &'_ [Revision]| of.iter().find(|it| it.of == pr).cloned();
+    let (Some(commits), Some(from), Some(to)) = (commits, own(before), own(now)) else {
+        return Ok(Err(format!("{pr} has no revision in the record of a push")));
+    };
+    for (it, all) in [(&from, before), (&to, now)] {
+        let others: Vec<&str> = (all.iter().filter(|other| other.of != pr))
+            .map(|other| other.head.as_str())
+            .collect();
+        if !commits.stands_on(it.base.as_str(), it.head.as_str(), &others)? {
+            return Ok(Err(format!(
+                "{pr}: {} stands on no commit {} of its target",
+                it.head, it.base
+            )));
+        }
+    }
+    Ok(if commits.touched(&from, &to)?.as_ref() == Some(change) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{pr}: the record of the push to {} isn't what it changed",
+            to.head
+        ))
+    })
+}
+
+/// Something that larch saw fail.
+struct Failed {
+    /// The PR it was seen on; `None` for a check in the step's own clone.
+    of: Option<String>,
+    head: String,
+    /// The names of what failed.
+    names: Vec<String>,
+    /// It in words.
+    said: String,
+}
+
+/// A CI failure that a landing met, a merge queue's too: no red round has it.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LandingRed {
+    pr: String,
+    head: String,
+    jobs: Vec<String>,
+}
+
+/// Keep the red that ended the landing with this `output`, as the findings of
+/// `round` name its jobs. A manual approval that is awaited and a queue that was
+/// waited for too long are no failure.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> Result<(), String> {
+    let red = Landed::parse(last_line(output));
+    let Some(Landed::Red { pr, .. }) =
+        red.filter(|it| matches!(it, Landed::Red { status, .. } if status == "failed"))
+    else {
+        return Ok(());
+    };
+    let start = format!("head {pr} ");
+    let head = output.lines().rev().find_map(|it| it.strip_prefix(&start));
+    let head = head.and_then(|it| it.split(' ').next());
+    let head = head.ok_or_else(|| format!("the landing names no head of {pr}"))?;
+    let jobs = findings.lines().filter_map(|line| {
+        let (_, job) = line
+            .strip_prefix("## ")?
+            .split_once(". blocking: the job ")?;
+        job.strip_suffix(" failed")
+    });
+    let red = LandingRed {
+        jobs: jobs.map(str::to_owned).collect(),
+        head: head.to_owned(),
+        pr,
+    };
+    let text = serde_json::to_string_pretty(&red).map_err(|error| error.to_string())?;
+    let file = format!("{LANDING_RED}{round}.json");
+    write_atomic(&dir.join(file), &(text + "\n"))
+}
+
+/// What larch saw fail in the step: its PRs' CI, on their heads and at a landing,
+/// and its checks, each the newest first.
+///
+/// # Errors
+/// Names a record that can't be read.
+fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let rounds = |start: &str| {
+        let mut rounds: Vec<u32> = (names.iter())
+            .filter_map(|name| {
+                let round = name.strip_prefix(start)?.strip_suffix(".json")?;
+                round.parse().ok()
+            })
+            .collect();
+        rounds.sort_unstable_by(|one, other| other.cmp(one));
+        rounds
+    };
+    let red = |of: String, head: String, names: Vec<String>| Failed {
+        of: Some(of),
+        head,
+        said: format!("the red CI ({})", names.join(", ")),
+        names,
+    };
+    let mut failed = Vec::new();
+    for round in rounds("red-") {
+        let Some(round) = red_round::read(dir, round)? else {
+            continue;
+        };
+        let own = round.jobs.iter().map(|job| job.name.clone());
+        let others = round.repeats.iter().chain(&round.unchecked);
+        let others = others.filter(|it| it.failed).map(|it| it.name.clone());
+        let jobs = own.chain(others).collect();
+        failed.push(red(round.subject, round.head, jobs));
+    }
+    for round in rounds(LANDING_RED) {
+        let file = format!("{LANDING_RED}{round}.json");
+        let text = read_optional(&dir.join(&file))?.unwrap_or_default();
+        let it: LandingRed =
+            serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+        failed.push(red(it.pr, it.head, it.jobs));
+    }
+    failed.extend(failed_checks(dir)?);
+    Ok(failed)
+}
+
+/// What of `seen` failed at the revision `last`, whose PR has `commits`: with
+/// `cause`, only that. A failure at a commit that isn't there, as one that was
+/// amended before its push, says nothing of `last`, and `gone` gets its commit.
+///
+/// # Errors
+/// A commit that can't be compared.
+fn seen_at<'a>(
+    seen: &'a [Failed],
+    (commits, last): (&dyn Commits, &Revision),
+    cause: Option<&Cause>,
+    gone: &mut Vec<&'a str>,
+) -> Result<Option<&'a Failed>, String> {
+    let of = |it: &&Failed| it.of.as_ref().is_none_or(|of| *of == last.of);
+    let named = |it: &&Failed| {
+        cause.is_none_or(|cause| it.names.iter().any(|name| Cause::job(name) == *cause))
+    };
+    for it in seen.iter().filter(of).filter(named) {
+        if !commits.holds(&it.head) {
+            gone.push(&it.head);
+        } else if commits.same(last.head.as_str(), &it.head)? {
+            return Ok(Some(it));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether larch saw `cause` at the revision, before the push that repairs it. An
+/// item is held to its round by [`Agreed::of`].
+///
+/// # Errors
+/// As [`seen_at`].
+fn failed_before<'a>(
+    seen: &'a [Failed],
+    at: (&dyn Commits, &Revision),
+    cause: &Cause,
+    gone: &mut Vec<&'a str>,
+) -> Result<bool, String> {
+    match cause {
+        Cause::Item(_) => Ok(true),
+        Cause::Conflict(with) => {
+            let found = at.0.conflict(at.1.head.as_str(), Some(with.as_str()))?;
+            Ok(found.is_some())
+        }
+        Cause::Job(_) => Ok(seen_at(seen, at, Some(cause), gone)?.is_some()),
+    }
+}
+
+fn unseen(cause: &Cause, gone: &[&str]) -> String {
+    format!(
+        "larch has no record of {cause} where the review left the PR{}",
+        uncompared(gone)
+    )
+}
+
+/// The failures that counted for nothing, in words.
+fn uncompared(gone: &[&str]) -> String {
+    if gone.is_empty() {
+        return String::new();
+    }
+    let gone = gone.join(", ");
+    format!(" (what failed at {gone} doesn't count, since that can't be read)")
+}
+
+/// What larch saw fail at the revision, in words; `None` when nothing did.
+///
+/// # Errors
+/// As [`seen_at`].
+fn failure_at<'a>(
+    seen: &'a [Failed],
+    at: (&dyn Commits, &Revision),
+    gone: &mut Vec<&'a str>,
+) -> Result<Option<String>, String> {
+    if let Some(it) = seen_at(seen, at, None, gone)? {
+        return Ok(Some(it.said.clone()));
+    }
+    let conflict = at.0.conflict(at.1.head.as_str(), None)?;
+    Ok(conflict.map(|with| format!("the conflict with {with}")))
+}
+
+/// The checks of the step that failed on a commit without any change beside it,
+/// the newest first.
+fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
+    let launches = recorded(&dir.join(CHECKS))?;
+    let failed = launches.into_iter().rev().filter_map(|launch| {
+        let CheckState::Ended(record) = launch.state else {
+            return None;
+        };
+        let start = record.start;
+        let counts = start.subject.is_some() && is_full_sha(&start.head);
+        let failed = matches!(
+            record.verdict,
+            CheckVerdict::Failed | CheckVerdict::Contradictory
+        );
+        let words = start.command.join(" ");
+        (failed && counts).then(|| Failed {
+            of: None,
+            head: start.head,
+            said: format!("the failed check `{words}`"),
+            names: vec![words],
+        })
+    });
+    Ok(failed.collect())
+}
+
+/// Refuse a last repair of what larch didn't see fail, before it goes on record.
+/// `clone` has every commit of the PRs, which stood at `before` and are at `now`.
+///
+/// # Errors
+/// Says what isn't on record, and what can't be read.
+pub fn hold_to_failure(
+    dir: &Path,
+    clone: &Path,
+    causes: &[Cause],
+    (before, now): (&[Revision], &[Revision]),
+) -> Result<(), String> {
+    let failures = failed(dir)?;
+    in_git(|| {
+        for cause in causes {
+            let (mut seen, mut gone) = (false, Vec::new());
+            for to in now {
+                let Some(from) = before.iter().find(|it| it.of == to.of) else {
+                    continue;
+                };
+                let commits = Clone {
+                    git: LocalGit::open(clone)?,
+                    dir: clone.to_path_buf(),
+                    target: to.base.to_string(),
+                    bare: None,
+                };
+                seen = seen || failed_before(&failures, (&commits, from), cause, &mut gone)?;
+            }
+            if !seen {
+                return Err(format!(
+                    "{}: after the last round only what failed there is repaired",
+                    unseen(cause, &gone)
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A block goes to the step's owner: its next request names a file with the
+/// reason.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn owe(run: &Run, step: &str, head: &str, why: &str) -> Result<(), String> {
+    let dir = run.step_dir(step)?;
+    let text = format!("# Why {step} can't land\n\nno review of {head}: {why}\n");
+    let file = dir.join(format!(
+        "not-accounted-{}.md",
+        &Digest::of(&text).as_str()[..12]
+    ));
+    write_atomic(&file, &text)?;
+    let due = Due {
+        head: is_full_sha(head).then(|| head.to_owned()),
+        ..Due::new(Owed::Repair, vec![file.display().to_string()])
+    };
+    one_owner::owe(&dir, &due)
+}
+
+/// Opens the commits of a PR.
+pub(super) type OpenCommits =
+    Arc<dyn Fn(&ObjectSource) -> Result<Box<dyn Commits>, String> + Send + Sync>;
+
+/// The commits of the PR that `source` is of, fetched from its project.
+pub(super) fn fetched(source: &ObjectSource) -> Result<Box<dyn Commits>, String> {
+    let bare = Bare::fetch(source)?;
+    Ok(Box::new(Clone {
+        git: LocalGit::open(bare.dir())?,
+        dir: bare.dir().to_path_buf(),
+        target: bare.target(source)?,
+        bare: Some(bare),
+    }))
+}
+
+#[cfg(not(test))]
+fn opener() -> OpenCommits {
+    Arc::new(fetched)
+}
+
+#[cfg(test)]
+fn opener() -> OpenCommits {
+    TEST_COMMITS.with_borrow(|own| own.clone().unwrap_or_else(|| Arc::new(fetched)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's PRs have for commits.
+    pub(super) static TEST_COMMITS: std::cell::RefCell<Option<OpenCommits>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`Commits`] in a clone: the owner's, or a bare one that fetches a commit it
+/// doesn't hold.
+struct Clone {
+    git: LocalGit,
+    dir: PathBuf,
+    target: String,
+    bare: Option<Bare>,
+}
+
+impl Clone {
+    fn need(&self, commit: &str) -> Result<(), String> {
+        match &self.bare {
+            Some(bare) if bare.read(commit).is_none() => Err(format!("{commit} can't be read")),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Commits for Clone {
+    fn touched(&self, before: &Revision, now: &Revision) -> Result<Option<Touched>, String> {
+        for it in [before, now] {
+            self.need(it.head.as_str())?;
+            self.need(it.base.as_str())?;
+        }
+        let runner = programs::programs();
+        let clone = ReviewClone::new(&self.dir, &runner);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        runtime.block_on(touched(&clone, before, now))
+    }
+
+    fn holds(&self, commit: &str) -> bool {
+        if let Some(bare) = &self.bare {
+            return bare.read(commit).is_some();
+        }
+        let runner = programs::programs();
+        let own = ReviewClone::new(&self.dir, &runner).repository();
+        let commit = GitRevision::new(format!("{commit}^{{commit}}"));
+        own.is_ok_and(|own| own.resolve_revision(&commit).is_ok())
+    }
+
+    fn revision(&self, pr: &str, head: &str) -> Result<Revision, String> {
+        self.need(head)?;
+        Ok(Revision {
+            of: pr.to_owned(),
+            base: Commit::new(&self.git.merge_base(&self.target, head)?)?,
+            head: Commit::new(head)?,
+        })
+    }
+
+    fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String> {
+        self.need(base)?;
+        self.need(head)?;
+        if !self.git.is_ancestor(base, head)? {
+            return Ok(false);
+        }
+        if self.git.is_ancestor(base, &self.target)? {
+            return Ok(true);
+        }
+        for other in others {
+            self.need(other)?;
+            if self.git.is_ancestor(base, other)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn same(&self, before: &str, head: &str) -> Result<bool, String> {
+        self.need(before)?;
+        self.need(head)?;
+        Ok(same::judge(&self.git, &self.target, before, head)? == same::Verdict::Same)
+    }
+
+    fn conflict(&self, head: &str, with: Option<&str>) -> Result<Option<String>, String> {
+        self.need(head)?;
+        let with = with.unwrap_or(&self.target);
+        self.need(with)?;
+        if !self.git.is_ancestor(with, &self.target)? {
+            return Ok(None);
+        }
+        Ok((self.git.replay(head, with)?.is_none()).then(|| with.to_owned()))
+    }
+}

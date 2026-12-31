@@ -10,6 +10,7 @@ mod found_v2_tests {
         checkpoint::{check_waiting, sync_children},
         steps,
     };
+    use crate::launcher_support::unread_stays;
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
         scheduler,
@@ -83,6 +84,22 @@ mod found_v2_tests {
 
     fn found_text(world: &World) -> String {
         world.run.read("found.tsv")
+    }
+
+    /// #9945: what was found before is not forgotten, and nothing is filed.
+    #[test]
+    fn an_unread_list_of_the_found_refuses_a_filing() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind);
+        lines(found(&args(&world, kind, "A leak")));
+        let filed = world.forge.state().issues.len();
+        let another = args(&world, kind, "Another");
+        for refused in unread_stays(&world.run.dir.join("found.tsv"), || found(&another)) {
+            assert!(refused.expect_err("refused").contains("found.tsv"));
+        }
+        assert_eq!(world.forge.state().issues.len(), filed);
+        lines(found(&another));
+        assert_eq!(world.run.found().expect("found").len(), 2);
     }
 
     /// Acceptance 1: labels, blockers, a merge order, and the found row.

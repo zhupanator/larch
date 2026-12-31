@@ -21,7 +21,7 @@ use super::{
         LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, run_root_dirs, session_of,
         started_in,
     },
-    locks::lock_dir,
+    locks::{lock_dir, older_locks},
     read_file, real_dir,
     round_files::CARRIED,
     steps, write_atomic,
@@ -399,8 +399,8 @@ fn loop_of(run: &Run) -> Result<String, String> {
 
 /// Where the records are, made by neither the caller nor the run: beside the
 /// machine-wide locks.
-fn records(root: &str) -> Result<PathBuf, String> {
-    Ok(lock_dir(&Run::settings()?, Path::new(root)).join("handles"))
+fn records() -> Result<PathBuf, String> {
+    Ok(lock_dir(&Run::settings()?)?.join("handles"))
 }
 
 /// Make the handle of `holder` in `run`, for `step` unless it is a session's.
@@ -422,7 +422,7 @@ pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<Stri
         installation: installation_of(run)?,
         root,
     };
-    let dir = records(&record.root)?;
+    let dir = records()?;
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let name = record.name();
     write_atomic(&dir.join(&name), &record.text())?;
@@ -450,10 +450,14 @@ fn find(name: &str) -> Result<Record, String> {
     if !in_form(name) {
         return Err(refused("it has not the form of one"));
     }
-    let path = records(&plugin_root()?)?.join(name);
-    if !path.is_file() {
-        return Err(refused("unknown: no agent on this machine was given it"));
-    }
+    let made = records()?.join(name);
+    // One an older larch made says which installation to call.
+    let older = older_locks(&Run::settings()?).map(|dir| dir.join("handles").join(name));
+    let path = [Some(made), older]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .ok_or_else(|| refused("unknown: no agent on this machine was given it"))?;
     let record = Record::read(&path)
         .filter(|record| record.name() == name)
         .ok_or_else(|| refused("its record is damaged"))?;

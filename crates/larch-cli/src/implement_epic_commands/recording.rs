@@ -47,6 +47,7 @@ use larch_core::implement_epic::{
     holder,
     identity::step_prs,
     ops::{Effect, RunLists},
+    read_optional_file,
     reviewed::Verdict as Gate,
     table::{StateTable, Step, StepKind, StepState, one_line},
     timeline::is_full_sha,
@@ -176,6 +177,13 @@ enum Stop {
     Failed(String),
 }
 
+impl Stop {
+    fn why(self) -> String {
+        let (Self::Refused(why) | Self::Failed(why)) = self;
+        why
+    }
+}
+
 /// `record --step <step>` under protocol 2.
 ///
 /// # Errors
@@ -239,13 +247,24 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         return Ok(Outcome::ok(lines));
     }
     write_atomic(&dir.join(UNSTOPPED), "")?;
-    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest, &fixers).map_err(|why| {
+    let recorded = if let Err(why) = records_read(run, step, dir, &bytes) {
+        // No refusal of the hand-back, which is recorded once they can be read.
         beside.extend(fixers);
-        match super::carrying::keep_refused(&file, &digest) {
-            Ok(()) => why,
-            Err(also) => format!("{why}; {also}"),
-        }
-    });
+        Err(why)
+    } else {
+        let anew = record_anew(run, step, dir, bytes.clone(), &resolved, &digest, &fixers);
+        anew.map_err(|why| {
+            beside.extend(fixers);
+            // One that became unreadable meanwhile refuses no hand-back.
+            if records_read(run, step, dir, &bytes).is_err() {
+                return why;
+            }
+            match super::carrying::keep_refused(&file, &digest) {
+                Ok(()) => why,
+                Err(also) => format!("{why}; {also}"),
+            }
+        })
+    };
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
     let stopped = stop_left(run, dir, &dirs);
@@ -257,6 +276,19 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         }
         (Err(why), Err(also)) => Err(format!("{why}; {also}")),
     }
+}
+
+/// Whether what the record of the hand-back `bytes` writes back can be read.
+///
+/// # Errors
+/// Names the file that can't.
+fn records_read(run: &Run, step: &str, dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    run.read_table("state.tsv")?;
+    run.lists()?;
+    if left_in(bytes, step).is_some() {
+        read_optional_file(&dir.join(LEFT_TSV))?;
+    }
+    Ok(())
 }
 
 /// A record's `outcome` with the lines of the stop after it. When that stop
@@ -576,6 +608,12 @@ fn landed_left(handback: &OwnerHandbackV2) -> Option<&str> {
     .flatten()
 }
 
+/// What the hand-back of `bytes` leaves, as [`landed_left`] says.
+fn left_in(bytes: &[u8], step: &str) -> Option<String> {
+    let handback = parse_owner_v2(std::str::from_utf8(bytes).ok()?, step).ok()?;
+    landed_left(&handback).map(str::to_owned)
+}
+
 /// On a replay, the `remainder add` line again while nothing holds the rest
 /// of the step's issue, recording first the next free name when another
 /// issue's step has taken the recorded one.
@@ -585,17 +623,21 @@ fn replay_remainder(
     dir: &Path,
     bytes: &[u8],
 ) -> Result<Vec<String>, String> {
-    let Some(handback) = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| parse_owner_v2(text, step).ok())
-    else {
+    let Some(left) = left_in(bytes, step) else {
         return Ok(Vec::new());
     };
-    let Some(left) = landed_left(&handback) else {
-        return Ok(Vec::new());
-    };
+    let left = left.as_str();
     let path = dir.join(LEFT_TSV);
-    let tsv = fs::read_to_string(&path).unwrap_or_default();
+    let tsv = match read_optional_file(&path) {
+        Ok(tsv) => tsv,
+        // Who holds the rest is not known, and it must not be forgotten.
+        Err(why) => {
+            return Ok(vec![format!(
+                "remainder {step}: unread {why}: repair that file and record again, or see that a step holds what is left: {}",
+                left.split_whitespace().collect::<Vec<_>>().join(" ")
+            )]);
+        }
+    };
     let Some((line, new)) = remainder::replay(&run.table()?, step, left, &tsv)? else {
         return Ok(Vec::new());
     };
@@ -710,7 +752,7 @@ impl Walk<'_> {
                 if let Some(line) = self.gate(forge, at).await? {
                     return Err(Stop::Refused(line));
                 }
-                self.tried(at + 1).map(drop).map_err(Stop::Refused)
+                self.tried(at + 1).map(drop)
             }
             Move::LogWhy(why) => {
                 self.closing_effect(at)?;
@@ -761,17 +803,17 @@ impl Walk<'_> {
                 self.lines.extend(effect.kept);
                 Ok(())
             }
-            _ => self.tried(at + 1).map(drop).map_err(Stop::Refused),
+            _ => self.tried(at + 1).map(drop),
         }
     }
 
     /// The state as it is now, with the first `count` moves made in it and
-    /// nothing saved.
-    fn tried(&self, count: usize) -> Result<(StateTable, RunLists), String> {
-        let mut table = self.run.table()?;
-        let mut lists = self.run.lists();
+    /// nothing saved. A state that can't be read refuses no hand-back.
+    fn tried(&self, count: usize) -> Result<(StateTable, RunLists), Stop> {
+        let mut table = self.run.table().map_err(Stop::Failed)?;
+        let mut lists = self.run.lists().map_err(Stop::Failed)?;
         for next in &self.moves[..count] {
-            recording::make(&mut table, &mut lists, &self.handback, next)?;
+            recording::make(&mut table, &mut lists, &self.handback, next).map_err(Stop::Refused)?;
         }
         Ok((table, lists))
     }
@@ -785,7 +827,7 @@ impl Walk<'_> {
             .iter()
             .position(|next| *next == Move::Agreed)
             .unwrap_or(at);
-        let (table, lists) = self.tried(made)?;
+        let (table, lists) = self.tried(made).map_err(Stop::why)?;
         self.run.save_recorded(&table, &self.handback.owner.step)?;
         self.run.save_lists(&lists)
     }
@@ -796,7 +838,7 @@ impl Walk<'_> {
     /// step holding carried round files has them fetched from its PRs first.
     async fn gate(&self, forge: Option<&dyn RunForge>, at: usize) -> Result<Option<String>, Stop> {
         let step = &self.handback.owner.step;
-        let (table, _) = self.tried(at).map_err(Stop::Refused)?;
+        let (table, _) = self.tried(at)?;
         let Some(row) = table.get(step).filter(|row| row.state == StepState::Review) else {
             return Ok(None);
         };
@@ -833,12 +875,13 @@ impl Walk<'_> {
     fn save(&self, lock: &StateLock) -> Result<Vec<String>, Stop> {
         let name = &self.handback.owner.step;
         let refused = Stop::Refused;
-        let (mut table, mut lists) = self.tried(self.moves.len()).map_err(refused)?;
+        let (mut table, mut lists) = self.tried(self.moves.len())?;
         let mut lines =
             recording::finish(&mut table, &mut lists, &self.handback).map_err(refused)?;
         if let Some(text) = landed_left(&self.handback) {
             let path = self.dir.join(LEFT_TSV);
-            let tsv = fs::read_to_string(&path).unwrap_or_default();
+            // The state may be saved already: a failed read ends no recording.
+            let tsv = read_optional_file(&path).map_err(Stop::Failed)?;
             let kept = unfinished::own(self.run, name).map_err(Stop::Failed)?;
             let chosen = kept.as_ref().map_or(&[][..], |kept| &kept.rest);
             let (line, chosen) = if chosen.is_empty() {
@@ -892,7 +935,7 @@ impl Walk<'_> {
     /// Check the closing move of an `already-done` before any forge call,
     /// from the state as it is now with the moves before `at` made.
     fn closing_effect(&mut self, at: usize) -> Result<(), Stop> {
-        let (table, lists) = self.tried(at).map_err(Stop::Refused)?;
+        let (table, lists) = self.tried(at)?;
         self.effect =
             Some(recording::closing_effect(&table, &lists, &self.handback).map_err(Stop::Refused)?);
         Ok(())

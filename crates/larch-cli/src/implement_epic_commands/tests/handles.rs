@@ -10,6 +10,7 @@ mod handle_tests {
         dispatch,
         handles::{Holder, expand, make, shown},
         ledger::{LEDGER, RUN_TSV, render_pairs},
+        locks::{lock_dir, older_locks},
         round_files::CARRIED,
         steps,
     };
@@ -507,6 +508,18 @@ mod handle_tests {
         refused(&world, &handle, &format!("of the installation at {own}"));
         set_test_var("CLAUDE_PLUGIN_ROOT", &own);
         put(&["context", "--handle", &handle]).expect("its own");
+
+        // One that an older larch made where it kept its locks (#9945).
+        let settings = Run::settings().expect("settings");
+        let new = lock_dir(&settings).expect("locks").join("handles");
+        let temporary = world.scratch().join("temporary");
+        set_test_var("TMPDIR", &temporary.display().to_string());
+        let older = older_locks(&settings).expect("a place");
+        fs::create_dir_all(&older).expect("older");
+        fs::rename(&new, older.join("handles")).expect("moved");
+        set_test_var("CLAUDE_PLUGIN_ROOT", &other.display().to_string());
+        refused(&world, &handle, &format!("of the installation at {own}"));
+        set_test_var("CLAUDE_PLUGIN_ROOT", &own);
         world
             .run
             .write(INSTALLATION_FILE, "{\"moved\":1}\n")

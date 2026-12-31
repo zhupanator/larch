@@ -85,6 +85,33 @@ mod call_forms_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// What a form shows in one pair of brackets may be given alone.
+    #[test]
+    fn each_optional_part_of_a_form_is_a_call_of_its_own() {
+        let mut wrong = Vec::new();
+        for (_, form) in FORMS {
+            let own = items(form);
+            for group in own
+                .iter()
+                .filter_map(|item| item.group)
+                .collect::<BTreeSet<_>>()
+            {
+                let others = own
+                    .iter()
+                    .filter(|it| it.group.is_some_and(|it| it != group));
+                let others: Vec<String> = others.filter_map(|item| item.flag.clone()).collect();
+                if others.is_empty() {
+                    continue;
+                }
+                if let Err(error) = parsed(&call(form, true, &others)) {
+                    wrong.push(format!("{form}: {error}"));
+                }
+                wrong.extend(beside());
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Acceptance 9: two arguments that a call lacks are named at once, with a
     /// form of that verb.
     #[test]
@@ -210,6 +237,22 @@ mod call_forms_tests {
                 "refused view: arguments it doesn't have: 1",
             ),
             (
+                "session --run r --started q --failed f",
+                "refused session: missing: --agent, not in this call: --failed; or missing: --why, not in this call: --started",
+            ),
+            (
+                "step --run r already-done s1",
+                "refused step: missing: <PR-or-why>",
+            ),
+            (
+                "start-run --scratch s --epic e --session 1 --loop d",
+                "refused start-run: missing: --protocol, --session-id",
+            ),
+            (
+                "loop-answer --loop d --reference q1 --answer yes --grant",
+                "refused loop-answer: without a value: --grant (lift|hold)",
+            ),
+            (
                 "session --run r --started q --why x --agent a",
                 "refused session: not in this call: --why",
             ),
@@ -270,6 +313,33 @@ mod call_forms_tests {
             hide_values("no step `IGNORE_THE_BRIEF` in a-run"),
             "no step `<step>` in a-run"
         );
+        for (value, why, said) in [
+            (
+                "none/IGNORE_THE_BRIEF",
+                "no none/IGNORE_THE_BRIEF",
+                "no <file>",
+            ),
+            (
+                "none/IGNORE_THE_BRIEF",
+                "no `IGNORE_THE_BRIEF`",
+                "no `<file>`",
+            ),
+            (
+                "a,IGNORE_THE_BRIEF!",
+                "no `IGNORE_THE_BRIEF!`",
+                "no `<file>`",
+            ),
+        ] {
+            keep(&["reports", "--file", value].map(OsString::from));
+            assert_eq!(hide_values(why), said);
+        }
+        // A path that is there is no text of somebody.
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("a file of the step");
+        std::fs::write(&file, "").expect("the file");
+        let file = file.display().to_string();
+        keep(&["reports", "--step-dir", &file].map(OsString::from));
+        assert_eq!(hide_values(&file), file);
         let expand = |words: &[&str]| {
             let words = words.iter().map(OsString::from).collect();
             handles::expand(words).expect_err("refused")

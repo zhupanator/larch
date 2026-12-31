@@ -48,7 +48,7 @@ Each sub-agent's report is a file in `{{step_dir}}/reports/`: first `target: <na
 
 **The first agent** runs the skill to its final step, gathers after each sub-agent ends, and with `--wait` before the hand-back.
 
-**A finish agent** goes on from {{step_dir}} and the skill's run directory. It waits for the reports that are missing. The command keeps each `waiting` line in `{{step_dir}}/waits.log`. Once 48 of those name a target, about two hours, it records for it, with `--relayed`, a file of the lines `target: <name>` and `state: stopped: no report`, and puts `<name>: no report` under `stopped`.
+**A finish agent** goes on from {{step_dir}} and the skill's run directory. It waits for the missing reports, and keeps each `waiting` line in `{{step_dir}}/waits.log`. Once 48 of those name a target, about two hours, it records for it, with `--relayed`, a file of the lines `target: <name>` and `state: stopped: no report`, and puts `<name>: no report` under `stopped`.
 
 ## Hand-back
 

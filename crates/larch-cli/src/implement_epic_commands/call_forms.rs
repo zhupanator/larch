@@ -15,6 +15,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
+    path::Path,
 };
 
 #[derive(Args)]
@@ -137,6 +138,18 @@ pub(super) fn items(form: &str) -> Vec<Item> {
     items
 }
 
+/// `items`, each with its option, or its place among those without one.
+fn keyed(items: &[Item]) -> Vec<(String, &Item)> {
+    let mut place = 0;
+    let key = |item: &Item| {
+        item.flag.clone().unwrap_or_else(|| {
+            place += 1;
+            place.to_string()
+        })
+    };
+    items.iter().map(key).zip(items).collect()
+}
+
 /// What a call gave.
 #[derive(Default)]
 struct Given {
@@ -213,20 +226,21 @@ struct Fit {
     items: Vec<Item>,
     missing: Vec<String>,
     other: Vec<String>,
-    /// The arguments that take one of some words, and got none of them.
-    wrong: Vec<String>,
+    /// The arguments that take one of some words, and got none of them, by
+    /// their option or place, with their names.
+    wrong: BTreeMap<String, String>,
 }
 
 impl Fit {
     fn of(form: &'static str, given: &Given, all: &BTreeSet<String>) -> Self {
         let items = items(form);
-        let (mut missing, mut other, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut missing, mut other, mut wrong) = (Vec::new(), Vec::new(), BTreeMap::new());
         let begun = |group: usize| {
             let mut own = items.iter().filter(|item| item.group == Some(group));
             own.any(|item| item.flag.as_ref().is_some_and(|flag| given.has(flag)))
         };
         let mut places = given.places.iter();
-        for item in &items {
+        for (key, item) in keyed(&items) {
             let value = item.flag.as_ref().map_or_else(
                 || places.next().map(|value| Some(value.as_str())),
                 |flag| {
@@ -238,7 +252,7 @@ impl Fit {
             match value {
                 None if item.group.is_none_or(begun) => missing.push(item.name()),
                 Some(Some(value)) if !choices.is_empty() && !choices.contains(&value) => {
-                    wrong.push(item.name());
+                    wrong.insert(key, item.name());
                 }
                 _ => {}
             }
@@ -262,9 +276,8 @@ impl Fit {
 /// What is wrong with a call, by the names of its arguments.
 #[derive(Default)]
 struct Faults {
-    /// What it lacks, by each form that it can be of.
-    missing: Vec<Vec<String>>,
-    other: Vec<String>,
+    /// What it lacks and what it has too much, by each form that it can be of.
+    fits: Vec<(Vec<String>, Vec<String>)>,
     wrong: Vec<String>,
     empty: Vec<String>,
     twice: Vec<String>,
@@ -278,18 +291,36 @@ impl Faults {
     }
 
     fn said(&self) -> String {
-        let missing: Vec<String> = self.missing.iter().map(|names| names.join(", ")).collect();
+        let says = |what: &str, names: &str| match names {
+            "" => String::new(),
+            names => format!("{what}: {names}"),
+        };
+        let mut said = Vec::new();
+        let mut others = self.fits.iter().map(|(_, other)| other);
+        let first = others.next().map(|other| other.join(", "));
+        let other = first.unwrap_or_default();
+        if others.all(|names| names.join(", ") == other) {
+            let missing = self.fits.iter().map(|(missing, _)| missing.join(", "));
+            let missing: Vec<String> = missing.filter(|names| !names.is_empty()).collect();
+            said.push(says("missing", &missing.join("; or ")));
+            said.push(says("not in this call", &other));
+        } else {
+            // Each form keeps other arguments of the call.
+            let fits = self.fits.iter().map(|(missing, other)| {
+                let missing = says("missing", &missing.join(", "));
+                let other = says("not in this call", &other.join(", "));
+                let both = [missing, other].into_iter().filter(|text| !text.is_empty());
+                both.collect::<Vec<_>>().join(", ")
+            });
+            said.push(fits.collect::<Vec<_>>().join("; or "));
+        }
         let named = [
-            ("missing", missing.join("; or ")),
-            ("not in this call", self.other.join(", ")),
             ("without a value", self.empty.join(", ")),
             ("given twice", self.twice.join(", ")),
             ("with a value it doesn't take", self.wrong.join(", ")),
         ];
-        let named = named.into_iter().filter(|(_, names)| !names.is_empty());
-        let mut said: Vec<String> = named
-            .map(|(what, names)| format!("{what}: {names}"))
-            .collect();
+        said.extend(named.map(|(what, names)| says(what, &names)));
+        said.retain(|text| !text.is_empty());
         if self.unknown > 0 {
             said.push(format!("arguments it doesn't have: {}", self.unknown));
         }
@@ -397,14 +428,14 @@ fn candidates(verb: &str, given: &Given) -> Vec<Fit> {
         .map(|(used, form)| (*used, Fit::of(form, given, &all)))
         .collect();
     // A word that some form has picks its forms; one that none has is wrong.
-    let wrong: BTreeSet<String> = fits.iter().flat_map(|(_, fit)| fit.wrong.clone()).collect();
-    for name in &wrong {
-        let has = |fit: &Fit| fit.items.iter().any(|item| item.name() == *name);
-        if fits
-            .iter()
-            .any(|(_, fit)| has(fit) && !fit.wrong.contains(name))
-        {
-            fits.retain(|(_, fit)| !fit.wrong.contains(name));
+    let wrong = fits.iter().flat_map(|(_, fit)| fit.wrong.keys().cloned());
+    for key in wrong.collect::<BTreeSet<_>>() {
+        let takes = |fit: &Fit| {
+            let has = keyed(&fit.items).iter().any(|(own, _)| *own == key);
+            has && !fit.wrong.contains_key(&key)
+        };
+        if fits.iter().any(|(_, fit)| takes(fit)) {
+            fits.retain(|(_, fit)| !fit.wrong.contains_key(&key));
         }
     }
     let of_two = |(name, _): &(String, Option<String>)| all.contains(name) && !used.contains(name);
@@ -428,16 +459,17 @@ fn judged(verb: &str, words: &[String], command: &Command) -> Faults {
     let given = Given::read(words, command);
     let fits = candidates(verb, &given);
     if let Some(first) = fits.first() {
-        faults.missing = if undecided(&fits, &given) {
-            let of_all = |name: &&String| fits.iter().all(|fit| fit.missing.contains(name));
-            vec![first.missing.iter().filter(of_all).cloned().collect()]
+        faults.fits = if undecided(&fits, &given) {
+            let missing = |name: &&String| fits.iter().all(|fit| fit.missing.contains(name));
+            let other = |name: &&String| fits.iter().all(|fit| fit.other.contains(name));
+            let missing = first.missing.iter().filter(missing).cloned().collect();
+            vec![(missing, first.other.iter().filter(other).cloned().collect())]
         } else {
-            fits.iter().map(|fit| fit.missing.clone()).collect()
+            let both = |fit: &Fit| (fit.missing.clone(), fit.other.clone());
+            fits.iter().map(both).collect()
         };
-        faults.missing.retain(|names| !names.is_empty());
-        faults.missing.dedup();
-        faults.other.clone_from(&first.other);
-        faults.wrong.clone_from(&first.wrong);
+        faults.fits.dedup();
+        faults.wrong = first.wrong.values().cloned().collect();
         if !first.form.ends_with("...") {
             let places = first.items.iter().filter(|item| item.flag.is_none());
             faults.unknown = given.places.len().saturating_sub(places.count());
@@ -497,19 +529,25 @@ pub fn refusal(error: &clap::Error) -> Option<Vec<String>> {
         let words = named(error, ContextKind::ValidValue).join("|");
         let why = one_line(&hide_values(&why.unwrap_or(words)));
         for name in named(error, ContextKind::InvalidArg) {
-            if !faults.empty.contains(&name) && !faults.wrong.contains(&name) {
-                faults.wrong.push(format!("{name} ({why})"));
+            if why.is_empty() || faults.wrong.contains(&name) {
+                continue;
+            }
+            let told = format!("{name} ({why})");
+            match faults.empty.iter_mut().find(|empty| **empty == name) {
+                Some(empty) => *empty = told,
+                None => faults.wrong.push(told),
             }
         }
     }
     if !faults.any() {
         match kind {
             ErrorKind::MissingRequiredArgument => {
-                faults.missing = vec![named(error, ContextKind::InvalidArg)];
+                faults.fits = vec![(named(error, ContextKind::InvalidArg), Vec::new())];
             }
             ErrorKind::ArgumentConflict => {
-                faults.other = named(error, ContextKind::InvalidArg);
-                faults.other.extend(named(error, ContextKind::PriorArg));
+                let mut other = named(error, ContextKind::InvalidArg);
+                other.extend(named(error, ContextKind::PriorArg));
+                faults.fits = vec![(Vec::new(), other)];
             }
             _ => faults.unknown = 1,
         }
@@ -545,10 +583,9 @@ pub fn beside() -> Vec<String> {
             "--step" | "--dir" => handle == Some(true),
             _ => false,
         };
-        for names in &mut faults.missing {
-            names.retain(|name| !stood(name));
+        for (missing, _) in &mut faults.fits {
+            missing.retain(|name| !stood(name));
         }
-        faults.missing.retain(|names| !names.is_empty());
     }
     if faults.forms.is_empty() || !faults.any() {
         return Vec::new();
@@ -557,13 +594,14 @@ pub fn beside() -> Vec<String> {
 }
 
 /// Whether `value` may be a sentence of somebody: several words, also where
-/// `IGNORE_THE_BRIEF` joins them. The path of a file that is there is none.
+/// `IGNORE_THE_BRIEF!` joins them, in a part of a path too.
 fn is_text(value: &str) -> bool {
-    let is_word =
-        |word: &&str| !word.is_empty() && word.chars().all(|letter| letter.is_alphabetic());
-    let joined = value.split(['_', '-', '.', ':', '+']).filter(is_word);
-    value.contains(char::is_whitespace)
-        || (joined.count() > 2 && !std::path::Path::new(value).exists())
+    let is_word = |word: &&str| !word.is_empty() && word.chars().all(char::is_alphabetic);
+    let is_joined = |part: &str| {
+        let words = part.split(|letter: char| !letter.is_alphanumeric());
+        words.filter(is_word).count() > 2
+    };
+    value.contains(char::is_whitespace) || value.split('/').any(is_joined)
 }
 
 /// `why`, a verb's refusal, with a placeholder for each value of the call, or
@@ -578,7 +616,14 @@ pub(super) fn hide_values(why: &str) -> String {
             Some((name, value)) if name.starts_with("--") => (name, value),
             _ => (option, arg.as_str()),
         };
-        let parts = value.split([',', '=']);
+        if arg.starts_with("--") {
+            option = arg;
+        }
+        // A path that is there names what the refusal is about.
+        if Path::new(value).exists() {
+            continue;
+        }
+        let parts = value.split([',', '=', '/']);
         for text in std::iter::once(value).chain(parts).map(str::trim) {
             if is_text(text) {
                 let forms = [
@@ -588,9 +633,6 @@ pub(super) fn hide_values(why: &str) -> String {
                 ];
                 texts.extend(forms.map(|text| (name, text)));
             }
-        }
-        if arg.starts_with("--") {
-            option = arg;
         }
     }
     // The whole before its parts.

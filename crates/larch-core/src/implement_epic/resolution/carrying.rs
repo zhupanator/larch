@@ -5,7 +5,9 @@
 use super::{Event, Held, Operation, Series, State};
 use crate::{
     implement_epic::{
-        epic_check::{Confirmed, cause, landed_as, left_due, left_harms, note_left, told},
+        epic_check::{
+            Confirmed, cause, is_shown, landed_as, left_due, left_harms, note_left, told,
+        },
         epic_snapshot::Carried,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
@@ -17,7 +19,7 @@ use crate::{
         checked::Verdict,
         grouping::{Group, Grouping, Lines, Need, On},
         left::Cause,
-        localizing::{project_in, stays_in},
+        localizing::project_in,
         record::Record,
         remedies::{Choice, Note, Open, Plan, plans},
         repairs::{Due, Repairs},
@@ -277,8 +279,8 @@ impl Operation {
     }
 
     /// The title and the text of the issue outside the epic that tells `project` of
-    /// the harm of `of`. A reason that is private, or that names another of
-    /// `projects`, stays out of it.
+    /// the harm of `of`. A reason that is private stays out of it, and with several
+    /// `projects` each one: nobody gave it for one of them.
     ///
     /// # Errors
     /// No note for the project, and a text whose secrets can't be taken out.
@@ -302,9 +304,8 @@ impl Operation {
             text,
             "\n## Why it is left\n\nEvery choice was judged, in this order. Leaving it does less harm than what else can still be done.\n\n"
         );
-        let fits = |it: &str| {
-            stays_in("it", project, (&[it], &[]), projects).is_ok() && !is_private(it, [])
-        };
+        // They are in words for the whole epic, and nothing tells of which project.
+        let fits = |it: &str| projects.len() == 1 && !is_private(it, []);
         for (short, whole) in of.lines() {
             let told = if fits(&whole) { whole } else { short };
             let _ = writeln!(text, "- {}", one_line(&told));
@@ -364,6 +365,8 @@ pub struct Owing {
     pub criteria: Vec<(String, String)>,
     /// What the reviews of its children left.
     pub left: Vec<Carried>,
+    /// The PRs that other operations landed, each with its commits if they are known.
+    pub beside: Vec<String>,
 }
 
 impl Record for Owing {
@@ -448,6 +451,13 @@ impl Owing {
         for (number, (id, _)) in (1..).zip(&self.criteria) {
             let _ = writeln!(text, "- `{EXIT}-{number}`: {id}");
         }
+        if !self.beside.is_empty() {
+            let _ = writeln!(
+                text,
+                "\nThese PRs landed for other harms, and each has a check of its own: {}. Raise no defect that one of them alone brought. The history of each tree in `trees/` tells their changes apart.",
+                self.beside.join(", ")
+            );
+        }
         note_left(&self.left, &mut text);
         text
     }
@@ -514,7 +524,13 @@ impl Owing {
             harms.push((open, one.older));
         }
         for one in left_harms(&self.left, verdicts)? {
-            harms.push((found_late(&one, &self.prs, projects), false));
+            // Only what somebody saw go wrong is a harm of the change. A doubt is told of.
+            let mut own = (1..).zip(&self.left);
+            let is_shown = match own.find(|(_, it)| it.id == one.defect) {
+                Some((number, it)) => is_shown(it, number, verdicts)?,
+                None => false,
+            };
+            harms.push((found_late(&one, &self.prs, projects), !is_shown));
         }
         let (mut before, mut regressions, mut after) = (Vec::new(), Vec::new(), Vec::new());
         for (open, older) in harms {

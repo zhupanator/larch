@@ -565,10 +565,15 @@ impl Question<'_> {
         };
         for own in one.plans.iter().filter(|_| is_ordered) {
             for other in one.plans.iter().filter(|it| it.project != own.project) {
-                if is_below(own, other)
-                    && !is_below(other, own)
-                    && !waits_for(&one.plans, &own.project).contains(&*other.project)
-                {
+                if !is_below(own, other) {
+                    continue;
+                }
+                if is_below(other, own) {
+                    faults.push(format!(
+                        "`revert in {}` and that in {} were built on each other, so no order of the two works: leave one out, or judge `revert` as unavailable",
+                        own.project, other.project
+                    ));
+                } else if !waits_for(&one.plans, &own.project).contains(&*other.project) {
                     faults.push(format!(
                         "`revert in {}` takes back a PR on which one in {} was built, and needs a `needs:` line for that project",
                         own.project, other.project
@@ -599,6 +604,8 @@ fn waits_for<'a>(plans: &'a [Plan], project: &str) -> BTreeSet<&'a str> {
 fn needs(one: &Opinion, what: &str, faults: &mut Vec<String>) -> bool {
     let before = faults.len();
     for plan in &one.plans {
+        let own = format!("a project that {what} in {} needs", plan.project);
+        faults.extend(distinct(&own, plan.needs.iter().map(|(on, _)| on)).err());
         for (on, _) in &plan.needs {
             if !one.plans.iter().any(|it| it.project == *on) {
                 let on = quoted(on);

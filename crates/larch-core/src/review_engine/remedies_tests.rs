@@ -116,6 +116,9 @@ mod asked_tests {
         let taken = answer(&[Choice::Revert], false, &needs("acme/web")).expect("in order");
         let plan = &plans(std::slice::from_ref(&taken), Choice::Revert)[0];
         assert_eq!(plan.needs[0].0, "acme/web");
+        let twice = needs("acme/web: it reads it\nneeds: acme/web");
+        let why = answer(&[Choice::Revert], false, &twice).expect_err("twice");
+        assert!(why.contains("is named twice"), "{why}");
         for (on, expected) in [("acme/app", "needs itself"), ("acme/x", "doesn't change")] {
             let why = answer(&[Choice::Revert], false, &needs(on)).expect_err(on);
             assert!(why.contains(expected), "{why}");

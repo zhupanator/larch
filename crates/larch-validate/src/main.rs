@@ -15,6 +15,8 @@ mod fsevents;
 mod git;
 mod heavy;
 mod host;
+#[path = "../../larch-core/src/machine_room.rs"]
+mod machine_room;
 mod pins;
 mod publish;
 mod push;

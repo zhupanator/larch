@@ -89,13 +89,13 @@ Read the repository's instructions once for the checks they ask for, and write t
 ```
 
 - **`demanded.json`**: what they demand before a push, and every other check they name for a change like yours that CI doesn't run on your pull request. `rule` is the line in the target branch's file that holds the words. `read` names each file you read for it. No check: an empty list.
-- **`beside-ci.json`**: what they name and CI runs too. Start it when the push has returned, a long one with `--wait-s 0`. It holds back nothing. Exit 87, no room on this machine: leave it.
+- **`beside-ci.json`**: what they name and CI runs too. Start it when the push has returned, a long one with `--wait-s 0`. It holds back nothing. Exit 87, no room here: leave it.
 - **`demanded-merge.json`**: what is due only before the merge. Run it once, at the agreed head.
-- **`ci`** goes with a check that the instructions let a busy machine leave to CI, and only where you see that CI runs the same. Exit 88 then says that it was left there. It has not passed.
+- **`ci`** goes with a check that the instructions let a busy machine leave to CI, and only where you see that CI runs the same. Exit 88 then says that it was left there, not passed.
 - **For the push**: commit, run what `owed` calls `missing`, and push when it exits 0 or 7. Nothing that passed on a tree runs there again.
 - **Missing isn't passed.** A check that ran no test, was cut short or can't run is `missing`. Put it right, or name it and why in the account. `vouch` gives your word for one that ran where larch can't read the output: `<seen>` is what the output showed.
-- **Longer than 160 s**: the same command as a job, with `--long --timeout-s 7200`. It waits in line for its turn on this machine. Go on, or end your turn: the job goes on, and you are woken after it. Exit 87 says that it had no turn within the hour and nothing ran: start it again.
-- **A check beside CI fails**: repair it at once, and push it when CI's run has ended, with what that shows. Start `ci-wait --handle <handle> --pr <PR> --head <commit> --ended` as a job for that. What a quick check finds within seconds of the push you repair and push at once, where the new push ends the young run, but not after the review's last round.
+- **Longer than 160 s**: the same command as a job, with `--long --timeout-s 7200`. It waits for its turn here. Go on, or end your turn: you are woken after it. Exit 87, no turn within the hour: start it again.
+- **A check beside CI fails**: repair it at once, and push it when CI's run has ended, with what that shows: the job `ci-wait --handle <handle> --pr <PR> --head <commit> --ended`. If a quick check failed within seconds, push at once where that ends the run, not after the review's last round.
 
 ## Repairs
 

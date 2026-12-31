@@ -202,11 +202,11 @@ mod by_reviewer_tests {
                 .expect("there")
         });
         assert_eq!(restored, records);
-        let texts = Texts::of(&restored).expect("texts");
+        let texts = Texts::of(&restored, []).expect("texts");
         for (record, text) in records.iter().zip(["the wire", "the logs"]) {
             let name = record.reference(1).expect("reference");
             assert_eq!(name.finder, party("epic-data"));
-            assert_eq!(texts.resolve(&name).expect("there").1.text, text);
+            assert_eq!(texts.resolve(&name).expect("there").text, text);
         }
         let place = &records[0].call.place;
         let select = |text: &str| texts.select(place, &ShortId::parse(text).expect("id"));
@@ -248,13 +248,16 @@ mod by_reviewer_tests {
         };
 
         let whole = restored(&[&record, &reworded]);
-        let texts = Texts::of(whole.answers.values()).expect("texts");
-        let (of, finding) = texts.resolve(&name).expect("the original");
-        assert_eq!((of, finding), (&record, &record.findings[0]));
+        let texts = Texts::of(whole.answers.values(), []).expect("texts");
+        let source = texts.resolve(&name).expect("the original");
+        assert_eq!(
+            (source.text, source.revisions),
+            ("the logs", &record.revisions[..])
+        );
 
         for left in [&[][..], &[&reworded], &[&elsewhere]] {
             let left = restored(left);
-            let texts = Texts::of(left.answers.values()).expect("texts");
+            let texts = Texts::of(left.answers.values(), []).expect("texts");
             let why = texts.resolve(&name).expect_err("the original is gone");
             assert!(
                 why.contains("epic-data-1 of assignment logs") && why.contains("missing"),
@@ -263,7 +266,7 @@ mod by_reviewer_tests {
         }
 
         // Two answers in one place: the short id selects neither.
-        let texts = Texts::of([&record, &reworded]).expect("texts");
+        let texts = Texts::of([&record, &reworded], []).expect("texts");
         let short = ShortId::parse("epic-data-1").expect("id");
         (texts.select(&record.call.place, &short)).expect_err("two have it");
     }
@@ -415,8 +418,9 @@ mod by_reviewer_tests {
         let body = public.comment().expect("comment");
         let unit = Unit::Epic { cycle: 2 };
         let restored = restore("a/app#1", &unit, &[comment(1, "me", &body)], &["me"]);
-        let texts = Texts::of(restored.answers.values()).expect("texts");
+        let texts = Texts::of(restored.answers.values(), []).expect("texts");
         let name = public.reference(1).expect("reference");
-        assert_eq!(texts.resolve(&name), Ok((&public, &public.findings[0])));
+        let source = texts.resolve(&name).expect("there");
+        assert_eq!(source.text, public.findings[0].text);
     }
 }

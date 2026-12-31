@@ -39,8 +39,14 @@ pub struct Checks {
 
 /// Count `repairs`, their `checks` and the judged claims, in the order of the
 /// rounds.
-#[must_use]
-pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) -> Figures {
+///
+/// # Errors
+/// A check that [`Record::check`](super::record::Record::check) refuses.
+pub fn figures(
+    repairs: &[Repairs],
+    checks: &[Checked],
+    judged: &[Inventory],
+) -> Result<Figures, String> {
     let mut figures = Figures::default();
     for (due, answer) in repairs
         .iter()
@@ -81,16 +87,9 @@ pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) ->
             }
         }
         let of = figures.roles.entry(role.clone()).or_default();
-        of.regressions += (kept.iter())
-            .filter(|from| {
-                (&from.place, &from.finder, &from.assignment)
-                    == (
-                        &check.call.place,
-                        &check.call.reviewer,
-                        &check.call.assignment,
-                    )
-            })
-            .count();
+        for (number, _) in (1..).zip(&check.raised) {
+            of.regressions += usize::from(kept.contains(&check.reference(number)?));
+        }
     }
     for (role, of) in &mut figures.roles {
         let done = |((by, _), done): &(&(&Party, &ItemId), &bool)| *by == role && **done;
@@ -99,7 +98,7 @@ pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) ->
         let checked = rounds.iter().filter(|(by, _)| *by == role).count();
         of.additional_rounds = checked.saturating_sub(1);
     }
-    figures
+    Ok(figures)
 }
 
 /// The first finding of each defect that was taken up and is not older than

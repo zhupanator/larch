@@ -9,6 +9,7 @@
 
 use super::{
     call::{CallId, Duty},
+    checked::Checked,
     panel::{ROLES, Setup},
     record::{Record, read, write},
     subject::{Assignment, Digest, FindingRef, Party, Place, Revision, Unit, distinct, filled},
@@ -192,7 +193,7 @@ pub fn parse_marker(line: &str) -> Option<(Unit, AnswerFile)> {
 }
 
 /// What one answered search found. A check's is
-/// [`Checked`](super::checked::Checked).
+/// [`Checked`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
@@ -453,30 +454,56 @@ fn told(one: &FindingRef) -> String {
 /// finding", also when another answer has taken its place.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Texts<'a> {
-    found: BTreeMap<FindingRef, (&'a Findings, &'a Finding)>,
+    found: BTreeMap<FindingRef, Source<'a>>,
+}
+
+/// What a finding's reference leads to, in its finder's words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Source<'a> {
+    pub title: &'a str,
+    pub text: &'a str,
+    /// What the finder read.
+    pub revisions: &'a [Revision],
 }
 
 impl<'a> Texts<'a> {
-    /// Those of `records`.
+    /// Those of `searches` and those that `checks` of repairs raised.
     ///
     /// # Errors
     /// What [`Record::check`] refuses.
-    pub fn of(records: impl IntoIterator<Item = &'a Findings>) -> Result<Self, String> {
+    pub fn of(
+        searches: impl IntoIterator<Item = &'a Findings>,
+        checks: impl IntoIterator<Item = &'a Checked>,
+    ) -> Result<Self, String> {
         let mut found = BTreeMap::new();
-        for record in records {
+        for record in searches {
             for one in &record.findings {
-                found.insert(record.reference(one.number)?, (record, one));
+                let source = Source {
+                    title: &one.title,
+                    text: &one.text,
+                    revisions: &record.revisions,
+                };
+                found.insert(record.reference(one.number)?, source);
+            }
+        }
+        for record in checks {
+            for (number, one) in (1..).zip(&record.raised) {
+                let source = Source {
+                    title: &one.title,
+                    text: &one.text,
+                    revisions: &record.revisions,
+                };
+                found.insert(record.reference(number)?, source);
             }
         }
         Ok(Self { found })
     }
 
-    /// The finding that `name` refers to, and the record that holds it with the
-    /// revisions read.
+    /// What `name` refers to.
     ///
     /// # Errors
     /// Names a reference whose finding is not here.
-    pub fn resolve(&self, name: &FindingRef) -> Result<(&'a Findings, &'a Finding), String> {
+    pub fn resolve(&self, name: &FindingRef) -> Result<Source<'a>, String> {
         (self.found.get(name).copied())
             .ok_or_else(|| format!("{} is referred to and missing", told(name)))
     }

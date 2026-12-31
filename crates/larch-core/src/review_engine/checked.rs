@@ -106,26 +106,33 @@ impl Checked {
         repairs.due.iter().filter(open).cloned().collect()
     }
 
+    /// The full reference of its new claim `number`, counted from 1.
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses: such a check is not referred to.
+    pub fn reference(&self, number: u32) -> Result<FindingRef, String> {
+        Ok(FindingRef {
+            place: self.call.place.clone(),
+            finder: self.call.reviewer.clone(),
+            assignment: self.call.assignment.clone(),
+            number,
+            record: Digest::of(&write(self)?),
+        })
+    }
+
     /// Its new claims as the judge gets them, undecided. The same check always
     /// gives the same inventory, so they are judged once.
     ///
     /// # Errors
-    /// What [`Record::check`] refuses: such a check is not referred to.
+    /// What [`Record::check`] refuses.
     pub fn inventory(&self) -> Result<Inventory, String> {
-        let record = Digest::of(&write(self)?);
-        let claims = (1..).zip(&self.raised).filter_map(|(number, raised)| {
-            Some(Claim {
-                id: ClaimId::new(&format!("B{number:03}")).ok()?,
+        let claims = (1..).zip(&self.raised).map(|(number, raised)| {
+            Ok(Claim {
+                id: ClaimId::new(&format!("B{number:03}"))?,
                 title: raised.title.clone(),
                 at: raised.at.clone(),
                 texts: vec![raised.text.clone()],
-                from: vec![FindingRef {
-                    place: self.call.place.clone(),
-                    finder: self.call.reviewer.clone(),
-                    assignment: self.call.assignment.clone(),
-                    number,
-                    record: record.clone(),
-                }],
+                from: vec![self.reference(number)?],
                 older: raised.older.clone(),
             })
         });
@@ -134,7 +141,7 @@ impl Checked {
             revisions: self.revisions.clone(),
             answered: vec![self.call.clone()],
             coverage: Vec::new(),
-            claims: claims.collect(),
+            claims: claims.collect::<Result<_, String>>()?,
             sorting: Sorting::Pending,
         })
     }

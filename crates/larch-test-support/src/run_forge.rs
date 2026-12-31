@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     approvals::{
         self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
     },
+    blockers::Link,
     ci::{self, ChangedFile, Check, HeadPipeline},
     ci_absence::{Evidence, Expected, Unshown},
     first_parents::FirstParents,
@@ -67,6 +68,8 @@ pub struct FakeIssue {
     pub closer: Option<Closer>,
     /// The epic this issue is a child of.
     pub parent: Option<String>,
+    /// The issues that block this one on the forge.
+    pub blocked_by: Vec<String>,
     /// The author; `None` for a deleted account.
     pub author: Option<Account>,
     /// Every edit of the body, oldest first; `None` is an edit by an account
@@ -1537,6 +1540,26 @@ impl RunForge for FakeRunForge {
             .filter(|(_, issue)| issue.parent.as_deref() == Some(epic))
             .map(|(reference, issue)| Self::issue_view(reference, issue))
             .collect()))
+    }
+
+    fn epic_links<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Link>> {
+        if let Err(failure) = self.check("epic_links") {
+            return boxed(Err(failure));
+        }
+        let state = self.state();
+        let mut links = Vec::new();
+        for (reference, issue) in &state.issues {
+            if !issue.open || issue.parent.as_deref() != Some(epic) {
+                continue;
+            }
+            links.extend(issue.blocked_by.iter().map(|blocker| Link {
+                issue: reference.clone(),
+                blocker: blocker.clone(),
+                open: state.issues.get(blocker).is_some_and(|issue| issue.open),
+            }));
+        }
+        drop(state);
+        boxed(Ok(links))
     }
 
     fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)> {

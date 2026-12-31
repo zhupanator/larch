@@ -52,6 +52,7 @@ pub use candidates::{
 };
 pub use epic::lift_removal as epic_lift_removal;
 pub use epic::parts as epic_parts;
+pub use epic::reasons as epic_reasons;
 pub use epic::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE,
     BLOCKED_LEAF_HOLDS_MARKER, CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue,

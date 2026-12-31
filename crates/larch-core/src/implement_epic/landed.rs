@@ -1398,9 +1398,10 @@ pub fn check_start(
             step.name
         ));
     }
+    // A `merge_after` holds the merge, never the start.
     let waits = |name: &str| {
-        let items = step.blocked_by.iter().chain(&step.merge_after);
-        items.into_iter().any(|item| reference_step(item).0 == name)
+        let mut items = step.blocked_by.iter();
+        items.any(|item| reference_step(item).0 == name)
     };
     match owed(table, landed)
         .into_iter()

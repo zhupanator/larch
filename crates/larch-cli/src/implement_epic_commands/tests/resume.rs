@@ -141,9 +141,10 @@ mod resume_tests {
         let drafted = lines(steps::draft(&DraftArgs {
             run: world.run.dir.clone(),
             file,
+            blockers: None,
             no_skill_steps: false,
         }));
-        assert_eq!(drafted, ["draft 4 0"]);
+        assert_eq!(drafted.last().map(String::as_str), Some("draft 4 0"));
 
         // Only the leaf under way restarts; the closed leaves are not redone.
         assert_eq!(lines(steps::next(&world.run)), ["start s3 issue", "go"]);

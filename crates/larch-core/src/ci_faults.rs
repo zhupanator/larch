@@ -257,6 +257,11 @@ static CHECKOUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"/home/runner/work/
 static PLACE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"^([\w@.+-][\w@.+/-]*[./][\w@.+/-]+|Makefile|Dockerfile):(\d+(?::\d+)?):? (\S.*)$")
 });
+/// What Python and pytest write after a place in a traceback or before a warning. It tells
+/// where something passed, not what is wrong there.
+static TRACEBACK: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:in \S.*|(?:\w+\.)*\w*(?:Error|Exception|Warning|Failed|Interrupt|Exit)(?::.*)?)$")
+});
 static LARCH_VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^larch \d+\.\d+\.\d+$"));
 static HOOK_ROW: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(\S.*?)\.{3,}(?:\(.*\))?(Passed|Failed|Skipped)$"));
@@ -659,7 +664,8 @@ fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
             return unnamed.contains(index);
         }
         let of_others = |found: Captures<'_>| OUTCOME.is_match(&found[3]);
-        ERROR_LIKE.is_match(line) && !DIAGNOSTIC.captures(line).is_some_and(of_others)
+        traceback(line).is_some_and(|words| !words.contains("Warning"))
+            || ERROR_LIKE.is_match(line) && !DIAGNOSTIC.captures(line).is_some_and(of_others)
     });
     missed.map(|(_, line)| line).collect()
 }
@@ -1285,9 +1291,19 @@ fn shellcheck(output: &mut Output<'_>) {
     }
 }
 
+/// What a line of a Python traceback, or a warning of Python, says after its place.
+fn traceback(line: &str) -> Option<&str> {
+    let row = PLACE.captures(line)?;
+    let words = row.get(3)?.as_str();
+    (row[1].ends_with(".py") && TRACEBACK.is_match(words)).then_some(words)
+}
+
 /// The fault of a row `path:line: message`.
 fn placed(kind: FaultKind, name: &str, line: &str) -> Option<Fault> {
     let row = PLACE.captures(line)?;
+    if traceback(line).is_some() {
+        return None;
+    }
     let place = format!("{}:{}", &row[1], &row[2]);
     Some(fault(kind, name, &place, &row[3]))
 }

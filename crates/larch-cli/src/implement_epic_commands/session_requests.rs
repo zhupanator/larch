@@ -4,6 +4,7 @@
 
 use super::{
     Run,
+    answering::{Answers, answers},
     binding::Pace,
     ledger::{RUN_TSV, read_pairs},
     recovering,
@@ -225,6 +226,14 @@ pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, Str
         .is_some_and(|(written, given)| written >= given);
     if !own {
         return Ok(Back::Nothing);
+    }
+    // Written meanwhile by an agent that this request replaced, or changed
+    // after it was recorded.
+    let text = read_optional_text(&dir.join(&request.expects))?.unwrap_or_default();
+    match answers(run, dir, &text) {
+        Ok(Answers::Late(_)) => return Ok(Back::Nothing),
+        Ok(Answers::Again | Answers::Changed(_)) => return Ok(Back::Read),
+        Ok(Answers::Open) | Err(_) => {}
     }
     Ok(if super::carrying::was_refused(run, &request.step)? {
         Back::Refused

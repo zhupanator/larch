@@ -2,7 +2,7 @@
 //! command alone on both fake forges: each action is answered as the host would
 //! answer it, and what an agent does meanwhile is played by the test.
 #[cfg(test)]
-mod session_command_tests {
+pub(in crate::implement_epic_commands) mod session_command_tests {
     use super::super::{
         left_jobs::left_jobs_tests::{Left, leave},
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -36,7 +36,8 @@ mod session_command_tests {
         rc::Rc,
     };
 
-    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    pub(in crate::implement_epic_commands) const KINDS: [ForgeKind; 2] =
+        [ForgeKind::GitHub, ForgeKind::GitLab];
 
     #[derive(Parser)]
     struct Line {
@@ -70,9 +71,9 @@ mod session_command_tests {
     }
 
     /// The host of a session: it makes the calls that the command asks for.
-    struct Host {
-        looped: Loop,
-        run: Run,
+    pub(in crate::implement_epic_commands) struct Host {
+        pub looped: Loop,
+        pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
         settings: Settings,
         /// The actions given, as `<kind> <name>`.
@@ -98,7 +99,7 @@ mod session_command_tests {
 
     impl Host {
         /// A host whose first session has `steps`, each with its blockers.
-        fn new(kind: ForgeKind, steps: &[(&str, &str)]) -> Self {
+        pub fn new(kind: ForgeKind, steps: &[(&str, &str)]) -> Self {
             Self::limited(kind, steps, None)
         }
 
@@ -153,7 +154,7 @@ mod session_command_tests {
             }
         }
 
-        fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
+        pub fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
@@ -183,7 +184,7 @@ mod session_command_tests {
         }
 
         /// The run past its first checkpoint.
-        fn begun(self) -> Self {
+        pub fn begun(self) -> Self {
             assert_eq!(self.next(), "record checkpoint");
             verb(&["checkpoint", "--run", &self.dir()]).expect("checkpoint");
             self
@@ -282,11 +283,20 @@ mod session_command_tests {
         }
 
         fn hand_back(&self, step: &str, verdict: &str, next: &str, pr: Option<(&str, &str)>) {
-            let (pr, head) = pr.unwrap_or(("-", "-"));
-            let done_by = if verdict == "already-done" { "x" } else { "-" };
-            let text = format!(
-                "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: {done_by}\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n"
-            );
+            let requests = requests_of(&self.step_dir(step)).expect("requests");
+            let request = requests.last().expect("a request").name();
+            let mut text =
+                format!("handback: 3\nrequest: {request}\nstep: {step}\nverdict: {verdict}\n");
+            if let Some((pr, head)) = pr {
+                text += &format!("mr: {pr}\nhead: {head}\n");
+            }
+            if verdict == "already-done" {
+                text += "done_by: x\n";
+            }
+            if next != "-" {
+                text += &format!("next: {next}\n");
+            }
+            text += "end: handback\n";
             fs::write(self.step_dir(step).join("handback.md"), text).expect("handback");
         }
 
@@ -308,7 +318,7 @@ mod session_command_tests {
         }
 
         /// The step ends as the landing would leave it.
-        fn finish(&self, step: &str) {
+        pub fn finish(&self, step: &str) {
             let mut table = self.run.table().expect("table");
             table.get_mut(step).expect("step").state = StepState::Done;
             self.run.save_table(&table).expect("table");

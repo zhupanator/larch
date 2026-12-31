@@ -13,7 +13,7 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
-    progress,
+    progress, revision,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -175,6 +175,7 @@ fn start_run_with(
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, &transcript, &body)?;
+        revision::bind(&run, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
         let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
         super::landed::begin(&run, loaded.as_ref(), earlier)?;
@@ -1445,6 +1446,7 @@ async fn write_tries(
         guard(forge, epic, &before, key, started).await?;
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
+        revision::check(run, &unfolded)?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
@@ -1459,6 +1461,7 @@ async fn write_tries(
             fold: plan.fold,
         };
         publishing(run, &settles, [&body, &composed])?;
+        revision::writing(run, &composed)?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
@@ -1504,6 +1507,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
         run.write("epic.md", body)?;
     }
     run.note_saved(body)?;
+    revision::bind(run, body)?;
     run.write(
         "checkpointed",
         &format!("{}\n", larch_core::implement_epic::utc_now()),

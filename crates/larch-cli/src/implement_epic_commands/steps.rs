@@ -5,6 +5,7 @@ use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
     LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    answering::{Answers, answers},
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
@@ -2058,6 +2059,9 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let file = dir.join("handback.md");
     let text = read_file(&file)?;
     let handback = skill_step::parse_for(&text, &args.step, protocol)?;
+    if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
+        return Err(format!("{}: {why}", file.display()));
+    }
     run.waiting()?;
     let mut lines = Vec::new();
     let whole = handback.finished;
@@ -2080,7 +2084,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     } else {
         Vec::new()
     };
-    let _lock = StateLock::take(&run, &args.step)?;
+    let lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
     let mut lists = run.lists()?;
     let mut rows = run.waiting()?;
@@ -2117,6 +2121,12 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    if whole && let Some((begins, question)) = handback.stop() {
+        let holds = std::slice::from_ref(&args.step);
+        lines.push(super::waitlist::ask_stop(
+            &run, &lock, holds, &begins, &question,
+        )?);
+    }
     let row = handback.row(&skill_agent(&dir, &args.step));
     super::write_atomic(
         &ledger_path,
@@ -2129,6 +2139,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
         when: jiff::Timestamp::now(),
     };
     keep_line(&dir, &line)?;
+    super::answering::settle(&run, &dir, &text)?;
     mark_handed_back(&run, &dir)?;
     lines.push(next);
     Ok(Outcome::ok(lines))

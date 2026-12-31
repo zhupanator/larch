@@ -981,6 +981,40 @@ A step's head is immutable once agreed. To move it, take the step back to `revie
 
 `set <step> kind=<kind>` changes the kind of a step with no PR and no review: it is `todo` or `doing`, with no PR, head, review or rounds. Of any other step the kind can only become `issue`; another is refused. A `skill` step whose heads are PR states takes them in this order: `set <step> head=- kind=issue head=<SHAs>`. The kind frees no PR of its review ([the gate](#the-reviewed-gate)), and a `land` that waits ends `blocked the step changed` when it or the issue changes meanwhile.
 
+### An epic filed by hand
+
+`/epic` files an epic with all that a run needs. One filed with plain `gh`, or in the browser, needs the same:
+
+1. **The epic**: an open issue whose title starts with `[EPIC]`. On GitLab it is a group epic. Its text has
+   - a plan table with the columns `Step`, `Status`, `Issue`, `Blocked by` and `What`, one row for each child. `Blocked by` names steps, and `-` means none. Say below it why each blocker is one, which steps only merge in an order, and `Skill steps: none` when no child is the run of a skill;
+   - an `## Exit` list: what holds once all children are done. The final review checks each item. Without the list the whole text counts as one item.
+2. **Each child**: an open issue in the repository its pull request goes to. The title starts with `[LEAF OF <epic>]`, the first line is `This is a leaf of epic #<epic>. Read the epic in full before acting.`, and an `## Acceptance` list says what its result has to show.
+3. **The links**: each child is a sub-issue of the epic, since the run counts and closes those. One that waits for another is also `blocked by` it. The run keeps to the links and to the table.
+
+```markdown
+## Plan
+
+| Step | Status | Issue | Blocked by | What |
+|---|---|---|---|---|
+| s1 | Todo | #12 | - | Report a span of days |
+| s2 | Todo | #13 | s1 | Compare a span with the one before |
+
+s2 needs the function of s1 that picks the entries of a span.
+
+Skill steps: none
+
+## Exit
+
+1. `--since` and `--until` limit the report to a span of days.
+2. `--compare` shows the difference to the span before.
+```
+
+With the epic as #11, `gh` files a child with its links in one call:
+
+```bash
+gh issue create --title "[LEAF OF 11] Compare a span with the one before" --body-file s2.md --parent 11 --blocked-by 12
+```
+
 ### Plan drafting
 
 Drafting and adding steps follow these rules.

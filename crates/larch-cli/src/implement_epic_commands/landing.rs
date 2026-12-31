@@ -150,6 +150,8 @@ pub struct CiResult {
     pub waived: BTreeSet<String>,
     /// What showed a protocol-2 wait on GitHub no CI.
     pub absence: Option<Evidence>,
+    /// The wait had reached its limit.
+    pub waited_out: bool,
 }
 
 /// How a wait or a landing says that checks which should come did not (#9771).
@@ -249,15 +251,25 @@ pub(super) async fn verdict_reads(
     } else {
         BTreeMap::new()
     };
-    let fetch_changed = verdict == CiVerdict::Red
-        && ci::is_all_infra(checks)
-        && forge
-            .diff(project, base, head)
-            .await
-            .unwrap_or_default()
-            .keys()
-            .any(|path| fetch_related(path));
+    let fetch_changed =
+        verdict == CiVerdict::Red && fetch_changed(forge, project, base, head, checks).await;
     (durations, fetch_changed)
+}
+
+/// Whether the failures of `checks` are all the infrastructure's, though the change
+/// to `base` touches how sources are fetched, so that it may have made them.
+pub(super) async fn fetch_changed(
+    forge: &dyn RunForge,
+    project: &str,
+    base: &str,
+    head: &str,
+    checks: &[ci::Check],
+) -> bool {
+    let is_all_infra = ci::is_all_infra(checks);
+    is_all_infra && {
+        let diff = forge.diff(project, base, head).await.unwrap_or_default();
+        diff.keys().any(|path| fetch_related(path))
+    }
 }
 
 /// The source project and branch to ask whether the open `change` shows its

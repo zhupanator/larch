@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::checks::{KEPT, Places, linters};
 use crate::children;
-use crate::compile;
+use crate::compile::{self, TEST_BUILD};
+use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::MEMORY_LIMIT_KIB;
 use crate::publish::closed;
@@ -71,20 +72,46 @@ pub fn check(
             why.clone()
         }
     };
-    let faults = std::thread::scope(|scope| {
-        let scan = scope.spawn(|| policy(&parts, state));
-        let compile =
-            scope.spawn(|| plan.map_or_else(|_| Vec::new(), |plan| compile::faults(&parts, &plan)));
+    let plan = plan.ok();
+    let judges = larch(host, root, state).is_some_and(|(_, _, same)| same);
+    let builds = !judges
+        && plan
+            .as_ref()
+            .is_some_and(compile::Plan::has_room_for_builds);
+    let mut scanned = true;
+    let mut faults = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Ok(Some(behind)) = Git::new(host, root).behind() {
+                tell(&behind);
+            }
+        });
+        let scan = (!builds).then(|| scope.spawn(|| policy(&parts, state)));
+        let compile = scope.spawn(|| {
+            let faults = plan.as_ref().map(|plan| compile::faults(&parts, plan));
+            faults.unwrap_or_default()
+        });
         let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
             part.join()
                 .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
         };
         let linted = lint(&parts);
-        [linted, ended(scan), ended(compile)].concat()
+        let scan = scan.map_or_else(|| Some(Vec::new()), |scan| scan.join().ok().flatten());
+        scanned = scan.is_some();
+        [linted, scan.unwrap_or_default(), ended(compile)].concat()
     });
+    if builds {
+        tell(
+            "larch is built for its own rules, since none on this Mac has the rules of this clone",
+        );
+        compile::larch(&parts);
+        let found = policy(&parts, state);
+        scanned = found.is_some();
+        faults.extend(found.unwrap_or_default());
+    }
     let names = faults.iter().filter_map(|fault| fault.lines().next());
     let names = names.collect::<Vec<_>>().join(", ");
-    let took = parts.took.into_inner().unwrap_or_default().join(", ");
+    let took =
+        std::mem::take(&mut *parts.took.lock().map_err(|error| error.to_string())?).join(", ");
     note(
         state,
         &[
@@ -95,12 +122,18 @@ pub fn check(
             &names,
         ],
     );
+    for fault in &faults {
+        tell(&format!("\nFAIL {fault}"));
+    }
+    compile::tidy(&parts);
+    if !scanned {
+        tell(
+            "\nlarch's own rules were NOT checked: no larch that has them gave a result. CI checks them",
+        );
+    }
     if faults.is_empty() {
         tell("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
-    }
-    for fault in &faults {
-        tell(&format!("\nFAIL {fault}"));
     }
     Err(format!("repair all of this before the push: {names}"))
 }
@@ -169,6 +202,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             failures,
             end,
             left,
+            before_stop,
         } = Run {
             host: self.host,
             directory: &logs,
@@ -197,7 +231,11 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
         } else {
             failures.first().and_then(|one| one.code)
         };
-        let log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
+        let mut log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
+        // What it says after that comes of the stop.
+        log.truncate(
+            before_stop.map_or(usize::MAX, |bytes| bytes.try_into().unwrap_or(usize::MAX)),
+        );
         let log = String::from_utf8_lossy(&log);
         let lines: Vec<&str> = log.trim_end().lines().collect();
         // What the linters say is all of faults, each in its own form.
@@ -205,6 +243,11 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             shown(&lines, &logs.join(format!("{name}.log")))
         } else {
             lines.join("\n")
+        };
+        let shown = if end.is_some() {
+            format!("{shown}\n({name} was stopped before its end, so it can lack the reason)")
+        } else {
+            shown
         };
         if is_fault(code, &log) {
             return Ended {
@@ -278,26 +321,76 @@ fn is_lint_fault(code: Option<i32>, log: &str) -> bool {
     }
 }
 
-/// larch's own rules. Only a larch that has them judges.
-fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Vec<String> {
+/// larch's own rules, or nothing if they weren't checked. Only a larch that has them judges.
+fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Option<Vec<String>> {
     let (host, root) = (parts.host, parts.root);
-    let Some((from, larch, chosen_as_same)) = larch(host, root, state) else {
-        tell("policy-scan left out: there is no built larch. CI runs it");
-        return Vec::new();
-    };
+    let (from, larch, chosen_as_same) = larch(host, root, state)?;
     // With another code it has no reliable result.
-    let faults = parts
-        .closed(&scan(root, &larch), |code, _| code == Some(1))
-        .faults;
+    let ended = parts.closed(&scan(root, &larch), |code, _| code == Some(1));
+    let faults = ended.faults;
+    if faults.is_empty() && !ended.passed {
+        return None;
+    }
     // A validation can have replaced it since it was chosen.
-    if faults.is_empty() || chosen_as_same && same_rules(host, root, &from, &larch) {
-        return faults;
+    let judges = chosen_as_same && same_rules(host, root, &from, &larch);
+    // A shared one can be replaced meanwhile, so each clone gives only its own.
+    if judges && from == root {
+        keep(host, root, state, &larch);
+    }
+    if judges {
+        return Some(faults);
+    }
+    if faults.is_empty() {
+        return None;
     }
     tell(&format!(
         "advice only, since this larch was built from other rules than this clone has: {}",
         faults.join("\n")
     ));
-    Vec::new()
+    None
+}
+
+/// The files that make the rules.
+const RULES: [&str; 3] = [
+    "crates/larch-lint",
+    "crates/larch-core/src/credential_names.rs",
+    "crates/larch-core/data/credential-names.mk",
+];
+
+/// The larch of all clones, below the state, with the rules that it was built from.
+const SHARED: &str = "push/larch";
+
+/// Keep this larch for the clones that have none, if it has the rules of main and the one that
+/// is kept hasn't. The disk shares the bytes of a copy, and the times stay.
+fn keep(host: &impl Host, root: &Path, state: &Path, larch: &Path) {
+    const KEEP: &str = r#"new="$1.new"; larch="$2"; kept="$3"; shift 3
+        rm -rf "$new"; mkdir -p "$new/crates/larch-core/src" "$new/crates/larch-core/data"
+        for rule in "$@"; do cp -Rp "$rule" "$new/$rule"; done
+        mkdir -p "$new/target/debug"
+        cp -cp "$larch" "$new/target/debug/larch" 2> /dev/null || cp -p "$larch" "$new/target/debug/larch"
+        rm -rf "$kept"; mv "$new" "$kept""#;
+    let shared = state.join(SHARED);
+    let has_main = || Git::new(host, root).differs_from_main(&RULES);
+    if same_rules(host, root, &shared, &shared.join(OWN)) || !matches!(has_main(), Ok(false)) {
+        return;
+    }
+    let Ok(Some(_alone)) = fs::create_dir_all(state.join("push"))
+        .map_err(|error| error.to_string())
+        .and_then(|()| try_lock(&state.join("push/keeps")))
+    else {
+        return;
+    };
+    let shared = shared.display().to_string();
+    let larch = larch.display().to_string();
+    let argv = [
+        &["sh", "-ec", KEEP, "keep", &shared, &larch, &shared][..],
+        &RULES,
+    ]
+    .concat();
+    let mut step = Step::new("keep-larch", root, &argv);
+    step.within = Some(Duration::from_secs(20));
+    // Without it only another clone builds its own.
+    let _ = host.capture(&step);
 }
 
 /// larch's own rules. It starts the program itself, since `scripts/larch.sh` refuses one
@@ -312,10 +405,18 @@ fn scan(root: &Path, larch: &Path) -> Step {
     .with_env(&[("CLAUDE_PLUGIN_ROOT".to_owned(), plugin)])
 }
 
+/// Where Cargo puts larch.
+const OWN: &str = "target/debug/larch";
+
 /// The root of the files that a larch was built from, the larch, and whether it has the rules
 /// of this clone: the newest that has them, else the newest of all.
 fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
-    let mut found = vec![(root.to_owned(), root.join("target/debug/larch"))];
+    let shared = state.join(SHARED);
+    let mut found = vec![
+        (root.to_owned(), root.join(OWN)),
+        (root.to_owned(), root.join(TEST_BUILD).join("debug/larch")),
+        (shared.clone(), shared.join(OWN)),
+    ];
     found.extend(trees::all(state).into_iter().map(|tree| {
         let larch = tree.join(KEPT);
         (tree, larch)
@@ -420,6 +521,83 @@ mod tests {
         assert_eq!(chosen(), Some((false, true)));
         fs::remove_file(&own).expect("gone");
         assert_eq!(chosen(), Some((true, false)));
+    }
+
+    #[test]
+    fn what_a_test_says_as_it_is_stopped_is_no_fault() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let home = tempfile::tempdir().expect("home");
+        let parts = Parts {
+            host: &host,
+            root: home.path(),
+            directory: home.path(),
+            wanted: &|| true,
+            stuck: AtomicBool::new(false),
+            took: Mutex::new(Vec::new()),
+        };
+        // The second test fails since the program that it has started is stopped.
+        let faults = |first: &str| {
+            let script = format!(
+                "echo 'test a ... {first}'; trap 'echo \"test b ... FAILED\"' TERM; sleep 60; sleep 60"
+            );
+            let step = Step::new("tests", home.path(), &["sh", "-c", &script]);
+            let at = Instant::now() + Duration::from_millis(1_900);
+            let is_fault = |_, log: &str| log.contains("FAILED");
+            parts.run(&step, at, is_fault).faults.concat()
+        };
+        assert_eq!(faults("ok"), "");
+        let log = fs::read_to_string(home.path().join("tests/tests.log")).expect("a log");
+        assert!(log.contains("test b ... FAILED"), "{log}");
+        let found = faults("FAILED");
+        assert!(
+            found.contains("test a") && !found.contains("test b"),
+            "{found}"
+        );
+    }
+
+    #[test]
+    fn a_larch_with_the_rules_of_main_is_kept_for_all_clones() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let home = tempfile::tempdir().expect("home");
+        let (root, state) = (home.path().join("clone"), home.path().join("state"));
+        rules(&root);
+        let git = Git::new(&host, &root);
+        let git = |arguments: &[&str]| git.git(arguments).expect("git");
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        let who = [
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(&[&who[..], &["commit", "--quiet", "--message", "a"]].concat());
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let own = root.join(OWN);
+        file(&own, "a larch");
+
+        let rule = root.join("crates/larch-lint/rule");
+        file(&rule, "changed here");
+        keep(&host, &root, &state, &own);
+        assert!(larch(&host, &home.path().join("none"), &state).is_none());
+        file(&rule, "a rule");
+        file(&own, "a larch");
+        keep(&host, &root, &state, &own);
+
+        fs::remove_file(&own).expect("gone");
+        let (_, kept, same) = larch(&host, &root, &state).expect("the kept one");
+        assert!(same);
+        assert_eq!(fs::read_to_string(kept).expect("a larch"), "a larch");
     }
 
     #[test]

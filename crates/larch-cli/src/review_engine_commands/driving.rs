@@ -327,7 +327,7 @@ fn stage(dir: &Path, id: &CallId, files: &[(String, String)]) -> Result<PathBuf,
     Ok(stage)
 }
 
-fn text(path: &Path) -> Result<Option<String>, String> {
+pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -335,15 +335,15 @@ fn text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
+pub(super) fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
     let text = text(&dir.join(name))?;
     read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
 }
 
-fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {
+pub(super) fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {
     keep(dir, name, write(record)?.as_bytes())
 }
 
-fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     write_durable(dir, name, bytes, None)
 }

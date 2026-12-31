@@ -4,7 +4,7 @@
 //! review all read an item from here.
 
 use super::{
-    position::View,
+    position::{Refutation, Same, View, Wording},
     record::{Record, RecordRef},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
@@ -35,6 +35,11 @@ pub struct Item {
     pub finders: Vec<FindingRef>,
     pub outcome: Settled,
     pub evidence: Vec<Evidence>,
+    /// Whether the judge gave no decision on it: it came here undecided.
+    pub unfiltered: bool,
+    /// The claims to be filed that were marked as perhaps the same. One that is
+    /// this defect is among `claims`; any other goes its own way.
+    pub beside: Vec<Same>,
     /// Set when the negotiators ended apart.
     pub disagreement: Option<Disagreement>,
 }
@@ -45,7 +50,7 @@ pub struct Item {
 pub enum Settled {
     Repair {
         severity: Severity,
-        condition: Box<Condition>,
+        condition: Wording,
         /// The repair chosen, where negotiators choose one (contract 18). None
         /// in a child's review, whose owner chooses.
         choice: Option<Choice>,
@@ -130,40 +135,33 @@ impl Choice {
     }
 }
 
-/// What a repair must achieve. The owner chooses how.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Condition {
-    /// The concrete failure.
-    pub failure: String,
-    /// The result required in its place.
-    pub required: Wording,
-    /// The cases it covers, counterexamples among them.
-    pub cases: Vec<String>,
-    /// What tells a real repair from a superficial one.
-    pub proof: String,
-}
-
-/// A text of its own, or the unchanged text of a position.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Wording {
-    Text(String),
-    /// The condition that `item` has in that [`super::position::Positions`].
-    Position {
-        record: RecordRef,
-        item: ItemId,
-    },
-}
-
 /// Positions that stayed apart to the end.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Disagreement {
-    /// Each negotiator's last view.
-    pub views: Vec<(Party, View)>,
+    /// Each negotiator's last view and its evidence.
+    pub views: Vec<Stand>,
     /// What decided the outcome all the same.
     pub decided_by: String,
+    /// The refutations that decided it, from either exchange.
+    pub refuted_by: Vec<Refutation>,
+}
+
+/// One negotiator's side of a disagreement, by its role.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stand {
+    pub by: Party,
+    pub view: View,
+    pub evidence: Vec<Evidence>,
+    /// What it refuted in either exchange, with its judgment.
+    pub refutations: Vec<Refutation>,
+    /// What it holds against the other's refutations.
+    pub against: Vec<Evidence>,
+    /// What changed its mind.
+    pub changed: Option<Evidence>,
+    /// Whether it takes each claim beside the item for the same defect.
+    pub same: Vec<Same>,
 }
 
 impl Item {
@@ -181,21 +179,25 @@ impl Item {
             if let Some(choice) = choice {
                 choice.check(&what)?;
             }
-            filled(&what, "failure", &condition.failure)?;
-            filled(&what, "proof of a repair", &condition.proof)?;
-            if let Wording::Text(text) = &condition.required {
-                filled(&what, "required result", text)?;
-            }
+            condition.check(&what)?;
         }
         if let Some(apart) = &self.disagreement {
             distinct(
                 &format!("a negotiator of {what}"),
-                apart.views.iter().map(|(by, _)| by),
+                apart.views.iter().map(|it| &it.by),
             )?;
             if apart.views.len() < 2 {
                 return Err(format!("{what}: one position alone is no disagreement"));
             }
             filled(&what, "reason that decided", &apart.decided_by)?;
+        }
+        for one in &self.beside {
+            if one.one_defect != self.claims.contains(&one.claim) {
+                return Err(format!(
+                    "{what}: claim {} is on record as both one defect with it and another",
+                    one.claim.claim
+                ));
+            }
         }
         check_evidence(&what, &self.evidence, true)
     }
@@ -211,11 +213,10 @@ impl Record for Settlement {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.claims.names::<super::claims::Inventory>() || self.claims.place != self.place {
+        if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the settlement answers no inventory of its round".to_owned());
         }
-        let own =
-            |it: &RecordRef| it.names::<super::position::Positions>() && it.place == self.place;
+        let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
         if !self.positions.iter().all(own) {
             return Err("the settlement names a position of another round".to_owned());
         }

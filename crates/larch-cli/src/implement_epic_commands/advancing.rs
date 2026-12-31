@@ -10,6 +10,7 @@ use super::{
     named_step, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
+    red_round::{self, Red},
     replying::{modified, newest_owner, newest_owner_of, open_fixers},
     review_cli::sorting::UNCERTAIN_EXIT,
     review_first::{
@@ -39,7 +40,7 @@ use larch_core::implement_epic::{
         Verdict,
         recording::{RecordLine, digest, last_record},
     },
-    read_optional,
+    protocol, read_optional,
     rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
@@ -797,7 +798,7 @@ impl Operation<'_> {
                 Ok(result) => result,
                 Err(stop) => return ends(&stop.why),
             };
-            if let Some(ending) = self.told(&pr, &result)? {
+            if let Some(ending) = self.told(&pr, &words.head, &result)? {
                 return Ok(Some(Halt::Ends(ending)));
             }
         }
@@ -810,7 +811,7 @@ impl Operation<'_> {
     }
 
     /// What a CI wait on `pr` that ended in `result` leads to.
-    fn told(&mut self, pr: &str, result: &CiResult) -> Result<Option<Ending>, String> {
+    fn told(&mut self, pr: &str, head: &str, result: &CiResult) -> Result<Option<Ending>, String> {
         Ok(match result.verdict {
             CiVerdict::Green | CiVerdict::None => {
                 // One gone on with has those of its first wait already.
@@ -829,6 +830,9 @@ impl Operation<'_> {
                     "round {round} fix: {pr} conflicts with its target: run merge-target for round {round}"
                 )))
             }
+            CiVerdict::Red if protocol::reads_every_fault(self.run.protocol()?) => {
+                Some(self.red(&Red::waited(pr, head, result.waited_out))?)
+            }
             CiVerdict::Red => match checks::red(&result.lines.join("\n"))? {
                 checks::Red::Infra(url) => Some(Ending::Escalate(format!("infra {url}"))),
                 checks::Red::Findings { text, .. } => {
@@ -838,6 +842,27 @@ impl Operation<'_> {
                     Some(self.post(round, &name))
                 }
             },
+        })
+    }
+
+    /// The red CI run of protocol 3, read whole by the command that an owner runs.
+    fn red(&mut self, red: &Red<'_>) -> Result<Ending, String> {
+        let own = match self.kept.round {
+            Some(round) if red_round::wrote(self.dir, round, red)? => {
+                read_optional(&self.dir.join(format!("findings-{round}.md")))?
+            }
+            _ => None,
+        };
+        let round = self.round(&own.unwrap_or_default())?;
+        let dir = self.dir;
+        let outcome = with_forge(&self.run.epic(), async |forge, pace| {
+            red_round::red(forge, pace, dir, round, red).await
+        })?;
+        let last = outcome.lines.first().map_or("", String::as_str);
+        Ok(match (outcome.code, last.strip_prefix("infra ")) {
+            (0, Some(url)) => Ending::Escalate(format!("infra {url}")),
+            (0, None) => self.post(round, &format!("findings-{round}.md")),
+            _ => again(&format!("round {round} of the red CI is {last}")),
         })
     }
 

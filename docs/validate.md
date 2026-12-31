@@ -76,10 +76,14 @@ secrets.
 - **Linters**: those that take files get the changed ones, the others look at the whole
   repository. The pinned linters are for Macs. On Linux run `SKIP=cargo-clippy pre-commit
   run --from-ref origin/main --to-ref HEAD` instead of all this.
-- **Policy scan**: it needs a built larch, and builds none. It takes the newest one that was
-  built from the same rules, which are the files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: that of `target/debug` in
-  the clone, or one that a validation of any clone on this Mac has kept. If there is only one with
-  other rules, its findings are advice. If there is none, the scan is left out.
+- **Policy scan**: it takes the newest built larch that has the rules of this clone, which are the
+  files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: one of this
+  clone, one that a validation of any clone on this Mac has kept, or the shared one in
+  `~/.cache/larch-validate/push/larch`, which the first push-check with the rules of main puts there.
+  If there is none, it builds larch after the tests, when the Mac has room. Without room the
+  findings of one with other rules are advice, and the end says that the rules were not checked.
+- **Main**: how many commits main is ahead, and whether they change the same crates. Then
+  merge main first, since CI checks what comes of both. This is no fault.
 - **Clippy** of the changed crates and all their tests. It goes on past a lint, so it also finds
   what is wrong in the code that is built on it.
 - **Tests**: the unit tests of the changed crates, built with incremental compilation, as for
@@ -102,8 +106,11 @@ There is room for Clippy and the tests if
   number there is room for Clippy alone.
 
 Without room both are left out, and the command says why. Each run adds a line with its room,
-times and faults to `~/.cache/larch-validate/push-checks.tsv`. State of the compiler beyond 10 GB
-in each of its two folders below `target/push` is removed after a run, the oldest first.
+times and faults to `~/.cache/larch-validate/push-checks.tsv`. After
+a run it removes old builds, the oldest first: state of the compiler beyond 10 GB in each of its
+two folders below `target/push` and in `target/debug`, and there larch's own programs and
+libraries beyond 15 GB. It does nothing in a folder in which Cargo builds or, for the last, a
+test runs.
 
 ## What a quick run leaves out
 

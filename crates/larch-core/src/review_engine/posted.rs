@@ -12,23 +12,32 @@ use super::{
     conversation::{Conversation, ConversationId, review_of},
     evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
     position::Positions,
-    record::{Record, read, take, write},
-    subject::{Assignment, Party, Place, Revision, Unit, WHOLE},
+    record::{Record, RecordRef, read, take, write},
+    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
 };
 use crate::{
     implement_epic::{
         panel_answer::{Fault, no_key_mark},
-        rounds::{IdComment, frame, order_key, unframe},
+        rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
+        settings::limits,
     },
     redact_issue_text_outbound,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// What the file name of a conversation begins with.
 const CONVERSATION: &str = "conversation-";
 
-/// `record` with every text in it in its public form.
+/// The fields that name something of the caller's: a subject, a step, a check,
+/// a pull request or an assignment. A name can look like a key, and a changed one
+/// names something else.
+const NAMES: [&str; 5] = ["subject", "step", "check", "of", "assignment"];
+
+/// `record` with every text in it in its public form. Names stay as they are.
 ///
 /// This is taken once, when an answer is read and before anything is kept or
 /// refers to it: the file and the comment then hold the same text, and a
@@ -55,7 +64,9 @@ fn scrub(value: &mut Value) -> Result<(), Fault> {
             Ok(())
         }
         Value::Array(items) => items.iter_mut().try_for_each(scrub),
-        Value::Object(fields) => fields.values_mut().try_for_each(scrub),
+        Value::Object(fields) => (fields.iter_mut())
+            .filter(|(name, value)| !(value.is_string() && NAMES.contains(&name.as_str())))
+            .try_for_each(|(_, value)| scrub(value)),
         Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
     }
 }
@@ -65,11 +76,16 @@ pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The one file that holds it.
     fn file(&self) -> AnswerFile;
 
-    /// The attempt that gave it, where the record tells.
-    fn call(&self) -> Option<&CallId>;
+    /// The attempts that gave it. None gave the lead's own positions.
+    fn calls(&self) -> &[CallId];
 
     /// What it was given about, where the record tells.
     fn revisions(&self) -> &[Revision];
+
+    /// The records that it can't be read without.
+    fn needs(&self) -> Vec<&RecordRef> {
+        Vec::new()
+    }
 
     /// Those of its kind in `restored`.
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self>;
@@ -80,8 +96,8 @@ impl Answer for Findings {
         AnswerFile::of(&self.call)
     }
 
-    fn call(&self) -> Option<&CallId> {
-        Some(&self.call)
+    fn calls(&self) -> &[CallId] {
+        std::slice::from_ref(&self.call)
     }
 
     fn revisions(&self) -> &[Revision] {
@@ -98,8 +114,12 @@ impl Answer for Checked {
         AnswerFile::of(&self.call)
     }
 
-    fn call(&self) -> Option<&CallId> {
-        Some(&self.call)
+    fn calls(&self) -> &[CallId] {
+        std::slice::from_ref(&self.call)
+    }
+
+    fn needs(&self) -> Vec<&RecordRef> {
+        vec![&self.repairs]
     }
 
     fn revisions(&self) -> &[Revision] {
@@ -122,13 +142,18 @@ impl Answer for Positions {
             round: self.place.round,
             part: 1,
             reviewer: self.by.clone(),
-            assignment: Assignment::whole(),
+            assignment: (self.calls.first())
+                .map_or_else(Assignment::whole, |call| call.assignment.clone()),
             stands_for: self.stands_for.as_ref().map(|it| it.role.clone()),
         }
     }
 
-    fn call(&self) -> Option<&CallId> {
-        None
+    fn calls(&self) -> &[CallId] {
+        &self.calls
+    }
+
+    fn needs(&self) -> Vec<&RecordRef> {
+        std::iter::once(&self.claims).chain(&self.shown).collect()
     }
 
     fn revisions(&self) -> &[Revision] {
@@ -179,7 +204,8 @@ pub fn marker(unit: &Unit, name: &str) -> String {
     format!("<!-- implement-epic:{}:{name} -->", unit_name(unit))
 }
 
-/// Read a [`marker`] back: the review, and the name of a file.
+/// Read a [`marker`] back: the review, and the name of a file, with
+/// `:<k>/<n>:<digest>` after it where the comment holds part `k` of `n`.
 #[must_use]
 pub fn parse_marker(line: &str) -> Option<(Unit, &str)> {
     let (unit, name) = line
@@ -204,12 +230,103 @@ pub fn read_answer<T: Answer>(place: &Place, file: &AnswerFile, text: &str) -> R
     }
 }
 
-/// The comment that holds `answer`.
+/// The comments that hold `text`, the content of the file `name` of `unit`: one,
+/// or several where it is longer than a comment may be. The forge takes secrets
+/// out of a comment by itself, so what it would change isn't posted.
+fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<String>, String> {
+    let shown = spelled(text)?;
+    let whole = frame(&marker(unit, name), what, &shown, "\n");
+    let bodies = if whole.len() <= limits::COMMENT_SPLIT {
+        vec![whole]
+    } else {
+        let fences = 2 * (longest_backtick_run(&shown) + 3);
+        let digest = short(text);
+        let part = |k: usize, n: usize, text: &str| {
+            let marker = marker(unit, &format!("{name}:{k}/{n}:{digest}"));
+            frame(&marker, what, text, "\n")
+        };
+        let budget = limits::COMMENT_SPLIT - part(99_999, 99_999, "").len() - fences;
+        let mut chunks = Vec::new();
+        let mut rest = shown.as_str();
+        while !rest.is_empty() {
+            let mut cut = rest.len().min(budget);
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (chunk, after) = rest.split_at(cut);
+            // The reader takes this line's end off again.
+            chunks.push(format!("{chunk}\n"));
+            rest = after;
+        }
+        let n = chunks.len();
+        (chunks.iter().enumerate())
+            .map(|(at, chunk)| part(at + 1, n, chunk))
+            .collect()
+    };
+    let is_kept = |body: &String| redact_issue_text_outbound(body).is_ok_and(|it| it == *body);
+    if bodies.iter().all(is_kept) {
+        Ok(bodies)
+    } else {
+        Err(format!(
+            "{name} is not in its public form: it was not posted"
+        ))
+    }
+}
+
+/// The start of the digest of `text`.
+fn short(text: &str) -> String {
+    Digest::of(text).as_str()[..16].to_owned()
+}
+
+/// `text`, a record's, with each name in it that redacting would change spelled
+/// otherwise in JSON. It is read as before.
+fn spelled(text: &str) -> Result<String, String> {
+    fn names<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| names(item, found)),
+            Value::Object(fields) => {
+                for (field, value) in fields {
+                    match value {
+                        Value::String(name) if NAMES.contains(&field.as_str()) => {
+                            found.insert(name);
+                        }
+                        _ => names(value, found),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let mut found = BTreeSet::new();
+    names(&value, &mut found);
+    let mut shown = text.to_owned();
+    for name in found {
+        let literal = serde_json::to_string(name).map_err(|error| error.to_string())?;
+        if redact_issue_text_outbound(&literal).is_ok_and(|kept| kept != literal) {
+            shown = shown.replace(&literal, &literal.replace('-', HYPHEN));
+        }
+    }
+    if plain(&shown) == text {
+        Ok(shown)
+    } else {
+        Err("it can't be spelled for a comment".to_owned())
+    }
+}
+
+/// How [`spelled`] writes a hyphen. No record's text has it otherwise.
+const HYPHEN: &str = "\\u002d";
+
+fn plain(shown: &str) -> String {
+    shown.replace(HYPHEN, "-")
+}
+
+/// The comments that hold `answer`.
 ///
 /// # Errors
 /// What [`Record::check`] refuses, and an answer not in its [`public`] form,
 /// which would come back as another.
-pub fn answer_comment<T: Answer>(answer: &T) -> Result<String, String> {
+pub fn answer_comments<T: Answer>(answer: &T) -> Result<Vec<String>, String> {
     let file = answer.file();
     if public(answer).map_err(|fault| fault.to_string())? != *answer {
         return Err(format!(
@@ -231,12 +348,7 @@ pub fn answer_comment<T: Answer>(answer: &T) -> Result<String, String> {
     let place = id.as_ref();
     let what = format!("{what} {of}{whose} in round {}", place.round);
     let name = file.to_string();
-    Ok(frame(
-        &marker(&place.unit, &name),
-        &what,
-        &write(answer)?,
-        "\n",
-    ))
+    comments(&place.unit, &name, &what, &write(answer)?)
 }
 
 /// `conversation` as its comment holds it.
@@ -247,28 +359,41 @@ pub fn shown(conversation: &Conversation) -> Result<Conversation, Fault> {
     public(&conversation.without_output())
 }
 
-/// The comment that holds `conversation` as [`shown`]. It is posted again as
+/// The comments that hold `conversation` as [`shown`]. It is posted again as
 /// the conversation goes on.
 ///
 /// # Errors
 /// As [`public`].
-pub fn conversation_comment(conversation: &Conversation) -> Result<String, String> {
+pub fn conversation_comments(conversation: &Conversation) -> Result<Vec<String>, String> {
     let shown = shown(conversation).map_err(|fault| fault.to_string())?;
     let id = &shown.id;
     let file = ConversationFile {
         role: id.reviewer.clone(),
         assignment: id.assignment.clone(),
     };
-    Ok(frame(
-        &marker(&id.as_ref().unit, &file.to_string()),
+    comments(
+        &id.as_ref().unit,
+        &file.to_string(),
         &format!(
             "The conversation of {}, {} calls",
             id.reviewer,
             shown.calls.len()
         ),
         &write(&shown)?,
-        "\n",
-    ))
+    )
+}
+
+/// The comments that hold `record`, one that answers refer to, such as a round's
+/// claims or its repairs, and its name.
+///
+/// # Errors
+/// As [`answer_comments`].
+pub fn record_comments<T: Record>(record: &T) -> Result<(RecordRef, Vec<String>), String> {
+    let text = write(record)?;
+    let name = RecordRef::of(record, &text);
+    let what = format!("Record {} of round {}", name.record, name.place.round);
+    let comments = comments(&name.place.unit, &name.file(), &what, &text)?;
+    Ok((name, comments))
 }
 
 /// The file that holds what `call` answered. `None` for a judge's, which is in
@@ -279,11 +404,7 @@ pub fn answer_file(call: &CallId) -> Option<AnswerFile> {
     match call.duty {
         Duty::Search | Duty::Check => Some(file),
         // Those of all parts are one record.
-        Duty::Position | Duty::Discuss => Some(AnswerFile {
-            part: 1,
-            assignment: Assignment::whole(),
-            ..file
-        }),
+        Duty::Position | Duty::Discuss => Some(AnswerFile { part: 1, ..file }),
         Duty::Sort | Duty::Join => None,
     }
 }
@@ -295,10 +416,116 @@ pub struct Restored {
     pub findings: BTreeMap<AnswerFile, Findings>,
     pub checks: BTreeMap<AnswerFile, Checked>,
     pub positions: BTreeMap<AnswerFile, Positions>,
-    /// Of each conversation, the record of the last comment that counts.
+    /// Of each conversation, the record that goes on from every other one.
     pub conversations: BTreeMap<ConversationFile, Conversation>,
     /// Why each other comment of the review doesn't count.
     pub skipped: Vec<String>,
+    /// The text of each other record, by [`RecordRef::file`].
+    pub records: BTreeMap<String, String>,
+}
+
+/// A file as comments hold it.
+struct Held<'a> {
+    /// The comment that ends it.
+    id: &'a str,
+    unit: Unit,
+    name: String,
+    text: Result<String, String>,
+}
+
+/// The files that `comments` hold, in the order in which they became whole.
+fn held<'a>(comments: &'a [IdComment], accounts: &[&str]) -> Vec<Held<'a>> {
+    let mut ordered: Vec<(usize, &IdComment)> = comments.iter().enumerate().collect();
+    ordered.sort_by_key(|(index, comment)| order_key(*index, &comment.id));
+    let mut held = Vec::new();
+    let mut open: BTreeMap<String, Open<'_>> = BTreeMap::new();
+    for (_, comment) in ordered {
+        let Some((unit, marked)) = (comment.body.lines().next())
+            .map(str::trim_end)
+            .and_then(parse_marker)
+        else {
+            continue;
+        };
+        let id = comment.id.as_str();
+        let text = content(comment, accounts);
+        let (name, part) = marked.split_once(':').unwrap_or((marked, ""));
+        let name = name.to_owned();
+        if part.is_empty() {
+            let text = text.map(|text| plain(&text));
+            held.push(Held {
+                id,
+                unit,
+                name,
+                text,
+            });
+            continue;
+        }
+        let of = part.split_once(':').and_then(|(numbers, digest)| {
+            let (k, n) = numbers.split_once('/')?;
+            let (k, n): (usize, usize) = (k.parse().ok()?, n.parse().ok()?);
+            (1..=n).contains(&k).then_some((k, n, digest))
+        });
+        let (Some((k, n, digest)), Ok(text)) = (of, &text) else {
+            let text = text.and_then(|_| Err("its marker names no part".to_owned()));
+            held.push(Held {
+                id,
+                unit,
+                name,
+                text,
+            });
+            continue;
+        };
+        let key = format!("{}:{name}:{n}:{digest}", unit_name(&unit));
+        let one = open.entry(key).or_insert_with(|| Open {
+            id,
+            unit,
+            name,
+            n,
+            parts: BTreeMap::new(),
+        });
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        one.parts.entry(k).or_insert_with(|| text.to_owned());
+        if one.parts.len() == n && !one.parts.contains_key(&0) {
+            let whole = plain(&one.parts.values().map(String::as_str).collect::<String>());
+            let text = if short(&whole) == digest {
+                Ok(whole)
+            } else {
+                Err("its parts are not those of one text".to_owned())
+            };
+            held.push(Held {
+                id,
+                unit: one.unit.clone(),
+                name: one.name.clone(),
+                text,
+            });
+            // A later one is the same again.
+            one.parts.insert(0, String::new());
+        }
+    }
+    held.extend(
+        (open.into_values())
+            .filter(|one| !one.parts.contains_key(&0))
+            .map(|one| {
+                let missing = (1..=one.n).find(|k| !one.parts.contains_key(k));
+                let k = missing.unwrap_or_default();
+                Held {
+                    text: Err(format!("part {k} of {} is missing", one.n)),
+                    id: one.id,
+                    unit: one.unit,
+                    name: one.name,
+                }
+            }),
+    );
+    held
+}
+
+/// A file of which not every part was seen.
+struct Open<'a> {
+    id: &'a str,
+    unit: Unit,
+    name: String,
+    n: usize,
+    parts: BTreeMap<usize, String>,
 }
 
 /// Read the answers in the review `unit` of `subject`, and the conversations
@@ -317,43 +544,46 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
         round: 1,
     };
     let review = review_of(&place);
-    let mut ordered: Vec<(usize, &IdComment)> = comments.iter().enumerate().collect();
-    ordered.sort_by_key(|(index, comment)| order_key(*index, &comment.id));
-    let marked: Vec<(&IdComment, Unit, &str)> = ordered
-        .into_iter()
-        .filter_map(|(_, comment)| {
-            let first = comment.body.lines().next()?.trim_end();
-            let (of, name) = parse_marker(first)?;
-            Some((comment, of, name))
-        })
-        .collect();
+    let held = held(comments, accounts);
     // Which attempts were replaced, the conversations say.
-    for (comment, of, name) in marked.iter().filter(|(_, of, _)| *of == review.unit) {
-        let Some(file) = ConversationFile::parse(name) else {
+    for one in held.iter().filter(|one| one.unit == review.unit) {
+        let Some(file) = ConversationFile::parse(&one.name) else {
             continue;
         };
         let id = ConversationId::new(&place, &file.role, &file.assignment);
-        let found = content(comment, accounts).and_then(|text| {
-            read::<Conversation>(name, Some(&text), &id)
+        let found = one.text.clone().and_then(|text| {
+            read::<Conversation>(&one.name, Some(&text), &id)
                 .map_err(|fault| fault.to_string())?
-                .ok_or_else(|| format!("{name} is empty in {}", unit_name(of)))
+                .ok_or_else(|| "it is empty".to_owned())
         });
-        match found {
-            Ok(conversation) => {
-                restored.conversations.insert(file, conversation);
+        let taken = found.and_then(|found| match restored.conversations.get(&file) {
+            Some(kept) if kept.goes_on_from(&found) => Ok(()),
+            Some(kept) if !found.goes_on_from(kept) => {
+                Err("another one doesn't go on from it, nor it from that".to_owned())
             }
-            Err(why) => restored.skip(comment, name, &why),
+            _ => {
+                restored.conversations.insert(file, found);
+                Ok(())
+            }
+        });
+        if let Err(why) = taken {
+            restored.skip(one, &why);
         }
     }
-    for (comment, _, name) in marked.iter().filter(|(_, of, _)| of == unit) {
-        let Some(file) = AnswerFile::parse(name) else {
+    for one in held.iter().filter(|one| one.unit == *unit) {
+        let Some(file) = AnswerFile::parse(&one.name) else {
+            if one.name.starts_with("review-")
+                && let Err(why) = restored.record(one)
+            {
+                restored.skip(one, &why);
+            }
             continue;
         };
         let place = Place {
             round: file.round,
             ..place.clone()
         };
-        let text = content(comment, accounts);
+        let text = one.text.clone();
         let taken = match file.duty {
             Duty::Search => text.and_then(|text| {
                 let answer = restored.answer(&place, &file, &text)?;
@@ -371,7 +601,7 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
             Duty::Sort | Duty::Join => continue,
         };
         if let Err(why) = taken {
-            restored.skip(comment, name, &why);
+            restored.skip(one, &why);
         }
     }
     restored
@@ -399,24 +629,45 @@ fn first<T>(kept: &mut BTreeMap<AnswerFile, T>, file: AnswerFile, answer: T) -> 
 }
 
 impl Restored {
-    /// The record that `file` holds, as text.
+    /// The answer that `call` gave, or gave a part of, as text.
     #[must_use]
-    pub fn text(&self, file: &AnswerFile) -> Option<String> {
-        let findings = self.findings.get(file).map(write);
-        let checked = || self.checks.get(file).map(write);
-        let positions = || self.positions.get(file).map(write);
-        findings.or_else(checked).or_else(positions)?.ok()
+    pub fn text(&self, call: &CallId) -> Option<String> {
+        fn of<T: Answer>(answers: &BTreeMap<AnswerFile, T>, call: &CallId) -> Option<String> {
+            let answer = answers.values().find(|it| it.calls().contains(call))?;
+            write(answer).ok()
+        }
+        of(&self.findings, call)
+            .or_else(|| of(&self.checks, call))
+            .or_else(|| of(&self.positions, call))
     }
 
-    fn skip(&mut self, comment: &IdComment, name: &str, why: &str) {
-        let id = &comment.id;
+    /// Whether the record that `name` refers to is there, unchanged.
+    #[must_use]
+    pub fn holds(&self, name: &RecordRef) -> bool {
+        let digest = |text: &String| Digest::of(text) == name.digest;
+        let mut positions = self.positions.values().filter_map(|it| write(it).ok());
+        self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
+    }
+
+    /// Take one that is no answer. Its name has its digest.
+    fn record(&mut self, one: &Held<'_>) -> Result<(), String> {
+        let text = one.text.clone()?;
+        if !one.name.ends_with(&format!("-{}.md", short(&text))) {
+            return Err("its text is not the one that its name tells".to_owned());
+        }
+        self.records.insert(one.name.clone(), text);
+        Ok(())
+    }
+
+    fn skip(&mut self, one: &Held<'_>, why: &str) {
+        let (name, id) = (&one.name, one.id);
         (self.skipped).push(format!("skipped {name} comment {id}: {why}"));
     }
 
     /// The answer that `text` holds: that of `file` at `place` alone.
     fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
         let answer: T = read_answer(place, file, text)?;
-        let replaced = answer.call().filter(|call| {
+        let replaced = answer.calls().iter().find(|call| {
             let mut conversations = self.conversations.values();
             conversations.any(|it| it.is_superseded(call))
         });

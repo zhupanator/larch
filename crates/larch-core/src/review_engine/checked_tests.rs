@@ -10,7 +10,7 @@ mod review_engine_checked_tests {
         left::Cause,
         material::{Material, Origin, PrChange, Push, files},
         panel::Setup,
-        posted::{answer_comment, restore},
+        posted::{Answer, answer_comments, record_comments, restore},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
         subject::{
@@ -23,6 +23,12 @@ mod review_engine_checked_tests {
         implement_epic::{rounds::IdComment, sorting::Decision},
     };
     use std::slice::from_ref;
+
+    fn one_comment(answer: &impl Answer) -> Result<String, String> {
+        let comments = answer_comments(answer)?;
+        assert_eq!(comments.len(), 1);
+        Ok(comments.concat())
+    }
 
     fn commit(digit: char) -> Commit {
         Commit::new(&digit.to_string().repeat(40)).expect("commit")
@@ -162,7 +168,7 @@ new: 1";
         let split = SPLIT.replace("the lock stays", &format!("it logs {token}"));
         let checked = check(&split).expect("read");
         assert!(!write(&checked).expect("written").contains(&token));
-        let body = answer_comment(&checked).expect("comment");
+        let body = one_comment(&checked).expect("comment");
         let comment = IdComment {
             id: "1".to_owned(),
             author: "me".to_owned(),
@@ -525,5 +531,28 @@ new: 1";
                 additional_rounds: 1,
             }
         );
+    }
+
+    /// The repairs that a check names come back by that very name.
+    #[test]
+    fn a_checks_repairs_come_back_by_their_reference() {
+        let (repairs, named) = repairs();
+        let checked = check(SPLIT).expect("read");
+        assert_eq!(checked.needs(), [&named]);
+        let (name, bodies) = record_comments(&repairs).expect("comments");
+        assert_eq!(name, named);
+        let comment = |body: String| IdComment {
+            id: "1".to_owned(),
+            author: "me".to_owned(),
+            body,
+        };
+        let place = &named.place;
+        let read_back = |body| restore(&place.subject, &place.unit, &[comment(body)], &["me"]);
+        let restored = read_back(bodies.concat());
+        assert!(restored.holds(&named), "{:?}", restored.skipped);
+        let text = restored.records.get(&named.file()).map(String::as_str);
+        assert_eq!(named.resolve::<Repairs>("repairs", text), Ok(repairs));
+        let other = read_back(bodies.concat().replacen("ccccccc", "ddddddd", 1));
+        assert!(!other.holds(&named) && other.skipped.len() == 1);
     }
 }

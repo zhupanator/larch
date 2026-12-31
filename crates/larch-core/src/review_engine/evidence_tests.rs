@@ -8,11 +8,17 @@ mod by_reviewer_tests {
             call::{CallId, Duty},
             evidence::{AnswerFile, Finding, Findings, ShortId, Texts, parse_unit, unit_name},
             panel::{ROLES, Setup},
-            posted::{Restored, answer_comment, marker, parse_marker, public, restore},
+            posted::{Answer, Restored, answer_comments, marker, parse_marker, public, restore},
             record::{read, write},
             subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit, WHOLE},
         },
     };
+
+    fn one_comment(answer: &impl Answer) -> Result<String, String> {
+        let comments = answer_comments(answer)?;
+        assert_eq!(comments.len(), 1);
+        Ok(comments.concat())
+    }
 
     fn party(id: &str) -> Party {
         Party::new(id).expect("party")
@@ -241,7 +247,7 @@ mod by_reviewer_tests {
         let restored = |records: &[&Findings]| {
             let comments: Vec<IdComment> = (1..)
                 .zip(records)
-                .map(|(id, record)| comment(id, "me", &answer_comment(*record).expect("comment")))
+                .map(|(id, record)| comment(id, "me", &one_comment(*record).expect("comment")))
                 .collect();
             restore("a/app#1", &unit, &comments, &["me"])
         };
@@ -300,7 +306,7 @@ mod by_reviewer_tests {
         records.push(found(stand_in, &[]));
         let comments: Vec<IdComment> = (1..)
             .zip(&records)
-            .map(|(id, record)| comment(id, "me", &answer_comment(record).expect("comment")))
+            .map(|(id, record)| comment(id, "me", &one_comment(record).expect("comment")))
             .collect();
         let last = &comments.last().expect("the stand-in's").body;
         assert!(
@@ -328,11 +334,11 @@ mod by_reviewer_tests {
         let record = found(call("epic-data", WHOLE), &["first"]);
         let mut later = record.clone();
         later.findings[0].text = "second".to_owned();
-        let body = answer_comment(&record).expect("comment");
+        let body = one_comment(&record).expect("comment");
         let cut = &body[..body.len() - 5];
         let foreign = body.replace("a/app#1", "a/app#2");
         let comments = [
-            comment(1, "someone", &answer_comment(&later).expect("comment")),
+            comment(1, "someone", &one_comment(&later).expect("comment")),
             comment(2, "me", cut),
             comment(3, "me", &foreign),
             comment(
@@ -340,7 +346,7 @@ mod by_reviewer_tests {
                 "me",
                 "<!-- implement-epic:@cycle-2:findings-1-codex.md -->\n",
             ),
-            comment(6, "me", &answer_comment(&later).expect("comment")),
+            comment(6, "me", &one_comment(&later).expect("comment")),
             comment(5, "me", &body),
         ];
         let unit = Unit::Epic { cycle: 2 };
@@ -389,14 +395,14 @@ mod by_reviewer_tests {
             record.findings[1].text = text;
             let whys = [
                 public(&record).expect_err("refused").to_string(),
-                answer_comment(&record).expect_err("not posted"),
+                one_comment(&record).expect_err("not posted"),
                 write(&record).expect_err("not kept"),
             ];
             for why in whys {
                 assert!(why.contains(says) && !why.contains(body), "{why}");
             }
             // One that got there another way doesn't count.
-            let posted = (answer_comment(&clean).expect("comment")).replace("second", &mark);
+            let posted = (one_comment(&clean).expect("comment")).replace("second", &mark);
             let unit = Unit::Epic { cycle: 2 };
             let restored = restore("a/app#1", &unit, &[comment(1, "me", &posted)], &["me"]);
             assert!(restored.findings.is_empty() && restored.skipped.len() == 1);
@@ -407,19 +413,66 @@ mod by_reviewer_tests {
     fn an_answer_is_kept_and_posted_in_one_public_form() {
         let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
         let record = found(call("epic-security", WHOLE), &[&format!("it logs {token}")]);
-        let why = answer_comment(&record).expect_err("a secret");
+        let why = one_comment(&record).expect_err("a secret");
         assert!(
             why.contains("public form") && !why.contains(&token),
             "{why}"
         );
         let public = public(&record).expect("public");
         assert!(!public.findings[0].text.contains(&token));
-        let body = answer_comment(&public).expect("comment");
+        let body = one_comment(&public).expect("comment");
         let unit = Unit::Epic { cycle: 2 };
         let restored = restore("a/app#1", &unit, &[comment(1, "me", &body)], &["me"]);
         let texts = Texts::of(restored.findings.values(), []).expect("texts");
         let name = public.reference(1).expect("reference");
         let source = texts.resolve(&name).expect("there");
         assert_eq!(source.text, public.findings[0].text);
+    }
+
+    /// A name that looks like a key stays, and a key in a text goes.
+    #[test]
+    fn a_subjects_name_is_no_secret() {
+        const SUBJECT: &str = "acme/flask-admin-dashboard-service#3";
+        let mut record = found(call("epic-security", WHOLE), &["it is wrong"]);
+        record.call.place.subject = SUBJECT.to_owned();
+        let commit = Commit::new(&"a".repeat(40)).expect("commit");
+        record.revisions = vec![Revision {
+            of: "acme/flask-admin-dashboard-service".to_owned(),
+            base: commit.clone(),
+            head: commit,
+        }];
+        assert_eq!(public(&record).as_ref(), Ok(&record));
+        let body = one_comment(&record).expect("comment");
+        // What the forge's adapter does.
+        let body = crate::redact_issue_text_outbound(&body).expect("redacted");
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore(SUBJECT, &unit, &[comment(1, "me", &body)], &["me"]);
+        assert_eq!(restored.skipped, [""; 0]);
+        assert_eq!(restored.findings.values().collect::<Vec<_>>(), [&record]);
+    }
+
+    /// A long record takes several comments, and is read whole or not at all.
+    #[test]
+    fn a_record_longer_than_a_comment_comes_back_whole() {
+        let long = format!("{}```\n/merge\n", "é — a line\n".repeat(9_000));
+        let record = found(call("epic-security", WHOLE), &[&long, "short"]);
+        let bodies = answer_comments(&record).expect("comments");
+        assert!(bodies.len() > 1);
+        assert!(bodies.iter().all(|body| body.len() <= 65_536));
+        let unit = Unit::Epic { cycle: 2 };
+        let mut posted: Vec<_> = (1..)
+            .zip(&bodies)
+            .map(|(id, body)| comment(id, "me", body))
+            .collect();
+        posted.push(comment(98, "me", &bodies[0]));
+        let read = |posted: &[_]| restore("a/app#1", &unit, posted, &["me"]);
+        let whole = read(&posted);
+        assert_eq!(whole.skipped, [""; 0]);
+        assert_eq!(whole.findings.values().collect::<Vec<_>>(), [&record]);
+        let cut = read(&posted[1..posted.len() - 1]);
+        assert!(cut.findings.is_empty());
+        assert!(cut.skipped[0].contains("part 1 of"), "{:?}", cut.skipped);
+        posted[1].author = "someone".to_owned();
+        assert!(read(&posted).findings.is_empty());
     }
 }

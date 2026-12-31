@@ -249,6 +249,7 @@ elsewhere: every caller of `read`: none other took a short read
             place: place(),
             exchange: 1,
             by: Party::new("owner").expect("party"),
+            calls: Vec::new(),
             stands_for: None,
             claims: RecordRef {
                 record: "review-claims".to_owned(),

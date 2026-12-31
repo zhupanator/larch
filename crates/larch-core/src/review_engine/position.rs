@@ -1,6 +1,7 @@
 //! One negotiator's positions on a round's kept items in one exchange.
 
 use super::{
+    call::{CallId, Duty},
     record::{Record, RecordRef},
     subject::{
         ClaimId, ClaimRef, Evidence, EvidenceKind, ItemId, Party, Place, Severity, check_evidence,
@@ -21,6 +22,9 @@ pub struct Positions {
     /// 1, unseen by the others, or 2, over what differs.
     pub exchange: u8,
     pub by: Party,
+    /// The calls that gave them, one for each part. None of the lead's own,
+    /// who is called by nobody.
+    pub calls: Vec<CallId>,
     /// The negotiator whose duty `by` has taken over.
     pub stands_for: Option<StandsFor>,
     /// The [`super::claims::Inventory`] it answers.
@@ -30,7 +34,8 @@ pub struct Positions {
     pub items: Vec<Position>,
 }
 
-/// Whom a stand-in stands for, and why that one gave no answer.
+/// Whom a stand-in stands for, and why that one gave no answer: in larch's own
+/// words, since the record is posted.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandsFor {
@@ -278,6 +283,22 @@ impl Record for Positions {
                 return Err(format!("{} stands for itself", self.by));
             }
             filled(&self.by.to_string(), "reason to stand in", &other.why)?;
+        }
+        let duty = if self.exchange == 1 {
+            Duty::Position
+        } else {
+            Duty::Discuss
+        };
+        distinct("a call", &self.calls)?;
+        for call in &self.calls {
+            call.check()?;
+            let role = self.stands_for.as_ref().map(|it| &it.role);
+            if (&call.place, call.duty, &call.reviewer) != (&self.place, duty, &self.by)
+                || call.stands_for.as_ref() != role
+                || call.assignment != self.calls[0].assignment
+            {
+                return Err(format!("{call} gave none of these positions"));
+            }
         }
         if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the positions answer no inventory of their round".to_owned());

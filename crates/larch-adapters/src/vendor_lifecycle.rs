@@ -157,21 +157,54 @@ impl From<io::Error> for StartupLockError {
 /// Owned startup-lock state. Dropping an unreleased lock removes it immediately.
 #[derive(Debug)]
 pub struct StartupLockState {
-    path: Option<crate::ConfinedPath>,
+    lock: Option<OwnedLock>,
+}
+
+/// A lock directory that this launch made. A later launch takes over a lock past
+/// its TTL, and the directory at the path is then its own.
+#[derive(Clone, Debug)]
+struct OwnedLock {
+    path: crate::ConfinedPath,
+    made: Option<DirectoryId>,
+}
+
+/// The device and inode of a directory.
+type DirectoryId = (u64, u64);
+
+#[cfg(unix)]
+fn directory_id(path: &crate::ConfinedPath) -> Option<DirectoryId> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let found = fs::symlink_metadata(path.path()).ok()?;
+    Some((found.dev(), found.ino()))
+}
+
+#[cfg(not(unix))]
+const fn directory_id(_path: &crate::ConfinedPath) -> Option<DirectoryId> {
+    None
+}
+
+impl OwnedLock {
+    fn remove(&self) -> Result<(), StartupLockError> {
+        if self.made.is_some() && directory_id(&self.path) != self.made {
+            return Ok(());
+        }
+        remove_lock(&self.path)
+    }
 }
 
 impl StartupLockState {
     /// Return whether this invocation acquired the lock.
     #[must_use]
     pub const fn is_acquired(&self) -> bool {
-        self.path.is_some()
+        self.lock.is_some()
     }
 }
 
 impl Drop for StartupLockState {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _removed = remove_lock(&path);
+        if let Some(lock) = self.lock.take() {
+            let _removed = lock.remove();
         }
     }
 }
@@ -188,7 +221,7 @@ pub fn external_startup_lock_acquire(
     config: &StartupLockConfig,
 ) -> Result<StartupLockState, StartupLockError> {
     if !config.enabled() {
-        return Ok(StartupLockState { path: None });
+        return Ok(StartupLockState { lock: None });
     }
     let lock_path = temporary_root.path().join(config.basename());
     for _ in 0..config.tries {
@@ -209,7 +242,10 @@ pub fn external_startup_lock_acquire(
                     }
                 };
                 return Ok(StartupLockState {
-                    path: Some(acquired),
+                    lock: Some(OwnedLock {
+                        made: directory_id(&acquired),
+                        path: acquired,
+                    }),
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -223,7 +259,7 @@ pub fn external_startup_lock_acquire(
             thread::sleep(config.retry_delay);
         }
     }
-    Ok(StartupLockState { path: None })
+    Ok(StartupLockState { lock: None })
 }
 
 fn lock_is_stale(path: &crate::ConfinedPath, ttl: Duration) -> bool {
@@ -300,20 +336,20 @@ pub fn external_startup_lock_release_after(
     mut state: StartupLockState,
     config: &StartupLockConfig,
 ) -> Result<StartupLockRelease, StartupLockError> {
-    let Some(path) = state.path.take() else {
+    let Some(lock) = state.lock.take() else {
         return Ok(StartupLockRelease { handle: None });
     };
     let delay = config.release_delay;
-    let release_path = path.clone();
+    let released = lock.clone();
     let handle = match thread::Builder::new()
         .name("larch-vendor-startup-lock-release".to_owned())
         .spawn(move || {
             thread::sleep(delay);
-            remove_lock(&release_path)
+            released.remove()
         }) {
         Ok(handle) => handle,
         Err(error) => {
-            let _removed = remove_lock(&path);
+            let _removed = lock.remove();
             return Err(error.into());
         }
     };

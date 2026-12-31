@@ -3116,9 +3116,19 @@ impl GitLabRunForge<'_> {
         Ok(!self.settings(project_path).await?.merge_without_checks)
     }
 
+    #[expect(clippy::unused_self, reason = "`RunForge` calls it on the forge")]
+    fn ran_on_push(
+        &self,
+        _project: &str,
+        _branch: &str,
+        _since: i64,
+    ) -> impl Future<Output = Result<bool, Failure>> {
+        std::future::ready(Ok(true))
+    }
+
     /// No reading of a pipeline as one of `larch red-main` yet.
     #[expect(clippy::unused_self, reason = "`RunForge` calls it on the forge")]
-    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<u64>, Failure>> {
+    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<String>, Failure>> {
         std::future::ready(Ok(None))
     }
 

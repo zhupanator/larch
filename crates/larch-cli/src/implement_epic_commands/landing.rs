@@ -3424,6 +3424,9 @@ pub fn land_record(args: &LandRecordArgs) -> Verb {
     })
 }
 
+/// The status of a commit without CI on a branch that runs none.
+const NO_PUSH_CI: &str = "no-push-ci";
+
 /// Whether a wait of `project`'s default branch with no pipeline goes on.
 /// Only GitHub's required checks keep it going: on GitLab the setting is the
 /// merge request's pipeline, and the default branch may run none.
@@ -3441,6 +3444,44 @@ async fn awaits_checks(
         forge.requires_checks(project)
     })
     .await
+}
+
+/// How old a commit is once its CI must have begun, how far back the last ones
+/// are looked for, in how many pages of commits, and how many are looked at.
+const CI_BEGUN_SECONDS: i64 = 3_600;
+const LAST_COMMITS_SECONDS: i64 = 90 * 24 * 3_600;
+const LAST_COMMITS_PAGES: usize = 10;
+const LAST_COMMITS: usize = 10;
+/// How long ago a workflow may last have run for a push where none does now.
+const LAST_PUSH_SECONDS: i64 = 30 * 24 * 3_600;
+
+/// Whether the commits that `commit` came after show that nothing runs on the
+/// default branch, as where the required checks run on pull requests alone. A
+/// branch too young to tell shows nothing, and one with a workflow for some
+/// pushes shows that this one's may be late.
+async fn runs_no_ci(
+    forge: &dyn RunForge,
+    (project, commit): (&str, &str),
+    branch: &str,
+    now: i64,
+) -> Result<bool, Failure> {
+    let since = now - LAST_COMMITS_SECONDS;
+    let read = forge.first_parent_commits(project, commit, since, now, LAST_COMMITS_PAGES);
+    let commits = read.await?;
+    let before = commits.iter().rev().filter(|own| own.sha != commit);
+    let mut quiet = 0;
+    for own in before.take(LAST_COMMITS) {
+        let read = forge.default_ci(project, &own.sha, branch, None).await?;
+        if read.as_ref().is_some_and(shows_ci) {
+            return Ok(false);
+        }
+        quiet += usize::from(own.time <= now - CI_BEGUN_SECONDS);
+        if quiet == 3 {
+            break;
+        }
+    }
+    let since = now - LAST_PUSH_SECONDS;
+    Ok(quiet > 1 && !forge.ran_on_push(project, branch, since).await?)
 }
 
 /// Why a `post-merge` wait stopped without a result.
@@ -3571,8 +3612,9 @@ async fn post_merge_look(
     })
     .await?;
     let branch = settings.default_branch.clone();
-    let requires_checks = awaits_checks(forge, pace, limit_at, &mut notes, project).await?;
+    let mut requires_checks = awaits_checks(forge, pace, limit_at, &mut notes, project).await?;
     let mut patience = super::gating::Patience::default();
+    let mut looked_back = false;
     let (verdict, read, retries) = loop {
         // After a retry the wait follows the retried pipeline by its id (rule 2).
         let followed = progress.followed.clone();
@@ -3590,6 +3632,19 @@ async fn post_merge_look(
         read.checks = patience.judged(pace.now(), &read.checks, &mut say);
         let retries = most_retries(&read.retries, &progress.own);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
+        let is_probed = elapsed >= limits::CI_NONE_PROBE_SECONDS;
+        if requires_checks && !progress.seen && is_probed && !looked_back {
+            let read_back = runs_no_ci(forge, (project, commit), &branch, pace.now()).await;
+            // What fails for a while is asked again at the next poll.
+            looked_back = !matches!(&read_back, Err(failure) if !lasts(failure.kind));
+            if read_back == Ok(true) {
+                eprintln!(
+                    "post-merge on {commit}: nothing runs on {branch} of {project}, whose required checks run on pull requests alone"
+                );
+                requires_checks = false;
+                NO_PUSH_CI.clone_into(&mut read.status);
+            }
+        }
         let look = judged_look(progress, &read, &retries, elapsed, requires_checks);
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
@@ -3626,21 +3681,29 @@ async fn post_merge_look(
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
     };
-    let (status, url) = status_and_url(verdict, &read);
+    let at = (project, commit, branch.as_str());
+    let judged = (verdict, &read, &retries);
+    let settled = settled_by(forge, pace, (limit_at, late), &mut notes, at, judged).await?;
+    let at = (project, commit);
+    with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+}
+
+/// What the `verdict` on a landed commit's CI leaves, with the causes of a red one.
+async fn settled_by(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    (limit_at, late): (i64, bool),
+    notes: &mut Vec<String>,
+    at: (&str, &str, &str),
+    (verdict, read, retries): (CiVerdict, &DefaultCi, &BTreeMap<String, u32>),
+) -> Result<Settled, PostMergeStop> {
+    let (status, url) = status_and_url(verdict, read);
     let fetches: Vec<&ci::Check> = read
         .checks
         .iter()
-        .filter(|check| verdict == CiVerdict::Red && ci::diagnosable(check, &retries))
+        .filter(|check| verdict == CiVerdict::Red && ci::diagnosable(check, retries))
         .collect();
-    let diagnosed = diagnosed(
-        forge,
-        pace,
-        limit_at,
-        &mut notes,
-        (project, commit, &branch),
-        &fetches,
-    )
-    .await;
+    let diagnosed = diagnosed(forge, pace, limit_at, notes, at, &fetches).await;
     let mut unread = false;
     let diagnosed = match diagnosed {
         // The red is known, and stays: the session looks for what caused it.
@@ -3661,9 +3724,7 @@ async fn post_merge_look(
     } else {
         Ends::Judged
     };
-    let settled = Settled { lines, ends };
-    let at = (project, commit);
-    with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+    Ok(Settled { lines, ends })
 }
 
 /// What one `read` of a default branch's CI says, by what this wait has seen

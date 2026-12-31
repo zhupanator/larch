@@ -354,6 +354,9 @@ fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
         .env("RUSTUP_TOOLCHAIN", "kept-toolchain")
         .env("CARGO_TARGET_DIR", "/kept/target")
         .env("PRE_COMMIT_HOME", "/kept/hooks")
+        .env("JAVA_HOME", "/kept/java")
+        .env("GOPATH", "/kept/go")
+        .env("VIRTUAL_ENV", "/kept/venv")
         .env("RUSTC_WRAPPER", "/dropped/wrapper")
         .output()
         .expect("larch");
@@ -367,6 +370,9 @@ fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
         ("RUSTUP_TOOLCHAIN=kept-toolchain", true),
         ("CARGO_TARGET_DIR=/kept/target", true),
         ("PRE_COMMIT_HOME=/kept/hooks", true),
+        ("JAVA_HOME=/kept/java", true),
+        ("GOPATH=/kept/go", true),
+        ("VIRTUAL_ENV=/kept/venv", true),
         ("RUSTC_WRAPPER", false),
         ("MAKEFLAGS", false),
     ] {
@@ -1428,6 +1434,24 @@ fn a_demanded_check_of_any_program_runs_once_and_is_told_as_unread() {
     assert_eq!(sandbox.ran(), 4);
 }
 
+/// #10537: a failure that a variable of the caller would explain says so.
+#[test]
+fn a_failed_demanded_check_names_the_variables_that_it_ran_without() {
+    let demanding = Demanding::new("exit 1");
+    let run = demanding
+        .0
+        .spawnable(&demanding.words(&[], "pytest"))
+        .env("JAVA_HOME", "/kept/java")
+        .env("SPARK_HOME", "/dropped/spark")
+        .env("NOBODYS_TOKEN_PATH_TOKEN", "x")
+        .output();
+    let (code, answer) = told(&run.expect("larch"));
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("it ran without these variables that are set outside: "), "{answer}");
+    assert!(!answer.contains("/dropped/spark") && !answer.contains("TOKEN"), "{answer}");
+    assert!(!answer.contains("JAVA_HOME"), "{answer}");
+}
+
 /// #10535: permission to call `checks run` is none to start something else.
 #[test]
 fn only_what_the_accepted_instructions_spell_out_is_started() {
@@ -1457,7 +1481,8 @@ fn only_what_the_accepted_instructions_spell_out_is_started() {
         ("AGENTS.md:6", "pytest -x", "`\"directory\": \"api\"`"),
         ("AGENTS.md:6", "cd api && pytest -x", "`directory`"),
         ("AGENTS.md:2", "/bin/sh -c pytest", "inside the checkout"),
-        ("AGENTS.md:2", "make -C /x", "make: "),
+        ("AGENTS.md:2", "make -C /x", "exactly one plain target"),
+        ("AGENTS.md:2", "Make test", "no supported check"),
     ] {
         demanding.list(&[(rule, check)]);
         refused(&[], check, why);

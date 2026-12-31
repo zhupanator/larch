@@ -53,7 +53,7 @@ pub fn startable(words: &[String], at_top: bool) -> Result<(), String> {
             return Err("env takes `NAME=value` and then the check's own words".to_owned());
         }
         // The known programs keep their rules behind it.
-        return if is_known(&rest[0]) {
+        return if CheckProgram::is_known(&rest[0]) {
             CheckCommand::parse_in(rest, at_top).map(|_| ())
         } else {
             startable(rest, at_top)
@@ -70,7 +70,7 @@ pub fn startable(words: &[String], at_top: bool) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    if is_known(program) {
+    if CheckProgram::is_known(program) {
         return Err(format!(
             "{program}: a rule adds no argument to those it takes"
         ));
@@ -96,10 +96,6 @@ pub fn startable(words: &[String], at_top: bool) -> Result<(), String> {
         return Err(format!("`{program}` runs a command with other rights"));
     }
     Ok(())
-}
-
-fn is_known(program: &str) -> bool {
-    (CheckProgram::KNOWN.iter()).any(|known| known.executable() == program)
 }
 
 /// Whether a shell would take `word` before a command as a variable for it.
@@ -304,6 +300,8 @@ mod demanded_tests {
             ("CI=1 npm test", "put `env` before it"),
             ("cd api && pytest", "`directory`"),
             ("make test X=1", "adds no argument"),
+            ("Make test X=1", "adds no argument"),
+            ("env CI=1 MAKE -C x", "no supported check"),
         ] {
             let error = startable(&words(asked), true).expect_err(asked);
             assert!(error.contains(why), "{asked}: {error}");

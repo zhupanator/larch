@@ -3,6 +3,7 @@
 //! The names of jobs and tests come from logs, so they are untrusted text.
 //! They serve comparison and display alone.
 
+pub mod checks;
 pub mod claim;
 pub mod enter;
 mod filing;

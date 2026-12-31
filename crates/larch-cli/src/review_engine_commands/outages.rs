@@ -24,6 +24,9 @@ const JOB_SECONDS: i64 = 20 * 3600;
 /// How often a wait looks whether something else ends it.
 const NAP_SECONDS: u64 = 5;
 
+/// Told who is out, and since when.
+type Tell<'a> = dyn Fn(&[Party], &str) -> Result<(), String> + 'a;
+
 /// How a job waits for its reviewers.
 pub struct Waits<'a> {
     /// The directories of the conversations that the job has calls in.
@@ -38,7 +41,7 @@ pub struct Waits<'a> {
     /// Whether something other than a reviewer can go on now.
     pub stirs: &'a dyn Fn() -> Result<bool, String>,
     /// Told once of whom the review waits for, and since when.
-    pub tell: &'a dyn Fn(&[Party], &str) -> Result<(), String>,
+    pub tell: &'a Tell<'a>,
 }
 
 impl Waits<'_> {

@@ -90,7 +90,7 @@ fn conversations_in(answers: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The directory of each conversation of every review in `root`, as
 /// [`Keeper::root`] has it.
-pub(crate) fn every_conversation(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn every_conversation(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     for unit in names(root)? {
         let unit = root.join(unit);
@@ -558,7 +558,7 @@ impl Keeper<'_> {
     }
 
     /// The directory of each conversation here.
-    pub(crate) fn conversations(&self) -> Result<Vec<PathBuf>, String> {
+    pub fn conversations(&self) -> Result<Vec<PathBuf>, String> {
         conversations_in(&self.answers())
     }
 

@@ -8,8 +8,8 @@
 //! where it was.
 
 use super::driving::{
-    Brought, Ended, Launcher, Ledger, Out, Work, answered, drive, is_renewed, keep, load, miss,
-    missed, save, text,
+    Ended, Launcher, Ledger, Out, Work, answered, drive, is_renewed, keep, load, miss, missed,
+    save, text,
 };
 use super::{
     keeping::{restored, untaken},
@@ -109,6 +109,16 @@ fn left_file(role: &Party) -> String {
 
 pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
     format!("positions-{exchange}-{by}.json")
+}
+
+/// Record that nobody answers for a role: `call` is out for `why`. Where that is its
+/// stand-in, the role is out too, and may be back first.
+fn both_out(dir: &Path, (call, why): (&CallId, &str), role: &CallId) -> Result<(), String> {
+    miss(dir, call, why)?;
+    if call.stands_for.is_some() && missed(dir, role)?.is_none() {
+        miss(dir, role, "it gave no answer before")?;
+    }
+    Ok(())
 }
 
 impl<'a> Held<'a> {
@@ -417,14 +427,11 @@ impl<'a> Held<'a> {
                     restored: &|of| self.part(with.conversation, &of.call, (request, &shown)),
                 };
                 let ended = drive(&work, &mut |call, chosen, stage| {
-                    let brought = launch(call, chosen, stage)?;
+                    let mut brought = launch(call, chosen, stage)?;
                     if brought.ran == Ran::Answered
                         && let Err(why) = unchanged(&stage.join(REQUEST), request)
                     {
-                        return Ok(Brought {
-                            ran: Ran::Failed { why },
-                            ..brought
-                        });
+                        brought.ran = Ran::Failed { why };
                     }
                     Ok(brought)
                 })?;
@@ -439,17 +446,10 @@ impl<'a> Held<'a> {
                     {
                         miss(with.conversation, &call, &gone)?;
                         keep(self.dir, &left, gone.as_bytes())?;
-                        why = Some(gone);
-                        out = Some(instead());
-                        replaced = true;
+                        (why, out, replaced) = (Some(gone), Some(instead()), true);
                     }
                     Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => {
-                        miss(with.conversation, &call, &why)?;
-                        let role = &own[at];
-                        if out.is_some() && missed(with.conversation, role)?.is_none() {
-                            // The role is out too, and may be back first.
-                            miss(with.conversation, role, "it gave no answer before")?;
-                        }
+                        both_out(with.conversation, (&call, &why), &own[at])?;
                         return Ok(Negotiated::Nobody(why));
                     }
                     Ended::Stopped => return Ok(Negotiated::Stopped),

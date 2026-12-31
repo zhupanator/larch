@@ -305,6 +305,7 @@ pub(super) mod epic_check_tests {
             before.saturating_sub(1),
             left - usize::from(before == 0 && left > 0),
         );
+        drop(away);
         let why = || "exit 1".to_owned();
         (before == 0 && left > 0).then(|| brought(Ran::Failed { why: why() }, String::new()))
     }

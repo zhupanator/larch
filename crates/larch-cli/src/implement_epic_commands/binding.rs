@@ -162,13 +162,16 @@ pub fn set_test_github(forge: Option<std::sync::Arc<dyn RunForge>>) {
 }
 
 /// The clock of a job that can wait for reviewers.
+#[cfg(not(test))]
 #[must_use]
-pub fn job_pace() -> Pace {
-    #[cfg(test)]
-    if let Some(pace) = TEST_PACE.with_borrow(Clone::clone) {
-        return pace;
-    }
+pub const fn job_pace() -> Pace {
     Pace::real()
+}
+
+/// The clock that this thread's [`set_test_pace`] set, or the wall clock.
+#[cfg(test)]
+pub fn job_pace() -> Pace {
+    TEST_PACE.with_borrow(Clone::clone).unwrap_or_default()
 }
 
 /// Whether a reference names a GitLab epic or change.

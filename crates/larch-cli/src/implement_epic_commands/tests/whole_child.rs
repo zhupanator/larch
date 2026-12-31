@@ -671,9 +671,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let mut whole = Whole::new(ForgeKind::GitLab);
         let head = whole.child.head();
         let draining = whole.host.run.path("draining");
-        let ends = draining.clone();
         set_test_pace(Some(Pace::fake_then(1_000_000, move |_| {
-            fs::write(&ends, "").expect("draining");
+            fs::write(&draining, "").expect("draining");
         })));
         away(&whole, 2);
         for program in ["codex", "sonnet"] {

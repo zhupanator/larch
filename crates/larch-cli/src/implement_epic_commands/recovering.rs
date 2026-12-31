@@ -191,8 +191,8 @@ pub(super) struct Readers {
     /// The names of all, those that are gone too.
     pub names: BTreeSet<String>,
     /// The names of the runs of the session before them, which ended in order
-    /// and wrote what they read.
-    pub writers: BTreeSet<String>,
+    /// and wrote what they read; `None` when they can't be told.
+    pub writers: Option<BTreeSet<String>>,
     /// Whether one of them is gone.
     pub gone: bool,
     /// Whether the continuation the newest broken session started from is, or
@@ -211,6 +211,7 @@ pub(super) fn readers(run: &Run) -> Result<Readers, String> {
         lost: stale_continuation(run).map_or(true, |stale| {
             stale.is_some_and(|stale| matches!(stale.started_from, StartedFrom::Lost(_)))
         }),
+        writers: Some(BTreeSet::new()),
         ..Readers::default()
     };
     let noted = |session| -> Result<Vec<String>, String> {
@@ -224,9 +225,11 @@ pub(super) fn readers(run: &Run) -> Result<Readers, String> {
         .checked_sub(broken.len() + 1)
         .and_then(|at| rows.get(at))
     {
-        let runs = session_runs(&dir, &run.epic(), row.session, &row.id)?;
-        readers.writers.extend(runs.iter().map(|run| run_name(run)));
-        readers.writers.extend(noted(row.session)?);
+        let runs = session_runs(&dir, &run.epic(), row.session, &row.id);
+        readers.writers = runs.ok().zip(noted(row.session).ok()).map(|(runs, noted)| {
+            let runs = runs.iter().map(|run| run_name(run));
+            runs.chain(noted).collect()
+        });
     }
     for (row, runs) in broken {
         readers.gone = readers.gone || run_gone(&dir, row.session, &runs)?;

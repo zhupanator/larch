@@ -107,9 +107,15 @@ fn name_of(dir: &Path) -> String {
         .into_owned()
 }
 
-/// What the marks know the continuation `text` by: its public form, which a
-/// checkpoint publishes and the next session reads.
+/// What the marks know the continuation `text` by that a run read.
 fn key_of(text: &str) -> String {
+    digest(text.trim().as_bytes())
+}
+
+/// What an `unsure` mark knows the continuation `text` by that its session
+/// wrote: its public form, which a checkpoint publishes and the next session
+/// reads. Two texts can share it, so it never says that an entry is done.
+fn public_key(text: &str) -> String {
     let public = redact_issue_description_outbound(text.trim());
     digest(public.as_deref().unwrap_or(text).trim().as_bytes())
 }
@@ -119,7 +125,7 @@ fn key_of(text: &str) -> String {
 /// of another asking of the same words, but for an `unsure` one of the session
 /// that wrote the text.
 fn states(run: &Run, text: &str, count: usize) -> Result<Vec<State>, String> {
-    let key = key_of(text);
+    let (key, public) = (key_of(text), public_key(text));
     let own = name_of(&run.dir);
     let Readers {
         runs,
@@ -129,21 +135,28 @@ fn states(run: &Run, text: &str, count: usize) -> Result<Vec<State>, String> {
         lost,
     } = readers(run)?;
     // A text that stands in for a lost one is older than what was done.
-    let stands_in = lost && key_of(&run.read_kept(EPIC_CONTINUATION)?) == key;
+    let same = |read: Result<String, String>| read.map_or(true, |read| public_key(&read) == public);
+    let stands_in = lost && same(run.read_kept(EPIC_CONTINUATION));
     let (marks, damaged) = marks(run)?;
     let mut maybe = gone || stands_in || damaged;
     for dir in &runs {
         // What a run read that can't be told may have been this.
-        let read = Run { dir: dir.clone() }.read_kept(CONTINUED);
-        maybe = maybe || read.ok().is_none_or(|read| key_of(&read) == key);
+        maybe = maybe || same(Run { dir: dir.clone() }.read_kept(CONTINUED));
     }
     let mut states: Vec<Option<State>> = vec![None; count];
-    for mark in marks.iter().filter(|mark| mark.text == key) {
+    for mark in &marks {
+        let unsure = mark.what == "unsure";
+        if mark.text != *(if unsure { &public } else { &key }) {
+            continue;
+        }
         let Some(kept) = mark.entry.checked_sub(1).and_then(|at| states.get_mut(at)) else {
             continue;
         };
         let mine = mark.run == own;
-        let wrote = mark.what == "unsure" && writers.contains(&mark.run);
+        let wrote = unsure
+            && writers
+                .as_ref()
+                .is_none_or(|writers| writers.contains(&mark.run));
         if !mine && !wrote && !names.contains(&mark.run) {
             continue;
         }
@@ -232,7 +245,7 @@ pub(super) fn carry_over(run: &Run, text: &str) -> Result<Vec<String>, String> {
     let mut lines = String::new();
     for entry in unsure {
         let mark = Mark {
-            text: key_of(text),
+            text: public_key(text),
             entry,
             run: name_of(&run.dir),
             what: "unsure".to_owned(),

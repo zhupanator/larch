@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     cost::{
         AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
-        check_note, check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines,
+        check_note, check_priced, cli::CALLS_GAP, dollars4, loop_missing_line, missing_lines,
         parse_context_line, parse_drain, parse_trip_line, prices_read_line, read_agents_in,
         recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
         session_kept, show_cents, transcript_line,
@@ -388,8 +388,16 @@ fn price_session<'a>(
     }
     // Each call kept of the earlier comment gives way to its own usage row.
     let call = |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
+    let shown = |row: &AgentRow| row.cost.show(dollars4);
     for new in &calls {
-        let kept = members.rows.iter().position(|row| call(row) == call(new));
+        // Two calls can agree in all but what they cost.
+        let kept = |cost: bool| {
+            members
+                .rows
+                .iter()
+                .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
+        };
+        let kept = kept(true).or_else(|| kept(false));
         kept.map(|at| members.rows.remove(at));
     }
     members.rows.extend(calls);

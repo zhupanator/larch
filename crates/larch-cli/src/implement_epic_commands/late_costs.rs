@@ -147,6 +147,10 @@ pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
     let (_, key) = run.session();
     // One that can't be read is written anew.
     let before = run.read_kept(CARRIED_PARTIAL_FILE).ok();
+    if before.is_none() {
+        // Where it can't be, nothing is recorded that couldn't be carried.
+        run.write(CARRIED_PARTIAL_FILE, "carrying\n")?;
+    }
     let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
     let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
         && !lines.iter().any(|line| line.starts_with("recorded "));

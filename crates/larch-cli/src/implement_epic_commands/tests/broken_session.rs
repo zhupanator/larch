@@ -491,19 +491,7 @@ mod broken_session_tests {
             "{mark}"
         );
         // Recorded once more by hand, it says the same.
-        let late = Late {
-            epic: looped.epic.to_owned(),
-            session: 1,
-            key: id.clone(),
-            run: Some(again),
-            loop_dir: None,
-            transcript: None,
-            note: "broke off".to_owned(),
-            keeps_note: false,
-        };
-        let forge = looped.world.dyn_forge();
-        let now = jiff::Timestamp::now().as_millisecond();
-        let printed = lines(block_on(record(forge, now, &late)));
+        let printed = by_hand(&looped, &id, again);
         let said = format!("recorded {id} ≥ 1.00 {}", looped.epic);
         assert!(printed.contains(&said), "{printed:?}");
     }
@@ -528,6 +516,57 @@ mod broken_session_tests {
         break_off(&looped);
         let (_, said) = started(&looped, 2);
         assert_eq!(said, [format!("recorded {id} 1.50 {}", looped.epic)]);
+        // The one whose run is gone stays beside the other.
+        fs::remove_dir_all(&again.dir).expect("its run");
+        let printed = by_hand(&looped, &id, run);
+        let said = format!("recorded {id} ≥ 1.50 {}", looped.epic);
+        assert!(printed.contains(&said), "{printed:?}");
+    }
+
+    /// Record the first session again by hand, with its run directory `run`.
+    fn by_hand(looped: &Loop, id: &str, run: Run) -> Vec<String> {
+        let late = Late {
+            epic: looped.epic.to_owned(),
+            session: 1,
+            key: id.to_owned(),
+            run: Some(run),
+            loop_dir: None,
+            transcript: None,
+            note: "broke off".to_owned(),
+            keeps_note: false,
+        };
+        let now = jiff::Timestamp::now().as_millisecond();
+        lines(block_on(record(looped.world.dyn_forge(), now, &late)))
+    }
+
+    /// Two texts that the forge would show alike are two: what was done of one
+    /// is not done of the other. One given by name needs no run of an earlier
+    /// session that ended in order, nor the epic's copy.
+    #[test]
+    fn a_text_given_by_name_stands_for_itself() {
+        let (looped, run) = first(ForgeKind::GitHub);
+        end_in_order(&looped);
+        let broken = session(&looped, ForgeKind::GitHub, 2);
+        break_off(&looped);
+        fs::remove_dir_all(&broken.dir).expect("its run");
+        let own = session(&looped, ForgeKind::GitHub, 3);
+        let file = own.dir.join("given.md");
+        let read = |path: &str| {
+            fs::write(&file, text_of(&format!("Sort {path}."))).expect("file");
+            lines(carrying::read(&own.dir, Some(&file))).pop()
+        };
+        read("/Users/someone/a");
+        marked(&own, 1, Some("sorted")).expect("done");
+        let unreadable = |path: &Path| {
+            let _ = fs::remove_file(path);
+            fs::create_dir(path).expect("directory");
+        };
+        unreadable(&run.path("run.tsv"));
+        unreadable(&own.path("continuation-epic.md"));
+        let said = |state: &str, path: &str| Some(format!("entry 1 {state} Sort {path}."));
+        let (a, b) = ("/Users/someone/a", "/Users/someone/b");
+        assert_eq!(read(b), said("unsure", b));
+        assert_eq!(read(a), said("done", a));
     }
 
     /// Behavior 5: a recording that failed is tried again in the same run, and

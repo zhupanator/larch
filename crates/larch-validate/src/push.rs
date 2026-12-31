@@ -1,9 +1,10 @@
 //! `make push-check`: what takes seconds, before a push. It takes no turn and builds
 //! nothing. CI judges the rest.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::checks::{KEPT, Places, linters};
 use crate::host::{Host, Step};
@@ -14,48 +15,28 @@ use crate::trees;
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// Whether the larch `$2` was built from the rules that the working directory has. `$1`
-/// is the root of the files that it was built from.
-const SAME_RULES: &str = r#"[ -z "$(find "$1/crates/larch-lint" -newer "$2" -print -quit)" ] \
-    && diff -rq "$1/crates/larch-lint" crates/larch-lint > /dev/null"#;
+/// is the root of the files that it was built from. Git gives a file that it changes the
+/// present time, so a doubtful case is a no.
+const SAME_RULES: &str = r#"newer="$(find "$1/crates/larch-lint" -newer "$2" -print -quit)" \
+    && [ -z "$newer" ] && diff -rq "$1/crates/larch-lint" crates/larch-lint > /dev/null"#;
 
 type Said = Result<(Option<i32>, String), String>;
 
 /// Run the linters on the changed files, and beside them larch's own rules with a larch
 /// that is there already: that of the clone, or one from the folder of any validation.
 pub fn check(host: &(impl Host + Sync), root: &Path, state: &Path) -> Result<(), String> {
-    let larch = larch(host, root, state)?;
     let request = root.join(format!("target/validate/push-{}", std::process::id()));
     let places = Places {
         root,
         request: &request,
     };
     let (linted, scanned) = std::thread::scope(|scope| {
-        let scan = larch
-            .as_ref()
-            .map(|(larch, _)| scope.spawn(|| run(host, &scan(root, larch))));
-        let linted = run(host, &linters(&places, true));
-        let ended = |scan: std::thread::ScopedJoinHandle<'_, Said>| {
-            scan.join()
-                .unwrap_or_else(|_| Err("it broke off".to_owned()))
-        };
-        (linted, scan.map(ended))
+        let scan = scope.spawn(|| policy(host, root, state));
+        let linted = judged("linters", run(host, &linters(&places, true)), |_| true);
+        (linted, scan.join().unwrap_or(true))
     });
     let _ = fs::remove_dir_all(&request);
-    let mut fine = judged("linters", linted);
-    let same = larch.is_some_and(|(_, same)| same);
-    if let Some(scanned) = scanned {
-        let passed = judged("policy scan", scanned);
-        if !passed && !same {
-            println!(
-                "the policy scan is advice only: its larch was built from other rules than \
-                 this clone has"
-            );
-        }
-        fine &= passed || !same;
-    } else {
-        println!("policy scan left out: there is no built larch. CI runs it");
-    }
-    if fine {
+    if linted && scanned {
         println!("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
     }
@@ -69,17 +50,46 @@ fn run(host: &impl Host, step: &Step) -> Said {
     host.capture(&step)
 }
 
-/// Tell what a part has found. One without a result is no fault of the code.
-fn judged(name: &str, said: Said) -> bool {
-    match said {
-        Ok((Some(0), _)) => println!("ok {name}"),
-        Ok((_, said)) => {
+/// Tell what a part has found, whose exit code is a `fault` or not. One without a result
+/// is no fault of the code.
+fn judged(name: &str, said: Said, fault: impl Fn(i32) -> bool) -> bool {
+    let why = match said {
+        Ok((Some(0), _)) => {
+            println!("ok {name}");
+            return true;
+        }
+        Ok((Some(code), said)) if fault(code) => {
             println!("FAIL {name}\n{}", said.trim_end());
             return false;
         }
-        Err(why) => println!("no result of the {name}: {why}. CI runs them"),
-    }
+        Ok((code, said)) => format!("exit {code:?}\n{}", said.trim_end()),
+        Err(why) => why,
+    };
+    println!("no result of the {name}, which CI runs too: {why}");
     true
+}
+
+/// larch's own rules. Only a larch that has them judges.
+fn policy(host: &impl Host, root: &Path, state: &Path) -> bool {
+    let Some((from, larch)) = larch(host, root, state) else {
+        println!("policy scan left out: there is no built larch. CI runs it");
+        return true;
+    };
+    // With another code it has no reliable result.
+    if judged("policy scan", run(host, &scan(root, &larch)), |code| {
+        code == 1
+    }) {
+        return true;
+    }
+    // A validation can have replaced it since it was chosen.
+    let same = same_rules(host, root, &from, &larch);
+    if !same {
+        println!(
+            "the policy scan is advice only: its larch was built from other rules than this \
+             clone has"
+        );
+    }
+    !same
 }
 
 /// larch's own rules. It starts the program itself, since `scripts/larch.sh` refuses one
@@ -94,28 +104,27 @@ fn scan(root: &Path, larch: &Path) -> Step {
     .with_env(&[("CLAUDE_PLUGIN_ROOT".to_owned(), plugin)])
 }
 
-/// A built larch, and whether it has the rules of this clone. Without one that has them,
-/// the newest.
-fn larch(host: &impl Host, root: &Path, state: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+/// The newest built larch that has the rules of this clone, else the newest of all, and the
+/// root of the files that it was built from.
+fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut found = vec![(root.to_owned(), root.join("target/debug/larch"))];
     found.extend(trees::all(state).into_iter().map(|tree| {
         let larch = tree.join(KEPT);
         (tree, larch)
     }));
     let built = |larch: &Path| fs::metadata(larch).and_then(|file| file.modified()).ok();
-    let mut found: Vec<(SystemTime, PathBuf, PathBuf)> = found
-        .into_iter()
-        .filter_map(|(from, larch)| Some((built(&larch)?, from, larch)))
-        .collect();
-    found.sort();
-    for (_, from, larch) in found.iter().rev() {
-        let (from, program) = (from.display().to_string(), larch.display().to_string());
-        let argv = ["sh", "-c", SAME_RULES, "same", &from, &program];
-        if host.capture(&Step::new("same-rules", root, &argv))?.0 == Some(0) {
-            return Ok(Some((larch.clone(), true)));
-        }
-    }
-    Ok(found.pop().map(|(_, _, larch)| (larch, false)))
+    found.retain(|(_, larch)| built(larch).is_some());
+    found.sort_by_key(|(_, larch)| Reverse(built(larch)));
+    let same = |one: &&(PathBuf, PathBuf)| same_rules(host, root, &one.0, &one.1);
+    found.iter().find(same).or_else(|| found.first()).cloned()
+}
+
+fn same_rules(host: &impl Host, root: &Path, from: &Path, larch: &Path) -> bool {
+    let (from, larch) = (from.display().to_string(), larch.display().to_string());
+    let argv = ["sh", "-c", SAME_RULES, "same", &from, &larch];
+    let mut step = Step::new("same-rules", root, &argv);
+    step.within = Some(Duration::from_secs(5));
+    host.capture(&step).is_ok_and(|(code, _)| code == Some(0))
 }
 
 #[cfg(test)]
@@ -124,6 +133,7 @@ mod tests {
     use crate::fake::starts;
     use crate::host::{CALL, Machine};
     use std::os::unix::fs::PermissionsExt;
+    use std::time::SystemTime;
 
     fn file(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
@@ -139,7 +149,65 @@ mod tests {
     }
 
     #[test]
-    fn a_fault_fails_unless_it_comes_from_a_larch_with_other_rules() {
+    fn only_a_larch_with_the_same_rules_judges() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let home = tempfile::tempdir().expect("home");
+        let (root, state) = (home.path().join("clone"), home.path().join("state"));
+        let tree = state.join("trees/one-1/tree");
+        for from in [&root, &tree] {
+            file(&from.join("crates/larch-lint/rule"), "a rule");
+        }
+        let chosen = || {
+            let (from, larch) = larch(&host, &root, &state)?;
+            Some((from == tree, same_rules(&host, &root, &from, &larch)))
+        };
+        assert_eq!(chosen(), None);
+
+        let set = |larch: &Path, time| {
+            let larch = fs::File::options().write(true).open(larch);
+            larch
+                .and_then(|larch| larch.set_modified(time))
+                .expect("its time");
+        };
+        let now = SystemTime::now();
+        let kept = tree.join(KEPT);
+        file(&kept, "#!/bin/sh\nexit 1\n");
+        set(&kept, now - Duration::from_secs(60));
+        assert_eq!(chosen(), Some((true, false)), "it is older than the rules");
+        set(&kept, now + Duration::from_secs(60));
+        assert_eq!(chosen(), Some((true, true)));
+        assert!(!same_rules(&host, &root, &tree, &tree.join("gone")));
+
+        // The clone's own is newer, but was built before its rules.
+        let own = root.join("target/debug/larch");
+        file(&own, "#!/bin/sh\nexit 0\n");
+        set(&own, now + Duration::from_secs(90));
+        let rule = fs::File::options()
+            .write(true)
+            .open(root.join("crates/larch-lint/rule"));
+        let later = now + Duration::from_secs(120);
+        rule.and_then(|rule| rule.set_modified(later))
+            .expect("its time");
+        assert_eq!(chosen(), Some((true, true)));
+        file(&root.join("crates/larch-lint/rule"), "another rule");
+        assert_eq!(chosen(), Some((false, true)));
+        fs::remove_file(&own).expect("gone");
+        assert_eq!(chosen(), Some((true, false)));
+    }
+
+    #[test]
+    fn a_part_without_a_result_is_no_fault() {
+        let scan = |code: Option<i32>| judged("scan", Ok((code, String::new())), |code| code == 1);
+        assert!(scan(Some(0)) && scan(Some(2)) && scan(None) && !scan(Some(1)));
+        assert!(judged("scan", Err("late".to_owned()), |_| true));
+    }
+
+    #[test]
+    fn a_fault_fails_and_an_advice_does_not() {
         let _alone = starts();
         let host = Machine {
             own_groups: true,
@@ -151,41 +219,24 @@ mod tests {
         }
         let home = tempfile::tempdir().expect("home");
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
-        let tree = state.join("trees/one-1/tree");
-        for from in [&root, &tree] {
-            file(&from.join("crates/larch-lint/rule"), "a rule");
-        }
+        file(&root.join("crates/larch-lint/rule"), "a rule");
         file(
             &root.join("Makefile"),
             "validate-linters:\n\t@test ! -e fault\n",
         );
         let checked = || check(&host, &root, &state).is_ok();
-
         assert!(checked(), "without a larch the scan is left out");
-        // Older than the rules, though they are the same.
-        let long_ago = SystemTime::UNIX_EPOCH;
-        let larch = tree.join(KEPT);
-        file(&larch, "#!/bin/sh\nexit 1\n");
-        let set = |time| {
-            fs::File::options()
-                .write(true)
-                .open(&larch)?
-                .set_modified(time)
-        };
-        set(long_ago).expect("its time");
-        assert!(checked(), "an older larch only advises");
-        set(SystemTime::now() + Duration::from_secs(5)).expect("its time");
-        assert!(!checked(), "one of the same rules judges");
-        file(&root.join("crates/larch-lint/rule"), "another rule");
-        assert!(checked(), "one of other rules only advises");
-        file(&root.join("target/debug/larch"), "#!/bin/sh\nexit 0\n");
+
+        let rule = root.join("crates/larch-lint/rule");
+        file(&root.join("target/debug/larch"), "#!/bin/sh\nexit 1\n");
+        assert!(!checked(), "its larch judges");
+        let rule = fs::File::options().write(true).open(rule).expect("a rule");
+        let later = SystemTime::now() + Duration::from_secs(60);
+        rule.set_modified(later).expect("its time");
+        assert!(checked(), "a larch of other rules advises");
         file(&root.join("fault"), "");
         assert!(!checked(), "a fault of the linters fails");
-        assert!(
-            !root
-                .join("target/validate")
-                .read_dir()
-                .is_ok_and(|mut left| left.next().is_some())
-        );
+        let left = fs::read_dir(root.join("target/validate")).map_or(0, Iterator::count);
+        assert_eq!(left, 0);
     }
 }

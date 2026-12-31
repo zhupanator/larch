@@ -2772,7 +2772,7 @@ pub enum JobStop {
 
 /// The name under which a stop tells of [`JobStop::Unread`], since the step of
 /// such a job can't be told.
-const UNREAD_JOB: &str = "unread";
+pub const UNREAD_JOB: &str = "unread";
 
 /// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone,
 /// and what the same look at the registry could not resolve.

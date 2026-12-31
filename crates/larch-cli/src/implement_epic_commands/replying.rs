@@ -14,7 +14,7 @@ use super::{
     file_names, read_file, read_optional_file, steps, write_atomic,
 };
 use crate::{
-    bgjob_commands::{JobStop, stop_jobs_under},
+    bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under},
     programs::{handed_on, joined},
 };
 use larch_core::implement_epic::{
@@ -319,7 +319,8 @@ pub(super) fn step_dirs(run: &Run, step: &str) -> Result<Vec<(String, PathBuf)>,
 /// `stopped <step> <job>` and log the note `stopped <job>: <reason>` for
 /// each job stopped, and `unanswered <step> <job> <pid>` for each that
 /// outlived its KILL or could not be checked. A registration that can't be read
-/// may be a job of the step, so it is `unanswered <step> unread <path>: <why>`.
+/// may be a job of the step, so it is `unanswered <step> unread <path>: <why>`,
+/// and a stop that failed is `unanswered <step> unread <why>`.
 ///
 /// # Errors
 /// Refuses a malformed grace override; names a log that could not be written.
@@ -333,6 +334,12 @@ pub(super) fn stop_step_jobs(
     stop_step_jobs_with(run, steps, reason, |dir| {
         stop_jobs_under(dir, &registry, Some(grace), "implement-epic", reason)
     })
+}
+
+/// What the stop of one step directory gave. One that failed shows nothing of
+/// the step's jobs, so any may still run.
+pub(super) fn outcomes_of(stop: Result<Vec<(String, JobStop)>, String>) -> Vec<(String, JobStop)> {
+    stop.unwrap_or_else(|why| vec![(UNREAD_JOB.to_owned(), JobStop::Unread(why))])
 }
 
 /// [`stop_step_jobs`] with `stop` stopping the jobs of one step directory,
@@ -356,7 +363,7 @@ pub(super) fn stop_step_jobs_with(
             .collect();
         let mut outcomes = Vec::new();
         for handle in handles {
-            outcomes.push(joined(handle.join(), "a step's stop").unwrap_or_default());
+            outcomes.push(outcomes_of(joined(handle.join(), "a step's stop")));
         }
         outcomes
     });

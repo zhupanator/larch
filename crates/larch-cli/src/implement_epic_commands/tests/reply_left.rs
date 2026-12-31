@@ -582,4 +582,17 @@ mod reply_left_tests {
             swept(kind);
         }
     }
+
+    /// #9940: a stop that failed shows nothing of the step's jobs, so it holds
+    /// the successor back as a job left running does.
+    #[test]
+    fn a_stop_that_failed_is_unanswered() {
+        let world = world(ForgeKind::GitHub, Vec::new());
+        let dirs = replying::swept(&world.run, Some("s3")).expect("swept");
+        let printed = replying::stop_step_jobs_with(&world.run, &dirs, "the reason", |_| {
+            replying::outcomes_of(Err("a step's stop panicked".to_owned()))
+        })
+        .expect("stop");
+        assert_eq!(printed, ["unanswered s3 unread a step's stop panicked"]);
+    }
 }

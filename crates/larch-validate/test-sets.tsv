@@ -617,6 +617,12 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenari
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::a_checkpoint_before_the_hand_back_leaves_the_issue_closed	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::a_lift_that_is_gone_before_the_landing_is_asked_for_again	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::a_part_a_restart_and_the_rest_close_the_issue_once	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::an_approval_that_the_owner_found_missing_can_be_lifted	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::an_owner_resolves_the_conflict_of_its_own_landing	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::generated_sequences_land_as_the_model_says	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::a_transferred_stack_is_agreed_in_its_order	github	12017 opens and 2186 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_owed_approval_holds_the_landing_of_a_transferred_step	github	10879 opens and 2190 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_uncertain_merge_of_a_transferred_step_is_sent_once	github	13085 opens and 2442 file changes

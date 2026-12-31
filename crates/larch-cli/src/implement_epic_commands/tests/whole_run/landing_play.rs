@@ -1,0 +1,594 @@
+//! Plays the events of the landing model (`landing_model.rs`) on larch, as the
+//! owner, the session, the operator and the forge, and reads what can be seen
+//! after each one.
+use super::{
+    super::{
+        lifts_landing::lifts_landing_tests::{owe_pr, owe_project},
+        names,
+    },
+    harness::Harness,
+    landing_model::{Case, Event, Lander, Next, Seen, Stage},
+    play::{Counts, Owner, Session},
+    served::{advance, default_green, open_pr, serve},
+};
+use crate::implement_epic_commands::Run;
+use larch_core::implement_epic::{
+    forge::{ChangeState, ChildStatus, Closer, ForgeKind, MergeResult, Mergeability},
+    table::{StateTable, Step, StepKind, StepState, WaitingKind},
+};
+use std::{fs, mem, path::Path};
+
+/// The step, and the step for the rest of its issue.
+const STEP: &str = "s1";
+const REST: &str = "s1-rest";
+/// The file that a conflict is about: both sides add a row to its table.
+const FILE: &str = "docs/t.md";
+const TABLE: &str = "| name | n |\n| --- | --- |\n| a | 1 |\n";
+/// The files of a run that hold its state, which only the session writes.
+const STATE: [&str; 4] = ["state.tsv", "waiting.tsv", "found.tsv", "running"];
+
+/// What the owner says of its last landing.
+struct Landed {
+    verdict: &'static str,
+    landing: String,
+    commit: String,
+}
+
+pub struct Play<'a> {
+    harness: &'a Harness,
+    kind: ForgeKind,
+    case: Case,
+    session: Session<'a>,
+    /// The number of the session that is under way.
+    number: u32,
+    issue: String,
+    pr: String,
+    /// The head that is agreed, or, before that, the PR's first one.
+    head: String,
+    reviewers: String,
+    landed: Option<Landed>,
+    /// The conflict round that the session reserved for the owner.
+    round: Option<String>,
+    conflict: bool,
+    /// The reference of the open question about the approval.
+    question: Option<String>,
+}
+
+impl<'a> Play<'a> {
+    /// A run whose one step has its owner at work and its PR open.
+    pub fn start(harness: &'a Harness, kind: ForgeKind, case: Case) -> Self {
+        let n = names(kind);
+        serve(harness, n.lib);
+        advance(harness, n.lib, FILE, TABLE);
+        owe_project(&harness.world, kind, n.lib);
+        let issue = harness.child(n.lib, 5);
+        let mut step = Step::new(STEP, StepKind::Issue, Some(&issue));
+        let mut steps = Vec::new();
+        if case.lander == Lander::Session {
+            // A step that merges after another one is the session's to land.
+            let first = harness.child(n.lib, 4);
+            let mut done = Step::new("s0", StepKind::Issue, Some(&first));
+            done.state = StepState::Done;
+            let mut state = harness.world.forge.state();
+            let child = state.issues.get_mut(&first).expect("s0's issue");
+            child.open = false;
+            child.status = Some(ChildStatus::Done);
+            drop(state);
+            step.merge_after = vec![done.name.clone()];
+            steps.push(done);
+        }
+        steps.push(step);
+        harness.plan(steps);
+        harness.loop_start(None).expect("loop-start");
+        let (run, _) = harness.start_session(1);
+        harness.reviewers(Path::new(&run));
+        let session = Session { harness, run };
+        session.verb("waiting-check", &[]);
+        session.verb("continuation-read", &[]);
+        session.start_owner(STEP);
+        let pr = format!("{}{}25", n.lib, n.change);
+        let words = if case.rest { "Part of" } else { "Closes" };
+        let (_, head) = open_pr(
+            harness,
+            &session.run,
+            STEP,
+            &pr,
+            FILE,
+            &format!("{TABLE}| c | 3 |\n"),
+            &format!("{words} #5.\n\n## What is left\n\nnone\n"),
+        );
+        Self {
+            harness,
+            kind,
+            case,
+            session,
+            number: 1,
+            issue,
+            pr,
+            head,
+            reviewers: "-".to_owned(),
+            landed: None,
+            round: None,
+            conflict: false,
+            question: None,
+        }
+    }
+
+    /// Let `event` happen.
+    pub fn play(&mut self, event: Event) {
+        let state = self.state_files();
+        match event {
+            Event::Agree => self.agree(),
+            Event::Conflict => {
+                let text = format!("{TABLE}| d | 4 |\n");
+                advance(self.harness, names(self.kind).lib, FILE, &text);
+                self.conflict = true;
+                self.show_status();
+            }
+            Event::Resolve => self.resolve(),
+            Event::OweApproval => {
+                owe_pr(&self.harness.world, &self.pr);
+                self.show_status();
+            }
+            Event::Approve => {
+                self.harness.world.forge.state().owed.remove(&self.pr);
+                self.show_status();
+            }
+            Event::AnswerLift => {
+                self.answer("lift");
+                let reference = self.question.take().expect("a question");
+                let pr = self.pr.clone();
+                self.settle(&reference, &["--lift", &pr]);
+            }
+            Event::RefuseLift => {
+                self.answer("hold");
+                let reference = self.question.take().expect("a question");
+                self.settle(&reference, &[]);
+                self.ask();
+            }
+            Event::GrantLifts => self.grant(),
+            Event::HoldLifts => {
+                self.operator("loop-hold", "hold every lift", &[]);
+            }
+            Event::ForgeRefuses => {
+                let refused = MergeResult::Refused("Base branch was modified.".to_owned());
+                let mut state = self.harness.world.forge.state();
+                state.merges.insert(self.pr.clone(), [refused].into());
+            }
+            Event::AnswerLost => {
+                let mut state = self.harness.world.forge.state();
+                state.lost_merges.insert(self.pr.clone());
+            }
+            Event::MergedByHand => {
+                let mut state = self.harness.world.forge.state();
+                let change = state.changes.get_mut(&self.pr).expect("the PR");
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some("c".repeat(40));
+                drop(state);
+                self.closing_words(&self.pr);
+            }
+            Event::OwnerLands => self.owner_lands(),
+            Event::HandBack => self.hand_back(),
+            Event::OwnerEnds => self.owner_ends(),
+            Event::Record => self.record(),
+            Event::Checkpoint => {
+                self.session.checkpoint();
+            }
+            Event::CheckWaiting => {
+                self.session.verb("waiting-check", &[]);
+            }
+            Event::SessionLands => self.session_lands(),
+            Event::Close => {
+                self.session.verb("step", &["close", STEP]);
+                self.session.checkpoint();
+            }
+            Event::LandRest => self.land_rest(),
+            Event::Restart => self.restart(),
+        }
+        if !by_session(event) {
+            assert_eq!(
+                self.state_files(),
+                state,
+                "{event:?} is none of the session's, and wrote its state"
+            );
+        }
+    }
+
+    /// The epic at its end: the session ends `done`, and the records hold.
+    pub fn end(self) {
+        self.session.checkpoint();
+        assert_eq!(self.session.next(), ["done"]);
+        self.session.end_done(self.number, "The issue landed.\n");
+        drop(self.session);
+        let ended = self.harness.loop_end().expect("loop-end");
+        assert_eq!(ended[0], "done", "{ended:?}");
+        self.harness.finish();
+    }
+
+    /// What can be seen of the step now.
+    pub fn seen(&self) -> Seen {
+        let next = self.session.next();
+        let run = Run::open(Path::new(&self.session.run)).expect("run");
+        let table = run.table().expect("table");
+        let waiting = run.waiting().expect("waiting");
+        let state = self.harness.world.forge.state();
+        let issue = &state.issues[&self.issue];
+        let calls = |call: &str| state.calls.iter().filter(|made| *made == call).count();
+        let merges = format!("merge {} ", self.pr);
+        let merges = state
+            .calls
+            .iter()
+            .filter(|made| made.starts_with(&merges))
+            .count();
+        // A lift that the forge refused is made again, so its merge counts.
+        let lifted = if calls(&format!("lift {}", self.pr)) > 0 {
+            merges
+        } else {
+            0
+        };
+        let row = |kind| {
+            waiting
+                .iter()
+                .any(|row| row.kind == kind && row.holds.iter().any(|step| step == STEP))
+        };
+        Seen {
+            stage: stage(&table, STEP).expect("the step"),
+            issue_open: issue.open,
+            reopened: issue
+                .comments
+                .iter()
+                .filter(|comment| comment.body.starts_with("Reopened: "))
+                .count(),
+            merged: state.changes[&self.pr].state == ChangeState::Merged,
+            sent: merges - lifted,
+            lifted,
+            waits: row(WaitingKind::Approval),
+            asked: row(WaitingKind::Question),
+            next: next.iter().find_map(|line| match line.as_str() {
+                "land s1" => Some(Next::Land),
+                "close s1" => Some(Next::Close),
+                "start s1-rest issue" => Some(Next::StartRest),
+                _ => None,
+            }),
+            rest: stage(&table, REST),
+        }
+    }
+
+    fn state_files(&self) -> [Option<Vec<u8>>; 4] {
+        STATE.map(|name| fs::read(Path::new(&self.session.run).join(name)).ok())
+    }
+
+    const fn owner(&self) -> Owner<'_> {
+        Owner {
+            session: &self.session,
+            step: STEP,
+            pr: self.pr.as_str(),
+        }
+    }
+
+    /// The forge says what stands in the way of the PR's merge.
+    fn show_status(&self) {
+        let owed = self.harness.world.forge.state().owed.contains_key(&self.pr);
+        if self.conflict || !owed {
+            let mut state = self.harness.world.forge.state();
+            state.changes.get_mut(&self.pr).expect("the PR").mergeable = if self.conflict {
+                Mergeability::Conflict
+            } else {
+                Mergeability::Clean
+            };
+        } else {
+            owe_pr(&self.harness.world, &self.pr);
+        }
+    }
+
+    /// A forge closes the issue that `pr`, merged, names with a closing word.
+    fn closing_words(&self, pr: &str) {
+        let mut state = self.harness.world.forge.state();
+        let change = &state.changes[pr];
+        if change.state != ChangeState::Merged || !change.description.starts_with("Closes ") {
+            return;
+        }
+        let issue = state.issues.get_mut(&self.issue).expect("the issue");
+        if issue.open && issue.closer.is_none() {
+            issue.open = false;
+            issue.closer = Some(Closer::Change(pr.to_owned()));
+        }
+    }
+
+    fn agree(&mut self) {
+        let owner = self.owner();
+        owner.green(&self.head);
+        self.reviewers = owner.first_review_clean(&self.head);
+    }
+
+    /// The conflict round of the owner: what `play.rs` does for a step, and the
+    /// agreement at the new head.
+    fn resolve(&mut self) {
+        let round = self.round.take();
+        let round = round.unwrap_or_else(|| self.owner().reserve());
+        let head = self.owner().conflict_round(&round, &self.head);
+        self.owner().log(
+            "agreed",
+            &format!("{head} rounds 1 blocking 0 other 0 capped 0 decided_alone 0"),
+        );
+        self.head = head;
+        self.conflict = false;
+        self.landed = None;
+        self.show_status();
+    }
+
+    fn owner_lands(&mut self) {
+        let words = ["--prs", &self.pr, "--heads", &self.head];
+        let landed = self.owner().verb("land", &words);
+        self.closing_words(&self.pr);
+        let landing = landed.last().expect("a last line").clone();
+        let verdict = match landing.split(' ').next() {
+            Some("merged" | "already-merged") => "merged",
+            Some("review-required") => "review-required",
+            Some("conflict") => return,
+            _ => panic!("{landed:?}"),
+        };
+        let state = self.harness.world.forge.state();
+        let commit = state.changes[&self.pr].merge_commit.clone();
+        drop(state);
+        if verdict == "merged" {
+            self.owner().verb("clean", &["--prs", &self.pr]);
+        }
+        self.landed = Some(Landed {
+            verdict,
+            landing,
+            commit: commit
+                .filter(|_| verdict == "merged")
+                .unwrap_or_else(|| "-".to_owned()),
+        });
+    }
+
+    fn hand_back(&mut self) {
+        let landed = self.landed.take().unwrap_or_else(|| Landed {
+            verdict: "agreed",
+            landing: "-".to_owned(),
+            commit: "-".to_owned(),
+        });
+        let Counts { settled, .. } = Counts::clean(self.reviewers.clone());
+        let text = format!(
+            "step: {STEP}\nverdict: {}\nmr: {}\nhead: {}\nmerged: {}\nlanding: {}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: {}\ncontested: 0\nsettled: {settled}\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: {}\n",
+            landed.verdict,
+            self.pr,
+            self.head,
+            landed.commit,
+            landed.landing,
+            self.reviewers,
+            if self.case.rest { "the docs" } else { "none" },
+        );
+        self.owner().write("handback.md", &text);
+    }
+
+    fn owner_ends(&mut self) {
+        let recorded = self.session.record_reply(STEP, "I stopped.\n");
+        let successor = format!("successor {STEP} why=stale");
+        assert_eq!(recorded.last(), Some(&successor), "{recorded:?}");
+        if self.stage() == Some(Stage::Review) {
+            self.session.start_review_owner(STEP, "stale");
+        } else {
+            self.session.start_successor(STEP, "stale");
+        }
+        self.landed = None;
+    }
+
+    fn stage(&self) -> Option<Stage> {
+        let run = Run::open(Path::new(&self.session.run)).expect("run");
+        stage(&run.table().expect("table"), STEP)
+    }
+
+    fn record(&mut self) {
+        let recorded = self.session.verb("record", &["--step", STEP]);
+        self.follow(&recorded);
+        self.session.checkpoint();
+    }
+
+    /// The session acts on the lines of `record` and `land-record`.
+    fn follow(&mut self, lines: &[String]) {
+        for line in lines {
+            match line.split(' ').collect::<Vec<_>>().as_slice() {
+                ["landed", project, commit] => {
+                    default_green(self.harness, project, commit);
+                    let words = ["--project", project, "--commit", commit];
+                    let post = self.session.verb("post-merge", &words);
+                    assert!(post[0].starts_with("pipeline green success "), "{post:?}");
+                    self.session.verb("clean", &["--step", STEP]);
+                }
+                ["approval", _] => self.ask(),
+                ["remainder", "add", new, issue, after, note @ ..] => {
+                    self.session.verb(
+                        "add",
+                        &[
+                            "--step",
+                            new,
+                            "--kind",
+                            "issue",
+                            "--issue",
+                            issue,
+                            "--blocked-by",
+                            after,
+                            "--note",
+                            &note.join(" "),
+                        ],
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// *Lifts* of the session's brief: a question bound to the PR, while an
+    /// approval is all that it owes. A grant settles it at once.
+    fn ask(&mut self) {
+        let checked = self.session.verb(
+            "land",
+            &[
+                "--step", STEP, "--prs", &self.pr, "--heads", &self.head, "--check",
+            ],
+        );
+        if !checked.iter().any(|line| line.starts_with("approval ")) {
+            return;
+        }
+        let why = format!("{} owes only an approval. Lift it?", self.pr);
+        let words = ["--kind", "question", "--holds", STEP, "--why", &why];
+        let added = self
+            .session
+            .verb("waiting-add", &[&words[..], &["--lift", &self.pr]].concat());
+        let reference = added[0]
+            .strip_prefix("waiting ")
+            .and_then(|rest| rest.strip_suffix(" added"))
+            .unwrap_or_else(|| panic!("{added:?}"))
+            .to_owned();
+        if !self.settles(&reference) {
+            self.question = Some(reference);
+        }
+    }
+
+    /// Whether the operator's standing grant settles the question.
+    fn settles(&self, reference: &str) -> bool {
+        let words = [
+            "waiting-settle",
+            "--run",
+            &self.session.run,
+            "--reference",
+            reference,
+            "--lift",
+            &self.pr,
+        ];
+        self.harness.run(&words).is_ok_and(|done| done.code == 0)
+    }
+
+    fn settle(&self, reference: &str, extra: &[&str]) {
+        let words = [&["--reference", reference][..], extra].concat();
+        self.session.verb("waiting-settle", &words);
+    }
+
+    /// The operator answers the question, whose word the loop's driver records.
+    fn answer(&self, word: &str) {
+        let reference = self.question.as_ref().expect("a question");
+        let shown = self.session.verb("waiting-show", &[]).join("\n");
+        self.harness
+            .operator_answers(&format!("{reference}: {shown}"), word);
+        let dir = self.harness.loop_dir().display().to_string();
+        self.harness.ok(&[
+            "loop-answer",
+            "--loop",
+            &dir,
+            "--reference",
+            reference,
+            "--answer",
+            word,
+            "--grant",
+            word,
+        ]);
+    }
+
+    /// The operator types `words`, which the loop's driver records by `verb`.
+    fn operator(&self, verb: &str, words: &str, extra: &[&str]) {
+        self.harness.operator_types(words);
+        let dir = self.harness.loop_dir().display().to_string();
+        let line = [&[verb, "--loop", &dir, "--words", words][..], extra].concat();
+        self.harness.ok(&line);
+    }
+
+    fn grant(&mut self) {
+        let project = names(self.kind).lib;
+        self.operator(
+            "loop-grant",
+            &format!("lift approvals for {project}"),
+            &["--projects", project],
+        );
+        let reference = self.question.take().expect("a question");
+        assert!(self.settles(&reference), "the grant settles {reference}");
+    }
+
+    /// *Landing what no owner landed* of the session's brief.
+    fn session_lands(&mut self) {
+        let words = ["--step", STEP, "--prs", &self.pr, "--heads", &self.head];
+        let landed = self.session.verb("land", &words);
+        self.closing_words(&self.pr);
+        let file = self.session.step_dir(STEP).join("land.out");
+        fs::write(&file, landed.join("\n") + "\n").expect("the landing's output");
+        let file = file.display().to_string();
+        let words = ["--step", STEP, "--file", &file];
+        let recorded = self.session.verb("land-record", &words);
+        self.follow(&recorded);
+        self.session.checkpoint();
+        if recorded.contains(&format!("owner {STEP} why=conflict")) {
+            let round = recorded.iter().find_map(|line| {
+                line.strip_prefix(&format!("findings {STEP} findings-"))?
+                    .strip_suffix(".md")
+            });
+            self.round = Some(round.expect("the conflict round").to_owned());
+            self.session.start_review_owner(STEP, "conflict");
+        }
+    }
+
+    /// The step for the rest: its owner's PR closes the issue.
+    fn land_rest(&self) {
+        let n = names(self.kind);
+        self.session.start_owner(REST);
+        let pr = format!("{}{}26", n.lib, n.change);
+        let owner = Owner {
+            session: &self.session,
+            step: REST,
+            pr: &pr,
+        };
+        let head = owner.implement(&self.issue);
+        let reviewers = owner.first_review_clean(&head);
+        owner.land(&head, &Counts::clean(reviewers));
+        self.closing_words(&pr);
+        self.session.record_handback(REST);
+        self.session.verb("step", &["close", REST]);
+        self.session.checkpoint();
+    }
+
+    fn restart(&mut self) {
+        self.session.end_with(self.number, "next", "a restart");
+        let ended = self.harness.loop_end().expect("loop-end");
+        assert!(ended[0].starts_with("start\t"), "{ended:?}");
+        self.harness.loop_start(None).expect("loop-start");
+        self.number += 1;
+        let (run, _) = self.harness.start_session(self.number);
+        let old = mem::replace(&mut self.session.run, run);
+        self.session.verb("recover", &[]);
+        self.session.verb("waiting-check", &[]);
+        let file = Path::new(&old).join("continue.md").display().to_string();
+        self.session.verb("continuation-read", &["--file", &file]);
+    }
+}
+
+/// Whether `event` is one of the session's, the only ones that may write its
+/// state: an owner's end is recorded by the session, and so is the operator's
+/// answer.
+const fn by_session(event: Event) -> bool {
+    !matches!(
+        event,
+        Event::Agree
+            | Event::Conflict
+            | Event::Resolve
+            | Event::OweApproval
+            | Event::Approve
+            | Event::HoldLifts
+            | Event::ForgeRefuses
+            | Event::AnswerLost
+            | Event::MergedByHand
+            | Event::OwnerLands
+            | Event::HandBack
+    )
+}
+
+fn stage(table: &StateTable, name: &str) -> Option<Stage> {
+    let step = table.get(name)?;
+    Some(match step.state {
+        StepState::Todo | StepState::Doing => Stage::Doing,
+        StepState::Review => Stage::Review,
+        StepState::Agreed => Stage::Agreed,
+        StepState::Merged => Stage::Merged,
+        StepState::Done => Stage::Done,
+        StepState::Dropped => panic!("{name} was dropped"),
+    })
+}

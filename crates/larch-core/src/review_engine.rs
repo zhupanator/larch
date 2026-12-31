@@ -26,6 +26,7 @@
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
 //! * [`position`]: one negotiator's positions in one exchange.
+//! * [`localizing`]: what each project of an epic is told of a defect (#9565).
 //! * [`remainder`]: what a child's review left, as the file on its PR (#9556).
 //! * [`rounds`]: which operation a child's review needs next (#9556).
 //! * [`settled`]: what the negotiators settled, item by item.
@@ -66,6 +67,7 @@ pub mod gate;
 mod gate_tests;
 pub mod landing;
 pub mod left;
+pub mod localizing;
 pub mod material;
 pub mod panel;
 #[cfg(test)]

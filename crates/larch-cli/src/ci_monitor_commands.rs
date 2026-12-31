@@ -1174,10 +1174,15 @@ fn red_output(report: &CiReport, query: &WaitArguments) -> String {
     } else {
         write_failures(query, report)
     };
+    let more = if file.is_empty() {
+        "cut here"
+    } else {
+        "cut here, see FAILURES_FILE"
+    };
     let mut field = |key: &str, value: &str| {
         let value = if value.len() > VALUE_BYTES {
             let end = value.floor_char_boundary(VALUE_BYTES);
-            format!("{} ... (cut here, see FAILURES_FILE)", &value[..end])
+            format!("{} ... ({more})", &value[..end])
         } else {
             value.to_owned()
         };
@@ -1666,10 +1671,14 @@ mod tests {
             Vec::new(),
             Ok(refusal("required check lint: missing", None)),
         );
-        *one.open.lock().unwrap() = [vec![open("lint", "", CheckState::Missing)]].into();
+        let long = "x".repeat(VALUE_BYTES + 1);
+        let missing = |name: &str| open(name, "", CheckState::Missing);
+        *one.open.lock().unwrap() = [vec![missing("lint"), missing(&long)]].into();
         let (result, fields, file) = wait_on(one, &[], 10).await;
         assert_eq!(result.decision.action, "bail");
         assert_eq!(fields["WITHOUT_RESULT_1"], "lint");
+        // No file has the rest of a long value here.
+        assert!(fields["WITHOUT_RESULT_2"].ends_with("x ... (cut here)"));
         assert_eq!(fields["OPEN_CHECKS"], "required check lint: missing");
         assert!(fields["FAILURES_FILE"].is_empty() && file.is_empty());
         // Passed is passed, whatever a poll showed.

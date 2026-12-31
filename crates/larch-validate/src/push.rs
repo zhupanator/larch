@@ -23,8 +23,8 @@ use crate::trees;
 
 /// How long the linters and the policy scan may take.
 const LIMIT: Duration = Duration::from_secs(60);
-/// So many lines of each fault are shown.
-const SHOWN: usize = 150;
+/// So many last lines of each part with a fault are shown whole.
+const SHOWN: usize = 100;
 
 /// Whether the larch `$2` was built from the rules that the working directory has. `$1`
 /// is the root of the files that it was built from. Git gives a file that it changes the
@@ -200,12 +200,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
         let log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
         let log = String::from_utf8_lossy(&log);
         let lines: Vec<&str> = log.trim_end().lines().collect();
-        let cut = lines.len().saturating_sub(SHOWN);
-        let mut shown = lines[cut..].join("\n");
-        if cut > 0 {
-            let log = logs.join(format!("{name}.log"));
-            shown = format!("(with {cut} earlier lines in {})\n{shown}", log.display());
-        }
+        let shown = shown(&lines, &logs.join(format!("{name}.log")));
         if is_fault(code, &log) {
             return Ended {
                 passed,
@@ -238,6 +233,26 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             }
         }
     }
+}
+
+/// The end of a log, and of what is before it the lines that name a fault.
+fn shown(lines: &[&str], log: &Path) -> String {
+    let (before, end) = lines.split_at(lines.len().saturating_sub(SHOWN));
+    if before.is_empty() {
+        return end.join("\n");
+    }
+    let names = |line: &&&str| {
+        let starts = ["error", "warning", "FAIL "];
+        starts.iter().any(|start| line.starts_with(start))
+            || line.trim_start().starts_with("--> ")
+            || line.ends_with(" FAILED")
+            || line.contains(" panicked at ")
+    };
+    let mut shown: Vec<&str> = before.iter().filter(names).copied().collect();
+    let more = format!("(the whole log is {})", log.display());
+    shown.push(&more);
+    shown.extend(end);
+    shown.join("\n")
 }
 
 fn lint<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) -> Vec<String> {
@@ -400,6 +415,25 @@ mod tests {
         assert_eq!(chosen(), Some((false, true)));
         fs::remove_file(&own).expect("gone");
         assert_eq!(chosen(), Some((true, false)));
+    }
+
+    #[test]
+    fn a_long_log_hides_no_fault() {
+        let mut lines = vec![
+            "running",
+            "test a::b ... FAILED",
+            "error: a",
+            " --> a.rs:1:2",
+        ];
+        lines.resize(4 + SHOWN, "noise");
+        let all = shown(&lines, Path::new("a.log"));
+        let start =
+            "test a::b ... FAILED\nerror: a\n --> a.rs:1:2\n(the whole log is a.log)\nnoise";
+        assert!(all.starts_with(start), "{all}");
+        assert_eq!(
+            shown(&lines[..2], Path::new("a.log")),
+            "running\ntest a::b ... FAILED"
+        );
     }
 
     #[test]

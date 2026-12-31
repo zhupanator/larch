@@ -624,6 +624,7 @@ mod settling_merged_tests {
             steps::draft(&DraftArgs {
                 run: fixture.run.dir.clone(),
                 file: file.clone(),
+                blockers: None,
                 no_skill_steps: true,
             })
         };

@@ -166,6 +166,7 @@ crates/larch-cli/src/research_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_engine_commands/checks.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_engine_commands/child_rounds.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/review_engine_commands/confirming.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_and_fix_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/review_engine_commands/repair_check.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_engine_commands/searching.rs	gix-read	#7671	typed-read

@@ -34,10 +34,10 @@ use std::{
 };
 
 /// The undecided claims.
-const CLAIMS: &str = "claims.json";
+pub(super) const CLAIMS: &str = "claims.json";
 const PLAN: &str = "sorting.json";
 /// The sorted claims.
-const SORTED: &str = "sorted.json";
+pub(super) const SORTED: &str = "sorted.json";
 
 /// Whether a file whose path ends in a name is there, by the most lines it has.
 pub type Lines<'a> = dyn Fn(&str) -> Result<usize, String> + Sync + 'a;

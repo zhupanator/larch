@@ -58,6 +58,12 @@ A required approval is lifted only on the operator's own recorded answer or stan
 
 `/issue` and `/epic` never write a section that lifts an approval. At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. A section an earlier larch filed authorizes nothing, and `found` copies none.
 
+## Why protocol 3 has two rounds and one last resort
+
+A frontier reviewer goes on proposing improvements for as many rounds as it gets. In 29 recent steps about half needed a third round, and nothing was gained by letting a child wait for more. The first round finds the defects and the second shows whether the repairs hold. A third is worth its price only where something serious was repaired after the second, so only such a repair opens it.
+
+The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and where the negotiators stayed apart. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
+
 ## Why a protocol is pinned to the epic
 
 An epic keeps the protocol it was begun with. Its records, briefs and commands belong to one protocol. A session that read them by another's rules would misjudge a child that is half reviewed, and could land or close it on evidence that the other protocol never asked for.

@@ -1,0 +1,426 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
+        "ca85c966256a5dbc251cc5457c8b9755a577531c"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tthree\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30",
+        "12c3c40850afde35c0bf503774a942deaa66839a"
+      ],
+      "code": 0,
+      "stdout": "1\t0\ttwo\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "12c3c40850afde35c0bf503774a942deaa66839a"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tone\u00001\t0\ttwo\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "249b4d53b00aa9f9f168904c28a7273ee4be3cec"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tmore\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tone\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45"
+      ],
+      "code": 0,
+      "stdout": "1\t0\ttheirs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "ca85c966256a5dbc251cc5457c8b9755a577531c"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tone\u00001\t0\tthree\u00001\t0\ttwo\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45",
+        "1663183eae523b9383ecc17507238bdc47a0544b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tmine\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45",
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "1663183eae523b9383ecc17507238bdc47a0544b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tmine\u00001\t0\ttheirs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "249b4d53b00aa9f9f168904c28a7273ee4be3cec"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tmore\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "code": 0,
+      "stdout": "1\t0\ttheirs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tone\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
+        "ca85c966256a5dbc251cc5457c8b9755a577531c",
+        "--",
+        ":(top,literal)three"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/three b/three\nnew file mode 100644\nindex 0000000..1d19714\n--- /dev/null\n+++ b/three\n@@ -0,0 +1 @@\n+three\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
+        "--",
+        ":(top,literal)two"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/two b/two\nnew file mode 100644\nindex 0000000..64c5e58\n--- /dev/null\n+++ b/two\n@@ -0,0 +1 @@\n+two\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "53db84c5ae10a3a15aaa6b562fc91eb236dd5c60",
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "1663183eae523b9383ecc17507238bdc47a0544b",
+        "--",
+        ":(top,exclude,literal)mine"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/theirs b/theirs\nnew file mode 100644\nindex 0000000..228068d\n--- /dev/null\n+++ b/theirs\n@@ -0,0 +1 @@\n+theirs\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "1663183eae523b9383ecc17507238bdc47a0544b",
+        "--",
+        ":(top,literal)mine"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/mine b/mine\nnew file mode 100644\nindex 0000000..c7ad82c\n--- /dev/null\n+++ b/mine\n@@ -0,0 +1 @@\n+mine\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "249b4d53b00aa9f9f168904c28a7273ee4be3cec",
+        "--",
+        ":(top,literal)more"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/more b/more\nnew file mode 100644\nindex 0000000..aa1005a\n--- /dev/null\n+++ b/more\n@@ -0,0 +1 @@\n+more\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/theirs b/theirs\nnew file mode 100644\nindex 0000000..228068d\n--- /dev/null\n+++ b/theirs\n@@ -0,0 +1 @@\n+theirs\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30",
+        "--",
+        ":(top,literal)one"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/one b/one\nnew file mode 100644\nindex 0000000..43dd47e\n--- /dev/null\n+++ b/one\n@@ -0,0 +1 @@\n+one\n\\ No newline at end of file\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45"
+      ],
+      "code": 0,
+      "stdout": "53db84c5ae10a3a15aaa6b562fc91eb236dd5c60\u0000"
+    }
+  ],
+  "commits": {
+    "12c3c40850afde35c0bf503774a942deaa66839a": {
+      "parents": [
+        "39950fb9ac1c837d13825fb1d3ea14780ce7ee30"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "two\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
+      }
+    },
+    "1663183eae523b9383ecc17507238bdc47a0544b": {
+      "parents": [
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "mine\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "mine": "100644 c7ad82cb7ae7fd2cde76c1bf23ecf25aa7a8693a",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+      }
+    },
+    "249b4d53b00aa9f9f168904c28a7273ee4be3cec": {
+      "parents": [
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "more\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "more": "100644 aa1005acb1e9b69476651938d2affc159bb8b6e6"
+      }
+    },
+    "26f882df724d6441b3484e50b5143645d16d4b9a": {
+      "parents": [
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into pr\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+      }
+    },
+    "39950fb9ac1c837d13825fb1d3ea14780ce7ee30": {
+      "parents": [
+        "f254c7db5f91bf7736a27ab0e0a365780fee8571"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "one\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963"
+      }
+    },
+    "4f7af04b57a84e4c705e66033a8c077c9461d6eb": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5"
+      }
+    },
+    "c2296662d293db6d1e216b133f7c68ee1fa28f45": {
+      "parents": [
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+      }
+    },
+    "ca85c966256a5dbc251cc5457c8b9755a577531c": {
+      "parents": [
+        "12c3c40850afde35c0bf503774a942deaa66839a"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "three\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
+      }
+    },
+    "f254c7db5f91bf7736a27ab0e0a365780fee8571": {
+      "parents": [
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "change\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650"
+      }
+    }
+  },
+  "trees": {
+    "53db84c5ae10a3a15aaa6b562fc91eb236dd5c60": {
+      "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+      "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+      "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+    }
+  },
+  "blobs": {
+    "1d19714ffbc272ba0da6eb419d66123c20527174": "three",
+    "228068dbe790983c15535164cd483eb77ade97e4": "theirs",
+    "43dd47ea691c90a5fa7827892c70241913351963": "one",
+    "64c5e5885a4b06010b3a0c20edb7900dd0311025": "two",
+    "8013df82c98d02380a7040b9b52266cc7d9a8650": "change",
+    "8681f8b8f32615a16703053bc1eaffb3e5e720a5": "base",
+    "aa1005acb1e9b69476651938d2affc159bb8b6e6": "more",
+    "c7ad82cb7ae7fd2cde76c1bf23ecf25aa7a8693a": "mine"
+  }
+}

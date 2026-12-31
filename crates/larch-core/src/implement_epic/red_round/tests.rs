@@ -342,6 +342,19 @@ mod red_round_tests {
         assert_eq!(all_before(&new), [Some(Before::FirstResult(1))]);
     }
 
+    /// A wait prints a job's id as one word.
+    #[test]
+    fn a_failed_job_is_known_as_a_wait_prints_it() {
+        let own = [fault(FaultKind::Test, "", "t", "boom")];
+        let id = "status-integration tests";
+        let red = round((1, HEAD), &[check(id, FAILED)], &logs(&[(id, &own)]), &[]);
+        let has = |id: &str, url: &str| red.has(&[(id.to_owned(), url.to_owned())]);
+        let url = "https://ci/status-integration tests";
+        assert!(has(id, url) && has("status-integration_tests", url));
+        assert!(!has("status-integration_tests", "https://ci/other"));
+        assert!(!has("status-build", url));
+    }
+
     #[test]
     fn a_wait_that_reached_its_limit_closes_the_round_at_once() {
         let checks = [check("1", FAILED), check("2", CheckState::Running)];

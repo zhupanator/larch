@@ -131,45 +131,62 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
 /// in the `target/debug` of the developer, and there the oldest of larch's own programs and
 /// libraries too, which are most of it. Nobody else removes them.
 pub fn tidy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
-    let state = |build| old_compiler_state(parts.root, build, COMPILER_STATE_MIB);
-    for (folder, old) in [
+    let root = parts.root;
+    let state = |build| {
+        (
+            "incremental",
+            old_compiler_state(root, build, COMPILER_STATE_MIB),
+        )
+    };
+    for (folder, (inside, old)) in [
         (CLIPPY_BUILD, state(CLIPPY_BUILD)),
         (TEST_BUILD, state(TEST_BUILD)),
         ("target", state("target")),
-        ("target", old_programs(parts.root, PROGRAMS_MIB)),
+        ("target", ("build", old_programs(root, PROGRAMS_MIB))),
     ] {
+        let debug = root.join(folder).join("debug");
         // Cargo holds this while it builds. What stays is tried again at the next push.
-        if let Ok(Some(_idle)) = try_lock(&parts.root.join(folder).join("debug/.cargo-lock"))
+        if let Ok(Some(_idle)) = try_lock(&debug.join(".cargo-lock"))
+            && is_inside(root, &debug.join(inside))
             && parts.may_go_on()
         {
             let old = Step {
                 within: Some(Duration::from_secs(20)),
                 ..old
             };
-            let _ = parts.host.capture(&old);
+            let ended = parts.host.capture(&old);
+            if !matches!(ended, Ok((Some(0), _))) {
+                tell(&format!(
+                    "not all old builds of {folder}/debug are removed, which is no fault"
+                ));
+            }
         }
     }
+}
+
+/// Whether no link leads out of the clone on the way to this folder.
+fn is_inside(root: &Path, folder: &Path) -> bool {
+    let real = (root.canonicalize(), folder.canonicalize());
+    matches!((real, folder.strip_prefix(root)), ((Ok(root), Ok(real)), Ok(below)) if real == root.join(below))
 }
 
 /// How much of larch's own programs and libraries `target/debug` keeps.
 const PROGRAMS_MIB: u64 = 15_000;
 
 /// Remove those built longest ago beyond `mebibytes`. Each set of features and dependencies
-/// has its own. One of the last hour stays, since a test can run it still.
+/// has its own. A test that runs needs its program, so none is removed then.
 fn old_programs(root: &Path, mebibytes: u64) -> Step {
-    let script = "cd ./target/debug/build || exit 0
+    let script = "! pgrep -f \"${PWD##*/}/target/debug/build/\" > /dev/null || exit 0
+        cd ./target/debug/build
         ls -t larch-*/*/fingerprint/invoked.timestamp | { kept=0; while IFS= read -r built; do
             one=\"${built%/fingerprint/*}\"
             size=\"$(du -sk \"./$one\")\"
             kept=$((kept + ${size%%[!0-9]*}))
-            [ \"$kept\" -le \"$1\" ] || [ -n \"$(find \"./$built\" -mmin -60)\" ] || rm -rf \"./$one\"
+            [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\"
         done; }";
     let kibibytes = (mebibytes * 1024).to_string();
-    Step::new(
-        "old-programs",
-        root,
-        &["sh", "-ec", script, "old", &kibibytes],
-    )
+    let argv = ["sh", "-ec", script, "old", &kibibytes];
+    Step::new("old-programs", root, &argv)
 }
 
 /// When what builds in this folder has to end.
@@ -568,22 +585,30 @@ mod tests {
             answer_within: CALL,
         };
         let left = |mebibytes| {
-            let ended = host
-                .capture(&old_programs(home.path(), mebibytes))
-                .expect("ended");
-            assert_eq!(ended.0, Some(0), "{}", ended.1);
+            let ended = host.capture(&old_programs(home.path(), mebibytes));
+            assert_eq!(ended.expect("ended").0, Some(0));
             let names = ["larch-a/1", "larch-a/2", "larch-b/3", "other/4"];
             names.map(|name| build.join(name).exists())
         };
         assert_eq!(left(3), [true; 4]);
+        let test = build.join("larch-b/3/test");
+        std::os::unix::fs::symlink("/bin/sleep", &test).expect("a test");
+        // The same step while the test runs.
+        let mut beside = old_programs(home.path(), 0);
+        let test = test.display().to_string();
+        let script =
+            "\"$1\" 60 & test=$!; shift; \"$@\"; ended=$?; kill \"$test\"; exit \"$ended\"";
+        let first = ["sh", "-c", script, "beside", &test].map(ToOwned::to_owned);
+        beside.argv.splice(0..0, first);
+        assert_eq!(host.capture(&beside).expect("ended").0, Some(0));
+        assert_eq!(left(3), [true; 4]);
         assert_eq!(left(2), [true, false, true, true]);
-        assert_eq!(
-            left(0),
-            [false, false, true, true],
-            "a test can run the last"
-        );
-        fs::remove_dir_all(&build).expect("gone");
-        assert_eq!(left(0), [false; 4], "no build yet");
+        assert_eq!(left(0), [false, false, false, true]);
+
+        assert!(is_inside(home.path(), &build));
+        let link = home.path().join("target/link");
+        std::os::unix::fs::symlink(&build, &link).expect("a link");
+        assert!(!is_inside(home.path(), &link));
     }
 
     #[test]

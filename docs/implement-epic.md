@@ -808,8 +808,8 @@ Tab-separated with a header, `-` for empty:
 | `step` | the plan's name (`7b`, `b42` for a found bug, `w…` work, `p…` person) |
 | `kind` | `issue`, `skill`, `person`, `chore`, `reformat` |
 | `issue` | `<owner>/<repo>#<n>` or `-` |
-| `blocked_by` | steps that must be merged or done before this one starts (comma list) |
-| `merge_after` | steps that must be merged before this one's PR merges |
+| `blocked_by` | steps that must be merged or done before this one starts (comma list), because it can't be written or tested without them |
+| `merge_after` | steps that must be merged before this one's PR merges; they hold no start |
 | `state` | `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped` |
 | `mr` | every PR of the step, in stack order: `<owner>/<repo>#<n>[,…]` |
 | `head` | one SHA per PR: the commit the review agreed to |
@@ -1005,6 +1005,46 @@ At session 1 the epic has no state block.
    - **Warning** (the draft is still accepted): an issue step whose PR is in another repo than its issue, or whose note names another repo's PR or issue, or names two or more of the table's repos. Read the issue and split the step, or say why it holds.
 5. Fix the draft and validate again until it passes. Then go on with no approval step.
 
+<a id="blockers-and-order"></a>**Blockers and order (#10466).** A plan is as wide as its blockers let it be, so each one needs a reason.
+
+- **A blocker** (`blocked_by`) means that the step can't be written or tested before the other has landed. Its reason names what the step needs: a function, a format, a page.
+- **An order** (`merge_after`) means that both can be written now, but one must merge first. It holds back the merge, never the start.
+- **An agreed interface** replaces a wait: when a step only needs to know how the other's part will look, the plan writes that down in both and neither waits.
+
+`draft --blockers <file>` takes one tab-separated row for each blocker, `<step>`, `<blocker>`, source and reason (`-` for none):
+
+| Source | Meaning | `draft` checks |
+|---|---|---|
+| `stated` | an issue or the plan says so | the blocker is still in `blocked_by` |
+| `ordered` | the operator ordered it | the same |
+| `inferred` | the session agent concluded it | the same |
+| `merge_after` | it was inferred, but only gives an order | it is in `merge_after`, not in `blocked_by`, and has a reason |
+| `dropped` | it was inferred, and nothing needs it | it is not in `blocked_by`, and has a reason |
+
+The session agent looks once at each inferred blocker of the longest chain. It changes the ones that only give an order, and keeps the rest and any it is unsure of. It asks nobody.
+
+`draft` also reads the forge's own blocking links between the epic's open children, whatever the file says:
+
+- **Fault**: the step of a linked issue doesn't name the step of its open blocker in `blocked_by`. A row `stated` or `ordered` with `<step>:agreed` lets it wait for the agreement only. Where an issue has several steps, the blocker waits for one of them and another one waits for the blocker, the first is left out.
+- **Warning**: a linked blocker is open and no unfinished step works on it.
+- **Warning**: an issue's text seems to state a blocker (`Blocked by #N`, or a `Depends on` or `Blocked by` section that names another step's issue) that neither `blocked_by` nor a row has.
+
+A blocker without a row or a reason stays. So a plan filed before this rule runs unchanged, and its reasonless blockers are only listed.
+
+An accepted draft prints the plan's figures, counting unfinished steps and `blocked_by` alone, then what changed and what has no reason:
+
+```text
+longest-chain 10 of 17: s1 > s2 > …
+can-start 5
+layers 5 3 2 1 1 1 1 1 1 1
+hint …
+changed s4 lands after s3, and doesn't wait for it to start: <why>
+no-reason s6 waits for s5 (stated)
+draft <steps> <warnings>
+```
+
+A layer is the steps whose blockers all lie in earlier layers. The hint comes when the longest chain holds more than a third of the steps. The run's log keeps these lines, and the timeline takes them to the epic.
+
 The draft can declare no skill step: either a plan line `Skill steps: none` (any case, may be bold or a list item) or an operator flag. That line is kept in the state block from then on.
 
 ### The scheduler
@@ -1043,6 +1083,10 @@ An epic's plan can cap how many of one project's steps are under way at once, fo
 - The first word is the project path, optionally wrapped whole in backticks, matching `^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`. GitLab paths may have more than two parts (`acme/tools/widgets`). The second word is `n`, matching `^[1-9][0-9]*$`.
 
 Lines that don't open with the label, such as `Parallel steps: one at a time` or `In parallel: acme/widgets 0`, are no `Parallel:` lines. No other `*` or backtick is stripped, so `Parallel: acme/widgets 1*2` and `Parallel: acme/widgets 2**` are malformed.
+
+**A reason.** Write a line only for a reason the plan names beside it, such as a small CI: it slows every other plan down.
+
+**Time held (#10466).** Each time the steps that a line alone holds back change, `next` writes `parallel <project> holds <steps>` or `parallel <project> holds none` into the run's log. A step counts when it is ready, no waiting row, limit or drain holds it, and, if it needs an agent, a slot is free. The timeline takes the notes to the epic. `finish-epic` adds them up over all sessions and ends the summary with the line ``The line `Parallel: <project>` held ready steps back for <h> h <m> min.``, for a minute or more. It says `at least` when a session's timeline can't be read.
 
 **Drafting.** `draft` reads the lines of the epic body it read. A malformed line is the fault `fault "<the line>" is no line Parallel: <project> <n>, a project's path and a number of its steps under way at once, 1 or more`, and a project given on two lines is `fault <project> given twice`. A well-formed line naming a project that no issue or reformat step of the draft is in (dropped steps don't count) is the warning `warning parallel: <project> is the project of no issue or reformat step of the draft, so its line caps nothing until a step has an issue there`, and the draft is still taken: another repo's part of an issue is drafted on the first repo's issue until its own issue is filed.
 

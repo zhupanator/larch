@@ -61,6 +61,7 @@ mod tables_v2_tests {
         lines(steps::draft(&DraftArgs {
             run: world.run.dir.clone(),
             file,
+            blockers: None,
             no_skill_steps: false,
         }))
     }

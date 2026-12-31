@@ -53,6 +53,7 @@ use larch_core::{
     check_leaf_cap, check_shared_description_write, classify_epic_source,
     completion_sentinel_for_record, emit_kv,
     epic_parts::{GITHUB_DESCRIPTION_LIMIT, check_description, description_record},
+    epic_reasons::{ExplainedDraft, explain_dependencies, plan_figures},
     expected_completion_sentinel,
     gitlab::GitLabProjectPath,
     has_proposal_token, is_epic_title, is_managed_partition_title, is_positive_decimal,
@@ -585,7 +586,8 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| "invalid-prepared-partition"),
     )?;
-    let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
+    let draft = explained(&input_text, &deps_text)?;
+    let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &draft.batch, &draft.deps)
         .map_err(larch_core::EpicRefusal::reason)?;
     refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
     refuse_marked_blocked_leaf(&record).map_err(larch_core::EpicRefusal::reason)?;
@@ -594,12 +596,29 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     // never a proposal that appears ready for leaf filing.
     for (path, text) in [
         (&issue_input_path, issue_input),
-        (&deps_output_path, deps_text),
+        (&deps_output_path, draft.deps),
         (&proposal_path, render_proposal(&record)),
     ] {
         atomic_write_utf8(path, &text, RECORD_MODE).map_err(|_| "proposal-write-failed")?;
     }
+    emit_figures(&record);
     Ok(record.leaves.len())
+}
+
+/// A drafted batch and its dependency rows, each row's reason moved into the
+/// leaf it blocks (#10466). A row without one is refused with its leaves named.
+pub fn explained(batch: &str, deps: &str) -> Result<ExplainedDraft, &'static str> {
+    explain_dependencies(batch, deps).map_err(|(refusal, detail)| {
+        eprintln!("ERROR={detail}");
+        refusal.reason()
+    })
+}
+
+/// Print how wide the composed plan is, for the approval of its leaves.
+pub fn emit_figures(record: &ProposalRecord) {
+    for (name, value) in plan_figures(record) {
+        emit_kv(name, &value);
+    }
 }
 
 /// Refuse the removed `--approvals-lift` options with their reason (#9709),
@@ -3608,7 +3627,7 @@ mod tests {
         assert!(!source.adopted_epic);
         let snapshot_path = write(&sandbox, "snapshot.json", &render_snapshot(&source));
         let batch = write(&sandbox, "batch.md", PREPARED_BATCH);
-        let deps = write(&sandbox, "deps.tsv", "1\t2\n");
+        let deps = write(&sandbox, "deps.tsv", "1\t2\tits form\n");
         let proposal = text_path(&sandbox.join("proposal.json"));
         let issue_input = text_path(&sandbox.join("issue-input.txt"));
         let values = BTreeMap::from([
@@ -3628,7 +3647,9 @@ mod tests {
         let opening = epic_leaf_opening_text("12");
         assert_eq!(
             fs::read_to_string(&issue_input).expect("issue input"),
-            format!("### One\n\n{opening}\n\nFirst.\n### Two\n\n{opening}\n\nSecond.\n")
+            format!(
+                "### One\n\n{opening}\n\nFirst.\n### Two\n\n{opening}\n\nSecond.\n\n## Blocked by\n\n- One: its form\n"
+            )
         );
         let record = load_record(&proposal).expect("record reloads");
         assert!(

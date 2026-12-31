@@ -11,7 +11,7 @@ mod kept_installation_tests {
         binding::{Pace, normalize_epic, set_test_checkout, with_forge},
         bindings::{set_test_env, set_test_var},
         dispatch,
-        installation::{Side, set_test_executable, set_test_released},
+        installation::{Side, moved_names, note_moved, set_test_executable, set_test_released},
         ledger::{ledger, v2_loop_dir},
         locks::release_loop,
         looping::{LoopPlace, Stops, epic_locks, start_loop},
@@ -1770,11 +1770,44 @@ mod kept_installation_tests {
         }
     }
 
+    fn keep_up(kept: &Kept) {
+        let locks = epic_locks(kept.epic, &|_| None).expect("locks");
+        moving::keep_up(kept.epic, &kept.dir(), &Pace::fake(0), &locks).expect("noted");
+    }
+
+    /// The record of an epic's moves says once that the moved run ended, not before, and
+    /// has its evidence put back. An epic that never moved gets no record.
+    #[test]
+    fn the_record_of_a_move_keeps_up_with_its_run() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        stopped(&kept, None);
+        let record = state_file(&kept, "moves");
+        keep_up(&kept);
+        assert!(!record.exists());
+        move_to(&kept, &target).expect("prepared");
+        kept.start(&target).expect("taken");
+        let read = || fs::read_to_string(&record).expect("record");
+        let moved = read();
+        keep_up(&kept);
+        assert_eq!(read(), moved, "the run goes on");
+        kept.hand_back(&kept.run("two"), "limit");
+        keep_up(&kept);
+        let over = read();
+        assert_ne!(over, moved);
+        let name = kept.dir().file_name().expect("name").display().to_string();
+        note_moved(kept.epic, &name, false).expect("lost");
+        fs::remove_file(kept.dir().join("sessions.tsv")).expect("lost");
+        keep_up(&kept);
+        assert_eq!(read(), over);
+        assert_eq!(moved_names(kept.epic), Ok(vec![name]));
+    }
+
     /// The last session ends its run, as `loop-end` records it.
     fn finish(kept: &Kept, run: &Path, verdict: &str) {
         kept.hand_back(run, verdict);
+        keep_up(kept);
         let locks = epic_locks(kept.epic, &|_| None).expect("locks");
-        moving::keep_up(kept.epic, &kept.dir(), &Pace::fake(0), &locks).expect("noted");
         release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id()).expect("released");
     }
 

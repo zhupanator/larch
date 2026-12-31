@@ -47,7 +47,7 @@ use larch_core::{
         grand_review::Reference,
         landed::{Landed, merged_prs, owed as unrecorded},
         phases::{Phase, Position},
-        repair_children::repaired_by,
+        repair_children::{repaired_by, traced},
         settings::Settings,
         table::StateTable,
     },
@@ -236,12 +236,23 @@ pub(super) fn course(run: &Run) -> Result<Course, String> {
     Known::of(run)?.review().course()
 }
 
-/// [`course`] for a caller that has the forge: `gone` is what [`repair_children::moved_out`] gave it.
+/// [`course`] for a caller that has the forge, and what became of each finding:
+/// `gone` is what [`repair_children::moved_out`] gave it.
 ///
 /// # Errors
 /// As [`course`].
-pub(super) fn course_with(run: &Run, gone: BTreeSet<Reference>) -> Result<Course, String> {
-    Known::with(run, gone)?.review().course()
+pub(super) fn course_with(
+    run: &Run,
+    gone: BTreeSet<Reference>,
+) -> Result<(Course, Vec<String>), String> {
+    let known = Known::with(run, gone)?;
+    let findings = traced(
+        &known.read.findings,
+        &known.table,
+        &known.read.verified,
+        &super::epic_resolution::ledger(run)?,
+    )?;
+    Ok((known.review().course()?, findings))
 }
 
 /// What `grand-check` has to do for `run`, in the phases after a cycle's search.

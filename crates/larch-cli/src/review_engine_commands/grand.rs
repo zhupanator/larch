@@ -32,7 +32,7 @@ use larch_core::{
         claims::Inventory,
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
-        ledger::Status,
+        ledger::{Status, bounded},
         left::Gap,
         localizing::project_in,
         panel::{Panel, Reviewer},
@@ -122,8 +122,6 @@ pub struct Discovering<'a> {
     /// That of the patch of each landed change.
     pub changes: &'a Path,
     pub snapshot: &'a Snapshot,
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
-    pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
     pub map: &'a Map,
     /// What the files of the material are, for a reviewer's brief.
@@ -386,7 +384,8 @@ impl Review<'_> {
 
     fn take_map(&self, answer: &str) -> Result<(), String> {
         let trees = self.cycle().join("trees");
-        let map = judged_map(answer, self.snapshot, self.id, &trees)?;
+        let map =
+            judged_map(answer, self.snapshot, self.id, &trees).map_err(|why| bounded(&why))?;
         nothing_blocked(&map)?;
         as_read(&self.cycle(), &map)?;
         match self.map()? {
@@ -463,7 +462,6 @@ impl Review<'_> {
             trees: &self.cycle().join("trees"),
             changes: &self.cycle().join("changes"),
             snapshot: self.snapshot,
-            id: self.id,
             map,
             scope: SCOPE,
             material,
@@ -937,6 +935,30 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
             changes,
             "- {} for {}: {} {before}..{last}, {}, {}",
             one.pr, one.child, one.tree, one.sure, one.standing
+        );
+    }
+    if !snapshot.later.is_empty() {
+        changes.push_str(
+            "\nLater commits of others on the same files. They are context, and not the epic's work:\n\n",
+        );
+    }
+    for one in &snapshot.later {
+        let own = one.pr.as_deref().map(|pr| format!(" {pr}"));
+        let about = own.unwrap_or_default();
+        let _ = write!(
+            changes,
+            "- {} in {}: {}{about}",
+            one.commit, one.tree, one.relation
+        );
+        if !one.same_lines.is_empty() {
+            let _ = write!(changes, ", removes lines of {}", one.same_lines.join(", "));
+        }
+        let paths: Vec<String> = one.paths.iter().map(|it| it.path.to_string()).collect();
+        let _ = writeln!(
+            changes,
+            ". `epic/changes/{}`: {}",
+            one.patch(),
+            paths.join(", ")
         );
     }
     files.push(("epic/changes.md".to_owned(), changes));

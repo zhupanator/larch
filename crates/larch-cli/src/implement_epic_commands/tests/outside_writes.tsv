@@ -39,6 +39,7 @@ op	delete_branch	write
 op	delete_comment	write
 op	destination_access	read
 op	diff	read
+op	earlier_ci	read
 op	edit_comment	write
 op	enqueue	write
 op	epic_children	read

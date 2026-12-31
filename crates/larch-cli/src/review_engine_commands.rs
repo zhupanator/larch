@@ -1,9 +1,11 @@
 //! The commands of the review engine (#10465). They make no use of an epic.
 
+#[cfg(test)]
+mod boundary_tests;
 pub mod checks;
 pub mod child_rounds;
 #[cfg(test)]
-mod child_rounds_tests;
+pub mod child_rounds_tests;
 pub mod confirming;
 #[cfg(test)]
 mod confirming_tests;

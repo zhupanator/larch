@@ -29,10 +29,6 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "checks red --dir <step-dir> --round <n> --project <project> --branch <branch> --head <commit>",
     ),
     (&[], "checks red --dir <step-dir> --round <n> --ci <file>"),
-    (
-        &[Owner],
-        "checks repair --dir <step-dir> --round <n> --head <commit> --answers <file>",
-    ),
     (&[Owner], "round --run <run> --step <step> [--prs <PRs>]"),
     (
         &[Owner],

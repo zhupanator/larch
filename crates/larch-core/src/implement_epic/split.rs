@@ -8,7 +8,7 @@
 use super::forge::{Issue, Parent};
 use super::handback::recording::digest;
 use super::is_token;
-use super::lift::NOTE_SEPARATOR;
+use super::lift::{NOTE_SEPARATOR, note_without};
 use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
@@ -373,7 +373,8 @@ pub fn note_mark(issue: &str) -> String {
 ///
 /// It is `<note> ; split: part 1 of the split posted on <issue>; parts
 /// <steps>; left: parts <steps>`, without the leading `<note> ; ` for an
-/// empty note. A note that already holds the mark is kept as it is.
+/// empty note, and without the `size:` of the plan: a part is not split again.
+/// A note that already holds the mark is kept as it is.
 #[must_use]
 pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     let mark = note_mark(issue);
@@ -382,6 +383,7 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     }
     let parts = parts.join(",");
     let added = format!("{mark}; parts {parts}; left: parts {parts}");
+    let note = note_without(note, |part| part.starts_with("size: "));
     if note.is_empty() || note == "-" {
         added
     } else {

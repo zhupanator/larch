@@ -110,8 +110,12 @@ pub mod child_panel_tests {
 
     impl Child {
         pub fn new() -> Self {
-            let n = names(ForgeKind::GitHub);
-            let looped = Loop::new(ForgeKind::GitHub);
+            Self::on(ForgeKind::GitHub)
+        }
+
+        pub fn on(kind: ForgeKind) -> Self {
+            let n = names(kind);
+            let looped = Loop::new(kind);
             let run = session(&looped, 1);
             let world = &looped.world;
             let issue = format!("{}#5", n.app);
@@ -124,7 +128,7 @@ pub mod child_panel_tests {
             step.state = StepState::Doing;
             let table = StateTable::new(vec![step]);
             run.save_table(&table).expect("table");
-            Self::changed(ForgeKind::GitHub, Rc::new(looped), run)
+            Self::changed(kind, Rc::new(looped), run)
         }
 
         /// The change of a run's one step, in its owner's clone.

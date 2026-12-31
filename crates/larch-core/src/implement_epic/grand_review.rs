@@ -411,17 +411,6 @@ pub fn named<'a>(all: &'a [Findings], reference: &Reference) -> Option<&'a Findi
     (record.findings.iter()).find(|it| it.number == reference.number)
 }
 
-/// What each project has to change for `defect`.
-#[must_use]
-pub fn locals_of<'a>(all: &'a [Findings], defect: &ItemId) -> Vec<(Reference, &'a Finding)> {
-    let mut found = Vec::new();
-    for record in all {
-        let own = record.findings.iter().filter(|it| it.defect == *defect);
-        found.extend(own.map(|it| (record.reference(it.number), it)));
-    }
-    found
-}
-
 /// The projects whose branches were read, in their order.
 ///
 /// # Errors

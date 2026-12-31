@@ -192,38 +192,15 @@ mod red_round_tests {
             RedRound::parse(&name, &self.text(&name)).expect("record")
         }
 
-        /// `checks repair` through the command itself.
-        fn repair(&self, round: u32, head: &str, answers: &str) -> Result<Vec<String>, String> {
-            let (dir, round) = (self.dir.to_str().expect("dir"), round.to_string());
-            let file = self.dir.join("answers.txt");
-            fs::write(&file, answers).expect("answers");
-            let file = file.to_str().expect("file");
-            let words = [
-                "checks",
-                "repair",
-                "--dir",
-                dir,
-                "--round",
-                &round,
-                "--head",
-                head,
-                "--answers",
-                file,
-            ];
-            let cli = ChecksCli::try_parse_from(words).expect("parses");
-            set_test_forge(Some(self.world.forge.clone()));
-            let done = checks::checks(&cli.args);
-            set_test_forge(None);
-            done.map(|outcome| outcome.lines)
-        }
-
-        /// Answer each group of `round` as repaired by `head`.
-        fn repaired(&self, round: u32, head: &str) {
-            let mut answers = String::new();
-            for group in self.record(round).groups() {
-                let _ = writeln!(answers, "## job {}. fixed in {head}", group.name);
-            }
-            self.repair(round, head, &answers).expect("repair");
+        /// The repair of `round` is at `NEXT`, and leaves the faults `left` of a group.
+        fn repaired(&self, round: u32, group: &str, left: &[usize]) {
+            let mut record = self.record(round);
+            record.repair_at(NEXT);
+            let repair = record.repair.as_mut().expect("a repair");
+            let left = left.iter().copied().collect();
+            repair.left.insert(group.to_owned(), left);
+            let text = record.write().expect("text");
+            fs::write(self.dir.join(format!("red-{round}.json")), text).expect("written");
         }
 
         fn before(&self, round: u32, name: &str) -> Option<Before> {
@@ -275,14 +252,6 @@ mod red_round_tests {
                 assert!(shown.contains(known), "{known}: {shown}");
             }
             assert!(!red.dir.join("findings-4.md").exists(), "no round yet");
-            // What is known can be answered, but no push is taken for it.
-            let mut answers = String::new();
-            for group in red.record(4).groups() {
-                let _ = writeln!(answers, "## job {}. fixed in {NEXT}", group.name);
-            }
-            let early = red.repair(4, NEXT, &answers).expect_err("open");
-            assert!(early.contains("ci/slow may still fail"), "{early}");
-
             several(&red, CheckState::Done(Conclusion::Failure));
             let done = red.red(4, RED);
             assert_eq!(done.code, 0);
@@ -330,14 +299,6 @@ mod red_round_tests {
                 short.contains("- 37 more in red-4.md, under r4-g2\n"),
                 "{short}"
             );
-            // One push takes them all, and only one.
-            red.repaired(4, NEXT);
-            let answers = "## job r4-g1. fixed in x\n## job r4-g2. fixed in x\n## job r4-g3. fixed in x\n## job r4-g4. fixed in x\n";
-            red.repair(4, THIRD, answers)
-                .expect("nothing is pushed yet");
-            red.at(THIRD, Vec::new());
-            let second = red.repair(4, NEXT, answers).expect_err("a second push");
-            assert!(second.contains("has its repair already"), "{second}");
         }
     }
 
@@ -361,7 +322,6 @@ mod red_round_tests {
             let short = red.text("findings-4.md");
             let named = "Not ended at the limit, so without a result (1):\n- ci/slow: still running, https://ci/slow";
             assert!(short.contains(named), "{short}");
-            red.repaired(4, NEXT);
         }
     }
 
@@ -384,9 +344,6 @@ mod red_round_tests {
             assert!(short.len() < 10_000, "{}", short.len());
             let left = "## 21. blocking: the red group r2-g21 to r2-g100: 80 groups more with 240 faults, only in red-2.md";
             assert!(short.contains(left), "{short}");
-            let missing = red.repair(2, NEXT, "## job r2-g1. fixed in x\n");
-            let missing = missing.expect_err("99 groups have no answer");
-            assert!(missing.contains("r2-g100"), "{missing}");
         }
     }
 
@@ -396,12 +353,7 @@ mod red_round_tests {
             let red = Red::new(kind);
             several(&red, CheckState::Done(Conclusion::Failure));
             red.red(4, RED);
-            red.repair(
-                4,
-                NEXT,
-                "## job r4-g1. left: the forge has no log\n## job r4-g2. fixed in x\nleft: f8: needs #12\n## job r4-g3. fixed in x\n## job r4-g4. fixed in x\n",
-            )
-            .expect("repair");
+            red.repaired(4, "r4-g2", &[8]);
             red.at(
                 NEXT,
                 vec![
@@ -525,11 +477,15 @@ mod red_round_tests {
             drop(state);
             let words = ["--project", &red.project, "--branch", "main", "--head", RED];
             red.read(1, &words).expect("red");
-            red.repaired(1, NEXT);
             red.at(NEXT, vec![failed(21, "unit")]);
             red.log(21, &one("main::broken", "boom"));
             red.red(2, NEXT);
             assert_eq!(red.before(2, "main::broken"), Some(Before::RepairFailed(1)));
+            // The change's own red had no answer either, and its next head was to end it.
+            red.at(THIRD, vec![failed(31, "unit")]);
+            red.log(31, &one("main::broken", "boom"));
+            red.red(3, THIRD);
+            assert_eq!(red.before(3, "main::broken"), Some(Before::RepairFailed(2)));
         }
     }
 
@@ -610,8 +566,6 @@ mod red_round_tests {
                 }
                 assert!(text.contains("This list is not complete"), "{text}");
             }
-            let missing = red.repair(1, NEXT, "").expect_err("each needs an answer");
-            assert!(missing.contains("r1-g1, r1-g2, r1-g3"), "{missing}");
         }
     }
 
@@ -1095,8 +1049,6 @@ mod red_round_tests {
             red.text("findings-3.md"),
             "## 1. blocking: the job ci/unit failed\nhttps://ci/unit\n"
         );
-        let refused = red.repair(3, NEXT, "").expect_err("protocol 2");
-        assert!(refused.contains("protocol 3's"), "{refused}");
         assert!(call(&[]).is_err() && call(&["--head", RED]).is_err());
     }
 }

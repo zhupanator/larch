@@ -1,0 +1,500 @@
+#[cfg(test)]
+mod review_engine_covering_tests {
+    use super::super::{
+        covering::{Cover, Covered, cover},
+        driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
+    };
+    use larch_core::{
+        implement_epic::panel_answer::Fault,
+        review_engine::{
+            call::{CallId, Duty},
+            conversation::{
+                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Setup, Spent, State,
+            },
+            panel::{Panel, Reviewer, SHIPPED},
+            record::{read, write},
+            subject::{Assignment, Party, Place, Unit},
+        },
+    };
+    use larch_test_support::RunFolder;
+    use std::{cell::RefCell, fs, path::Path};
+
+    const ROLE: &str = "child-generic";
+    const STAND_IN: &str = "child-generic-substitute";
+
+    /// An answer that was read, with the call that gave it.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Read(CallId, String);
+
+    impl AsRef<CallId> for Read {
+        fn as_ref(&self) -> &CallId {
+            &self.0
+        }
+    }
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn call(by: &str, round: u8, duty: Duty) -> CallId {
+        CallId {
+            place: Place {
+                subject: "acme/widgets#7".to_owned(),
+                unit: Unit::Child {
+                    step: "7b".to_owned(),
+                },
+                round,
+            },
+            reviewer: party(by),
+            stands_for: None,
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    /// What a launch comes to.
+    #[derive(Clone, Copy, Debug)]
+    enum Does {
+        Answers,
+        /// In a form that can't be read.
+        Mumbles,
+        Fails,
+        SignedOut,
+        Refused,
+        Stops,
+    }
+
+    /// By whom, on what model, how its session began, and what it read.
+    type Launching = (String, String, Began, Vec<String>);
+
+    /// One role's directory, the panel, who is out, and what was launched.
+    struct Child {
+        dir: RunFolder,
+        panel: Panel,
+        out: RefCell<Vec<(&'static str, Out)>>,
+        launched: RefCell<Vec<Launching>>,
+    }
+
+    impl Child {
+        fn new() -> Self {
+            Self::on(SHIPPED)
+        }
+
+        fn on(panel: &str) -> Self {
+            Self {
+                dir: RunFolder::new(),
+                panel: Panel::parse(panel).expect("a panel"),
+                out: RefCell::default(),
+                launched: RefCell::default(),
+            }
+        }
+
+        fn is_out(&self, who: &'static str, why: Option<Out>) {
+            let mut out = self.out.borrow_mut();
+            out.retain(|(id, _)| *id != who);
+            out.extend(why.map(|why| (who, why)));
+        }
+
+        fn runs_on(&self, one: &Reviewer) -> Result<RunsOn, Out> {
+            let out = self.out.borrow();
+            if let Some((_, why)) = out.iter().find(|(id, _)| *id == one.role.id) {
+                return Err(why.clone());
+            }
+            Ok(RunsOn {
+                setup: Setup {
+                    program: one.setup.cli,
+                    model: one.setup.model.clone(),
+                    effort: one.setup.effort.clone(),
+                },
+                account: "a".to_owned(),
+            })
+        }
+
+        /// Have `call` covered, its launches coming to `does` in turn. No more
+        /// than those are made.
+        fn cover(&self, call: &CallId, does: &[Does]) -> Result<Covered<Read>, String> {
+            self.cover_beside(call, does, &[])
+        }
+
+        fn cover_beside(
+            &self,
+            call: &CallId,
+            does: &[Does],
+            takes_part: &[Party],
+        ) -> Result<Covered<Read>, String> {
+            let mut left = does.iter();
+            let with = Cover {
+                dir: self.dir.path(),
+                panel: &self.panel,
+                runs_on: &|one| self.runs_on(one),
+                takes_part,
+            };
+            let covered = cover(call, &with, &mut |id, runs_on| {
+                let mut launch = |launch: &Launch, stage: &Path| {
+                    let does = left.next().expect("a launch that was not due");
+                    self.launches(id, launch, stage, *does)
+                };
+                self.drive(id, runs_on, &mut launch)
+            });
+            assert!(left.next().is_none(), "a launch is missing: {covered:?}");
+            covered
+        }
+
+        fn drive(
+            &self,
+            id: &CallId,
+            runs_on: Result<&RunsOn, &Out>,
+            launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+        ) -> Result<Ended<Read>, String> {
+            let work = Work {
+                dir: self.dir.path(),
+                call: id,
+                runs_on,
+                bound: "the change",
+                files: &|_, _| vec![("brief.md".to_owned(), "look".to_owned())],
+                read: &|reply| {
+                    if reply.answer.is_empty() {
+                        return Err(Fault::new("it is empty".to_owned()));
+                    }
+                    Ok(Read(reply.of.call.clone(), reply.answer.clone()))
+                },
+                lost: None,
+            };
+            drive(&work, launch)
+        }
+
+        fn launches(
+            &self,
+            id: &CallId,
+            launch: &Launch,
+            stage: &Path,
+            does: Does,
+        ) -> Result<Brought, String> {
+            let earlier = fs::read_dir(stage.join("earlier"));
+            let mut earlier: Vec<String> = (earlier.into_iter().flatten())
+                .map(|file| fs::read_to_string(file.expect("a file").path()).expect("read"))
+                .collect();
+            earlier.sort();
+            self.launched.borrow_mut().push((
+                id.reviewer.to_string(),
+                launch.runs_on.setup.model.clone(),
+                launch.began,
+                earlier,
+            ));
+            let ran = match does {
+                Does::Answers | Does::Mumbles => Ran::Answered,
+                Does::Fails => Ran::Failed {
+                    why: "the launcher failed".to_owned(),
+                },
+                Does::SignedOut => Ran::SignedOut,
+                Does::Stops => Ran::Stopped,
+                Does::Refused => return Err("no such directory".to_owned()),
+            };
+            Ok(Brought {
+                ran,
+                answer: if matches!(does, Does::Answers) {
+                    format!("{} in round {}", id.reviewer, id.place.round)
+                } else {
+                    String::new()
+                },
+                session: Some(id.reviewer.to_string()),
+                spent: Spent {
+                    whole: true,
+                    ..Spent::default()
+                },
+            })
+        }
+
+        fn who(&self) -> Vec<String> {
+            let launched = self.launched.borrow();
+            launched.iter().map(|it| it.0.clone()).collect()
+        }
+
+        fn conversation(&self) -> Conversation {
+            self.conversation_of(&call(ROLE, 1, Duty::Search))
+        }
+
+        fn conversation_of(&self, call: &CallId) -> Conversation {
+            let text = fs::read_to_string(self.dir.path().join(CONVERSATION)).expect("read");
+            let id = ConversationId::of(call);
+            read(CONVERSATION, Some(&text), &id)
+                .expect("a record")
+                .expect("one")
+        }
+    }
+
+    /// Who answered, and for whom and why.
+    fn by(covered: &Result<Covered<Read>, String>) -> (&str, Option<(&str, &str)>) {
+        let Ok(Covered::Answered { answer, instead_of }) = covered else {
+            panic!("{covered:?}");
+        };
+        let instead_of = instead_of.as_ref();
+        let role = answer.0.stands_for.as_ref().map(Party::as_str);
+        assert_eq!(role, instead_of.map(|it| it.call.reviewer.as_str()));
+        let instead_of = instead_of.map(|it| (it.call.reviewer.as_str(), it.why.as_str()));
+        (answer.0.reviewer.as_str(), instead_of)
+    }
+
+    fn missing(covered: &Result<Covered<Read>, String>) -> Vec<(&str, &str)> {
+        let Ok(Covered::NoReviewer(missed)) = covered else {
+            panic!("{covered:?}");
+        };
+        (missed.iter())
+            .map(|it| (it.call.reviewer.as_str(), it.why.as_str()))
+            .collect()
+    }
+
+    /// Both kinds of failure take from the one retry, in either order. The
+    /// stand-in then has the work, in the same round, for every duty of the
+    /// role. Asked for again, nothing is launched.
+    #[test]
+    fn a_frontier_reviewer_that_fails_twice_is_stood_in_for() {
+        use Does::{Answers, Fails, Mumbles};
+        for duty in [Duty::Search, Duty::Position, Duty::Check] {
+            let work = call(ROLE, 2, duty);
+            let child = Child::new();
+            assert_eq!(by(&child.cover(&work, &[Answers])), (ROLE, None));
+            for once in [Mumbles, Fails] {
+                let child = Child::new();
+                assert_eq!(by(&child.cover(&work, &[once, Answers])), (ROLE, None));
+                assert_eq!(child.who(), [ROLE; 2]);
+            }
+            for (twice, why) in [
+                ([Mumbles, Fails], "the launcher failed"),
+                ([Fails, Mumbles], "it is empty"),
+            ] {
+                let child = Child::new();
+                let covered = child.cover(&work, &[twice[0], twice[1], Answers]);
+                assert_eq!(by(&covered), (STAND_IN, Some((ROLE, why))));
+                assert_eq!(child.cover(&work, &[]), covered);
+                assert_eq!(child.who(), [ROLE, ROLE, STAND_IN]);
+                let conversation = child.conversation();
+                let calls: Vec<(u8, u32)> = (conversation.calls.iter())
+                    .map(|it| (it.id.place.round, it.id.attempt))
+                    .collect();
+                assert_eq!(calls, [(2, 1), (2, 2), (2, 1)]);
+            }
+        }
+    }
+
+    /// A stop of larch after any launch renews no attempt and no choice.
+    #[test]
+    fn a_restart_between_attempts_goes_on_where_it_was() {
+        use Does::{Answers, Fails, Mumbles, Stops};
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        assert_eq!(child.cover(&work, &[Mumbles, Stops]), Ok(Covered::Stopped));
+        assert_eq!(
+            child.cover(&work, &[Fails, Fails, Stops]),
+            Ok(Covered::Stopped)
+        );
+        assert_eq!(child.cover(&work, &[Stops]), Ok(Covered::Stopped));
+        let covered = child.cover(&work, &[Answers]);
+        assert_eq!(
+            by(&covered),
+            (STAND_IN, Some((ROLE, "the launcher failed")))
+        );
+    }
+
+    /// Without a frontier reviewer there is no answer of any kind, even when
+    /// the proposer gave one. A proposer that is out is a gap, and no more.
+    #[test]
+    fn no_missing_answer_passes_for_one() {
+        use Does::{Answers, Fails};
+        let child = Child::new();
+        let failed = "the launcher failed";
+        let covered = child.cover(&call(ROLE, 1, Duty::Search), &[Fails; 4]);
+        assert_eq!(missing(&covered), [(ROLE, failed), (STAND_IN, failed)]);
+        let again = child.cover(&call(ROLE, 1, Duty::Search), &[]);
+        assert_eq!(again, covered);
+        assert_eq!(child.conversation().missed.len(), 2, "on record");
+
+        let sonnet = Child::new();
+        let search = call("child-proposer", 1, Duty::Search);
+        assert_eq!(
+            by(&sonnet.cover(&search, &[Answers])),
+            ("child-proposer", None)
+        );
+        let sonnet = Child::new();
+        let Ok(Covered::Gap(gap)) = sonnet.cover(&search, &[Fails, Fails]) else {
+            panic!("a gap");
+        };
+        assert_eq!(
+            (gap.reviewer, gap.why),
+            (party("child-proposer"), failed.to_owned())
+        );
+        assert_eq!(gap.assignment.as_str(), "whole");
+        // It gets no check and no position, not even for a reviewer that is out.
+        for duty in [Duty::Position, Duty::Check] {
+            assert!(sonnet.cover(&call("child-proposer", 2, duty), &[]).is_err());
+        }
+        // Nobody covers an epic's second negotiator, and that is no mere gap.
+        let mut peer = call("epic-peer", 1, Duty::Position);
+        peer.place.unit = Unit::Epic { cycle: 1 };
+        let covered = Child::new().cover(&peer, &[Fails, Fails]);
+        assert_eq!(missing(&covered), [("epic-peer", failed)]);
+    }
+
+    /// The probe says who is out. A missing login waits, whoever finds it, and
+    /// so does a launch that was refused before anything ran.
+    #[test]
+    fn only_a_reviewer_that_is_out_is_replaced() {
+        use Does::{Answers, Refused, SignedOut};
+        let work = call(ROLE, 2, Duty::Check);
+        let child = Child::new();
+        child.is_out(ROLE, Some(Out::SignedOut));
+        let waits = Ok(Covered::SignedOut(party(ROLE)));
+        assert_eq!(child.cover(&work, &[]), waits);
+        child.is_out(ROLE, None);
+        assert_eq!(child.cover(&work, &[SignedOut]), waits);
+        for _ in 0..3 {
+            let refused = child.cover(&work, &[Refused]);
+            assert_eq!(
+                refused,
+                Ok(Covered::NotLaunched("no such directory".to_owned()))
+            );
+        }
+        assert_eq!(child.who(), [ROLE; 4]);
+        assert_eq!(by(&child.cover(&work, &[Answers])), (ROLE, None));
+
+        // A call that was chosen and never ran is no reason to wait for it.
+        let child = Child::new();
+        child.cover(&work, &[Refused]).expect("refused");
+        let gone = "not installed: no codex on PATH";
+        child.is_out(ROLE, Some(Out::Unavailable(gone.to_owned())));
+        assert_eq!(
+            child.cover(&work, &[SignedOut]),
+            Ok(Covered::SignedOut(party(STAND_IN)))
+        );
+        // The reviewer is back, and waits for no login of its stand-in.
+        child.is_out(ROLE, None);
+        assert_eq!(by(&child.cover(&work, &[Answers])), (ROLE, None));
+    }
+
+    /// What is on record is taken first, whatever the probe says now: an
+    /// answer, a reply that a stop kept from being read, and spent attempts.
+    #[test]
+    fn a_probe_undoes_nothing_on_record() {
+        use Does::{Answers, Fails, Stops};
+        let everyone = [ROLE, STAND_IN, "child-proposer"];
+        let outs = [Out::SignedOut, Out::Unavailable("gone".to_owned())];
+        for (role, does, who) in [
+            (ROLE, vec![Answers], ROLE),
+            (ROLE, vec![Fails, Fails, Answers], STAND_IN),
+            ("child-proposer", vec![Answers], "child-proposer"),
+        ] {
+            let work = call(role, 1, Duty::Search);
+            let child = Child::new();
+            let covered = child.cover(&work, &does);
+            assert_eq!(by(&covered).0, who);
+            let kept = child.conversation_of(&work);
+            // As at a stop between the reply and its reading.
+            let mut stopped = kept.clone();
+            let last = stopped.calls.last_mut().expect("a call");
+            last.state = State::Started;
+            for out in &outs {
+                for one in everyone {
+                    child.is_out(one, Some(out.clone()));
+                }
+                for before in [&kept, &stopped] {
+                    let text = write(before).expect("written");
+                    fs::write(child.dir.path().join(CONVERSATION), text).expect("kept");
+                    let again = child.cover_beside(&work, &[], &[party(STAND_IN)]);
+                    assert_eq!(again, covered);
+                    assert_eq!(child.conversation_of(&work), kept);
+                }
+            }
+        }
+        // Spent attempts need no login: the stand-in goes on.
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        assert_eq!(
+            child.cover(&work, &[Fails, Fails, Stops]),
+            Ok(Covered::Stopped)
+        );
+        child.is_out(ROLE, Some(Out::SignedOut));
+        let covered = child.cover(&work, &[Answers]);
+        assert_eq!(
+            by(&covered),
+            (STAND_IN, Some((ROLE, "the launcher failed")))
+        );
+    }
+
+    /// One answer is never two judgments.
+    #[test]
+    fn nobody_who_takes_part_stands_in() {
+        let child = Child::new();
+        child.is_out(ROLE, Some(Out::Unavailable("gone".to_owned())));
+        let work = call(ROLE, 2, Duty::Check);
+        let covered = child.cover_beside(&work, &[], &[party("owner"), party(STAND_IN)]);
+        assert_eq!(
+            missing(&covered),
+            [
+                (ROLE, "gone"),
+                (STAND_IN, "it takes part in this review already")
+            ]
+        );
+    }
+
+    /// A stand-in reads what the reviewer found before it was out. The reviewer
+    /// is back in the next round, in its own session, and reads once what its
+    /// stand-in said. Who stood in stays on record.
+    #[test]
+    fn a_stand_in_and_a_reviewer_that_returns_go_on_from_the_record() {
+        use Does::Answers;
+        let child = Child::new();
+        let cover = |round, duty| child.cover(&call(ROLE, round, duty), &[Answers]);
+        assert_eq!(by(&cover(1, Duty::Search)), (ROLE, None));
+        child.is_out(ROLE, Some(Out::Unavailable("gone".to_owned())));
+        assert_eq!(by(&cover(2, Duty::Check)), (STAND_IN, Some((ROLE, "gone"))));
+        child.is_out(ROLE, None);
+        let again = child.cover(&call(ROLE, 2, Duty::Check), &[]);
+        assert_eq!(by(&again), (STAND_IN, Some((ROLE, "gone"))));
+        assert_eq!(by(&cover(3, Duty::Check)), (ROLE, None));
+        assert_eq!(by(&cover(3, Duty::Discuss)), (ROLE, None));
+        let launched = child.launched.borrow();
+        let read: Vec<(&str, Began, Vec<&str>)> = (launched.iter())
+            .map(|(by, _, began, read)| {
+                (
+                    by.as_str(),
+                    *began,
+                    read.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (ROLE, Began::First, vec![]),
+                (STAND_IN, Began::StandIn, vec!["child-generic in round 1"]),
+                (
+                    ROLE,
+                    Began::First,
+                    vec!["child-generic-substitute in round 2"]
+                ),
+                (ROLE, Began::First, vec![]),
+            ]
+        );
+    }
+
+    /// Another assignment of the stand-in changes its calls alone.
+    #[test]
+    fn an_assignment_changes_only_its_own_calls() {
+        use Does::{Answers, Fails};
+        let row = "child-generic\tclaude\tclaude-opus-5-6\tmedium";
+        assert_eq!(SHIPPED.matches(row).count(), 1);
+        let other = SHIPPED.replace(row, "child-generic\tcodex\tanother\thigh");
+        let models = |panel: &str| -> Vec<String> {
+            let child = Child::on(panel);
+            let covered = child.cover(&call(ROLE, 1, Duty::Search), &[Fails, Fails, Answers]);
+            assert_eq!(by(&covered).0, STAND_IN);
+            let launched = child.launched.borrow();
+            launched.iter().map(|it| it.1.clone()).collect()
+        };
+        let (shipped, changed) = (models(SHIPPED), models(&other));
+        assert_eq!(shipped[..2], changed[..2]);
+        assert_eq!((&*shipped[2], &*changed[2]), ("claude-opus-5-6", "another"));
+    }
+}

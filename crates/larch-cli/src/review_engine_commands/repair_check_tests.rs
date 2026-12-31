@@ -238,7 +238,7 @@ mod review_engine_repair_check_tests {
         let reviewer = Reviewer::new();
         let first = round(1, 'c', "none: it writes nothing");
         let id = call(2, Duty::Check);
-        let found = "## 7b-1. not done: a file cut in a line still reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nnew: 1";
+        let found = "## 7b-1. not done: a file cut in a line still reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nAssumption: none\nRepair: let it go\nnew: 1";
         let ended = reviewer
             .check((&first, &id, "a"), false, &|launch, stage| {
                 assert_eq!(launch.resume.as_deref(), Some(THREAD));
@@ -403,18 +403,99 @@ mod review_engine_repair_check_tests {
         );
     }
 
+    /// A launch that was stopped, had no login or never began ends the work for
+    /// now, on either attempt and after a stop of larch too. It spends none.
     #[test]
-    fn a_stopped_call_is_no_reason_for_another_at_once() {
+    fn a_launch_that_was_no_attempt_leaves_the_attempt() {
         let first = round(1, 'c', "none: it writes nothing");
+        let id = call(2, Duty::Check);
+        let ran = |ran: Ran| Brought {
+            ran,
+            ..brought(THREAD, String::new(), 110)
+        };
+        let why = || "no such directory".to_owned();
+        for (ran, expected, used) in [
+            (Ok(ran(Ran::Stopped)), Ended::Stopped, 110),
+            (Ok(ran(Ran::SignedOut)), Ended::SignedOut, 110),
+            (Err(why()), Ended::NotLaunched(why()), 100),
+        ] {
+            for failed_before in [false, true] {
+                let reviewer = Reviewer::new();
+                let file = reviewer.path().join(CONVERSATION);
+                let started = RefCell::new(String::new());
+                let halts = |launch: &Launch, _: &Path| {
+                    assert_eq!(launch.runs_on, runs_on("a"));
+                    if failed_before && reviewer.launched() == 1 {
+                        return Ok(brought(THREAD, says('c', "new: 0"), 100));
+                    }
+                    *started.borrow_mut() = fs::read_to_string(&file).expect("saved");
+                    ran.clone()
+                };
+                for account in ["a", "b", "a"] {
+                    let ended = reviewer.check((&first, &id, account), false, &halts);
+                    assert_eq!(ended, Ok(expected.clone()));
+                }
+                // Stopped after the reply was saved.
+                fs::write(&file, &*started.borrow()).expect("as at the stop");
+                let ended = reviewer.check((&first, &id, "a"), false, &never);
+                assert_eq!(ended, Ok(expected.clone()));
+                assert_eq!(reviewer.conversation().used().0.input, used);
+                let launched = reviewer.launched();
+                let ended = reviewer.check((&first, &id, "a"), false, &|_, _| {
+                    Ok(brought(THREAD, says('c', "new: 0"), 120))
+                });
+                assert_eq!(ended, Ok(Ended::Failed("not judged: 7b-1".to_owned())));
+                let left = if failed_before { 1 } else { 2 };
+                assert_eq!(reviewer.launched() - launched, left);
+                assert_eq!(reviewer.conversation().used().0.input, 120);
+            }
+        }
+    }
+
+    /// A stand-in finds the call of the one it stands for: its saved answer is
+    /// the work's, and without one nothing is launched until it counts as lost.
+    #[test]
+    fn a_stand_in_takes_no_work_that_may_be_done() {
+        let first = round(1, 'c', "none: it writes nothing");
+        let id = call(2, Duty::Check);
+        let stand_in = CallId {
+            reviewer: Party::new("child-proposer").expect("party"),
+            stands_for: Some(id.reviewer.clone()),
+            ..id.clone()
+        };
         let reviewer = Reviewer::new();
-        let ended = reviewer.check((&first, &call(2, Duty::Check), "a"), false, &|_, _| {
-            Ok(Brought {
-                ran: Ran::Stopped,
-                ..brought(THREAD, String::new(), 110)
-            })
+        let file = reviewer.path().join(CONVERSATION);
+        let started = RefCell::new(String::new());
+        let ended = reviewer.check((&first, &id, "a"), false, &|_, _| {
+            *started.borrow_mut() = fs::read_to_string(&file).expect("saved");
+            Ok(brought(THREAD, says('c', DONE), 130))
         });
-        assert_eq!(ended, Ok(Ended::Stopped));
-        assert_eq!(reviewer.launched(), 1);
+        for _ in 0..2 {
+            fs::write(&file, &*started.borrow()).expect("as at the stop");
+            assert_eq!(
+                reviewer.check((&first, &stand_in, "a"), false, &never),
+                ended
+            );
+            assert_eq!(
+                reviewer.conversation().used(),
+                (spent(THREAD, 130).usage, 0)
+            );
+            assert_eq!(
+                reviewer.check((&first, &stand_in, "a"), false, &never),
+                ended
+            );
+        }
+        fs::remove_file(reviewer.path().join("check-2-1/child-generic-1/reply.json"))
+            .expect("removed");
+        fs::write(&file, &*started.borrow()).expect("as at the stop");
+        let uncertain = reviewer.check((&first, &stand_in, "a"), false, &never);
+        assert_eq!(uncertain, Ok(Ended::Uncertain(Box::new(id))));
+        let ended = reviewer.check((&first, &stand_in, "a"), true, &|launch, _| {
+            assert_eq!(launch.began, Began::StandIn);
+            Ok(brought("s2", says('c', DONE), 40))
+        });
+        assert!(matches!(ended, Ok(Ended::Answered(_))), "{ended:?}");
+        assert_eq!(reviewer.launched(), 2);
     }
 
     fn commit_file(dir: &Path, name: &str, text: &str, subject: &str) -> Commit {

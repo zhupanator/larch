@@ -159,7 +159,7 @@ pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
     }
     let _ = write!(
         text,
-        "## new 1. <what is wrong, in one line>\nat: <file>:<line>\nolder: <only for a defect older than the change: the evidence>\n<the situation, what should happen, and how the code does otherwise>\nnew: <how many new claims, 0 without one>\n{CLOSE}\n"
+        "## new 1. <what is wrong, in one line>\nat: <file>:<line>\nolder: <only for a defect older than the change: the evidence>\n<the situation, what should happen, and how the code does otherwise>\nAssumption: <what you could not verify, or none>\nRepair: <the smallest change that meets the need>\nnew: <how many new claims, 0 without one>\n{CLOSE}\n"
     );
     text
 }
@@ -180,6 +180,12 @@ pub fn read_answer(
         .map(|it| Some(it.head.to_string()))
         .collect();
     check_heads(lines[0], &heads).map_err(Fault::new)?;
+    let mut above = lines.iter().take_while(|line| !line.starts_with("## "));
+    if above.any(|line| line.starts_with("unread:")) {
+        return Err(Fault::new(
+            "you could not read what you need to judge".to_owned(),
+        ));
+    }
     let (body, count) = match lines.split_last() {
         Some((last, body)) if !body.is_empty() => (&body[1..], last.strip_prefix("new: ")),
         _ => (&[][..], None),
@@ -238,12 +244,7 @@ pub fn read_answer(
             }
         }
     }
-    if count != raised.len() {
-        return Err(Fault::new(format!(
-            "`new: {count}` differs from the {} new claims",
-            raised.len()
-        )));
-    }
+    check_raised(&raised, count)?;
     let missing: Vec<String> = (due.iter().zip(&verdicts))
         .filter(|(_, verdict)| verdict.is_none())
         .map(|(due, _)| due.cause.to_string())
@@ -265,6 +266,26 @@ pub fn read_answer(
     };
     checked.check().map_err(Fault::new)?;
     Ok(checked)
+}
+
+/// Refuse claims that are not `count`, and one without its last two parts.
+fn check_raised(raised: &[Raised], count: usize) -> Result<(), Fault> {
+    for (number, claim) in (1..).zip(raised) {
+        for part in ["Assumption:", "Repair:"] {
+            if !claim.text.lines().any(|line| line.starts_with(part)) {
+                return Err(Fault::new(format!(
+                    "new claim {number} has no `{part}` line"
+                )));
+            }
+        }
+    }
+    if count != raised.len() {
+        return Err(Fault::new(format!(
+            "`new: {count}` differs from the {} new claims",
+            raised.len()
+        )));
+    }
+    Ok(())
 }
 
 /// The claim that a heading begins, which has to be numbered `due`.

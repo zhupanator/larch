@@ -150,13 +150,16 @@ pub struct Call {
     pub generation: usize,
     /// The session it continues, none for one that begins the generation's.
     pub resumes: Option<String>,
+    /// What launches of it used that were stopped, or never came to work, and
+    /// so are no attempt.
+    pub before: Vec<Charge>,
     pub state: State,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum State {
-    /// Chosen. Nothing was launched.
+    /// Chosen, and to be launched.
     Planned,
     /// Its launch began. Until its end is known it may have run.
     Started,
@@ -239,8 +242,14 @@ pub enum Ran {
     Failed {
         why: String,
     },
-    /// Someone stopped it. No further attempt follows by itself.
+    /// Someone stopped it.
     Stopped,
+    /// The program is not signed in to its account.
+    SignedOut,
+    /// It was refused before anything ran.
+    NotLaunched {
+        why: String,
+    },
 }
 
 impl Record for Reply {
@@ -262,9 +271,12 @@ impl Record for Reply {
 pub enum Next {
     /// Launch it. The conversation is to be saved before.
     Launch(Launch),
-    /// It may have run: first its end has to be settled.
-    Uncertain,
-    /// It has ended.
+    /// This call at the same work may have run, whoever's it is: first its end
+    /// has to be settled.
+    Uncertain(CallId),
+    /// The work has its answer, by this call.
+    Answered(CallId),
+    /// It has ended without an answer.
     Ended(End),
 }
 
@@ -293,53 +305,49 @@ impl Conversation {
     /// Choose how `id` is called on `on`, or give the choice made before,
     /// whatever `on` is now.
     ///
-    /// An open earlier attempt at the same work ends as superseded, so its
-    /// caller first settles it where its answer may have been saved.
+    /// It ends no call. One that may have run is named, and the caller settles
+    /// it by [`Self::end`], as superseded where nothing tells how it ended.
     ///
     /// # Errors
-    /// A call of another conversation, one whose work was answered, and an
-    /// attempt that is not the next or is past [`ATTEMPTS`].
+    /// A call of another conversation, and an attempt that is not the next or
+    /// is past [`ATTEMPTS`].
     pub fn plan(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
         id.check()?;
         if ConversationId::of(id) != self.id {
             return Err(format!("{id} is no call of {}", self.id));
         }
-        if let Some(call) = self.calls.iter().find(|call| call.id == *id) {
+        let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
+        if let Some(call) = work().find(|call| call.answered()) {
+            return Ok(Next::Answered(call.id.clone()));
+        }
+        if let Some(call) = work().find(|call| call.state == State::Started) {
+            return Ok(Next::Uncertain(call.id.clone()));
+        }
+        let own: Vec<&Call> = work()
+            .filter(|call| call.id.reviewer == id.reviewer)
+            .collect();
+        if let Some(call) = own.iter().find(|call| call.id == *id) {
             return Ok(match &call.state {
-                State::Planned => Next::Launch(self.launch(call)),
-                State::Started => Next::Uncertain,
                 State::Ended { end, .. } => Next::Ended(end.clone()),
+                State::Planned | State::Started => Next::Launch(self.launch(call)),
             });
         }
         if id.attempt > ATTEMPTS {
             return Err(format!("{id} is past the {ATTEMPTS} attempts"));
         }
-        let made = (self.calls.iter())
-            .filter(|call| same_work(&call.id, id) && call.id.reviewer == id.reviewer)
-            .count();
+        let made = own.len();
         if usize::try_from(id.attempt) != Ok(made + 1) {
             return Err(format!("{id} is not the next attempt: {made} were made"));
         }
-        let before = || self.calls.iter().filter(|call| same_work(&call.id, id));
-        if let Some(call) = before().find(|call| call.answered()) {
-            return Err(format!("{} was answered", call.id));
-        }
-        if let Some(call) = before().find(|call| call.state == State::Planned) {
+        if let Some(call) = own.iter().find(|call| call.state == State::Planned) {
             return Err(format!("{} was planned and never launched", call.id));
-        }
-        for call in &mut self.calls {
-            if same_work(&call.id, id) && call.state == State::Started {
-                call.state = State::Ended {
-                    end: End::Superseded,
-                    charge: Charge::Unknown,
-                };
-            }
         }
         let generation = self.generation(id, on);
         let call = Call {
             id: id.clone(),
             generation,
             resumes: self.generations[generation].session.clone(),
+            before: Vec::new(),
             state: State::Planned,
         };
         let launch = self.launch(&call);
@@ -391,6 +399,24 @@ impl Conversation {
             return Err(format!("{id} was launched before"));
         }
         call.state = State::Started;
+        Ok(())
+    }
+
+    /// Record that a launch of `id` was no attempt, and what it `spent`: the
+    /// call is to be launched again, as it was chosen.
+    ///
+    /// # Errors
+    /// Refuses a call whose launch did not begin.
+    pub fn again(&mut self, id: &CallId, spent: &Spent) -> Result<(), String> {
+        if self.call(id)?.state != State::Started {
+            return Err(format!("{id} was not launched"));
+        }
+        let charge = self.charge(spent);
+        let call = self.call(id)?;
+        if charge != Charge::Known(PanelUsage::default()) {
+            call.before.push(charge);
+        }
+        call.state = State::Planned;
         Ok(())
     }
 
@@ -468,27 +494,27 @@ impl Conversation {
         Charge::Known(usage)
     }
 
-    /// What all its calls used, and how many of them have used more, or an
+    /// What all its launches used, and how many of them have used more, or an
     /// unknown amount.
     #[must_use]
     pub fn used(&self) -> (PanelUsage, usize) {
         let mut used = PanelUsage::default();
         let mut open = 0;
         for call in &self.calls {
-            match &call.state {
-                State::Planned => {}
-                State::Ended {
-                    charge: Charge::Known(usage),
-                    ..
-                } => used.add(*usage),
-                State::Ended {
-                    charge: Charge::AtLeast(usage),
-                    ..
-                } => {
-                    used.add(*usage);
-                    open += 1;
+            let last = match &call.state {
+                State::Planned => None,
+                State::Started => Some(Charge::Unknown),
+                State::Ended { charge, .. } => Some(*charge),
+            };
+            for charge in call.before.iter().copied().chain(last) {
+                match charge {
+                    Charge::Known(usage) => used.add(usage),
+                    Charge::AtLeast(usage) => {
+                        used.add(usage);
+                        open += 1;
+                    }
+                    Charge::Unknown => open += 1,
                 }
-                State::Started | State::Ended { .. } => open += 1,
             }
         }
         (used, open)

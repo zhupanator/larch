@@ -62,7 +62,13 @@ pub enum Ended<T> {
     Answered(T),
     /// Every attempt failed: why the last one did.
     Failed(String),
+    /// Someone stopped the call. The same work asked for again launches it
+    /// again, as the same attempt. So it does after the next two.
     Stopped,
+    /// The program is not signed in to the account chosen.
+    SignedOut,
+    /// The launch was refused before anything ran.
+    NotLaunched(String),
     /// This call may have run and been paid for, and left no reply.
     Uncertain(Box<CallId>),
 }
@@ -84,8 +90,8 @@ impl From<PanelCallResult> for Brought {
                 Outcome::Answered => Ran::Answered,
                 Outcome::SessionLost | Outcome::OtherSession => Ran::SessionLost { why },
                 Outcome::Stopped => Ran::Stopped,
+                Outcome::NotLoggedIn => Ran::SignedOut,
                 Outcome::TimedOut { .. }
-                | Outcome::NotLoggedIn
                 | Outcome::RateLimited
                 | Outcome::Capacity
                 | Outcome::Failed { .. }
@@ -120,65 +126,37 @@ pub fn drive<T>(
     let _held = held(work.dir)?;
     let mut kept = Kept::open(work)?;
     bind(work)?;
-    let mut last = String::new();
-    for attempt in 1..=ATTEMPTS {
-        let id = CallId {
-            attempt,
-            ..work.call.clone()
-        };
-        let end = match kept.conversation.plan(&id, work.runs_on)? {
-            Next::Ended(end) => end,
-            Next::Launch(chosen) => {
-                kept.save()?;
-                let refused = kept.conversation.refused_before(&id);
-                let staged = (work.files)(&chosen, refused);
-                let stage = stage(work.dir, &id, &staged)?;
-                kept.conversation.start(&id)?;
-                kept.save()?;
-                let brought = launch(&chosen, &stage).unwrap_or_else(|why| Brought {
-                    ran: Ran::Failed { why },
-                    answer: String::new(),
-                    session: None,
-                    spent: Spent {
-                        whole: true,
-                        ..Spent::default()
-                    },
-                });
-                let reply = Reply {
-                    call: id.clone(),
-                    ran: brought.ran,
-                    answer: brought.answer,
-                    session: brought.session,
-                    spent: brought.spent,
-                };
-                save(work.dir, &reply_file(&id), &reply)?;
-                let end = kept.settle(work, &reply)?;
-                if reply.ran == Ran::Stopped {
-                    return Ok(Ended::Stopped);
-                }
-                end
-            }
-            Next::Uncertain => match reply(work.dir, &id)? {
-                Some(reply) => kept.settle(work, &reply)?,
-                None if work.lost_counts => {
-                    (kept.conversation).end(&id, End::Superseded, None, None)?;
+    let mut id = work.call.clone();
+    loop {
+        match kept.conversation.plan(&id, work.runs_on)? {
+            Next::Launch(chosen) => kept.launch(work, (&id, &chosen), launch)?,
+            Next::Uncertain(open) => {
+                let Some(reply) = reply(work.dir, &open)? else {
+                    if !work.lost_counts {
+                        return Ok(Ended::Uncertain(Box::new(open)));
+                    }
+                    (kept.conversation).end(&open, End::Superseded, None, None)?;
                     kept.save()?;
-                    End::Superseded
+                    continue;
+                };
+                if let Some(ended) = kept.settle(work, &reply)? {
+                    return Ok(ended);
                 }
-                None => return Ok(Ended::Uncertain(Box::new(id))),
-            },
-        };
-        last = match end {
-            End::Answered => {
-                let reply = reply(work.dir, &id)?.ok_or_else(|| format!("{id} has no reply"))?;
+            }
+            Next::Answered(by) => {
+                let reply = reply(work.dir, &by)?.ok_or_else(|| format!("{by} has no reply"))?;
                 let answer = (work.read)(&reply).map_err(|fault| fault.to_string())?;
                 return Ok(Ended::Answered(answer));
             }
-            End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
-            End::Superseded => "nobody knows how it ended".to_owned(),
-        };
+            Next::Ended(_) if id.attempt < ATTEMPTS => id.attempt += 1,
+            Next::Ended(end) => {
+                return Ok(Ended::Failed(match end {
+                    End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
+                    End::Superseded | End::Answered => "nobody knows how it ended".to_owned(),
+                }));
+            }
+        }
     }
-    Ok(Ended::Failed(last))
 }
 
 /// The conversation and where it is kept.
@@ -217,8 +195,49 @@ impl<'a> Kept<'a> {
         save(self.dir, CONVERSATION, &self.conversation)
     }
 
-    /// Record how the call of `reply` ended, with what it used, at once.
-    fn settle<T>(&mut self, work: &Work<'_, T>, reply: &Reply) -> Result<End, String> {
+    /// Launch the call `id` as `chosen` and keep its reply. What it was is
+    /// settled from the reply alone.
+    fn launch<T>(
+        &mut self,
+        work: &Work<'_, T>,
+        (id, chosen): (&CallId, &Launch),
+        launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+    ) -> Result<(), String> {
+        self.save()?;
+        let refused = self.conversation.refused_before(id);
+        let stage = stage(self.dir, id, &(work.files)(chosen, refused))?;
+        // The reply of an earlier launch, which was no attempt.
+        let old = self.dir.join(reply_file(id));
+        match fs::remove_file(&old) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", old.display()));
+            }
+            _ => {}
+        }
+        self.conversation.start(id)?;
+        self.save()?;
+        let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {
+            ran: Ran::NotLaunched { why },
+            answer: String::new(),
+            session: None,
+            spent: Spent {
+                whole: true,
+                ..Spent::default()
+            },
+        });
+        let reply = Reply {
+            call: id.clone(),
+            ran: brought.ran,
+            answer: brought.answer,
+            session: brought.session,
+            spent: brought.spent,
+        };
+        save(self.dir, &reply_file(id), &reply)
+    }
+
+    /// Record what became of the call of `reply`, with what it used, at once.
+    /// One that was no attempt ends the work for now.
+    fn settle<T>(&mut self, work: &Work<'_, T>, reply: &Reply) -> Result<Option<Ended<T>>, String> {
         let end = match &reply.ran {
             Ran::Answered => match (work.read)(reply) {
                 Ok(_) => End::Answered,
@@ -228,14 +247,23 @@ impl<'a> Kept<'a> {
             },
             Ran::SessionLost { why } => End::SessionLost { why: why.clone() },
             Ran::Failed { why } => End::Failed { why: why.clone() },
-            Ran::Stopped => End::Failed {
-                why: "stopped".to_owned(),
-            },
+            Ran::Stopped => return self.halted(reply, Ended::Stopped),
+            Ran::SignedOut => return self.halted(reply, Ended::SignedOut),
+            Ran::NotLaunched { why } => {
+                return self.halted(reply, Ended::NotLaunched(why.clone()));
+            }
         };
         let session = reply.session.as_deref();
-        (self.conversation).end(&reply.call, end.clone(), session, Some(&reply.spent))?;
+        (self.conversation).end(&reply.call, end, session, Some(&reply.spent))?;
         self.save()?;
-        Ok(end)
+        Ok(None)
+    }
+
+    /// Leave the call of `reply` to be launched again, what it used counted.
+    fn halted<T>(&mut self, reply: &Reply, ended: Ended<T>) -> Result<Option<Ended<T>>, String> {
+        self.conversation.again(&reply.call, &reply.spent)?;
+        self.save()?;
+        Ok(Some(ended))
     }
 }
 

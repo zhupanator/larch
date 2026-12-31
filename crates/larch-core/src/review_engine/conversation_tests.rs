@@ -183,10 +183,11 @@ mod review_engine_conversation_tests {
         );
         assert_eq!(conversation.calls.len(), 2);
         conversation.start(&check).expect("started");
-        assert_eq!(
-            conversation.plan(&check, &on("a", "m")),
-            Ok(Next::Uncertain)
-        );
+        // Its own call and a stand-in's are both told of the one that may run.
+        for id in [&check, &stand_in(&check)] {
+            let next = conversation.plan(id, &on("a", "m"));
+            assert_eq!(next, Ok(Next::Uncertain(check.clone())));
+        }
         assert!(conversation.start(&check).is_err());
         let total = spent("s1", 130, true);
         for _ in 0..2 {
@@ -196,14 +197,10 @@ mod review_engine_conversation_tests {
         }
         assert_eq!(charge(&conversation, &check), Charge::Known(usage(30)));
         assert_eq!(conversation.used(), (usage(130), 0));
-        assert_eq!(
-            conversation.plan(&check, &on("a", "m")),
-            Ok(Next::Ended(End::Answered))
-        );
-        let again = conversation.plan(&call(2, Duty::Check, 2), &on("a", "m"));
-        assert!(again.expect_err("answered").contains("was answered"));
-        let other = conversation.plan(&stand_in(&check), &on("a", "m"));
-        assert!(other.expect_err("answered").contains("was answered"));
+        for id in [&check, &call(2, Duty::Check, 2), &stand_in(&check)] {
+            let next = conversation.plan(id, &on("a", "m"));
+            assert_eq!(next, Ok(Next::Answered(check.clone())));
+        }
     }
 
     /// A new session renews no attempt.
@@ -224,12 +221,6 @@ mod review_engine_conversation_tests {
             &spent("s1", 110, true),
         );
         launch(&mut conversation, &call(2, Duty::Check, 2), &on("b", "m"));
-        assert!(
-            conversation
-                .plan(&stand_in(&first), &on("a", "m"))
-                .expect_err("an attempt is planned")
-                .contains("never launched")
-        );
         let id = call(2, Duty::Check, 2);
         conversation.start(&id).expect("started");
         conversation.end(&id, failed(), None, None).expect("ended");
@@ -240,11 +231,14 @@ mod review_engine_conversation_tests {
 
     /// A late call's answer isn't taken, and what it used can still come.
     #[test]
-    fn a_new_attempt_supersedes_an_open_one() {
+    fn a_superseded_call_can_still_tell_its_charge() {
         let mut conversation = searched();
         let (late, next) = (call(2, Duty::Check, 1), call(2, Duty::Check, 2));
         launch(&mut conversation, &late, &on("a", "m"));
         conversation.start(&late).expect("started");
+        conversation
+            .end(&late, End::Superseded, None, None)
+            .expect("counted as lost");
         launch(&mut conversation, &next, &on("a", "m"));
         assert_eq!(charge(&conversation, &late), Charge::Unknown);
         assert_eq!(conversation.used(), (usage(100), 1));
@@ -336,5 +330,28 @@ mod review_engine_conversation_tests {
         let mut conversation = searched();
         conversation.calls[0].generation = 1;
         assert!(write(&conversation).is_err());
+    }
+
+    /// A launch that was stopped or refused is no attempt, and what it used
+    /// counts once.
+    #[test]
+    fn a_launch_that_was_no_attempt_is_made_again() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        assert!(conversation.again(&check, &Spent::default()).is_err());
+        let chosen = launch(&mut conversation, &check, &on("a", "m"));
+        for total in [110, 125] {
+            conversation.start(&check).expect("started");
+            conversation
+                .again(&check, &spent("s1", total, true))
+                .expect("no attempt");
+            assert_eq!(launch(&mut conversation, &check, &on("b", "m")), chosen);
+        }
+        assert_eq!(conversation.used(), (usage(125), 0));
+        assert_eq!(conversation.calls.len(), 2);
+        conversation.start(&check).expect("started");
+        conversation.again(&check, &Spent::default()).expect("cut");
+        assert_eq!(conversation.used(), (usage(125), 1));
+        write(&conversation).expect("a record");
     }
 }

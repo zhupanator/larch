@@ -106,6 +106,8 @@ at: src/a.rs:20
 older: main has the same lines
 
 After a refusal the lock stays.
+Assumption: none
+Repair: let it go on every way out
 new: 1";
 
     /// An incomplete repair stays due under its own condition, and the
@@ -129,7 +131,9 @@ new: 1";
         );
         assert_eq!(
             inventory.claims[0].texts,
-            ["After a refusal the lock stays."]
+            [
+                "After a refusal the lock stays.\nAssumption: none\nRepair: let it go on every way out"
+            ]
         );
         assert_eq!(check(SPLIT).expect("again").inventory(), inventory);
         write(&inventory).expect("an inventory its reader takes");
@@ -172,6 +176,11 @@ new: 1";
                 "new claim 1",
             ),
             ("so\n## 7b-1. done: a\nnew: 0", "text before"),
+            ("unread: answers.md, it is empty", "you could not read"),
+            (
+                "## 7b-1. done: a\n## 7b-2. done: b\n## new 1. x\nat: a:1\ntext\nRepair: y\nnew: 1",
+                "new claim 1 has no `Assumption:` line",
+            ),
             ("new: 0", "not judged: 7b-1, 7b-2"),
         ] {
             let why = check(body).expect_err(body);
@@ -190,6 +199,7 @@ new: 1";
         assert!(form.contains(&format!("heads: {}\n", commit('c'))));
         assert!(form.contains("## 7b-1. <done or not done>") && form.contains("## 7b-2. "));
         assert!(!form.contains("CI/test"));
+        assert!(form.contains("\nAssumption: <") && form.contains("\nRepair: <"));
     }
 
     /// The files of a check whose session is resumed or begins as `began`.
@@ -262,6 +272,7 @@ new: 1";
             assert_eq!(brief.contains("as a new reviewer does"), !resume);
             assert!(brief.contains("## 7b-1. <done or not done>"));
             assert!(!brief.contains("could not be read"));
+            assert!(brief.contains("the most serious first") && brief.contains("`unread: <"));
             assert!(file(&files, "settled.md").contains("required: it is refused by name"));
             assert!(file(&files, "answers.md").contains("## 7b-2. fixed in"));
             assert_eq!(file(&files, "review/diff-1.patch"), "the whole");

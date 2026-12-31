@@ -12,10 +12,11 @@ use larch_core::{
     },
     read_optional_text,
 };
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
-/// The step's file with the request recorded last: its name, the digest of its
-/// hand-back, when, and the run that recorded it, in tab-separated cells.
+/// The step's file with a line for each request or operation recorded: its name,
+/// the digest of its hand-back, when, and the run that recorded it, in
+/// tab-separated cells. The last line is the newest.
 const SETTLED: &str = "settled-request";
 
 /// How the hand-back in a step's directory stands to the step's requests.
@@ -30,22 +31,25 @@ pub(super) enum Answers {
     Late(String),
 }
 
-/// The request that was recorded last in `dir`, and the digest of its hand-back.
-/// None when another run recorded it and ended before a checkpoint kept that:
-/// the epic's state doesn't have it, and it has to be recorded again.
-fn settled(run: &Run, dir: &Path) -> Result<Option<(String, String)>, String> {
+/// The requests recorded in `dir`, each with the digest of its hand-back.
+/// Without those that another run recorded which ended before a checkpoint kept
+/// that: the epic's state doesn't have them, and they have to be recorded again.
+fn settled(run: &Run, dir: &Path) -> Result<Vec<(String, String)>, String> {
     let text = read_optional_text(&dir.join(SETTLED))?.unwrap_or_default();
-    let cells: Vec<&str> = text.trim_end().split('\t').collect();
-    let [request, digest, when, by] = cells[..] else {
-        return Ok(None);
+    let kept = |line: &str| {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [request, digest, when, by] = cells[..] else {
+            return None;
+        };
+        let saved = Path::new(by) == run.dir
+            || when
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .zip(super::recording::modified(&Path::new(by).join("checkpointed")).ok())
+                .is_some_and(|(recorded, saved)| saved >= recorded);
+        saved.then(|| (request.to_owned(), digest.to_owned()))
     };
-    let kept = Path::new(by) == run.dir
-        || when
-            .parse::<jiff::Timestamp>()
-            .ok()
-            .zip(super::recording::modified(&Path::new(by).join("checkpointed")).ok())
-            .is_some_and(|(recorded, saved)| saved >= recorded);
-    Ok(kept.then(|| (request.to_owned(), digest.to_owned())))
+    Ok(text.lines().filter_map(kept).collect())
 }
 
 /// The request whose result is the last one that this run's state has.
@@ -53,7 +57,7 @@ fn settled(run: &Run, dir: &Path) -> Result<Option<(String, String)>, String> {
 /// # Errors
 /// Names the file when it can't be read.
 pub(super) fn settled_request(run: &Run, dir: &Path) -> Result<Option<String>, String> {
-    Ok(settled(run, dir)?.map(|(request, _)| request))
+    Ok(settled(run, dir)?.pop().map(|(request, _)| request))
 }
 
 /// How the hand-back `text` of the step directory `dir` stands. Under an earlier
@@ -66,7 +70,11 @@ pub(super) fn answers(run: &Run, dir: &Path, text: &str) -> Result<Answers, Stri
         return Ok(Answers::Open);
     }
     let (request, _) = short::body(text)?;
-    if let Some((_, kept)) = settled(run, dir)?.filter(|(recorded, _)| *recorded == request) {
+    let known = settled(run, dir)?;
+    if let Some((_, kept)) = known
+        .into_iter()
+        .rfind(|(recorded, _)| *recorded == request)
+    {
         return Ok(if kept == digest(text.as_bytes()) {
             Answers::Again
         } else {
@@ -96,6 +104,35 @@ pub(super) fn answers(run: &Run, dir: &Path, text: &str) -> Result<Answers, Stri
     })
 }
 
+/// Whether the hand-back `bytes` in `dir` answers a request that has its result,
+/// or that another followed: nothing is left to record of it.
+///
+/// # Errors
+/// Names a file of the step that can't be read.
+pub(super) fn is_spent(run: &Run, dir: &Path, bytes: &[u8]) -> Result<bool, String> {
+    if !protocol::names_requests(run.protocol()?) {
+        return Ok(false);
+    }
+    // One out of form is refused by its record.
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(false);
+    };
+    if short::body(text).is_err() {
+        return Ok(false);
+    }
+    Ok(!matches!(answers(run, dir, text)?, Answers::Open))
+}
+
+/// Whether the hand-back `text` names another request than `request`: it is a
+/// late one, and says nothing of that.
+///
+/// # Errors
+/// Names the run's protocol when it can't be read.
+pub(super) fn is_of_another(run: &Run, request: &Request, text: &str) -> Result<bool, String> {
+    Ok(protocol::names_requests(run.protocol()?)
+        && short::body(text).is_ok_and(|(name, _)| name != request.name()))
+}
+
 /// Keep that the hand-back `text` in `dir` was recorded whole.
 ///
 /// # Errors
@@ -105,11 +142,20 @@ pub(super) fn settle(run: &Run, dir: &Path, text: &str) -> Result<(), String> {
         return Ok(());
     }
     let (request, _) = short::body(text)?;
-    let line = format!(
-        "{request}\t{}\t{}\t{}\n",
+    let path = dir.join(SETTLED);
+    // One recorded again is the newest once more.
+    let mut kept: String = read_optional_text(&path)?
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.split('\t').next() != Some(&request))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let _ = writeln!(
+        kept,
+        "{request}\t{}\t{}\t{}",
         digest(text.as_bytes()),
         jiff::Timestamp::now(),
         run.dir.display()
     );
-    write_atomic(&dir.join(SETTLED), &line)
+    write_atomic(&path, &kept)
 }

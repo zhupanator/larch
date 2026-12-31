@@ -767,6 +767,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         row.mr = vec![format!("{}{}7", n.app, n.change)];
         row.head = vec!["a".repeat(40)];
         host.run.save_table(&table).expect("table");
+        // Its owner's result is recorded, and the session has settled its lines.
+        let dir = host.step_dir("a");
+        fs::create_dir_all(&dir).expect("step");
+        let of = "handback: 3\nrequest: a.1\nstep: a\nverdict: agreed\nend: handback\n";
+        answering::settle(&host.run, &dir, of).expect("settled");
+        outcomes::keep(&dir, "a.1", &[]).expect("kept");
         host.ask("a");
         assert_eq!(host.next(), "start c.1");
         assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");
@@ -791,6 +797,13 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert!(why.contains("still runs"), "{why}");
         host.end_job("a:land-1", 0);
         assert_eq!(host.next(), "judge a:land-1");
+        // The owner's result before it isn't missing, also after a cut.
+        let kept = || outcomes::read(&dir).expect("outcome").expect("kept");
+        let lines = kept().lines;
+        assert!(!lines.is_empty());
+        host.run.write("session-told", "").expect("cut");
+        assert_eq!(host.next(), "judge a:land-1");
+        assert_eq!(kept().lines, lines);
         // Not recorded yet: the step is not landed a second time.
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);

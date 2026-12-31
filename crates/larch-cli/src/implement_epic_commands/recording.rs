@@ -226,13 +226,18 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     // read leaves the whole record to be made again.
     let fixers = fixer_lines(dir, step)?;
     let dirs = step_dirs(run, step)?;
-    // The very hand-back written once more is still the one that was recorded.
-    let written = if again {
-        jiff::Timestamp::MIN
+    // The very hand-back written once more is still the one that was recorded,
+    // also when something else of the step was recorded since.
+    let receipt = if again {
+        fs::read_to_string(dir.join(RECORDED))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(RecordLine::parse)
+            .rfind(|line| line.digest == digest)
     } else {
-        modified(&file)?
+        last_receipt(dir, &digest, modified(&file)?)
     };
-    if let Some(last) = last_receipt(dir, &digest, written)
+    if let Some(last) = receipt
         // Refused when another hand-back's recording is unfinished.
         && unfinished::resumed(run, step, dir, &digest)?.is_none()
     {

@@ -7,14 +7,16 @@ mod bound_hand_backs_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
+        answering::{settle, settled_request},
         binding::Pace,
+        carrying::was_read,
         looping::record_answer,
-        session_requests::{SKILL, requests_of, save},
+        session_requests::{SKILL, back, requests_of, save},
     };
     use larch_core::implement_epic::{
         advance::HEADINGS,
         forge::ChangeState,
-        requests::{Cause, Request},
+        requests::{Back, Cause, Request},
         table::{Step, StepKind, StepState, WaitingKind},
     };
     use std::fs;
@@ -153,6 +155,97 @@ mod bound_hand_backs_tests {
             write(&host, "a", &third, more);
             record(&host, "record", "a").expect("the outstanding one");
             assert_eq!(row().red_after, 2);
+        }
+    }
+
+    /// A rewrite of an answered hand-back says nothing of the request after it.
+    #[test]
+    fn a_late_rewrite_leaves_the_next_request_open() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-"), ("b", "-")]).begun();
+            let more = "verdict: more\nred_after: 1\nnext: round 2 check\n";
+            let first = request(&host, "a", "owner");
+            write(&host, "a", &first, more);
+            record(&host, "record", "a").expect("recorded");
+            let second = request(&host, "a", "owner");
+            let dir = host.step_dir("a");
+            let asked = requests_of(&dir).expect("requests").pop().expect("second");
+            for text in [more.to_owned(), more.replace(": 1", ": 2")] {
+                write(&host, "a", &first, &text);
+                assert_eq!(back(&host.run, &dir, &asked), Ok(Back::Nothing));
+                // Nor is it recorded, or refused, again and again.
+                assert_eq!(was_read(&host.run, "a"), Ok(true));
+            }
+            write(&host, "a", &second, more);
+            assert_eq!(back(&host.run, &dir, &asked), Ok(Back::Unrecorded));
+            record(&host, "record", "a").expect("its own");
+            assert_eq!(back(&host.run, &dir, &asked), Ok(Back::Read));
+        }
+    }
+
+    /// What `advance` settles is beside the owner's result, not in place of it.
+    #[test]
+    fn a_result_stays_settled_after_an_operation() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-"), ("b", "-")]).begun();
+            let more = "verdict: more\nred_after: 1\nnext: round 2 check\n";
+            let first = request(&host, "a", "owner");
+            write(&host, "a", &first, more);
+            record(&host, "record", "a").expect("recorded");
+            let dir = host.step_dir("a");
+            let of = "handback: 3\nrequest: a:x1\nstep: a\nverdict: more\nnext: y\nend: handback\n";
+            settle(&host.run, &dir, of).expect("settled");
+            let receipts = dir.join("recorded.tsv");
+            let own = fs::read_to_string(&receipts).expect("receipts");
+            let last = own.lines().last().expect("receipt").split('\t');
+            let other = std::iter::once("0/1").chain(last.skip(1));
+            let other = other.collect::<Vec<_>>().join("\t");
+            fs::write(&receipts, format!("{own}{other}\n")).expect("receipt");
+            write(&host, "a", &first, more);
+            let lines = record(&host, "record", "a").expect("again");
+            assert!(lines[0].starts_with("replay a: "), "{lines:?}");
+            let red = || {
+                host.run
+                    .table()
+                    .expect("table")
+                    .get("a")
+                    .expect("a")
+                    .red_after
+            };
+            assert_eq!(red(), 1);
+            write(&host, "a", &first, &more.replace(": 1", ": 2"));
+            assert!(record(&host, "record", "a").is_err());
+            assert_eq!(red(), 1);
+            let newest = settled_request(&host.run, &dir).expect("settled");
+            assert_eq!(newest.as_deref(), Some("a:x1"));
+        }
+    }
+
+    /// A skill's file out of form is refused once, and then its agent is asked
+    /// again.
+    #[test]
+    fn a_skill_out_of_form_is_refused_once() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-")]);
+            let mut table = host.run.table().expect("table");
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.state = StepState::Doing;
+            skill.note = "skill: release".to_owned();
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            let host = host.begun();
+            let name = request(&host, "k", SKILL);
+            write(&host, "k", &name, "finished: yes\n");
+            let file = host.step_dir("k").join("handback.md");
+            let whole = fs::read_to_string(&file).expect("whole");
+            fs::write(&file, whole.replace("end: handback\n", "")).expect("cut");
+            let asked = requests_of(&host.step_dir("k"))
+                .expect("requests")
+                .remove(0);
+            let answer = || back(&host.run, &host.step_dir("k"), &asked);
+            assert_eq!(answer(), Ok(Back::Unrecorded));
+            assert!(record(&host, "skill-record", "k").is_err());
+            assert_eq!(answer(), Ok(Back::Refused));
         }
     }
 }

@@ -16,6 +16,36 @@ use super::{Verdict, approval_row, record_lines, set_kept_fields, v2::OwnerHandb
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
+/// How a step's note begins to name the counts that its last hand-back couldn't
+/// tell, one space between them.
+const COUNTS_UNKNOWN: &str = "counts unknown: ";
+
+/// Whether nobody could tell `count` of `step`, by its row.
+#[must_use]
+pub fn is_count_unknown(step: &Step, count: &str) -> bool {
+    super::super::lift::note_parts(&step.note)
+        .filter_map(|part| part.strip_prefix(COUNTS_UNKNOWN))
+        .any(|counts| counts.split(' ').any(|name| name == count))
+}
+
+/// The note of `row` with the counts that `handback` couldn't tell: the row has
+/// no other cell for them. One of the whole step is known again once a later
+/// hand-back tells it; one of a single hand-back, which adds up, never is.
+fn with_unknown(row: &Step, handback: &OwnerHandbackV2) -> String {
+    let mut unknown = handback.unknown.clone();
+    for count in ["red_after", "contested"] {
+        if is_count_unknown(row, count) {
+            unknown.insert(count.to_owned());
+        }
+    }
+    let note = super::super::lift::note_without(&row.note, |part| part.starts_with(COUNTS_UNKNOWN));
+    if unknown.is_empty() {
+        return note;
+    }
+    let counts: Vec<&str> = unknown.iter().map(String::as_str).collect();
+    super::super::lift::with_note(&note, &format!("{COUNTS_UNKNOWN}{}", counts.join(" ")))
+}
+
 /// One move of a recording, in the order the plan makes them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Move {
@@ -195,15 +225,11 @@ pub fn make(
             if handback.decided_alone > row.decided_alone.unwrap_or(0) {
                 row.decided_alone = Some(handback.decided_alone);
             }
-            if handback.is_unknown("decided_alone") {
+            // What the row knows stands, but the zero it began with is no count.
+            if handback.is_unknown("decided_alone") && row.decided_alone == Some(0) {
                 row.decided_alone = None;
             }
-            // The row has no other cell for a count that nobody knows.
-            if !handback.unknown.is_empty() {
-                let counts: Vec<&str> = handback.unknown.iter().map(String::as_str).collect();
-                let told = format!("counts unknown: {}", counts.join(" "));
-                row.note = super::super::lift::with_note(&row.note, &told);
-            }
+            row.note = with_unknown(row, handback);
             // A lift that bypassed the review rules says so in the note
             // (#9199), and one that was restored too (#9200).
             for added in handback.approvals.iter().filter_map(|line| {

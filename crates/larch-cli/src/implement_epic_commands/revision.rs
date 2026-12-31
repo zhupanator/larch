@@ -7,8 +7,8 @@ use super::Run;
 use larch_core::implement_epic::{blocks, handback::recording::digest, protocol, table::one_line};
 use std::fmt::Write as _;
 
-/// The run's file of revisions, one digest in a line: the state it loaded or
-/// last wrote, and then each write that no answer confirmed.
+/// The run's file of revisions: the run's own place, then one digest in a line,
+/// the state it loaded or last wrote, and each write that no answer confirmed.
 const REVISION: &str = "revision";
 
 /// The revision of a description, unfolded: its `state` and `continuation`,
@@ -28,6 +28,13 @@ fn of(body: &str) -> String {
 /// go on no more.
 pub(super) const SUPERSEDED: &str = "superseded";
 
+/// The line that names where `run` is.
+fn place(run: &Run) -> Result<String, String> {
+    let dir = std::fs::canonicalize(&run.dir)
+        .map_err(|error| format!("{}: {error}", run.dir.display()))?;
+    Ok(format!("run {}", one_line(&dir.display().to_string())))
+}
+
 fn binds(run: &Run) -> Result<bool, String> {
     run.protocol().map(protocol::binds_revision)
 }
@@ -38,7 +45,7 @@ fn binds(run: &Run) -> Result<bool, String> {
 /// Names a file that can't be read or written.
 pub(super) fn bind(run: &Run, body: &str) -> Result<(), String> {
     if binds(run)? {
-        run.write(REVISION, &format!("{}\n", of(body)))?;
+        run.write(REVISION, &format!("{}\n{}\n", place(run)?, of(body)))?;
     }
     Ok(())
 }
@@ -65,8 +72,15 @@ pub(super) fn check(run: &Run, body: &str) -> Result<(), String> {
     if !binds(run)? {
         return Ok(());
     }
+    let text = run.read_kept(REVISION)?;
+    let place = place(run)?;
+    // A copy has the same file. It may write nothing, whatever it loaded.
+    if text.lines().next() != Some(&place) {
+        let why = "this run directory was copied or moved since it loaded the epic's state: the epic is left as it is; go on in the run that `start-run` made, or run `start-run` again";
+        return Err(supersede(run, why.to_owned()));
+    }
     let now = of(body);
-    if run.read_kept(REVISION)?.lines().any(|own| own == now) {
+    if text.lines().skip(1).any(|own| own == now) {
         return Ok(());
     }
     let writer = blocks::read_block(body, "state")

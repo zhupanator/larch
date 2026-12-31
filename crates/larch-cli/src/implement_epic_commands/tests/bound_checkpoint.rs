@@ -84,7 +84,7 @@ mod bound_checkpoint_tests {
             }
             // It broke off between the write and what it keeps of it.
             let kept = host.run.read_kept("revision").expect("revision");
-            assert_eq!(kept.lines().count(), 1);
+            assert_eq!(kept.lines().count(), 2);
             host.finish("a");
             checkpoint(&host, &host.run).expect("written");
             let written = host.run.read_kept("revision").expect("revision");
@@ -117,6 +117,42 @@ mod bound_checkpoint_tests {
                 let lines = checkpoint(&host, &host.run).expect("checkpoint").join("\n");
                 let folded = !lines.contains("fold none");
                 assert_eq!(folded, kind == ForgeKind::GitHub, "{lines}");
+            }
+        }
+    }
+
+    /// A copy of the run directory writes nothing; the directory itself does, by
+    /// any path to it.
+    #[test]
+    fn a_copied_run_directory_writes_nothing() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-")]).begun();
+            let copy = host.run.dir.with_file_name("copied");
+            copy_tree(&host.run.dir, &copy);
+            let copy = Run { dir: copy };
+            host.run.log("-", "- a line").expect("log");
+            let before = body(&host, kind);
+            for _ in 0..2 {
+                let why = checkpoint(&host, &copy).expect_err("a copy");
+                assert!(why.contains("was copied or moved"), "{why}");
+                assert_eq!(body(&host, kind), before);
+            }
+            let link = host.run.dir.with_file_name("linked");
+            std::os::unix::fs::symlink(&host.run.dir, &link).expect("link");
+            checkpoint(&host, &Run { dir: link }).expect("the same directory");
+            checkpoint(&host, &host.run).expect("its own");
+        }
+    }
+
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("directory");
+        for entry in std::fs::read_dir(from).expect("entries") {
+            let path = entry.expect("entry").path();
+            let there = to.join(path.file_name().expect("name"));
+            if path.is_dir() {
+                copy_tree(&path, &there);
+            } else {
+                std::fs::copy(&path, there).expect("copy");
             }
         }
     }

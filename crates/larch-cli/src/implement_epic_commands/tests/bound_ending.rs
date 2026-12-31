@@ -10,6 +10,7 @@ mod bound_ending_tests {
     use crate::implement_epic_commands::{
         binding::Pace,
         carrying::{CONTINUATION_READ, CONTINUED},
+        outcomes::keep,
         session_requests::{requests_of, save},
     };
     use larch_core::implement_epic::{
@@ -198,6 +199,62 @@ mod bound_ending_tests {
                 assert_eq!(host.run.table().expect("table"), saved);
             }
             assert_ne!(host.after(&["--done", "a.1"]), "judge a.1");
+        }
+    }
+
+    /// A result whose lines nobody settled comes to the next session as it was.
+    #[test]
+    fn an_unsettled_result_outlives_the_session() {
+        for kind in KINDS {
+            let mut host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
+            host.finish("a");
+            let dir = host.step_dir("a");
+            fs::create_dir_all(&dir).expect("step");
+            keep(&dir, "a:land-1", &["refused what it said".to_owned()]).expect("kept");
+            host.run.write("draining", "\n").expect("drain");
+            let act = host.call(&[]);
+            assert_eq!(act[0], "action judge a:land-1", "{act:?}");
+            assert_eq!(host.next(), "end wind-down");
+            let text = host.run.read("continue.md");
+            assert!(text.contains(&dir.display().to_string()), "{text}");
+            assert!(!text.contains("open judge a:land-1"), "{text}");
+            host.looped.end();
+            host.run = Host::session(&host.looped, 2, None);
+            host.read_on();
+            let mut act = Vec::new();
+            for _ in 0..6 {
+                act = host.call(&[]);
+                if act[0].starts_with("action judge a:land-1") {
+                    break;
+                }
+            }
+            assert_eq!(act[0], "action judge a:land-1", "{act:?}");
+            assert!(act.contains(&"line refused what it said".to_owned()));
+            assert_ne!(host.after(&["--done", "a:land-1"]), "judge a:land-1");
+        }
+    }
+
+    /// What the last checkpoint asks for is in the end, the hand-back and the
+    /// continuation.
+    #[test]
+    fn a_child_without_a_step_is_told_at_the_end() {
+        for kind in KINDS {
+            let n = names(kind);
+            let host = Host::new(kind, &[("a", "")]).begun();
+            let child = format!("{}#909", n.app);
+            let forge = &host.looped.world.forge;
+            forge.add_issue(&child, "New", "text");
+            let parent = Some(n.epic.to_owned());
+            forge.state().issues.get_mut(&child).expect("child").parent = parent;
+            host.run.write("draining", "\n").expect("drain");
+            let end = host.call(&[]);
+            assert_eq!(end[0], "action end wind-down", "{end:?}");
+            let told = format!("nostep {child}");
+            assert!(end.iter().any(|line| line.contains(&told)), "{end:?}");
+            let back = fs::read_to_string(hand_back_file(&host, 1)).expect("hand-back");
+            assert!(back.contains(&told), "{back}");
+            let text = host.run.read("continue.md");
+            assert_eq!(text.matches(&told).count(), 1, "{text}");
         }
     }
 }

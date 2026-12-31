@@ -17,13 +17,16 @@ use larch_core::{
 };
 use std::{fmt::Write as _, path::Path};
 
-/// The step's file: the name of the result recorded last, then a line for each
-/// thing that the session has yet to act on.
+/// The step's file: the names of the results whose lines were kept, the newest
+/// last, in one tab-separated line, then a line for each thing of the newest that
+/// the session has yet to act on.
 pub(super) const OUTCOME: &str = "outcome";
 
 pub(super) struct Kept {
     /// The request, or the operation, whose result it is.
     pub name: String,
+    /// The results before it.
+    before: Vec<String>,
     pub lines: Vec<String>,
 }
 
@@ -34,8 +37,13 @@ pub(super) fn read(dir: &Path) -> Result<Option<Kept>, String> {
         return Ok(None);
     };
     let mut lines = text.lines().map(str::to_owned);
-    Ok(lines.next().map(|name| Kept {
+    let Some(names) = lines.next() else {
+        return Ok(None);
+    };
+    let mut names: Vec<String> = names.split('\t').map(str::to_owned).collect();
+    Ok(names.pop().map(|name| Kept {
         name,
+        before: names,
         lines: lines.collect(),
     }))
 }
@@ -44,13 +52,28 @@ pub(super) fn read(dir: &Path) -> Result<Option<Kept>, String> {
 /// for a judgment.
 ///
 /// # Errors
-/// Names the file when it can't be written.
+/// Names the file when it can't be read or written.
 pub(super) fn keep(dir: &Path, name: &str, lines: &[String]) -> Result<(), String> {
-    let mut text = format!("{name}\n");
+    let mut names = read(dir)?.map_or_default(|kept| {
+        let mut names = kept.before;
+        names.push(kept.name);
+        names
+    });
+    names.retain(|had| had != name);
+    names.push(name.to_owned());
+    let mut text = names.join("\t") + "\n";
     for line in lines.iter().filter(|line| asks(line)) {
         let _ = writeln!(text, "{}", one_line(line));
     }
     write_atomic(&dir.join(OUTCOME), &text)
+}
+
+/// Whether a result in `dir` still asks something of the session.
+///
+/// # Errors
+/// Names the file when it can't be read.
+pub(super) fn waits(dir: &Path) -> Result<bool, String> {
+    Ok(read(dir)?.is_some_and(|kept| !kept.lines.is_empty()))
 }
 
 /// Whether a recording's line leaves the session something to do. What the
@@ -77,8 +100,12 @@ fn asks(line: &str) -> bool {
 /// # Errors
 /// Names a file that can't be read.
 pub(super) fn missing(run: &Run, dir: &Path) -> Result<Option<String>, String> {
-    let kept = read(dir)?.map(|kept| kept.name);
-    Ok(settled_request(run, dir)?.filter(|request| kept.as_ref() != Some(request)))
+    let kept = read(dir)?;
+    // A job's result, or a refused one, may have come since.
+    let has = |request: &String| {
+        (kept.iter()).any(|kept| kept.name == *request || kept.before.contains(request))
+    };
+    Ok(settled_request(run, dir)?.filter(|request| !has(request)))
 }
 
 /// `lines` of a recording made again, which says less than the first did, with

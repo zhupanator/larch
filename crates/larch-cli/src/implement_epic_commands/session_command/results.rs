@@ -68,6 +68,11 @@ impl Driver<'_> {
             return Ok(());
         }
         let dir = self.dir(step);
+        // The lines of the result before it are the session's to settle first.
+        if outcomes::waits(&dir)? {
+            view.stop(step, &format!("{name} handed back, recorded later"));
+            return Ok(());
+        }
         let done = self.verb(words);
         let mut name = name.to_owned();
         let lines = match done {
@@ -170,19 +175,40 @@ impl Driver<'_> {
         Ok(refused)
     }
 
-    /// Checkpoint what was recorded since the last one, once in a call: why it
-    /// failed, if it did.
-    pub(super) fn checkpoint(&self, view: &View) -> Option<String> {
+    /// Checkpoint what was recorded since the last one, once in a call: a note
+    /// for each thing it leaves to the session, or why it failed.
+    pub(super) fn checkpoint(&self, view: &View) -> Vec<String> {
         if view.unsaved.is_empty()
             || view.barred
             || !self.tried.borrow_mut().insert("checkpoint".to_owned())
         {
-            return None;
+            return Vec::new();
         }
-        let done = self.verb(&["checkpoint", "--run", &self.run_dir()]);
-        done.err()
-            .map(|why| format!("note checkpoint failed: {}", one_line(&why)))
+        match self.verb(&["checkpoint", "--run", &self.run_dir()]) {
+            Ok(done) => match self.keep_asked(&done.lines) {
+                Ok(asked) => asked,
+                Err(why) => vec![format!("note {}", one_line(&why))],
+            },
+            Err(why) => vec![format!("note checkpoint failed: {}", one_line(&why))],
+        }
     }
+}
+
+/// A note for each line of a checkpoint that asks the session for something.
+pub(super) fn asked(lines: &[String]) -> Vec<String> {
+    let asks = |line: &&String| {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("nostep" | "unadopted" | "differs") => true,
+            Some("comment" | "driver.tsv" | "entries" | "plan") => {
+                words.any(|word| matches!(word, "refused" | "unkept" | "unnoted"))
+            }
+            _ => false,
+        }
+    };
+    (lines.iter().filter(asks))
+        .map(|line| format!("note checkpoint: {}", one_line(line)))
+        .collect()
 }
 
 /// Say that the session acted on the result `name` of the step directory

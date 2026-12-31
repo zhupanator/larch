@@ -7,6 +7,7 @@ mod short_tests {
             recording::{Move, make},
             v2::{OwnerHandbackV2, parse_owner_v2},
         },
+        landed::left,
         ops::RunLists,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -63,6 +64,28 @@ mod short_tests {
         let why = read(&(agreed() + "risk: unknown\n")).expect_err("no count");
         assert!(why.contains("only a count"), "{why}");
         assert!(read(&(agreed() + "rounds:\n")).is_err());
+    }
+
+    /// What was known stays, and what is told later is known again; a count of one
+    /// hand-back alone never is.
+    #[test]
+    fn an_unknown_count_takes_nothing_away() {
+        let mut step = Step::new("a", StepKind::Issue, Some("a/app#2"));
+        step.state = StepState::Doing;
+        step.decided_alone = Some(2);
+        let mut table = StateTable::new(vec![step]);
+        let mut row = |lines: &str| {
+            let short = read(&(agreed() + lines)).expect("read");
+            make(&mut table, &mut RunLists::default(), &short, &Move::Fields).expect("made");
+            table.get("a").expect("a").clone()
+        };
+        let unknown = "decided_alone: unknown\ncapped: unknown\nred_after: unknown\n";
+        let after = row(unknown);
+        assert_eq!(after.decided_alone, Some(2));
+        assert_eq!(left(&after), ["capped:unknown", "alone:2", "alone:unknown"]);
+        let after = row("decided_alone: 3\ncapped: 1\n");
+        assert_eq!(left(&after), ["capped:1", "alone:3"]);
+        assert_eq!(after.note, "counts unknown: red_after");
     }
 
     #[test]

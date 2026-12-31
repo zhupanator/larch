@@ -2081,7 +2081,16 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let dir = run.step_dir(&args.step)?;
     let file = dir.join("handback.md");
     let text = read_file(&file)?;
-    let handback = skill_step::parse_for(&text, &args.step, protocol)?;
+    let handback = skill_step::parse_for(&text, &args.step, protocol).map_err(|why| {
+        if !protocol::names_requests(protocol) {
+            return why;
+        }
+        // Its agent is asked again once it has ended, as an owner is.
+        match super::carrying::keep_refused(&file, &digest(text.as_bytes())) {
+            Ok(()) => why,
+            Err(also) => format!("{why}; {also}"),
+        }
+    })?;
     if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
         return Err(format!("{}: {why}", file.display()));
     }
@@ -2811,6 +2820,15 @@ pub(super) fn owed_names(run: &Run) -> Result<Vec<OwedName>, String> {
         if !under_way(step) && super::unfinished::stands(run, &dir, step)? {
             let fault = format!(
                 "{}'s hand-back is recorded only in part and its directory {} is not named",
+                step.name,
+                dir.display()
+            );
+            owe(true, fault);
+        }
+        // Its files say what the session was asked, to the next one too.
+        if !under_way(step) && super::outcomes::waits(&dir)? {
+            let fault = format!(
+                "{}'s recorded result waits for the session and its directory {} is not named",
                 step.name,
                 dir.display()
             );

@@ -32,6 +32,8 @@ pub struct Asked<'a> {
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,
+    /// As in [`Work::holds`].
+    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// The launch to count as lost, as in [`Work::lost`].
     pub lost: Option<&'a Launched>,
 }
@@ -73,6 +75,7 @@ pub fn check(
                 read_answer(&reply.of.call, repairs, &revisions, &reply.answer)
             },
             lost: asked.lost,
+            holds: asked.holds,
             restored: &|of| {
                 let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {
                     return Ok(None);

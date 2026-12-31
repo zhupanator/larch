@@ -8,7 +8,7 @@
 //! where it was.
 
 use super::driving::{Brought, Ended, Out, Work, drive, keep, load, save, text};
-use super::keeping::restored;
+use super::keeping::{restored, untaken};
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
@@ -73,6 +73,8 @@ pub struct Negotiator<'a> {
     pub runs_on: &'a RunsOn,
     /// What its stand-in runs on.
     pub stand_in: Option<&'a RunsOn>,
+    /// As in [`Work::holds`].
+    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// The full material of the review: paths and texts.
     pub review: &'a [(String, String)],
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
@@ -144,6 +146,12 @@ impl<'a> Held<'a> {
                 if let Some(positions) = found {
                     if positions.calls.is_empty() && **by != self.discussion.lead {
                         return Err(format!("{id} name no call that gave them"));
+                    }
+                    // Its directory is `<review>/discussion-<n>`, as
+                    // `Keeper::discussion` has it.
+                    let root = self.dir.ancestors().nth(2).unwrap_or(self.dir);
+                    if untaken(root, &positions.calls)?.is_some() {
+                        continue;
                     }
                     given.push(Given {
                         record: RecordRef::of(&positions, &write(&positions)?),
@@ -313,14 +321,13 @@ impl<'a> Held<'a> {
                     read: &|reply| {
                         let by = &reply.of.call;
                         let stands_for = out.clone().filter(|_| by.stands_for.is_some());
-                        let positions =
+                        let mut positions =
                             table.take(&request, (&by.reviewer, stands_for), &reply.answer)?;
-                        Ok(Positions {
-                            calls: vec![by.clone()],
-                            ..positions
-                        })
+                        positions.calls = vec![by.clone()];
+                        Ok(positions)
                     },
                     lost: with.lost,
+                    holds: with.holds,
                     restored: &|of| self.part(with.conversation, &of.call, (&request, &shown)),
                 };
                 let ended = drive(&work, &mut |chosen, stage| {

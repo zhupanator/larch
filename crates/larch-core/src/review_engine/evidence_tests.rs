@@ -486,7 +486,7 @@ mod by_reviewer_tests {
         record.call.place.subject = SUBJECT.to_owned();
         let commit = Commit::new(&"a".repeat(40)).expect("commit");
         record.revisions = vec![Revision {
-            of: "acme/flask-admin-dashboard-service".to_owned(),
+            of: format!("acme/ghp_{}", "a1B2c3D4e5".repeat(4)),
             base: commit.clone(),
             head: commit,
         }];

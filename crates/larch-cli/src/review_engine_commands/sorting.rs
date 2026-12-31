@@ -53,6 +53,8 @@ pub struct Asked<'a> {
     pub panel: &'a Panel,
     /// What a reviewer runs on, or why it can't be called.
     pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
+    /// As in [`Work::holds`].
+    pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
     pub material: &'a Material<'a>,
     pub lines: &'a Lines<'a>,
     /// Most tokens of claims for one judge: [`PART_TOKENS`](larch_core::review_engine::sorting::PART_TOKENS).
@@ -441,6 +443,7 @@ fn ask<T>(
                 // one from before the round's result is lost, and nobody is
                 // asked again for it.
                 restored: &|_| Ok(Some(None)),
+                holds: asked.holds,
             };
             drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(

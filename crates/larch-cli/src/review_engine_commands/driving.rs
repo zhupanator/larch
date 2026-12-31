@@ -58,6 +58,9 @@ pub struct Work<'a, T> {
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
     /// one that [`Ended::Uncertain`] named, and holds for no other.
     pub lost: Option<&'a Launched>,
+    /// Whether the account that calls are made under holds this session, by its
+    /// private record. No other is resumed: a new one begins.
+    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// The answer of this launch when it came back from a comment, without the
     /// reply it was read from. It must be to the same question.
     pub restored: &'a dyn Fn(&Launched) -> Result<Option<T>, String>,
@@ -148,7 +151,10 @@ pub fn drive<T>(
     let mut id = work.call.clone();
     loop {
         let next = match work.runs_on {
-            Ok(runs_on) => kept.conversation.plan(&id, runs_on)?,
+            Ok(runs_on) => {
+                (kept.conversation).disown(&id.reviewer, work.holds)?;
+                kept.conversation.plan(&id, runs_on)?
+            }
             Err(out) => match kept.conversation.known(&id) {
                 Some(known) => known,
                 None => return Ok(Ended::Out(out.clone())),
@@ -386,6 +392,14 @@ fn reply_file(of: &Launched) -> String {
 
 fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
     load(dir, &reply_file(of), of)
+}
+
+/// Whether the reply of the launch `of` is here.
+///
+/// # Errors
+/// It can't be read.
+pub(super) fn replied(dir: &Path, of: &Launched) -> Result<bool, String> {
+    Ok(reply(dir, of)?.is_some())
 }
 
 /// Whether what the call is about is on record here. One that was begun for

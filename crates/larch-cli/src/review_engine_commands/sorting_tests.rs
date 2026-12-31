@@ -201,6 +201,7 @@ mod review_engine_sorting_tests {
                 inventory: &self.inventory,
                 panel: &panel,
                 runs_on: &runs_on,
+                holds: &|_| Ok(true),
                 material: &Material {
                     scope: "`issue.md` is the issue.",
                     files: &self.material,

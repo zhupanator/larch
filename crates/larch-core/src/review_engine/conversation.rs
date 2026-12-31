@@ -757,13 +757,17 @@ impl Conversation {
         }
     }
 
-    /// Go on in no session that `holds` denies: it isn't shown to be the
+    /// Go on in no session of `by` that `holds` denies: it isn't shown to be the
     /// account's here. A call that was planned in one goes on in a new one.
     ///
     /// # Errors
     /// What `holds` fails with.
-    pub fn disown(&mut self, holds: impl Fn(&str) -> Result<bool, String>) -> Result<(), String> {
-        for one in &mut self.generations {
+    pub fn disown(
+        &mut self,
+        by: &Party,
+        holds: impl Fn(&str) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        for one in self.generations.iter_mut().filter(|one| one.by == *by) {
             if let Some(session) = &one.session
                 && one.lost.is_none()
                 && !holds(session)?
@@ -794,8 +798,7 @@ impl Conversation {
                 // What has ended is launched no more.
                 && (!matches!(then.state, State::Ended { .. })
                     || (now.launches, &now.before) == (then.launches, &then.before))
-                && now.stage() >= then.stage()
-                && (now.stage() > then.stage() || now.state == then.state)
+                && now.state.goes_on_from(&then.state, now.launches > then.launches)
         };
         let totals = |then: &ThreadTotal| {
             (self.totals.iter())
@@ -829,20 +832,30 @@ impl Conversation {
     }
 }
 
-impl Call {
-    /// How far it is: a later state is greater.
-    const fn stage(&self) -> (u8, u32, bool) {
-        match &self.state {
-            State::Started => (0, self.launches, false),
-            State::Planned => (0, self.launches, true),
-            State::Ended { end, charge } => {
-                let superseded = matches!(end, End::Superseded);
-                let known = !matches!(charge, Charge::Unknown);
-                (1 + superseded as u8, 0, known)
+impl State {
+    /// Whether a call can come to it from `earlier`, `again` where it was
+    /// launched since. An end stays, but an answer can be lost, and a charge
+    /// can come late.
+    fn goes_on_from(&self, earlier: &Self, again: bool) -> bool {
+        match (earlier, self) {
+            (Self::Planned, Self::Planned) | (Self::Started, _) => true,
+            (Self::Planned, _) => again,
+            (
+                Self::Ended { end, charge },
+                Self::Ended {
+                    end: now,
+                    charge: known,
+                },
+            ) => {
+                (now == end || (end, now) == (&End::Answered, &End::Superseded))
+                    && (known == charge || *charge == Charge::Unknown)
             }
+            (Self::Ended { .. }, _) => false,
         }
     }
+}
 
+impl Call {
     /// Its last launch.
     #[must_use]
     pub fn launched(&self) -> Launched {

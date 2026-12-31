@@ -4,6 +4,7 @@ mod review_engine_conversation_tests {
         call::{CallId, Duty},
         conversation::{
             Began, Call, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
+            State,
         },
         panel::Setup,
         record::{read, write},
@@ -387,16 +388,20 @@ mod review_engine_conversation_tests {
             if planned {
                 launch(&mut conversation, &check, &on("a", "m"));
             }
-            conversation.disown(|id| Ok(id == "s1")).expect("held");
+            conversation
+                .disown(&check.reviewer, |id| Ok(id == "s1"))
+                .expect("held");
             assert_eq!(conversation.generations[0].lost, None);
-            conversation.disown(|_| Ok(false)).expect("not held");
+            conversation
+                .disown(&check.reviewer, |_| Ok(false))
+                .expect("not held");
             let chosen = launch(&mut conversation, &check, &on("a", "m"));
             assert_eq!((chosen.resume, chosen.began), (None, Began::Lost));
             assert_eq!(chosen.unseen.len(), 1);
             write(&conversation).expect("a whole record");
         }
         searched()
-            .disown(|_| Err("it can't be told".to_owned()))
+            .disown(&check.reviewer, |_| Err("it can't be told".to_owned()))
             .expect_err("unknown");
     }
 
@@ -440,6 +445,21 @@ mod review_engine_conversation_tests {
             change(fork.calls.last_mut().expect("the check"));
             assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
         }
+    }
+
+    /// B002 of #10523: another end is a fork, whichever charge is known.
+    #[test]
+    fn a_known_charge_replaces_no_answer() {
+        let mut now = searched();
+        let mut fork = now.clone();
+        let ended = |end, charge| State::Ended { end, charge };
+        now.calls[0].state = ended(End::Answered, Charge::Unknown);
+        fork.calls[0].state = ended(failed(), Charge::Known(usage(1)));
+        assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
+        // The charge alone can come late.
+        let mut late = now.clone();
+        late.calls[0].state = ended(End::Answered, Charge::Known(usage(1)));
+        assert!(late.goes_on_from(&now) && !now.goes_on_from(&late));
     }
 
     /// Why an answer was refused can quote it.

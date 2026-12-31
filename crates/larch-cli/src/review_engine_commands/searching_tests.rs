@@ -141,6 +141,7 @@ mod review_engine_searching_tests {
             panel: &panel,
             runs_on: &runs_on,
             takes_part: &[],
+            holds: &|_| Ok(true),
             lost,
         };
         let launch = |call: &CallId, _: &Launch, stage: &Path| {
@@ -210,6 +211,7 @@ mod review_engine_searching_tests {
                 },
                 lines: &|_| Ok(9),
                 limit: judging::PART_TOKENS,
+                holds: &|_| Ok(true),
                 lost: &[],
                 restored: None,
             };

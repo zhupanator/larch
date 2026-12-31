@@ -157,6 +157,7 @@ mod review_engine_covering_tests {
                     Ok(Read(reply.of.call.clone(), reply.answer.clone()))
                 },
                 lost: None,
+                holds: &|_| Ok(true),
                 restored: &|_| Ok(None),
             };
             drive(&work, launch)

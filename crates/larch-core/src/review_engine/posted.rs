@@ -27,16 +27,16 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt::{self, Write as _},
 };
 
 /// What the file name of a conversation begins with.
 const CONVERSATION: &str = "conversation-";
 
 /// The fields that name something of the caller's: a subject, a step, a check,
-/// a pull request or an assignment. A name can look like a key, and a changed one
-/// names something else.
-const NAMES: [&str; 5] = ["subject", "step", "check", "of", "assignment"];
+/// a pull request or an assignment, or an item by one of them. A name can look
+/// like a key, and a changed one names something else.
+const NAMES: [&str; 7] = ["subject", "step", "check", "of", "assignment", "item", "id"];
 
 /// `record` with every text in it in its public form. Names stay as they are.
 ///
@@ -180,6 +180,7 @@ impl Answer for Positions {
             && (self.file(), self.needs(), &self.stands_for)
                 == (earlier.file(), earlier.needs(), &earlier.stands_for)
             && earlier.items.iter().all(|it| self.items.contains(it))
+            && self.calls.len() > earlier.calls.len()
             && earlier.calls.iter().all(|it| self.calls.contains(it))
     }
 
@@ -230,7 +231,7 @@ pub fn marker(unit: &Unit, name: &str) -> String {
     if is_public(&plain) {
         plain
     } else {
-        line(&names.replace('-', HYPHEN))
+        line(&escaped(&names))
     }
 }
 
@@ -346,7 +347,7 @@ fn spelled(text: &str) -> Result<String, String> {
     for name in found {
         let literal = serde_json::to_string(name).map_err(|error| error.to_string())?;
         if !is_public(&literal) {
-            shown = shown.replace(&literal, &literal.replace('-', HYPHEN));
+            shown = shown.replace(&literal, &format!("\"{}\"", escaped(name)));
         }
     }
     if plain(&shown) == text {
@@ -356,9 +357,22 @@ fn spelled(text: &str) -> Result<String, String> {
     }
 }
 
-/// How [`spelled`] writes a hyphen. JSON as records are written has it nowhere
-/// else: a text's own backslash is two there.
-const HYPHEN: &str = "\\u002d";
+/// `name` as [`spelled`] writes it, with an escape for each character. JSON as
+/// records are written has none for such a character: a text's own backslash is
+/// two there.
+fn escaped(name: &str) -> String {
+    (name.encode_utf16()).fold(String::new(), |mut text, unit| {
+        let _ = write!(text, "\\u{unit:04x}");
+        text
+    })
+}
+
+/// What [`escaped`] wrote at the start of `text`, one ASCII character of a name.
+fn unescaped(text: &str) -> Option<char> {
+    let code = text.strip_prefix("\\u00")?.get(..2)?;
+    let byte = u8::from_str_radix(code, 16).ok()?;
+    byte.is_ascii_graphic().then(|| char::from(byte))
+}
 
 fn plain(shown: &str) -> String {
     let mut text = String::with_capacity(shown.len());
@@ -366,9 +380,9 @@ fn plain(shown: &str) -> String {
     while let Some(at) = rest.find('\\') {
         text.push_str(&rest[..at]);
         rest = &rest[at..];
-        if let Some(after) = rest.strip_prefix(HYPHEN) {
-            text.push('-');
-            rest = after;
+        if let Some(character) = unescaped(rest) {
+            text.push(character);
+            rest = &rest[6..];
         } else {
             let escape = rest.chars().take(2).map(char::len_utf8).sum();
             text.push_str(&rest[..escape]);
@@ -734,6 +748,16 @@ impl Restored {
     /// The answer that `text` holds: that of `file` at `place` alone.
     fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
         let answer: T = read_answer(place, file, text)?;
+        self.counts(file, &answer)?;
+        Ok(answer)
+    }
+
+    /// Whether `answer`, that of `file`, counts here: its conversation is there
+    /// and took it.
+    ///
+    /// # Errors
+    /// Why it doesn't.
+    pub fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
         // The lead alone answers without a call.
         let is_called = |role: &Role| role.id == file.reviewer.as_str();
         if answer.calls().is_empty() && ROLES.iter().any(is_called) {
@@ -754,6 +778,6 @@ impl Restored {
                 }
             }
         }
-        Ok(answer)
+        Ok(())
     }
 }

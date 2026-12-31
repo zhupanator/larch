@@ -39,6 +39,8 @@ pub struct Asked<'a> {
     pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
     /// As in [`Cover::takes_part`].
     pub takes_part: &'a [Party],
+    /// As in [`Work::holds`].
+    pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
     /// The launches to count as lost, as in [`Work::lost`].
     pub lost: &'a [Launched],
 }
@@ -155,6 +157,7 @@ fn one(
                     read_answer(of, revisions, before, &reply.answer)
                 },
                 lost,
+                holds: asked.holds,
                 restored: &|of| {
                     let answer = restored::<Findings>(&dir, &of.call)?;
                     answer.as_ref().map_or(Ok(()), fits)?;

@@ -124,7 +124,7 @@ pub fn read<T: Record>(name: &str, text: Option<&str>, id: &T::Id) -> Result<Opt
 }
 
 /// The record that `text`, the content of `name`, holds, whichever it is.
-fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
+pub(super) fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
     let unreadable = |why: String| Fault::Unreadable {
         name: name.to_owned(),
         why,

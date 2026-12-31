@@ -131,7 +131,7 @@ pub(super) fn lock_seconds() -> Result<f64, String> {
 }
 
 /// The login of the account the run's forge token belongs to.
-pub(super) async fn run_account(forge: &dyn RunForge) -> Result<String, String> {
+pub async fn run_account(forge: &dyn RunForge) -> Result<String, String> {
     let account = forge
         .current_user()
         .await
@@ -143,7 +143,7 @@ pub(super) async fn run_account(forge: &dyn RunForge) -> Result<String, String> 
 }
 
 /// The marked comments of `prs`, the first PR's first.
-pub(super) async fn comments_of(
+pub async fn comments_of(
     forge: &dyn RunForge,
     prs: &[String],
 ) -> Result<Vec<rounds::IdComment>, String> {

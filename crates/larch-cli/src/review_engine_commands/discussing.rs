@@ -82,7 +82,7 @@ pub struct Negotiator<'a> {
 /// Runs one call, by whom it is, in the directory of its files.
 pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
 
-fn positions_file(exchange: u8, by: &Party) -> String {
+pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
     format!("positions-{exchange}-{by}.json")
 }
 

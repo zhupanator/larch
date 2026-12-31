@@ -9,6 +9,10 @@ use std::{collections::BTreeSet, fmt};
 /// cycles an epic's has (contracts 11 and 19 of #10465).
 pub const LIMIT: u8 = 3;
 
+/// The assignment of a reviewer that has the whole of its round's work. Names
+/// leave it out.
+pub const WHOLE: &str = "whole";
+
 /// A checked word: read, written and shown as its text.
 macro_rules! word {
     ($(#[$about:meta])* $name:ident, $what:literal, $holds:expr) => {
@@ -115,6 +119,13 @@ word!(
     "SHA-256",
     crate::text::is_sha256_hex
 );
+
+impl Assignment {
+    #[must_use]
+    pub fn whole() -> Self {
+        Self(WHOLE.to_owned())
+    }
+}
 
 impl Digest {
     /// The digest of `text`.

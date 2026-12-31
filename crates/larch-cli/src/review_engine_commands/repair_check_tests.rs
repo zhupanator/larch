@@ -13,11 +13,11 @@ mod review_engine_repair_check_tests {
             checked::Checked,
             claims::Sorting,
             conversation::{
-                Began, Conversation, ConversationId, End, Launch, Launched, Ran, RunsOn, Setup,
-                Spent,
+                Began, Conversation, ConversationId, End, Launch, Launched, Ran, RunsOn, Spent,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
+            panel::Setup,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
             subject::{Assignment, Commit, ItemId, Party, Place, Revision, Severity, Unit},
@@ -69,7 +69,7 @@ mod review_engine_repair_check_tests {
     fn runs_on(account: &str) -> RunsOn {
         RunsOn {
             setup: Setup {
-                program: VendorProgram::Codex,
+                cli: VendorProgram::Codex,
                 model: "m".to_owned(),
                 effort: None,
             },

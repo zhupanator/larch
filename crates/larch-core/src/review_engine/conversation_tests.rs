@@ -3,8 +3,9 @@ mod review_engine_conversation_tests {
     use super::super::{
         call::{CallId, Duty},
         conversation::{
-            Began, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Setup, Spent,
+            Began, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
         },
+        panel::Setup,
         record::{read, write},
         subject::{Assignment, Party, Place, Unit},
     };
@@ -43,7 +44,7 @@ mod review_engine_conversation_tests {
     fn on(account: &str, model: &str) -> RunsOn {
         RunsOn {
             setup: Setup {
-                program: VendorProgram::Codex,
+                cli: VendorProgram::Codex,
                 model: model.to_owned(),
                 effort: Some("high".to_owned()),
             },

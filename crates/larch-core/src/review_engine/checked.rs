@@ -9,6 +9,7 @@ use super::{
     claims::{Claim, Inventory, Sorting},
     conversation::review_of,
     left::Cause,
+    posted::public,
     record::{Record, RecordRef},
     repairs::{Answer, Due, Repairs, place_of},
     subject::{ClaimId, FindingRef, Revision, distinct, filled},
@@ -271,7 +272,7 @@ pub fn read_answer(
         raised,
     };
     checked.check().map_err(Fault::new)?;
-    Ok(checked)
+    public(&checked)
 }
 
 /// Refuse claims that are not `count`, and one without its last two parts.

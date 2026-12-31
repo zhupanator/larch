@@ -264,7 +264,8 @@ impl<'a> JobGroups<'a> {
         let mut worker = validate_process_identity_with_policy(host, self.worker, self.policy);
         let mut is_early = false;
         if worker.ok && !self.asked.contains(&self.worker.pgid) {
-            worker = self.ask_worker(host, request)?;
+            let descendants = self.before_term(host, request, &mut look)?;
+            worker = self.ask_worker(host, request, &descendants)?;
             if worker.ok && !self.asked.contains(&self.worker.pgid) {
                 // The TERM was not delivered: the next look may ask again.
                 is_early = self.rest(host, None);
@@ -364,10 +365,47 @@ impl<'a> JobGroups<'a> {
                     {
                         remake();
                     }
-                    self.rest(host, None);
+                    self.rest(host, request.until);
                 }
                 Ok(live) => return Ok(live),
             }
+        }
+    }
+
+    /// The worker's descendants in a table read just before the first TERM, which may
+    /// end a wrapper that is the one tie to a child started since the last look. So
+    /// whoever is new in that table is recorded. When a read fails, `look` is taken
+    /// again, and no signal is sent before all of it succeeds, also when the worker
+    /// has ended meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// The table can't be read or the evidence can't be stored for as long as a
+    /// first look tries, or [`STOP_TIME_LIMIT`].
+    fn before_term(
+        &mut self,
+        host: &dyn ProcessIdentityHost,
+        request: &JobStopRequest<'_>,
+        look: &mut Result<Vec<LiveGroup>, String>,
+    ) -> Result<Vec<i32>, String> {
+        let started = host.monotonic_now();
+        let mut had_one_more = false;
+        loop {
+            if let Some(mut rows) = host.process_table() {
+                let descendants = descendants_in(host, &rows, self.worker.pid);
+                let learned = self.learn_from(host, &mut rows);
+                self.save()?;
+                if learned.is_ok() {
+                    return Ok(descendants);
+                }
+            }
+            request.in_time(host)?;
+            if host.monotonic_now() >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT)
+                && !one_more_look(TABLE_UNREADABLE, &mut had_one_more)
+            {
+                return Err(TABLE_UNREADABLE.to_owned());
+            }
+            *look = Ok(self.first_look(host, request)?);
         }
     }
 
@@ -486,29 +524,13 @@ impl<'a> JobGroups<'a> {
     }
 
     /// TERM to the worker's group, bound to the worker's own identity. One that
-    /// was not delivered is not noted, so the group is still to be asked. It may
-    /// end a wrapper that is the one tie to a child started since the last look, so
-    /// whom the table shows just before is recorded first.
+    /// was not delivered is not noted, so the group is still to be asked.
     fn ask_worker(
         &mut self,
         host: &dyn ProcessIdentityHost,
         request: &JobStopRequest<'_>,
+        descendants: &[i32],
     ) -> Result<ValidationResult, String> {
-        let mut rows = host.process_table();
-        let learned = rows.as_mut().map(|rows| {
-            let descendants = descendants_in(host, rows, self.worker.pid);
-            self.learn_from(host, rows).map(|_| descendants)
-        });
-        self.save()?;
-        let Some(Ok(descendants)) = learned else {
-            // Somebody new may be there, unproven. No TERM: the next look reads the
-            // table again, and only one that succeeds is followed by a signal.
-            return Ok(validate_process_identity_with_policy(
-                host,
-                self.worker,
-                self.policy,
-            ));
-        };
         request.in_time(host)?;
         self.store_asking(self.worker.pgid)?;
         let signaled = signal_group_and_descendants(
@@ -516,7 +538,7 @@ impl<'a> JobGroups<'a> {
             &SignalRequest {
                 log_path: request.log_path,
                 recorded: self.worker,
-                descendants: &descendants,
+                descendants,
                 command: &self.worker.command_signature,
                 signal: TerminateSignal::Term,
                 caller: request.caller,
@@ -1704,16 +1726,22 @@ mod tests {
 
     #[test]
     fn a_term_that_was_stored_and_not_sent_is_sent_by_the_next_stop() {
-        let table = job(None, Some(0));
-        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        table.fail_before_term.set(true);
-        assert_eq!(table.stop(&worker, &daemon), "process-group-still-live");
-        assert_eq!((table.signaled(), table.stored("asking")), (vec![], 1));
-        table.now.set(Duration::from_secs(500));
-        assert_eq!(table.stop(&worker, &daemon), "terminated");
-        let signals = table.signals.borrow();
-        assert_eq!(signals[0], (WORKER, Term, 500));
-        assert!(signals.contains(&(WORKER, Kill, 500 + GRACE.as_secs())));
+        // Also when a read of the table before it failed.
+        for failing in [None, Some((2, Duration::ZERO)), Some((3, Duration::ZERO))] {
+            let table = job(None, Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            assert!(table.groups(&worker, &daemon).may_survive(&table));
+            table.failing_look.set(failing);
+            table.fail_before_term.set(true);
+            assert_eq!(table.stop(&worker, &daemon), "process-group-still-live");
+            assert_eq!((table.signaled(), table.stored("asking")), (vec![], 1));
+            table.failing_look.set(None);
+            table.now.set(Duration::from_secs(500));
+            assert_eq!(table.stop(&worker, &daemon), "terminated");
+            let signals = table.signals.borrow();
+            assert_eq!(signals[0], (WORKER, Term, 500));
+            assert!(signals.contains(&(WORKER, Kill, 500 + GRACE.as_secs())));
+        }
     }
 
     #[test]
@@ -2259,21 +2287,55 @@ mod tests {
     /// proves the child may fail: then no TERM is sent before a look succeeds.
     #[test]
     fn a_child_that_starts_just_before_the_term_is_recorded_first() {
-        for failing in [None, Some(2), Some(3)] {
+        for (failing, ends) in [
+            (None, false),
+            (Some(2), false),
+            (Some(3), false),
+            (Some(2), true),
+            (Some(3), true),
+        ] {
             let table = job(Some(0), Some(0));
             let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
             assert!(table.groups(&worker, &daemon).may_survive(&table));
-            table.before_table(2, |table| table.start(process(32, WRAPPER, 32, 32, None)));
+            table.before_table(2, move |table| {
+                table.start(process(32, WRAPPER, 32, 32, None));
+                match failing {
+                    Some(2) if ends => table.remove(&[WORKER]),
+                    Some(_) if ends => table.before_table(1, |table| table.remove(&[WORKER])),
+                    _ => {}
+                }
+            });
             table
                 .failing_look
                 .set(failing.map(|look| (look, Duration::ZERO)));
-            assert_eq!(table.stop(&worker, &daemon), "terminated", "{failing:?}");
-            assert!(table.row(32).is_none(), "{failing:?}");
+            let case = format!("{failing:?} {ends}");
+            assert_eq!(table.stop(&worker, &daemon), "terminated", "{case}");
+            assert!(table.row(32).is_none(), "{case}");
             assert!(table.failing_look.get().is_none());
             let signaled = table.signaled();
-            assert_eq!(signaled[0], (WORKER, Term), "{failing:?}");
-            assert!(signaled.contains(&(32, Kill)), "{failing:?}");
+            assert_eq!(signaled[0], (WORKER, Term), "{case}");
+            assert!(signaled.contains(&(32, Kill)), "{case}");
         }
+    }
+
+    /// After a failed read before the TERM a caller with little time left still
+    /// has its TERM sent within it.
+    #[test]
+    fn a_failed_read_before_the_term_takes_no_time_past_the_callers() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        assert!(table.groups(&worker, &daemon).may_survive(&table));
+        table.failing_look.set(Some((2, Duration::ZERO)));
+        let left = Duration::from_millis(50);
+        table.stop_within(&worker, &daemon, Some(left));
+        assert_eq!(table.signals.borrow()[0], (WORKER, Term, 0));
+        // Two reads that fail in a row leave no time for a third.
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.unreadable.set(true);
+        let stopped = table.stop_within(&worker, &daemon, Some(left));
+        assert_eq!(stopped, STOP_TIME_LIMIT);
+        assert_eq!((table.now.get(), table.signaled()), (left, vec![]));
     }
 
     /// One that the third table shows first is the next look's to record. Till

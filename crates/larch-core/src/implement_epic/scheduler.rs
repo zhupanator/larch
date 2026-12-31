@@ -35,6 +35,12 @@ pub struct Inputs<'a> {
     pub recovering: &'a [String],
     /// The steps held while their hand-back is recorded only in part (#9790).
     pub unfinished: &'a [String],
+    /// The steps that no agent could be started for in this session (#9739):
+    /// each is held, takes no slot, and nothing waits for it.
+    pub unstartable: &'a [String],
+    /// The steps of a project whose red default branch this session repairs
+    /// (#9739): each starts and lands later, and takes no slot until then.
+    pub repaired: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],
     /// Steps with an agent or a scripted command under way.
@@ -333,6 +339,7 @@ fn with_recovering<'a>(
     held.extend(inputs.recovering.iter().map(String::as_str));
     let unasked = held.len() - before;
     held.extend(inputs.unfinished.iter().map(String::as_str));
+    held.extend(inputs.unstartable.iter().map(String::as_str));
     (held, unasked + inputs.unfinished.len())
 }
 
@@ -389,6 +396,9 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             drain_held |= line.is_none() && inputs.draining && *standing == Standing::Due;
             acted |= line.is_some();
             lines.extend(line.map(|line| (index, line)));
+            continue;
+        }
+        if inputs.repaired.contains(&step.name) && begins(step) {
             continue;
         }
         let blockers_free = unfreed_blockers(table, step).is_empty();
@@ -479,6 +489,19 @@ fn drained(step: &Step, context: StepContext) -> bool {
             step.state,
             StepState::Todo | StepState::Doing | StepState::Review
         )
+}
+
+/// Whether the next line of `step` would start or land something: a close
+/// begins nothing, and a person step is the person's.
+fn begins(step: &Step) -> bool {
+    match step.kind {
+        StepKind::Person => false,
+        StepKind::Skill if step.state == StepState::Doing => false,
+        _ => matches!(
+            step.state,
+            StepState::Todo | StepState::Doing | StepState::Review | StepState::Agreed
+        ),
+    }
 }
 
 /// The line of a step that goes on without an owner: a hand-back that waits is
@@ -682,6 +705,8 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table,
             waiting,
             running: &running,
@@ -802,6 +827,8 @@ mod tests {
         let drained = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &running,
@@ -824,6 +851,8 @@ mod tests {
         let result = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -849,6 +878,8 @@ mod tests {
         let result = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -955,6 +986,8 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table,
             waiting,
             running: &owned(running),
@@ -1318,6 +1351,8 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table,
             waiting: &[],
             running: &running,
@@ -1384,6 +1419,8 @@ mod tests {
         let one_slot = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -1565,6 +1602,8 @@ mod tests {
             next(Inputs {
                 recovering: &[],
                 unfinished: &[],
+                unstartable: &[],
+                repaired: &[],
                 table: &table,
                 waiting: &[],
                 running,

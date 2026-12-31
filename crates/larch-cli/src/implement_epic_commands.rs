@@ -81,6 +81,8 @@ mod rows;
 mod rule;
 mod same;
 mod scripted;
+mod session_command;
+mod session_requests;
 mod settling_merged;
 mod shared_note;
 mod splitting;
@@ -137,6 +139,15 @@ pub enum ImplementEpicCommand {
     /// an empty line, then the state block. Exits 1 with `show: the steps
     /// wait for each other in a cycle` on stderr when they do.
     Show(RunArgs),
+    /// Go on with the session and print its next action (#9739). Protocol 3
+    /// alone has it.
+    ///
+    /// It reconciles what runs, prepares and hands out the starts that the
+    /// scheduler allows, starts the steps' own jobs, and waits for all of them
+    /// together. The first line is `action <kind> <name>`, then a `<field>
+    /// <value>` line each. Kinds: `start`, `stop`, `confirm`, `record`,
+    /// `judge`, `wait` and `end`. Answer the last action with the next call.
+    Session(SessionArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -657,6 +668,27 @@ pub struct RunArgs {
     /// The session's run directory.
     #[arg(long)]
     run: PathBuf,
+}
+
+#[derive(Args)]
+pub struct SessionArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The request whose Agent call was made.
+    #[arg(long, requires = "agent", conflicts_with_all = ["failed", "done"])]
+    started: Option<String>,
+    /// The id of the agent that call started.
+    #[arg(long, requires = "started")]
+    agent: Option<String>,
+    /// The request whose Agent call made no agent.
+    #[arg(long, requires = "why", conflicts_with = "done")]
+    failed: Option<String>,
+    /// What the host answered to that call.
+    #[arg(long, requires = "failed")]
+    why: Option<String>,
+    /// The job whose result is recorded.
+    #[arg(long)]
+    done: Option<String>,
 }
 
 #[derive(Args, Default)]
@@ -2069,10 +2101,12 @@ pub fn check_pin(dir: &Path) -> Result<u8, String> {
 }
 
 /// The run directory a verb names.
+#[allow(clippy::too_many_lines)] // One table, a line for each verb.
 fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
         C::Draft(DraftArgs { run, .. })
+        | C::Session(SessionArgs { run, .. })
         | C::SharedNote(SharedNoteArgs { run, .. })
         | C::Split(SplitArgs { run, .. })
         | C::SplitStart(StepOnlyArgs { run, .. })
@@ -2177,6 +2211,10 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
 
 /// `next`: the scheduler's lines, those of a red default branch first.
 fn next_steps(run: &Run) -> Verb {
+    if session_command::repairs_nothing(run)? {
+        // Asking takes the repair on.
+        return steps::next(run);
+    }
     red_main::before_steps(run, steps::next(run)?, &enter_for_epic)
 }
 
@@ -2186,6 +2224,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
+        C::Session(args) => session_command::session(&args),
         C::SharedNote(args) => shared_note::shared_note(&args),
         C::Split(args) => steps::split(&args),
         C::SplitStart(args) => splitting::split_start(&args),

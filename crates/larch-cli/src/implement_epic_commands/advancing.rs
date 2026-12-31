@@ -189,14 +189,14 @@ fn refused(dir: &Path, end: &End) -> Result<bool, String> {
 }
 
 /// What an `advance` that ended left undone: its job, and why.
-struct Left {
-    job: String,
-    why: String,
+pub(super) struct Left {
+    pub job: String,
+    pub why: String,
 }
 
 /// What the last `advance` of the due operation of `step` left, once no live
 /// job may have it; `None` for an operation that nothing began.
-fn left_by(dir: &Path, step: &str) -> Result<Option<Left>, String> {
+pub(super) fn left_by(dir: &Path, step: &str) -> Result<Option<Left>, String> {
     if live_jobs(dir)
         .0
         .iter()
@@ -367,7 +367,7 @@ pub(super) fn ownable<'a>(run: &Run, step: &'a Step, role: Role) -> Result<&'a S
 }
 
 /// The jobs of the step that may still run, by name.
-fn live_jobs(dir: &Path) -> (Vec<String>, Option<String>) {
+pub(super) fn live_jobs(dir: &Path) -> (Vec<String>, Option<String>) {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
     (jobs.into_iter().map(|job| job.step).collect(), unread)
 }

@@ -1833,6 +1833,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "waiting-check",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-session",
+        "implement-epic",
+        "session",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-shared-note",
         "implement-epic",
         "shared-note",

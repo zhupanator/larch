@@ -127,6 +127,7 @@ pub mod red_round;
 pub mod reformat;
 pub mod relocation;
 pub mod reports;
+pub mod requests;
 pub mod reread;
 pub mod reviewed;
 pub mod rounds;

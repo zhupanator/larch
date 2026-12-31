@@ -2167,6 +2167,39 @@ mod tests {
         assert!(table.row(31).is_some());
     }
 
+    /// A leader can't make a session before it has joined another group. Its parent
+    /// is gone by then (#10064).
+    #[test]
+    fn a_recorded_leader_is_followed_through_another_group_into_its_own_session() {
+        for looked in [false, true] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table.start(process(31, WRAPPER, 31, SESSION, None));
+            assert!(table.groups(&worker, &daemon).may_survive(&table));
+            table.go(31, WORKER, SESSION);
+            if looked {
+                assert!(table.groups(&worker, &daemon).may_survive(&table));
+            }
+            table.go(31, 31, 31);
+            table.remove(&[WORKER, WRAPPER, CLI]);
+            assert_eq!(table.stop(&worker, &daemon), "terminated", "{looked}");
+            assert_eq!(table.signaled(), [(31, Term), (31, Kill)]);
+        }
+    }
+
+    /// A signal to that group would end the daemon, so nobody is signaled (#10064).
+    #[test]
+    fn a_recorded_child_in_the_supervisors_group_is_reported_and_not_signaled() {
+        let (table, worker, daemon) = recorded_child();
+        table.go(31, SESSION, SESSION);
+        table.remove(&[WORKER, WRAPPER, CLI]);
+        let unverified = format!("process-group-unverified:{SESSION}");
+        assert_eq!(table.stop(&worker, &daemon), unverified);
+        assert_eq!(table.signaled(), []);
+        table.remove(&[31]);
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+    }
+
     /// The worker is in a session with others, and its child joins their group: a
     /// signal to that one would end them.
     #[test]

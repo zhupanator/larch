@@ -93,6 +93,7 @@ mod scripted_access;
 mod scripted_driver;
 mod scripted_owner;
 mod scripted_session;
+mod session_command;
 mod set_builtins;
 mod settle;
 mod settling_merged;

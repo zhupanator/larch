@@ -176,7 +176,8 @@ fn start_run_with(
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, &transcript, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
-        super::landed::begin(&run, loaded.as_ref())?;
+        let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
+        super::landed::begin(&run, loaded.as_ref(), earlier)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
         }

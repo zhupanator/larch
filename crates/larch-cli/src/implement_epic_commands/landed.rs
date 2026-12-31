@@ -8,7 +8,7 @@
 //! under protocol 2.
 
 use super::{
-    ImplementEpicCommand, Outcome, Run, RunArgs, StepOnlyArgs, Verb,
+    ImplementEpicCommand, Outcome, Run, RunArgs, StepOnlyArgs, Verb, allowance,
     binding::with_forge,
     lift_carry::{Bare, BareGit},
     merge_target::logged_heads,
@@ -17,31 +17,49 @@ use super::{
 };
 use larch_core::implement_epic::{
     blocks::DurableState,
-    forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
+    forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
     identity::{ObjectSource, Target, head_ref},
-    landed::{self, Landed, Landing, Merged, Sure, patch_of},
+    landed::{self, Landed, Landing, Merged, Sure},
     lift_carry::CarryGit as _,
     protocol,
     table::{StateTable, Step, project_of},
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// The run's copy of the record, in the state block's own tables.
 const LANDED: &str = "landed";
 
 /// How often a target that doesn't show a merge yet is fetched again.
 const LATE_READS: u32 = 3;
+const LATE_WAIT: Duration = Duration::from_secs(2);
 
-/// Keep in the new `run` what the epic's state says it landed.
+/// Keep in the new `run` what the epic's state says it landed, and what an
+/// `earlier` run, one up to that session of the loop in that folder, recorded
+/// and ended before it was kept.
 ///
 /// # Errors
-/// Fails on a file error.
-pub(super) fn begin(run: &Run, state: Option<&DurableState>) -> Result<(), String> {
+/// Fails on a file error, and on a record of an earlier run that is damaged.
+pub(super) fn begin(
+    run: &Run,
+    state: Option<&DurableState>,
+    earlier: Option<(&Path, u32)>,
+) -> Result<(), String> {
     if !protocol::keeps_landings(run.protocol()?) {
         return Ok(());
     }
     let landed = state.and_then(|state| state.landed.clone());
-    run.write(LANDED, &landed.unwrap_or_default().render())
+    let mut landed = landed.unwrap_or_default();
+    if let Some((dir, last)) = earlier {
+        for session in 1..=last {
+            for dir in allowance::issued_runs(dir, session)? {
+                // One of protocol 2 has none, and a run's folder may be gone.
+                if dir != run.dir && dir.join(LANDED).exists() {
+                    landed.adopt(read(&Run { dir })?);
+                }
+            }
+        }
+    }
+    run.write(LANDED, &landed.render())
 }
 
 /// What the run's epic landed: `None` under protocol 2.
@@ -68,11 +86,13 @@ pub(super) fn check_start(run: &Run, table: &StateTable, step: &Step) -> Result<
     of_run(run)?.map_or(Ok(()), |landed| landed::check_start(table, &landed, step))
 }
 
-/// Before a command that can start a step: record the landings still owed, and
-/// where the step's project stands when no step of it started before.
+/// Before a command that can start a step, and before anything it does for the
+/// step: record the landings still owed, and where each project of the step
+/// stands when no step of it started before.
 ///
 /// # Errors
-/// The project's branch can't be read, or a file error.
+/// A project's branch can't be read, a record that the step builds on is still
+/// missing, or a file error.
 pub(super) fn before(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
     let (run, name) = match command {
@@ -92,51 +112,50 @@ pub(super) fn before(command: &ImplementEpicCommand) -> Result<(), String> {
     };
     progress::check_start(&run)?;
     let table = run.table()?;
-    let project = table
-        .get(name)
-        .and_then(|step| step.issue.as_deref())
-        .and_then(project_of)
-        .filter(|project| !landed.has_start(project));
-    if project.is_none() && landed::owed(&table, &landed).is_empty() {
+    let Some(step) = table.get(name) else {
+        return Ok(());
+    };
+    let mut projects = landed::projects(&table, step);
+    projects.retain(|project| !landed.has_start(project));
+    if projects.is_empty() && landed::owed(&table, &landed).is_empty() {
         return Ok(());
     }
     with_forge(&run.epic(), async |forge, _| {
-        // What stays owed is refused by the start itself, when it matters there.
-        record_owed(forge, &run).await?;
-        let Some(project) = project else {
-            return Ok(());
-        };
-        let failed =
-            |why: String| format!("where {project} stands before {name} can't be read: {why}");
-        let settings = forge.settings(project).await;
-        let branch = settings
-            .map_err(|error| failed(error.to_string()))?
-            .default_branch;
-        let tip = forge.branch(project, &branch).await;
-        let tip = tip
-            .map_err(|error| failed(error.to_string()))?
-            .ok_or_else(|| failed(format!("it has no branch {branch}")))?;
-        let _lock = StateLock::take(&run, name)?;
-        let mut landed = read(&run)?;
-        landed.starts(project, &branch, &tip.head, name);
-        run.write(LANDED, &landed.render())
+        let owed = record_owed(forge, &run).await?;
+        for project in projects {
+            let failed =
+                |why: String| format!("where {project} stands before {name} can't be read: {why}");
+            let settings = forge.settings(project).await;
+            let branch = settings
+                .map_err(|error| failed(error.to_string()))?
+                .default_branch;
+            let tip = forge.branch(project, &branch).await;
+            let tip = tip
+                .map_err(|error| failed(error.to_string()))?
+                .ok_or_else(|| failed(format!("it has no branch {branch}")))?;
+            let _lock = StateLock::take(&run, name)?;
+            let mut landed = read(&run)?;
+            landed.starts(project, &branch, &tip.head, name);
+            run.write(LANDED, &landed.render())?;
+        }
+        landed::check_start(&table, &read(&run)?, step)
+            .map_err(|why| [vec![why], owed].concat().join("; "))
     })
 }
 
-/// The run of a command that can leave a step landed.
+/// The run of a command that can leave a step landed, and whose answer may have
+/// more lines: `land` and `reformat-do` are held to a digest of theirs, and
+/// `land-record` or `next` follows them.
 fn lands(command: &ImplementEpicCommand) -> Option<Run> {
     use ImplementEpicCommand as C;
     let run = match command {
         C::Step(args) => &args.run,
         C::Record(args) => &args.run,
-        C::Land(args) => &args.run,
         C::LandRecord(args) => &args.run,
         C::PostMerge(args) => &args.run,
         C::ReformatRecord(args) => &args.run,
         C::Next(args) => &args.run,
-        C::SkillRecord(args) | C::SettleMerged(args) | C::Chore(args) | C::ReformatDo(args) => {
-            &args.run
-        }
+        C::SkillRecord(args) | C::SettleMerged(args) | C::Chore(args) => &args.run,
         _ => return None,
     };
     Run::open(run).ok()
@@ -200,21 +219,23 @@ pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
         let mut places = Places::default();
         for work in &works {
             // One that fails is told where its landing is recorded.
-            let _ = places.of(work);
+            if work.unknown.is_none() {
+                let _ = places.of(work);
+            }
         }
         let _lock = StateLock::take(run, LANDED)?;
         let mut landed = read(run)?;
-        let mut lines = Vec::new();
-        for work in &works {
-            // Another command may have recorded it meanwhile.
-            if landed.get(&work.merged.pr).is_none()
-                && let Err(why) = add(&mut landed, &mut places, work)
-            {
-                lines.push(owes(&work.merged.pr, &why));
-            }
-        }
+        // Another command may have recorded one meanwhile.
+        let works: Vec<&Work> = works
+            .iter()
+            .filter(|work| landed.get(&work.merged.pr).is_none())
+            .collect();
+        let (_, failed) = add(&mut landed, &mut places, &works);
         run.write(LANDED, &landed.render())?;
-        Ok(lines)
+        Ok(failed
+            .iter()
+            .map(|(pr, why)| owes(pr, why))
+            .collect::<Vec<_>>())
     })?;
     lines.extend(recorded);
     Ok(lines)
@@ -224,17 +245,13 @@ fn owes(pr: &str, why: &str) -> String {
     format!("landed {pr} unrecorded: {why}")
 }
 
-/// The head that the review of `pr` agreed to. A landing writes the head it
-/// merged into the step's row, so the log's last `agreed` line goes first.
+/// The head that the review of `pr` agreed to, by the log's last `agreed` line.
+/// The step's row proves none: a landing writes the head it merged there.
 fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<String> {
     let at = step.mr.iter().position(|one| one == pr)?;
     let logged = logged_heads(&run.dir.join("steps").join(&step.name));
-    let heads = if logged.len() == step.mr.len() {
-        &logged
-    } else {
-        &step.head
-    };
-    heads.get(at).cloned()
+    let whole = logged.len() == step.mr.len();
+    logged.get(at).filter(|_| whole).cloned()
 }
 
 /// One PR to record, and where its commits are.
@@ -245,6 +262,8 @@ struct Work {
     /// The ref that holds its landed commits: its target branch, or the head of
     /// the PR it merged into.
     on: String,
+    /// The commit that the forge shows this ref at.
+    at: String,
     head_ref: String,
     /// Why none of its commits can be told, where the forge says so already.
     unknown: Option<String>,
@@ -274,42 +293,63 @@ async fn work(
         },
         url: String::new(),
         on: String::new(),
+        at: String::new(),
         head_ref: head_ref(forge.kind(), pr)?,
         unknown: None,
     };
-    let change = match forge.read_change(pr).await {
+    let said = |error: Failure| error.to_string();
+    let mut change = match forge.read_change(pr).await {
         Ok(change) => change,
         Err(error) if error.kind == FailureKind::NotFound => {
             work.unknown = Some("the forge doesn't have the PR".to_owned());
             return Ok(work);
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(said(error)),
     };
-    let settings = forge.settings(project).await;
-    let settings = settings.map_err(|error| error.to_string())?;
+    let merged = |change: &ChangeRequest| change.state == ChangeState::Merged;
+    // GitLab names the commit of a fast-forward once its branch shows it.
+    for _ in 0..LATE_READS {
+        if !merged(&change) || commit_of(&change).is_some() {
+            break;
+        }
+        tokio::time::sleep(LATE_WAIT).await;
+        change = forge.read_change(pr).await.map_err(said)?;
+    }
+    let settings = forge.settings(project).await.map_err(said)?;
     work.url = settings.clone_url;
     work.on = format!("refs/heads/{}", change.base);
-    if change.state != ChangeState::Merged {
+    let outer = if change.base == settings.default_branch {
+        None
+    } else {
+        outer_of(forge, table, pr, &change.base).await?
+    };
+    if !merged(&change) {
         work.unknown = Some("the forge doesn't show it merged".to_owned());
-    } else if change.base != settings.default_branch {
-        if let Some(outer) = outer_of(forge, table, pr, &change.base).await? {
-            work.on = head_ref(forge.kind(), &outer.reference)?;
-            work.merged.outer = Some((outer.reference, outer.head));
-        } else if forge
-            .branch(project, &change.base)
-            .await
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
-            work.unknown = Some("its target branch is gone".to_owned());
+    } else if let Some(outer) = outer {
+        work.on = head_ref(forge.kind(), &outer.reference)?;
+        work.at.clone_from(&outer.head);
+        work.merged.outer = Some((outer.reference, outer.head));
+    } else {
+        match forge.branch(project, &change.base).await.map_err(said)? {
+            Some(branch) => work.at = branch.head,
+            None => work.unknown = Some("its target branch is gone".to_owned()),
         }
     }
+    work.merged.commit = commit_of(&change).cloned();
+    work.merged.source =
+        (change.source_project.as_deref() == Some(project)).then_some(change.branch);
     work.merged.text = format!("{}\n\n{}", change.title, change.description);
     work.merged.branch = change.base;
     work.merged.head = change.head;
-    work.merged.commit = change.merge_commit.or(change.squash_commit);
     work.merged.base = change.base_commit.or(change.merge_base);
     Ok(work)
+}
+
+fn commit_of(change: &ChangeRequest) -> Option<&String> {
+    change
+        .merge_commit
+        .as_ref()
+        .or(change.squash_commit.as_ref())
 }
 
 /// The epic's own PR, in the project of `pr`, from the branch `base`.
@@ -358,7 +398,7 @@ impl Places {
     ///
     /// # Errors
     /// The ref can't be fetched.
-    fn of(&mut self, work: &Work) -> Result<&Bare, String> {
+    fn of(&mut self, work: &Work) -> Result<&mut Bare, String> {
         let key = (work.url.clone(), work.on.clone());
         if !self.0.contains_key(&key) {
             let bare = Bare::fetch(&ObjectSource {
@@ -368,157 +408,173 @@ impl Places {
             })?;
             self.0.insert(key.clone(), bare);
         }
-        self.0.get(&key).ok_or_else(|| "no clone".to_owned())
+        self.0.get_mut(&key).ok_or_else(|| "no clone".to_owned())
     }
 
-    /// The clone, with what `work` names in it, and the commit its ref is at.
+    /// Git in the clone, with what `works` of its ref name in it, and the commit the ref
+    /// is at.
     ///
     /// # Errors
-    /// The ref can't be fetched or read.
-    fn tip(&mut self, work: &Work) -> Result<(&Bare, String), String> {
+    /// The ref can't be fetched or read, or not as new as the forge shows it.
+    fn tip(&mut self, works: &[&Work], landed: &Landed) -> Result<(BareGit<'_>, String), String> {
         const TIP: &str = "refs/larch/head";
-        let bare = self.of(work)?;
-        // A head the forge no longer gives leaves the landing less certain.
-        let _ = bare.fetch_ref(&work.head_ref, "refs/larch/change");
-        let merged = &work.merged;
-        for commit in [
-            Some(&merged.head),
-            merged.commit.as_ref(),
-            merged.base.as_ref(),
-        ] {
-            let _ = commit.and_then(|commit| bare.read(commit));
+        let first = *works.first().ok_or("no landing")?;
+        let bare = self.of(first)?;
+        for work in works {
+            // It may be gone for good, but not when nothing can be fetched.
+            if bare.read(&work.merged.head).is_none()
+                && bare.fetch_ref(&work.head_ref, "refs/larch/change").is_err()
+            {
+                bare.fetch_ref(&first.on, TIP)?;
+            }
+            for commit in [&work.merged.commit, &work.merged.base] {
+                let _ = commit.as_ref().and_then(|commit| bare.read(commit));
+            }
         }
         let read = || {
             bare.read(TIP)
-                .ok_or_else(|| format!("{} can't be read", work.on))
+                .ok_or_else(|| format!("{} can't be read", first.on))
         };
+        // A commit that the clone doesn't hold is not in the branch either.
+        let git = BareGit::open(bare)?;
+        let holds = |tip: &str, commit: &str| git.is_ancestor(commit, tip).unwrap_or(false);
         let mut tip = read()?;
-        if let (Some(commit), None) = (&merged.commit, &merged.outer) {
-            for _ in 0..LATE_READS {
-                // Git may still serve the branch as it was before the merge.
-                let late = commit != &tip
-                    && BareGit::open(bare)?
-                        .is_ancestor(&tip, commit)
-                        .unwrap_or(false);
-                if !late {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(2));
-                bare.fetch_ref(&work.on, TIP)?;
-                tip = read()?;
+        let project = project_of(&first.merged.pr).unwrap_or_default();
+        let seen = landed
+            .target(project, &first.merged.branch)
+            .filter(|_| first.merged.outer.is_none());
+        if let Some(target) = seen
+            && !holds(&tip, &target.seen)
+        {
+            // Fetched before another command recorded a newer look?
+            bare.fetch_ref(&first.on, TIP)?;
+            tip = read()?;
+        }
+        // Git, and the forge too, may still show the branch before a merge.
+        let late = |tip: &String| {
+            let mut merges = works.iter().filter_map(|work| work.merged.commit.as_ref());
+            merges
+                .any(|commit| bare.read(commit).is_none() || (commit != tip && holds(commit, tip)))
+        };
+        for _ in 0..LATE_READS {
+            if holds(&tip, &first.at) && !late(&tip) {
+                return Ok((git, tip));
+            }
+            std::thread::sleep(LATE_WAIT);
+            bare.fetch_ref(&first.on, TIP)?;
+            tip = read()?;
+        }
+        if holds(&tip, &first.at) {
+            Ok((git, tip))
+        } else {
+            Err(format!("git doesn't show {} at {} yet", first.on, first.at))
+        }
+    }
+}
+
+/// The `works` whose commits can be told, those of one ref together.
+fn by_ref<'a>(works: &[&'a Work]) -> Vec<Vec<&'a Work>> {
+    let mut groups: BTreeMap<(&str, &str), Vec<&Work>> = BTreeMap::new();
+    for work in works.iter().filter(|work| work.unknown.is_none()) {
+        let group = groups.entry((&work.url, &work.on)).or_default();
+        group.push(work);
+    }
+    groups.into_values().collect()
+}
+
+/// Each PR that couldn't be recorded, with why its commits can't be fetched now.
+type Failed<'a> = Vec<(&'a str, String)>;
+
+/// Record `works` in `landed`, those of one ref together, which stays as it was
+/// where that fails. Gives a line for what differs from its record.
+fn add<'a>(
+    landed: &mut Landed,
+    places: &mut Places,
+    works: &[&'a Work],
+) -> (Vec<String>, Failed<'a>) {
+    let mut changed = Vec::new();
+    let mut failed = Vec::new();
+    for work in works {
+        if let Some(why) = &work.unknown {
+            changed.extend(landed.unknown(&work.merged, why));
+        }
+    }
+    for works in by_ref(works) {
+        let mut added = landed.clone();
+        let recorded = places.tip(&works, landed).and_then(|(git, tip)| {
+            let merged: Vec<Merged> = works
+                .iter()
+                .map(|work| Merged {
+                    tip: tip.clone(),
+                    ..work.merged.clone()
+                })
+                .collect();
+            let merged: Vec<&Merged> = merged.iter().collect();
+            added.add(&git, &merged)
+        });
+        match recorded {
+            Ok(lines) => {
+                *landed = added;
+                changed.extend(lines);
+            }
+            Err(why) => {
+                let prs = works.iter().map(|work| work.merged.pr.as_str());
+                failed.extend(prs.map(|pr| (pr, why.clone())));
             }
         }
-        Ok((bare, tip))
     }
+    (changed, failed)
 }
 
-/// Record `work` in `landed`, which stays as it was when that fails.
-///
-/// # Errors
-/// Why its commits can't be fetched now.
-fn add(landed: &mut Landed, places: &mut Places, work: &Work) -> Result<(), String> {
-    if let Some(why) = &work.unknown {
-        landed.unknown(&work.merged, why);
-        return Ok(());
-    }
-    let (bare, tip) = places.tip(work)?;
-    let mut merged = work.merged.clone();
-    merged.tip = tip;
-    let mut added = landed.clone();
-    added.add(&BareGit::open(bare)?, &merged)?;
-    *landed = added;
-    Ok(())
-}
-
-/// Read again how everything in `landed` stands, with the merged PRs of any
-/// step of `table` that it lacks: the record as the forge and its commits give
-/// it now, and a line for each landing and for what differs from `landed`. It
-/// needs no run and no clone.
+/// Read again how everything in `landed` stands, with the merged PRs that it
+/// lacks of the steps of `table` that landed or were dropped: the record with
+/// how sure each landing is now, and a line for each landing and for what
+/// differs from `landed`. It needs no clone of the run.
 ///
 /// # Errors
 /// What can't be read now: nothing is known of the epic then.
 pub(super) async fn read_again(
     forge: &dyn RunForge,
-    epic: &str,
+    run: &Run,
     table: &StateTable,
     landed: &Landed,
 ) -> Result<(Landed, Vec<String>), String> {
-    let mut works = Vec::new();
-    let mut seen: Vec<&String> = Vec::new();
+    let mut works: Vec<Work> = Vec::new();
     for step in &table.steps {
-        for (at, pr) in step.mr.iter().enumerate() {
-            if seen.contains(&pr) {
+        for pr in &step.mr {
+            let known = landed.get(pr).is_some();
+            // What a step carries on is settled when it ends.
+            let ended = step.state.is_landed() || step.state.is_finished();
+            if works.iter().any(|work| work.merged.pr == *pr) || !(known || ended) {
                 continue;
             }
-            seen.push(pr);
-            let kept = landed.get(pr);
-            let reviewed = kept.map_or_else(
-                || step.head.get(at).cloned(),
-                |landing| landing.reviewed.clone(),
-            );
-            let found = work(forge, (epic, table), step, pr, reviewed).await;
-            let mut found = found.map_err(|why| format!("{pr} can't be read: {why}"))?;
-            if let Some(landing) = kept {
-                // What a step carried on when it landed stays with it.
-                found.merged.left.clone_from(&landing.left);
-            } else if found.unknown.is_some() && !step.state.is_landed() {
-                continue;
+            let reviewed = reviewed_head(run, step, pr);
+            let found = work(forge, (&run.epic(), table), step, pr, reviewed).await;
+            let found = found.map_err(|why| format!("{pr} can't be read: {why}"))?;
+            if known || found.unknown.is_none() || step.state.is_landed() {
+                works.push(found);
             }
-            works.push(found);
         }
     }
-    let gone = |landing: &&Landing| !seen.contains(&&landing.pr);
+    let gone = |landing: &&Landing| works.iter().all(|work| work.merged.pr != landing.pr);
     let mut lines: Vec<String> = landed
         .landings
         .iter()
         .filter(gone)
         .map(|landing| format!("changed {}: no step has it", landing.pr))
         .collect();
-    let (again, told) = in_git(|| {
+    let (again, changed) = in_git(|| {
         let mut again = landed.clone();
-        let mut places = Places::default();
-        let mut lines = Vec::new();
-        for work in &works {
-            let pr = &work.merged.pr;
-            let missing = |landing: &Landing, places: &mut Places| {
-                let (bare, tip) = places.tip(work)?;
-                patch_of(&BareGit::open(bare)?, landing, &tip).map(drop)
-            };
-            let kept = landed.get(pr).filter(|landing| landing.range().is_some());
-            if let Some(kept) = kept.filter(|_| work.unknown.is_none())
-                && let Err(why) = missing(kept, &mut places)
-            {
-                lines.push(format!("changed {pr}: {why}"));
-            }
-            add(&mut again, &mut places, work).map_err(|why| format!("{pr}: {why}"))?;
+        let works: Vec<&Work> = works.iter().collect();
+        let (changed, failed) = add(&mut again, &mut Places::default(), &works);
+        match failed.first() {
+            Some((pr, why)) => Err(format!("{pr}: {why}")),
+            None => Ok((again, changed)),
         }
-        Ok((again, lines))
     })?;
-    lines.extend(told);
-    for now in &again.landings {
-        lines.extend(
-            landed
-                .get(&now.pr)
-                .and_then(|before| difference(before, now)),
-        );
-        lines.push(shown(&again, now));
-    }
+    lines.extend(changed);
+    lines.extend(again.landings.iter().map(|now| shown(&again, now)));
     Ok((again, lines))
-}
-
-fn difference(before: &Landing, now: &Landing) -> Option<String> {
-    let differs = [
-        ("commits", before.range() != now.range()),
-        ("head", before.head != now.head),
-        ("patch", before.identity != now.identity),
-        ("text", before.text != now.text),
-        ("certainty", before.sure != now.sure),
-    ];
-    let names: Vec<&str> = differs
-        .into_iter()
-        .filter_map(|(name, differs)| differs.then_some(name))
-        .collect();
-    (!names.is_empty()).then(|| format!("changed {}: its {}", now.pr, names.join(", ")))
 }
 
 fn shown(landed: &Landed, landing: &Landing) -> String {
@@ -546,7 +602,7 @@ pub(super) fn landed(args: &RunArgs) -> Verb {
     };
     let table = run.table()?;
     let (again, lines) = with_forge(&run.epic(), async |forge, _| {
-        read_again(forge, &run.epic(), &table, &before).await
+        read_again(forge, &run, &table, &before).await
     })?;
     let _lock = StateLock::take(&run, LANDED)?;
     if read(&run)? != before {

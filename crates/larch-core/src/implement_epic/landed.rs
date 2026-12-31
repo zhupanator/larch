@@ -96,6 +96,13 @@ pub trait LandedGit: CarryGit {
     /// Says why they can't be compared.
     fn changes(&self, from: &str, to: &str) -> Result<Vec<FileChange>, String>;
 
+    /// Who wrote `commit` and when, which a rebase keeps, and who made it a
+    /// commit, as git has them.
+    ///
+    /// # Errors
+    /// Says why they can't be read.
+    fn signed(&self, commit: &str) -> Result<[String; 2], String>;
+
     /// The commits on the first-parent line of `to` that `from` doesn't
     /// reach, oldest first.
     ///
@@ -277,10 +284,19 @@ pub struct Target {
     /// The commit it was at before the epic changed it.
     pub start: String,
     /// What saw `start`: `step <name>`, before that step started, or
-    /// `landing <PR>`, the commit before that PR's.
+    /// `landing <PR>`, the commit before that PR's. A step that started after
+    /// such a landing follows it: `landing <PR>, step <name>`.
     pub by: String,
     /// The commit up to which its later history was read.
     pub seen: String,
+}
+
+impl Target {
+    /// The first step that started since the branch has a row.
+    fn step(&self) -> Option<&str> {
+        let (_, name) = self.by.split_once("step ")?;
+        Some(name)
+    }
 }
 
 /// One PR as it landed.
@@ -441,6 +457,8 @@ pub struct Merged {
     pub base: Option<String>,
     /// The PR whose branch it merged into, with the head that has it.
     pub outer: Option<(String, String)>,
+    /// Its own branch, when that is one of its target's project.
+    pub source: Option<String>,
     /// The tip of the target branch.
     pub tip: String,
     pub text: String,
@@ -520,17 +538,23 @@ fn extent(git: &impl LandedGit, merged: &Merged) -> Result<Extent, String> {
             sure,
         });
     }
-    let (before, count, own) =
+    let (before, missing) =
         rebased(git, &last, &parent, (&base, head), whole.as_ref()).map_err(unread)?;
-    let (how, sure) = if count == 0 {
-        let sure = judged(&before, "its commit is not what git makes of the PR");
-        (How::Squash, sure)
-    } else {
-        let missing = format!("{count} of the PR's {own} commits are found");
-        let sure = judged(&before, &missing);
-        // Fewer give the same tree on top of the others.
-        let few = count < own && identity(&git.changes(&before, &last).map_err(unread)?) != whole;
-        (How::Rebase, if few { Sure::Partly(missing) } else { sure })
+    let (how, sure) = match missing {
+        None => {
+            let sure = judged(&before, "its commit is not what git makes of the PR");
+            (How::Squash, sure)
+        }
+        // Without them git may still make the same tree, where another has
+        // brought them.
+        Some(missing) if missing > 0 => {
+            let why = format!("{missing} of the PR's commits are not found");
+            (How::Rebase, Sure::Partly(why))
+        }
+        Some(_) => {
+            let sure = judged(&before, "its commits are not what git makes of the PR");
+            (How::Rebase, sure)
+        }
     };
     Ok(Extent {
         how,
@@ -541,40 +565,50 @@ fn extent(git: &impl LandedGit, merged: &Merged) -> Result<Extent, String> {
 }
 
 /// Where the PR of the commits `base..head` begins on the target when it ends
-/// there with `last`, put on `parent`: the commit before it, how many of the
-/// PR's commits were made anew, 0 for one commit of all, and how many it has.
+/// there with `last`, put on `parent`: the commit before it, and how many of
+/// the PR's commits are missing among those made anew, `None` where one commit
+/// holds all of them.
 fn rebased(
     git: &impl LandedGit,
     last: &str,
     parent: &str,
     (base, head): (&str, &str),
     whole: Option<&String>,
-) -> Result<(String, usize, usize), String> {
-    let own = git.own_commits(base, head)?;
+) -> Result<(String, Option<usize>), String> {
     let of = |commit: &str, on: &str| Ok::<_, String>(identity(&git.changes(on, commit)?));
-    let before = parent.to_owned();
+    let made = |commit: &str, on: &str| {
+        let id = of(commit, on)?;
+        id.map(|id| Ok::<_, String>((id, git.signed(commit)?[0].clone())))
+            .transpose()
+    };
+    let own = git.own_commits(base, head)?;
+    let mut before = parent.to_owned();
     if own.len() < 2 || of(last, parent)?.as_ref() == whole {
-        return Ok((before, 0, own.len()));
+        return Ok((before, None));
     }
     let mut left = Vec::new();
     for commit in &own {
         if let Some(on) = git.parents(commit)?.first() {
-            left.extend(of(commit, on)?);
+            left.extend(made(commit, on)?);
         }
     }
-    let mut count = 0;
-    // The last commit that isn't known to be the PR's.
-    let mut at = last.to_owned();
-    loop {
-        let parents = git.parents(&at)?;
-        let [on] = parents.as_slice() else { break };
-        let found = of(&at, on)?.and_then(|id| left.iter().position(|one| *one == id));
-        let Some(found) = found else { break };
-        left.swap_remove(found);
-        count += 1;
-        at.clone_from(on);
+    let mut take = |commit: &str, on: &str| {
+        let found = made(commit, on)?.and_then(|it| left.iter().position(|one| *one == it));
+        Ok::<_, String>(found.map(|at| left.swap_remove(at)).is_some())
+    };
+    // The forge names the last one, also where it is not as it was.
+    let mut anew = take(last, parent)?;
+    let [_, by] = git.signed(last)?;
+    while let [on] = git.parents(&before)?.as_slice() {
+        // One merge makes all of them. The same lines that another brought
+        // have another author, or were made a commit by somebody else.
+        if git.signed(&before)?[1] != by || !take(&before, on)? {
+            break;
+        }
+        anew = true;
+        before.clone_from(on);
     }
-    Ok((if count == 0 { before } else { at }, count, own.len()))
+    Ok((before, anew.then_some(left.len())))
 }
 
 /// All that an epic landed.
@@ -752,23 +786,51 @@ impl Landed {
             .find(|target| (target.project.as_str(), target.branch.as_str()) == (project, branch))
     }
 
-    /// Whether where a branch of `project` stood is on record.
+    /// Whether a look at the default branch of `project` is on record, from
+    /// before a step of it started.
     #[must_use]
     pub fn has_start(&self, project: &str) -> bool {
-        self.targets.iter().any(|target| target.project == project)
+        let mut targets = self.targets.iter();
+        targets.any(|target| target.project == project && target.step().is_some())
     }
 
     /// Keep that `branch` of `project` stood at `commit` before `step`
-    /// started. The first observation stays.
+    /// started. An earlier observation stays, and so does the commit before an
+    /// earlier landing.
     pub fn starts(&mut self, project: &str, branch: &str, commit: &str, step: &str) {
-        if self.target(project, branch).is_none() {
-            self.targets.push(Target {
+        let is = |it: &&mut Target| (it.project.as_str(), it.branch.as_str()) == (project, branch);
+        match self.targets.iter_mut().find(is) {
+            None => self.targets.push(Target {
                 project: project.to_owned(),
                 branch: branch.to_owned(),
                 start: commit.to_owned(),
                 by: format!("step {step}"),
                 seen: commit.to_owned(),
-            });
+            }),
+            Some(target) if target.step().is_none() => {
+                target.by = format!("{}, step {step}", target.by);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Take over from `other`, the record of an earlier run of the same epic,
+    /// the rows that this one lacks: a run can end before it is kept.
+    pub fn adopt(&mut self, other: Self) {
+        for target in other.targets {
+            if self.target(&target.project, &target.branch).is_none() {
+                self.targets.push(target);
+            }
+        }
+        for landing in other.landings {
+            if self.get(&landing.pr).is_none() {
+                self.landings.push(landing);
+            }
+        }
+        for later in other.later {
+            if !self.later.contains(&later) {
+                self.later.push(later);
+            }
         }
     }
 
@@ -791,20 +853,45 @@ impl Landed {
         }
     }
 
-    /// Record how `merged` landed, in place of an earlier record of it, and
-    /// what happened on its target since the last look.
+    /// Record how each of `merged`, PRs of one target or of one outer PR,
+    /// landed, and what happened on the target since the last look. A landing
+    /// on record keeps its commits and its patch as they were: only how sure
+    /// it is can change. Gives a line for what differs from its record.
     ///
     /// # Errors
     /// Says why the target's history can't be read; the record may then be
     /// changed in part and is not to be kept.
-    pub fn add(&mut self, git: &impl LandedGit, merged: &Merged) -> Result<(), String> {
-        let found = extent(git, merged);
+    pub fn add(&mut self, git: &impl LandedGit, merged: &[&Merged]) -> Result<Vec<String>, String> {
+        let mut changed = Vec::new();
+        for one in merged {
+            changed.extend(self.place(git, one));
+        }
+        for one in merged {
+            self.enclose(git, one);
+        }
+        let on_target = || merged.iter().filter(|one| one.outer.is_none());
+        for one in on_target() {
+            self.once(git, &one.pr, one.named)?;
+        }
+        let Some(first) = on_target().next() else {
+            return Ok(changed);
+        };
+        let project = project_of(&first.pr).unwrap_or_default();
+        let begins: Vec<(String, String)> = on_target()
+            .filter_map(|one| Some((one.pr.clone(), self.get(&one.pr)?.before.clone()?)))
+            .collect();
+        self.follow(git, (project, &first.branch), &first.tip, &begins)?;
+        Ok(changed)
+    }
+
+    /// Record the commits that `merged` landed as.
+    fn place(&mut self, git: &impl LandedGit, merged: &Merged) -> Option<String> {
         let patch = |extent: &Extent| {
             let there = git.changes(&extent.before, &extent.last)?;
             let back = git.changes(&extent.last, &extent.before)?;
             Ok::<_, String>((there, back))
         };
-        let found = found.and_then(|extent| {
+        let found = extent(git, merged).and_then(|extent| {
             let patch = patch(&extent).map_err(|_| UNREAD.to_owned())?;
             Ok((extent, patch))
         });
@@ -825,31 +912,79 @@ impl Landed {
                 ..landing
             },
         };
-        let from = landing.before.clone();
-        self.put(landing);
-        if merged.outer.is_none() {
-            self.once(git, &merged.pr, merged.named)?;
-            let project = project_of(&merged.pr).unwrap_or_default().to_owned();
-            let from = from.as_deref().map(|from| (merged.pr.as_str(), from));
-            self.follow(git, (&project, &merged.branch), &merged.tip, from)?;
-        }
-        Ok(())
+        self.put(landing)
     }
 
-    fn put(&mut self, landing: Landing) {
-        match self.landings.iter_mut().find(|kept| kept.pr == landing.pr) {
-            Some(kept) => *kept = landing,
-            None => self.landings.push(landing),
+    /// Keep `now`, or what it tells of the landing that is on record: a line
+    /// for what differs.
+    fn put(&mut self, now: Landing) -> Option<String> {
+        let Some(kept) = self.landings.iter_mut().find(|kept| kept.pr == now.pr) else {
+            self.landings.push(now);
+            return None;
+        };
+        // One fast-forward begins after another that was recorded later.
+        let forward = [kept.how, now.how] == [How::FastForward; 2];
+        let same = kept.last == now.last && (forward || kept.before == now.before);
+        let known = kept.before.is_some();
+        let gone = now.before.is_none();
+        let sure = if known && !gone && !same {
+            Sure::Unknown("the forge shows it as other commits".to_owned())
+        } else {
+            now.sure.clone()
+        };
+        let differs = [
+            ("commits", known && !gone && !same),
+            ("head", kept.head != now.head && now.head.is_some()),
+            ("text", kept.text != now.text && now.head.is_some()),
+            ("certainty", kept.sure != sure),
+        ];
+        let differs: Vec<&str> = differs
+            .into_iter()
+            .filter_map(|(name, differs)| differs.then_some(name))
+            .collect();
+        if known {
+            kept.sure = sure;
+            kept.within = kept.within.take().or(now.within);
+        } else {
+            *kept = now;
         }
+        (!differs.is_empty()).then(|| format!("changed {}: its {}", kept.pr, differs.join(", ")))
     }
 
-    /// Record that no commit can be called that of `merged`, and why.
-    pub fn unknown(&mut self, merged: &Merged, why: &str) {
+    /// Record that no commit can be called that of `merged`, and why. Gives a
+    /// line where that differs from its record.
+    pub fn unknown(&mut self, merged: &Merged, why: &str) -> Option<String> {
         let sure = Sure::Unknown(why.to_owned());
         self.put(Landing {
+            before: None,
             sure,
             ..Landing::bare(merged)
-        });
+        })
+    }
+
+    /// Count within `merged` the landings on its own branch: they were recorded
+    /// before the forge or the epic's table showed that PR.
+    fn enclose(&mut self, git: &impl LandedGit, merged: &Merged) {
+        let project = project_of(&merged.pr).unwrap_or_default();
+        let Some(source) = merged.source.as_deref() else {
+            return;
+        };
+        let source = (project, source);
+        for inner in &mut self.landings {
+            let last = inner.range().map(|(_, last)| last);
+            // A commit that is gone is in nothing.
+            let held = last.is_some_and(|it| git.is_ancestor(it, &merged.head).unwrap_or(false));
+            if inner.pr != merged.pr && inner.within.is_none() && inner.on(source) && held {
+                inner.within = Some(merged.pr.clone());
+            }
+        }
+        // The epic's target is the one of the outer PR.
+        if !self.counted().any(|landing| landing.on(source)) {
+            let on = |it: (&String, &String)| (it.0.as_str(), it.1.as_str()) == source;
+            self.targets
+                .retain(|it| it.step().is_some() || !on((&it.project, &it.branch)));
+            self.later.retain(|it| !on((&it.project, &it.branch)));
+        }
     }
 
     /// Count each commit once where the ranges of `pr` and of another landing
@@ -921,18 +1056,28 @@ impl Landed {
     }
 
     /// Read what happened on the branch `target` up to `tip`, from the last
-    /// look on, or from where the landing in `from` begins, when that is
-    /// earlier. For a branch with no start on record that is its start.
+    /// look on, or from where the first of the landings in `begins` does, when
+    /// that is earlier. For a branch with no start on record that is its start.
     ///
     /// # Errors
     /// Says why its history can't be read.
-    pub fn follow(
+    fn follow(
         &mut self,
         git: &impl LandedGit,
         target: (&str, &str),
         tip: &str,
-        from: Option<(&str, &str)>,
+        begins: &[(String, String)],
     ) -> Result<(), String> {
+        let mut from: Option<(&str, &str)> = None;
+        for (pr, begin) in begins {
+            let earlier = match from {
+                Some((_, first)) => git.is_ancestor(begin, first)?,
+                None => true,
+            };
+            if earlier {
+                from = Some((pr, begin));
+            }
+        }
         let is = |it: &Target| (it.project.as_str(), it.branch.as_str()) == target;
         let index = match (self.targets.iter().position(is), from) {
             (Some(index), _) => index,
@@ -948,6 +1093,20 @@ impl Landed {
             }
             (None, None) => return Ok(()),
         };
+        // An earlier landing recorded after a later one began before it.
+        let kept = &mut self.targets[index];
+        if let Some((pr, from)) = from
+            && let Some(rest) = kept.by.strip_prefix("landing ")
+            && kept.start != from
+            && git.is_ancestor(from, &kept.start).unwrap_or(false)
+        {
+            let step = rest.split_once(", ").map(|(_, step)| step);
+            kept.by = step.map_or_else(
+                || format!("landing {pr}"),
+                |step| format!("landing {pr}, {step}"),
+            );
+            from.clone_into(&mut kept.start);
+        }
         // One that can't be read is not in the branch either.
         let holds = |commit: &str| git.is_ancestor(commit, tip).unwrap_or(false);
         let seen = self.targets[index].seen.clone();
@@ -1019,6 +1178,11 @@ impl Landed {
             landings.push((landing.clone(), paths.into_iter().collect()));
         }
         let line = git.line(begin, tip)?;
+        // They are told anew: a commit may be of a landing recorded since.
+        self.later.retain(|later| {
+            (later.project.as_str(), later.branch.as_str()) != target
+                || !line.contains(&later.commit)
+        });
         let place = |commit: &str| line.iter().position(|one| one == commit);
         let mut places = Vec::new();
         for (landing, _) in &landings {
@@ -1088,9 +1252,7 @@ impl Landed {
                     pr,
                     identity: id.clone(),
                 };
-                if !self.later.contains(&later) {
-                    self.later.push(later);
-                }
+                self.later.push(later);
             }
         }
         Ok(())
@@ -1154,14 +1316,32 @@ pub fn owed(table: &StateTable, landed: &Landed) -> Vec<(String, String)> {
     owed
 }
 
+/// The projects that `step` can change, as far as `table` tells: that of its
+/// issue, and for a skill step without one each project of the epic's steps.
+#[must_use]
+pub fn projects<'a>(table: &'a StateTable, step: &'a Step) -> BTreeSet<&'a str> {
+    let of = |step: &'a Step| step.issue.as_deref().and_then(project_of);
+    if step.kind == StepKind::Skill && step.issue.is_none() {
+        let prs = table.steps.iter().flat_map(|step| &step.mr);
+        return table
+            .steps
+            .iter()
+            .filter_map(of)
+            .chain(prs.filter_map(|pr| project_of(pr)))
+            .collect();
+    }
+    of(step).into_iter().collect()
+}
+
 /// Refuse to start `step` before the records it builds on are there: where its
-/// project stood, and how the steps it waits for landed.
+/// projects stood, and how the steps it waits for landed.
 ///
 /// # Errors
 /// That refusal, naming what is missing.
 pub fn check_start(table: &StateTable, landed: &Landed, step: &Step) -> Result<(), String> {
-    if let Some(project) = step.issue.as_deref().and_then(project_of)
-        && !landed.has_start(project)
+    if let Some(project) = projects(table, step)
+        .into_iter()
+        .find(|project| !landed.has_start(project))
     {
         return Err(format!(
             "step {} is not started: where {project} stands is not on record yet",
@@ -1279,5 +1459,348 @@ mod tests {
         step.capped = 2;
         step.decided_alone = Some(1);
         assert_eq!(left(&step), ["disputed:review", "capped:2", "alone:1"]);
+    }
+
+    /// Commits in memory: each has its files, and who wrote and made it.
+    #[derive(Default)]
+    struct Repo(BTreeMap<String, Made>);
+
+    #[derive(Clone, Default)]
+    struct Made {
+        parents: Vec<String>,
+        files: BTreeMap<String, String>,
+        by: [String; 2],
+    }
+
+    fn id(name: &str) -> String {
+        hex_lower(&Sha256::digest(name))[..40].to_owned()
+    }
+
+    impl Repo {
+        /// A commit `name` on `parent` that sets `files`, by `author` and
+        /// made by `maker`. Its id.
+        fn on(
+            &mut self,
+            parent: &str,
+            name: &str,
+            by: [&str; 2],
+            files: &[(&str, &str)],
+        ) -> String {
+            let mut made = Made {
+                parents: self
+                    .0
+                    .get_key_value(parent)
+                    .map(|(id, _)| id.clone())
+                    .into_iter()
+                    .collect(),
+                files: self.files(parent),
+                by: by.map(str::to_owned),
+            };
+            for (path, text) in files {
+                made.files.insert((*path).to_owned(), (*text).to_owned());
+            }
+            self.0.insert(id(name), made);
+            id(name)
+        }
+
+        fn files(&self, commit: &str) -> BTreeMap<String, String> {
+            self.0
+                .get(commit)
+                .map(|made| made.files.clone())
+                .unwrap_or_default()
+        }
+
+        fn made(&self, commit: &str) -> Result<&Made, String> {
+            self.0.get(commit).ok_or_else(|| format!("no {commit}"))
+        }
+
+        fn history(&self, commit: &str) -> Vec<String> {
+            let mut all = vec![commit.to_owned()];
+            let mut at = 0;
+            while let Some(one) = all.get(at) {
+                let parents = self.0[one].parents.clone();
+                all.extend(parents);
+                at += 1;
+            }
+            all
+        }
+    }
+
+    impl CarryGit for Repo {
+        fn merge_base(&self, left: &str, right: &str) -> Result<String, String> {
+            let other = self.history(right);
+            let mut all = self.history(left).into_iter();
+            all.find(|it| other.contains(it))
+                .ok_or_else(|| "none".to_owned())
+        }
+        fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
+            Ok(self.made(commit)?.parents.clone())
+        }
+        fn tree(&self, commit: &str) -> Result<String, String> {
+            Ok(digest(&format!("{:?}", self.made(commit)?.files)))
+        }
+        fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+            self.made(ancestor)?;
+            self.made(descendant)?;
+            Ok(self.history(descendant).iter().any(|it| it == ancestor))
+        }
+        fn own_commits(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
+            let known = self.history(base);
+            let mut own = self.history(head);
+            own.retain(|it| !known.contains(it));
+            Ok(own)
+        }
+        fn range_diff(&self, _: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
+            Err("not asked here".to_owned())
+        }
+        fn merge_tree(&self, first: &str, second: &str) -> Result<(String, Vec<String>), String> {
+            let base = self.files(&self.merge_base(first, second)?);
+            let mut files = self.files(first);
+            for (path, text) in self.files(second) {
+                if base.get(&path) != Some(&text) {
+                    files.insert(path, text);
+                }
+            }
+            Ok((digest(&format!("{files:?}")), Vec::new()))
+        }
+        fn changed_paths(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+            let at = |tree: &str| {
+                let mut all = self.0.values();
+                let made = all.find(|it| digest(&format!("{:?}", it.files)) == tree);
+                made.map(|it| it.files.clone()).unwrap_or_default()
+            };
+            let (old, new) = (at(old), at(new));
+            let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+            let differs = paths
+                .into_iter()
+                .filter(|path| old.get(*path) != new.get(*path));
+            Ok(differs.cloned().collect())
+        }
+    }
+
+    impl LandedGit for Repo {
+        fn changes(&self, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
+            let (old, new) = (self.files(from), self.files(to));
+            let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+            let line = |sign: char, text: Option<&String>| text.map(|it| format!("{sign}{it}"));
+            let differs = paths
+                .into_iter()
+                .filter(|path| old.get(*path) != new.get(*path));
+            Ok(differs
+                .map(|path| FileChange {
+                    path: path.clone(),
+                    lines: [line('-', old.get(path)), line('+', new.get(path))]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    ..FileChange::default()
+                })
+                .collect())
+        }
+        fn signed(&self, commit: &str) -> Result<[String; 2], String> {
+            Ok(self.made(commit)?.by.clone())
+        }
+        fn line(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+            let known = self.history(from);
+            let mut line = Vec::new();
+            let mut at = Some(to.to_owned());
+            while let Some(commit) = at.filter(|it| !known.contains(it)) {
+                at = self.made(&commit)?.parents.first().cloned();
+                line.push(commit);
+            }
+            line.reverse();
+            Ok(line)
+        }
+    }
+
+    const EPIC: [&str; 2] = ["owner at 1", "owner"];
+
+    fn merged(number: u32, head: &str, commit: &str, tip: &str) -> Merged {
+        Merged {
+            pr: format!("a/app#{number}"),
+            step: format!("s{number}"),
+            branch: "main".to_owned(),
+            head: head.to_owned(),
+            commit: Some(commit.to_owned()),
+            tip: tip.to_owned(),
+            ..Merged::default()
+        }
+    }
+
+    /// A PR of two commits, for the files `a` and `b`, made anew on `main`.
+    #[test]
+    fn a_rebase_has_the_prs_commits_and_no_others() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("o", "0")]);
+        let first = repo.on(&base, "first", ["owner at 1", "owner"], &[("a", "1")]);
+        let head = repo.on(&first, "second", ["owner at 2", "owner"], &[("b", "2")]);
+        let empty = repo.on(&head, "third", ["owner at 3", "owner"], &[]);
+        let missing =
+            |count: u32| Sure::Partly(format!("{count} of the PR's commits are not found"));
+        // Who wrote and who made the commit of `a` on the target, the commits
+        // after it, the PR's head, and what is told of it.
+        let last: (&str, &[(&str, &str)]) = ("owner at 2", &[("b", "2")]);
+        let amended: (&str, &[(&str, &str)]) = ("owner at 2", &[("b", "3")]);
+        let nothing: (&str, &[(&str, &str)]) = ("owner at 3", &[]);
+        let cases = [
+            (
+                ["owner at 1", "forge"],
+                vec![last],
+                &head,
+                true,
+                Sure::Attributed,
+            ),
+            (
+                ["owner at 1", "forge"],
+                vec![last, nothing],
+                &empty,
+                true,
+                Sure::Attributed,
+            ),
+            (
+                ["owner at 1", "forge"],
+                vec![amended],
+                &head,
+                true,
+                missing(1),
+            ),
+            // Another brought the same line, or the commit itself.
+            (
+                ["other at 1", "forge"],
+                vec![last],
+                &head,
+                false,
+                missing(1),
+            ),
+            (
+                ["owner at 1", "other"],
+                vec![last],
+                &head,
+                false,
+                missing(1),
+            ),
+        ];
+        for (number, (by, commits, head, whole, sure)) in cases.into_iter().enumerate() {
+            let other = repo.on(&base, &format!("other {number}"), EPIC, &[("o", "1")]);
+            let mut tip = repo.on(&other, &format!("a {number}"), by, &[("a", "1")]);
+            let before = if whole { &other } else { &tip.clone() };
+            for (at, (author, files)) in commits.into_iter().enumerate() {
+                tip = repo.on(&tip, &format!("{number} {at}"), [author, "forge"], files);
+            }
+            let found = extent(&repo, &merged(1, head, &tip, &tip)).expect("its commits");
+            assert_eq!(
+                (found.how, &found.before),
+                (How::Rebase, before),
+                "{number}"
+            );
+            assert_eq!(found.sure, sure, "{number}");
+        }
+    }
+
+    /// What is recorded later about earlier commits leaves nothing behind, and
+    /// a landing whose commits are gone keeps what was known of them.
+    #[test]
+    fn the_order_of_the_records_makes_no_difference() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("a", "0")]);
+        let one = repo.on(&base, "one", EPIC, &[("a", "1")]);
+        let two = repo.on(&one, "two", EPIC, &[("a", "2")]);
+        let edit = repo.on(&two, "edit", EPIC, &[("a", "3")]);
+        let (first, second) = (merged(1, &one, &one, &edit), merged(2, &two, &two, &edit));
+        let first = Merged {
+            base: Some(base.clone()),
+            ..first
+        };
+        let second = Merged {
+            base: Some(one.clone()),
+            ..second
+        };
+        let mut landed = Landed::default();
+        for one in [&second, &first] {
+            assert_eq!(landed.add(&repo, &[one]), Ok(Vec::new()));
+        }
+        let target = landed.target("a/app", "main").expect("a start");
+        assert_eq!(
+            (&target.start, target.by.as_str()),
+            (&base, "landing a/app#1")
+        );
+        assert!(!landed.has_start("a/app"));
+        let later: Vec<_> = landed
+            .later
+            .iter()
+            .map(|it| (&it.commit, it.relation))
+            .collect();
+        assert_eq!(later, [(&edit, Relation::Edits)]);
+
+        // Somebody pushed over the branch.
+        let known = landed.landings.clone();
+        let over = repo.on(&one, "over", EPIC, &[("a", "9")]);
+        let gone = Merged {
+            tip: over.clone(),
+            ..second.clone()
+        };
+        let again = Merged {
+            tip: over,
+            text: "other".to_owned(),
+            ..first
+        };
+        let said = landed.add(&repo, &[&gone, &again]).expect("read");
+        assert_eq!(
+            said,
+            [
+                "changed a/app#2: its certainty",
+                "changed a/app#1: its text"
+            ]
+        );
+        let row = landed.get("a/app#2").expect("2");
+        assert_eq!(row.sure, Sure::Unknown(LEFT_TARGET.to_owned()));
+        assert_eq!((row.range(), &row.last), (None, &Some(two)));
+        assert_eq!(row.identity, known[0].identity);
+        assert_eq!(landed.get("a/app#1"), Some(&known[1]));
+
+        // An earlier run's record adds what is missing and changes nothing.
+        let mut new = Landed::default();
+        new.starts("a/app", "main", &edit, "s3");
+        let kept = new.targets.clone();
+        new.adopt(landed.clone());
+        assert_eq!((&new.targets, &new.landings), (&kept, &landed.landings));
+    }
+
+    /// A PR into another's branch is recorded before that one is known.
+    #[test]
+    fn a_stack_counts_once_when_its_outer_pr_comes_late() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("o", "0")]);
+        let outer = repo.on(&base, "outer", EPIC, &[("a", "1")]);
+        let own = repo.on(&outer, "own", EPIC, &[("b", "2")]);
+        let inner = repo.on(&outer, "inner", ["owner", "forge"], &[("b", "2")]);
+        let commit = repo.on(&base, "stack", EPIC, &[("a", "1"), ("b", "2")]);
+        let mut landed = Landed::default();
+        let small = Merged {
+            branch: "top".to_owned(),
+            ..merged(2, &own, &inner, &inner)
+        };
+        landed.add(&repo, &[&small]).expect("inner");
+        assert_eq!(landed.counted().count(), 1);
+        let large = Merged {
+            source: Some("top".to_owned()),
+            ..merged(1, &inner, &commit, &commit)
+        };
+        landed.add(&repo, &[&large]).expect("outer");
+        let counted: Vec<&str> = landed.counted().map(|it| it.pr.as_str()).collect();
+        assert_eq!(counted, ["a/app#1"]);
+        assert_eq!(
+            landed.get("a/app#2").expect("2").within.as_deref(),
+            Some("a/app#1")
+        );
+        assert_eq!(landed.targets.len(), 1);
+        // A step that starts now has a look at the default branch on record.
+        landed.starts("a/app", "main", &commit, "s3");
+        let target = landed.target("a/app", "main").expect("a start");
+        assert_eq!(
+            (&target.start, target.by.as_str()),
+            (&base, "landing a/app#1, step s3")
+        );
+        assert!(landed.has_start("a/app"));
     }
 }

@@ -23,7 +23,7 @@ mod repair_children_tests {
         table::{MovedRow, StateTable, Step, StepState},
     };
     use larch_core::review_engine::subject::Severity;
-    use larch_test_support::LostWrite;
+    use larch_test_support::{CallHook, LostWrite};
     use std::{fs, path::PathBuf, time::Duration};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -137,8 +137,11 @@ mod repair_children_tests {
 
         /// Issue 11 of the first project, by one of its members.
         fn of_a_member(&self) -> String {
-            let app = self.epic.names().app;
-            let there = format!("{app}#11");
+            self.of_a_member_in(self.epic.names().app)
+        }
+
+        fn of_a_member_in(&self, project: &str) -> String {
+            let there = format!("{project}#11");
             let forge = &self.epic.world.forge;
             forge.add_issue(&there, "pages", "text");
             forge.state().issues.get_mut(&there).expect("issue").author = Some(Account {
@@ -146,10 +149,18 @@ mod repair_children_tests {
                 login: "member".to_owned(),
             });
             (forge.state().tiers)
-                .entry(app.to_owned())
+                .entry(project.to_owned())
                 .or_default()
                 .insert("member".to_owned(), AccessTier::Write);
             there
+        }
+
+        /// The session winds down while the forge does `operation` the next time.
+        fn drain_at(&self, operation: &str) {
+            let run = self.epic.world.run.dir.clone();
+            let drain = move || fs::write(run.join("draining"), "5\n").expect("draining");
+            let mut state = self.epic.world.forge.state();
+            (state.before).insert(operation.to_owned(), CallHook(Box::new(drain)));
         }
 
         /// Another machine goes on: it has only what was posted.
@@ -740,6 +751,67 @@ mod repair_children_tests {
             assert_eq!(rounds.next().expect("next").0, Next::Filed);
             assert_eq!(rounds.step(1, 3).issue, Some(made));
             assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
+    /// Each project numbers its findings from one, so two of them can have the same.
+    #[test]
+    fn issues_used_in_two_projects_are_both_found_again() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 1, &[]), some(1, 1, &[]));
+            let n = names(kind);
+            let before = rounds.table();
+            let there = [n.app, n.lib].map(|it| rounds.of_a_member_in(it));
+            let same = ["changes: a.rs", "same as: #11: the same"];
+            let of = |at: u32, project: &str| group(&format!("{at} in {project}"), 1, &[1], &same);
+            (rounds.answer(&[of(1, n.app), of(2, n.lib)])).expect("used");
+            rounds.lose(&before);
+            let groups = folder(&rounds.epic.world.run).join("repairs/C1-R1/groups.json");
+            fs::remove_file(groups).expect("groups");
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            for issue in there {
+                assert_eq!(rounds.table().sharing(&issue).len(), 1, "{issue}");
+                let state = rounds.epic.world.forge.state();
+                assert_eq!(state.issues[&issue].comments.len(), 1, "{issue}");
+            }
+            assert_eq!(rounds.created().len(), 0);
+        }
+    }
+
+    /// The session's end is looked at again right before each write.
+    #[test]
+    fn a_session_that_winds_down_on_the_way_writes_nothing_more() {
+        for kind in KINDS {
+            let n = names(kind);
+            for (operation, first, written) in [
+                ("create_issue", &["changes: a.rs"][..], (1, 0)),
+                (
+                    "comments",
+                    &["changes: a.rs", "same as: #11: the same"],
+                    (0, 0),
+                ),
+            ] {
+                let rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+                let there = rounds.of_a_member();
+                let own = |number: u32, more: &[&str]| {
+                    group(&format!("{number} in {}", n.app), 1, &[number], more)
+                };
+                let both = [own(1, first), own(2, &["changes: b.rs"])];
+                rounds.say(&both).expect("taken");
+                rounds.drain_at(operation);
+                let told = rounds.next().expect_err("it winds down");
+                assert_eq!(told, "the session winds down", "{operation}");
+                let comments = || {
+                    let state = rounds.epic.world.forge.state();
+                    state.issues[&there].comments.len()
+                };
+                assert_eq!((rounds.created().len(), comments()), written);
+
+                let run = &rounds.epic.world.run;
+                fs::remove_file(run.dir.join("draining")).expect("the next session");
+                assert_eq!(rounds.next().expect("next").0, Next::Filed);
+                assert_eq!(rounds.created().len() + comments(), 2);
+            }
         }
     }
 

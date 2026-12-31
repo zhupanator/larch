@@ -51,6 +51,7 @@ pub use given::{
 #[cfg(test)]
 mod given {
     use super::{
+        super::binding::{set_test_forge, test_forge},
         super::bindings::{set_test_env, set_test_processes, test_env, test_processes},
         Arc, NoopProcessObserver, ProcessObserver, TokioProcessRunner,
     };
@@ -96,17 +97,19 @@ mod given {
     }
 
     /// `work` for another thread, which starts its programs, reads its
-    /// environment and finds its jobs' processes as this one does.
+    /// environment, finds its jobs' processes and asks its forge as this one does.
     pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
         let runner = GIVEN.with_borrow(Clone::clone);
         let watchdog = WATCHDOG.with_borrow(Clone::clone);
         let environment = test_env();
         let processes = test_processes();
+        let forge = test_forge();
         move || {
             GIVEN.set(runner);
             WATCHDOG.set(watchdog);
             set_test_env(environment);
             set_test_processes(processes);
+            set_test_forge(forge);
             work()
         }
     }

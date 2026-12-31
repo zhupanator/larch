@@ -40,6 +40,8 @@ mod review_engine_launching_tests {
     use tokio::sync::watch;
 
     const EPIC: &str = "a/app#1";
+    /// The run's file with the path that ends the session once it is there.
+    const OVER_AT: &str = "over-at";
 
     /// A Codex that answers each call after a moment, without a finding.
     #[derive(Default)]
@@ -139,7 +141,12 @@ mod review_engine_launching_tests {
         }];
         let limits = cli_limits(|_| None).expect("limits");
         let given = call_environment();
-        let launching = Launching::new((run, child), clone, (&limits, &given), stop);
+        let over = || {
+            let at = fs::read_to_string(run.dir.join(OVER_AT)).ok()?;
+            (Path::new(&at).exists()).then(|| "the session winds down".to_owned())
+        };
+        let mut launching = Launching::new((run, child), clone, (&limits, &given), stop);
+        launching.over = Some(&over);
         let asked = Asked {
             attempts: [ATTEMPTS; 2],
             begin: None,
@@ -303,6 +310,23 @@ mod review_engine_launching_tests {
             "{searched:?}"
         );
         assert_eq!(codex.runs.lock().expect("runs").2.len(), 2);
+    }
+
+    /// The session ends while the files of the first call are written.
+    #[test]
+    fn a_session_that_ends_in_the_preparation_starts_no_reviewer() {
+        let root = RunFolder::new();
+        let (run, codex) = run(root.path());
+        let (_stop, stopped) = watch::channel(false);
+        let clone = root.path().join("clone");
+        fs::create_dir_all(clone.join(".git")).expect("clone");
+        let written = clone.join(".git/scratch").display().to_string();
+        fs::write(run.dir.join(OVER_AT), &written).expect("the end");
+        let (lines, _) = review(&run, "a", &|_| Ok(clone.clone()), stopped);
+        let ended = |line: &String| line.contains("the session winds down");
+        assert!(lines.len() == 2 && lines.iter().all(ended), "{lines:?}");
+        assert!(Path::new(&written).exists(), "nothing was prepared");
+        assert_eq!((codex.runs.lock().expect("runs").2.len(), calls()), (0, 0));
     }
 
     /// A second attempt gets a place of its own and gives it back.

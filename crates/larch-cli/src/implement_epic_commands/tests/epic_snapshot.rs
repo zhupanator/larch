@@ -1,9 +1,12 @@
 //! The frozen snapshot of an epic and its map (#9562), on both fake forges and
 //! real repositories.
 #[cfg(test)]
-mod epic_snapshot_tests {
+pub(super) mod epic_snapshot_tests {
     use super::super::{landed::landed_tests::Epic, names};
-    use crate::implement_epic_commands::{epic_snapshot, programs::set_test_programs};
+    use crate::implement_epic_commands::{
+        epic_snapshot::{self, folder},
+        programs::set_test_programs,
+    };
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
@@ -12,13 +15,16 @@ mod epic_snapshot_tests {
                 place, renamed, tree_name,
             },
             forge::{Branch, ForgeKind},
+            going_on::{Harm, Repaired, Verified, check_place},
+            grand_review::New,
             table::{Step, StepKind},
         },
         review_engine::{
+            evidence::unit_name,
             ledger::{Covered, Excluded, Kind as Why, Status},
             left::{Left, Open},
             record,
-            subject::{Digest, ItemId, Severity},
+            subject::{Digest, ItemId, Revision, Severity},
         },
     };
     use larch_test_support::{RecordedGit, git};
@@ -31,8 +37,8 @@ mod epic_snapshot_tests {
     const BODY: &str = "What it is.\n\n## Exit\n\n1. All of it.\n2. Fast.\n";
 
     /// An epic with three children, the last of them in another project.
-    struct Review {
-        epic: Epic,
+    pub(in super::super) struct Review {
+        pub(in super::super) epic: Epic,
         steps: Vec<Step>,
     }
 
@@ -82,7 +88,7 @@ mod epic_snapshot_tests {
             review
         }
 
-        fn projects(&self) -> (&'static str, &'static str) {
+        pub(in super::super) fn projects(&self) -> (&'static str, &'static str) {
             (self.epic.app(), names(self.epic.kind).lib)
         }
 
@@ -92,7 +98,13 @@ mod epic_snapshot_tests {
         }
 
         /// PR `number` of `project` lands `files` for `issue`, and is recorded.
-        fn land(&mut self, project: &str, issue: u32, number: u32, files: &[(&str, &str)]) {
+        pub(in super::super) fn land(
+            &mut self,
+            project: &str,
+            issue: u32,
+            number: u32,
+            files: &[(&str, &str)],
+        ) {
             let commit = self.epic.squashed(project, number, files);
             assert_eq!(commit.len(), 40);
             let name = format!("s{issue}-{number}");
@@ -106,7 +118,7 @@ mod epic_snapshot_tests {
         }
 
         /// All three children landed.
-        fn landed(kind: ForgeKind) -> Self {
+        pub(in super::super) fn landed(kind: ForgeKind) -> Self {
             let mut review = Self::new(kind);
             let (app, lib) = review.projects();
             review.land(app, 2, 11, &[("src/one.txt", "e1\n")]);
@@ -125,12 +137,40 @@ mod epic_snapshot_tests {
             self.epic.verb(&words).expect("a snapshot")
         }
 
-        fn snapshot(&self, cycle: u8) -> Snapshot {
+        pub(in super::super) fn snapshot(&self, cycle: u8) -> Snapshot {
             let path = self.dir(cycle).join("snapshot.json");
             let text = fs::read_to_string(path).expect("snapshot");
             let at = place(&self.epic.run.epic(), cycle);
             let read = record::read("it", Some(&text), &at).expect("a record");
             read.expect("a snapshot")
+        }
+
+        /// The check of the first cycle's repair found out what is `wrong` in what its
+        /// review left.
+        fn found_wrong(&self, revisions: Vec<Revision>, wrong: &str) {
+            let run = &self.epic.run;
+            let checked = Verified {
+                place: check_place(&run.epic(), 1),
+                revisions,
+                repairs: vec![Repaired {
+                    step: "s3-15".to_owned(),
+                    prs: vec![self.epic.pr(self.projects().0, 15)],
+                    boundaries: Vec::new(),
+                }],
+                conditions: Vec::new(),
+                new: New::default(),
+                left: vec![Harm {
+                    defect: ItemId::new("s3-15.no-remainder").expect("an item"),
+                    severity: Severity::Critical,
+                    private: false,
+                    findings: Vec::new(),
+                    why: wrong.to_owned(),
+                }],
+            };
+            let dir = folder(run).join(unit_name(&checked.place.unit));
+            fs::create_dir_all(&dir).expect("folder");
+            let text = record::write(&checked).expect("a record");
+            fs::write(dir.join("outcome.json"), text).expect("checked");
         }
 
         /// Every question of the cycle answered with none, but for `interfaces`.
@@ -589,11 +629,14 @@ mod epic_snapshot_tests {
         let file = review.dir(1).join("left.json");
         fs::write(&file, record::write(&left).expect("a record")).expect("left");
         review.made_before_a_move(&file);
+        let wrong = "the reader takes half of the file";
+        review.found_wrong(left.revisions, wrong);
         review.freeze(2, &format!(" --left {}", file.display()));
         let second = review.snapshot(2);
         let carried = second.gathered.carried.iter().map(|it| it.id.to_string());
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
+        assert_eq!(second.gathered.carried[0].what.facts(), [wrong]);
         // The others can still answer what the epic's end asks.
         let earlier: Vec<&str> = second.earlier.iter().map(|it| it.name.as_str()).collect();
         assert_eq!(earlier, [format!("{app}#2"), format!("{lib}#4")]);

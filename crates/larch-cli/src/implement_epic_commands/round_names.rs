@@ -2,7 +2,7 @@
 //! or log of a step names a round by [`caps::round_name`].
 
 use super::{ImplementEpicCommand, Outcome, Run, Verb, checkpoint, checks, round_inputs};
-use larch_core::implement_epic::{caps, checks::Files, timeline};
+use larch_core::implement_epic::{caps, checks::Files, grand_driver::cycle_of, timeline};
 use std::path::{Path, PathBuf};
 
 /// The start of the log note that names a round, before its name.
@@ -55,10 +55,13 @@ pub(super) fn in_text(run: &Run, step: &str, text: &str) -> String {
 }
 
 /// `line`, one of a step's log, with the rounds of its free text named. A
-/// phase or a note in a fixed form stays as its reader takes it.
+/// phase or a note in a fixed form stays as its reader takes it, and so does a
+/// line of the epic's own review, whose rounds are of one kind.
 pub(super) fn in_log_line(run: &Run, step: &str, line: &str) -> String {
+    let is_step = cycle_of(step).is_none();
     let free = phase_and_text(line).is_some_and(|(phase, text)| {
-        matches!(phase, "note" | "escalate" | "end")
+        is_step
+            && matches!(phase, "note" | "escalate" | "end")
             && matches!(timeline::parse(phase, text), Ok(None))
     });
     if free {

@@ -76,7 +76,10 @@ pub fn runs() -> Runs {
         let set = |name| test_env()?.get(name)?.parse().ok();
         let only = set(TEST_NEWEST_PROTOCOL);
         let begun = only.or_else(|| set(TEST_ACTIVE_PROTOCOL));
-        (begun.unwrap_or(active.min(2)), only.unwrap_or(newest))
+        (
+            begun.unwrap_or_else(|| active.min(2)),
+            only.unwrap_or(newest),
+        )
     };
     Runs {
         active,

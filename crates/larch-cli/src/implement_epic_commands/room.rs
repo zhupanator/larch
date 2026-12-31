@@ -55,8 +55,8 @@ pub(super) async fn check(
         .ok()
         .map(|(key, started)| blocks::writer_line(&key, &started));
     let told = (!view.open, writer.as_deref());
-    let (body, _, _) = composed(forge, run, state, &body, told, titles).await?;
-    let body = blocks::public_body(&body)?;
+    let composed = composed(forge, run, state, &body, told, titles).await?;
+    let body = blocks::public_body(&composed.body)?;
     parts::plan_fold(&body, forge.kind()).map(drop).map_err(|why| {
         format!(
             "no room for the new steps, so nothing is filed or added: {why}. Make the epic's own text shorter, then run this again"

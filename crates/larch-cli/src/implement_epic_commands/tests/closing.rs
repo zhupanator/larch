@@ -326,6 +326,37 @@ mod closing_tests {
         }
     }
 
+    /// The epic's copy of the summary says of a private step what the epic's
+    /// state does; the one of this machine says all.
+    #[test]
+    fn the_public_summary_withholds_what_the_state_does() {
+        for kind in KINDS {
+            for public in [true, false] {
+                let ended = Ended::new(kind);
+                let app = names(kind).app;
+                let lib = names(kind).lib;
+                let mut table = ended.run.table().expect("table");
+                table.steps[0].issue = Some(format!("{lib}#2"));
+                table.steps[0].note = format!("post-merge unknown {app} {} hush", "a".repeat(40));
+                ended.run.save_table(&table).expect("table");
+                ended.looped.world.forge.add_project(app);
+                ended.looped.world.forge.add_project(lib);
+                let mut state = ended.looped.world.forge.state();
+                state.settings.get_mut(lib).expect("lib").public_files = public;
+                let child = state.issues[&format!("{app}#2")].clone();
+                state.issues.insert(format!("{lib}#2"), child);
+                drop(state);
+                checkpoint(&ended.looped, &ended.run).expect("checkpoint");
+                let done = ended.finish().expect("finish");
+                assert_eq!(done.code, 0, "{:?}", done.lines);
+                let kept = ended.kept();
+                assert_eq!(kept[0].contains("hush"), public, "{kept:?}");
+                assert!(kept[0].contains("Unknown result: "), "{kept:?}");
+                assert!(ended.run.read("summary.md").contains("hush"));
+            }
+        }
+    }
+
     #[test]
     fn two_states_on_the_epic_are_no_evidence() {
         let ended = Ended::new(ForgeKind::GitHub);

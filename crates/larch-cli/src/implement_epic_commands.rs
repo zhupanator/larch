@@ -73,6 +73,7 @@ mod posting;
 pub mod programs;
 mod progress;
 mod publishing;
+mod readers;
 mod record_session;
 mod recording;
 mod recovering;

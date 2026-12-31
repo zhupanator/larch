@@ -1,0 +1,374 @@
+//! Whom the epic's text is for: which steps' projects all its readers can
+//! read, and the marks that stand on the epic for the words of the others.
+//!
+//! What is withheld, and how, is [`withheld_words`]'s alone.
+
+use super::Run;
+use larch_core::implement_epic::{
+    blocks::{self, DurableState},
+    forge::{ForgeKind, RunForge},
+    table::{Step, StepKind, StepState, WaitingKind, is_issue_ref, project_of},
+    withheld_words::{self, Hidden, Marks},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write as _,
+    os::unix::fs::OpenOptionsExt as _,
+    path::Path,
+};
+
+/// The run's file with the key of its marks, which only its owner may read.
+const KEY: &str = "words.key";
+/// The run's file with what it published and withheld. It never leaves this
+/// machine, and only its owner may read it.
+pub(super) const PUBLISHED: &str = "as-published.json";
+/// The blocks of a description that marks stand in.
+const BLOCKS: [&str; 2] = ["state", "continuation"];
+
+/// Whether all of the epic's readers can read a project's files, issues and
+/// PRs, asked of the forge once for each: its own project's they can, and those that anyone can
+/// read. One that the forge doesn't call so is not.
+pub(super) struct Readers<'a> {
+    forge: &'a dyn RunForge,
+    home: Option<String>,
+    asked: BTreeMap<String, bool>,
+}
+
+impl<'a> Readers<'a> {
+    /// Those of `epic`.
+    pub(super) fn new(forge: &'a dyn RunForge, epic: &str) -> Self {
+        Self::of(forge, project_of(epic).map(str::to_owned))
+    }
+
+    /// Those of the project `home`.
+    const fn of(forge: &'a dyn RunForge, home: Option<String>) -> Self {
+        Self {
+            forge,
+            home,
+            asked: BTreeMap::new(),
+        }
+    }
+
+    /// Whether they can read each of `projects`, of which there is one.
+    pub(super) async fn read_all(&mut self, projects: &BTreeSet<String>) -> bool {
+        for project in projects {
+            if (self.home.as_ref()).is_some_and(|home| home.eq_ignore_ascii_case(project)) {
+                continue;
+            }
+            let public = if let Some(public) = self.asked.get(project) {
+                *public
+            } else {
+                let settings = self.forge.settings(project).await;
+                let public =
+                    settings.is_ok_and(|settings| settings.public_files && settings.public_items);
+                self.asked.insert(project.clone(), public);
+                public
+            };
+            if !public {
+                return false;
+            }
+        }
+        !projects.is_empty()
+    }
+
+    /// Whether they can read `reference`, an issue or a PR whose project they
+    /// can: GitLab can keep one issue to the project's members.
+    async fn reads_item(&mut self, reference: &str) -> bool {
+        if self.forge.kind() != ForgeKind::GitLab || !is_issue_ref(reference) {
+            return true;
+        }
+        if let Some(open) = self.asked.get(reference) {
+            return *open;
+        }
+        let issue = self.forge.read_issue(reference).await;
+        let open = issue.is_ok_and(|issue| !issue.members_only);
+        self.asked.insert(reference.to_owned(), open);
+        open
+    }
+
+    /// Those of `references` that they can't read, and the projects of these.
+    pub(super) async fn closed<'r>(
+        &mut self,
+        references: impl IntoIterator<Item = &'r String>,
+    ) -> BTreeSet<String> {
+        let mut closed = BTreeSet::new();
+        for reference in references {
+            let projects = projects_of(std::iter::once(reference));
+            if projects.is_empty() {
+                continue;
+            }
+            if !self.read_all(&projects).await {
+                closed.extend(projects);
+                closed.insert(reference.clone());
+            } else if !self.reads_item(reference).await {
+                closed.insert(reference.clone());
+            }
+        }
+        closed
+    }
+
+    /// Whose words of `state` the epic doesn't show. The logs of its `run`
+    /// name what the state no longer has.
+    pub(super) async fn hidden(&mut self, state: &DurableState, run: Option<&Run>) -> Hidden {
+        let mut closed = self
+            .closed(state.waiting.iter().map(|row| &row.reference))
+            .await;
+        closed.extend(self.closed(state.found.iter().map(|row| &row.issue)).await);
+        for row in &state.moved {
+            closed.extend(
+                self.closed(std::iter::once(&row.issue).chain(&row.to))
+                    .await,
+            );
+        }
+        let logs = run.map_or_default(super::checkpoint::step_logs);
+        closed.extend(self.closed(&withheld_words::held_refs(&logs)).await);
+        let mut works_in_closed = false;
+        if let Some(landed) = &state.landed {
+            let landings = landed.landings.iter();
+            closed.extend(self.closed(landings.map(|landing| &landing.pr)).await);
+            // A step can start in a project before it has a PR there.
+            let targets = landed.targets.iter().map(|it| &it.project);
+            for project in targets.chain(landed.later.iter().map(|it| &it.project)) {
+                if !self.read_all(&BTreeSet::from([project.clone()])).await {
+                    closed.insert(project.clone());
+                    works_in_closed = true;
+                }
+            }
+        }
+        let mut steps = Vec::new();
+        for step in &state.table.steps {
+            let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
+            let names_project = !projects_of(own.iter().copied()).is_empty();
+            let unread = self.closed(own).await;
+            // A skill's work can be in any project that a step started in.
+            let elsewhere =
+                works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
+            steps.push((
+                step.name.as_str(),
+                (names_project || elsewhere).then_some(unread.is_empty() && !elsewhere),
+            ));
+            closed.extend(unread);
+        }
+        Hidden::of(steps, closed)
+    }
+}
+
+/// The records of `run` that name issues and PRs.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn named(run: &Run) -> Result<DurableState, String> {
+    Ok(DurableState {
+        table: run.table()?,
+        waiting: run.waiting()?,
+        found: run.found()?,
+        moved: run.moved()?,
+        landed: super::landed::of_run(run)?,
+        ..DurableState::default()
+    })
+}
+
+/// The mark that stands for `words` of `run` in an issue of the project
+/// `repo`, unless all its readers can read each project that the run names.
+/// What names no project can't be told, so it isn't one that they can.
+///
+/// # Errors
+/// Names a record or a key that can't be read.
+pub(super) async fn mark_outside(
+    run: &Run,
+    forge: &dyn RunForge,
+    repo: &str,
+    words: &str,
+) -> Result<Option<String>, String> {
+    let state = named(run)?;
+    let mut readers = Readers::of(forge, Some(repo.to_owned()));
+    let mut others = vec![run.epic()];
+    others.extend(state.found.iter().map(|row| row.issue.clone()));
+    for row in &state.moved {
+        others.push(row.issue.clone());
+        others.extend(row.to.clone());
+    }
+    let own = |step: &Step| step.mr.is_empty() && step.issue.is_none();
+    let told = others.iter().all(|it| project_of(it).is_some())
+        && !state.table.steps.iter().any(own)
+        && readers.closed(&others).await.is_empty()
+        && !readers.hidden(&state, Some(run)).await.any();
+    if told {
+        return Ok(None);
+    }
+    let all = Hidden::of([("", Some(false))], BTreeSet::new());
+    Ok(Some(marks(run, &all)?.words(words)))
+}
+
+/// The projects of `references`.
+pub(super) fn projects_of<'a>(references: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    references
+        .filter_map(|reference| project_of(reference))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The marks of `run`, whose key is made once any words are `hidden`.
+///
+/// # Errors
+/// Names a key that can't be read or made.
+pub(super) fn marks(run: &Run, hidden: &Hidden) -> Result<Marks, String> {
+    if !hidden.any() {
+        return Ok(Marks::new(String::new()));
+    }
+    let path = run.dir.join(KEY);
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path);
+    match made {
+        Ok(mut file) => {
+            let key = uuid::Uuid::new_v4().simple().to_string();
+            file.write_all(key.as_bytes()).map_err(failed)?;
+            larch_core::durable::flush(&file).map_err(failed)?;
+            Ok(Marks::new(key))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let key = fs::read_to_string(&path).map_err(failed)?;
+            if key.is_empty() {
+                return Err(format!("{}: it is empty", path.display()));
+            }
+            Ok(Marks::new(key))
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// The state and the continuation of `body`, as a description that holds
+/// nothing else.
+///
+/// # Errors
+/// Names a block that can't stand in a description.
+fn blocks_of(body: &str) -> Result<String, String> {
+    let mut text = String::new();
+    for name in BLOCKS {
+        if let Some(content) = blocks::read_block(body, name) {
+            let content = content.replace("\r\n", "\n");
+            text = blocks::write_block(&text, name, Some(content.trim_end()))?;
+        }
+    }
+    Ok(text)
+}
+
+/// What a run published with words withheld: the blocks as the epic has them,
+/// and as the run does. The last confirmed ones, and those of a write whose
+/// outcome isn't known yet.
+type Published = Vec<(String, String)>;
+
+fn published(run: &Run) -> Option<Published> {
+    serde_json::from_str(&run.read_kept(PUBLISHED).ok()?).ok()
+}
+
+/// Keep in `run` what the write of `body` over `before` withholds from
+/// `whole`, before it is sent. What the epic had stays until [`confirmed`].
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn publishing(run: &Run, before: &str, body: &str, whole: &str) -> Result<(), String> {
+    let (before, now, whole) = (blocks_of(before)?, blocks_of(body)?, blocks_of(whole)?);
+    let mut kept = published(run).unwrap_or_default();
+    kept.retain(|(shown, _)| *shown == before && *shown != now);
+    if now != whole {
+        kept.push((now, whole));
+    }
+    keep(run, &kept)
+}
+
+/// The epic holds `body` now: what the run published before goes.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn confirmed(run: &Run, body: &str) -> Result<(), String> {
+    let now = blocks_of(body)?;
+    let mut kept = published(run).unwrap_or_default();
+    kept.retain(|(shown, _)| *shown == now);
+    keep(run, &kept)
+}
+
+fn keep(run: &Run, kept: &Published) -> Result<(), String> {
+    if kept.is_empty() && !run.exists(PUBLISHED) {
+        return Ok(());
+    }
+    let text = serde_json::to_string(kept).map_err(|error| error.to_string())?;
+    super::round_files::write_durable(&run.dir, PUBLISHED, text.as_bytes(), None)
+}
+
+/// `text`, a run's [`PUBLISHED`], with `change` made in each description of it.
+pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
+    let Ok(kept) = serde_json::from_str::<Published>(text) else {
+        return text.to_owned();
+    };
+    let kept: Published = kept
+        .iter()
+        .map(|(shown, whole)| (change(shown), change(whole)))
+        .collect();
+    serde_json::to_string(&kept).unwrap_or_else(|_| text.to_owned())
+}
+
+/// `body`, an epic's whole description, with the words back in its state and
+/// continuation, when both are what a run in `root`, the directory of this
+/// machine's runs, published. Any others stay as they are: a mark says nothing
+/// of where it belongs.
+pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
+    let own = |root: &Path| {
+        let shown = blocks_of(body).ok()?;
+        if !shown.contains(withheld_words::HELD) {
+            return None;
+        }
+        let entries = fs::read_dir(root).ok()?.flatten();
+        let whole = entries
+            .filter_map(|entry| published(&Run { dir: entry.path() }))
+            .flatten()
+            .find(|(had, _)| *had == shown)?
+            .1;
+        let mut body = body.to_owned();
+        for name in BLOCKS {
+            if let Some(content) = blocks::read_block(&whole, name) {
+                body = blocks::write_block(&body, name, Some(&content)).ok()?;
+            }
+        }
+        Some(body)
+    };
+    root.and_then(own).unwrap_or_else(|| body.to_owned())
+}
+
+/// The line that names what of `body` this machine lacks the words of, once
+/// [`whole`] put back what it has.
+pub(super) fn missing_line(state: Option<&DurableState>, continuation: bool) -> Option<String> {
+    let mut named: Vec<String> = Vec::new();
+    let has = |text: &str| !withheld_words::marks_in(text).is_empty();
+    if let Some(state) = state {
+        let notes = state.table.steps.iter().filter(|step| has(&step.note));
+        named.extend(notes.map(|step| format!("the note of {}", step.name)));
+        let rows = state.waiting.iter().filter(|row| has(&row.why));
+        named.extend(rows.map(|row| format!("why {} waits", row.reference)));
+        let branches = state.landed.iter().flat_map(withheld_words::branches);
+        named.extend(branches.map(|(project, _)| format!("a branch of {project}")));
+    }
+    if continuation {
+        named.push("the continuation".to_owned());
+    }
+    let asks = state.is_some_and(|state| {
+        let mut asked = state.waiting.iter();
+        asked.any(|row| row.kind == WaitingKind::Question && has(&row.why))
+    });
+    let again = if asks {
+        "; a question among them can't be answered as it is: take it back with `waiting-settle --withdrawn <why>`, and ask it anew where it is still open"
+    } else {
+        ""
+    };
+    (!named.is_empty()).then(|| {
+        format!(
+            "words-missing {}: this machine has no record of them that fits the epic as it is; go on from the state, the issues and the PRs{again}",
+            named.join(", ")
+        )
+    })
+}

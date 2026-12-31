@@ -1043,6 +1043,86 @@ fn a_scrub_keeps_the_entry_that_another_process_appends_meanwhile() {
     assert!(!RunLogLock::path_for(&log).exists());
 }
 
+/// The log is written once more while the scrub is at a file behind it. The
+/// archive has that entry too, redacted as the rest.
+#[tokio::test]
+async fn an_archive_holds_a_late_entry_as_redacted_as_the_rest() {
+    let harness = Harness::new();
+    let store = MemoryStore::default();
+    let secret = format!("ghp_{}", "D".repeat(24));
+    let source = standalone_source(&harness, "late-entry", "payload\n");
+    let log = source.join("a.log");
+    fs::write(&log, format!("first {secret}\n")).unwrap();
+    // The scrub waits at this file until the late entry is there.
+    let behind = source.join("b.log");
+    fs::write(&behind, format!("behind {secret}\n")).unwrap();
+    let lock = RunLogLock::acquire(&behind).unwrap();
+    let writer = std::thread::spawn({
+        let (log, secret) = (log.clone(), secret.clone());
+        move || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::time::Instant::now() < end {
+                let text = fs::read_to_string(&log).unwrap_or_default();
+                if text.contains("<REDACTED-TOKEN>") {
+                    let written = fs::write(&log, format!("{text}late {secret}\n"));
+                    drop(lock);
+                    return written;
+                }
+                std::thread::yield_now();
+            }
+            panic!("the log was never redacted");
+        }
+    });
+    let published =
+        publish_standalone(&harness, &store, "review", "late-entry", Some(&source)).await;
+    writer.join().unwrap().unwrap();
+    let object_key = format!(
+        "{}/{}",
+        harness.enabled.storage().unwrap().prefix(),
+        published.remote_key
+    );
+    let mut expanded = Vec::new();
+    GzDecoder::new(store.object(&object_key).as_slice())
+        .read_to_end(&mut expanded)
+        .unwrap();
+    let expanded = String::from_utf8_lossy(&expanded);
+    assert!(expanded.contains("late <REDACTED-TOKEN>"));
+    assert!(!expanded.contains(&secret));
+    let cached = fs::read_to_string(published.cache_dir.join("a.log")).unwrap();
+    assert!(!cached.contains(&secret), "{cached}");
+    assert_eq!(published.scrub_violations, 3);
+}
+
+/// A run directory of `/implement-epic` lies beside the log of the run, and
+/// what it keeps for itself is in no archive and no cache.
+#[tokio::test]
+async fn an_archive_holds_nothing_of_the_epic_run_beside_it() {
+    let harness = Harness::new();
+    let store = MemoryStore::default();
+    let source = standalone_source(&harness, "beside", "payload\n");
+    let run = source.with_file_name("implement-epic").join("o-r-1-s1");
+    fs::create_dir_all(&run).unwrap();
+    for name in ["as-published.json", "words.key"] {
+        fs::write(run.join(name), "kept here\n").unwrap();
+    }
+    let published = publish_standalone(&harness, &store, "review", "beside", Some(&source)).await;
+    let object_key = format!(
+        "{}/{}",
+        harness.enabled.storage().unwrap().prefix(),
+        published.remote_key
+    );
+    let mut expanded = Vec::new();
+    GzDecoder::new(store.object(&object_key).as_slice())
+        .read_to_end(&mut expanded)
+        .unwrap();
+    let expanded = String::from_utf8_lossy(&expanded);
+    assert!(expanded.contains("payload.txt"));
+    for name in ["as-published", "words.key", "kept here"] {
+        assert!(!expanded.contains(name), "{name}");
+    }
+    assert!(!published.cache_dir.join("implement-epic").exists());
+}
+
 #[tokio::test]
 async fn direct_staging_publication_scrubs_before_creating_the_pending_archive() {
     let harness = Harness::new();

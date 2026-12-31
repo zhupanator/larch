@@ -51,8 +51,11 @@ mod lost_answer_tests {
         ForgeKind, Harness, writes_as_listed,
     };
     use crate::implement_epic_commands::bindings::set_test_var;
-    use larch_core::implement_epic::table::{Step, StepKind};
-    use std::{fs, path::Path};
+    use larch_core::implement_epic::{
+        table::{Step, StepKind},
+        withheld_words::{ANOMALY, marks_in},
+    };
+    use std::{collections::BTreeSet, fs, path::Path};
 
     /// The run of `scenario` on `kind`, which loses `at_least` so many answers.
     fn loses_nothing_else(
@@ -116,6 +119,8 @@ mod lost_answer_tests {
             let harness = Harness::new(kind);
             let n = names(kind);
             harness.world.forge.add_project(n.lib);
+            // Whoever reads the filed issues can read the project of the step.
+            harness.world.forge.add_project(n.app);
             set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", n.lib);
             let issue = harness.child(n.app, 5);
             harness.plan(vec![Step::new("s1", StepKind::Issue, Some(&issue))]);
@@ -138,6 +143,12 @@ mod lost_answer_tests {
             };
             anomaly("it goes on");
             anomaly("it says why");
+            // Who reads a group's epic can't be told, so its words are marks.
+            let marked = kind == ForgeKind::GitLab;
+            if marked {
+                // Told by its mark, one met again is the one filed before.
+                anomaly("it says why");
+            }
             let body = Path::new(&session.run).join("found.md");
             for text in ["The first words.\n", "The second words.\n"] {
                 fs::write(&body, text).expect("body");
@@ -160,12 +171,30 @@ mod lost_answer_tests {
                     ],
                 );
             }
-            let state = harness.world.forge.state();
+            let issues = harness.world.forge.state().issues.clone();
             let titled = |title: &str| {
-                let all = state.issues.values().filter(|it| it.title == title);
+                let all = issues.values().filter(|it| it.title == title);
                 all.collect::<Vec<_>>()
             };
-            assert_eq!(titled("/implement-epic: it stops").len(), 2);
+            let own = titled("/implement-epic: it stops");
+            assert_eq!(own.len(), if marked { 0 } else { 2 });
+            let filed = (issues.values())
+                .filter(|it| it.title.starts_with("/implement-epic: "))
+                .collect::<Vec<_>>();
+            assert_eq!(filed.len(), 2);
+            if marked {
+                let marks: BTreeSet<_> = (filed.iter())
+                    .map(|it| {
+                        let mark = it.title.strip_prefix("/implement-epic: an anomaly ");
+                        let mark = mark.expect("the fixed title");
+                        let id = marks_in(mark).pop_first().expect("a mark");
+                        assert_eq!(mark, format!("[words withheld {id}]"));
+                        assert_eq!(it.body.trim_end(), format!("{mark}\n\n{ANOMALY}"));
+                        mark
+                    })
+                    .collect();
+                assert_eq!(marks.len(), 2, "one for each");
+            }
             let found = titled("A limit");
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].body.trim_end(), "The first words.");

@@ -90,6 +90,17 @@ pub fn is_entry(part: &str) -> bool {
     OwedCheck::parse(part).is_some()
 }
 
+/// An entry that ends in free words, why no result can be had: what stands
+/// before them, and the words.
+#[must_use]
+pub fn unknown_why(part: &str) -> Option<(&str, &str)> {
+    let check = OwedCheck::parse(part)?;
+    let Standing::Unknown(why) = &check.standing else {
+        return None;
+    };
+    Some(part.split_at(part.len() - why.len()))
+}
+
 /// The checks `note` keeps.
 pub fn all(note: &str) -> impl Iterator<Item = OwedCheck> {
     note_parts(note).filter_map(OwedCheck::parse)

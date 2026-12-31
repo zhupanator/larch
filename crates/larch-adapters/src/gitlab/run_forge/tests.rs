@@ -1632,6 +1632,29 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    #[test]
+    fn a_projects_items_are_public_only_when_gitlab_says_so_of_both_kinds() {
+        let (public, open) = (Some("public"), Some("enabled"));
+        for (visibility, issues, requests, expected) in [
+            (public, open, open, true),
+            (public, Some("private"), open, false),
+            (public, open, Some("private"), false),
+            (public, Some("disabled"), open, false),
+            (public, None, open, false),
+            (public, open, None, false),
+            (Some("internal"), open, open, false),
+            (None, open, open, false),
+        ] {
+            let project = serde_json::from_value(serde_json::json!({
+                "id": 1, "path_with_namespace": "g/p", "merge_method": "merge",
+                "visibility": visibility, "repository_access_level": "enabled",
+                "issues_access_level": issues, "merge_requests_access_level": requests,
+            }));
+            let read = public_items(&project.expect("project"));
+            assert_eq!(read, expected, "{visibility:?} {issues:?} {requests:?}");
+        }
+    }
+
     fn approval_answer(
         case: &ApprovalCase,
         request: &larch_test_support::StubRequest,

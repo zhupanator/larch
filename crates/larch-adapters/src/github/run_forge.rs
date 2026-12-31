@@ -574,6 +574,7 @@ pub fn issue_view(value: &Value) -> Issue {
                 labels.iter().map(|label| text(label, "name")).collect()
             }),
         url: text(value, "html_url"),
+        members_only: false,
     }
 }
 
@@ -3653,6 +3654,7 @@ impl GitHubRunForge<'_> {
             clone_url: text(&value, "clone_url"),
             squash,
             public_files: value.get("private").and_then(Value::as_bool) == Some(false),
+            public_items: value.get("private").and_then(Value::as_bool) == Some(false),
         })
     }
 

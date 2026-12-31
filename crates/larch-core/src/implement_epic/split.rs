@@ -391,6 +391,19 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     }
 }
 
+/// Whether `part` of a note is one of the parts that [`split_note`] adds.
+#[must_use]
+pub fn is_entry(part: &str) -> bool {
+    let posted = part
+        .strip_prefix("split: part 1 of the split posted on ")
+        .is_some_and(super::table::is_issue_ref);
+    let names = part.strip_prefix("left: ").unwrap_or(part);
+    posted
+        || names
+            .strip_prefix("parts ")
+            .is_some_and(|list| list.split(',').all(super::is_token))
+}
+
 /// The part steps a note's split names: the list after `; parts ` that
 /// follows `split: part 1 of the split posted on `.
 #[must_use]

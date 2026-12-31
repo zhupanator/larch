@@ -175,6 +175,7 @@ pub mod version;
 pub mod waiting;
 pub mod watch;
 pub mod withheld_paths;
+pub mod withheld_words;
 pub mod work;
 
 /// Read a file that may be absent: an absent file reads as empty.

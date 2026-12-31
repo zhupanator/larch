@@ -146,6 +146,8 @@ pub struct PublicationResult {
     pub cache_dir: PathBuf,
     pub remote_status: RemotePublicationStatus,
     pub cache_status: CachePublicationStatus,
+    /// The secrets that making the archive found, after any scrub before it.
+    pub scrub_violations: u64,
 }
 
 /// Whether immutable remote publication created or verified an object.
@@ -753,15 +755,10 @@ pub async fn finish(
     .err()
     .map(|error| error.to_string());
     let (scrubbed, files_scrubbed) = scrub_tree(&started.context.run_dir, Unreadable::Skip)?;
-    let secret_scrub_violations = request
-        .pre_scrub_violations
-        .checked_add(scrubbed)
-        .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+    let secret_scrub_violations = add_violations(request.pre_scrub_violations, scrubbed)?;
     if started.resolution.mode() == RunLogStorageMode::Disabled {
         let (kept, late) = keep_local_run(request.homes, &started)?;
-        let secret_scrub_violations = secret_scrub_violations
-            .checked_add(late)
-            .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+        let secret_scrub_violations = add_violations(secret_scrub_violations, late)?;
         return Ok(TerminalResult {
             outcome: request.outcome,
             resolution: started.resolution,
@@ -778,6 +775,8 @@ pub async fn finish(
         .ok_or_else(|| LifecycleError::new("enabled lifecycle storage is missing"))?;
     let store = store.ok_or_else(|| LifecycleError::new("enabled object store is missing"))?;
     let publication = publish(request.homes, storage, &started.context, store).await?;
+    let secret_scrub_violations =
+        add_violations(secret_scrub_violations, publication.scrub_violations)?;
     if let Some(parent) = started.context_file.parent() {
         let _ = fs::remove_dir_all(parent);
     }
@@ -935,9 +934,7 @@ pub fn prepare_run_for_publication<S: BuildHasher>(
         .err()
         .map(|error| error.to_string());
     let (scrubbed, files_scrubbed) = scrub_tree(&run_dir, Unreadable::Skip)?;
-    let secret_scrub_violations = pre_scrub_violations
-        .checked_add(scrubbed)
-        .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+    let secret_scrub_violations = add_violations(pre_scrub_violations, scrubbed)?;
     Ok(PreparedPublication {
         run_dir,
         secret_scrub_violations,
@@ -1805,6 +1802,12 @@ fn read_to_scrub(
     Ok((!is_left).then_some((text, result, metadata)))
 }
 
+fn add_violations(found: u64, more: u64) -> Result<u64, LifecycleError> {
+    found
+        .checked_add(more)
+        .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))
+}
+
 fn scrub_tree(root: &Path, unreadable: Unreadable) -> Result<(u64, u64), LifecycleError> {
     let mut violations = 0_u64;
     let mut files_scrubbed = 0_u64;
@@ -1825,9 +1828,7 @@ fn scrub_tree(root: &Path, unreadable: Unreadable) -> Result<(u64, u64), Lifecyc
         };
         let discovered = u64::try_from(result.findings().values().sum::<usize>())
             .map_err(|_| LifecycleError::new("secret scrub violation count overflowed"))?;
-        violations = violations
-            .checked_add(discovered)
-            .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+        violations = add_violations(violations, discovered)?;
         if result.text() != original {
             let verified = redact(result.text());
             if !verified.findings().is_empty() || verified.text() != result.text() {
@@ -1872,8 +1873,9 @@ pub async fn publish_run(
     );
     let _lock = PublicationLock::acquire(&paths.lock_file)?;
     let retrying_pending = existing_safe_directory(&paths.pending_dir)?;
-    let mut pending = if retrying_pending {
-        load_pending(&paths, request.storage, request.skill, request.run_id)?
+    let (mut pending, scrub_violations) = if retrying_pending {
+        let pending = load_pending(&paths, request.storage, request.skill, request.run_id)?;
+        (pending, 0)
     } else {
         let staging = request.staging_root.ok_or_else(|| {
             LifecycleError::new("no durable pending archive exists and --staging-root is required")
@@ -1932,6 +1934,7 @@ pub async fn publish_run(
         cache_dir: paths.cache_dir,
         remote_status,
         cache_status,
+        scrub_violations,
     })
 }
 
@@ -2430,7 +2433,7 @@ fn create_pending(
     skill: &str,
     run_id: &str,
     staging_root: &Path,
-) -> Result<PendingPublication, LifecycleError> {
+) -> Result<(PendingPublication, u64), LifecycleError> {
     let parent = paths
         .pending_dir
         .parent()
@@ -2444,9 +2447,17 @@ fn create_pending(
     ));
     let temporary = paths.with_pending_dir(temporary_dir.clone());
     let created = (|| {
-        ensure_safe_directory(&temporary.pending_dir)?;
-        let _ = scrub_run_for_publication(staging_root)?;
-        let archive = create_archive(staging_root, &temporary.pending_archive, skill, run_id)?;
+        create_private_directory(&temporary.pending_dir)?;
+        let (scrubbed, _) = scrub_run_for_publication(staging_root)?;
+        // A process that outlived the run can still write to the staging tree,
+        // so what is archived is a copy, and the copy is what gets checked.
+        let copy = temporary.pending_dir.join("staging");
+        create_private_directory(&copy)?;
+        copy_tree(staging_root, &copy)?;
+        let (late, _) = scrub_tree(&copy, Unreadable::Refuse)?;
+        let violations = add_violations(scrubbed, late)?;
+        let archive = create_archive(&copy, &temporary.pending_archive, skill, run_id)?;
+        remove_tree_strict(&copy)?;
         let pending = PendingPublication {
             archive_sha256: archive.archive_sha256,
             archive_size: archive.archive_size,
@@ -2464,7 +2475,7 @@ fn create_pending(
         write_pending(&temporary, &pending)?;
         fs::rename(&temporary.pending_dir, &paths.pending_dir).map_err(io_error)?;
         sync_directory(parent)?;
-        load_pending(paths, storage, skill, run_id)
+        Ok((load_pending(paths, storage, skill, run_id)?, violations))
     })();
     if temporary_dir.exists() {
         let _ = fs::remove_dir_all(temporary_dir);

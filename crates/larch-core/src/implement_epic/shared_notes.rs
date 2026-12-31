@@ -16,8 +16,10 @@
 //! old text stays as `<name>@<n>` for the finished steps that name it.
 
 use super::lift::{note_parts, note_without, with_note};
-use super::table::{StateTable, Step, one_line};
-use super::{already_done, elsewhere, is_token, owed_check, unreviewed::Accepted};
+use super::table::{StateTable, Step, StepKind, one_line};
+use super::{
+    already_done, elsewhere, is_token, owed_check, unreviewed::Accepted, withheld_words::marks_in,
+};
 use crate::redact_issue_description_outbound;
 use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
@@ -321,11 +323,70 @@ impl StateTable {
     }
 }
 
+/// `table` with `change` made in the words of the notes of each step that `own`
+/// names, and of each shared note that isn't only other steps'.
+///
+/// A row goes on naming its shared notes.
+#[must_use]
+pub fn reworded(
+    table: &StateTable,
+    own: impl Fn(&str) -> bool,
+    change: impl Fn(&str) -> String,
+) -> StateTable {
+    let mut copy = table.clone();
+    let mut others = BTreeSet::new();
+    let mut owns = BTreeSet::new();
+    let mut cells = Vec::new();
+    for step in &table.steps {
+        let cell = table.shared.cell(step);
+        let is_own = own(&step.name);
+        let pieces = cell.split(MARK).enumerate().map(|(index, piece)| {
+            if index % 2 == 1 && is_name(piece) {
+                let names = if is_own { &mut owns } else { &mut others };
+                names.insert(piece.to_owned());
+                piece.to_owned()
+            } else if is_own {
+                change(piece)
+            } else {
+                piece.to_owned()
+            }
+        });
+        cells.push(pieces.collect::<Vec<_>>().join(&MARK.to_string()));
+    }
+    for line in &mut copy.shared.lines {
+        if others.contains(line.name()) && !owns.contains(line.name()) {
+            continue;
+        }
+        match line {
+            Line::Whole { text, .. } => *text = change(text),
+            Line::Broken { name, line } => {
+                let text = line.splitn(4, '\t').nth(3).unwrap_or_default();
+                *line = format!("{WORD}\t{name}\t-\t{}", change(text));
+            }
+        }
+    }
+    let shared = copy.shared.clone();
+    for (step, cell) in copy.steps.iter_mut().zip(cells) {
+        shared.open(step, cell);
+    }
+    copy
+}
+
 /// Refuse to go on with a step whose note can't be made whole.
 ///
 /// # Errors
 /// Says why it is held.
 pub fn whole(step: &Step) -> Result<(), String> {
+    if step.kind == StepKind::Skill
+        && step
+            .skill_note()
+            .is_some_and(|note| !marks_in(note).is_empty())
+    {
+        return Err(format!(
+            "`{}` is held, since this machine lacks its skill's name and arguments: set its note to `skill: <name> [<args>]`",
+            step.name
+        ));
+    }
     step.note_fault.as_ref().map_or(Ok(()), |why| {
         Err(format!(
             "`{}` is held, since its note can't be made whole: {why}",

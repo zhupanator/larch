@@ -53,6 +53,16 @@ pub fn noted(note: &str, findings: &[Reference]) -> String {
     with_note(note, &format!("{ENTRY}{}", names(findings)))
 }
 
+/// Whether `part` of a note is one of [`noted`], and nothing else.
+#[must_use]
+pub fn is_entry(part: &str) -> bool {
+    part.strip_prefix(ENTRY).is_some_and(|names| {
+        names
+            .split(' ')
+            .all(|name| format!("o/r {name}").parse::<Reference>().is_ok())
+    })
+}
+
 /// The findings that `step` repairs.
 #[must_use]
 pub fn repaired_by(step: &Step) -> Vec<Reference> {

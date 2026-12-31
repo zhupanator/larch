@@ -147,15 +147,15 @@ impl<'a> Work<'a> {
             return Err("only a review of protocol 3 has repair children".to_owned());
         }
         let place = reviewed.place;
-        let Unit::Epic { cycle } = place.unit else {
-            return Err(format!("{place} is no round of an epic's review"));
+        let name = match place.unit {
+            Unit::Epic { cycle } => format!("C{cycle}-R{}", place.round),
+            Unit::Repairs { cycle, .. } => format!("C{cycle}-V"),
+            _ => return Err(format!("{place} is no round of an epic's review")),
         };
         if place.subject != run.epic() {
             return Err(format!("the findings are of {place}"));
         }
-        let dir = run
-            .path("repairs")
-            .join(format!("C{cycle}-R{}", place.round));
+        let dir = run.path("repairs").join(name);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Self {
             forge,

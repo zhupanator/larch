@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(passed, ("c0".to_owned(), 5, Vec::new()));
         // A pipeline says it by whether the job may fail.
         for (required, failed) in [(true, 1), (false, 0)] {
-            let read = DefaultCi {
+            let pipeline = DefaultCi {
                 status: if required { "failed" } else { "success" }.to_owned(),
                 checks: vec![
                     Check {
@@ -314,7 +314,7 @@ mod tests {
                 ],
                 ..DefaultCi::default()
             };
-            assert_eq!(known(state(&[&of_pipeline(read)])).2.len(), failed);
+            assert_eq!(known(state(&[&of_pipeline(pipeline)])).2.len(), failed);
         }
     }
 

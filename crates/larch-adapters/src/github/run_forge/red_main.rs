@@ -728,8 +728,7 @@ mod tests {
                 "checkRuns": {"nodes": rows, "pageInfo": {"hasNextPage": false}}});
             ("POST", "/graphql", 200, json!({"data": {"nodes": [suite]}}))
         };
-        let (kite, actions) = ((77, "kite"), (15_368, "github-actions"));
-        let bad = json!("FAILURE");
+        let (kite, actions, bad) = ((77, "kite"), (15_368, "github-actions"), json!("FAILURE"));
         for (commits, more, failed) in [
             (
                 vec![commit(

@@ -99,7 +99,7 @@ mod red_epic_tests {
                         job.required = required;
                         job
                     };
-                    let read = DefaultCi {
+                    let pipeline = DefaultCi {
                         status: if red { "failed" } else { "success" }.to_owned(),
                         checks: vec![
                             job(NAMES[0], false, true),
@@ -109,7 +109,7 @@ mod red_epic_tests {
                         ],
                         ..DefaultCi::default()
                     };
-                    own.pipelines.insert(0, (sha, of_pipeline(read)));
+                    own.pipelines.insert(0, (sha, of_pipeline(pipeline)));
                     return;
                 }
                 for (at, name) in (0..).zip(NAMES) {

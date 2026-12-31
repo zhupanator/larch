@@ -7,7 +7,7 @@ mod audit_epic_run_figures_owners_tests {
     use super::super::{
         figures_cost_tests::audit_epic_run_figures_cost_tests::{craft, rows, section, values},
         figures_tests::audit_epic_run_figures_tests::{
-            TWO_SESSIONS, args, cells, of_sessions, printed, world,
+            TWO_SESSIONS, args, cells, of_sessions, on_each_forge, printed, world,
         },
         read_tests::audit_epic_run_read_tests::World,
     };
@@ -36,6 +36,11 @@ mod audit_epic_run_figures_owners_tests {
     /// agent starts with `old` has no opening and no bands.
     fn crafted(owners: &[Own<'_>], lines: &[Logged<'_>]) -> World {
         let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        craft_owners(&world, owners, lines);
+        world
+    }
+
+    fn craft_owners(world: &World, owners: &[Own<'_>], lines: &[Logged<'_>]) {
         let times: Vec<[String; 2]> = owners
             .iter()
             .map(|(.., first, last)| [first, last].map(|time| at(time)))
@@ -63,15 +68,14 @@ mod audit_epic_run_figures_owners_tests {
             })
             .collect();
         let table: Vec<&[(&str, &str)]> = table.iter().map(Vec::as_slice).collect();
-        craft(&world, &table);
+        craft(world, &table);
         let lines: Vec<String> = lines
             .iter()
             .map(|(session, time, phase, text)| {
                 format!("{session}\ts1\t{}\t{phase}\t{text}", at(time))
             })
             .collect();
-        put(&world, "timeline.tsv", &lines);
-        world
+        put(world, "timeline.tsv", &lines);
     }
 
     fn at(time: &str) -> String {
@@ -437,6 +441,93 @@ mod audit_epic_run_figures_owners_tests {
         );
         // The predecessor's own reason isn't the successor's.
         assert_eq!(why(&world, "b"), "unknown: no line");
+    }
+
+    /// The step's first owner, which a later session woke once its successor
+    /// had begun: one owner with a row in each session, and no successor.
+    #[test]
+    fn a_woken_owner_is_one_owner_of_the_session_that_started_it() {
+        on_each_forge(TWO_SESSIONS, |world| {
+            craft_owners(
+                world,
+                &[
+                    (FIRST, "a", "s1 own", "08:00", "09:00"),
+                    (FIRST, "b", "s1 own 2", "09:30", "10:00"),
+                    (SECOND, "a.7", "s1 own", "11:00", "12:00"),
+                    (SECOND, "b.40", "s1 own 2", "12:00", "13:00"),
+                ],
+                &[
+                    (FIRST, "09:29", "note", "own 2: stale"),
+                    (SECOND, "11:10", "note", "context go-on 90000 7: s1 own"),
+                ],
+            );
+            let owner = |session: &str, agent: &str, own: &str, rest: &str| {
+                format!("{session}\t{agent}\ts1\t{own}\t{rest}")
+            };
+            let filled = "yes\tlarch\timplement-epic log\t1\t100\t200";
+            put(
+                world,
+                "owner-contexts.tsv",
+                &[
+                    owner(FIRST, "a", "s1 own", filled),
+                    owner(FIRST, "b", "s1 own 2", filled),
+                    owner(SECOND, "a.7", "s1 own", filled),
+                    owner(SECOND, "b.40", "s1 own 2", "no\t-\t-\t-\t-\t-"),
+                ],
+            );
+            let work = |session: &str, agent: &str, own: &str, opening: u32| {
+                let counts = format!("yes\tengineering\t{opening}\t9\t8\t7\t-\t-\t-\t-\t-\t-");
+                format!("{session}\t{agent}\ts1\town\t{own}\t{counts}")
+            };
+            put(
+                world,
+                "agent-work.tsv",
+                &[
+                    work(FIRST, "a", "s1 own", 1000),
+                    work(FIRST, "b", "s1 own 2", 3000),
+                    work(SECOND, "a.7", "s1 own", 90_000),
+                    work(SECOND, "b.40", "s1 own 2", 90_000),
+                ],
+            );
+            let shown = figures(world);
+            assert!(shown.contains("It is still one owner"));
+            // What the successor did for the later session is its cost too.
+            let shared = section(&shown, SHARED);
+            assert!(
+                shared.contains(
+                    "| s1 | 2 | 2nd | `b` | 2026-01-06T09:30:00Z | stall | 3.00 | \
+                     `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`"
+                ),
+                "{shared}"
+            );
+            assert!(shared.contains("2 owners, 1 steps, 1 successors: 1 stall (3.00)."));
+            assert_eq!(rows(world, START).len(), 1, "{shown}");
+            let sources = section(&shown, BY_SOURCE);
+            assert!(
+                sources.contains("1 of 2 owners' transcripts read"),
+                "{sources}"
+            );
+            assert!(
+                sources.contains("| larch | `implement-epic log` | 2 | 3 | 300 | 100.0% | 600 |"),
+                "{sources}"
+            );
+            // A part a later session woke opens with no first request.
+            let kinds = [
+                "| first owner, engineering | 1 | 1 | 3.00 | 1000 | 18 | 16 | 14 |",
+                "| successor, engineering | 1 | 1 | 3.00 | 3000 | 18 | 16 | 14 |",
+            ];
+            starts(&shown, WORK[0], &kinds);
+
+            // The later session started no owner, and its own kinds are the same.
+            let later = printed(&of_sessions(world, SECOND));
+            assert!(section(&later, START).contains("None: no step had a successor."));
+            assert!(!section(&later, SHARED).contains("| s1 |"), "{later}");
+            let kinds = [
+                "| first owner, engineering | 1 | 1 | 1.50 | - | 9 | 8 | 7 |",
+                "| successor, engineering | 1 | 1 | 1.50 | - | 9 | 8 | 7 |",
+            ];
+            starts(&later, WORK[0], &kinds);
+        });
     }
 
     #[test]

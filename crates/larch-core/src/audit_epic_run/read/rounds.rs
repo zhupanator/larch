@@ -2,12 +2,14 @@
 
 use crate::implement_epic::{
     forge::Comment,
+    protocol::has_named_records,
     rounds::{IdComment, MarkedComment, parse_comment, restore, select_by},
 };
 use std::collections::BTreeMap;
 
-/// The protocol a step ran under: 2 when a protocol-2 session logged it, else
-/// 1 when a version-58 session did, else the state block's.
+/// The protocol a step ran under: 2 when a session that records as protocol 2
+/// and 3 do logged it, else 1 when a version-58 session did, else the state
+/// block's.
 ///
 /// `sessions` and `timeline` are `sessions.tsv` and `timeline.tsv`.
 #[must_use]
@@ -49,11 +51,11 @@ pub struct Chosen {
 /// PR's first.
 ///
 /// A protocol-1 step takes the latest of each name by an account with write
-/// access; a protocol-2 step takes, by `/implement-epic`'s own rule for each
+/// access; a later step takes, by `/implement-epic`'s own rule for each
 /// file, only what one of the run's `accounts` posted.
 #[must_use]
 pub fn choose(step: &str, protocol: u8, comments: Vec<Comment>, accounts: &[&str]) -> Chosen {
-    if protocol != 2 {
+    if !has_named_records(protocol) {
         return choose_latest(step, comments);
     }
     let comments: Vec<IdComment> = comments.into_iter().map(IdComment::from).collect();

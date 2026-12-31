@@ -185,6 +185,14 @@ pub const PHASE: &str = "Phase: ";
 const OUTSTANDING: &str = "Outstanding: ";
 const RUN: &str = "Run: ";
 
+/// Whether `line` begins as one that [`Progress::render`] writes.
+#[must_use]
+pub fn is_progress_line(line: &str) -> bool {
+    [PHASE, OUTSTANDING, RUN]
+        .iter()
+        .any(|key| line.starts_with(key))
+}
+
 /// Whether `text` is one word that a list on one line can hold.
 fn is_reference(text: &str) -> bool {
     !text.is_empty()

@@ -1484,6 +1484,8 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         let ninth = state_text().replace("Protocol: 2", "Protocol: 9");
         let first = state_text().replace("Protocol: 2", "Protocol: 1");
         let both = state_text().replace("Protocol: 2\n", "Protocol: 2\nProtocol: 9\n");
+        let mixed = state_text().replace("Protocol: 2\n", "Protocol: 2\nProtocol: 3\n");
+        let bare = state_text().replace("Protocol: 2", "Protocol: 3");
         let late = state_text()
             .replace("Protocol: 2\n", "")
             .replace("58.1.0.\n", "58.1.0.\nProtocol: 2\n");
@@ -1493,6 +1495,8 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 (body(&ninth), "steps ?", "protocol 9"),
                 (body(&first), "steps ?", "protocol 1"),
                 (body(&both), "steps ?", "protocol 9"),
+                (body(&mixed), "steps ?", "protocol 2 and protocol 3"),
+                (body(&bare), "steps ?", "has no `Phase:` line"),
                 (body(&late), "steps 2", "session\tblock"),
                 (
                     body(&state_text()).replace("<!-- implement-epic:state:end -->\n", ""),
@@ -1517,6 +1521,53 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     assert_eq!(world.has(name), steps == "steps 2", "{why}: {name}");
                 }
             }
+        });
+    }
+
+    /// The state as a run of protocol 3 writes it: the same tables, with the
+    /// epic's phase before them and its landings after them.
+    #[test]
+    fn a_protocol_three_epics_state_is_read_as_its_writer_wrote_it() {
+        on_each_forge(&body(&state_text()), |world| {
+            let tables = ["state.tsv", "waiting.tsv", "found.tsv", "moved.tsv"];
+            world.read();
+            let two = tables.map(|name| world.file(name));
+
+            let head = "Written by larch 58.1.0.\n\n";
+            let phase = "Phase: grand-review cycle 1 round 2\n\
+                 Outstanding: acme/app#3, acme/app#7\nRun: 20260102T030405Z-9f3a on a-machine\n\n";
+            let sha = "1".repeat(40);
+            let landed = format!(
+                "\n```targets.tsv\nproject\tbranch\tstart\tby\tseen\n\
+                 acme/app\tmain\t{sha}\tthe first run\t{sha}\n```\n\n\
+                 ```landed.tsv\npr\tstep\tbranch\thow\treviewed\thead\tbefore\tlast\tsure\twithin\tidentity\tundo\tpaths\ttext\tleft\n```\n\n\
+                 ```later.tsv\nproject\tbranch\tcommit\trelation\tpr\tidentity\n```\n"
+            );
+            let three = state_text()
+                .replace("Protocol: 2", "Protocol: 3")
+                .replace(head, &format!("{head}{phase}"));
+            world.set_body(&body(&format!("{three}{landed}")));
+            world.fresh_run();
+            world.lay_out();
+            assert_eq!(tables.map(|name| world.file(name)), two);
+            assert!(!world.file("faults.tsv").contains("\tstate\t"));
+
+            // No session logged the step, so the state says how its files are
+            // read: from every PR, by the run's own accounts.
+            for (at, name) in ["acme/app<pr>4", "acme/app<pr>5"].into_iter().enumerate() {
+                let pr = world.own(name);
+                world.forge.add_change(&pr, name, "aa");
+                let file = format!(
+                    "<!-- implement-epic:s1:findings-{at}.md -->\nA round file.\n\n````text\n## 1. x\n````\n"
+                );
+                world.comment_on(&pr, &format!("10{at}"), "writer", true, &file);
+            }
+            let lines = world.rounds("s1").expect("rounds");
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(
+                lines.iter().all(|line| line.contains("by writer, not")),
+                "{lines:?}"
+            );
         });
     }
 

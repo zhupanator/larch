@@ -18,14 +18,14 @@ use super::{
     timeline::{Line, Timeline, owner_start},
 };
 use crate::{
-    audit_epic_run::read::AGENTS_FILE,
+    audit_epic_run::read::{AGENTS_FILE, transcripts::agent_and_line},
     implement_epic::{
         brief::Role,
         timeline::{Context, Form as _, Start, Text, parse},
         utc_seconds,
     },
 };
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeSet};
 
 /// A figure that only a timeline could tell, in an epic with none.
 const NO_LINES: &str = "?";
@@ -35,6 +35,7 @@ const START: &str = "Successors' start";
 const LIMITED: &str = "Limit successors before the first review";
 const SHARED: &str = "Steps with more than one owner";
 
+const WOKEN: &str = "An owner that another session's agent woke has a row there too, for what it did from then on. It is still one owner, of the session that started it.";
 const CONTEXTS_ARE: &str = "How full each owner was, in tokens: at its first request, at its first `risk` line, where it chooses the panel (its last context reading before that line, with the reading's verdict), and at its last reading. *Its end* is the first word of its last `end` line. - is not recorded, and ? is what a timeline would tell in an epic that has none.";
 const NO_CONTEXT: &str =
     "None: every owner was recorded before its opening context and its logged readings.";
@@ -76,6 +77,9 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     page.text("The owners of the sessions covered, each named as it was started: `<step> own`, and `<step> own <n>` for the step's nth. A successor's predecessor is found whichever session it worked in.");
     let timeline = Timeline::sorted(run);
     let owners = Owners::new(run, &timeline);
+    if owners.covered().any(|owner| !is_from_start(owner.row)) {
+        page.text(WOKEN);
+    }
     owners.contexts(page);
     owners.start(page);
     owners.limited(page);
@@ -159,6 +163,30 @@ impl<'a> Why<'a> {
     }
 }
 
+/// The agent a cost row or a transcript's is of, whichever session's row it is.
+/// A version-58 row has no id, so its session and description tell it.
+fn agent_of(row: &Row) -> [&str; 3] {
+    match agent_and_line(cell(row, "agent")).0 {
+        UNKNOWN => [UNKNOWN, cell(row, "session"), cell(row, "description")],
+        agent => [agent, "", ""],
+    }
+}
+
+/// Whether the row tells of its agent from its start, not from where a later
+/// session woke it.
+fn is_from_start(row: &Row) -> bool {
+    agent_and_line(cell(row, "agent")).1 == 0
+}
+
+/// How many agents `rows` are of.
+fn agents_in<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usize {
+    rows.into_iter()
+        .map(agent_of)
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+/// One cost row of an owner.
 struct Owner<'a> {
     row: &'a Row,
     step: &'a str,
@@ -187,10 +215,8 @@ impl<'a> Owner<'a> {
 
     /// Whether `other` is a row of the same agent. A version-58 row has no id.
     fn is(&self, other: &Self) -> bool {
-        let agent = cell(self.row, "agent");
-        agent != UNKNOWN
-            && agent == cell(other.row, "agent")
-            && cell(self.row, "session") == cell(other.row, "session")
+        let agent = agent_of(self.row);
+        agent[0] != UNKNOWN && agent == agent_of(other.row)
     }
 
     /// Whether `line`, a start of an owner `number`, is this owner's. A later
@@ -239,18 +265,47 @@ impl<'a> Owners<'a> {
         self.all.iter().filter(|owner| self.is_covered(owner))
     }
 
-    /// The covered owners that had a predecessor, each once, with it: the
-    /// step's owner that started last before it.
+    /// The row of `owner`'s start, when that is recorded.
+    fn start_of<'o>(&'o self, owner: &'o Owner<'a>) -> Option<&'o Owner<'a>> {
+        if is_from_start(owner.row) {
+            return Some(owner);
+        }
+        let mut starts = self.all.iter().filter(|other| is_from_start(other.row));
+        starts.find(|other| other.is(owner))
+    }
+
+    /// The step's owner that started last before `owner` did.
+    fn predecessor(&self, owner: &Owner<'_>) -> Option<&Owner<'a>> {
+        self.all
+            .iter()
+            .filter(|other| other.step == owner.step && !other.is(owner))
+            .filter(|other| is_from_start(other.row))
+            .filter(|other| other.first.is_some() && other.first < owner.first)
+            .max_by_key(|other| other.first)
+    }
+
+    /// The covered cost rows of the agent of `owner`, each once.
+    fn rows_of(&self, owner: &Owner<'a>) -> Vec<&'a Row> {
+        let mut rows = vec![owner.row];
+        for other in self.covered().filter(|other| other.is(owner)) {
+            let same = |row: &&Row| {
+                ["session", "agent"]
+                    .iter()
+                    .all(|column| cell(row, column) == cell(other.row, column))
+            };
+            if !rows.iter().any(same) {
+                rows.push(other.row);
+            }
+        }
+        rows
+    }
+
+    /// The owners that a covered session started and that had a predecessor,
+    /// each once, with it.
     fn successors(&self) -> Vec<(&Owner<'a>, &Owner<'a>)> {
         let mut successors: Vec<(&Owner<'a>, &Owner<'a>)> = Vec::new();
-        for owner in self.covered() {
-            let before = self
-                .all
-                .iter()
-                .filter(|other| other.step == owner.step && !other.is(owner))
-                .filter(|other| other.first.is_some() && other.first < owner.first)
-                .max_by_key(|other| other.first);
-            if let Some(before) = before
+        for owner in self.covered().filter(|owner| is_from_start(owner.row)) {
+            if let Some(before) = self.predecessor(owner)
                 && !successors.iter().any(|(seen, _)| seen.is(owner))
             {
                 successors.push((owner, before));
@@ -284,10 +339,10 @@ impl<'a> Owners<'a> {
         lines.get(start..end).unwrap_or_default()
     }
 
-    /// The costs comment that recorded `owner`, and the timeline comments
-    /// that hold the lines of `read`.
-    fn evidence(&self, owner: &Owner<'_>, read: &[&Line]) -> Vec<String> {
-        let mut ids = evidence(self.run, &[owner.row]);
+    /// The costs comments that recorded an owner's `rows`, and the timeline
+    /// comments that hold the lines of `read`.
+    fn evidence(&self, rows: &[&Row], read: &[&Line]) -> Vec<String> {
+        let mut ids = evidence(self.run, rows);
         let sessions = read.iter().map(|line| line.session.as_str()).collect();
         ids.extend(timeline_ids(self.run, &sessions));
         ids
@@ -343,7 +398,7 @@ impl<'a> Owners<'a> {
                 .collect();
             table.push(TableRow {
                 cells,
-                evidence: self.evidence(owner, &read),
+                evidence: self.evidence(&[owner.row], &read),
             });
         }
         if table.is_empty() {
@@ -443,7 +498,7 @@ impl<'a> Owners<'a> {
             .collect();
         TableRow {
             cells,
-            evidence: self.evidence(owner, &read),
+            evidence: self.evidence(&[owner.row], &read),
         }
     }
 
@@ -497,7 +552,7 @@ impl<'a> Owners<'a> {
             cells.push(Cell::text(known(note, |note| note.text.clone())));
             table.push(TableRow {
                 cells,
-                evidence: self.evidence(owner, &read),
+                evidence: self.evidence(&[owner.row], &read),
             });
         }
         if table.is_empty() && unknown.is_empty() {
@@ -603,10 +658,11 @@ impl<'a> Owners<'a> {
         };
         let mut table = Vec::new();
         let (mut steps, mut owners) = (0, 0);
-        let mut started: Vec<(&Row, Why<'_>)> = Vec::new();
+        let mut started: Vec<(Vec<&Row>, Why<'_>)> = Vec::new();
         for step in state.iter().map(|row| cell(row, "step")) {
             let mut of_step: Vec<&Owner<'_>> = Vec::new();
-            for owner in self.all.iter().filter(|owner| owner.step == step) {
+            let starts = self.all.iter().filter(|owner| is_from_start(owner.row));
+            for owner in starts.filter(|owner| owner.step == step) {
                 if !of_step.iter().any(|seen| seen.is(owner)) {
                     of_step.push(owner);
                 }
@@ -619,6 +675,7 @@ impl<'a> Owners<'a> {
                     continue;
                 }
                 let why = self.why(of_step[place - 1], owner, of_step.get(place + 1).copied());
+                let rows = self.rows_of(owner);
                 table.push(TableRow {
                     cells: vec![
                         Cell::text(step),
@@ -627,11 +684,11 @@ impl<'a> Owners<'a> {
                         Cell::code(cell(owner.row, "agent")),
                         Cell::text(known(owner.first, utc_seconds)),
                         Cell::text(why.shown()),
-                        Cell::text(paid(&[owner.row])),
+                        Cell::text(paid(&rows)),
                     ],
-                    evidence: self.evidence(owner, &why.read),
+                    evidence: self.evidence(&rows, &why.read),
                 });
-                started.push((owner.row, why));
+                started.push((rows, why));
             }
             if table.len() > shown {
                 steps += 1;
@@ -658,9 +715,9 @@ fn summary(
     run: &Run,
     page: &mut Page<'_>,
     [owners, steps]: [usize; 2],
-    started: &[(&Row, Why<'_>)],
+    started: &[(Vec<&Row>, Why<'_>)],
 ) {
-    let every: Vec<&Row> = started.iter().map(|(row, _)| *row).collect();
+    let every: Vec<&Row> = started.iter().flat_map(|(rows, _)| rows).copied().collect();
     let rests = evidence(run, &every);
     for (column, count) in [
         ("Owners", owners),
@@ -671,16 +728,18 @@ fn summary(
     }
     let mut kinds = Vec::new();
     for kind in KINDS {
-        let (rows, whys): (Vec<&Row>, Vec<&Why<'_>>) = started
+        let (rows, whys): (Vec<&Vec<&Row>>, Vec<&Why<'_>>) = started
             .iter()
             .filter(|(_, why)| why.kind == kind)
-            .map(|(row, why)| (*row, why))
+            .map(|(rows, why)| (rows, why))
             .unzip();
         if rows.is_empty() {
             continue;
         }
+        let successors = rows.len();
+        let rows: Vec<&Row> = rows.into_iter().flatten().copied().collect();
         let dollars = paid(&rows);
-        kinds.push(format!("{} {kind} ({dollars})", rows.len()));
+        kinds.push(format!("{successors} {kind} ({dollars})"));
         let mut rests = evidence(run, &rows);
         let sessions = whys
             .iter()
@@ -688,7 +747,7 @@ fn summary(
             .map(|line| line.session.as_str())
             .collect();
         rests.extend(timeline_ids(run, &sessions));
-        page.summary(kind, &rows.len().to_string(), &rests);
+        page.summary(kind, &successors.to_string(), &rests);
         page.summary(&format!("{kind}, dollars"), &dollars, &rests);
     }
     page.text(&format!(

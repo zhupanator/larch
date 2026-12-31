@@ -10,7 +10,7 @@ use super::{
         page::{Cell, Page, TableRow},
         run::{Row, Run, cell},
     },
-    Owners, columns, most_first,
+    Owners, agents_in, columns, is_from_start, most_first,
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, transcripts::work::UNREAD},
@@ -89,18 +89,19 @@ fn same(a: &Row, b: &Row) -> bool {
 
 /// Whether an owner was its step's first, by the first requests of the step's
 /// owners in every session: each session may count them from the start again.
-fn place(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> &'static str {
-    if successors.iter().any(|owner| same(owner, row)) {
+fn place(owners: &Owners<'_>, row: &Row) -> &'static str {
+    let own = owners.all.iter().find(|owner| same(owner.row, row));
+    let own = own.and_then(|own| owners.start_of(own));
+    if own.is_some_and(|own| owners.predecessor(own).is_some()) {
         return "successor";
     }
-    let own = owners.all.iter().find(|owner| same(owner.row, row));
     let is_told = own.is_some_and(|own| {
         own.first.is_some()
             && owners
                 .all
                 .iter()
                 .filter(|other| other.step == own.step)
-                .all(|other| other.first.is_some())
+                .all(|other| other.first.is_some() && owners.start_of(other).is_some())
     });
     if is_told {
         "first owner"
@@ -110,7 +111,7 @@ fn place(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> &'static str {
 }
 
 /// The kind of an agent.
-fn kind(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> String {
+fn kind(owners: &Owners<'_>, row: &Row) -> String {
     if role(row) == "fixer" {
         return "fixer".to_owned();
     }
@@ -118,7 +119,7 @@ fn kind(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> String {
         known @ ("engineering" | "procedural") => known,
         _ => "work unknown",
     };
-    format!("{}, {work}", place(owners, successors, row))
+    format!("{}, {work}", place(owners, row))
 }
 
 /// `rows` by what `of` tells of each, in its order.
@@ -146,6 +147,15 @@ fn total(rows: &[&Row], column: &str) -> Cell {
 fn average(rows: &[&Row], column: &str) -> Cell {
     let counts: Vec<u64> = rows.iter().filter_map(|row| count(row, column)).collect();
     Cell::text(known(mean(&counts), |mean| format!("{mean:.0}")))
+}
+
+/// The mean context of the agents' first requests: a woken agent's later part
+/// opens with none of them.
+fn opening(rows: &[&Row]) -> Cell {
+    let starts: Vec<&Row> = (rows.iter().copied())
+        .filter(|row| is_from_start(row))
+        .collect();
+    average(&starts, "opening")
 }
 
 /// `floor`, as `≥ <floor>` unless it `is_whole`; `-` when nothing is known.
@@ -206,14 +216,12 @@ impl<'a> Group<'a> {
 
     /// How many agents the rows are of.
     fn agents(&self) -> Cell {
-        let agents = grouped(&self.rows, |row| {
-            ["session", "agent", "description"].map(|column| cell(row, column))
-        });
+        let agents = agents_in(self.rows.iter().copied());
         let is_whole = self
             .unread
             .iter()
             .all(|unread| self.rows.iter().any(|row| same(row, unread)));
-        at_least(u64::try_from(agents.len()).ok(), is_whole)
+        at_least(u64::try_from(agents).ok(), is_whole)
     }
 
     fn paid(&self) -> Cell {
@@ -239,14 +247,9 @@ fn share(part: Option<u64>, whole: Option<u64>) -> Cell {
 
 fn by_kind(owners: &Owners<'_>, agents: &[&Row], page: &mut Page<'_>) {
     let run = owners.run;
-    let successors: Vec<&Row> = owners
-        .successors()
-        .into_iter()
-        .map(|(owner, _)| owner.row)
-        .collect();
     let costs = run.rows(AGENTS_FILE);
     let operations = run.rows(OPERATIONS_FILE);
-    let table: Vec<TableRow> = grouped(agents, |row| kind(owners, &successors, row))
+    let table: Vec<TableRow> = grouped(agents, |row| kind(owners, row))
         .into_iter()
         .map(|(kind, rows)| {
             let of = |others: &'_ [Row]| -> Vec<usize> {
@@ -262,6 +265,7 @@ fn by_kind(owners: &Owners<'_>, agents: &[&Row], page: &mut Page<'_>) {
                 .collect();
             let read: Vec<&Row> = rows.iter().copied().filter(|row| is_read(row)).collect();
             let sent = total(&read, "requests");
+            let unread = rows.iter().copied().filter(|row| !is_read(row));
             // An agent that was read and never waited waited 0 times, unless
             // its transcript leaves out a request.
             let or_none = |figure: String, none: &str| {
@@ -274,10 +278,10 @@ fn by_kind(owners: &Owners<'_>, agents: &[&Row], page: &mut Page<'_>) {
             TableRow {
                 cells: vec![
                     Cell::text(kind),
-                    Cell::text(rows.len().to_string()),
-                    Cell::text(read.len().to_string()),
+                    Cell::text(agents_in(rows.iter().copied()).to_string()),
+                    Cell::text((agents_in(rows.iter().copied()) - agents_in(unread)).to_string()),
                     Cell::text(paid(&paid_for)),
-                    average(&read, "opening"),
+                    opening(&read),
                     sent.clone(),
                     total(&read, "calls"),
                     total(&read, "commands"),
@@ -445,8 +449,8 @@ fn assigned(Owners { run, .. }: &Owners<'_>, agents: &[&Row], page: &mut Page<'_
         let mut cells = vec![Cell::text(role)];
         cells.extend(names.map(Cell::text));
         cells.extend([
-            Cell::text(rows.len().to_string()),
-            average(&rows, "opening"),
+            Cell::text(agents_in(rows.iter().copied()).to_string()),
+            opening(&rows),
         ]);
         TableRow {
             cells,

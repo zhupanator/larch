@@ -61,6 +61,7 @@ use larch_core::{
         forge::RunForge,
         is_token,
         lift::create,
+        protocol::has_named_records,
         rounds::{is_round_file_name, parse_comment},
         settings::{Settings, driver_context_setting, prices_setting},
         table::one_line,
@@ -483,7 +484,11 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
         &table(TIMELINE_FILE)?,
         recorded,
     );
-    let read = if protocol == 2 { &prs[..] } else { &prs[..1] };
+    let read = if has_named_records(protocol) {
+        &prs[..]
+    } else {
+        &prs[..1]
+    };
     let comments = with_recorded_forge(&facts, async |forge, _| {
         let mut comments = Vec::new();
         for pr in read {
@@ -491,9 +496,9 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
                 .comments(pr)
                 .await
                 .map_err(|error| format!("{pr}: {error}"))?;
-            // A protocol-2 step's authors are checked against `accounts.tsv`,
+            // A later step's authors are checked against `accounts.tsv`,
             // which holds writers alone.
-            if protocol != 2 {
+            if !has_named_records(protocol) {
                 check_writers(forge, pr, &mut posted, |comment| {
                     parse_comment(step, &comment.body).is_some()
                 })

@@ -43,10 +43,10 @@ use larch_core::{
     },
     review_engine::{
         call::CallId,
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         left::Gaps,
         panel::{Level, Panel, Reviewer, SetupProbe},
-        searching::Material,
+        searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
 };
@@ -374,6 +374,8 @@ impl<'a> Round<'a> {
         let prices = PriceTable::shipped_panel()?;
         Ok(search(
             &Asked {
+                attempts: [ATTEMPTS; 2],
+                begin: None,
                 keeper: &self.keeper(&root),
                 place: &self.place,
                 finders: &self.finders,
@@ -383,6 +385,8 @@ impl<'a> Round<'a> {
                     rules: &rules,
                     rule_lists: "",
                     revisions: &revisions,
+                    holds: A_CLONE,
+                    owes: &[],
                 },
                 panel: &self.panel,
                 runs_on,

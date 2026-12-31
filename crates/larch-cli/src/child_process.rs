@@ -318,10 +318,20 @@ pub fn run_host_utility(
 /// # Errors
 /// Returns the runner's typed failure, including any partial captured output.
 pub fn run_bounded_detailed(request: ProcessRequest) -> Result<ProcessOutput, ProcessError> {
+    run_bounded_in(request, &ShutdownScope::enter())
+}
+
+/// Run one bounded child that the holder of `scope` can end too.
+///
+/// # Errors
+/// Returns the same failures as [`run_bounded_detailed`].
+pub fn run_bounded_in(
+    request: ProcessRequest,
+    scope: &ShutdownScope,
+) -> Result<ProcessOutput, ProcessError> {
     let runtime = LarchRuntime::current_thread()
         .map_err(|error| ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None))?;
     let runner = programs();
-    let scope = ShutdownScope::enter();
     runtime.block_on(runner.run(request, scope.cancellation()))
 }
 

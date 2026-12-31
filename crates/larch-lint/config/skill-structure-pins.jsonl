@@ -64,7 +64,7 @@
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"architectural_acknowledgment:","id":"ported _structure_implement_specialized.py:94 [cfc9f10475]"}
 {"path":"agents/claude-implementer.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:951 [07999a9a9c]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_COMMIT=<sha or empty>","id":"ported _structure_implement_specialized.py:98 [0990ff51c2]"}
-{"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_RESULT=pushed|no-progress|bail","id":"ported _structure_implement_specialized.py:98 [0c938d6a65]"}
+{"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_RESULT=committed|no-progress|bail","id":"ported _structure_implement_specialized.py:98 [0c938d6a65]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_RESULT=complete|needs_qa|bail|no-progress","id":"ported _structure_implement_specialized.py:98 [72ec93e6d1]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_SUMMARY=<one line>","id":"ported _structure_implement_specialized.py:98 [8976b75bd9]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"MODE=step2-plan","id":"ported _structure_implement_specialized.py:98 [bdbf85ef17]"}

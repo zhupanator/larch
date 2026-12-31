@@ -732,6 +732,7 @@ conditional-sources = [
   "skills/implement/references/bootstrap-recovery.md",
   "skills/implement/references/rebase-checkpoint-routing.md",
   "skills/implement/references/checks-repair-loop.md",
+  "skills/implement/references/demanded-checks.md",
   "skills/implement/references/step5-review-branches.md",
   "skills/implement/references/force-mode.md",
   "skills/implement/references/phantom-probe.md",
@@ -776,9 +777,10 @@ closure-max-content-tokens = 35271
 # Issue #7942: remeasurement of the declared conditional sources removes the
 # v3.0.1 transitive-discovery slack and matches v4.0.2 exactly.
 # Issue #10291 adds the shared repair of a red default branch.
-conditional-max-lines = 667
-conditional-max-tokens = 20236
-conditional-max-content-tokens = 20179
+# Issue #10575 adds the list of the checks that a repository demands before a push.
+conditional-max-lines = 687
+conditional-max-tokens = 20913
+conditional-max-content-tokens = 20854
 
 [[lint.prompt-source-budgets]]
 name = "review"

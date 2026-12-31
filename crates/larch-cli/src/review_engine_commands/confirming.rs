@@ -16,7 +16,7 @@ use larch_core::{
         call::{CallId, Duty},
         checks::Demand,
         confirmed::{Confirmed, Demands, LeftToCi, OwnersWord},
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         subject::{Place, Revision},
     },
 };
@@ -172,6 +172,7 @@ pub fn confirm(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Con
                     lost: asked.lost,
                     holds: asked.holds,
                     ledger: asked.ledger,
+                    most: ATTEMPTS,
                     restored: &|of| {
                         let found = restored::<Confirmed>(asked.dir, &of.call)?;
                         other.set(found.as_ref().is_some_and(|it| it.demands != digest));

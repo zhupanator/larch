@@ -389,6 +389,7 @@ new: 1";
                     record: Digest::of("its findings"),
                 }],
                 older: None,
+                carried: std::collections::BTreeSet::new(),
             }],
             known: Vec::new(),
             sorting: Sorting::Ended {

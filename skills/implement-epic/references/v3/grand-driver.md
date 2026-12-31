@@ -48,6 +48,18 @@ The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what 
 
 A refusal names what is missing or doubled. A long file is given as a whole again each time, so correct your own copy.
 
+## The nearest specialist
+
+Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and one specialist each. Say which specialist is nearest to each, by what can go wrong there:
+
+- `requirements`: wrong results on valid input, or behavior that contradicts the texts.
+- `data`: interfaces, inputs, formats, records and environments.
+- `state`: failures, recovery, order, and operations that overlap.
+- `security`: untrusted input, rights and private text.
+- `tests`: tests that can't fail, and implementations that diverge.
+
+Answer with one line for each item and nothing else: `<item>: <focus>`.
+
 ## The findings of several projects
 
 This epic lands in more than one project, and each may be private to its own readers. What is posted in one project may hold nothing of another: no name, path, code or text of it. The defects below are settled. For each, say which projects have to change to remove it, and word the finding for each of them alone.

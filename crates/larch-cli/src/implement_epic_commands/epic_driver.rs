@@ -29,8 +29,9 @@ use super::{
 };
 use crate::{
     review_engine_commands::{
+        discovering::discover,
         driving::Ledger,
-        grand::{Calls, Discovered, Discovering, Held, Question, Review, Stand},
+        grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS},
         sorting::Begin,
     },
@@ -625,7 +626,7 @@ fn called(
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
     with_calls(run, of, (begin, lost), |calls| {
-        review.go_on(calls, &searched, tell)
+        review.go_on(calls, &discover, tell)
     })
 }
 
@@ -685,16 +686,6 @@ fn with_calls<T>(
         };
         act(&calls)
     })?
-}
-
-/// The whole-epic panel: nobody's until #9564.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the panel of #9564 can fail, and this stands in its place"
-)]
-fn searched(_: &Discovering<'_>) -> Result<Discovered, String> {
-    let why = "this larch has no whole-epic panel yet";
-    Ok(Discovered::Held(Held::NotLaunched(why.to_owned())))
 }
 
 // ---- the hand-back -----------------------------------------------------

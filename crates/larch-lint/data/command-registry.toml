@@ -7807,11 +7807,6 @@ kind = "agent"
 rust = ["ci distill-log", "git checkout-ours", "git conflict-files", "git rebase-abort", "git rebase-skip", "git show-stage", "git stage", "push branch", "push rebase"]
 
 [[callers]]
-path = "agents/claude-implementer.md"
-kind = "agent"
-rust = ["push branch"]
-
-[[callers]]
 path = "agents/claude-self-reviewer.md"
 kind = "agent"
 rust = ["review-and-fix write-pre-self-review-snapshot"]

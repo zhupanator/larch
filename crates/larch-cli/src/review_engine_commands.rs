@@ -24,6 +24,9 @@ mod confirming_tests;
 pub mod covering;
 #[cfg(test)]
 mod covering_tests;
+pub mod discovering;
+#[cfg(test)]
+mod discovering_tests;
 pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;

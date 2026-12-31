@@ -116,6 +116,8 @@ pub struct Discovering<'a> {
     pub dir: &'a Path,
     /// The folder of the frozen trees.
     pub trees: &'a Path,
+    /// That of the patch of each landed change.
+    pub changes: &'a Path,
     pub snapshot: &'a Snapshot,
     pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
@@ -530,6 +532,7 @@ impl Review<'_> {
             place: &place,
             dir: &dir,
             trees: &self.cycle().join("trees"),
+            changes: &self.cycle().join("changes"),
             snapshot: self.snapshot,
             id: self.id,
             map,

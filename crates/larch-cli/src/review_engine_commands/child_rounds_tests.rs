@@ -171,6 +171,7 @@ mod review_engine_child_rounds_tests {
                 record: Digest::of("the search"),
             }],
             older: None,
+            carried: std::collections::BTreeSet::new(),
         };
         let group = Group {
             claims: vec![id],

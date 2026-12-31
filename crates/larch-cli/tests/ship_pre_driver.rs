@@ -330,6 +330,9 @@ fn route_exit_preserves_the_full_frozen_classification_table() {
         ),
         (3, "NEEDS_USER_INPUT", "first-fixer-non-health", "ci-fix"),
         (3, "NEEDS_USER_INPUT", "ci-local-unfixable:lint", "ci-fix"),
+        (3, "NEEDS_USER_INPUT", "step6-check", "recheck"),
+        (3, "NEEDS_USER_INPUT", "demanded-list", "demanded-list"),
+        (3, "NEEDS_USER_INPUT", "demanded-check-failed", "demanded-fix"),
         (3, "NEEDS_USER_INPUT", "operator-decision", "operator-bail"),
         (4, "STALLED", "", "stall"),
     ] {
@@ -699,7 +702,12 @@ fn pre_fix_conflict_handoff_precedes_the_closed_pr_skip() {
 
 #[test]
 fn pre_fix_rebases_with_the_fork_aware_remote_pushes_and_increments_state() {
-    for (forked, remote) in [("false", "origin"), ("true", "upstream")] {
+    // Without a pull request the first push is still the driver's.
+    for (forked, remote, number, push) in [
+        ("false", "origin", "12", "push rebase"),
+        ("true", "upstream", "12", "push rebase"),
+        ("false", "origin", "", "push rebase --no-push --keep-on-conflict"),
+    ] {
         let root = repository("");
         let tmpdir = root.path().join("tmp");
         fs::create_dir(&tmpdir).expect("tmpdir");
@@ -708,7 +716,7 @@ fn pre_fix_rebases_with_the_fork_aware_remote_pushes_and_increments_state() {
         fs::write(
             tmpdir.join("ship-pr-state.sh"),
             format!(
-                "PHASE=checks\nBRANCH_NAME=feature/pre-fix\nRUN_ID=run-8\nREPO=owner/repo\nFORKED_TARGET={forked}\nREBASE_COUNT=2\n"
+                "PHASE=checks\nBRANCH_NAME=feature/pre-fix\nRUN_ID=run-8\nREPO=owner/repo\nPR_NUMBER={number}\nFORKED_TARGET={forked}\nREBASE_COUNT=2\n"
             ),
         )
         .expect("state");
@@ -721,7 +729,7 @@ fn pre_fix_rebases_with_the_fork_aware_remote_pushes_and_increments_state() {
         assert_eq!(
             fs::read_to_string(&events).expect("events"),
             format!(
-                "gh resolve-repo\npush rebase --no-push --keep-on-conflict --base-remote {remote} --base-ref main\ngit sync-local-main --base-remote {remote} --base-ref main\npush rebase --base-remote {remote} --base-ref main\n"
+                "gh resolve-repo\npush rebase --no-push --keep-on-conflict --base-remote {remote} --base-ref main\ngit sync-local-main --base-remote {remote} --base-ref main\n{push} --base-remote {remote} --base-ref main\n"
             )
         );
         assert!(
@@ -886,6 +894,43 @@ fn pre_fix_handles_active_rebases_phase14_proof_and_unsafe_conflicts() {
 }
 
 #[test]
+fn pre_fix_leaves_the_push_of_a_reship_to_the_driver_where_a_check_is_demanded() {
+    for (action, checks, is_pushed) in [
+        ("reship", r#"{"rule": "AGENTS.md:1", "words": ["make", "test"]}"#, false),
+        ("reship", "", true),
+        // The repair of a red CI run goes out at once.
+        ("ci-fix", r#"{"rule": "AGENTS.md:1", "words": ["make", "test"]}"#, true),
+    ] {
+        let root = repository("");
+        let tmpdir = root.path().join("tmp");
+        fs::create_dir(&tmpdir).expect("tmpdir");
+        let plugin = install_larch_stub(root.path());
+        for (name, text) in [
+            (
+                "ship-pr-state.sh",
+                "BRANCH_NAME=feature/pre-fix\nRUN_ID=run-8\nREPO=owner/repo\nPR_NUMBER=12\n".to_owned(),
+            ),
+            (
+                ".ship-route-exit-handoff.env",
+                format!("NEXT_ACTION={action}\n"),
+            ),
+            (
+                "demanded.json",
+                format!(r#"{{"read": ["AGENTS.md"], "checks": [{checks}]}}"#),
+            ),
+        ] {
+            fs::write(tmpdir.join(name), text).expect(name);
+        }
+        let output = pre_fix(root.path(), &tmpdir, &plugin);
+        assert!(output.status.success(), "{}", output_text(&output.stderr));
+        let events = fs::read_to_string(root.path().join("events.log")).expect("events");
+        assert_eq!(events.contains("push rebase --base-remote"), is_pushed, "{events}");
+        let flag = tmpdir.join("ship-pr-rrr-after-phase14.flag");
+        assert_eq!(flag.exists(), !is_pushed);
+    }
+}
+
+#[test]
 fn pre_fix_maps_rebase_failures_and_conflicts_without_losing_detail() {
     for (mode, expected_status, expected_action, expected_detail) in [
         ("first-conflict", "conflict", "conflict-fix", ""),
@@ -906,7 +951,7 @@ fn pre_fix_maps_rebase_failures_and_conflicts_without_losing_detail() {
         let plugin = install_larch_stub(root.path());
         fs::write(
             tmpdir.join("ship-pr-state.sh"),
-            "BRANCH_NAME=feature/pre-fix\nRUN_ID=run-8\nREPO=owner/repo\n",
+            "BRANCH_NAME=feature/pre-fix\nRUN_ID=run-8\nREPO=owner/repo\nPR_NUMBER=12\n",
         )
         .expect("state");
 
@@ -1051,6 +1096,27 @@ fn pre_driver_runs_scope_seed_and_oos_before_shipping() {
     );
     assert!(fixture.tmpdir.join("plan-coverage.json").is_file());
     assert!(fixture.tmpdir.join("plan-coverage.env").is_file());
+}
+
+#[test]
+fn pre_driver_asks_once_for_the_demands_of_the_instructions() {
+    let fixture = driver_fixture(Some("## Files to modify\n\n"));
+    fs::write(fixture.repo.join("AGENTS.md"), "Before a push run `make test`.\n").expect("rules");
+    git(&fixture.repo, &["add", "AGENTS.md"]);
+    git(&fixture.repo, &["commit", "-qm", "rules"]);
+
+    let output = pre_driver(&fixture, "success");
+
+    assert_eq!(output.status.code(), Some(3), "{}", output_text(&output.stderr));
+    let said = output_text(&output.stdout);
+    assert!(said.contains("demanded.json is missing\nNEXT_ACTION=demanded-list\n"), "{said}");
+    fs::write(
+        fixture.tmpdir.join("demanded.json"),
+        r#"{"read": ["AGENTS.md"], "checks": []}"#,
+    )
+    .expect("list");
+    let output = pre_driver(&fixture, "success");
+    assert_eq!(output_text(&output.stdout), "NEXT_ACTION=ship\n");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-**Consumer**: `/implement` checks-failure orchestrator at folded Step 3, Step 5 self-review, Step 5 MAV, Step 5 coder-main-agent-required, and Step 6 sites.
+**Consumer**: `/implement` checks-failure orchestrator at folded Step 3, Step 5 self-review, Step 5 MAV, Step 5 coder-main-agent-required, and Step 6 sites, and at Step 8 for `demanded-fix`.
 **Contract**: normative `checks repair-loop` invocation, stdout KV parse-and-branch rules (`NEXT_ACTION`, optional tail and ledger keys), structural main-agent-edit re-entry, and delegated-waterfall stall routing.
 **When to load**: **MANDATORY: READ ENTIRE FILE** before handling `STATUS=fail` at any of those sites; do not invoke `checks repair-loop` or branch on repair outcomes without loading this file first.
 
@@ -95,7 +95,7 @@ Require `CHECKS_FIXER_EVIDENCE_STATUS=ok` and bind `CHECKS_FIXER_EVIDENCE_FILE`.
 
 Spawn `larch:ci-fixer` with only: `REPO_ROOT`, `BRANCH_NAME`, `MODE=checks`, the lint site token, `CHECKS_FIXER_EVIDENCE_FILE`, `$IMPLEMENT_TMPDIR/checks-fixer-rounds.md`, and `CHECKS_FIX_ROUND`. No evidence contents are inlined. Record `MODE=subagent` and `TIER=subagent` using the existing subagent-attribution shape. Parse only the three trailing `FIXER_*` lines.
 
-- `FIXER_RESULT=committed`: require a full `FIXER_COMMIT` SHA, append `FIXER_SUMMARY` to the rounds file, and re-run the section 2-pinned composite launcher.
+- `FIXER_RESULT=committed`: require a full `FIXER_COMMIT` SHA, append `FIXER_SUMMARY` to the rounds file, and re-run the section 2-pinned composite launcher. For the site `step8-demanded` relaunch Step 8 instead.
 - `FIXER_RESULT=no-progress`, `FIXER_RESULT=bail`, or a malformed trailer: use the existing terminal stall path.
 - After a fixer return or death, inspect only `git status --porcelain`. If the tree is dirty, salvage one `CI fix round <N> salvage` commit. In `MODE=checks`, never push the salvage commit. Do not discard fixer work.
 

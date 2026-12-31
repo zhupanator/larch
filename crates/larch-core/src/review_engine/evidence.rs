@@ -10,6 +10,7 @@
 use super::{
     call::{CallId, Duty},
     checked::Checked,
+    examined::{self, Looked},
     panel::{ROLES, Setup},
     record::Record,
     subject::{Assignment, FindingRef, Party, Place, Revision, Unit, WHOLE, distinct, filled},
@@ -184,6 +185,9 @@ pub struct Findings {
     /// The files it says it read completely.
     pub read: Vec<String>,
     pub findings: Vec<Finding>,
+    /// What it says of each thing that it was assigned, for a finder of an epic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examined: Vec<Looked>,
 }
 
 impl AsRef<CallId> for Findings {
@@ -263,6 +267,7 @@ impl Record for Findings {
                 filled(&what, "evidence of its age", older)?;
             }
         }
+        examined::check(&self.examined)?;
         self.no_key_mark()?;
         distinct("a finding", self.findings.iter().map(|one| one.number))
     }

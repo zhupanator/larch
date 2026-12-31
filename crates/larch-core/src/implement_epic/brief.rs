@@ -2417,6 +2417,7 @@ mod tests {
                 "v3/grand-driver.md",
                 "v3/owner.md",
                 "v3/scope-child.md",
+                "v3/scope-epic.md",
                 "v3/session.md",
             ]
             .map(str::to_owned),

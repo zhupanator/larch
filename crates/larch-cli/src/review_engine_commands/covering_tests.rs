@@ -10,7 +10,7 @@ mod review_engine_covering_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Spent, State,
+                ATTEMPTS, Began, Conversation, ConversationId, Launch, Ran, RunsOn, Spent, State,
             },
             panel::{Panel, Reviewer, SHIPPED},
             record::{read, write},
@@ -127,6 +127,7 @@ mod review_engine_covering_tests {
                 dir: self.dir.path(),
                 panel: &self.panel,
                 runs_on: &|one| self.runs_on(one),
+                attempts: [ATTEMPTS; 2],
                 takes_part,
             };
             let covered = cover(call, &with, &mut |id, runs_on| {
@@ -161,6 +162,7 @@ mod review_engine_covering_tests {
                 lost: None,
                 holds: &|_| Ok(true),
                 ledger: ledger(),
+                most: ATTEMPTS,
                 restored: &|_| Ok(None),
             };
             drive(&work, &mut |_, chosen, stage| launch(chosen, stage))

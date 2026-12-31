@@ -431,10 +431,7 @@ impl OctocrabGitHubService {
     /// Headers for the release-asset download client. It adds none of larch's
     /// API headers. Omitting the `application/vnd.github+json` Accept lets a
     /// per-request `application/octet-stream` Accept survive; otherwise the
-    /// asset endpoint returns metadata JSON. Omitting the `user-agent` avoids a
-    /// second `User-Agent` header (Octocrab already sets one): the
-    /// release-assets CDN rejects a duplicate `User-Agent` with HTTP 400
-    /// "invalid header name", though `api.github.com` tolerates it.
+    /// asset endpoint returns metadata JSON. The user agent is Octocrab's own.
     #[must_use]
     pub const fn download_headers() -> [(&'static str, &'static str); 0] {
         []
@@ -853,9 +850,7 @@ mod tests {
         // The asset-download client adds none of larch's API headers. It must
         // not advertise the vnd.github+json Accept (Octocrab appends it to the
         // per-request octet-stream Accept, so the asset endpoint returns
-        // metadata JSON), and it must not add a second user-agent (Octocrab
-        // already sets one; a duplicate User-Agent makes the release-assets CDN
-        // reject the download with HTTP 400 "invalid header name").
+        // metadata JSON).
         assert_eq!(OctocrabGitHubService::download_headers().as_slice(), []);
         // The API client keeps the JSON Accept it needs.
         assert!(

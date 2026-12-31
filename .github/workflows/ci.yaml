@@ -1158,11 +1158,11 @@ jobs:
           test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; red=1; }
           test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; red=1; }
           exit "$red"
-      # The builds of the test programs only warn, so that the tests run all the same.
-      - name: Refuse a lint of rustc
+      # Such a build is made only so that the tests run all the same.
+      - name: Refuse a build that only passed with lints as warnings
         if: ${{ !cancelled() && contains(needs.*.outputs.lints, 'true') }}
         run: |
-          printf '::error::rustc warned of a lint: look for "warning:" in the jobs that compile the test programs\n'
+          printf '::error::rustc refused a lint: see the jobs that compile the test programs or the doctests\n'
           exit 1
       # The two checks below depend on some of the jobs alone. A red one among the others
       # keeps neither from running, and neither keeps the other.

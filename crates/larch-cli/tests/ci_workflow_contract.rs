@@ -992,42 +992,46 @@ fn clippy_runs(
     )
 }
 
-/// The builds of the test programs only warn of a lint, so that the tests run. Clippy
-/// can leave out code by `cfg`, so their warnings make the run red too.
+/// A build that only passed with lints as warnings lets the tests run, and stays red.
 #[test]
-fn a_lint_of_rustc_stays_red() {
+fn a_build_with_a_lint_runs_the_tests_and_stays_red() {
     let action = read(".github/actions/rust-coverage/action.yaml");
-    let (_, look) = action.split_once("          if grep -q ").expect("look");
-    let (look, _) = look.split_once("; then\n").expect("look");
-    let root = tempfile::tempdir().expect("directory");
-    for (log, warned) in [
-        ("warning: ignoring --test-threads because --no-run is specified\n", false),
-        ("warning: `larch-core` (lib) generated 1 warning\n", true),
-        ("warning: `larch-cli` (test \"integration\") generated 12 warnings (3 duplicates)\n", true),
-    ] {
-        fs::write(root.path().join("compile.log"), log).expect("log");
-        let output = isolated("bash", root.path())
-            .args(["-c", &format!("grep -q {look}")])
-            .env("RUNNER_TEMP", root.path())
-            .output()
-            .expect("look");
-        assert_eq!(output.status.success(), warned, "{log}");
-    }
     assert_contains_all(
         &action,
         &[
             "    value: ${{ steps.phases.outputs.lints }}\n",
-            "      id: phases\n",
-            "--no-run 2>&1 | tee \"$RUNNER_TEMP/compile.log\" &&\n",
-            "            printf 'lints=true\\n' >> \"$GITHUB_OUTPUT\"\n",
+            "    - name: Run Rust coverage phases\n      id: phases\n",
+            "          } || { only_warn_of_lints && compile; }; } &&\n",
+            "              { only_warn_of_lints && RUSTDOC=true doctests; }; }\n",
         ],
     );
+    assert_eq!(action.matches("--cap-lints").count(), 1);
+    let (_, function) = action.split_once("        only_warn_of_lints() {\n").expect("function");
+    let (function, _) = function.split_once("\n        }\n").expect("function");
+    let root = tempfile::tempdir().expect("directory");
+    for (may_warn, code) in [("true", 0), ("false", 1)] {
+        let script = format!("f() {{\n{function}\n}}\nf && \"$RUSTC_WORKSPACE_WRAPPER\" echo a");
+        let output = isolated("bash", root.path())
+            .args(["-c", &script])
+            .env("RUNNER_TEMP", root.path())
+            .env("GITHUB_OUTPUT", root.path().join("output"))
+            .env("COVERAGE_LINTS_MAY_WARN", may_warn)
+            .output()
+            .expect("run it");
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        let compiled = said.ends_with("a -Zthreads=8 -Zallow-features= --cap-lints=warn\n");
+        assert_eq!(compiled, code == 0, "{said}");
+    }
+    let output = fs::read_to_string(root.path().join("output")).expect("output");
+    assert_eq!(output, "lints=true\n");
     assert_contains_all(
         &read(".github/workflows/rust-coverage-build.yaml"),
         &[
             "        value: ${{ jobs.build.outputs.lints }}\n",
             "      lints: ${{ steps.coverage.outputs.lints }}\n",
             "      - uses: ./.github/actions/rust-coverage\n        id: coverage\n",
+            "      COVERAGE_LINTS_MAY_WARN: ${{ !inputs.from-nothing }}\n",
         ],
     );
     assert_contains_all(

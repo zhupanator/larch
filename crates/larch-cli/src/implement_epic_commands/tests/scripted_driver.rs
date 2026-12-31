@@ -1065,8 +1065,8 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             }
             let printed = end(told);
             assert!(printed[0].starts_with("start\tbroken\t"), "{printed:?}");
-            let kept = fs::read_to_string(looped.dir().join("ended")).unwrap_or_default();
-            assert_eq!(kept.contains("its agent b has not ended"), told, "{kept}");
+            let word = "ended by --ended, though session 2 has not handed back, and its agent b";
+            assert_eq!(ledger().contains(word), told, "{}", ledger());
         }
     }
 

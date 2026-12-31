@@ -85,7 +85,7 @@ struct WaitArguments {
     timeout: u64,
     startup_deadline: u64,
     output_file: Option<PathBuf>,
-    failures_file: Option<PathBuf>,
+    failures_file: PathBuf,
 }
 
 trait CiStatusService: Sync {
@@ -308,8 +308,7 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
         return ExitCode::from(1);
     }
     // An older list must not pass for the one of this wait.
-    if let Some(path) = &query.failures_file
-        && let Err(error) = fs::remove_file(path)
+    if let Err(error) = fs::remove_file(&query.failures_file)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         eprintln!("the old --failures-file could not be removed: {error}");
@@ -488,18 +487,25 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
         }
     }
     let output_file = optional_text(parsed, "--output-file").map(PathBuf::from);
-    let failures_file = optional_text(parsed, "--failures-file").map(PathBuf::from);
-    if let Some(output) = &output_file {
-        let [output, done, temporary, own] = wait_files(output).map(|path| resolved(&path));
-        let failures = failures_file.as_deref().map_or(own, resolved);
-        if [output, done, temporary].contains(&failures) {
-            eprintln!("ERROR: --failures-file must not be a file of --output-file");
-            return Err(ExitCode::from(1));
-        }
+    let beside = || Some(appended(output_file.as_deref()?, ".failures.md"));
+    let failures_file = optional_text(parsed, "--failures-file")
+        .map(PathBuf::from)
+        .or_else(beside)
+        .unwrap_or_else(|| {
+            let name = format!("larch-ci-failures-{}-{}.md", status.pr, std::process::id());
+            std::env::temp_dir().join(name)
+        });
+    let same = |path: PathBuf| resolved(&path) == resolved(&failures_file);
+    if output_file
+        .as_deref()
+        .is_some_and(|output| wait_files(output).into_iter().any(same))
+    {
+        eprintln!("ERROR: --failures-file must not be a file of --output-file");
+        return Err(ExitCode::from(1));
     }
-    let mut files = output_file.iter().chain(&failures_file);
-    if files.any(|file| file.to_string_lossy().contains(char::is_control)) {
-        eprintln!("ERROR: --output-file and --failures-file must be paths on one line");
+    let control = |path: &PathBuf| path.to_string_lossy().contains(char::is_control);
+    if control(&failures_file) || output_file.as_ref().is_some_and(control) {
+        eprintln!("ERROR: the paths of the output and the failures must be on one line");
         return Err(ExitCode::from(1));
     }
     Ok(WaitArguments {
@@ -717,24 +723,15 @@ async fn settle(
     cancellation: &dyn ProcessCancellation,
 ) {
     let repository = &arguments.repository;
+    let mut red_runs = Vec::new();
     for id in observation.runs.clone() {
         match service.read_run(repository, id, cancellation).await {
             Ok(run) if run.status == "completed" => {
-                let failed = matches!(
+                if matches!(
                     run.conclusion.as_deref(),
-                    Some("failure" | "startup_failure")
-                );
-                let named = |check: &FailedCheck| check.run_id == Some(id);
-                // Whether all is well is for the checks to say, as for the merge.
-                if failed && !observation.failed.is_empty() && !observation.failed.iter().any(named)
-                {
-                    let (owner, name) = (repository.owner(), repository.name());
-                    observation.failed.push(FailedCheck {
-                        name: format!("{}, whose failure no job shows", run.workflow_name),
-                        url: format!("https://github.com/{owner}/{name}/actions/runs/{id}"),
-                        run_id: Some(id),
-                        job_id: None,
-                    });
+                    Some("failure" | "timed_out" | "action_required" | "startup_failure")
+                ) {
+                    red_runs.push((id, run.workflow_name));
                 }
                 continue;
             }
@@ -771,6 +768,29 @@ async fn settle(
             }
         }
         observation.kind = CiStatusKind::Pending;
+    }
+    if observation.failed.is_empty() {
+        // The checks may have been listed before the failed job ended. Whether all is
+        // well is for the last list to say, as for the merge.
+        if observation.kind == CiStatusKind::Pass && !red_runs.is_empty() {
+            observation.kind = CiStatusKind::Fail;
+        }
+        return;
+    }
+    for (id, workflow) in red_runs {
+        if observation
+            .failed
+            .iter()
+            .all(|check| check.run_id != Some(id))
+        {
+            let (owner, name) = (repository.owner(), repository.name());
+            observation.failed.push(FailedCheck {
+                name: format!("{workflow}, whose failure no job shows"),
+                url: format!("https://github.com/{owner}/{name}/actions/runs/{id}"),
+                run_id: Some(id),
+                job_id: None,
+            });
+        }
     }
 }
 
@@ -1139,8 +1159,8 @@ fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
     let Some(report) = &result.report else {
         return text;
     };
-    let file = failures_file(query);
-    let written = atomic_output_write(&file, &report.render());
+    let file = &query.failures_file;
+    let written = atomic_output_write(file, &report.render());
     if let Err(error) = &written {
         eprintln!("ci_monitor: the list of all failures could not be written: {error}");
     }
@@ -1186,38 +1206,21 @@ fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
     )
 }
 
-/// The file with every failure: as asked, else beside the output file, else a new one
-/// in the folder for temporary files.
-fn failures_file(query: &WaitArguments) -> PathBuf {
-    let beside = || Some(appended(query.output_file.as_deref()?, ".failures.md"));
-    query
-        .failures_file
-        .clone()
-        .or_else(beside)
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
-                "larch-ci-failures-{}-{}.md",
-                query.status.pr,
-                std::process::id()
-            ))
-        })
-}
-
-/// `path` with its folder in the one form that the system knows, so that two ways to
-/// write a path are equal.
-fn resolved(path: &Path) -> PathBuf {
+/// `path` with its folder in the one form that the system knows and in small letters, so
+/// that two ways to write a path are equal, also on a disk that knows no case.
+fn resolved(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let folder = path.parent().and_then(|folder| folder.canonicalize().ok());
-    match (folder, path.file_name()) {
+    let path = match (folder, path.file_name()) {
         (Some(folder), Some(name)) => folder.join(name),
         _ => path,
-    }
+    };
+    path.to_string_lossy().to_lowercase()
 }
 
-/// The files of a wait with the output file `path`. The last one is that of the failures,
-/// unless `--failures-file` names another.
-fn wait_files(path: &Path) -> [PathBuf; 4] {
-    ["", ".done", ".tmp", ".failures.md"].map(|suffix| appended(path, suffix))
+/// The files of a wait with the output file `path`, but for that of the failures.
+fn wait_files(path: &Path) -> [PathBuf; 3] {
+    ["", ".done", ".tmp"].map(|suffix| appended(path, suffix))
 }
 
 fn clean_wait_files(path: &Path) -> Result<(), String> {
@@ -1362,7 +1365,7 @@ mod tests {
         let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(200));
         let root = tempfile::tempdir().unwrap();
         let mut query = wait_query(timeout, 0, 0);
-        query.failures_file = Some(root.path().join("failures.md"));
+        query.failures_file = root.path().join("failures.md");
         let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
             .await
             .unwrap();
@@ -1503,6 +1506,11 @@ mod tests {
             fields["FAILED_CHECK_2"],
             "nightly, whose failure no job shows https://github.com/o/r/actions/runs/8"
         );
+        // A job that fails just after the checks were listed.
+        let green = job(8, 6, "build", Pass);
+        let polls = vec![Ok(vec![green.clone()]), Ok(vec![green, lint.clone()])];
+        let (_, fields, _) = wait_for(polls, &[(8, &[("failed", 1)])], &[], 1800).await;
+        assert!(fields["FAILED_CHECK_1"].starts_with("lint "));
         // Green checks of a run that goes on are no pass.
         let polls = vec![Ok(vec![job(8, 6, "build", Pass)]), Ok(vec![lint])];
         let runs = [(9, &[("completed", 1)][..]), (8, &[("in_progress", 1)][..])];
@@ -1555,6 +1563,7 @@ mod tests {
             ("/usr/failures", true),
             ("/usr/out", false),
             ("/usr/out.done", false),
+            ("/usr/OUT", false),
             ("/usr/bin/../out", false),
             ("/usr/x\nACTION=merge", false),
         ] {
@@ -1595,7 +1604,7 @@ mod tests {
     #[rustfmt::skip]
     fn wait_query(timeout: u64, startup_deadline: u64, empty_checks_grace: u64) -> WaitArguments {
         let mut status=query(); status.empty_checks_grace=empty_checks_grace;
-        WaitArguments { status, counters: CiCounters { iteration: 0, rebase_count: 0, fix_attempts: 0 }, timeout, startup_deadline, output_file: None, failures_file: None }
+        WaitArguments { status, counters: CiCounters { iteration: 0, rebase_count: 0, fix_attempts: 0 }, timeout, startup_deadline, output_file: None, failures_file: PathBuf::from("unused") }
     }
 
     #[rustfmt::skip]

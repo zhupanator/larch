@@ -754,8 +754,6 @@ fn wait_for_ci(
         "--fix-attempts".into(), fix_attempts.to_string().into(), "--timeout".into(), CI_WAIT_SECONDS.to_string().into(),
         "--failures-file".into(), context.tmpdir.join(CI_FAILURES).into(),
     ];
-    // The list of an earlier wait must not pass for the one of this.
-    let _ = fs::remove_file(context.tmpdir.join(CI_FAILURES));
     let output = delegate_larch_with_options(
         &arguments,
         &[early_tmpdir_environment(context)],

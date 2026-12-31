@@ -2,6 +2,7 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
+pub mod judged;
 pub mod sorted;
 
 use super::{
@@ -13,7 +14,7 @@ use super::{
     waitlist::add_row_locked,
 };
 use larch_core::implement_epic::{
-    forge::{FailureKind, ForgeKind, RunForge},
+    forge::{FailureKind, ForgeKind, Issue, RunForge},
     found::{
         FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row, held_blocker,
         labels_for, new_step, step_name,
@@ -189,6 +190,14 @@ async fn check(
         }
         target = Some(retried);
     }
+    if target.is_none()
+        && let Some(marker) = &args.marker
+    {
+        // Its title may have been changed since. Where the list can't be read
+        // whole, the title below still tells it.
+        let open = forge.open_issues(&args.project).await.unwrap_or_default();
+        target = marked_issue(forge, &open, marker).await?;
+    }
     if target.is_none() {
         target = forge
             .find_open_issue(&args.project, &args.title)
@@ -293,17 +302,36 @@ async fn file(
     Ok((format!("filed\t{issue}\t{url}"), issue))
 }
 
+/// The issue among `open` that the run's account filed with the line `marker`.
+async fn marked_issue(
+    forge: &dyn RunForge,
+    open: &[Issue],
+    marker: &str,
+) -> Result<Option<String>, String> {
+    let bears = |issue: &&Issue| issue.body.lines().any(|line| line == marker);
+    let mut bearing = open.iter().filter(bears).peekable();
+    if bearing.peek().is_none() {
+        return Ok(None);
+    }
+    let account = forge.current_user().await.map_err(|why| why.to_string())?;
+    let own = |issue: &&Issue| filed_by(issue, &account.login);
+    Ok(bearing.find(own).map(|issue| issue.reference.clone()))
+}
+
+fn filed_by(issue: &Issue, login: &str) -> bool {
+    (issue.author.as_ref()).is_some_and(|author| author.login == login)
+}
+
 /// Whether the run's account already filed `marker`'s finding as `issue`, or
 /// commented it there: an earlier run stopped before it recorded that.
 async fn filed_as(forge: &dyn RunForge, issue: &str, marker: &str) -> Result<bool, String> {
     let own = async {
         let account = forge.current_user().await?;
         let read = forge.read_issue(issue).await?;
-        Ok(read
-            .author
-            .is_some_and(|author| author.login == account.login)
-            && read.body.lines().any(|line| line == marker)
-            || marked_by_run(forge, issue, marker).await?)
+        Ok(
+            filed_by(&read, &account.login) && read.body.lines().any(|line| line == marker)
+                || marked_by_run(forge, issue, marker).await?,
+        )
     };
     own.await
         .map_err(|error: larch_core::implement_epic::forge::Failure| error.to_string())

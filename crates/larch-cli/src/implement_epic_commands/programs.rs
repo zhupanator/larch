@@ -1,6 +1,7 @@
 //! What runs the programs that larch starts: the shared process runner, or in a
 //! test what its thread was given (#10060, #10149).
 use larch_adapters::{NoopProcessObserver, TokioProcessRunner};
+use larch_core::ProcessObserver;
 use std::sync::Arc;
 
 #[cfg(not(test))]
@@ -10,7 +11,13 @@ pub type Programs = TokioProcessRunner;
 /// another thread makes that one a [`handed_on`].
 #[cfg(not(test))]
 pub fn programs() -> Programs {
-    TokioProcessRunner::new(Arc::new(NoopProcessObserver))
+    programs_watched(None)
+}
+
+/// [`programs`], each of which `observer` is told of.
+#[cfg(not(test))]
+pub fn programs_watched(observer: Option<Arc<dyn ProcessObserver>>) -> Programs {
+    TokioProcessRunner::new(observer.unwrap_or_else(|| Arc::new(NoopProcessObserver)))
 }
 
 /// What the thread that did `what` gave. A test's own panic goes on, so that
@@ -37,14 +44,15 @@ pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
 
 #[cfg(test)]
 pub use given::{
-    Programs, handed_on, programs, set_test_programs, set_test_watchdog, with_test_programs,
+    Programs, handed_on, programs, programs_watched, set_test_programs, set_test_watchdog,
+    with_test_programs,
 };
 
 #[cfg(test)]
 mod given {
     use super::{
         super::bindings::{set_test_env, set_test_processes, test_env, test_processes},
-        Arc, NoopProcessObserver, TokioProcessRunner,
+        Arc, NoopProcessObserver, ProcessObserver, TokioProcessRunner,
     };
     use larch_adapters::{
         ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessSinks, ProcessStdinRouting,
@@ -139,9 +147,14 @@ mod given {
     }
 
     pub fn programs() -> Programs {
+        programs_watched(None)
+    }
+
+    pub fn programs_watched(observer: Option<Arc<dyn ProcessObserver>>) -> Programs {
+        let observer = observer.unwrap_or_else(|| Arc::new(NoopProcessObserver));
         Given {
             runner: GIVEN.with_borrow(Clone::clone),
-            shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            shared: TokioProcessRunner::new(observer),
             watchdog: WATCHDOG.with_borrow(Clone::clone),
         }
     }

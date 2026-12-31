@@ -7,14 +7,14 @@
 //! records always give the same next step, so a stopped discussion goes on
 //! where it was.
 
-use super::driving::{Brought, Ended, Ledger, Out, Work, drive, keep, load, save, text};
+use super::driving::{Brought, Ended, Launcher, Ledger, Out, Work, drive, keep, load, save, text};
 use super::keeping::{restored, untaken};
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{Launch, Launched, Ran, RunsOn},
+    conversation::{Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -88,9 +88,6 @@ pub struct Negotiator<'a> {
     /// one that [`Negotiated::Uncertain`] named.
     pub lost: Option<&'a Launched>,
 }
-
-/// Runs one call, by whom it is, in the directory of its files.
-pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
 
 pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
     format!("positions-{exchange}-{by}.json")
@@ -384,8 +381,8 @@ impl<'a> Held<'a> {
                     ledger: with.ledger,
                     restored: &|of| self.part(with.conversation, &of.call, (&request, &shown)),
                 };
-                let ended = drive(&work, &mut |chosen, stage| {
-                    let brought = launch(&call, chosen, stage)?;
+                let ended = drive(&work, &mut |call, chosen, stage| {
+                    let brought = launch(call, chosen, stage)?;
                     if brought.ran == Ran::Answered
                         && let Err(why) = unchanged(&stage.join(REQUEST), &request)
                     {

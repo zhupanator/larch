@@ -9,7 +9,7 @@
 use super::{
     discussing::positions_file,
     driving::{
-        Brought, CONVERSATION, Ended, Work, drive, is_bound, keep, load, replied, restored_file,
+        CONVERSATION, Ended, Launcher, Work, drive, is_bound, keep, load, replied, restored_file,
         save, text,
     },
 };
@@ -24,7 +24,7 @@ use larch_core::{
     },
     review_engine::{
         call::{CallId, Duty},
-        conversation::{Conversation, ConversationId, Launch, review_of},
+        conversation::{Conversation, ConversationId, review_of},
         evidence::{AnswerFile, unit_name},
         posted::{
             Answer, ConversationFile, Restored, answer_comments, answer_file,
@@ -138,7 +138,7 @@ impl Keeper<'_> {
         &self,
         work: &Work<'_, T>,
         fits: &dyn Fn(&T) -> Result<(), String>,
-        launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+        launch: &mut Launcher<'_>,
     ) -> Result<Ended<T>, String> {
         let call = work.call;
         self.owns(call.as_ref())?;

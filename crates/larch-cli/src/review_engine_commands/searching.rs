@@ -12,6 +12,7 @@ use larch_adapters::{EntryKind, GixRepository};
 use larch_core::{
     GitPath, ObjectId, RepositoryError, RepositoryRead as _, Revision as GitRevision,
     balanced_fence_line_indices,
+    implement_epic::table::one_line,
     review_engine::{
         call::{CallId, Duty},
         conversation::{Launched, Missed, RunsOn},
@@ -68,12 +69,55 @@ pub enum Searched {
     Uncertain(Vec<Launched>),
 }
 
+/// How each finder's search ended, in the order of [`Asked::finders`]. An error
+/// is what [`cover`] or [`Keeper::answer`] refused.
+pub type Ends = Vec<Result<Covered<Findings>, String>>;
+
 /// Have every finder of the round search, all at the same time.
+pub fn search(asked: &Asked<'_>, launch: &Launcher<'_>) -> Ends {
+    at_once(asked.finders, |finder| one(asked, finder, launch))
+}
+
+/// One line for each of `finders`, as its search ended in `ends`: `answered`
+/// with the number of findings, `empty`, or `failed` with the reason.
+pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
+    let one = |((finder, _), end): (&(Party, Assignment), &Result<Covered<Findings>, String>)| {
+        let failed = |why: &str| format!("failed {}", one_line(why));
+        let whys = |missed: &[Missed]| {
+            let each = missed
+                .iter()
+                .map(|it| format!("{}: {}", it.call.reviewer, it.why));
+            each.collect::<Vec<_>>().join("; ")
+        };
+        let end = match end {
+            Err(why) | Ok(Covered::NotLaunched(why)) => failed(why),
+            Ok(Covered::Answered { answer, instead_of }) => {
+                let found = match answer.findings.len() {
+                    0 => "empty".to_owned(),
+                    count => format!("answered {count}"),
+                };
+                let by = answer.call.stands_for.as_ref().map(|_| {
+                    let why = instead_of.as_ref().map_or("", |it| it.why.as_str());
+                    format!(" by {}: {}", answer.call.reviewer, one_line(why))
+                });
+                found + by.as_deref().unwrap_or_default()
+            }
+            Ok(Covered::Gap(gap)) => failed(&gap.why),
+            Ok(Covered::NoReviewer(missed)) => failed(&whys(missed)),
+            Ok(Covered::SignedOut(party)) => failed(&format!("{party} has no login")),
+            Ok(Covered::Stopped) => failed("it was stopped"),
+            Ok(Covered::Uncertain(open)) => failed(&format!("nobody knows whether {open} ran")),
+        };
+        format!("reviewer {finder} {end}")
+    };
+    finders.iter().zip(ends).map(one).collect()
+}
+
+/// What the ends of a round's searches come to together.
 ///
 /// # Errors
-/// What [`cover`] and [`Keeper::answer`] refuse.
-pub fn search(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Searched, String> {
-    let ends = at_once(asked.finders, |finder| one(asked, finder, launch));
+/// The first one among them.
+pub fn together(ends: Ends) -> Result<Searched, String> {
     let (mut answers, mut gaps, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
     let mut uncertain = Vec::new();
     let mut halted = None;
@@ -168,7 +212,7 @@ fn one(
                     Ok(answer)
                 },
             };
-            (asked.keeper).answer(&work, &fits, &mut |chosen, stage| {
+            (asked.keeper).answer(&work, &fits, &mut |call, chosen, stage| {
                 launch(call, chosen, stage)
             })
         })

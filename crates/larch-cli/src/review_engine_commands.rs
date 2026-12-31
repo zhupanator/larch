@@ -59,6 +59,8 @@ pub mod driving;
 pub mod keeping;
 #[cfg(test)]
 mod keeping_tests;
+#[cfg(test)]
+mod launching_tests;
 #[cfg_attr(
     not(test),
     expect(

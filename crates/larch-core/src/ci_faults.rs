@@ -443,11 +443,9 @@ fn github_steps(log: &str) -> FailedSteps {
 /// starts with the same word, and that is output.
 fn is_header(group: &[&str]) -> bool {
     let own = &group[1..group.len() - 1];
-    let setting = |line: &&str| line.starts_with(' ') || *line == "with:" || *line == "env:";
-    own.iter().all(setting)
-        || own
-            .first()
-            .is_some_and(|line| group[0].strip_prefix(GROUP) == Some(line))
+    own.first().is_none_or(|line| {
+        matches!(*line, "with:" | "env:") || group[0].strip_prefix(GROUP) == Some(line)
+    })
 }
 
 /// Add a group that is no header to the output of the last step.
@@ -653,29 +651,53 @@ fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
 
 /// The lines that look like an error of a program whose form nobody knows here.
 fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
-    let free: Vec<(usize, &str)> = output.free().collect();
-    let ends = free.iter().filter(|(_, line)| MAKE.is_match(line));
-    let ends: Vec<usize> = ends.map(|(index, _)| *index).collect();
-    // `make` names every target that failed, and each needs a fault. Its line can come
-    // before the end of the target's output or after it.
-    let unnamed = |index: usize| {
-        let at = ends.partition_point(|end| *end < index);
-        let before = at.checked_sub(1).map(|before| ends[before]);
-        // The line of a `make` that ran another one only repeats that one's.
-        let repeats = before == index.checked_sub(1)
-            && before.is_some_and(|before| output.lines[before].starts_with("make["));
-        let around = before.map_or(0, |before| before + 1)
-            ..ends.get(at + 1).copied().unwrap_or(output.lines.len());
-        !repeats && !output.faults.iter().any(|(at, _)| around.contains(at))
-    };
-    let missed = free.iter().filter(|(index, line)| {
+    let unnamed = unnamed_targets(output);
+    let missed = output.free().filter(|(index, line)| {
         if MAKE.is_match(line) {
-            return unnamed(*index);
+            return unnamed.contains(index);
         }
         let of_others = |found: Captures<'_>| OUTCOME.is_match(&found[3]);
         ERROR_LIKE.is_match(line) && !DIAGNOSTIC.captures(line).is_some_and(of_others)
     });
-    missed.map(|(_, line)| *line).collect()
+    missed.map(|(_, line)| line).collect()
+}
+
+/// The lines with which `make` names a failed target that has no fault. A target's line
+/// comes after its output, or before it when the two are different streams.
+fn unnamed_targets(output: &Output<'_>) -> HashSet<usize> {
+    let mut targets = Vec::new();
+    let mut inner = 0;
+    for (index, line) in output.free().filter(|(_, line)| MAKE.is_match(line)) {
+        let depth = line
+            .strip_prefix("make[")
+            .and_then(|line| line.split(']').next());
+        let depth = depth
+            .and_then(|depth| depth.parse().ok())
+            .unwrap_or(0_usize);
+        // The line of a `make` that ran another one only repeats that one's.
+        if depth >= inner {
+            targets.push(index);
+        }
+        inner = depth;
+    }
+    // Whether the output before each target, and after the last one, has a fault that is
+    // of no other target.
+    let mut has_fault = vec![false; targets.len() + 1];
+    for (at, _) in &output.faults {
+        has_fault[targets.partition_point(|target| target < at)] = true;
+    }
+    let mut unnamed = HashSet::new();
+    for (number, target) in targets.into_iter().enumerate() {
+        let own = if has_fault[number] {
+            number
+        } else {
+            number + 1
+        };
+        if !std::mem::take(&mut has_fault[own]) {
+            unnamed.insert(target);
+        }
+    }
+    unnamed
 }
 
 fn fault(kind: FaultKind, name: &str, place: &str, message: &str) -> Fault {

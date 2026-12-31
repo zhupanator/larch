@@ -425,14 +425,17 @@ fn nothing_hides_an_unknown_error() {
     // A hook, and a compiler's block.
     let hook = "Check words....Failed\n- hook id: words\n- exit code: 1\n\na.rs:1: bad\nValueError: missing key";
     let block = "error[E0425]: cannot find value `x`\n  --> a.rs:1:2\nValueError: missing key";
-    for output in [make, hook, block] {
+    // A fault is that of one target alone, and each target of an inner `make` counts.
+    let shared = "make: *** [Makefile:9: docs] Error 2\nDiff in a.rs:5:\n-x\n+y\nmake: *** [Makefile:3: format] Error 1";
+    let inner = "Diff in a.rs:5:\n-x\n+y\nmake[1]: *** [Makefile:3: format] Error 1\nmake[1]: *** [Makefile:9: docs] Error 2";
+    for output in [make, hook, block, shared, inner] {
         let found = github(output);
         assert_eq!(faults(&found).len(), 1, "{output}");
         assert!(why(&found).contains("look like an error"), "{found:?}");
     }
     // A group of the program that starts like the header of a step.
-    let found = github("before\n##[group]Run tests\nValueError: missing key\n##[endgroup]\nafter");
-    let whole = "Run make x\nbefore\n##[group]Run tests\nValueError: missing key\n##[endgroup]\nafter\n";
+    let found = github("before\n##[group]Run tests\n  FAIL src/a.test.js\n##[endgroup]\nafter");
+    let whole = "Run make x\nbefore\n##[group]Run tests\n  FAIL src/a.test.js\n##[endgroup]\nafter\n";
     assert!(found.unread[0].whole.starts_with(whole), "{found:?}");
 }
 
@@ -447,7 +450,7 @@ fn what_tells_of_a_known_fault_is_no_unknown_error() {
         "error: could not compile `larch-core` (lib) due to 1 previous error\n",
         "warning: build failed, waiting for other jobs to finish...\n",
         "src/foo.c:12:4: error: expected expression\n",
-        "make[1]: *** [Makefile:7: foo.o] Error 1\nmake: *** [Makefile:2: all] Error 2\n",
+        "make[1]: *** [Makefile:7: foo.o] Error 1\nmake[1]: Leaving directory 'src'\nmake: *** [Makefile:2: all] Error 2\n",
         // Two streams: the line of `make` can come before the output of its target.
         "make: *** [Makefile:119: rust-fmt] Error 1\n",
         "Diff in a.rs:5:\n-x\n+y",

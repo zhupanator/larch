@@ -89,6 +89,8 @@ impl Position {
             Phase::GrandReview => vec![
                 to(Phase::GrandReview, cycle, round + 1),
                 to(Phase::Repairs, cycle, round),
+                // Nothing was found to repair.
+                to(Phase::Resolution, cycle, round),
             ],
             Phase::Repairs => vec![
                 to(Phase::GrandReview, cycle + 1, 1),

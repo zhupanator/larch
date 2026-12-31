@@ -299,20 +299,29 @@ pub fn runs_on_merge_commit(merge_request_iid: u64, pipeline: &GitLabPipeline) -
 }
 
 /// The pipelines of a commit that may be its default branch's own, newest first.
+/// With `scheduled_last` those come after all others: they may have other jobs,
+/// and would hide the result of a push.
 ///
 /// Those whose ref is `branch`, none started by a merge request (`post-merge`
 /// under protocol 2, rule 2). A ref names a branch or a tag, so each is read
 /// again and taken only when its own `tag` is `false`.
 #[must_use]
-pub fn default_branch_candidates(pipelines: &[GitLabPipeline], branch: &str) -> Vec<u64> {
-    let mut ids: Vec<u64> = pipelines
+pub fn default_branch_candidates(
+    pipelines: &[GitLabPipeline],
+    branch: &str,
+    scheduled_last: bool,
+) -> Vec<u64> {
+    let mut ids: Vec<_> = pipelines
         .iter()
         .filter(|pipeline| pipeline.git_ref.as_deref() == Some(branch))
         .filter(|pipeline| pipeline.source.as_deref() != Some("merge_request_event"))
-        .map(|pipeline| pipeline.id)
+        .map(|pipeline| {
+            let is_late = scheduled_last && pipeline.source.as_deref() == Some("schedule");
+            (!is_late, pipeline.id)
+        })
         .collect();
     ids.sort_unstable_by(|left, right| right.cmp(left));
-    ids
+    ids.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Whether a pipeline read on its own is a branch's, not a tag's.
@@ -499,6 +508,7 @@ mod tests {
 
     fn pipeline(sha: &str, git_ref: &str, created_at: Option<&str>) -> GitLabPipeline {
         GitLabPipeline {
+            finished_at: None,
             id: 1,
             sha: sha.to_owned(),
             git_ref: Some(git_ref.to_owned()),
@@ -592,11 +602,14 @@ mod tests {
             row(3, "main", Some("push")),
             row(9, "main", Some("merge_request_event")),
             row(7, "main", None),
+            row(10, "main", Some("schedule")),
             row(8, "refs/merge-requests/4/head", Some("push")),
             row(5, "v1", Some("push")),
         ];
-        assert_eq!(default_branch_candidates(&rows, "main"), vec![7, 3]);
-        assert_eq!(default_branch_candidates(&rows, "trunk"), Vec::<u64>::new());
+        let ids = |branch, late| default_branch_candidates(&rows, branch, late);
+        assert_eq!(ids("main", false), [10, 7, 3]);
+        assert_eq!(ids("main", true), [7, 3, 10]);
+        assert_eq!(ids("trunk", true), Vec::<u64>::new());
         let mut read = rows[0].clone();
         assert!(!branch_pipeline(&read));
         read.tag = Some(true);

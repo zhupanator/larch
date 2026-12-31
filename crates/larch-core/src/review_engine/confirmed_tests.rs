@@ -2,7 +2,7 @@
 mod review_engine_confirmed_tests {
     use super::super::{
         call::{CallId, Duty},
-        confirmed::{Confirmed, Demands, Output, OwnersWord, Tail},
+        confirmed::{Confirmed, Demands, LeftToCi, Output, OwnersWord, Tail},
         conversation::{Began, Launch, RunsOn},
         evidence::AnswerFile,
         panel::Setup,
@@ -51,6 +51,12 @@ mod review_engine_confirmed_tests {
                         lines: vec!["12 files".to_owned(), "all fine".to_owned()],
                     }],
                 }),
+            }],
+            left: vec![LeftToCi {
+                of: "acme/widgets#12".to_owned(),
+                check: "`make test` at ccc".to_owned(),
+                by: "tests".to_owned(),
+                why: "the machine is busy".to_owned(),
             }],
             repaired: vec!["job make lint, at ddd".to_owned()],
             revisions: vec![Revision {
@@ -171,6 +177,7 @@ mod review_engine_confirmed_tests {
             "revisions.md",
             "words.md",
             "repaired.md",
+            "left-to-ci.md",
         ];
         assert_eq!(names, due);
         assert!(files.iter().all(|(_, text)| !text.contains(&secret)));
@@ -184,6 +191,11 @@ mod review_engine_confirmed_tests {
                 .contains("with 7 left out before them:\n\n    12 files\n")
         );
         assert!(files[5].1.contains("- job make lint, at ddd"));
+        assert!(
+            files[6]
+                .1
+                .contains("`make test` at ccc: it did not run. The CI check `tests` judges it")
+        );
         demands.words[0].output = None;
         assert!(demands.files(&launch, None)[4].1.contains("run by hand"));
 

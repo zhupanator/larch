@@ -29,7 +29,8 @@ use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
-        forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
+        ci::{Check, CheckState as CiState, Conclusion},
+        forge::{ChangeRequest, ChangeState, Failure, FailureKind, Gate, RunForge},
         identity::{ObjectSource, StackResult, Target, same_change, stack_change},
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
@@ -43,7 +44,7 @@ use larch_core::{
         timeline::is_full_sha,
     },
     review_engine::{
-        confirmed::Demands,
+        confirmed::{Demands, LeftToCi},
         gate::{Agreed, Permitted},
         landing::Landing,
         left::{Cause, Touched},
@@ -210,8 +211,9 @@ pub(super) async fn judge(
 }
 
 /// Whether every check that the repository demands passed where the review left the
-/// PRs, and the reviewer confirmed the lists and the owner's word. A head that is
-/// proven to make the same change is asked nothing again: its CI runs anew.
+/// PRs, or was left to CI ([`left_lost`]), and the reviewer confirmed the lists and the
+/// owner's word. A head that is proven to make the same change is asked nothing again:
+/// its CI runs anew.
 ///
 /// # Errors
 /// What is missing, or can't be read.
@@ -279,6 +281,113 @@ pub(super) async fn unconfirmed(
     }))
 }
 
+/// When the CI checks are asked for that judge what was left to them.
+#[derive(Clone, Copy)]
+pub(super) enum When<'a> {
+    /// Before the step is agreed. The review may end while the CI of an open PR still
+    /// runs: the landing waits for it.
+    Agreed,
+    /// Just before the merge of this PR. The other open PRs wait for their own.
+    Merges(&'a str),
+    /// All PRs merged, by whomever.
+    Merged,
+}
+
+/// Why a check of `step` that was left to CI holds it back ([`not_green`]), at the heads
+/// of its row, or for a merge at those that the PRs have.
+///
+/// # Errors
+/// As [`not_green`].
+pub(super) async fn left_lost(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    when: When<'_>,
+) -> Result<Option<String>, String> {
+    let agreed = match agreed(run, step)? {
+        Ok(agreed) => agreed,
+        Err(why) => return Ok(Some(why)),
+    };
+    let present = vec!["-".to_owned(); step.mr.len()];
+    let heads = if matches!(when, When::Merges(_)) {
+        &present
+    } else {
+        &step.head
+    };
+    let now = Now::read(forge, &step.mr, heads).await?;
+    left_on(forge, run, step, &agreed, &now, when).await
+}
+
+async fn left_on(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    agreed: &Agreed,
+    now: &Now<'_>,
+    when: When<'_>,
+) -> Result<Option<String>, String> {
+    match demands_of(run, step, agreed, &[]) {
+        Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
+        Ok(None) => Ok(None),
+        Err(why) => Ok(Some(one_line(&why))),
+    }
+}
+
+/// Why a check that was left to CI holds a step back: its CI check ended without success,
+/// or CI ended without it.
+///
+/// # Errors
+/// CI that can't be read, and a check that has yet to end where a merge rests on it.
+async fn not_green(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    left: &[LeftToCi],
+    when: When<'_>,
+) -> Result<Option<String>, String> {
+    let is_open = |it: &ChangeRequest| it.state == ChangeState::Open;
+    for LeftToCi { of, check, by, .. } in left {
+        let at = (now.prs.iter().position(|pr| pr == of))
+            .ok_or_else(|| format!("{of} isn't among the step's PRs"))?;
+        let (head, change) = (&now.heads[at], now.changes.get(of));
+        if matches!(when, When::Merges(pr) if pr != of) && change.is_some_and(is_open) {
+            continue;
+        }
+        let gate = forge.gating_ci(of, head).await;
+        let checks = match gate.map_err(|failure| failure.to_string())? {
+            Gate::Ours { checks, .. } => checks,
+            Gate::Absent(_) => Vec::new(),
+            Gate::NotYet | Gate::NoHead => return Err(format!("{of} shows no CI of {head} yet")),
+        };
+        // One that is required and that nobody gave yet isn't there.
+        let there = |it: &&Check| it.state != CiState::Missing;
+        let (named, others): (Vec<_>, Vec<_>) =
+            (checks.iter().filter(there)).partition(|it| it.name == *by || it.label() == *by);
+        let ended = |it: &&Check| matches!(it.state, CiState::Done(_));
+        let lost = |it: &&Check| ended(it) && it.state != CiState::Done(Conclusion::Success);
+        // A job that waits for another may show only when that one has ended, and one of a
+        // PR on another of the step only when that one has merged.
+        let on_another = change.is_some_and(|it| {
+            (now.changes.values()).any(|lower| {
+                is_open(lower)
+                    && lower.source_project.as_deref() == project_of(of)
+                    && lower.branch == it.base
+            })
+        });
+        let may_come = on_another || !others.iter().all(ended);
+        if named.iter().any(lost) || named.is_empty() && !may_come {
+            return Ok(Some(format!(
+                "{check} was left to CI, and its check `{by}` isn't green at {head}: repair what CI names, or run the check here"
+            )));
+        }
+        let is_green = !named.is_empty() && named.iter().all(ended);
+        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
+        if !is_green && !may_run {
+            return Err(format!("the CI check `{by}` has yet to end at {head}"));
+        }
+    }
+    Ok(None)
+}
+
 /// What the review of `step` ended with. The inner error is a review that didn't
 /// end, or whose records can't be read.
 fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
@@ -339,7 +448,8 @@ async fn accounted(
 }
 
 /// Why a PR of `step` may bring in commits that nobody read, though its own head
-/// is as reviewed, and the heads. It is asked once more just before a merge.
+/// is as reviewed, or what was left to CI isn't green there, and the heads. It is asked
+/// once more just before the merge of `pr`.
 ///
 /// # Errors
 /// As [`judge`].
@@ -347,11 +457,18 @@ pub(super) async fn target_lost(
     forge: &dyn RunForge,
     run: &Run,
     step: &Step,
+    pr: &str,
 ) -> Result<Option<(String, String)>, String> {
     let heads = vec!["-".to_owned(); step.mr.len()];
     let now = Now::read(forge, &step.mr, &heads).await?;
     let why = match agreed(run, step)? {
-        Ok(agreed) => off_target(forge, &run.step_dir(&step.name)?, &now, &agreed).await?,
+        Ok(agreed) => {
+            let dir = run.step_dir(&step.name)?;
+            match off_target(forge, &dir, &now, &agreed).await? {
+                Some(why) => Some(why),
+                None => left_on(forge, run, step, &agreed, &now, When::Merges(pr)).await?,
+            }
+        }
         Err(why) => Some(why),
     };
     Ok(why.map(|why| (now.heads.join(","), why)))

@@ -9,7 +9,7 @@
 //! adds the rest and checks the [`Map`] against the snapshot's inventories, by
 //! name: "none found" is an answer, and leaving one out is refused.
 
-use super::{Carried, Criterion, Handed, Role, Snapshot, TreePath, unmarked};
+use super::{Carried, Criterion, Demand, Handed, Role, Snapshot, TreePath, unmarked};
 pub use crate::review_engine::ledger::Answer;
 use crate::review_engine::{
     ledger::{
@@ -451,6 +451,25 @@ pub struct Map {
 }
 
 impl Map {
+    /// It with other ids for the carried items: `names` has the new one by the old.
+    #[must_use]
+    pub fn with_items(mut self, names: &BTreeMap<ItemId, ItemId>) -> Self {
+        let linked = self.requirements.iter_mut().flat_map(|it| &mut it.carried);
+        let ids = linked.map(|it| &mut it.item).chain(&mut self.carried);
+        let ids = ids.chain(self.areas.iter_mut().flat_map(|it| &mut it.carried));
+        for id in ids {
+            if let Some(other) = names.get(id) {
+                *id = other.clone();
+            }
+        }
+        for (id, other) in names {
+            if let Some(about) = self.about.remove(id.as_str()) {
+                self.about.insert(other.to_string(), about);
+            }
+        }
+        self
+    }
+
     /// The map of `snapshot`, whose id is `id`, as `judged` has it.
     ///
     /// # Errors
@@ -794,6 +813,7 @@ fn requirements(
         let sources = sources.get(id).map_or(&[][..], Vec::as_slice);
         let criteria = snapshot.criteria.iter();
         let criteria = criteria.filter(|it| sources.iter().any(|item| it.has(item)));
+        let demands: Vec<Demand> = criteria.clone().map(|it| snapshot.demand(it)).collect();
         let is_own = |child: &str| {
             let mut sources = sources.iter().filter_map(|it| it.strip_prefix(child));
             let demands = sources.any(|it| it == ":title" || it.starts_with(":body:"));
@@ -826,7 +846,7 @@ fn requirements(
         let is_near = |path: &TreePath| evidence.contains(path);
         let near = interfaces.all().iter().filter(|it| it.paths().any(is_near));
         let carried = gathered.carried.iter().filter_map(|item| {
-            let by = links(item, id, [own_steps, &steps], about)?;
+            let by = links(item, (id, &demands), [own_steps, &steps], about)?;
             let item = item.id.clone();
             Some(Linked { item, by })
         });
@@ -864,16 +884,42 @@ fn requirements(
     Ok(rows)
 }
 
-/// Who says that `item` has to do with the obligation `id`, whose children had the
-/// `steps`: first those that the program found, then all of them.
+impl Carried {
+    /// Keep what the obligation demanded that this names by the id it has in `map`,
+    /// the map of `snapshot`, which is the last cycle's.
+    pub fn bind(&mut self, snapshot: &Snapshot, map: &Map) {
+        if let Some(name) = self.obligation() {
+            let row = map.requirements.iter().find(|it| it.id == name);
+            let is_own = |it: &&Criterion| row.is_some_and(|row| row.criteria.contains(&it.id));
+            let own = snapshot.criteria.iter().filter(is_own);
+            self.demands = Some(own.map(|it| snapshot.demand(it)).collect());
+        }
+    }
+
+    /// The obligation that a gap names.
+    fn obligation(&self) -> Option<&str> {
+        match &self.what {
+            Handed::Gap(gap) => match &gap.what {
+                Some(Obligation::Requirement(name)) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Who says that `item` has to do with the obligation `id` of these demands, whose
+/// children had the `steps`: first those that the program found, then all of them.
 fn links(
     item: &Carried,
-    id: &str,
+    (id, demands): (&str, &[Demand]),
     steps: [&[&String]; 2],
     about: &BTreeMap<String, Answer<String>>,
 ) -> Option<By> {
-    let is_named = matches!(&item.what, Handed::Gap(gap)
-        if matches!(&gap.what, Some(Obligation::Requirement(name)) if name == id));
+    let is_named = item.obligation().is_some_and(|name| {
+        let was = item.demands.as_ref();
+        was.map_or(name == id, |was| demands.iter().any(|it| was.contains(it)))
+    });
     let [own, all] = steps.map(|it| item.step.as_ref().is_some_and(|step| it.contains(&step)));
     let is_said = |said: &Answer<String>| said.all().iter().any(|it| it == id);
     if is_named || own {

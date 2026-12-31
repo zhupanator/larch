@@ -27,6 +27,7 @@
 //! * [`identity`]: a change's identity and the stacked-head rule (#9147).
 //! * [`reformat`] and [`chore`]: script-only steps (section 3, Reformat steps and Chore steps).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
+//! * [`going_on`]: whether an epic's final review goes on (#9567).
 //! * [`staging`]: what `review-cli` stages for one reviewer call (#9179).
 //! * [`panel_answer`]: a reviewer's answer, its grammars and the file it is
 //!   written as (#9180).
@@ -104,6 +105,8 @@ pub mod finding_origin;
 pub mod first_parents;
 pub mod forge;
 pub mod found;
+pub mod going_on;
+pub mod grand_result;
 pub mod grand_review;
 pub mod grants;
 pub mod handback;

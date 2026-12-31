@@ -16,6 +16,13 @@ mod discussing_tests;
 pub mod driving;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod grand;
+#[cfg(test)]
+mod grand_tests;
+#[cfg_attr(
+    not(test),
     expect(
         dead_code,
         reason = "the posting of a child's records, #9738, is the first caller of the rest"

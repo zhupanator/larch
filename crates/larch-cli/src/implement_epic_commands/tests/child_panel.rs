@@ -292,6 +292,7 @@ pub mod child_panel_tests {
             let change = state.changes.get_mut(pr).expect("pr");
             title.clone_into(&mut change.title);
             description.trim().clone_into(&mut change.description);
+            drop(state);
         }
 
         /// The forge has the PR at the head of the owner's clone, which left `main`

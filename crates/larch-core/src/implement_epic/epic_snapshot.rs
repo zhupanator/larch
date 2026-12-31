@@ -27,7 +27,9 @@ use crate::{
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
         record::Record,
-        subject::{Commit, Digest, ItemId, Place, Revision, Unit, distinct, filled},
+        subject::{
+            Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
+        },
     },
     text::balanced_fence_line_indices,
 };
@@ -795,6 +797,66 @@ pub enum Handed {
     Gap(Gap),
 }
 
+impl Handed {
+    /// What it says of the code, and the evidence, for a judge who may know no
+    /// earlier judgment: without a grade, an outcome, a side or a reviewer.
+    #[must_use]
+    pub fn facts(&self) -> Vec<String> {
+        let shown = |one: &Evidence| {
+            let Evidence {
+                kind,
+                reference,
+                shows,
+            } = one;
+            format!("{} {reference}: {shows}", kind.word())
+        };
+        match self {
+            Self::Named(name) => vec![name.clone()],
+            Self::Repair(repair) => {
+                let due = &repair.due;
+                let mut facts = vec![
+                    format!("failure: {}", due.failure),
+                    format!("required: {}", due.required),
+                ];
+                facts.extend(due.cases.iter().map(|case| format!("case: {case}")));
+                facts.push(format!("changed since: {}", repair.fix.change));
+                facts.extend(due.evidence.iter().map(shown));
+                facts.extend(repair.fix.evidence().iter().map(shown));
+                facts
+            }
+            Self::Disagreement(one) => {
+                let views = one.disagreement.views.iter();
+                let evidence = views.flat_map(|view| {
+                    let refuted = view.refutations.iter().map(|it| &it.evidence);
+                    let against = view.against.iter().map(|it| &it.evidence);
+                    let own = view.evidence.iter().chain(&view.changed);
+                    own.chain(refuted).chain(against)
+                });
+                let decided = one.disagreement.refuted_by.iter().map(|it| &it.evidence);
+                let mut facts = one.about.clone();
+                for fact in evidence.chain(decided).map(shown) {
+                    if !facts.contains(&fact) {
+                        facts.push(fact);
+                    }
+                }
+                facts
+            }
+            Self::Open(open) => vec![open.why.clone()],
+            Self::Gap(gap) => vec![match &gap.what {
+                Some(Obligation::Requirement(id)) => {
+                    format!("the requirement {id} was not examined")
+                }
+                Some(Obligation::Interface(name)) => {
+                    format!("the interface {name} was not examined")
+                }
+                Some(Obligation::Carried(_)) | None => {
+                    "a part of that review was not made".to_owned()
+                }
+            }],
+        }
+    }
+}
+
 /// One carried item.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -803,6 +865,20 @@ pub struct Carried {
     /// The step it comes from; `None` for the epic's own review.
     pub step: Option<String>,
     pub what: Handed,
+    /// For a gap of the last cycle in an obligation, what the obligation demanded.
+    /// Its id goes by the numbers of its criteria, which are others when somebody
+    /// adds one above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demands: Option<Vec<Demand>>,
+}
+
+/// A criterion by what it says, wherever it stands in its source.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Demand {
+    pub source: String,
+    /// The digest of its text without its list's mark.
+    pub said: Digest,
 }
 
 /// `parts` as one item's id: whatever an id can't hold becomes `-`.
@@ -823,6 +899,7 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             id: item_id(&[&landing.step, name])?,
             step: Some(landing.step.clone()),
             what: Handed::Named(name.clone()),
+            demands: None,
         })
     };
     let names = landing.left.iter();
@@ -843,6 +920,7 @@ pub fn unknown_rest(step: &str) -> Result<Carried, String> {
         id: item_id(&[step, NAME])?,
         step: Some(step.to_owned()),
         what: Handed::Named(NAME.to_owned()),
+        demands: None,
     })
 }
 
@@ -871,6 +949,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
             id,
             step: step.clone(),
             what,
+            demands: None,
         });
         Ok::<_, String>(())
     };
@@ -1158,6 +1237,23 @@ impl Snapshot {
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.missing.is_empty()
+    }
+
+    /// What `criterion` of this demands.
+    pub(super) fn demand(&self, criterion: &Criterion) -> Demand {
+        let mut sources = self.gathered.sources.iter();
+        let source = sources.find(|it| it.reference == criterion.source);
+        let [first, last] = criterion.lines;
+        let lines = source.map_or("", |it| &it.body).lines();
+        let lines: Vec<&str> = (lines.skip(first.saturating_sub(1)))
+            .take((last + 1).saturating_sub(first))
+            .map(str::trim)
+            .collect();
+        let text = lines.join(" ");
+        Demand {
+            source: criterion.source.clone(),
+            said: Digest::of(unmarked(&text).unwrap_or(&text).trim()),
+        }
     }
 
     #[must_use]

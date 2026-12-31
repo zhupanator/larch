@@ -13,8 +13,11 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
-            evidence_gate::{Commits, TEST_COMMITS, TEST_DEMANDS, fetched},
-            landing::{land, land_given, record_landing},
+            evidence_gate::{
+                Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
+            },
+            land_check::land_check,
+            landing::{land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
             remainders::publish,
@@ -32,7 +35,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         checked_run::{CHECK_SCHEMA_VERSION, CheckEnd, Verdict as Failure},
         implement_epic::{
             advance::HEADINGS,
-            ci::{CheckState, Conclusion},
+            ci::{Check, CheckState, Conclusion},
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
             handback::short,
             identity::{ObjectSource, Target},
@@ -43,7 +46,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             call::{CallId, Duty},
             checked::{Checked, Verdict},
             claims::{Inventory, Sorting},
-            confirmed::{Confirmed, Demands, Opinion},
+            confirmed::{Confirmed, Demands, LeftToCi, Opinion},
             fixed::{Fixed, FixedChange},
             landing::{Accounted, Landing},
             left::{Cause, Change, Touched},
@@ -54,7 +57,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
     };
     use larch_test_support::{
-        CallHook, FakeApprovalBranch, FakeRunForge, RecordedGit, RunFolder, git,
+        CallHook, FakeApprovalBranch, FakePipeline, FakeRunForge, RecordedGit, RunFolder, git,
     };
     use std::{
         collections::BTreeMap,
@@ -1123,6 +1126,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let demands = Demands {
                 lists: vec![("demanded.json".to_owned(), Some("none".to_owned()))],
                 words: Vec::new(),
+                left: Vec::new(),
                 repaired: Vec::new(),
                 revisions: step.at('a'),
             };
@@ -1155,6 +1159,191 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             keep_confirmed(&step.dir(), &word).expect("kept");
             step.passes('a');
             assert_eq!(step.land(), "merged s1");
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// The check `make test` of `pr`, a PR of `step`, is left to the CI check `tests`, and
+    /// the reviewer confirmed that.
+    fn left_to_ci(step: &Reviewed, revisions: Vec<Revision>, pr: &str) {
+        let demands = Demands {
+            lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+            words: Vec::new(),
+            left: vec![LeftToCi {
+                of: pr.to_owned(),
+                check: "`make test`".to_owned(),
+                by: "tests".to_owned(),
+                why: "the machine is busy".to_owned(),
+            }],
+            repaired: Vec::new(),
+            revisions: revisions.clone(),
+        };
+        let word = Confirmed {
+            call: call(step.place(1), Duty::Confirm, "child-generic"),
+            demands: demands.digest().expect("digest"),
+            revisions,
+            lists: Opinion {
+                holds: true,
+                why: "AGENTS.md:1".to_owned(),
+            },
+            words: Vec::new(),
+        };
+        keep_confirmed(&step.dir(), &word).expect("kept");
+        TEST_DEMANDS.set(Some(Arc::new(move |_| Ok(demands.clone()))));
+    }
+
+    /// What CI shows at `head`: a green job and `others`, which nobody requires.
+    fn ci_shows(step: &Reviewed, head: char, others: &[(&str, CheckState)]) {
+        let mut checks = vec![check(JOB, Conclusion::Success)];
+        checks.extend(others.iter().map(|(name, state)| Check {
+            required: false,
+            state: *state,
+            ..check(name, Conclusion::Success)
+        }));
+        let forge = &step.world.forge;
+        forge.script_checks(&step.project, &sha(head), vec![checks]);
+        let state = forge.state();
+        let pr = (state.changes.iter()).find(|(_, change)| change.head == sha(head));
+        let pr = pr.map(|(pr, _)| pr.clone());
+        drop(state);
+        if let Some((pr, (_, number))) = pr.as_ref().and_then(|pr| Some((pr, pr.split_once('!')?)))
+        {
+            let pipeline = FakePipeline {
+                change: pr.clone(),
+                project: step.project.clone(),
+                sha: Some(sha(head)),
+                git_ref: format!("refs/merge-requests/{number}/head"),
+                ..FakePipeline::default()
+            };
+            forge.set_head_pipeline(pr, &format!("90{number}"), pipeline);
+        }
+    }
+
+    /// #10524: what is left to CI is agreed and lands only with that CI check green at the
+    /// very head.
+    #[test]
+    fn a_check_left_to_ci_lands_only_with_its_check_green() {
+        let ended = CheckState::Done;
+        let green = ("tests", ended(Conclusion::Success));
+        let refused = [
+            vec![],
+            vec![("tests", ended(Conclusion::Skipped))],
+            vec![("tests", ended(Conclusion::Cancelled))],
+            vec![("tests", ended(Conclusion::Failure))],
+            vec![green, ("tests", ended(Conclusion::Skipped))],
+        ];
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            left_to_ci(&step, step.at('a'), &step.pr);
+            // Green at an older head.
+            ci_shows(&step, '0', &[green]);
+            let table = step.world.run.table().expect("table");
+            let row = table.get("s1").expect("s1");
+            let (forge, run) = (step.world.dyn_forge(), &step.world.run);
+            let lost = |when| block_on(left_lost(forge, run, row, when));
+            let red_beside = vec![("tests", CheckState::Running), refused[3][0]];
+            for others in refused.iter().chain([&red_beside]) {
+                ci_shows(&step, 'a', others);
+                for when in [When::Agreed, When::Merged] {
+                    let why = lost(when).expect("asked").expect("not green");
+                    assert!(why.contains("its check `tests` isn't green at"), "{why}");
+                }
+            }
+            // The review may end while CI still runs, also before the check's job shows.
+            for others in [
+                ("tests", CheckState::Running),
+                ("build", CheckState::Running),
+            ] {
+                ci_shows(&step, 'a', &[others]);
+                assert_eq!(lost(When::Agreed), Ok(None));
+                let why = lost(When::Merged).expect_err("it has yet to end");
+                assert!(why.contains("has yet to end"), "{why}");
+            }
+            step.state(StepState::Agreed);
+            let checked = || {
+                let (prs, heads) = (slice::from_ref(&step.pr), [sha('a')]);
+                let lines = land_check(forge, &step.world.pace, run, "s1", prs, &heads);
+                block_on(lines).expect("checked").pop().expect("a line")
+            };
+            for others in &refused {
+                ci_shows(&step, 'a', others);
+                let line = step.land();
+                assert!(!line.starts_with("merged"), "{line}");
+                assert!(checked().starts_with("blocked "));
+            }
+            ci_shows(&step, 'a', &[green]);
+            assert!(checked().starts_with("mergeable "));
+            assert_eq!(step.land(), "merged s1");
+            // Nor is one proven that somebody merged without it, and none is agreed as merged
+            // while the check still runs.
+            ci_shows(&step, 'a', &[("tests", CheckState::Running)]);
+            lost(When::Agreed).expect_err("it has yet to end");
+            ci_shows(&step, 'a', &[]);
+            let unproven = block_on(proven_landed(forge, run, row)).expect("asked");
+            let why = unproven.expect("not proven");
+            assert!(why.contains("what landed isn't proven: ") && why.contains("isn't green at"));
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// Just before a merge the CI check is asked again, for the PR that merges.
+    #[test]
+    fn a_check_left_to_ci_is_asked_again_before_each_merge() {
+        for kind in KINDS {
+            let (step, upper) = stack(kind);
+            let revisions = step
+                .child()
+                .history(|history| history.revisions().map(<[Revision]>::to_vec));
+            left_to_ci(&step, revisions.expect("revisions"), &upper);
+            let row = step.world.run.table().expect("table");
+            let row = row.get("s1").expect("s1");
+            let lost = |pr: &str| {
+                block_on(target_lost(
+                    step.world.dyn_forge(),
+                    &step.world.run,
+                    row,
+                    pr,
+                ))
+            };
+            let agreed = || {
+                let (forge, run) = (step.world.dyn_forge(), &step.world.run);
+                block_on(left_lost(forge, run, row, When::Agreed)).expect("asked")
+            };
+            // Its CI may start only when the lower PR has merged.
+            for others in [&[][..], &[("tests", CheckState::Missing)]] {
+                ci_shows(&step, 'b', others);
+                assert_eq!(agreed(), None);
+            }
+            ci_shows(
+                &step,
+                'b',
+                &[("tests", CheckState::Done(Conclusion::Failure))],
+            );
+            assert!(agreed().is_some());
+            // The lower one doesn't wait for it.
+            assert_eq!(lost(&step.pr), Ok(None));
+            ci_shows(&step, 'b', &[("tests", CheckState::Running)]);
+            let why = lost(&upper).expect_err("it has yet to end");
+            assert!(why.contains("has yet to end"), "{why}");
+            let mut state = step.world.forge.state();
+            let lower = state.changes.get_mut(&step.pr).expect("lower");
+            lower.state = ChangeState::Merged;
+            lower.merge_commit = Some(sha('5'));
+            let change = state.changes.get_mut(&upper).expect("upper");
+            change.base = "main".to_owned();
+            change.merge_base = Some(sha('0'));
+            drop(state);
+            ci_shows(&step, 'b', &[]);
+            assert!(agreed().is_some());
+            let (_, why) = lost(&upper).expect("asked").expect("missing");
+            assert!(why.contains("isn't green at"), "{why}");
+            ci_shows(
+                &step,
+                'b',
+                &[("tests", CheckState::Done(Conclusion::Success))],
+            );
+            assert_eq!(lost(&upper), Ok(None));
             TEST_DEMANDS.set(None);
         }
     }
@@ -1209,8 +1398,15 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert!(blocked.starts_with("blocked"), "{blocked}");
             assert!(step.owed()[0].contains("isn't on record"));
             step.publish();
+            // Nor is it agreed while CI ended without what was left to it (#10524).
+            left_to_ci(&step, step.at('a'), &step.pr);
+            ci_shows(&step, 'a', &[]);
+            let blocked = record().map(drop).expect_err("blocked");
+            assert!(blocked.contains("isn't green at"), "{blocked}");
+            ci_shows(&step, 'a', &[("tests", CheckState::Running)]);
             let agreed = record().expect("recorded");
             assert_eq!(agreed.code, 0, "{agreed:?}");
+            TEST_DEMANDS.set(None);
         }
     }
 

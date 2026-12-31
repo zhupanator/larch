@@ -6,19 +6,25 @@ mod repairing;
 use crate::{
     blocker_commands::resolve_repo_for,
     github_service::{ServiceFailure, with_github_service_policy},
-    implement_epic_commands::bindings::larch_state_dir,
+    gitlab_service::{current_gitlab_origin, with_gitlab_client},
+    implement_epic_commands::{binding::lift_watch, bindings::larch_state_dir},
 };
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
     SystemProcessIdentityHost,
+    forge::GitLabOrigin,
     github::{GitHubRepair, GitHubRunForge},
+    gitlab::{GitLabRepair, GitLabRunForge, claim_ref::CLAIMS},
 };
 use larch_core::{
     ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost, RecordedProcessIdentity,
+    gitlab::GitLabLifecycleConfig,
+    implement_epic::forge::Failure,
     private_atomic_write, read_live_process_identity,
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
-        enter::{Entered, Entry, enter},
+        enter::{Entered, Entry, RepairForge, enter},
+        land::LandForge,
     },
     validate_process_identity,
 };
@@ -140,13 +146,15 @@ fn wait(
 ///
 /// # Errors
 /// Why nothing is known.
-pub fn enter_for_epic(project: &str) -> Result<Entered, String> {
-    enter_command(&EnterArguments {
-        repo: Some(project.to_owned()),
-        skill: SkillArgument::ImplementEpic,
-        may_merge: true,
-        wait_seconds: 0,
-    })
+pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
+    let gitlab = is_gitlab.then(|| {
+        current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
+    });
+    let place = Place {
+        project: project.to_owned(),
+        gitlab: gitlab.transpose()?,
+    };
+    enter_at(&place, SkillArgument::ImplementEpic, true)
 }
 
 /// The emergency issues of the claim.
@@ -159,35 +167,33 @@ pub fn issues(entered: &Entered) -> Vec<String> {
 }
 
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
-    let (project, sessions, token) = Sessions::open(arguments.repo.as_deref())?;
+    let place = Place::of(arguments.repo.as_deref())?;
+    enter_at(&place, arguments.skill, arguments.may_merge)
+}
+
+fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Entered, String> {
+    let (sessions, token) = Sessions::open(place)?;
     let host = SystemProcessIdentityHost::new;
     let mut reported = sessions.reported();
     let known = reported.clone();
     let now = jiff::Timestamp::now();
     let me = Me {
         token: &token,
-        skill: arguments.skill.into(),
-        may_merge: arguments.may_merge,
+        skill: skill.into(),
+        may_merge,
         owner_gone: false,
         incident: &short_hash(&format!("{token} {now}")),
         now: now.as_second(),
     };
     let is_gone = |token: &str| sessions.is_gone(&host(), token);
-    let entered = with_github_service_policy(
-        GitHubTransportPolicy::epic(),
-        async |service, cancellation| {
-            let forge = GitHubRunForge::new(service, cancellation);
-            let repair = GitHubRepair::new(&forge, &project, me.now);
-            enter(&repair, &me, &is_gone, &mut reported)
-                .await
-                .map_err(|error| error.detail)
-        },
-    );
+    let entered = place.ask(me.now, async |repair| {
+        enter(repair, &me, &is_gone, &mut reported).await
+    });
     // What was dealt with before an error doesn't have to be read again.
     if reported != known {
         sessions.keep_reported(&reported)?;
     }
-    let entered = entered.map_err(ServiceFailure::into_detail)?;
+    let entered = entered?;
     let owner = entered.claim.as_ref().and_then(|own| own.owner.as_ref());
     sessions.clean(&host(), owner.map(|owner| owner.token.as_str()));
     Ok(entered)
@@ -230,6 +236,56 @@ fn answer(entered: &Entered) -> String {
     text
 }
 
+/// What a forge does for a repair.
+trait Repairs: RepairForge + LandForge {}
+
+impl<T: RepairForge + LandForge> Repairs for T {}
+
+/// The repository that a command is about.
+struct Place {
+    project: String,
+    /// The checkout's own place on GitLab, if it is there.
+    gitlab: Option<GitLabOrigin>,
+}
+
+impl Place {
+    fn of(repo: Option<&str>) -> Result<Self, String> {
+        let gitlab = current_gitlab_origin();
+        let own = gitlab.as_ref().map(|origin| origin.project.as_str());
+        let project = own.map_or_else(
+            || resolve_repo_for(repo),
+            |own| Some(repo.unwrap_or(own).to_owned()),
+        );
+        let project = project.ok_or("no repository: give --repo owner/name")?;
+        Ok(Self { project, gitlab })
+    }
+
+    /// Ask the forge about the repository, at `now`.
+    fn ask<T>(
+        &self,
+        now: i64,
+        work: impl AsyncFnOnce(&dyn Repairs) -> Result<T, Failure>,
+    ) -> Result<T, String> {
+        let project = &self.project;
+        let done = if let Some(origin) = &self.gitlab {
+            let watch = lift_watch()?;
+            with_gitlab_client(origin, async |client, stop| {
+                let forge = GitLabRunForge::new(client, GitLabLifecycleConfig::default(), stop)
+                    .with_lift_watch(watch);
+                let repair = GitLabRepair::new(&forge, project, CLAIMS);
+                work(&repair).await.map_err(|error| error.detail)
+            })
+        } else {
+            with_github_service_policy(GitHubTransportPolicy::epic(), async |service, stop| {
+                let forge = GitHubRunForge::new(service, stop);
+                let repair = GitHubRepair::new(&forge, project, now);
+                work(&repair).await.map_err(|error| error.detail)
+            })
+        };
+        done.map_err(ServiceFailure::into_detail)
+    }
+}
+
 /// The sessions of this machine that asked about one repository. Each has a
 /// file with its process, named by its token.
 struct Sessions {
@@ -237,19 +293,18 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// The repository, its sessions, and the token of this one.
-    fn open(repo: Option<&str>) -> Result<(String, Self, String), String> {
-        let project = resolve_repo_for(repo).ok_or("no repository: give --repo owner/name")?;
+    /// The sessions of `place`, and the token of this one.
+    fn open(place: &Place) -> Result<(Self, String), String> {
         let sessions = Self {
-            // GitHub takes a name in any case.
+            // A forge takes a name in any case.
             directory: larch_state_dir()?
                 .join("red-main")
-                .join(short_hash(&project.to_ascii_lowercase())),
+                .join(short_hash(&place.project.to_ascii_lowercase())),
         };
         let host = SystemProcessIdentityHost::new();
         let pid = env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default();
         let token = sessions.start(&host, &pid)?;
-        Ok((project, sessions, token))
+        Ok((sessions, token))
     }
 
     /// Write down the session of process `pid`, and return its token. The same

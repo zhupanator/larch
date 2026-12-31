@@ -18,7 +18,7 @@ use larch_core::{
             Demanded, INSTRUCTIONS, Launch, Standing, as_last_run, last_run, may_be_vouched,
             owed as answer, own_run, standing as check_standing,
         },
-        confirmed::OwnersWord,
+        confirmed::{LeftToCi, OwnersWord},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -128,7 +128,7 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
 }
 
 /// How the checks of the list in `file` stand on `commit` for a gate: what the
-/// owner says of each that rests on its word. A check that passed on the tree stands
+/// owner says of each that rests on its word, and which are left to CI on the PR `of`. A check that passed on the tree stands
 /// with the tools it had then ([`as_last_run`]).
 ///
 /// # Errors
@@ -137,10 +137,11 @@ pub fn vouched_on(
     place: &Place,
     commit: &ObjectId,
     file: &Path,
-) -> Result<Vec<OwnersWord>, String> {
+    of: &str,
+) -> Result<(Vec<OwnersWord>, Vec<LeftToCi>), String> {
     let demanded = demanded_at(place, commit, file)?;
     let launches = counting(place, commit, &demanded, recorded(&place.checks)?)?;
-    let (mut words, mut missing) = (Vec::new(), Vec::new());
+    let (mut words, mut left, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for demand in &demanded.checks {
         let subject = place
             .subject_on(commit, Path::new(&demand.directory), &demand.words)
@@ -148,6 +149,17 @@ pub fn vouched_on(
         let check = format!("`{}` at {}", demand.words.join(" "), commit.to_hex());
         match (check_standing(demand, &subject, &launches), &subject) {
             (Standing::Passed, _) => {}
+            // The list may have changed since the check was left.
+            (Standing::LeftToCi(by, why), _) => match place.leaves(commit, demand) {
+                Ok(Some(now)) if now == by => left.push(LeftToCi {
+                    of: of.to_owned(),
+                    check,
+                    by,
+                    why,
+                }),
+                Ok(_) => missing.push(format!("{check}: the list no longer leaves it to CI")),
+                Err(why) => missing.push(format!("{check}: {why}")),
+            },
             (Standing::Missing(why), _) => missing.push(format!("{check}: {why}")),
             (Standing::Vouched(says), Ok(subject)) => {
                 let last = last_run(&demand.words, subject, &launches)
@@ -169,7 +181,7 @@ pub fn vouched_on(
         }
     }
     if missing.is_empty() {
-        Ok(words)
+        Ok((words, left))
     } else {
         Err(format!(
             "a demanded check isn't shown to have passed: {}",
@@ -357,6 +369,7 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         held: true,
         vouchable: true,
         repeats: None,
+        left_to: None,
     };
     write_json(&directory, RESULT_FILE, &record)
         .map_err(|error| format!("{}: {error}", directory.display()))?;

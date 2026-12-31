@@ -10,15 +10,18 @@ use crate::{
 };
 use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
+    OrderedJson,
     implement_epic::{cost::prices::PriceTable, panel_answer::Fault},
+    read_optional_text,
     review_engine::{
         call::{CallId, Duty},
         conversation::{
             Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
             Ran, Reply, RunsOn, Spent, State, Terms, attempts,
         },
+        ledger::bounded,
         material::earlier_file,
-        record::{Record, read, write},
+        record::{Record, read, take, write},
         subject::Unit,
     },
     reviewer_panel::Outcome,
@@ -287,6 +290,17 @@ pub fn attempted(dir: &Path, call: &CallId) -> Result<Vec<CallId>, String> {
     Ok(kept.map_or_default(|kept| kept.attempted(call)))
 }
 
+/// Whether the work of `call` has an answer in the conversation in `dir`, by
+/// whomever.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn answered(dir: &Path, call: &CallId) -> Result<bool, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    let known = kept.and_then(|kept| kept.known(call));
+    Ok(matches!(known, Some(Next::Answered(_))))
+}
+
 /// The conversation and where it is kept.
 struct Kept<'a> {
     dir: &'a Path,
@@ -522,6 +536,19 @@ pub fn text(path: &Path) -> Result<Option<String>, String> {
 pub fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
     let text = text(&dir.join(name))?;
     read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
+}
+
+/// The record at `path`, whichever it is.
+pub fn written<T: Record>(path: &Path) -> Result<Option<T>, String> {
+    let Some(text) = read_optional_text(path)? else {
+        return Ok(None);
+    };
+    let name = path.display().to_string();
+    // A key that is there twice could hide what the first one says.
+    OrderedJson::parse_unique(&text)
+        .map_err(|error| format!("{name}: {}", bounded(&error.to_string())))?;
+    let record = take(&name, &text).map_err(|why| why.to_string())?;
+    Ok(Some(record))
 }
 
 pub fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {

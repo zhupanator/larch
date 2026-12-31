@@ -2,7 +2,7 @@
 mod review_engine_discussing_tests {
     use super::super::{
         discussing::{Held, Negotiated, Negotiator, Step},
-        driving::Brought,
+        driving::{Brought, Out},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
         local_findings::Told,
@@ -34,6 +34,7 @@ mod review_engine_discussing_tests {
         cell::RefCell,
         fs,
         path::{Path, PathBuf},
+        sync::Mutex,
     };
 
     const ASTRA: &str = "child-generic";
@@ -133,6 +134,8 @@ mod review_engine_discussing_tests {
         inventory: Inventory,
         part_chars: usize,
         calls: RefCell<Vec<String>>,
+        /// The batches that were let begin.
+        begun: Mutex<Vec<String>>,
     }
 
     impl Round {
@@ -146,6 +149,7 @@ mod review_engine_discussing_tests {
                 inventory: inventory(count),
                 part_chars,
                 calls: RefCell::default(),
+                begun: Mutex::default(),
             }
         }
 
@@ -204,8 +208,18 @@ mod review_engine_discussing_tests {
             &self,
             ends: &dyn Fn(&CallId, &Path, &str) -> Result<Brought, String>,
         ) -> Result<Negotiated, String> {
-            let conversation = self.folder.path().join(CONVERSED);
             let (own, other) = (runs_on("astra"), runs_on("opus"));
+            self.negotiate_on((Ok(&own), Ok(&other)), ends)
+        }
+
+        /// The same, by what Astra and its stand-in run on.
+        fn negotiate_on(
+            &self,
+            (own, other): (Result<&RunsOn, &Out>, Result<&RunsOn, &Out>),
+            ends: &dyn Fn(&CallId, &Path, &str) -> Result<Brought, String>,
+        ) -> Result<Negotiated, String> {
+            let conversation = self.folder.path().join(CONVERSED);
+            let begun = &self.begun;
             let assignment = whole();
             let review = [("diff.patch".to_owned(), "the diff".to_owned())];
             self.with(|held| {
@@ -214,10 +228,16 @@ mod review_engine_discussing_tests {
                         role: &party(ASTRA),
                         conversation: &conversation,
                         assignment: &assignment,
-                        runs_on: Ok(&own),
-                        stand_in: Some(Ok(&other)),
+                        runs_on: own,
+                        stand_in: Some(other),
                         review: &review,
                         lost: None,
+                        begin: Some(&|batch| {
+                            let named = |it: &CallId| format!("{} {}", it.reviewer, it.part);
+                            let named: Vec<_> = batch.iter().map(named).collect();
+                            begun.lock().expect("begun").push(named.join(", "));
+                            Ok(None)
+                        }),
                         holds: &|_| Ok(true),
                         ledger: ledger(),
                     },
@@ -273,6 +293,7 @@ mod review_engine_discussing_tests {
                 folder: RunFolder::new(),
                 inventory: self.inventory.clone(),
                 part_chars: self.part_chars,
+                begun: Mutex::default(),
                 calls: RefCell::default(),
             };
             let runtime = LarchRuntime::current_thread().expect("runtime");
@@ -481,6 +502,9 @@ mod review_engine_discussing_tests {
                 format!("{STAND_IN} Position 2 new"),
             ]
         );
+        // The batch of a takeover names who answers which parts.
+        let begun = || std::mem::take(&mut *round.begun.lock().expect("begun"));
+        assert_eq!(begun(), [format!("{STAND_IN} 2")]);
         let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
         let kept = kept.expect("kept");
         assert!(kept.contains("it gave no answer") && !kept.contains("printed"));
@@ -496,6 +520,7 @@ mod review_engine_discussing_tests {
                 format!("{STAND_IN} Discuss 2 s1")
             ]
         );
+        assert_eq!(begun(), Vec::<String>::new());
         assert!(
             round
                 .settled()
@@ -503,6 +528,38 @@ mod review_engine_discussing_tests {
                 .iter()
                 .all(|it| it.outcome == Settled::Refuted)
         );
+    }
+
+    /// A takeover that a stop cut off still owes the parts without an answer
+    /// alone, whoever answered the others.
+    #[test]
+    fn what_is_owed_has_no_answer_yet() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let owed = || {
+            let conversation = round.folder.path().join(CONVERSED);
+            let owed = round.with(|held| held.owed(&party(ASTRA), &conversation, &whole()));
+            let named = |it: &CallId| format!("{} {}", it.reviewer, it.part);
+            owed.expect("owed").iter().map(named).collect::<Vec<_>>()
+        };
+        assert_eq!(owed(), [format!("{ASTRA} 1"), format!("{ASTRA} 2")]);
+        let ended = round.negotiate(&|call, _, request| {
+            Ok(match (call.reviewer.as_str(), call.part) {
+                (ASTRA, 1) => all_repairs(request),
+                (ASTRA, _) => failed("out"),
+                _ => Brought {
+                    ran: Ran::Stopped,
+                    ..brought(String::new())
+                },
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Stopped));
+        assert_eq!(owed(), [format!("{STAND_IN} 2")]);
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        // Both positions are in, so the second exchange is due, by the stand-in.
+        assert_eq!(owed(), [format!("{STAND_IN} 1"), format!("{STAND_IN} 2")]);
     }
 
     #[test]
@@ -514,6 +571,20 @@ mod review_engine_discussing_tests {
         assert_eq!(ended, Ok(Negotiated::Nobody("out".to_owned())));
         assert_eq!(round.calls().len(), 4, "two attempts each");
         assert_eq!(round.asks(), (1, false, true));
+    }
+
+    /// A missing login is that of the one who was to answer (#9563).
+    #[test]
+    fn a_stand_in_without_a_login_is_named() {
+        let out = Out::Unavailable("no such program".to_owned());
+        let nobody: &dyn Fn(&CallId, &Path, &str) -> Result<Brought, String> =
+            &|call, _, _| panic!("{call}");
+        for (own, named) in [(&out, STAND_IN), (&Out::SignedOut, ASTRA)] {
+            let round = Round::new(1, 100_000);
+            round.asks();
+            let ended = round.negotiate_on((Err(own), Err(&Out::SignedOut)), nobody);
+            assert_eq!(ended, Ok(Negotiated::SignedOut(party(named))));
+        }
     }
 
     /// In two parts no position is shown before both are in, and a stop between
@@ -801,12 +872,44 @@ mod review_engine_discussing_tests {
             Held::open(&self.dir, discussion.expect("discussion"), &self.inventory).expect("open")
         }
 
+        /// The answer to `request` that wants the repair `way`.
+        fn says(request: &str, way: &str) -> String {
+            let item = "## C1-R1-B001. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n";
+            answer(request, &format!("{item}repair: way {way}\n"))
+        }
+
+        /// `role`, which has no stand-in, answers by what it runs on.
+        fn negotiates(
+            &self,
+            role: &Party,
+            runs_on: Result<&RunsOn, &Out>,
+            way: &str,
+        ) -> Result<Negotiated, String> {
+            let keeper = Self::keeper(&self.folder, &self.inventory.place.unit);
+            let conversation = keeper.conversation(role, &whole());
+            fs::create_dir_all(&conversation).expect("directory");
+            self.open().negotiate(
+                &Negotiator {
+                    role,
+                    conversation: &conversation,
+                    assignment: &whole(),
+                    runs_on,
+                    stand_in: None,
+                    review: &[],
+                    lost: None,
+                    begin: None,
+                    holds: &|_| Ok(true),
+                    ledger: ledger(),
+                },
+                &mut |_, _, stage| {
+                    let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                    Ok(brought(Self::says(&request, way)))
+                },
+            )
+        }
+
         /// Everyone answers `exchange`, each wanting its own of the repairs `ways`.
         fn exchange(&self, exchange: u8, ways: [&str; 3]) {
-            let says = |request: &str, way: &str| {
-                let item = "## C1-R1-B001. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n";
-                answer(request, &format!("{item}repair: way {way}\n"))
-            };
             let Ok(Step::Ask {
                 lead: Some(file), ..
             }) = self.open().next()
@@ -814,32 +917,25 @@ mod review_engine_discussing_tests {
                 panic!("the driver is asked");
             };
             let request = fs::read_to_string(file).expect("request");
-            let taken = (self.open()).lead_answers(exchange, &says(&request, ways[0]));
+            let taken = (self.open()).lead_answers(exchange, &Self::says(&request, ways[0]));
             taken.expect("taken");
-            let keeper = Self::keeper(&self.folder, &self.inventory.place.unit);
             for (role, way) in self.roles.iter().zip(&ways[1..]) {
-                let conversation = keeper.conversation(role, &whole());
-                fs::create_dir_all(&conversation).expect("directory");
-                let ended = self.open().negotiate(
-                    &Negotiator {
-                        role,
-                        conversation: &conversation,
-                        assignment: &whole(),
-                        runs_on: Ok(&runs_on("opus")),
-                        stand_in: None,
-                        review: &[],
-                        lost: None,
-                        holds: &|_| Ok(true),
-                        ledger: ledger(),
-                    },
-                    &mut |_, _, stage| {
-                        let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                        Ok(brought(says(&request, way)))
-                    },
-                );
+                let ended = self.negotiates(role, Ok(&runs_on("opus")), way);
                 assert_eq!(ended, Ok(Negotiated::Answered));
             }
         }
+    }
+
+    /// Without a stand-in an outage is told, and leaves nothing behind (#9563).
+    #[test]
+    fn a_negotiator_that_is_back_answers() {
+        let grand = Grand::new(&["acme~widgets@main"]);
+        let out = Out::Unavailable("no such program".to_owned());
+        let peer = &grand.roles[1];
+        let ended = grand.negotiates(peer, Err(&out), "a");
+        assert_eq!(ended, Ok(Negotiated::Nobody("no such program".to_owned())));
+        let ended = grand.negotiates(peer, Ok(&runs_on("opus")), "a");
+        assert_eq!(ended, Ok(Negotiated::Answered));
     }
 
     /// The driver's choice is asked for once, frozen, and kept over a stop.

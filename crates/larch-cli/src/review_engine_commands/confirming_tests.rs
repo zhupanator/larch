@@ -92,6 +92,7 @@ mod review_engine_confirming_tests {
                 held: true,
                 vouchable: true,
                 repeats: None,
+                left_to: None,
             };
             write_json(&directory, RESULT_FILE, &record).expect("result");
             // Two lines of standard output, then more of the other than anybody is shown.

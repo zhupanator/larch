@@ -55,6 +55,7 @@ mod standing_tests {
             held: true,
             vouchable: true,
             repeats: None,
+            left_to: None,
         }
     }
 
@@ -338,5 +339,63 @@ mod standing_tests {
         cut.by_hand = true;
         let cut = launch(1, CheckState::Unfinished(cut));
         assert_eq!(exit(&[cut, by_hand()]), EXIT_VOUCHED);
+    }
+
+    /// #10524: a check left to CI is shown as that and no pass, and stands only where no
+    /// run told anything of the tree.
+    #[test]
+    fn a_check_left_to_ci_is_no_pass_and_hides_no_result() {
+        let words = "make test";
+        let left = || {
+            let mut record = ended(words, Some(here()), Verdict::LeftToCi);
+            record.left_to = Some("tests".to_owned());
+            record.why = "the CI check `tests` judges it".to_owned();
+            launch(2, done(record))
+        };
+        let run = |number, verdict| launch(number, done(ended(words, Some(here()), verdict)));
+        let (text, exit) = told(words, &[left()]);
+        assert_eq!(exit, EXIT_VOUCHED);
+        let line = "left to CI make test: the CI check `tests` judges it";
+        assert!(text.contains(line) && !text.contains("passed"), "{text}");
+        for (verdict, stands) in [
+            (Verdict::Passed, 0),
+            (Verdict::Failed, EXIT_MISSING),
+            (Verdict::TimedOut, EXIT_VOUCHED),
+            (Verdict::Lost, EXIT_VOUCHED),
+        ] {
+            let asked = start(words, Some(here()));
+            let may = may_be_left(&asked, &[run(1, verdict)]);
+            assert_eq!(may, stands == EXIT_VOUCHED, "{verdict:?}");
+            for launches in [[run(1, verdict), left()], [left(), run(3, verdict)]] {
+                assert_eq!(told(words, &launches).1, stands, "{verdict:?}");
+            }
+        }
+        // A run that a limit stopped, or one with other tools, wipes out no failure.
+        let failed = || run(1, Verdict::Failed);
+        for launches in [
+            [failed(), run(2, Verdict::TimedOut), left()],
+            [left(), failed(), run(3, Verdict::TimedOut)],
+        ] {
+            assert!(!may_be_left(&start(words, Some(here())), &launches));
+            assert_eq!(told(words, &launches).1, EXIT_MISSING);
+        }
+        let mut newer = start(words, Some(here()));
+        if let Some(subject) = &mut newer.subject {
+            subject.tools = "newer".to_owned();
+        }
+        assert!(!may_be_left(&newer, &[failed()]));
+        let old = ended(words, newer.subject, Verdict::Failed);
+        let launches = [left(), launch(2, done(old)), run(3, Verdict::TimedOut)];
+        assert_eq!(told(words, &launches).1, EXIT_MISSING);
+        let asked = start(words, Some(here()));
+        assert!(
+            earlier_pass(&asked, &[left()]).is_none(),
+            "`--once` looks again"
+        );
+        assert!(may_be_left(&asked, &[left()]));
+        assert!(
+            !may_be_left(&start(words, None), &[]),
+            "a tree that no commit holds"
+        );
     }
 }

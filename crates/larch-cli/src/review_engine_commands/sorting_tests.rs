@@ -87,6 +87,10 @@ mod review_engine_sorting_tests {
         out: Vec<(&'static str, Out)>,
         lost: Vec<Launched>,
         restored: Option<(Plan, Option<Inventory>)>,
+        /// The duty whose batches may not begin.
+        refused: Option<Duty>,
+        /// Whether the judge's stand-in may not begin.
+        alone: bool,
     }
 
     impl Round {
@@ -150,6 +154,8 @@ mod review_engine_sorting_tests {
                 out: Vec::new(),
                 lost: Vec::new(),
                 restored: None,
+                refused: None,
+                alone: false,
             }
         }
 
@@ -210,10 +216,17 @@ mod review_engine_sorting_tests {
                     scope: "`issue.md` is the issue.",
                     files: &self.material,
                     spec: &["issue.md"],
+                    known_as: &[],
                 },
                 lines: &|name| Ok(usize::from(name == "src/a.rs")),
                 limit: self.limit,
                 lost: &self.lost,
+                begin: Some(&|batch| {
+                    let refused = batch.iter().any(|it| {
+                        Some(it.duty) == self.refused || self.alone && it.stands_for.is_some()
+                    });
+                    Ok(refused.then(|| "the tripwire".to_owned()))
+                }),
                 restored: (self.restored.as_ref()).map(|(plan, sorted)| Restored {
                     plan,
                     sorted: sorted.as_ref(),
@@ -398,6 +411,30 @@ mod review_engine_sorting_tests {
         assert!(why.contains("another judge, brief or material"), "{why}");
     }
 
+    /// The comparison of the parts is a batch of its own, and is let begin only
+    /// once they are answered (#9563).
+    #[test]
+    fn each_batch_is_let_begin_when_it_is_due() {
+        let mut round = Round::split(2);
+        let refused = Ok(Sorted::Refused("the tripwire".to_owned()));
+        round.refused = Some(Duty::Sort);
+        assert_eq!(round.sort(&nobody), refused);
+        round.refused = Some(Duty::Join);
+        let parts = round.sort(&|call, brief| {
+            assert_eq!(call.duty, Duty::Sort);
+            all(brief, KEEP)
+        });
+        assert_eq!((parts, round.calls().len()), (refused, 2));
+        round.refused = None;
+        let sorted = round.done(&|call, _| {
+            assert_eq!(call.duty, Duty::Join);
+            says("none")
+        });
+        // What is only read again asks for nothing.
+        round.refused = Some(Duty::Sort);
+        assert_eq!(round.done(&nobody), sorted);
+    }
+
     /// A second command finds the round taken, and changes nothing.
     #[test]
     fn one_command_at_a_time_sorts_a_round() {
@@ -508,6 +545,25 @@ mod review_engine_sorting_tests {
         };
         assert_eq!(calls.len(), 3, "every failed call is on record");
         assert_eq!(round.done(&nobody), sorted);
+    }
+
+    /// The substitute is a batch of its own: what the judge used counts first.
+    #[test]
+    fn a_substitute_is_let_begin_by_itself() {
+        let refused = Ok(Sorted::Refused("the tripwire".to_owned()));
+        let mut round = Round::child(1);
+        round.alone = true;
+        assert_eq!(round.sort(&|_, _| fails()), refused);
+        assert_eq!(round.calls().len(), 2);
+        round.alone = false;
+        round.done(&|_, brief| all(brief, KEEP));
+        assert_eq!(round.calls(), ["child-judge-substitute sort-1-1 new"]);
+
+        let mut round = Round::child(1);
+        round.alone = true;
+        let gone = Out::Unavailable("not installed".to_owned());
+        round.out = vec![("child-judge", gone)];
+        assert_eq!(round.sort(&nobody), refused);
     }
 
     /// Without a program the attempts are used up at once, and without a login

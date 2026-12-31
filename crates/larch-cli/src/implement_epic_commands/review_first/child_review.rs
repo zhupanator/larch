@@ -393,11 +393,13 @@ impl Round<'_> {
                     scope: SCOPE,
                     files: &files,
                     spec: &spec,
+                    known_as: &[],
                 },
                 lines: &|name| trees.lines(name),
                 limit: PART_TOKENS,
                 lost: hands.lost,
                 restored: None,
+                begin: None,
             },
             launch,
         )?;
@@ -406,6 +408,7 @@ impl Round<'_> {
             Sorted::Stopped => Stand::Stopped,
             Sorted::SignedOut(who) => Stand::SignedOut(who),
             Sorted::NotLaunched(why) => Stand::Due(why),
+            Sorted::Refused(why) => Stand::Blocked(why),
             Sorted::Uncertain(open) => Stand::Uncertain(open),
         }))
     }
@@ -478,6 +481,7 @@ impl Round<'_> {
                 held.negotiate(
                     &Negotiator {
                         role,
+                        begin: None,
                         conversation: &conversation,
                         assignment: &assignment,
                         runs_on: own.as_ref(),
@@ -496,6 +500,7 @@ impl Round<'_> {
                 Negotiated::Stopped => Stand::Stopped,
                 Negotiated::SignedOut(who) => Stand::SignedOut(who),
                 Negotiated::NotLaunched(why) => Stand::Due(why),
+                Negotiated::Refused(why) => Stand::Blocked(why),
                 Negotiated::Uncertain(open) => {
                     let counted = hands.lost.iter().find(|it| **it == *open);
                     if counted.is_some() && counted != lost {

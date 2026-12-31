@@ -161,6 +161,33 @@ pub(super) fn holds(line: &str, words: &[String], directory: &str) -> Result<(),
     ))
 }
 
+/// Whether `line` lets `words` in `directory` be left to the CI check `check`: it names
+/// both, each in a code span of its own.
+///
+/// # Errors
+/// Which one it doesn't name.
+pub fn leaves_to_ci(
+    line: &str,
+    words: &[String],
+    directory: &str,
+    check: &str,
+) -> Result<(), String> {
+    holds(line, words, directory)?;
+    let spans = inline_code_spans(line);
+    let named = (spans.into_iter())
+        .filter(|span| line[span.clone()].trim_matches('`').trim() == check)
+        .count();
+    // One that is called as the command is needs a span beside the command's.
+    let own = plain_words(check).is_some_and(|found| found == words);
+    if named > usize::from(own) {
+        Ok(())
+    } else {
+        Err(format!(
+            "it doesn't name the CI check `{check}` in a code span of its own"
+        ))
+    }
+}
+
 /// A directory's name without what a shell allows around it.
 fn git_form(directory: &str) -> &str {
     let directory = directory.strip_prefix("./").unwrap_or(directory);

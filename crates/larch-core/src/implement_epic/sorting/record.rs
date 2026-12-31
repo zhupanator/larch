@@ -17,7 +17,10 @@ use crate::implement_epic::{
 };
 use crate::{
     redact_issue_text_outbound,
-    review_engine::{claims, subject::ClaimRef},
+    review_engine::{
+        claims,
+        subject::{ClaimRef, FindingRef},
+    },
     triage_text_is_security_sensitive,
 };
 use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
@@ -519,11 +522,8 @@ fn filing(
     let whole: Vec<&str> = (titles.chain(texts.iter().map(String::as_str)))
         .chain(lines.iter().map(String::as_str))
         .collect();
-    let whole = whole.join("\n");
-    let lowered = whole.to_lowercase();
-    let private = triage_text_is_security_sensitive(&whole)
-        || ATTACKS.iter().any(|word| lowered.contains(word))
-        || (all.iter().flat_map(|claim| &claim.from)).any(|from| from.finder.as_str() == SECURITY);
+    let finders = all.iter().flat_map(|claim| &claim.from);
+    let private = is_private(&whole.join("\n"), finders);
     // Redacted whole first: a cut could leave a piece of a secret that no
     // pattern knows.
     for text in texts.iter_mut().chain(&mut lines) {
@@ -550,6 +550,18 @@ fn filing(
         },
         private,
     }))
+}
+
+/// Whether `text`, what the `finders` said, is about security or may be. Then it
+/// goes to no forge.
+pub(crate) fn is_private<'a>(
+    text: &str,
+    finders: impl IntoIterator<Item = &'a FindingRef>,
+) -> bool {
+    let lowered = text.to_lowercase();
+    triage_text_is_security_sensitive(text)
+        || ATTACKS.iter().any(|word| lowered.contains(word))
+        || (finders.into_iter()).any(|from| from.finder.as_str() == SECURITY)
 }
 
 /// The most bytes of the reports and the judge's lines in one issue, with what

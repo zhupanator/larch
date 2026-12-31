@@ -1,0 +1,440 @@
+//! Settled rounds of an epic, told to one project and to two.
+
+use super::*;
+use crate::review_engine::{
+    asking::Request,
+    claims::{Claim, Known, Sorting},
+    left::Cause,
+    localizing::{request, take},
+    position::{Condition, Required, Wording},
+    record::{Fault, RecordRef, write},
+    settled::{Candidate, Item},
+    subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
+};
+
+const APP: &str = "acme/app";
+const WEB: &str = "acme/app-web";
+
+fn place(cycle: u8, round: u8) -> Place {
+    Place {
+        subject: "acme/app#7".to_owned(),
+        unit: Unit::Epic { cycle },
+        round,
+    }
+}
+
+fn revision(project: &str) -> Revision {
+    let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+    Revision {
+        of: format!("{}@main", project.replace('/', "~")),
+        base: commit("a"),
+        head: commit("b"),
+    }
+}
+
+fn party(id: &str) -> Party {
+    Party::new(id).expect("party")
+}
+
+fn finding(finder: &str, at: &Place) -> FindingRef {
+    FindingRef {
+        place: at.clone(),
+        finder: party(finder),
+        assignment: Assignment::whole(),
+        number: 1,
+        record: Digest::of(finder),
+    }
+}
+
+fn claim_ref(at: &Place, claim: usize) -> ClaimRef {
+    ClaimRef {
+        place: at.clone(),
+        claim: ClaimId::new(&format!("B{claim:03}")).expect("claim"),
+    }
+}
+
+fn evidence(project: &str) -> Evidence {
+    Evidence {
+        kind: EvidenceKind::Code,
+        reference: format!("{}@main/src/a.rs:3", project.replace('/', "~")),
+        shows: "it drops the tail".to_owned(),
+    }
+}
+
+/// One settled round, whose claims are the items one for one.
+struct Round {
+    inventory: Inventory,
+    settlement: Settlement,
+}
+
+impl Round {
+    /// A round that read `projects` and settled a defect for each of `texts`.
+    fn new(at: &Place, projects: &[&str], texts: &[&str]) -> Self {
+        let claims = (1..).zip(texts).map(|(number, text): (usize, _)| Claim {
+            id: claim_ref(at, number).claim,
+            title: format!("Defect {number}"),
+            at: "src/a.rs:3".to_owned(),
+            texts: vec![(*text).to_owned()],
+            from: vec![finding("epic-data", at)],
+            older: None,
+        });
+        let inventory = Inventory {
+            place: at.clone(),
+            revisions: projects.iter().map(|it| revision(it)).collect(),
+            answered: Vec::new(),
+            coverage: Vec::new(),
+            claims: claims.collect(),
+            known: Vec::new(),
+            sorting: Sorting::Pending,
+        };
+        let items = (1..).zip(texts).map(|(number, text)| Item {
+            id: id(at, number),
+            claims: vec![claim_ref(at, number)],
+            finders: vec![finding("epic-data", at)],
+            outcome: Settled::Repair {
+                severity: Severity::Blocking,
+                condition: Wording::Text(Box::new(Condition {
+                    failure: (*text).to_owned(),
+                    required: Required::Text("nothing is lost".to_owned()),
+                    cases: Vec::new(),
+                    proof: "cut it at every byte".to_owned(),
+                    contract: None,
+                })),
+                choice: Some(Choice {
+                    candidates: vec![Candidate {
+                        repair: "keep the tail".to_owned(),
+                        supported_by: vec![party("driver"), party("epic-peer")],
+                        adequate_to: Vec::new(),
+                    }],
+                    chosen: Chosen::Supported { candidate: 0 },
+                }),
+            },
+            evidence: vec![evidence(projects[0])],
+            unfiltered: false,
+            beside: Vec::new(),
+            disagreement: None,
+            known: None,
+        });
+        let settlement = Settlement {
+            place: at.clone(),
+            claims: RecordRef {
+                record: Inventory::KIND.to_owned(),
+                place: at.clone(),
+                digest: Digest::of("claims"),
+            },
+            positions: vec![RecordRef {
+                record: "review-positions".to_owned(),
+                place: at.clone(),
+                digest: Digest::of("positions"),
+            }],
+            choices: None,
+            items: items.collect(),
+        };
+        Self {
+            inventory,
+            settlement,
+        }
+    }
+
+    fn sources<T>(&self, then: impl FnOnce(&Sources<'_>) -> T) -> T {
+        then(&Sources {
+            inventory: &self.inventory,
+            positions: &|_| {
+                Err(Fault::Unreadable {
+                    name: "positions".to_owned(),
+                    why: "none is referred to".to_owned(),
+                })
+            },
+        })
+    }
+
+    fn findings(&self, locals: Option<&Locals>) -> Result<Vec<Findings>, String> {
+        self.sources(|it| findings(&self.settlement, it, locals))
+    }
+
+    fn projects(&self) -> Vec<String> {
+        projects(&self.inventory.revisions).expect("projects")
+    }
+
+    fn request(&self) -> Option<Request> {
+        let projects = self.projects();
+        self.sources(|it| request(&self.settlement, it, &projects))
+            .expect("request")
+    }
+
+    fn words(&self, answer: &str) -> Result<Locals, String> {
+        let request = self.request().expect("asked");
+        let binding = request.text.lines().next().expect("binding");
+        let answer =
+            format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{answer}IMPLEMENT-EPIC-ANSWER>>>");
+        take(&request, &self.settlement, &self.projects(), &answer).map_err(|it| it.to_string())
+    }
+
+    fn choose(&mut self, item: usize, grade: Severity, choice: Choice) {
+        if let Settled::Repair {
+            severity,
+            choice: own,
+            ..
+        } = &mut self.settlement.items[item].outcome
+        {
+            *severity = grade;
+            *own = Some(choice);
+        }
+    }
+}
+
+fn id(at: &Place, number: usize) -> ItemId {
+    let Unit::Epic { cycle } = at.unit else {
+        panic!("a cycle");
+    };
+    ItemId::new(&format!("C{cycle}-R{}-B{number:03}", at.round)).expect("item")
+}
+
+fn local(item: &ItemId, project: &str, failure: &str) -> String {
+    let tree = project.replace('/', "~");
+    format!(
+        "## {item} in {project}\ntitle: A page is lost\nfailure: {failure}\nrequired: every page comes\nproof: count them\nevidence: code {tree}@main/src/b.rs:9: it stops early\nrepair: read to the end\n"
+    )
+}
+
+/// Acceptance 3 of #9565.
+#[test]
+fn a_finding_is_picked_by_its_reference_from_two_cycles() {
+    let (first, second) = (place(1, 1), place(2, 1));
+    let mut all = Round::new(&first, &[APP], &["a", "b"])
+        .findings(None)
+        .expect("one");
+    all.extend(
+        Round::new(&second, &[APP], &["c", "d"])
+            .findings(None)
+            .expect("two"),
+    );
+    for record in &all {
+        let text = write(record).expect("text");
+        let read = crate::review_engine::record::read("f", Some(&text), &record.id());
+        assert_eq!(read, Ok(Some(record.clone())));
+    }
+    let name: Reference = "acme/app C2-R1-F2".parse().expect("name");
+    let told = named(&all, &name)
+        .and_then(|it| it.told.as_ref())
+        .expect("told");
+    assert_eq!(
+        (told.due.failure.as_str(), told.title.as_str()),
+        ("d", "Defect 2")
+    );
+    assert_eq!(told.due.cause, Cause::Item(id(&second, 2)));
+    assert_eq!(
+        told.repair,
+        Repair::Agreed {
+            text: "keep the tail".to_owned()
+        }
+    );
+    for other in [
+        "acme/app C3-R1-F1",
+        "acme/app C2-R1-F3",
+        "acme/web C2-R1-F1",
+    ] {
+        assert_eq!(named(&all, &other.parse().expect("name")), None, "{other}");
+    }
+    for bad in [
+        "acme/app",
+        "acme/app C1-R1",
+        "acme/app C01-R1-F1",
+        "acme/app C1-R1-F1-F2",
+    ] {
+        assert!(bad.parse::<Reference>().is_err(), "{bad}");
+    }
+}
+
+/// Acceptance 4 and 7 of #9565: two projects, each with a finding 1 of its own,
+/// and a defect that needs both.
+#[test]
+fn each_project_is_told_its_own_part() {
+    let at = place(1, 1);
+    let round = Round::new(&at, &[APP, WEB], &["the app's", "the web's", "both's"]);
+    let asked = round.request().expect("asked").text;
+    assert!(asked.contains("- `acme/app-web`") && asked.contains("## C1-R1-B003. Defect 3"));
+    assert!(
+        round
+            .findings(None)
+            .expect_err("words")
+            .contains("has not worded")
+    );
+    let [app, web, both] = [1, 2, 3].map(|number| id(&at, number));
+    let words = [
+        local(&app, APP, "the store forgets"),
+        local(&web, WEB, "the view is stale"),
+        local(&both, APP, "it sends no end mark"),
+        local(&both, WEB, "it waits for an end mark"),
+    ];
+    let locals = round.words(&words.concat()).expect("words");
+    let all = round.findings(Some(&locals)).expect("findings");
+    let [one, two] = all.as_slice() else {
+        panic!("a record for each project");
+    };
+    let (one, two) = (write(one).expect("text"), write(two).expect("text"));
+    assert!(!one.contains("app-web") && !one.contains("app~web") && !one.contains("stale"));
+    assert!(!two.contains("acme~app@") && !two.contains("forgets"));
+    for settled in ["the app's", "the web's", "both's", "keep the tail"] {
+        assert!(
+            !one.contains(settled) && !two.contains(settled),
+            "{settled}"
+        );
+    }
+    let locals = locals_of(&all, &both);
+    let names: Vec<String> = locals.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(names, ["acme/app C1-R1-F2", "acme/app-web C1-R1-F2"]);
+    let new = new_defects(&round.settlement).expect("count");
+    assert_eq!(
+        (new.critical, new.blocking),
+        (0, 3),
+        "the defect of both is one"
+    );
+}
+
+#[test]
+fn words_that_would_cross_a_project_are_refused() {
+    let at = place(1, 1);
+    let round = Round::new(&at, &[APP, WEB], &["a"]);
+    let item = id(&at, 1);
+    let good = local(&item, APP, "it is lost");
+    assert!(round.words(&good).is_ok());
+    let web = local(&item, WEB, "it is lost");
+    for (bad, why) in [
+        (
+            good.replace("it is lost", "Acme/App-Web waits"),
+            "another project",
+        ),
+        (
+            good.replace("acme~app@", "acme~app-web@"),
+            "another project",
+        ),
+        (
+            web.replace("it is lost", "acme/app is late"),
+            "another project",
+        ),
+        (
+            good.replace("acme~app@main/", ""),
+            "not in this project's tree",
+        ),
+        (
+            good.replace("in acme/app", "in acme/other"),
+            "lands nothing in",
+        ),
+        (
+            good.replace("proof: count them\n", ""),
+            "needs a `proof:` line",
+        ),
+        (
+            good.replace("proof:", "judgment:"),
+            "takes no `judgment:` line",
+        ),
+        (
+            good.replace("C1-R1-B001", "C1-R1-B002"),
+            "worded for no project",
+        ),
+        (format!("{good}{good}"), "named twice"),
+        (String::new(), "worded for no project"),
+    ] {
+        let refused = round.words(&bad).expect_err(why);
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert!(round.words(&web).is_ok(), "its own longer name");
+    assert!(Round::new(&at, &[APP], &["a"]).request().is_none());
+    let clean = Round::new(&at, &[APP, WEB], &[]).findings(None);
+    assert_eq!(clean.expect("clean").len(), 2);
+}
+
+/// What is about security is posted by its name alone.
+#[test]
+fn a_private_finding_has_no_posted_text() {
+    let at = place(1, 1);
+    let mut round = Round::new(&at, &[APP], &["any user may exploit it", "it is slow", "b"]);
+    round.settlement.items[2].finders = vec![finding("epic-security", &at)];
+    let all = round.findings(None).expect("findings");
+    assert!(
+        all[0].findings.iter().all(|it| it.told.is_some()),
+        "whole here"
+    );
+    let public = all[0].public().expect("public");
+    let told: Vec<bool> = public.findings.iter().map(|it| it.told.is_some()).collect();
+    assert_eq!(told, [false, true, false]);
+    let text = write(&public).expect("text");
+    assert!(text.contains("C1-R1-B001") && !text.contains("exploit"));
+    let mut silent = public;
+    silent.findings[0].private = false;
+    assert!(
+        write(&silent)
+            .expect_err("no text")
+            .contains("isn't said to be private")
+    );
+}
+
+/// Acceptance 5 of #9565: a defect that is back is told, and counts once.
+#[test]
+fn a_defect_of_an_earlier_round_counts_once() {
+    let (first, second) = (place(1, 1), place(1, 2));
+    let one = Round::new(&first, &[APP], &["a", "b"]);
+    let mut two = Round::new(&second, &[APP], &["a again", "new"]);
+    two.settlement.items[0].known = Some(id(&first, 1));
+    two.inventory.known = vec![Known {
+        from: finding("epic-state", &second),
+        claim: claim_ref(&first, 2),
+    }];
+    let count = |of: &Round| new_defects(&of.settlement).expect("count").blocking;
+    assert_eq!((count(&one), count(&two)), (2, 1));
+    let told = two.findings(None).expect("findings");
+    assert_eq!(told[0].findings[0].first, Some(id(&first, 1)));
+    let again = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
+    assert_eq!(again, BTreeSet::from([id(&first, 1), id(&first, 2)]));
+    let names = one.sources(|a| {
+        two.sources(|b| {
+            let known = earlier(&[
+                (&one.settlement, Sources { ..*a }),
+                (&two.settlement, Sources { ..*b }),
+            ]);
+            known
+                .expect("known")
+                .into_iter()
+                .map(|it| it.id)
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(names, [id(&first, 1), id(&first, 2), id(&second, 2)]);
+}
+
+/// Acceptance 8 and 10 of #9565, as the projects are told them.
+#[test]
+fn a_repair_of_the_driver_has_to_be_checked() {
+    let at = place(1, 1);
+    let mut round = Round::new(&at, &[APP], &["a", "b", "c"]);
+    let one = Candidate {
+        repair: "way a".to_owned(),
+        supported_by: vec![party("epic-peer")],
+        adequate_to: Vec::new(),
+    };
+    let by_driver = Chosen::ByDriver { candidate: 0 };
+    let written = Chosen::Written {
+        repair: "way d".to_owned(),
+    };
+    let open = Chosen::Infeasible {
+        why: "the format is fixed".to_owned(),
+    };
+    for (item, candidates, chosen) in [
+        (0, vec![one], by_driver),
+        (1, Vec::new(), written),
+        (2, Vec::new(), open),
+    ] {
+        let choice = Choice { candidates, chosen };
+        round.choose(item, Severity::Critical, choice);
+    }
+    let all = round.findings(None).expect("findings");
+    let repairs: Vec<(&str, bool)> = (all[0].findings.iter())
+        .filter_map(|it| it.told.as_ref())
+        .map(|it| (it.repair.text(), it.repair.needs_check()))
+        .collect();
+    let why = "the format is fixed";
+    assert_eq!(repairs, [("way a", true), ("way d", true), (why, false)]);
+    let new = new_defects(&round.settlement).expect("count");
+    assert_eq!((new.critical, new.blocking), (3, 0));
+}

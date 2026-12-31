@@ -30,8 +30,8 @@ pub(super) const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
 pub struct Held<'a> {
-    dir: &'a Path,
-    inventory: &'a Inventory,
+    pub(super) dir: &'a Path,
+    pub(super) inventory: &'a Inventory,
     discussion: Discussion,
 }
 
@@ -133,7 +133,7 @@ impl<'a> Held<'a> {
 
     /// The positions on disk, exchange by exchange, each role's own before its
     /// stand-in's.
-    fn given(&self) -> Result<Vec<Given>, String> {
+    pub(super) fn given(&self) -> Result<Vec<Given>, String> {
         let stand_in = |role: &Party| {
             let seat = self.discussion.others.iter().find(|it| it.role == *role);
             seat.and_then(|it| it.stand_in.as_ref())
@@ -234,7 +234,7 @@ impl<'a> Held<'a> {
     }
 
     /// Write `request` to the lead as `name`, unless it is there.
-    fn requested(&self, name: &str, request: &Request) -> Result<PathBuf, String> {
+    pub(super) fn requested(&self, name: &str, request: &Request) -> Result<PathBuf, String> {
         let file = self.dir.join(name);
         // The lead may have read a changed one, so it isn't put right here.
         if text(&file)?.is_some() {
@@ -493,7 +493,7 @@ fn lead_request(table: &Table<'_>, lead: &Party, exchange: u8) -> Result<Request
 
 /// Refuse the file of a request that no longer holds it: its answer would be
 /// about other items or alternatives than the records have.
-fn unchanged(file: &Path, request: &Request) -> Result<(), String> {
+pub(super) fn unchanged(file: &Path, request: &Request) -> Result<(), String> {
     if text(file)?.is_some_and(|text| text == request.text) {
         Ok(())
     } else {

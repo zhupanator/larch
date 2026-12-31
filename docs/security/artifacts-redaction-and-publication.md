@@ -872,6 +872,32 @@ the line and quotes nothing of it. A reviewer's or judge's answer with the mark
 is refused before any of it is kept, printed or given to another agent, and one
 that an older larch kept is set aside in the step directory (#10119).
 
+## Findings of an epic's final review
+
+Protocol 3 (#9565, inactive until #9577) posts what a round of an epic's final
+review found in each project where the epic landed, on an issue or PR of that
+project. The owner of the posts is
+`crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
+records are made is in [Protocol 3's
+discussion](../implement-epic.md#protocol-3s-discussion).
+
+A project's record holds nothing of another project of the epic. Where there
+are several, no settled text is copied: the driver words each finding anew for
+each project, and a text that names another project or a file of its tree is
+refused. That check reads names. Whether the words give away more is left to the
+driver, whom the brief forbids it. A record names the epic, the project's own
+branches and commits, and names of defects such as `C1-R1-B002`, which say
+nothing by themselves.
+
+A finding that is about security, or may be, is posted without any text of it,
+in a private project too. The wide test errs on that side: one word of the
+finding or of its claims is enough, or that the security specialist raised it.
+The text stays in the review's directory on the machine of the run.
+
+Everything else goes through the shared redaction, and a text with a private
+key's BEGIN mark is refused. Only the run's own account counts when a record is
+read, and a posted record is never changed.
+
 ## The list of a red CI run
 
 `checks red` of protocol 3 (#10500, inactive until #9577) keeps what the logs of

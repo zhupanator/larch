@@ -533,6 +533,46 @@ mod told_tests {
         assert!(three.findings(None).expect("third")[0].findings[0].private);
     }
 
+    /// An item that the driver split off may demand what the claim of another item
+    /// proposed.
+    #[test]
+    fn a_demand_taken_from_another_claim_is_read() {
+        let at = place(1, 1);
+        let mut round = Round::new(&at, &[APP], &["it is slow", "it is late"]);
+        round.inventory.claims[1]
+            .texts
+            .push("any user may exploit it".to_owned());
+        let Settled::Repair {
+            condition: Wording::Text(condition),
+            ..
+        } = &mut round.settlement.items[0].outcome
+        else {
+            panic!("a repair in words");
+        };
+        condition.required = Required::Proposal {
+            claim: claim_ref(&at, 2).claim,
+            text: 1,
+        };
+        assert!(round.findings(None).expect("findings")[0].findings[0].private);
+    }
+
+    /// Two items of one round may both be the same earlier defect.
+    #[test]
+    fn one_round_withholds_a_defect_in_each_of_its_items() {
+        let (first, second) = (place(1, 1), place(1, 2));
+        let one = Round::new(&first, &[APP], &["it is slow"]);
+        let known = one.earlier(&one.findings(None).expect("first"));
+        let mut two = Round::new(&second, &[APP], &["it is late", "it waits", "new"]);
+        two.known = known.expect("known");
+        for item in &mut two.settlement.items[..2] {
+            item.known = Some(id(&first, 1));
+        }
+        two.settlement.items[1].finders = vec![finding("epic-security", &second)];
+        let all = two.findings(None).expect("second");
+        let private: Vec<bool> = all[0].findings.iter().map(|it| it.private).collect();
+        assert_eq!(private, [true, true, false]);
+    }
+
     /// Items of two epics have the same names.
     #[test]
     fn only_the_reviews_own_findings_tell_what_is_private() {

@@ -14,6 +14,7 @@ use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
     localizing::{Defect, Local, Locals, defects, of_an_epic, project_in, title},
+    position::View,
     posted::public,
     record::Record,
     repairs::Due,
@@ -404,17 +405,22 @@ fn about_security(
     known: &[Earlier],
 ) -> Result<bool, String> {
     let item = defect.item;
+    // A round can find an earlier defect twice.
+    let same = |it: &&Item| it.id == item.id || (it.known.is_some() && it.known == item.known);
+    let same: Vec<&Item> = settlement.items.iter().filter(same).collect();
+    let mut private = false;
+    for one in &same {
+        private |= settled_private(one, settlement, sources)?;
+    }
     if let Some(first) = &item.known {
         let first = (known.iter().find(|it| it.id == *first))
             .ok_or_else(|| format!("{} is {first} come back, which wasn't shown", item.id))?;
-        if first.private || repeated_by_security(sources.inventory, &first.claims) {
-            return Ok(true);
-        }
+        private |= first.private || repeated_by_security(sources.inventory, &first.claims);
     }
     let worded = locals.iter().flat_map(|it| &it.items);
-    let own = worded.filter(|it| it.item == item.id);
+    let own = worded.filter(|it| same.iter().any(|one| one.id == it.item));
     let texts: Vec<&str> = own.flat_map(Local::texts).collect();
-    Ok(is_private(&texts.join("\n"), &item.finders) || settled_private(item, settlement, sources)?)
+    Ok(private || is_private(&texts.join("\n"), &item.finders))
 }
 
 /// Whether what the finders and the negotiators of a round said of `item` is
@@ -426,6 +432,9 @@ fn settled_private(
 ) -> Result<bool, String> {
     let mut texts = Vec::new();
     strings(&json(item)?, &mut texts);
+    if let Settled::Repair { condition, .. } = &item.outcome {
+        strings(&json(&sources.condition(condition)?)?, &mut texts);
+    }
     for claim in &item.claims {
         if let Some(claim) = sources.inventory.claim(&claim.claim) {
             strings(&json(claim)?, &mut texts);
@@ -436,6 +445,10 @@ fn settled_private(
         for one in &given.items {
             if one.item == item.id || one.claims.iter().any(|it| item.claims.contains(it)) {
                 strings(&json(one)?, &mut texts);
+                // It may demand what a claim proposed that is none of the item's.
+                if let View::Repair { condition, .. } = &one.view {
+                    strings(&json(&sources.condition(condition)?)?, &mut texts);
+                }
             }
         }
     }

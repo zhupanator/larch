@@ -35,6 +35,7 @@ use super::{
     settings::ContextTiers,
     timeline::{Context, Tier},
 };
+use crate::review_engine::costs::is_apart;
 pub use amount::Amount;
 use prices::{Billing, PriceTable};
 use serde_json::Value;
@@ -256,6 +257,18 @@ pub struct Transcript {
     pub gaps: Vec<Gap>,
     /// Why it can't be priced: a non-standard tier or speed.
     pub fault: Option<String>,
+    /// Where another agent's message made this one go on.
+    wakes: Vec<Wake>,
+}
+
+/// A message by which another agent made this one, at rest, go on (#9551).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Wake {
+    /// Its line, blank ones not counted.
+    line: usize,
+    time: String,
+    /// The id of the agent that sent it.
+    from: String,
 }
 
 /// Something of a transcript's usage that can't be read.
@@ -326,7 +339,11 @@ pub(crate) fn read_transcript(text: &str, protocol: u8) -> Transcript {
         }
         match entry.get("type").and_then(Value::as_str) {
             Some("assistant") => read_assistant(&entry, &mut transcript, &mut read, two),
-            Some("user") if two => read_user_v2(&entry, &mut transcript),
+            Some("user") if two => {
+                read_user_v2(&entry, &mut transcript);
+                let line = read.times.len() - 1;
+                transcript.wakes.extend(read_wake(&entry, line));
+            }
             Some("user") => read_user(&entry, &mut transcript),
             Some("attachment") if !two => read_attachment(&entry, &mut transcript),
             _ => {}
@@ -611,6 +628,20 @@ fn read_user_v2(entry: &Value, transcript: &mut Transcript) {
     }
 }
 
+/// The wake that a user line is: a message of another agent, which the host
+/// names. An agent at work gets one as an attachment, and goes on as it was.
+fn read_wake(entry: &Value, line: usize) -> Option<Wake> {
+    let text = |at: &str| entry.pointer(at).and_then(Value::as_str);
+    if text("/origin/kind") != Some("peer") {
+        return None;
+    }
+    Some(Wake {
+        line,
+        time: text("/timestamp").unwrap_or("").to_owned(),
+        from: agent_id(text("/origin/from")?).to_owned(),
+    })
+}
+
 fn flag(entry: &Value, key: &str) -> bool {
     entry.get(key).and_then(Value::as_bool) == Some(true)
 }
@@ -824,7 +855,7 @@ pub fn check_priced(rows: &[AgentRow]) -> Result<(), String> {
 /// [`check_priced`] refuses theirs alone (#9526).
 #[must_use]
 pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) -> Vec<AgentRow> {
-    let mut rows = Vec::new();
+    let mut read = Vec::new();
     let mut starter_of = BTreeMap::new();
     // The prices file is protocol 2's, so it also picks protocol 2's rules.
     let protocol = if matches!(pricing, Pricing::Table(_)) {
@@ -845,27 +876,115 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
         }
-        rows.push(row(file, &transcript, pricing, steps));
+        read.push((file, transcript));
     }
-    for row in &mut rows {
-        let file = files.iter().find(|file| file.id == row.id);
-        let parent = file.and_then(|file| {
+    let known = |id: &str| files.iter().find(|file| agent_id(&file.id) == agent_id(id));
+    let named = |id: &str| known(id).map_or_else(|| id.to_owned(), |file| file.id.clone());
+    let parents: BTreeMap<&str, String> = read
+        .iter()
+        .filter_map(|(file, _)| {
             let starter = file.tool_use.as_ref().and_then(|id| starter_of.get(id));
-            let named = || {
-                let parent = agent_id(file.parent.as_ref()?);
-                let known = files.iter().find(|other| agent_id(&other.id) == parent);
-                Some(known.map_or_else(|| parent.to_owned(), |other| other.id.clone()))
-            };
-            starter.cloned().or_else(named)
+            let named = || Some(named(agent_id(file.parent.as_ref()?)));
+            Some((file.id.as_str(), starter.cloned().or_else(named)?))
+        })
+        .collect();
+    let mut rows = Vec::new();
+    // When each later turn of an agent begins, and its row's id.
+    let mut later: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (file, transcript) in &read {
+        let parent = parents.get(file.id.as_str());
+        let turns = turns(file, transcript, &parents, &known);
+        for (index, turn) in turns.iter().enumerate() {
+            let own = turn
+                .text
+                .as_ref()
+                .map(|text| read_transcript(text, protocol));
+            let mut row = row(file, own.as_ref().unwrap_or(transcript), pricing, steps);
+            row.parent = parent.cloned();
+            if index > 0 {
+                row.id = format!("{}.{}", file.id, index + 1);
+                row.starts += 1;
+                row.parent = Some(named(&turn.from));
+                let begins = later.entry(file.id.clone()).or_default();
+                begins.push((turn.begun.clone(), row.id.clone()));
+            }
+            row.unlinked = row.parent.as_ref().map_or_else(
+                || file.tool_use.is_some(),
+                |parent| parent != LOOP_AGENT && known(parent).is_none(),
+            );
+            rows.push(row);
+        }
+    }
+    // An agent is under the turn that started it.
+    for row in &mut rows {
+        let turns = row.parent.as_ref().and_then(|parent| later.get(parent));
+        let of = turns.and_then(|turns| {
+            (turns.iter().rev()).find(|(begun, _)| !row.first.is_empty() && *begun <= row.first)
         });
-        row.unlinked = parent.as_ref().map_or_else(
-            || file.is_some_and(|file| file.tool_use.is_some()),
-            |parent| parent != LOOP_AGENT && !files.iter().any(|other| other.id == *parent),
-        );
-        row.parent = parent;
+        if let Some((_, id)) = of {
+            row.parent = Some(id.clone());
+        }
     }
     charge_sub_agents(&mut rows);
     rows
+}
+
+/// What an agent did for one session.
+#[derive(Default)]
+struct Turn {
+    /// The agent that woke it for this one, and when; empty for the first.
+    from: String,
+    begun: String,
+    /// Its lines, `None` for the whole transcript.
+    text: Option<String>,
+}
+
+/// The turns of an agent, one until the agent of another session than the one
+/// it works for wakes it: what it spends then is that session's (#9551). A
+/// message of any other agent changes nothing. One whose files are gone may be a
+/// session's.
+fn turns<'a>(
+    file: &AgentFile,
+    transcript: &Transcript,
+    parents: &BTreeMap<&str, String>,
+    known: &impl Fn(&str) -> Option<&'a AgentFile>,
+) -> Vec<Turn> {
+    let is_session = |id: &str| {
+        known(id).is_none_or(|file| file.unattributed || classify(&file.description).1 == "session")
+    };
+    let mut holder = parents.get(file.id.as_str());
+    for _ in 0..=parents.len() {
+        match holder {
+            Some(id) if !is_session(id) => holder = parents.get(id.as_str()),
+            _ => break,
+        }
+    }
+    let mut holder = holder.map_or("", |id| agent_id(id));
+    let mut turns = vec![Turn::default()];
+    let mut at = 0;
+    let lines: Vec<&str> = if transcript.wakes.is_empty() {
+        Vec::new()
+    } else {
+        let text = file.transcript.lines();
+        text.filter(|line| !line.trim().is_empty()).collect()
+    };
+    let own = agent_id(&file.id);
+    for wake in &transcript.wakes {
+        if wake.from == holder || wake.from == own || !is_session(&wake.from) {
+            continue;
+        }
+        if let Some(last) = turns.last_mut() {
+            last.text = Some(lines[at..wake.line].join("\n"));
+        }
+        at = wake.line;
+        holder = &wake.from;
+        turns.push(Turn {
+            from: wake.from.clone(),
+            begun: wake.time.clone(),
+            text: Some(lines[at..].join("\n")),
+        });
+    }
+    turns
 }
 
 fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing, steps: &[String]) -> AgentRow {
@@ -1719,19 +1838,23 @@ pub struct CarriedRow {
     /// The ids of its first and last request, encoded; `-` when unknown.
     pub first_id: String,
     pub last_id: String,
+    /// The session that recorded it; `-` when unknown. An agent's key names it
+    /// too, a call's doesn't.
+    pub session: String,
     /// Picodollars.
     pub cost: Amount,
 }
 
 impl CarriedRow {
-    /// The row as [`once`] compares it; the `index`th of the carried ones. An
-    /// agent's key names its session; a call's doesn't.
+    /// The row as [`once`] compares it; the `index`th of the carried ones.
     fn seen(&self, index: usize) -> once::Seen<'_> {
         once::Seen {
-            session: if self.key.starts_with(cli::KEY_PREFIX) {
+            session: if !self.key.starts_with(cli::KEY_PREFIX) {
+                self.key.clone()
+            } else if self.session == "-" {
                 format!("#{index}")
             } else {
-                self.key.clone()
+                self.session.clone()
             },
             key: &self.key,
             agent: &self.agent,
@@ -1772,16 +1895,25 @@ fn seen_live(row: &AgentRow) -> once::Seen<'_> {
 /// A panel CLI call's identity: its `cli:` key names its step, role, round,
 /// reviewer, attempt and status but not the reviewer it stood in for, so
 /// a reviewer's own call and its substitute call in one round share it; its
-/// start and end to the second tell them apart (#9354).
+/// start and end to the second tell them apart (#9354). The key of a launch
+/// under protocol 3 names all of it, and its end may not be known yet.
 fn cli_identity(key: &str, first: &str, last: &str) -> String {
+    if crate::review_engine::costs::ExecutionKey::parse(key).is_some() {
+        return key.to_owned();
+    }
     format!("{key}@{}/{}", to_second(first), to_second(last))
 }
 
 /// The header of the run's carried rows file.
-pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tfirst\tlast\tcost\tfirst_id\tlast_id";
+pub const CARRIED_HEADER: &str =
+    "key\tagent\titem\trole\tfirst\tlast\tcost\tfirst_id\tlast_id\tsession";
 
-/// The header an earlier version of larch wrote, with no request ids.
-const CARRIED_HEADER_OLD: &str = "key\tagent\titem\trole\tfirst\tlast\tcost";
+/// The headers earlier versions of larch wrote, with no session, and with no
+/// request ids either.
+const CARRIED_HEADERS_OLD: [&str; 2] = [
+    "key\tagent\titem\trole\tfirst\tlast\tcost\tfirst_id\tlast_id",
+    "key\tagent\titem\trole\tfirst\tlast\tcost",
+];
 
 /// The run's file of carried rows.
 pub const CARRIED_FILE: &str = "carried-costs.tsv";
@@ -1806,6 +1938,12 @@ pub fn render_carried(rows: &[CarriedRow]) -> String {
         .zip(rows)
         .map(|(index, row)| row.seen(index))
         .collect();
+    // The calls left are told apart here: written as one session's, they stay so.
+    let mut told: BTreeMap<String, &str> = BTreeMap::new();
+    for row in rows {
+        let call = cli_identity(&row.key, &row.first, &row.last);
+        told.entry(call).or_insert(&row.session);
+    }
     let mut text = format!("{CARRIED_HEADER}\n");
     for (row, cost) in rows.iter().zip(once::count_once(&seen, 0).rows) {
         let Some(cost) = cost else { continue };
@@ -1819,6 +1957,7 @@ pub fn render_carried(rows: &[CarriedRow]) -> String {
             show4(cost),
             super::table::one_line(&row.first_id),
             super::table::one_line(&row.last_id),
+            super::table::one_line(told[&cli_identity(&row.key, &row.first, &row.last)]),
         ];
         text.push_str(&cells.join("\t"));
         text.push('\n');
@@ -1833,14 +1972,14 @@ pub fn parse_carried(text: &str) -> Vec<Option<CarriedRow>> {
     let mut lines = text.lines();
     match lines.next() {
         None => return Vec::new(),
-        Some(CARRIED_HEADER | CARRIED_HEADER_OLD) => {}
+        Some(header) if header == CARRIED_HEADER || CARRIED_HEADERS_OLD.contains(&header) => {}
         Some(_) => return vec![None],
     }
     lines
         .map(
             |line| match line.split('\t').collect::<Vec<_>>().as_slice() {
                 [key, agent, item, role, first, last, cost, ids @ ..]
-                    if matches!(ids.len(), 0 | 2) =>
+                    if matches!(ids.len(), 0 | 2 | 3) =>
                 {
                     Some(CarriedRow {
                         key: (*key).to_owned(),
@@ -1850,7 +1989,8 @@ pub fn parse_carried(text: &str) -> Vec<Option<CarriedRow>> {
                         first: (*first).to_owned(),
                         last: (*last).to_owned(),
                         first_id: (*ids.first().unwrap_or(&"-")).to_owned(),
-                        last_id: (*ids.last().unwrap_or(&"-")).to_owned(),
+                        last_id: (*ids.get(1).unwrap_or(&"-")).to_owned(),
+                        session: (*ids.get(2).unwrap_or(&"-")).to_owned(),
                         cost: Amount::parse(cost, parse_dollars4)?
                             .map(|cost| cost * TEN_THOUSANDTH),
                     })
@@ -1875,11 +2015,14 @@ pub struct StepInputs {
 
 impl StepInputs {
     /// Whether a row of `item` and `role` counts toward a limited step or
-    /// a work outside the steps (`@<qref>`), which is limited like one.
+    /// a work outside the steps (`@<qref>`), or a review of no step under
+    /// protocol 3 (#9551), which are limited like one.
     fn counts(&self, item: &str, role: &str) -> bool {
         may_count(item, role)
             && !is_skill_role(role)
-            && (self.steps.iter().any(|s| s == item) || super::work::is_item(item))
+            && (self.steps.iter().any(|s| s == item)
+                || super::work::is_item(item)
+                || is_apart(item))
     }
 }
 
@@ -1941,7 +2084,7 @@ pub fn step_tripwire(
     let works = live
         .iter()
         .copied()
-        .filter(|item| super::work::is_key(item));
+        .filter(|item| super::work::is_key(item) || is_apart(item));
     for step in steps
         .steps
         .iter()
@@ -2034,13 +2177,16 @@ pub const KEPT_WHOLE: &str = "whole";
 pub const KEPT_KIND: &str = "kind ";
 
 /// What passed the limit in the figures `lines`, whose [`kept_trip_line`] is
-/// `kept`: a `step`, a `work`, the `skills` average, or an earlier release's
+/// `kept`: a `step`, a `work`, a `review` of no step, the `skills` average, or an earlier release's
 /// other `average`. A step may be named as an average is, so the `steps` line
 /// tells them apart as the judging did: the costliest step comes first.
 fn trip_kind(lines: &[String], kept: &str) -> Option<&'static str> {
     let [limit, which, _] = kept_trip(kept)?;
     if super::work::is_item(which) {
         return Some("work");
+    }
+    if is_apart(which) {
+        return Some("review");
     }
     let Some(steps) = lines.iter().find(|line| line.starts_with("steps ")) else {
         return Some(if which == "skills" {

@@ -1,14 +1,22 @@
 //! Each reviewer's own conversation and evidence (#9550).
 #[cfg(test)]
-mod review_engine_keeping_tests {
+pub(super) mod review_engine_keeping_tests {
     use super::super::{
-        driving::{Brought, Ended, Work},
-        keeping::{Keeper, restored},
+        driving::{Brought, Ended, Ledger, Work},
+        keeping::{Keeper, REVIEWS, restored},
+    };
+    use crate::implement_epic_commands::{
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        watching::calls_of,
     };
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
         implement_epic::{
+            cost::{
+                Amount, Pricing,
+                prices::{Billing, PriceTable},
+            },
             forge::{FailureKind, ForgeKind, RunForge as _},
             panel_answer::no_key_mark,
         },
@@ -28,7 +36,7 @@ mod review_engine_keeping_tests {
     use std::{
         fs,
         path::Path,
-        sync::{Barrier, Mutex},
+        sync::{Barrier, LazyLock, Mutex},
         thread,
     };
 
@@ -42,6 +50,25 @@ mod review_engine_keeping_tests {
         "epic-security",
         "epic-tests",
     ];
+
+    const AT: &str = "2026-01-01T00:00:00Z";
+
+    /// The panel's prices, and those of the models of these tests.
+    static PRICES: LazyLock<PriceTable> = LazyLock::new(|| {
+        let shipped = include_str!("../../../../skills/implement-epic/panel-prices.tsv");
+        let more = ["m", "n", "another", "astra", "opus"]
+            .map(|model| format!("{model}\tmetered\t1\t1\t1\t1\t1\t-\t-\n"));
+        PriceTable::parse(&format!("{shipped}{}", more.concat())).expect("prices")
+    });
+
+    /// What the calls of these tests go by.
+    pub(in super::super) fn ledger() -> Ledger<'static> {
+        Ledger {
+            run: "run-1",
+            prices: &PRICES,
+            now: &|| AT.to_owned(),
+        }
+    }
 
     fn party(id: &str) -> Party {
         Party::new(id).expect("party")
@@ -80,6 +107,7 @@ mod review_engine_keeping_tests {
                 effort: None,
             },
             account: account.to_owned(),
+            billing: Billing::Metered,
         }
     }
 
@@ -157,6 +185,7 @@ mod review_engine_keeping_tests {
                 })
             },
             lost,
+            ledger: ledger(),
             // Those of an account that was replaced are named `old-`.
             holds: &|id| Ok(!id.starts_with("old-")),
             restored: &|of| restored(&dir, &of.call),
@@ -239,6 +268,39 @@ mod review_engine_keeping_tests {
                 let file = root.join(format!("@cycle-1/findings-{round}-{id}.md"));
                 assert!(file.is_file(), "{}", file.display());
             }
+        }
+    }
+
+    /// #9551: the calls that ran at once are each a row of the run's costs, and
+    /// a second run directory of the session that took them over adds nothing.
+    #[test]
+    fn each_call_of_a_run_is_priced_once() {
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        let place = tempfile::tempdir().expect("directory");
+        let [one, two] = ["one", "two"].map(|name| {
+            let dir = place.path().join(name);
+            fs::create_dir_all(&dir).expect("directory");
+            let run = crate::implement_epic_commands::Run { dir };
+            run.write("protocol", "3\n").expect("protocol");
+            run.write("session", "1 run-1\n").expect("session");
+            run
+        });
+        let together = Barrier::new(SPECIALISTS.len());
+        for run in [&one, &two] {
+            let ended = all(&run.dir.join(REVIEWS), 1, &|id, _, _| {
+                together.wait();
+                brought(Ran::Answered, id, &format!("session-of-{id}"))
+            });
+            assert!(ended.iter().all(Result::is_ok), "{ended:?}");
+        }
+        let pricing = Pricing::Table(PRICES.clone());
+        for runs in [vec![&one], vec![&one, &two]] {
+            let found = calls_of(runs, &pricing).expect("priced");
+            assert_eq!(found.gaps, Vec::<String>::new());
+            assert_eq!(found.rows.len(), SPECIALISTS.len());
+            // Ten tokens each, at a dollar a million.
+            let total: Amount = found.rows.iter().map(|row| row.cost).sum();
+            assert_eq!(total, Amount::Known(5 * 10 * 1_000_000));
         }
     }
 
@@ -360,6 +422,7 @@ mod review_engine_keeping_tests {
                 answer: "too late".to_owned(),
                 session: None,
                 spent: brought(Ran::Answered, "", "s1").spent,
+                ended: AT.to_owned(),
             };
             let dir = mine.conversation(&call.reviewer, &call.assignment);
             let first = dir.join("search-1-1/epic-data-1");

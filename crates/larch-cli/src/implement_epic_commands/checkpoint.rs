@@ -383,6 +383,7 @@ async fn carry_rows(
                     agent: row.column("agent").to_owned(),
                     first_id: row.column("first_id").to_owned(),
                     last_id: row.column("last_id").to_owned(),
+                    session: session.clone(),
                     key: row.key,
                     item: row.item,
                     role: row.role,

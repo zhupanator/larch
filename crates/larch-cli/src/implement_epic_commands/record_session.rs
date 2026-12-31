@@ -15,7 +15,7 @@ use super::{
     moving::{self, Ran},
     recovering::run_gone,
     watching::{
-        agent_files, check_transcript, cli_costs, prices_of, recorded_agents, session_dir_of,
+        agent_files, calls_of, check_transcript, prices_of, recorded_agents, session_dir_of,
         step_names,
     },
 };
@@ -373,19 +373,15 @@ fn price_session<'a>(
             .gaps
             .push(format!("the agent `session {session}` has no files"));
     }
-    let mut calls: Vec<AgentRow> = Vec::new();
-    for run in &runs {
-        match cli_costs(run, pricing) {
-            Ok(cli) => {
-                calls.extend(cli.rows);
-                members.gaps.extend(cli.gaps);
-                // The session is over: what the call spends is not in it yet.
-                let running = |call| format!("{CALLS_GAP}: under way {call}");
-                members.gaps.extend(cli.under_way.into_iter().map(running));
-            }
-            Err(why) => return Ok(Err(why)),
-        }
-    }
+    let cli = match calls_of(runs.iter().copied(), pricing) {
+        Ok(cli) => cli,
+        Err(why) => return Ok(Err(why)),
+    };
+    members.gaps.extend(cli.gaps);
+    // The session is over: what the call spends is not in it yet.
+    let running = |call| format!("{CALLS_GAP}: under way {call}");
+    members.gaps.extend(cli.under_way.into_iter().map(running));
+    let calls = cli.rows;
     // Each call kept of the earlier comment gives way to its own usage row.
     let call = |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
     let shown = |row: &AgentRow| row.cost.show(dollars4);
@@ -505,7 +501,7 @@ impl Late {
 ///
 /// # Errors
 /// Names a run root that can't be read.
-fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
+pub(super) fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
     let Some(dir) = loop_dir(run).filter(|dir| dir.is_dir()) else {
         return Ok(Vec::new());
     };

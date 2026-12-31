@@ -4,20 +4,21 @@ mod review_engine_repair_check_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended},
         keeping::Keeper,
+        keeping_tests::review_engine_keeping_tests::ledger,
         repair_check::{Asked, check, since},
     };
     use crate::implement_epic_commands::review_cli::ReviewClone;
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
-        implement_epic::forge::ForgeKind,
+        implement_epic::{cost::prices::Billing, forge::ForgeKind},
         review_engine::{
             call::{CallId, Duty},
             checked::Checked,
             claims::Sorting,
             conversation::{
                 Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply, RunsOn,
-                Spent,
+                Spent, Terms,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
@@ -86,6 +87,28 @@ mod review_engine_repair_check_tests {
                 effort: None,
             },
             account: account.to_owned(),
+            billing: Billing::Metered,
+        }
+    }
+
+    fn terms() -> Terms<'static> {
+        let ledger = ledger();
+        Terms {
+            run: ledger.run,
+            at: "2026-01-01T00:00:00Z",
+            rate: (ledger.prices.lookup("m", Billing::Metered)).expect("a price"),
+        }
+    }
+
+    /// The first launch of `id` came back with `answer`.
+    fn reply(id: &CallId, answer: &str, spent: Spent) -> Reply {
+        Reply {
+            of: nth(id, 1),
+            ran: Ran::Answered,
+            answer: answer.to_owned(),
+            session: Some(THREAD.to_owned()),
+            spent,
+            ended: "2026-01-01T00:01:00Z".to_owned(),
         }
     }
 
@@ -181,28 +204,15 @@ mod review_engine_repair_check_tests {
             let mut conversation = Conversation::new(&search);
             let on = runs_on("a");
             conversation.plan(&search, &on).expect("planned");
-            conversation.start(&search).expect("started");
-            conversation
-                .end(
-                    &search,
-                    End::Answered,
-                    Some(THREAD),
-                    Some(&spent(THREAD, 100)),
-                )
-                .expect("ended");
+            let found = reply(&search, "the lock stays", spent(THREAD, 100));
+            conversation.start(&search, terms()).expect("started");
+            (conversation.end(&search, End::Answered, Some(&found))).expect("ended");
             let reviewer = Self {
                 dir: RunFolder::new(),
                 launches: RefCell::default(),
             };
             fs::create_dir_all(reviewer.path()).expect("a directory");
             reviewer.keep(&conversation);
-            let found = Reply {
-                of: nth(&search, 1),
-                ran: Ran::Answered,
-                answer: "the lock stays".to_owned(),
-                session: Some(THREAD.to_owned()),
-                spent: spent(THREAD, 100),
-            };
             let kept = reviewer.path().join("search-1-1/child-generic-1");
             fs::create_dir_all(&kept).expect("a directory");
             fs::write(kept.join("reply-1.json"), write(&found).expect("written")).expect("kept");
@@ -249,6 +259,7 @@ mod review_engine_repair_check_tests {
                     material: &material,
                     repairs: &round.named,
                     holds: &|_| Ok(true),
+                    ledger: ledger(),
                     lost,
                 },
                 &mut |launch, stage| {
@@ -559,21 +570,18 @@ mod review_engine_repair_check_tests {
         let reviewer = Reviewer::new();
         let mut conversation = reviewer.conversation();
         conversation.plan(&id, &runs_on("a")).expect("planned");
-        conversation.start(&id).expect("started");
-        conversation
-            .again(&id, false, &spent(THREAD, 110))
-            .expect("stopped");
-        conversation.start(&id).expect("started again");
+        conversation.start(&id, terms()).expect("started");
+        let stopped = reply(&id, "", spent(THREAD, 110));
+        conversation.again(&stopped).expect("stopped");
+        conversation.start(&id, terms()).expect("started again");
         reviewer.keep(&conversation);
         let lost = nth(&id, 1);
         let ended = reviewer.check((&first, &id, "a"), Some(&lost), &never);
         let open = nth(&id, 2);
         assert_eq!(ended, Ok(Ended::Uncertain(Box::new(open.clone()))));
-        conversation
-            .end(&id, End::Superseded, None, None)
-            .expect("lost");
+        conversation.end(&id, End::Superseded, None).expect("lost");
         conversation.plan(&other, &runs_on("a")).expect("planned");
-        conversation.start(&other).expect("started");
+        conversation.start(&other, terms()).expect("started");
         reviewer.keep(&conversation);
         let ended = reviewer.check((&first, &id, "a"), Some(&open), &never);
         assert_eq!(ended, Ok(Ended::Uncertain(Box::new(nth(&other, 1)))));

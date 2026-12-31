@@ -3,14 +3,47 @@ mod review_engine_conversation_tests {
     use super::super::{
         call::{CallId, Duty},
         conversation::{
-            Began, Call, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
-            State,
+            Began, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
+            Reply, RunsOn, Spent, State, Terms,
         },
         panel::Setup,
         record::{read, write},
         subject::{Assignment, Party, Place, Unit},
     };
-    use crate::{VendorProgram, reviewer_panel::PanelUsage};
+    use crate::{
+        VendorProgram,
+        implement_epic::cost::prices::{Billing, Rate},
+        reviewer_panel::PanelUsage,
+    };
+
+    /// Who launches in these tests, when and at which price.
+    const TERMS: Terms<'static> = Terms {
+        run: "run-1",
+        at: "2026-01-01T00:00:00Z",
+        rate: Rate {
+            input: 1,
+            output: 1,
+            cache_read: 1,
+            write_5m: 1,
+            write_1h: 1,
+            long: None,
+        },
+    };
+
+    /// What came back of `id` in `session`.
+    fn reply(id: &CallId, session: Option<&str>, spent: &Spent) -> Reply {
+        Reply {
+            of: Launched {
+                call: id.clone(),
+                launch: 1,
+            },
+            ran: Ran::Answered,
+            answer: String::new(),
+            session: session.map(str::to_owned),
+            spent: spent.clone(),
+            ended: "2026-01-01T00:01:00Z".to_owned(),
+        }
+    }
 
     fn call(round: u8, duty: Duty, attempt: u32) -> CallId {
         CallId {
@@ -50,6 +83,7 @@ mod review_engine_conversation_tests {
                 effort: Some("high".to_owned()),
             },
             account: account.to_owned(),
+            billing: Billing::Metered,
         }
     }
 
@@ -81,9 +115,9 @@ mod review_engine_conversation_tests {
     /// Plan, launch and end one call.
     fn made(conversation: &mut Conversation, id: &CallId, end: End, session: &str, spent: &Spent) {
         launch(conversation, id, &on("a", "m"));
-        conversation.start(id).expect("started");
+        conversation.start(id, TERMS).expect("started");
         conversation
-            .end(id, end, Some(session), Some(spent))
+            .end(id, end, Some(&reply(id, Some(session), spent)))
             .expect("ended");
     }
 
@@ -103,12 +137,9 @@ mod review_engine_conversation_tests {
     }
 
     fn charge(conversation: &Conversation, id: &CallId) -> Charge {
-        use super::super::conversation::State;
         let call = conversation.calls.iter().find(|call| call.id == *id);
-        match call.map(|call| &call.state) {
-            Some(State::Ended { charge, .. }) => *charge,
-            other => panic!("{other:?}"),
-        }
+        let last = call.and_then(|call| call.executions.last());
+        last.expect("a launch").charge
     }
 
     #[test]
@@ -184,17 +215,21 @@ mod review_engine_conversation_tests {
             "planned before the stop"
         );
         assert_eq!(conversation.calls.len(), 2);
-        let launched = conversation.start(&check).expect("started");
+        let launched = conversation.start(&check, TERMS).expect("started");
         // Its own call and a stand-in's are both told of the one that may run.
         for id in [&check, &stand_in(&check)] {
             let next = conversation.plan(id, &on("a", "m"));
             assert_eq!(next, Ok(Next::Uncertain(launched.clone())));
         }
-        assert!(conversation.start(&check).is_err());
+        assert!(conversation.start(&check, TERMS).is_err());
         let total = spent("s1", 130, true);
         for _ in 0..2 {
             conversation
-                .end(&check, End::Answered, Some("s1"), Some(&total))
+                .end(
+                    &check,
+                    End::Answered,
+                    Some(&reply(&check, Some("s1"), &total)),
+                )
                 .expect("counted once");
         }
         assert_eq!(charge(&conversation, &check), Charge::Known(usage(30)));
@@ -224,8 +259,8 @@ mod review_engine_conversation_tests {
         );
         launch(&mut conversation, &call(2, Duty::Check, 2), &on("b", "m"));
         let id = call(2, Duty::Check, 2);
-        conversation.start(&id).expect("started");
-        conversation.end(&id, failed(), None, None).expect("ended");
+        conversation.start(&id, TERMS).expect("started");
+        conversation.end(&id, failed(), None).expect("ended");
         let third = conversation.plan(&call(2, Duty::Check, 3), &on("c", "m"));
         assert!(third.expect_err("spent").contains("past the 2 attempts"));
         launch(&mut conversation, &stand_in(&first), &on("a", "m"));
@@ -237,16 +272,20 @@ mod review_engine_conversation_tests {
         let mut conversation = searched();
         let (late, next) = (call(2, Duty::Check, 1), call(2, Duty::Check, 2));
         launch(&mut conversation, &late, &on("a", "m"));
-        conversation.start(&late).expect("started");
+        conversation.start(&late, TERMS).expect("started");
         conversation
-            .end(&late, End::Superseded, None, None)
+            .end(&late, End::Superseded, None)
             .expect("counted as lost");
         launch(&mut conversation, &next, &on("a", "m"));
         assert_eq!(charge(&conversation, &late), Charge::Unknown);
         assert_eq!(conversation.used(), (usage(100), 1));
         let total = spent("s1", 120, true);
         conversation
-            .end(&late, End::Answered, Some("s1"), Some(&total))
+            .end(
+                &late,
+                End::Answered,
+                Some(&reply(&late, Some("s1"), &total)),
+            )
             .expect("its charge");
         assert_eq!(charge(&conversation, &late), Charge::Known(usage(20)));
         assert_eq!(
@@ -342,22 +381,22 @@ mod review_engine_conversation_tests {
         let check = call(2, Duty::Check, 1);
         assert!(
             conversation
-                .again(&check, false, &Spent::default())
+                .again(&reply(&check, None, &Spent::default()))
                 .is_err()
         );
         let chosen = launch(&mut conversation, &check, &on("a", "m"));
         for total in [110, 125] {
-            conversation.start(&check).expect("started");
+            conversation.start(&check, TERMS).expect("started");
             conversation
-                .again(&check, false, &spent("s1", total, true))
+                .again(&reply(&check, None, &spent("s1", total, true)))
                 .expect("no attempt");
             assert_eq!(launch(&mut conversation, &check, &on("b", "m")), chosen);
         }
         assert_eq!(conversation.used(), (usage(125), 0));
         assert_eq!(conversation.calls.len(), 2);
-        conversation.start(&check).expect("started");
+        conversation.start(&check, TERMS).expect("started");
         conversation
-            .again(&check, false, &Spent::default())
+            .again(&reply(&check, None, &Spent::default()))
             .expect("cut");
         assert_eq!(conversation.used(), (usage(125), 1));
         write(&conversation).expect("a record");
@@ -413,33 +452,38 @@ mod review_engine_conversation_tests {
         let check = call(2, Duty::Check, 1);
         launch(&mut now, &check, &on("a", "m"));
         states.push(now.clone());
-        now.start(&check).expect("started");
+        now.start(&check, TERMS).expect("started");
         states.push(now.clone());
         let nothing = Spent {
             whole: true,
             ..Spent::default()
         };
-        now.again(&check, false, &nothing).expect("again");
+        now.again(&reply(&check, None, &nothing)).expect("again");
         states.push(now.clone());
-        now.start(&check).expect("started again");
+        now.start(&check, TERMS).expect("started again");
         states.push(now.clone());
         let mut fork = now.clone();
         let spent = spent("s1", 150, true);
-        now.end(&check, End::Answered, Some("s1"), Some(&spent))
-            .expect("ended");
+        now.end(
+            &check,
+            End::Answered,
+            Some(&reply(&check, Some("s1"), &spent)),
+        )
+        .expect("ended");
         states.push(now.clone());
         for (at, state) in states.iter().enumerate() {
             for (other, earlier) in states.iter().enumerate() {
                 assert_eq!(state.goes_on_from(earlier), other <= at, "{at} {other}");
             }
         }
-        fork.end(&check, failed(), Some("s1"), Some(&spent))
+        fork.end(&check, failed(), Some(&reply(&check, Some("s1"), &spent)))
             .expect("ended otherwise");
         assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
         // Another number of launches, or another charge of one, is a fork too.
         for change in [
-            |call: &mut Call| call.launches += 1,
-            |call: &mut Call| call.before.push(Charge::Unknown),
+            |call: &mut Call| call.executions.push(call.executions[0].clone()),
+            |call: &mut Call| call.executions[0].charge = Charge::Unknown,
+            |call: &mut Call| call.executions[0].rate.input += 1,
         ] {
             let mut fork = now.clone();
             change(fork.calls.last_mut().expect("the check"));
@@ -451,14 +495,13 @@ mod review_engine_conversation_tests {
     #[test]
     fn a_known_charge_replaces_no_answer() {
         let mut now = searched();
-        let mut fork = now.clone();
-        let ended = |end, charge| State::Ended { end, charge };
-        now.calls[0].state = ended(End::Answered, Charge::Unknown);
-        fork.calls[0].state = ended(failed(), Charge::Known(usage(1)));
+        now.calls[0].executions[0].charge = Charge::Unknown;
+        now.calls[0].executions[0].ended = None;
+        let mut fork = searched();
+        fork.calls[0].state = State::Ended { end: failed() };
         assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
         // The charge alone can come late.
-        let mut late = now.clone();
-        late.calls[0].state = ended(End::Answered, Charge::Known(usage(1)));
+        let late = searched();
         assert!(late.goes_on_from(&now) && !now.goes_on_from(&late));
     }
 
@@ -468,10 +511,10 @@ mod review_engine_conversation_tests {
         let mut conversation = searched();
         let check = call(2, Duty::Check, 1);
         launch(&mut conversation, &check, &on("a", "m"));
-        conversation.start(&check).expect("started");
+        conversation.start(&check, TERMS).expect("started");
         let why = "`same as private text` is neither yes nor no".to_owned();
         conversation
-            .end(&check, End::Refused { why }, None, None)
+            .end(&check, End::Refused { why }, None)
             .expect("refused");
         conversation.miss(&check, "private text").expect("missed");
         let shown = write(&conversation.without_output()).expect("written");

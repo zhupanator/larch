@@ -229,6 +229,84 @@ mod broken_session_tests {
         assert_eq!(carried(&second), (100, true));
     }
 
+    /// #9551: the calls of each run directory of a session are in its own costs
+    /// too, before it ends, and like calls of two runs are carried as two.
+    #[test]
+    fn a_live_session_prices_the_calls_of_every_run_it_made() {
+        for kind in KINDS {
+            let (looped, run) = first(kind);
+            let id = id_of(&run);
+            agent(&looped, "a1", "session 1", None, Says::Ended);
+            call(&run, 1);
+            let again = Run {
+                dir: looped.run(1, &id),
+            };
+            assert_ne!(again.dir, run.dir);
+            fs::create_dir_all(again.dir.join("steps/s1")).expect("step");
+            // The same call by its key and its seconds, and twice as dear.
+            let usage = |run: &Run| run.dir.join("steps/s1").join(cli::USAGE_FILE);
+            let same = fs::read_to_string(usage(&run)).expect("usage");
+            let dearer = same.replace("\t1000000\t", "\t2000000\t");
+            fs::write(usage(&again), dearer).expect("usage");
+            let forge = looped.world.dyn_forge();
+            block_on(checkpoint(forge, &again, None, false, false)).expect("checkpoint");
+            let text = costs(&looped.world, looped.epic, &id).concat();
+            assert_eq!(text.matches("\ncli:s1:check:1:opus").count(), 2, "{text}");
+            break_off(&looped);
+            let (second, _) = started(&looped, 2);
+            assert_eq!(carried(&second), (150, true));
+        }
+    }
+
+    /// #9551: a session that breaks off after it woke an earlier one's owner
+    /// has what that owner spent for it recorded late, once.
+    #[test]
+    fn what_a_broken_session_woke_an_owner_for_is_recorded_late_once() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        let wake = |from: &str| {
+            let file = looped.transcript.with_extension("");
+            let file = file.join("subagents/agent-a2.jsonl");
+            let line = json!({
+                "type": "user", "isMeta": true,
+                "timestamp": jiff::Timestamp::now().to_string(),
+                "origin": {"kind": "peer", "from": from},
+                "message": {"content": "go on"},
+            });
+            let mut file = fs::File::options().append(true).open(file).expect("agent");
+            writeln!(file, "{line}").expect("wake");
+        };
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        agent(&looped, "a2", "s1 own", Some("a1"), Says::Ended);
+        spend(&looped, "a2", "m1");
+        let forge = looped.world.dyn_forge();
+        block_on(checkpoint(forge, &run, None, false, false)).expect("checkpoint");
+        break_off(&looped);
+
+        let second = session(&looped, kind, 2);
+        assert_eq!(carried(&second), (50, true));
+        agent(&looped, "b1", "session 2", None, Says::Ended);
+        wake("b1");
+        spend(&looped, "a2", "m2");
+        block_on(checkpoint(forge, &second, None, false, false)).expect("checkpoint");
+        let second_id = id_of(&second);
+        let text = costs(&looped.world, looped.epic, &second_id).concat();
+        assert!(text.contains("\ta2.2\ts1\town\t"), "{text}");
+        spend(&looped, "a2", "m3");
+        break_off(&looped);
+
+        let (third, said) = started(&looped, 3);
+        assert_eq!(said, [format!("recorded {second_id} 1.00 {}", looped.epic)]);
+        assert_eq!(carried(&third), (150, true));
+        agent(&looped, "c1", "session 3", None, Says::Ended);
+        wake("c1");
+        spend(&looped, "a2", "m4");
+        block_on(checkpoint(forge, &third, None, false, false)).expect("checkpoint");
+        let text = costs(&looped.world, looped.epic, &id_of(&third)).concat();
+        assert!(text.contains("\ta2.3\ts1\town\t"), "{text}");
+        assert_eq!(carried(&third), (150, true));
+    }
+
     /// Acceptance 2: a session whose agents are said to have stopped and whose
     /// transcripts name none of it stays incomplete, with why; one that
     /// started nothing costs nothing.

@@ -1103,6 +1103,7 @@ mod tripwire_tests {
             last: "-".to_owned(),
             first_id: "-".to_owned(),
             last_id: "-".to_owned(),
+            session: "-".to_owned(),
             cost: Amount::Known(dollars * 1_000_000_000_000),
         }
     }
@@ -1216,6 +1217,40 @@ mod tripwire_tests {
         let rows = vec![row("agent-a", "a", "own", 5), live];
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
         assert_eq!(trip.lines[5], "steps 1 a 21.00");
+    }
+
+    /// #9551: one session's two calls that agree in key and seconds are two, and
+    /// another session's row of one of them is that one.
+    #[test]
+    fn like_calls_of_one_session_are_each_carried() {
+        let of = |session: &str, dollars: u128| CarriedRow {
+            session: session.to_owned(),
+            ..call(
+                "cli:a:check:1:codex:1:ok",
+                "a",
+                "2026-01-01T00:01:00Z",
+                dollars,
+            )
+        };
+        let total = |rows: &[CarriedRow]| {
+            let steps = StepInputs {
+                steps: owned(&["a"]),
+                carried: read_carried(rows),
+                partial: false,
+            };
+            step_totals(&[], &steps)["a"]
+        };
+        let dollars = |dollars: u128| Amount::Known(dollars * 1_000_000_000_000);
+        let two = [of("one", 5), of("one", 10)];
+        assert_eq!(total(&two), dollars(15));
+        for again in [5, 10] {
+            let read = [two[0].clone(), two[1].clone(), of("two", again)];
+            assert_eq!(total(&read), dollars(15), "{again} was read again");
+        }
+        assert_eq!(total(&[of("one", 5), of("two", 5)]), dollars(5));
+        // Only the second session found the other call.
+        let late = [of("one", 5), of("two", 5), of("two", 10)];
+        assert_eq!(total(&late), dollars(15));
     }
 
     /// #9354 after #9184: a work outside the steps (`@<qref>`) is judged
@@ -1391,6 +1426,107 @@ mod known_cost_tests {
         assert_eq!(sum(&members), Amount::Known(3 * DOLLAR));
         assert!(members.gaps.is_empty(), "{:?}", members.gaps);
         assert_eq!(session_members(&rows, 2, &[]), Members::default());
+    }
+
+    /// The message by which the agent `from` makes another go on.
+    fn wake(from: &str, minute: u32) -> String {
+        json!({
+            "type": "user", "isMeta": true,
+            "timestamp": format!("2026-01-01T00:{minute:02}:00Z"),
+            "origin": {"kind": "peer", "from": from},
+            "message": {"content": "go on"}
+        })
+        .to_string()
+    }
+
+    /// #9551: an owner that later sessions wake spends for them from then on,
+    /// and each request counts once.
+    #[test]
+    fn a_woken_owner_spends_for_the_session_that_woke_it() {
+        let session = |id: &str, number: u32, minute: u32| {
+            let own = [paid(&format!("msg_{id}"), minute, 1)];
+            file(
+                &format!("agent-{id}"),
+                &format!("session {number}"),
+                Some(LOOP_AGENT),
+                &own,
+            )
+        };
+        let files = [
+            session("s", 1, 1),
+            session("t", 2, 10),
+            session("u", 3, 30),
+            file(
+                "agent-a",
+                "a own",
+                Some("s"),
+                &[
+                    paid("msg_1", 2, 2),
+                    // Its own agent's hand-back wakes it too, for nobody else.
+                    wake("b", 5),
+                    paid("msg_2", 6, 4),
+                    wake("t", 11),
+                    paid("msg_3", 12, 8),
+                    wake("t", 15),
+                    paid("msg_4", 16, 16),
+                    wake("u", 31),
+                    paid("msg_5", 32, 32),
+                ],
+            ),
+            file("agent-b", "helper", Some("a"), &[paid("msg_b", 3, 64)]),
+            file("agent-c", "helper", Some("a"), &[paid("msg_c", 17, 128)]),
+        ];
+        let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
+        let rows = read_agents_in(&files, &table, &[]);
+        let of = |session| session_members(&rows, session, &[]);
+        for (number, spent) in [(1, 1 + 2 + 4 + 64), (2, 1 + 8 + 16 + 128), (3, 1 + 32)] {
+            let members = of(number);
+            assert_eq!(
+                sum(&members),
+                Amount::Known(spent * DOLLAR),
+                "session {number}"
+            );
+            assert_eq!(members.gaps, Vec::<String>::new());
+            let step: Vec<&str> = members.rows.iter().map(|row| row.item.as_str()).collect();
+            assert!(step[1..].iter().all(|item| *item == "a"), "{step:?}");
+        }
+        // Carried, the turns of one agent are no readings of one.
+        let earlier: Vec<CarriedRow> = [(1, "one"), (2, "two")]
+            .into_iter()
+            .flat_map(|(number, key)| {
+                let rows = recorded(&of(number).rows).into_iter();
+                rows.filter(|row| row.role != "session")
+                    .map(move |row| CarriedRow {
+                        key: key.to_owned(),
+                        agent: row.column("agent").to_owned(),
+                        first_id: row.column("first_id").to_owned(),
+                        last_id: row.column("last_id").to_owned(),
+                        item: row.item,
+                        role: row.role,
+                        first: row.first,
+                        last: row.last,
+                        session: key.to_owned(),
+                        cost: row.cost.map(|cost| cost * TEN_THOUSANDTH),
+                    })
+            })
+            .collect();
+        let steps = StepInputs {
+            steps: vec!["a".to_owned()],
+            carried: earlier,
+            partial: false,
+        };
+        let total = step_totals(&of(3).rows, &steps)["a"];
+        assert_eq!(total, Amount::Known(254 * DOLLAR));
+        // The waking session's files are gone: its part is no other's.
+        let without: Vec<AgentFile> = (files.iter())
+            .filter(|file| file.id != "agent-t")
+            .cloned()
+            .collect();
+        let rows = read_agents_in(&without, &table, &[]);
+        assert_eq!(
+            sum(&session_members(&rows, 1, &[])),
+            Amount::Known(71 * DOLLAR)
+        );
     }
 
     #[test]
@@ -1891,6 +2027,7 @@ mod known_cost_tests {
         StepInputs {
             steps: vec!["a".to_owned()],
             carried: vec![CarriedRow {
+                session: "-".to_owned(),
                 key: "k.1".to_owned(),
                 agent: "old".to_owned(),
                 item: "a".to_owned(),

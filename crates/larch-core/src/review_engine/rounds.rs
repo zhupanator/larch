@@ -78,7 +78,8 @@ impl Next {
             Self::Check { round } => (*round, &[Duty::Check]),
             Self::Sort { round } => (*round, &[Duty::Sort, Duty::Join]),
             Self::Settle { round } => (*round, &[Duty::Position, Duty::Discuss]),
-            Self::Repair { round, .. } | Self::Agree { round } => (*round, &[]),
+            Self::Repair { round, .. } => (*round, &[]),
+            Self::Agree { round } => (*round, &[Duty::Confirm]),
         };
         if call.place.round == round && duties.contains(&call.duty) {
             Ok(())
@@ -90,7 +91,7 @@ impl Next {
 
 /// Whether `call` is the frontier reviewer's, or one of a stand-in that says
 /// whom it stands for. By itself a substitute has no part in the review.
-fn is_frontier(call: &CallId) -> bool {
+pub(super) fn is_frontier(call: &CallId) -> bool {
     let own = ROLES.iter().find(|own| own.id == role(call).as_str());
     own.is_some_and(|own| own.may(Right::Check) && own.covers.is_none())
 }

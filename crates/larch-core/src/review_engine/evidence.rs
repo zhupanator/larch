@@ -25,13 +25,14 @@ use std::{collections::BTreeMap, fmt};
 const FOR: &str = "for";
 
 /// The duties, each with the word that begins its answer's name.
-const KINDS: [(Duty, &str); 6] = [
+const KINDS: [(Duty, &str); 7] = [
     (Duty::Search, "findings"),
     (Duty::Sort, "sort"),
     (Duty::Join, "join"),
     (Duty::Position, "position"),
     (Duty::Discuss, "discuss"),
     (Duty::Check, "check"),
+    (Duty::Confirm, "confirm"),
 ];
 
 /// The one answer that decides a duty of an assignment in a round, whichever

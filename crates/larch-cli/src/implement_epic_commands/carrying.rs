@@ -532,17 +532,6 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         }
     };
     let named = check_continuation_for(run, &text, false)?;
-    run.write(CONTINUED, &text)?;
-    let mut lines = vec![format!(
-        "continuation {}",
-        run.dir.join(CONTINUED).display()
-    )];
-    // The start of the run compared the epic's own.
-    if given.is_some() {
-        let whose = "the continuation read in place of the epic's";
-        lines.extend(super::progress::note_contradiction(run, &text, whose)?);
-    }
-    lines.extend(stale.map(|stale| stale.line()));
     let root = run
         .dir
         .parent()
@@ -570,6 +559,28 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         let under: Vec<&Named> = named.iter().filter(|path| path.run_dir == *name).collect();
         sources.extend(plan.source(root, &real_root, name, &under)?);
     }
+    let mut steps: Vec<&str> = Vec::new();
+    for path in named
+        .iter()
+        .filter(|path| Some(&path.run_dir) != own.as_ref())
+    {
+        if !steps.contains(&path.step.as_str()) {
+            steps.push(&path.step);
+        }
+    }
+    // Fails on a receipt of the run's own before anything is written.
+    ahead(run, &steps)?;
+    run.write(CONTINUED, &text)?;
+    let mut lines = vec![format!(
+        "continuation {}",
+        run.dir.join(CONTINUED).display()
+    )];
+    // The start of the run compared the epic's own.
+    if given.is_some() {
+        let whose = "the continuation read in place of the epic's";
+        lines.extend(super::progress::note_contradiction(run, &text, whose)?);
+    }
+    lines.extend(stale.map(|stale| stale.line()));
     let rebuilt = plan.copy()?;
     for source in sources {
         if !source.notes.iter().any(|note| note.starts_with("absent ")) {
@@ -582,15 +593,6 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         lines.extend(source.notes);
     }
     lines.extend(rebuilt);
-    let mut steps: Vec<&str> = Vec::new();
-    for path in named
-        .iter()
-        .filter(|path| Some(&path.run_dir) != own.as_ref())
-    {
-        if !steps.contains(&path.step.as_str()) {
-            steps.push(&path.step);
-        }
-    }
     lines.extend(ahead(run, &steps)?);
     lines.extend(super::instructions::entry_lines(run, &text)?);
     Ok(Outcome::ok(lines))

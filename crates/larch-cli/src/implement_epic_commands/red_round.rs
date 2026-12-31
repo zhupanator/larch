@@ -257,7 +257,7 @@ fn keep_outputs(dir: &Path, round: u32, job: u64, parts: &[UnreadStep]) -> Vec<W
 /// The files of `round` that are not in `dir` any more, each with the log's address.
 fn gone(dir: &Path, round: &RedRound) -> Vec<String> {
     let mut lines = Vec::new();
-    for job in &round.jobs {
+    for job in round.logged() {
         for part in &job.unread {
             if let Some(Whole::File { name, .. }) = &part.whole
                 && !dir.join(name).is_file()
@@ -431,6 +431,7 @@ pub(super) async fn red(
         };
         let mut lines = vec![format!("infra {shown}")];
         lines.extend(incomplete(&now));
+        lines.extend(gone(dir, &now));
         return Ok(Outcome::ok(lines));
     }
     let word = write_findings(dir, round, &short)?;

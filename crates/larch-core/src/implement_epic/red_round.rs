@@ -163,8 +163,12 @@ pub struct RedRound {
     /// When its checks were first read, in seconds. The limit counts from here.
     pub first_read: i64,
     pub end: End,
-    /// Every failed job but those of `repeats`.
+    /// Every failed job but those of `repeats` and `stopped`.
     pub jobs: Vec<Job>,
+    /// The jobs that were stopped and show no fault, for what their logs hold. An
+    /// older record has none.
+    #[serde(default)]
+    pub stopped: Vec<Job>,
     /// The failed jobs that only name another one that failed.
     pub repeats: Vec<Unchecked>,
     /// The jobs that have yet to end.
@@ -265,7 +269,7 @@ pub fn wanted<'a>(
 ) -> impl Iterator<Item = &'a Check> {
     let read: BTreeSet<&str> = last
         .into_iter()
-        .flat_map(|last| &last.jobs)
+        .flat_map(RedRound::logged)
         .filter(|job| job.read && !job.lost())
         .map(|job| job.id.as_str())
         .collect();
@@ -508,6 +512,7 @@ impl RedRound {
             first_read,
             end: End::All,
             jobs: Vec::new(),
+            stopped: Vec::new(),
             repeats: Vec::new(),
             running: Vec::new(),
             unchecked: Vec::new(),
@@ -515,7 +520,7 @@ impl RedRound {
         };
         let mut awaits = false;
         for check in look.checks {
-            let kept = last.and_then(|last| last.jobs.iter().find(|job| job.id == check.job));
+            let kept = last.and_then(|last| last.logged().find(|job| job.id == check.job));
             awaits |= check.running() && awaited(check, waited);
             let stopped = stopped(check, look.fetch_changed);
             round.add(check, logs.get(&check.job), kept, stopped);
@@ -528,14 +533,25 @@ impl RedRound {
         }
         if round.jobs.is_empty() && (look.fetch_changed || !ci::is_all_infra(look.checks)) {
             // Not one job shows a fault, so each is one to look into.
+            let mut stopped = std::mem::take(&mut round.stopped);
+            for job in &mut round.unchecked {
+                job.unread = false;
+            }
             for check in look.checks.iter().filter(|check| check.failed()) {
                 let none = Found {
                     log: Log::Read(JobFaults::default()),
                     whole: Vec::new(),
                     steps: Vec::new(),
                 };
-                let mut job = Job::of(check, Some(&none), None, false);
-                job.cannot("it names no fault of its own");
+                let own = stopped.iter().position(|job| job.id == check.job);
+                let mut job = own.map_or_else(
+                    || Job::of(check, Some(&none), None, false),
+                    |own| stopped.swap_remove(own),
+                );
+                job.stopped = false;
+                if job.unread.is_empty() {
+                    job.cannot("it names no fault of its own");
+                }
                 round.jobs.push(job);
             }
         }
@@ -573,7 +589,7 @@ impl RedRound {
                 self.repeats.push(gave_none("jobs that it needs failed"));
             }
             CheckState::Done(_) => {
-                let mut job = Job::of(check, found, kept, stopped.is_some());
+                let job = Job::of(check, found, kept, stopped.is_some());
                 if job.unread.is_empty() && job.faults.iter().all(|it| it.is(FaultKind::Gate)) {
                     self.repeats.push(gave_none("jobs that it names failed"));
                     return;
@@ -593,16 +609,18 @@ impl RedRound {
                 }
                 if let Some(why) = stopped {
                     let mut stopped = gave_none(&why);
+                    stopped.unread = !job.unread.is_empty();
                     if !job.read {
                         stopped.why.push_str(", and its log could not be read");
-                        stopped.unread = true;
                     }
                     for whole in job.unread.iter().filter_map(|part| part.whole.as_ref()) {
                         let _ = write!(stopped.why, "; {}", whole.said());
                     }
                     self.unchecked.push(stopped);
-                    job.unread.clear();
                     if job.faults.is_empty() {
+                        if job.read {
+                            self.stopped.push(job);
+                        }
                         return;
                     }
                 }
@@ -736,7 +754,8 @@ impl RedRound {
     #[must_use]
     pub fn groups(&self) -> Vec<Group<'_>> {
         let mut groups = Vec::new();
-        for job in &self.jobs {
+        // What a stopped job's log holds is told with the job, as not checked yet.
+        for job in self.jobs.iter().filter(|job| !job.stopped) {
             for part in &job.unread {
                 groups.push(Group {
                     name: String::new(),
@@ -798,11 +817,17 @@ impl RedRound {
         groups
     }
 
+    /// Every job whose log was asked for.
+    pub fn logged(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().chain(&self.stopped)
+    }
+
     /// How many failed jobs have a log that isn't read in full. While there is one, the
     /// list of the faults is not complete.
     #[must_use]
     pub fn unread(&self) -> usize {
-        let unread = |job: &&Job| !job.unread.is_empty();
+        // A stopped job is counted in `unchecked`.
+        let unread = |job: &&Job| !job.stopped && !job.unread.is_empty();
         self.jobs.iter().filter(unread).count()
             + self.unchecked.iter().filter(|job| job.unread).count()
     }

@@ -15,7 +15,7 @@ mod continuation_read_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use std::{fs, path::Path};
+    use std::{collections::BTreeMap, fs, path::Path};
 
     const EPIC: &str = "acme/tools#9";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -423,9 +423,42 @@ mod continuation_read_tests {
         put(&r1.dir, "epic.md", "body\n");
         fs::write(s3.join("recorded.tsv"), b"abc/1\xff\n").expect("damaged");
         let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
-        let why = read(&r2, &text).expect_err("damaged");
-        assert!(why.contains("r1/steps/s3/recorded.tsv: "), "{why}");
-        assert!(!r2.dir.join("steps/s3/handback.md").exists());
+        let all = |dir: &Path| {
+            let mut left = vec![dir.to_owned()];
+            let mut found = BTreeMap::new();
+            while let Some(path) = left.pop() {
+                if path.is_dir() {
+                    let entries = fs::read_dir(&path).expect("dir");
+                    left.extend(entries.map(|entry| entry.expect("entry").path()));
+                } else {
+                    found.insert(path.clone(), fs::read(&path).expect("file"));
+                }
+            }
+            found
+        };
+        // With the mark of a larch that keeps its recordings, and without.
+        for kept in [false, true] {
+            if kept {
+                put(&r1.dir, "recordings-kept", "1\n");
+            }
+            let before = all(&r2.dir);
+            let why = read(&r2, &text).expect_err("damaged");
+            assert!(why.contains("r1/steps/s3/recorded.tsv: "), "{why}");
+            assert_eq!(all(&r2.dir), before);
+        }
+
+        // The run's own, beside files that it lacks.
+        fs::remove_file(s3.join("recorded.tsv")).expect("mended");
+        put(&s3, "notes.md", "note\n");
+        put(&r2.dir, "recordings-kept", "1\n");
+        let own = r2.dir.join("steps/s3");
+        fs::create_dir_all(&own).expect("own");
+        fs::write(own.join("recorded.tsv"), b"abc/1\xff\n").expect("damaged");
+        let before = all(&r2.dir);
+        let why = read(&r2, &text).expect_err("its own");
+        assert!(why.contains("r2/steps/s3/recorded.tsv: "), "{why}");
+        assert_eq!(all(&r2.dir), before);
+        assert!(!own.join("notes.md").exists());
     }
 
     #[test]

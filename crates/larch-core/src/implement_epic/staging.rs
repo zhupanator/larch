@@ -378,7 +378,7 @@ pub const REFERRED_MAX: usize = 10;
 pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
     let in_project = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
     let mut found: Vec<String> = Vec::new();
-    let mut marks: Vec<(usize, &str)> = ["#", "/issues/", "/-/work_items/"]
+    let mut marks: Vec<(usize, &str)> = ["#", "/issues/"]
         .iter()
         .flat_map(|mark| text.match_indices(mark))
         .collect();
@@ -403,10 +403,8 @@ pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
         } else {
             // `//<host>/<project>`, on GitLab with `/-` behind it.
             let path = named.strip_suffix("/-").unwrap_or(named);
-            // A group's work item is an epic.
             path.strip_prefix("//")
                 .and_then(|path| path.split_once('/'))
-                .filter(|(_, path)| !path.starts_with("groups/"))
                 .map_or("/", |(_, project)| project)
         };
         let project = if project.is_empty() && mark == "#" {

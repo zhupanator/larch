@@ -1337,10 +1337,11 @@ pub trait RunForge: Send + Sync {
         before: &'a str,
         after: &'a str,
     ) -> RunFuture<'a, ()>;
-    /// The issues that are children of `epic`. [`Self::nested_epics`] has the rest.
+    /// The issues that are children of `epic`.
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
-    /// The children of `epic` that are no issues: on GitLab, the epics in it.
-    fn nested_epics<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<String>>;
+    /// Every child of `epic` by one listing: the issues, and on GitLab the epics
+    /// in it.
+    fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)>;
     /// Make `issue` a child of `epic`; a refusal names why, and one for the
     /// epic's limit of children is [`FailureKind::ChildLimit`].
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
@@ -1741,8 +1742,8 @@ macro_rules! impl_run_forge {
                 Box::pin(self.epic_children(epic))
             }
 
-            fn nested_epics<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
-                Box::pin(self.nested_epics(epic))
+            fn every_child<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, (Vec<$crate::implement_epic::forge::Issue>, Vec<String>)> {
+                Box::pin(self.every_child(epic))
             }
 
             fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {

@@ -306,19 +306,38 @@ pub fn criteria(sources: &[Source]) -> Vec<Criterion> {
     all
 }
 
-/// A GitLab epic, by its group and number or by its page.
+/// A GitLab epic, by its group and number.
 static EPIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\s(\[,;])([A-Za-z0-9._/-]*)&([1-9][0-9]*)\b").expect("a constant pattern")
+});
+
+/// The page of an issue or an epic: its scheme, its host, whose it is, and its
+/// number.
+static PAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:^|[\s(\[,;])([A-Za-z0-9._/-]*)&([1-9][0-9]*)\b|/groups/([A-Za-z0-9._/-]+?)/-/(?:epics|work_items)/([1-9][0-9]*)\b",
+        r"(https?)://([^/\s]+)/([^\s()<>\[\]]*?)(?:/-)?/(issues|work_items|epics)/([1-9][0-9]*)\b",
     )
     .expect("a constant pattern")
 });
 
-/// The page of an issue or an epic, with its host.
-static PAGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://([^/\s]+)/[^\s()<>\[\]]*?/(?:issues|work_items|epics)/[1-9][0-9]*\b")
-        .expect("a constant pattern")
-});
+/// The issue or epic whose page `found` is, by its reference when the page is one of
+/// the forge at `host`.
+fn of_page(found: &Captures<'_>, projects: &[&str], host: &str) -> String {
+    let port = if &found[1] == "https" { ":443" } else { ":80" };
+    let at = found[2].to_lowercase();
+    let at = at.strip_suffix(port).unwrap_or(&at);
+    let is_here = at == host.to_lowercase() || (at, host) == ("www.github.com", "github.com");
+    let number = &found[5];
+    match found[3].strip_prefix("groups/") {
+        _ if !is_here => found[0].to_owned(),
+        Some(group) => format!("{group}&{number}"),
+        None => {
+            let mut known = projects.iter();
+            let known = known.find(|known| known.eq_ignore_ascii_case(&found[3]));
+            format!("{}#{number}", known.copied().unwrap_or(&found[3]))
+        }
+    }
+}
 
 /// `text` without its code.
 fn prose(text: &str) -> String {
@@ -348,55 +367,37 @@ static SIBLING: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a constant pattern")
 });
 
-/// The issues that `text`, of GitLab's `group`, may name as `<project>#<n>` of the
-/// same group. A word with a number, as `step#3`, looks the same: only the forge
-/// can tell.
-#[must_use]
-pub fn siblings_in(text: &str, group: &str) -> Vec<String> {
-    let prose = prose(text);
-    let mut names = Vec::new();
-    for found in SIBLING.captures_iter(&prose) {
-        let name = format!("{group}/{}#{}", &found[1], &found[2]);
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
 /// The issues that `text`, of an issue of `projects`' first, names outside its
-/// code. On GitLab, where the text is one of `group`, the epics too. One of
-/// another forge than that at `host` is named by its page.
+/// code. One of another forge than that at `host` is named by its page.
+///
+/// On GitLab, where the text is one of `group`, it gives the epics too, and
+/// `<project>#<n>` of the same group. A word with a number, as `step#3`, looks the
+/// same: only somebody who reads it can tell.
 #[must_use]
 pub fn named_in(text: &str, projects: &[&str], group: Option<&str>, host: &str) -> Vec<String> {
-    let mut elsewhere: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: String| {
+        if !names.iter().any(|it| it.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    };
     let prose = prose(text);
     let prose = PAGE.replace_all(&prose, |found: &Captures<'_>| {
-        let page = found[0].to_owned();
-        let at = found[1].to_lowercase();
-        if at.strip_prefix("www.").unwrap_or(&at) == host.to_lowercase() {
-            return page;
-        }
-        if !elsewhere.contains(&page) {
-            elsewhere.push(page);
-        }
-        " ".to_owned()
+        add(of_page(found, projects, host));
+        " "
     });
-    let mut names = issues_named(&prose, projects);
+    let issues = issues_named(&prose, projects).into_iter();
     // `../docs#3` is a link to a file.
-    names.retain(|name| is_issue(name));
+    issues.filter(|name| is_issue(name)).for_each(&mut add);
     if let Some(own) = group {
+        for found in SIBLING.captures_iter(&prose) {
+            add(format!("{own}/{}#{}", &found[1], &found[2]));
+        }
         for found in EPIC.captures_iter(&prose) {
-            let part = |at: usize| found.get(at).map(|it| it.as_str());
-            let path = part(1).or_else(|| part(3)).filter(|path| !path.is_empty());
-            let number = part(2).or_else(|| part(4)).unwrap_or_default();
-            let name = format!("{}&{number}", path.unwrap_or(own));
-            if !names.contains(&name) {
-                names.push(name);
-            }
+            let path = if found[1].is_empty() { own } else { &found[1] };
+            add(format!("{path}&{}", &found[2]));
         }
     }
-    names.extend(elsewhere);
     names
 }
 
@@ -618,8 +619,9 @@ pub fn later_edits(
     let tree = pinned.tree();
     // A commit that isn't in the clone isn't in the branch.
     let is_read = |commit: &str| {
-        git.is_ancestor(commit, pinned.head.as_str())
-            .unwrap_or(false)
+        Ok::<_, String>(
+            git.parents(commit).is_ok() && git.is_ancestor(commit, pinned.head.as_str())?,
+        )
     };
     let own: Vec<&Change> = changes
         .iter()
@@ -629,7 +631,7 @@ pub fn later_edits(
     for change in &own {
         if let (Some(before), Some(last)) = (&change.before, &change.last)
             && !change.paths.is_empty()
-            && is_read(last.as_str())
+            && is_read(last.as_str())?
         {
             let files = git.changes(before.as_str(), last.as_str())?;
             added.push((change, lines_of(&files, '+')));
@@ -647,7 +649,7 @@ pub fn later_edits(
         let on = (later.project.as_str(), later.branch.as_str());
         if on != (pinned.project.as_str(), pinned.branch.as_str())
             || of_epic
-            || !is_read(&later.commit)
+            || !is_read(&later.commit)?
         {
             continue;
         }
@@ -962,8 +964,8 @@ impl Gathered {
 /// `record` with each project of `moves`, from its old name to its new one in
 /// their order, under the name that it has now.
 ///
-/// What was read stays as it is: a source's title and text, its page, and the
-/// reasons that somebody gave. So it is for comparing with new records: the record
+/// What names no project stays as it is: a source's title and text, its page, a
+/// branch, an interface's name, and the reasons that somebody gave. So it is for comparing with new records: the record
 /// itself, whose id others name, is never rewritten.
 ///
 /// # Errors
@@ -990,7 +992,12 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
         }
         Value::Array(all) => all.iter_mut().for_each(|one| rename(one, moves)),
         Value::Object(all) => {
-            let as_read = |key: &str| matches!(key, "title" | "body" | "url" | "why" | "text");
+            // An interface's name is its own.
+            let is_interface = all.contains_key("producers");
+            let as_read = |key: &str| {
+                matches!(key, "title" | "body" | "url" | "why" | "text" | "branch")
+                    || is_interface && key == "name"
+            };
             let all = all.iter_mut().filter(|(key, _)| !as_read(key));
             all.for_each(|(_, one)| rename(one, moves));
         }

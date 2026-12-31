@@ -27,9 +27,9 @@ use larch_core::{
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
             is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map},
-            named_in, place, renamed, siblings_in, unknown_rest,
+            named_in, place, renamed, unknown_rest,
         },
-        forge::{EpicView, FailureKind, ForgeKind, Issue, RunForge},
+        forge::{EpicView, ForgeKind, Issue, RunForge},
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
         table::{StateTable, StepKind, StepState, project_of},
@@ -302,7 +302,8 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             ask(&dir, snapshot, id)?;
         }
         // The freeze may have been stopped before it could say them.
-        let said = read_optional_text(&dir.join(SAID))?.unwrap_or_default();
+        let said = read_optional_text(&dir.join(SAID))?;
+        let said = said.unwrap_or_else(|| format!("what the freeze said is lost: no {SAID}"));
         let lines = said.lines().map(str::to_owned).collect();
         return Ok(Outcome::ok(answer(&dir, lines, &missing, id)));
     }
@@ -627,23 +628,13 @@ impl Freeze<'_> {
             Err(error) => read.missing.push(missing(epic, error.to_string())),
         }
         let mut children = Vec::new();
-        match forge.epic_children(epic).await {
-            Ok(issues) => {
+        match forge.every_child(epic).await {
+            Ok((issues, nested)) => {
+                read.listed = issues.len() + nested.len();
                 for issue in issues {
                     children.push(source(Role::Child, &issue.reference, &issue));
                 }
-            }
-            Err(error) => {
-                let what = format!("the children of {epic}");
-                read.missing.push(missing(what, error.to_string()));
-            }
-        }
-        read.listed = children.len();
-        // GitLab lists the epics within it apart.
-        match forge.nested_epics(epic).await {
-            Ok(nested) => {
                 for name in nested {
-                    read.listed += 1;
                     match forge.read_epic(&name).await {
                         Ok(view) => children.push(of_epic(Role::Child, &name, &view)),
                         Err(error) => read.missing.push(missing(name, error.to_string())),
@@ -651,7 +642,7 @@ impl Freeze<'_> {
                 }
             }
             Err(error) => {
-                let what = format!("the epics in {epic}");
+                let what = format!("the children of {epic}");
                 read.missing.push(missing(what, error.to_string()));
             }
         }
@@ -685,8 +676,6 @@ impl Freeze<'_> {
         let all = std::iter::once(&self.at.subject).chain(issues);
         let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
         let mut names: Vec<String> = Vec::new();
-        // Those that may be a word and a number.
-        let mut unsure: BTreeSet<String> = BTreeSet::new();
         for source in &read.sources {
             if source.role == Role::Earlier {
                 continue;
@@ -695,15 +684,7 @@ impl Freeze<'_> {
             let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
             let text = format!("{}\n\n{}", source.title, source.body);
             let group = group_of(forge, &source.reference);
-            let siblings = group.map_or_else(Vec::new, |group| siblings_in(&text, group));
-            let mut found = named_in(&text, &projects, group, &read.host);
-            for name in &siblings {
-                if !found.contains(name) {
-                    unsure.insert(name.clone());
-                }
-            }
-            found.extend(siblings);
-            for name in found {
+            for name in named_in(&text, &projects, group, &read.host) {
                 let there = read.sources.iter().map(|it| &it.reference).chain(&names);
                 let mut there = there.chain(read.missing.iter().map(|it| &it.what));
                 if !there.any(|it| it.eq_ignore_ascii_case(&name)) {
@@ -765,14 +746,6 @@ impl Freeze<'_> {
                     };
                     read.named += 1;
                     read.sources.push(source(role, &name, &issue));
-                }
-                // GitLab says the same of what isn't there and of what is closed to
-                // the account, so the line names it.
-                Err(error) if error.kind == FailureKind::NotFound && unsure.contains(&name) => {
-                    read.left_out.push(LeftOut {
-                        why: "the group has no such issue, or the account can't read it".to_owned(),
-                        reference: name,
-                    });
                 }
                 Err(error) => {
                     read.named += 1;
@@ -1009,7 +982,13 @@ impl Freeze<'_> {
             let known = self.earlier.iter().flat_map(|it| &it.later);
             let known: BTreeSet<(&String, &Commit)> =
                 known.map(|it| (&it.tree, &it.commit)).collect();
-            let edits = later_edits(&git, &read.look.landed, pinned, &changes)?;
+            let edits = match later_edits(&git, &read.look.landed, pinned, &changes) {
+                Ok(edits) => edits,
+                Err(why) => {
+                    read.missing.push(missing(target_name(pinned), why));
+                    continue;
+                }
+            };
             let is_new = |edit: &LaterEdit| !known.contains(&(&edit.tree, &edit.commit));
             later.extend(edits.into_iter().filter(is_new));
         }

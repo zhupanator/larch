@@ -261,12 +261,14 @@ After the list.
         let of = |text: &str, group| named_in(text, &["a/app"], group, "gl.test");
         assert_eq!(of(text, None), ["a/app#4", "b/lib#6"]);
         let text = "Of &3 and (g/sub&4), `&5`, 2>&1, https://gl.test/groups/g/-/epics/6.";
-        assert_eq!(of(text, None), [""; 0]);
-        assert_eq!(of(text, Some("g")), ["g&3", "g/sub&4", "g&6"]);
+        assert_eq!(of(text, None), ["g&6"]);
+        assert_eq!(of(text, Some("g")), ["g&6", "g&3", "g/sub&4"]);
         let text = "Of https://GL.test/g/p/-/work_items/5#note_1, a/.github#6 and ../docs#7.";
         assert_eq!(of(text, Some("g")), ["g/p#5", "a/.github#6"]);
-        let text = "Of lib#5, step#3 and lib#5; not `no#1`, a/b#2 or x#0.";
-        assert_eq!(siblings_in(text, "g/sub"), ["g/sub/lib#5", "g/sub/step#3"]);
+        // On GitLab a project of the same group goes by its own name.
+        let text = "Of lib#5, step#3 and lib#5; not `no#1` or x#0.";
+        assert_eq!(of(text, Some("g/sub")), ["g/sub/lib#5", "g/sub/step#3"]);
+        assert_eq!(of(text, None), [""; 0]);
     }
 
     /// A record from before a repository moved compares with new ones, and what was
@@ -293,6 +295,18 @@ After the list.
         };
         assert_eq!(bodies(&now), bodies(&old));
         assert_eq!(renamed(&now, &moves).expect("again"), now);
+        // An interface can have a project's name, and keeps it.
+        let one = Interface {
+            name: "a/app".to_owned(),
+            kind: Kind::Api,
+            producers: found(path("a~app@main/x")),
+            consumers: Answer::None("nobody".to_owned()),
+            said: vec!["a/app#11:interface:1".to_owned()],
+        };
+        let now = renamed(&one, &moves).expect("an interface");
+        assert_eq!(now.name, one.name);
+        assert_eq!(now.producers, found(path("b~new@main/x")));
+        assert_eq!(now.said, ["b/new#11:interface:1"]);
     }
 
     /// An issue of another forge keeps its host: one of the same name here is
@@ -305,7 +319,19 @@ After the list.
         ];
         let text = format!("See [it]({}), {}. And #4.", pages[0], pages[1]);
         let named = named_in(&text, &["a/app"], Some("g"), "gl.test");
-        assert_eq!(named, ["a/app#4", pages[0], pages[1]]);
+        assert_eq!(named, [pages[0], pages[1], "a/app#4"]);
+        let page = |host: &str| format!("https://{host}/g/p/-/issues/5");
+        for (at, host, is_here) in [
+            ("gl.test:8443", "gl.test:8443", true),
+            ("gl.test:443", "gl.test", true),
+            ("www.github.com", "github.com", true),
+            ("www.gl.test", "gl.test", false),
+            ("gl.test:8443", "gl.test", false),
+        ] {
+            let page = page(at);
+            let expected = if is_here { "g/p#5" } else { &page };
+            assert_eq!(named_in(&page, &[], None, host), [expected], "{at}");
+        }
         assert!(pages.iter().all(|it| is_source(it) && is_elsewhere(it)));
         assert!(!is_group_epic("https://other.test/a&5/b/issues/4"));
         assert!(is_source("a/.github#6") && !is_elsewhere("a/.github#6"));

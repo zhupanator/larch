@@ -45,7 +45,7 @@ mod epic_snapshot_tests {
             // GitHub numbers a PR as an issue; on GitLab they are apart.
             let prose = match kind {
                 ForgeKind::GitHub => "Only prose, after #9 and #11.\n",
-                ForgeKind::GitLab => "Only prose, after #9 and !11, for &7, in step#3.\n",
+                ForgeKind::GitLab => "Only prose, after #9 and !11, for &7.\n",
             };
             for (issue, body) in [
                 (format!("{app}#2"), "## Acceptance\n\n1. One.\n2. Two.\n"),
@@ -203,7 +203,12 @@ mod epic_snapshot_tests {
             let line = format!("/loops/old\t{old}\t{app}\t7\tdone\n");
             let shared = folder.parent().expect("the loop");
             fs::write(shared.join("relocations.tsv"), line).expect("a move");
+            fs::remove_file(dir.join("said.txt")).expect("said");
             let lines = self.freeze(1, "");
+            assert_eq!(
+                value(&lines, "what the freeze said "),
+                "is lost: no said.txt"
+            );
             assert_eq!(value(&lines, "snapshot "), format!("{id} complete"));
             assert!(dir.join("trees").join(tree_name(old, "main")).is_dir());
         }
@@ -264,9 +269,6 @@ mod epic_snapshot_tests {
         let control = snapshot.gathered.sources.iter();
         let control = control.filter(|it| it.role == Role::Control).count();
         assert_eq!(control, usize::from(kind == ForgeKind::GitLab));
-        // A word with a number is told, and holds nothing up.
-        let words = lines.iter().filter(|it| it.contains("/step#3: ")).count();
-        assert_eq!(words, nested);
         let map = review.judge(1, none());
         assert_eq!(map.areas.len(), 1);
 

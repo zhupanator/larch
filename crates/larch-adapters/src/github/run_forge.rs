@@ -2915,10 +2915,9 @@ impl GitHubRunForge<'_> {
         Ok(children)
     }
 
-    /// An epic is an issue here, and [`Self::epic_children`] gives it.
-    #[expect(clippy::unused_async, reason = "the forge's calls have one shape")]
-    async fn nested_epics(&self, _: &str) -> Result<Vec<String>, Failure> {
-        Ok(Vec::new())
+    /// An epic in an epic is an issue here.
+    async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
+        Ok((self.epic_children(epic).await?, Vec::new()))
     }
 
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {

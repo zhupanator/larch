@@ -19,7 +19,8 @@ use larch_core::{
     LifecycleOutcome, ManifestDocument, ManifestUpdate, ManifestV2Seed, ObjectStore,
     ObjectStoreError, RunLogLayout, RunLogLock, RunLogSlug, RunLogStorageMode,
     RunLogStorageResolution, ToolRepositoryStorage, UNIVERSAL_EXECUTION_ISSUES,
-    UNIVERSAL_FINAL_REPORT, UNIVERSAL_SESSION_TRANSCRIPT, redact, validate_run_log_slug,
+    UNIVERSAL_FINAL_REPORT, UNIVERSAL_SESSION_TRANSCRIPT, read_optional_bytes, redact,
+    validate_run_log_slug,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1368,10 +1369,12 @@ fn write_terminal_artifacts(
             + "\n";
         let issues_path = context.run_dir.join(UNIVERSAL_EXECUTION_ISSUES);
         let _lock = RunLogLock::acquire(&issues_path).map_err(LifecycleError::new)?;
-        let mut issues = fs::read_to_string(&issues_path).unwrap_or_default();
-        if !issues.contains(&issue) {
-            issues.push_str(&issue);
-            atomic_write(&issues_path, issues.as_bytes(), 0o600)?;
+        let mut issues = read_optional_bytes(&issues_path)
+            .map_err(LifecycleError::new)?
+            .unwrap_or_default();
+        if !String::from_utf8_lossy(&issues).contains(&issue) {
+            issues.extend_from_slice(issue.as_bytes());
+            atomic_write(&issues_path, &issues, 0o600)?;
         }
     }
     match manifest.get("finished_at") {

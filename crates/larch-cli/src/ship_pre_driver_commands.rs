@@ -22,7 +22,8 @@ use larch_core::{
     MalformedLinePolicy, ParseOptions, ProcessOutput, REASON_STALE_PLAN_BASE_SCOPE,
     ReceiptRefreshStage, RepositoryRead as _, Revision, StatusOptions, emit_kv, parse_receipt,
     private_atomic_write, read_confined_regular_text, read_confined_result_env,
-    read_universal_newlines, validate_run_id,
+    read_optional_lossy, read_optional_text, read_universal_newlines, universal_newlines,
+    validate_run_id,
 };
 
 use crate::{
@@ -208,7 +209,15 @@ pub fn route_exit(arguments: &[OsString]) -> ExitCode {
     let mut delay = 0;
     if action == "transient" {
         let count_file = tmpdir.join(RETRY_FILE);
-        let retry = read_retry_count(&count_file).saturating_add(1);
+        let retry = match read_retry_count(&count_file) {
+            Ok(count) => count.saturating_add(1),
+            Err(error) => {
+                return route_failure(
+                    &handoff,
+                    &format!("cannot read transient retry counter: {error}"),
+                );
+            }
+        };
         if let Err(error) = write_private(&count_file, &format!("{retry}\n"), &tmpdir) {
             return route_failure(
                 &handoff,
@@ -1018,26 +1027,25 @@ fn validate_conflict_files(conflicts: &str) -> Result<(), String> {
 fn patch_handoff(tmpdir: &Path, updates: &[(&str, String)]) -> Result<(), String> {
     let handoff_path = tmpdir.join(HANDOFF_ENV);
     let mut fields: Vec<(String, String)> = if safe_regular(&handoff_path) {
-        read_universal_newlines(&handoff_path).map_or_else(Vec::new, |text| {
-            KvDocument::parse(&text, ParseOptions::legacy()).map_or_else(
-                |_| Vec::new(),
-                |document| {
-                    document
-                        .rows()
-                        .iter()
-                        .filter(|row| !row.key().is_empty())
-                        .fold(Vec::new(), |mut rows, row| {
-                            if !rows
-                                .iter()
-                                .any(|existing: &(String, String)| existing.0 == row.key())
-                            {
-                                rows.push((row.key().to_owned(), row.value().to_owned()));
-                            }
-                            rows
-                        })
-                },
-            )
-        })
+        let text = read_optional_lossy(&handoff_path)?.unwrap_or_default();
+        KvDocument::parse(&universal_newlines(&text), ParseOptions::legacy()).map_or_else(
+            |_| Vec::new(),
+            |document| {
+                document
+                    .rows()
+                    .iter()
+                    .filter(|row| !row.key().is_empty())
+                    .fold(Vec::new(), |mut rows, row| {
+                        if !rows
+                            .iter()
+                            .any(|existing: &(String, String)| existing.0 == row.key())
+                        {
+                            rows.push((row.key().to_owned(), row.value().to_owned()));
+                        }
+                        rows
+                    })
+            },
+        )
     } else {
         Vec::new()
     };
@@ -1270,7 +1278,9 @@ fn cap_governance_refresh(
     fields: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let count_file = tmpdir.join(GOVERNANCE_COUNT_FILE);
-    let attempt = read_retry_count(&count_file).saturating_add(1);
+    let attempt = read_retry_count(&count_file)
+        .map_err(|error| format!("cannot read governance refresh counter: {error}"))?
+        .saturating_add(1);
     write_private(&count_file, &format!("{attempt}\n"), tmpdir)
         .map_err(|error| format!("cannot persist governance refresh counter: {error}"))?;
     if attempt > GOVERNANCE_REFRESH_LIMIT {
@@ -1406,14 +1416,20 @@ fn route_failure(handoff: &Path, message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn read_retry_count(path: &Path) -> i64 {
-    if !safe_regular(path) {
-        return 0;
+/// The count so far. One that can't be told is an error: a new start from zero
+/// would lift the limit that the count keeps.
+fn read_retry_count(path: &Path) -> Result<i64, String> {
+    if path.is_symlink() {
+        return Err(format!("{}: refusing a symlink", path.display()));
     }
-    fs::read_to_string(path)
+    let Some(text) = read_optional_text(path)? else {
+        return Ok(0);
+    };
+    text.trim()
+        .parse()
         .ok()
-        .and_then(|text| text.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+        .filter(|count| *count >= 0)
+        .ok_or_else(|| format!("{}: not a count", path.display()))
 }
 
 fn seed_transient_stall(tmpdir: &Path) {
@@ -1632,5 +1648,53 @@ mod tests {
                 "{state}"
             );
         }
+    }
+
+    #[test]
+    fn a_handoff_that_cannot_be_read_is_refused_by_name() {
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("root");
+        let handoff = root.join(HANDOFF_ENV);
+        fs::write(&handoff, "KEEP=first\n").expect("handoff");
+        let refused = crate::launcher_support::unreadable_stays(&handoff, || {
+            patch_handoff(&root, &[("NEXT_ACTION", "stall".to_owned())])
+        });
+        assert!(refused.expect_err("refused").contains(HANDOFF_ENV));
+    }
+
+    /// A count that can't be told must not start again from zero.
+    #[test]
+    fn a_retry_count_that_cannot_be_told_keeps_its_limit() {
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("root");
+        let count = root.join(GOVERNANCE_COUNT_FILE);
+        assert_eq!(read_retry_count(&count), Ok(0));
+        let refresh = || {
+            let mut action = GOVERNANCE_REFRESH_ACTION.to_owned();
+            cap_governance_refresh(&root, &mut action, &mut BTreeMap::new()).map(|()| action)
+        };
+        fs::write(&count, format!("{GOVERNANCE_REFRESH_LIMIT}\n")).expect("count");
+        let refused = crate::launcher_support::unreadable_stays(&count, refresh);
+        assert!(
+            refused
+                .expect_err("unreadable")
+                .contains(GOVERNANCE_COUNT_FILE)
+        );
+        for malformed in ["", "two\n", "-1\n"] {
+            fs::write(&count, malformed).expect("count");
+            assert!(
+                refresh()
+                    .expect_err("malformed")
+                    .contains(GOVERNANCE_COUNT_FILE)
+            );
+            assert_eq!(fs::read_to_string(&count).expect("count"), malformed);
+        }
+        let elsewhere = root.join("elsewhere");
+        fs::rename(&count, &elsewhere).expect("moved");
+        std::os::unix::fs::symlink(&elsewhere, &count).expect("link");
+        assert!(refresh().expect_err("link").contains("symlink"));
+        fs::remove_file(&count).expect("link");
+        fs::write(&count, format!("{GOVERNANCE_REFRESH_LIMIT}\n")).expect("count");
+        assert_eq!(refresh().as_deref(), Ok("operator-bail"));
     }
 }

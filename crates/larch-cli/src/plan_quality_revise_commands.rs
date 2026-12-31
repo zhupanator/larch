@@ -36,7 +36,8 @@ use std::{
 
 use larch_core::{
     DuplicatePolicy, KvDocument, ParseOptions, emit_kv, grammar_prompt, iter_plan_headings,
-    log_tail, parse_optional_metadata, role_default, terminal_diff_lines, untrusted_content_block,
+    log_tail, parse_optional_metadata, read_optional_text, role_default, terminal_diff_lines,
+    untrusted_content_block,
 };
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -343,13 +344,17 @@ fn record_emit_plan_gate_failure(
     let entry = format!(
         "command={command}\nstatus={status}\nreason={reason}\nstdout={stdout}\nstderr={stderr}\n"
     );
-    let existing = read_text(&log_path);
-    let log_text = if existing.is_empty() {
-        entry
-    } else {
-        format!("{}\n{entry}", existing.trim_end())
-    };
-    let log_error = atomic_write(&log_path, &log_text).err();
+    let log_error = read_optional_text(&log_path)
+        .and_then(|existing| {
+            let existing = existing.unwrap_or_default();
+            let log_text = if existing.is_empty() {
+                entry
+            } else {
+                format!("{}\n{entry}", existing.trim_end())
+            };
+            atomic_write(&log_path, &log_text)
+        })
+        .err();
     let mut message = format!(
         "revise-waterfall: emit-plan gate failed: command={command}; status={status}; reason={reason}; stdout={stdout}; stderr={stderr}; log={}",
         log_path.display()
@@ -1666,6 +1671,22 @@ mod tests {
             statuses.get(&2).map(String::as_str),
             Some("skipped-binary-missing")
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_log_of_the_plan_gate() {
+        let root = unique_root("gate-log");
+        let root = root.canonicalize().expect("root");
+        let log = root.join("emit-plan-gate.log");
+        let record = || record_emit_plan_gate_failure(&root, "emit-plan", "1", "bad", "", "");
+        record();
+        crate::launcher_support::unreadable_stays(&log, record);
+        record();
+        assert_eq!(read_text(&log).matches("command=emit-plan").count(), 2);
+        fs::write(&log, b"odd \xff\n").expect("log");
+        record();
+        assert_eq!(fs::read(&log).expect("log"), b"odd \xff\n");
         let _ = fs::remove_dir_all(&root);
     }
 }

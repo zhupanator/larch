@@ -26,8 +26,8 @@ use larch_core::{
     ChildEnvironment, FORCE_PLAN_CONTRACT_ERROR, GitHubIssue, GitHubIssueState,
     GitHubRepositoryRef, GitHubService as _, REASON_STALE_PLAN_BASE_SCOPE, REASON_STALE_PLAN_BODY,
     RepositoryRead as _, TRAILER_KEYS, TrailerKey, issue_plan_marker_defect, match_trailer_line,
-    parse_final_trailers, parse_named_block, parse_receipt, single_line, tier_valid,
-    validate_plan_contract,
+    parse_final_trailers, parse_named_block, parse_receipt, read_optional_text, single_line,
+    tier_valid, validate_plan_contract,
 };
 
 use crate::{
@@ -278,7 +278,10 @@ fn admit(
             request.issue,
             kv_value(&stdout, "TITLE")
         );
-        if append_bypass(&request.tmpdir, "missing-designed-prefix", &request.issue).is_err() {
+        if let Err(error) =
+            append_bypass(&request.tmpdir, "missing-designed-prefix", &request.issue)
+        {
+            eprintln!("{error}");
             return Err(refuse("cannot append force bypass log."));
         }
     } else if result != "pass" {
@@ -782,7 +785,7 @@ fn capture(
 /// Append one force-bypass record for the envelope's `BYPASS_COUNT`.
 fn append_bypass(tmpdir: &Path, kind: &str, issue: &str) -> Result<(), String> {
     let path = tmpdir.join("force-bypass.log");
-    let mut existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut existing = read_optional_text(&path)?.unwrap_or_default();
     let _record = writeln!(existing, "BYPASS kind={kind} issue={issue}");
     write_atomic(&path, &existing)
 }
@@ -2033,5 +2036,16 @@ mod tests {
             parse_governance_gate_output(b"", b"GOVERNANCE_REASONS=stale-plan-body\n"),
             GovernanceGateOutcome::NoVerdict
         );
+    }
+
+    #[test]
+    fn a_bypass_log_that_is_no_text_is_refused_by_name() {
+        let root = tempfile::tempdir().expect("root");
+        let log = root.path().join("force-bypass.log");
+        let before = b"BYPASS kind=\xff issue=11\n";
+        fs::write(&log, before).expect("log");
+        let refused = append_bypass(root.path(), "missing-designed-prefix", "12");
+        assert!(refused.expect_err("refused").contains("force-bypass.log"));
+        assert_eq!(fs::read(&log).expect("log"), before);
     }
 }

@@ -38,11 +38,19 @@ pub fn family(root: u32, processes: &[Process]) -> Vec<Process> {
         .collect()
 }
 
+/// The record at `path`. Only one that isn't there is empty.
+fn recorded(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|error| format!("{}: {error}", path.display())),
+    }
+}
+
 /// Add what runs now to the record. What was seen once stays in it, since a
 /// process whose parent ended is no longer found below the run.
 pub fn record(directory: &Path, running: &[Process]) -> Result<(), String> {
     let path = directory.join(FILE);
-    let known = fs::read_to_string(&path).unwrap_or_default();
+    let known = recorded(&path)?;
     let mut lines: BTreeSet<String> = known.lines().map(ToOwned::to_owned).collect();
     let before = lines.len();
     lines.extend(
@@ -166,7 +174,7 @@ pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
         turn => turn?,
     };
     let path = directory.join(FILE);
-    let text = fs::read_to_string(&path).unwrap_or_default();
+    let text = recorded(&path)?;
     let seen = text
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -309,5 +317,18 @@ mod tests {
         let left = host.processes().expect("processes");
         assert!(left.iter().all(|one| one.pid != root && one.pid != nested));
         assert!(!request.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_record_that_is_no_text_is_refused_and_stays() {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join(FILE);
+        fs::write(&path, b"10\t\xff\n").expect("record");
+        let refused = record(directory.path(), &[process(11, 1, 11, "cargo")]);
+        assert!(refused.expect_err("refused").contains(FILE));
+        // Without it nobody would find what the dead run left.
+        let refused = stop(&FakeHost::default(), directory.path());
+        assert!(refused.expect_err("refused").contains(FILE));
+        assert_eq!(fs::read(&path).expect("record"), b"10\t\xff\n");
     }
 }

@@ -1064,7 +1064,7 @@ What stays possible, and is accepted:
 
 ## `/implement-epic` session comments and carried files
 
-Each write of a session's `timeline`, `anomalies` or `costs` comment is one
+Each write of a session's `timeline`, `anomalies`, `costs` or `closing` comment is one
 publication: its parts share a random id and state their count. A reader takes
 only trusted authors' comments and only a complete publication. It never joins
 parts of two, passes over parts left from an older one, and reports a
@@ -1072,6 +1072,13 @@ replacement cut short as unreadable until it is written again. An empty
 publication retires the older text for every reader, but the forge keeps the
 left-over parts and the edit history: retiring is no deletion of a secret. The
 id is random, so it says nothing about the text.
+
+The `closing` comment, of protocol 3 alone, keeps the decision to close the epic.
+It has figures, the names of steps, issues and projects, and the names and
+severity of defects that stay. It never has the session's own words, a finding's
+title, or what was done about one, and of a private finding it says only that a
+private record exists. The operator's summary has these texts, marked as theirs
+alone, and stays on their machine.
 
 `continuation-read` lists a step's copied files in `carried`, durably, before
 it writes the first one. A listed file is untrusted: the review gate does not

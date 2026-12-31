@@ -21,6 +21,7 @@ mod child_review;
 mod chore_recovery;
 mod cleanup;
 mod clone;
+mod closing;
 mod comment_writers;
 mod compiled;
 mod context_slots;

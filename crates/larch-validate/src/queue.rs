@@ -338,7 +338,8 @@ impl Queue {
             .unwrap_or(0);
         let name = format!("{:012}-{identity}", last + 1);
         let directory = self.root.join("requests").join(name);
-        for part in ["logs", "askers", "deadlines", "keep"] {
+        // The driver of an older branch still writes into `prs`.
+        for part in ["logs", "askers", "deadlines", "keep", "prs"] {
             fs::create_dir_all(directory.join(part)).map_err(|error| error.to_string())?;
         }
         let request = Request::at(directory).ok_or("a request without a number")?;

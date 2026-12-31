@@ -131,11 +131,18 @@ pub(in crate::implement_epic_commands) mod stand_ins {
 /// Whether process `pid` lives. One of another user does: only the answer that
 /// there is no such process tells that it is gone (#10567).
 pub(super) fn alive(pid: u32) -> bool {
+    alive_by(pid, |pid| {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+    })
+}
+
+/// [`alive`] by what `ask` answers for a signal to the process.
+pub(super) fn alive_by(pid: u32, ask: impl FnOnce(i32) -> nix::Result<()>) -> bool {
     #[cfg(test)]
     if let Some(runs) = stand_ins::runs(pid) {
         return runs;
     }
-    lift::alive(pid)
+    lift::alive_by(pid, ask)
 }
 
 /// When `pid` started, as a lock's line says it.

@@ -1210,14 +1210,44 @@ mod epic_locks_tests {
         assert!(!held(other.trim_end()), "as an account's record is read");
     }
 
-    /// #10567: the first process belongs to the system's own user, so this one may
-    /// not ask it, which tells that it lives.
+    /// A machine whose signal probe gives this answer for every process.
+    struct Answers(nix::Result<()>);
+
+    impl Processes for Answers {
+        fn alive(&self, pid: u32) -> bool {
+            crate::implement_epic_commands::locks::alive_by(pid, |_| self.0)
+        }
+
+        fn birth(&self, _: u32) -> Option<String> {
+            None
+        }
+
+        fn start_time(&self, _: u32) -> Option<String> {
+            None
+        }
+
+        fn parent(&self, _: u32) -> Option<u32> {
+            None
+        }
+
+        fn name(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    /// #10567: this user may not signal another one's process, which tells that it
+    /// lives. Only the answer that there is none frees its lock.
     #[test]
     fn a_holder_that_may_not_be_asked_is_alive() {
         use crate::implement_epic_commands::locks::{LoopHolder, loop_holder};
-        let processes = SystemProcesses::new();
-        let held = |line| loop_holder(Some(line), 5, &processes) != LoopHolder::Free;
-        assert!(held("1\t-\t/d\tm\n"));
-        assert!(!held("2147483647\t-\t/d\tm\n"));
+        use nix::errno::Errno;
+        let holder = |answer| loop_holder(Some("7\t-\t/d\tm\n"), 5, &Answers(answer));
+        for lives in [Ok(()), Err(Errno::EPERM)] {
+            assert!(
+                matches!(holder(lives), LoopHolder::Live { pid: 7, .. }),
+                "{lives:?}"
+            );
+        }
+        assert_eq!(holder(Err(Errno::ESRCH)), LoopHolder::Free);
     }
 }

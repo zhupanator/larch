@@ -33,7 +33,10 @@ use larch_core::{
     },
     durable::flush,
     private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
-    review_engine::checks::{Demand, earlier_pass},
+    review_engine::{
+        checks::{Demand, earlier_pass},
+        confirmed::{Output, Tail},
+    },
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
@@ -54,9 +57,9 @@ pub use find::{find, last_of_each};
 /// What the owners of other commands on the same records take from here.
 pub mod records {
     pub use super::{
-        Place, RESULT_FILE, VIEW_FILE, asked_place, canonical_directory, check_directory, emit,
-        find::launches, open_file, redact, reserve, result_of, start_of, state_of, told,
-        write_json,
+        Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
+        find::launches, open_file, output_end, redact, reserve, result_of, start_of, state_of,
+        told, write_json,
     };
 }
 
@@ -1257,6 +1260,37 @@ impl LineSource for View {
     fn total_bytes(&self) -> u64 {
         self.shape.bytes
     }
+}
+
+/// The last `most` lines of each stream that `checks run` kept in `directory`, without
+/// secrets; `None` when it kept nothing there, as of a run by hand.
+pub fn output_end(directory: &Path, most: u64) -> io::Result<Option<Output>> {
+    let file = directory.join(VIEW_FILE);
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let view = open_view(directory)?;
+    let (border, end) = (view.stdout_lines(), view.total_lines());
+    let tail = |name, from: u64, to: u64| -> io::Result<Tail> {
+        let first = to.saturating_sub(most).max(from);
+        let lines = if first == to {
+            Vec::new()
+        } else {
+            view.lines(first + 1, to)?
+        };
+        Ok(Tail {
+            name,
+            left_out: first - from,
+            lines,
+        })
+    };
+    Ok(Some(Output {
+        file: file.display().to_string(),
+        streams: vec![
+            tail("standard output", 0, border)?,
+            tail("standard error", border, end)?,
+        ],
+    }))
 }
 
 /// Open the view an earlier `checks run` finished in `directory`.

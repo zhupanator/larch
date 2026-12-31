@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod review_engine_confirming_tests {
     use super::super::{
-        confirming::{Asked, confirm, confirmed, demands, keep_confirmed},
+        confirming::{Asked, Stands, confirm, confirmed, demands, keep_confirmed},
         driving::{Brought, Ended},
         keeping_tests::review_engine_keeping_tests::ledger,
     };
@@ -94,7 +94,10 @@ mod review_engine_confirming_tests {
                 repeats: None,
             };
             write_json(&directory, RESULT_FILE, &record).expect("result");
-            fs::write(directory.join("redacted.log"), "one\nall fine\n").expect("log");
+            // Two lines of standard output, then more of the other than anybody is shown.
+            let log = format!("one\nall fine\n{}", "warning\n".repeat(70));
+            fs::write(directory.join("redacted.log"), log).expect("log");
+            fs::write(directory.join("redacted.shape"), "2").expect("shape");
             if let Some(word) = word {
                 let word = serde_json::json!({ "text": word }).to_string();
                 fs::write(directory.join("vouched.json"), word).expect("word");
@@ -110,7 +113,20 @@ mod review_engine_confirming_tests {
         }
 
         fn demands(&self) -> Result<Demands, String> {
-            demands(self.folder.path(), &self.revisions())
+            self.demands_at(&self.revisions(), &[])
+        }
+
+        fn demands_at(
+            &self,
+            revisions: &[Revision],
+            repaired: &[(Cause, Vec<Revision>)],
+        ) -> Result<Demands, String> {
+            demands(&Stands {
+                step_dir: self.folder.path(),
+                clones: &[self.checkout()],
+                revisions,
+                repaired,
+            })
         }
 
         fn missing(&self, why: &str) {
@@ -169,7 +185,8 @@ mod review_engine_confirming_tests {
             head: gone.clone(),
             ..step.revisions().remove(0)
         };
-        let missing = demands(step.folder.path(), &[elsewhere]).expect_err("no clone has it");
+        let missing = step.demands_at(&[elsewhere], &[]);
+        let missing = missing.expect_err("no clone has it");
         assert!(missing.contains(gone.as_str()), "{missing}");
     }
 
@@ -193,6 +210,13 @@ mod review_engine_confirming_tests {
         assert!(refused.contains("no record of job make lint"), "{refused}");
         step.list("demanded.json", &[&LINT]);
         assert_eq!(hold(), Ok(()));
+
+        // Whether it is demanded is for the reviewer to say, who gets it with its place.
+        step.ran(&LINT, Verdict::Passed, None, None);
+        let job = |name: &str| (Cause::job(name), before.clone());
+        let demands = step.demands_at(&now, &[job("make lint"), job("a CI job")]);
+        let named = format!("job make lint, at {}", before[0].head);
+        assert_eq!(demands.expect("passed").repaired, [named]);
     }
 
     fn call() -> CallId {
@@ -272,7 +296,13 @@ mod review_engine_confirming_tests {
         step.list("demanded.json", &[&LINT]);
         step.ran(&LINT, Verdict::Unverified, None, Some("it says all fine"));
         let first = step.demands().expect("vouched");
-        assert_eq!(first.words[0].output, "one\nall fine");
+        let output = first.words[0].output.clone().expect("an output");
+        let shown = output
+            .streams
+            .iter()
+            .map(|it| (it.left_out, it.lines.len()));
+        assert_eq!(shown.collect::<Vec<_>>(), [(0, 2), (10, 60)]);
+        assert_eq!(output.streams[0].lines, ["one", "all fine"]);
         let (dir, place) = (step.folder.path(), call().place);
         fs::create_dir_all(dir.join("review-1")).expect("round");
         fs::create_dir_all(dir.join("reviewer")).expect("conversation");

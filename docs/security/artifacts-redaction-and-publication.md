@@ -979,8 +979,8 @@ redactor before it is written. The words of a check run by hand are refused when
 the redactor would change them, since every agent of the step reads them.
 `checks owed` redacts each line that it prints, for the list of demanded checks
 is the owner's text too. The reviewer who confirms the lists and the words gets
-them through the shared redactor, with the last 60 lines of an output from its
-redacted file, never from the raw log. Its answer is redacted when it is read,
+them through the shared redactor, with the last 60 lines of each stream of an
+output from its redacted file and that file's name, never from the raw log. Its answer is redacted when it is read,
 before it is kept or posted.
 
 Such a word is testimony and no proof. It is told apart from a pass and is

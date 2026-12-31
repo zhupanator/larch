@@ -8,8 +8,7 @@ use super::{
     keeping::restored,
 };
 use crate::{
-    checks_run_commands::records::asked_place, implement_epic_commands::cleaning::clones_dir,
-    run_and_debug_commands::review::held_in_turn,
+    checks_run_commands::records::asked_place, run_and_debug_commands::review::held_in_turn,
 };
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
@@ -18,10 +17,14 @@ use larch_core::{
         checks::Demand,
         confirmed::{Confirmed, Demands, OwnersWord},
         conversation::{Launch, Launched, RunsOn},
+        left::Cause,
         subject::{Place, Revision},
     },
 };
-use std::{cell::Cell, fs, path::Path};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 /// The owner's list of what is due before a push.
 const DEMANDED: &str = "demanded.json";
@@ -46,15 +49,27 @@ pub struct Asked<'a> {
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
 }
 
-/// The demanded checks of the step in `step_dir` at `revisions`, its PRs' heads.
+/// What a step's demands are read from.
+#[derive(Clone, Copy)]
+pub struct Stands<'a> {
+    pub step_dir: &'a Path,
+    /// The step's clones, those of its earlier sessions too.
+    pub clones: &'a [PathBuf],
+    /// Its PRs' heads.
+    pub revisions: &'a [Revision],
+    /// What was repaired after the last round, and where the PRs stood before.
+    pub repaired: &'a [(Cause, Vec<Revision>)],
+}
+
+/// The demanded checks of a step.
 ///
 /// # Errors
 /// A check that is missing, was killed or is unavailable, and a list or a record
 /// that isn't there or can't be read. Each blocks, and goes to the step's owner.
-pub fn demands(step_dir: &Path, revisions: &[Revision]) -> Result<Demands, String> {
+pub fn demands(of: &Stands<'_>) -> Result<Demands, String> {
     let mut lists = Vec::new();
     for name in [DEMANDED, DEMANDED_MERGE] {
-        lists.push((name.to_owned(), text(&step_dir.join(name))?));
+        lists.push((name.to_owned(), text(&of.step_dir.join(name))?));
     }
     if lists[0].1.is_none() {
         return Err(format!(
@@ -62,46 +77,45 @@ pub fn demands(step_dir: &Path, revisions: &[Revision]) -> Result<Demands, Strin
         ));
     }
     let mut words = Vec::new();
-    for at in revisions {
+    for at in of.revisions {
         for (name, _) in lists.iter().filter(|(_, text)| text.is_some()) {
-            words.extend(stands_at(step_dir, name, at)?);
+            words.extend(stands_at(of, name, at)?);
+        }
+    }
+    let checks = listed(of.step_dir)?;
+    let mut repaired = Vec::new();
+    for (cause, before) in of.repaired {
+        if (checks.iter()).any(|it| Cause::job(&it.words.join(" ")) == *cause) {
+            let heads: Vec<String> = before.iter().map(|it| it.head.to_string()).collect();
+            repaired.push(format!("{cause}, at {}", heads.join(" or ")));
         }
     }
     Ok(Demands {
         lists,
         words,
-        revisions: revisions.to_vec(),
+        repaired,
+        revisions: of.revisions.to_vec(),
     })
 }
 
 /// How the list `name` stands at a PR's head, in a clone of the step that has it. A
 /// clone that wasn't fetched for long can choose the files of a check by an old
 /// base, so another one is asked too before a check is missing.
-fn stands_at(step_dir: &Path, name: &str, at: &Revision) -> Result<Vec<OwnersWord>, String> {
-    let clones = clones_dir(step_dir)?;
-    let failed = |error: std::io::Error| format!("{}: {error}", clones.display());
-    let mut found = Vec::new();
-    for entry in fs::read_dir(&clones).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        if entry.file_type().map_err(failed)?.is_dir() {
-            found.push(entry.path());
-        }
-    }
-    found.sort();
+fn stands_at(of: &Stands<'_>, name: &str, at: &Revision) -> Result<Vec<OwnersWord>, String> {
     let mut why = format!(
         "no clone of the step has {}, so its demanded checks can't be told",
         at.head
     );
-    for clone in found {
+    for clone in of.clones {
         // What is no checkout has no commit either.
-        let Ok(place) = asked_place(&clone, None, step_dir) else {
+        let Ok(place) = asked_place(clone, None, of.step_dir) else {
             continue;
         };
         let head = GitRevision::new(format!("{}^{{commit}}", at.head));
         let Ok(head) = place.repository.resolve_revision(&head) else {
             continue;
         };
-        match vouched_on(&place, &head, &step_dir.join(name)) {
+        match vouched_on(&place, &head, &of.step_dir.join(name)) {
             Ok(words) => return Ok(words),
             Err(missing) => why = missing,
         }

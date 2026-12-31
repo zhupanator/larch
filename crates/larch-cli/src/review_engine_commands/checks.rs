@@ -3,8 +3,8 @@
 //! doesn't know. Neither runs a check.
 
 use crate::checks_run_commands::records::{
-    Place, RESULT_FILE, VIEW_FILE, asked_place, canonical_directory, check_directory, emit,
-    launches, open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
+    Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches,
+    open_file, output_end, redact, reserve, result_of, start_of, state_of, told, write_json,
 };
 use clap::Args;
 use larch_core::{
@@ -31,8 +31,8 @@ use std::{
 const VOUCHED_FILE: &str = "vouched.json";
 /// Longest word of an owner's.
 const WORD_CHARS: usize = 600;
-/// So many lines of a check's output does the reviewer of the owner's word get.
-const OUTPUT_LINES: usize = 60;
+/// So many lines of each stream of a check does the reviewer of the owner's word get.
+const OUTPUT_LINES: u64 = 60;
 
 /// The owner's word for one check's output.
 #[derive(Deserialize, Serialize)]
@@ -158,7 +158,8 @@ pub fn vouched_on(
                 };
                 let record = record.unwrap_or(&last.directory).clone();
                 words.push(OwnersWord {
-                    output: output_end(Path::new(&record))?,
+                    output: output_end(Path::new(&record), OUTPUT_LINES)
+                        .map_err(|error| format!("{record}: {error}"))?,
                     check,
                     says,
                     record,
@@ -175,20 +176,6 @@ pub fn vouched_on(
             missing.join("; ")
         ))
     }
-}
-
-/// The last lines of the output kept in `record`, which holds no secret.
-fn output_end(record: &Path) -> Result<String, String> {
-    let file = record.join(VIEW_FILE);
-    let text = match fs::read(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => return Err(format!("{}: {error}", file.display())),
-    };
-    let text = String::from_utf8_lossy(&text);
-    let lines: Vec<&str> = text.lines().collect();
-    let from = lines.len().saturating_sub(OUTPUT_LINES);
-    Ok(lines[from..].join("\n"))
 }
 
 /// The list in `file`, as it is written.

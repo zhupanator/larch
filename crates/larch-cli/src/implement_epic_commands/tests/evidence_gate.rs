@@ -59,6 +59,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         fmt::Write as _,
         fs,
         path::PathBuf,
+        slice,
         sync::{Arc, Mutex},
     };
 
@@ -1000,7 +1001,16 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.publish();
             let found = Arc::new(Mutex::new(Err("make lint has no run".to_owned())));
             let own = found.clone();
-            TEST_DEMANDS.set(Some(Arc::new(move |_, _| {
+            // The clone of the owner before this session is one of the step's.
+            let run = &step.world.run;
+            let earlier = run.dir.with_file_name("earlier");
+            let clone = earlier.join("steps/s1/clones/work-1");
+            fs::create_dir_all(&clone).expect("clone");
+            for file in ["epic", "protocol"] {
+                fs::write(earlier.join(file), run.read(file)).expect("run file");
+            }
+            TEST_DEMANDS.set(Some(Arc::new(move |of| {
+                assert_eq!(of.clones, slice::from_ref(&clone));
                 own.lock().expect("held").clone()
             })));
             step.blocks('a', &["make lint has no run"]);
@@ -1011,6 +1021,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let demands = Demands {
                 lists: vec![("demanded.json".to_owned(), Some("none".to_owned()))],
                 words: Vec::new(),
+                repaired: Vec::new(),
                 revisions: step.at('a'),
             };
             *found.lock().expect("held") = Ok(demands.clone());
@@ -1029,6 +1040,16 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             keep_confirmed(&step.dir(), &word).expect("kept");
             step.blocks('a', &["due again"]);
             word.revisions = step.at('a');
+            word.lists.holds = false;
+            word.lists.why = "AGENTS.md:3 demands one\nthat isn't there".to_owned();
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            // A reason of two lines reaches the owner through the landing's one.
+            let line = step.land();
+            let recorded = record_landing(step.world.dyn_forge(), &step.world.run, "s1", &line);
+            block_on(recorded).expect("recorded");
+            assert!(step.owed()[0].contains("AGENTS.md:3 demands one that isn't there"));
+            step.state(StepState::Agreed);
+            word.lists.holds = true;
             keep_confirmed(&step.dir(), &word).expect("kept");
             step.passes('a');
             assert_eq!(step.land(), "merged s1");

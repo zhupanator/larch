@@ -2,7 +2,7 @@
 mod review_engine_confirmed_tests {
     use super::super::{
         call::{CallId, Duty},
-        confirmed::{Confirmed, Demands, OwnersWord},
+        confirmed::{Confirmed, Demands, Output, OwnersWord, Tail},
         conversation::{Began, Launch, RunsOn},
         evidence::AnswerFile,
         panel::Setup,
@@ -43,8 +43,16 @@ mod review_engine_confirmed_tests {
                 check: "`make lint` at ccc".to_owned(),
                 says: "12 files, all fine".to_owned(),
                 record: "/step/checks/3".to_owned(),
-                output: "12 files\nall fine".to_owned(),
+                output: Some(Output {
+                    file: "/step/checks/3/redacted.log".to_owned(),
+                    streams: vec![Tail {
+                        name: "standard output",
+                        left_out: 7,
+                        lines: vec!["12 files".to_owned(), "all fine".to_owned()],
+                    }],
+                }),
             }],
+            repaired: vec!["job make lint, at ddd".to_owned()],
             revisions: vec![Revision {
                 of: "acme/widgets#12".to_owned(),
                 base: commit("a"),
@@ -87,10 +95,11 @@ mod review_engine_confirmed_tests {
         let other = said("child-proposer", HOLDS);
         assert!(refused(&other, &demands()).contains("may check"));
 
-        let changes: [fn(&mut Demands); 4] = [
+        let changes: [fn(&mut Demands); 5] = [
             |it| it.lists[1].1 = Some("{}".to_owned()),
             |it| it.words[0].says.push('!'),
             |it| it.words[0].record.push('0'),
+            |it| it.repaired.clear(),
             |it| it.revisions[0].head = it.revisions[0].base.clone(),
         ];
         for change in changes {
@@ -132,7 +141,8 @@ mod review_engine_confirmed_tests {
     fn the_call_is_due_after_the_review_and_gets_no_secret() {
         let mut demands = demands();
         let secret = format!("ghp_{}", "a1B2".repeat(9));
-        demands.words[0].output.push_str(&secret);
+        let output = demands.words[0].output.as_mut().expect("an output");
+        output.streams[0].lines.push(secret.clone());
         let launch = Launch {
             runs_on: RunsOn {
                 setup: Setup {
@@ -155,6 +165,7 @@ mod review_engine_confirmed_tests {
             "demanded-merge.json",
             "revisions.md",
             "words.md",
+            "repaired.md",
         ];
         assert_eq!(names, due);
         assert!(files.iter().all(|(_, text)| !text.contains(&secret)));
@@ -162,6 +173,14 @@ mod review_engine_confirmed_tests {
         assert!(files[0].1.contains("could not be read: no heading"));
         assert!(files[2].1.contains("no such list"));
         assert!(files[4].1.contains("the owner says: 12 files, all fine"));
+        assert!(
+            files[4]
+                .1
+                .contains("with 7 left out before them:\n\n    12 files\n")
+        );
+        assert!(files[5].1.contains("- job make lint, at ddd"));
+        demands.words[0].output = None;
+        assert!(demands.files(&launch, None)[4].1.contains("run by hand"));
 
         let call = call("child-generic");
         assert_eq!(Next::Agree { round: 2 }.admit(&call), Ok(()));

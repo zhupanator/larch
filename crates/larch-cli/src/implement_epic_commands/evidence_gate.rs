@@ -9,6 +9,7 @@
 
 use super::{
     Run, all_file_names,
+    cleaning::clones_of,
     landed::in_git,
     lift_carry::{Bare, target_of},
     one_owner, programs, red_round, remainders,
@@ -19,7 +20,7 @@ use super::{
 use crate::review_engine_commands::{
     checks::recorded,
     child_rounds::{Child, touched},
-    confirming,
+    confirming::{self, Stands},
     driving::save,
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -37,7 +38,7 @@ use larch_core::{
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
-        table::{Step, project_of},
+        table::{Step, one_line, project_of},
         timeline::is_full_sha,
     },
     review_engine::{
@@ -192,8 +193,9 @@ pub(super) async fn judge(
     if let Some(why) = unpublished(forge, run, step, prs, &agreed).await? {
         return blocked(why);
     }
-    if let Err(why) = demanded(&dir, &agreed) {
-        return blocked(why);
+    if let Err(why) = demanded(run, step, &dir, &agreed) {
+        // The outcome of a landing is one line, and the reviewer's reason may be more.
+        return blocked(one_line(&why));
     }
     if keep {
         landing.check()?;
@@ -211,14 +213,19 @@ pub(super) async fn judge(
 ///
 /// # Errors
 /// What is missing, or can't be read.
-fn demanded(dir: &Path, agreed: &Agreed) -> Result<(), String> {
+fn demanded(run: &Run, step: &Step, dir: &Path, agreed: &Agreed) -> Result<(), String> {
     #[cfg(test)]
     let Some(found) = TEST_DEMANDS.with_borrow(std::clone::Clone::clone) else {
         return Ok(());
     };
     #[cfg(not(test))]
     let found = confirming::demands;
-    let demands = found(dir, &agreed.left.revisions)?;
+    let demands = found(&Stands {
+        step_dir: dir,
+        clones: &clones_of(run, &step.name),
+        revisions: &agreed.left.revisions,
+        repaired: &agreed.repaired(),
+    })?;
     confirming::confirmed(dir, agreed.place(), &demands)
 }
 
@@ -879,7 +886,7 @@ pub(super) fn owe(run: &Run, step: &str, head: &str, why: &str) -> Result<(), St
 
 /// Finds the demanded checks of the step in a directory at its PRs' revisions.
 #[cfg(test)]
-pub(super) type FindDemands = Arc<dyn Fn(&Path, &[Revision]) -> Result<Demands, String>>;
+pub(super) type FindDemands = Arc<dyn Fn(&Stands<'_>) -> Result<Demands, String>>;
 
 /// Opens the commits of a PR.
 pub(super) type OpenCommits =

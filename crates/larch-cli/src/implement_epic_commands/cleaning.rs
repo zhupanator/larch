@@ -220,6 +220,17 @@ fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
     Ok(names)
 }
 
+/// The clones of `step` in this run and in every other session's run of the epic:
+/// a successor goes on in the clone of the owner before it.
+pub(super) fn clones_of(run: &Run, step: &str) -> Vec<PathBuf> {
+    let found = scratch_roots(run).into_iter();
+    found
+        .filter_map(|root| clones_under(&root, step).ok())
+        .flatten()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        .collect()
+}
+
 /// Whether a cleaning of `step` can find anything in `roots`: a clone, or a
 /// place it can't look into. It only spares a step with none the reads of a
 /// cleaning, which makes each of them anew before it deletes.

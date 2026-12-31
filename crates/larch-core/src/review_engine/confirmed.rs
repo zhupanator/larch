@@ -35,9 +35,26 @@ pub struct OwnersWord {
     pub says: String,
     /// The directory of its record.
     pub record: String,
-    /// The end of its output without secrets, empty when larch saw nothing of it.
+    /// The end of its output; `None` for a run by hand, of which larch saw nothing.
     #[serde(skip)]
-    pub output: String,
+    pub output: Option<Output>,
+}
+
+/// The end of what a check wrote, without secrets.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Output {
+    /// The file with all of it.
+    pub file: String,
+    pub streams: Vec<Tail>,
+}
+
+/// The last lines of one stream.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Tail {
+    pub name: &'static str,
+    /// So many lines come before them.
+    pub left_out: u64,
+    pub lines: Vec<String>,
 }
 
 /// The demanded checks of a step at its heads, when none of them is missing.
@@ -46,6 +63,9 @@ pub struct Demands {
     /// The lists by name, as the owner wrote them; `None` for one that isn't there.
     pub lists: Vec<(String, Option<String>)>,
     pub words: Vec<OwnersWord>,
+    /// Each listed check whose failure accounts for a repair that no round checks,
+    /// and where it failed.
+    pub repaired: Vec<String>,
     /// Where the PRs are.
     pub revisions: Vec<Revision>,
 }
@@ -175,6 +195,14 @@ impl Demands {
         }
         files.push(("revisions.md".to_owned(), self.heads()));
         files.push(("words.md".to_owned(), self.said()));
+        let mut repaired = String::new();
+        for it in &self.repaired {
+            let _ = writeln!(repaired, "- {it}");
+        }
+        if repaired.is_empty() {
+            repaired.push_str("No check accounts for such a repair.\n");
+        }
+        files.push(("repaired.md".to_owned(), repaired));
         for (_, text) in &mut files {
             let redacted = redact_secrets(text).text().to_owned();
             *text = redacted;
@@ -200,11 +228,20 @@ impl Demands {
                 "## word {number}. {}\n\nthe owner says: {}\n",
                 word.check, word.says
             );
-            if word.output.is_empty() {
-                text.push_str("It was run by hand, or left no output: larch saw none.\n\n");
-            } else {
-                text.push_str("the end of its output:\n\n");
-                for line in word.output.lines() {
+            let Some(output) = &word.output else {
+                text.push_str("It was run by hand: larch saw nothing of it.\n\n");
+                continue;
+            };
+            let _ = writeln!(text, "larch ran it. All of its output: {}\n", output.file);
+            for it in &output.streams {
+                let _ = writeln!(
+                    text,
+                    "the last {} lines of its {}, with {} left out before them:\n",
+                    it.lines.len(),
+                    it.name,
+                    it.left_out
+                );
+                for line in &it.lines {
                     let _ = writeln!(text, "    {line}");
                 }
                 text.push('\n');

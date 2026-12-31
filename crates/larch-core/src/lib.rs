@@ -12,6 +12,7 @@ pub mod checked_run;
 mod ci_failure;
 mod ci_faults;
 mod ci_monitor;
+mod ci_report;
 mod ci_timing;
 mod config;
 mod context;
@@ -208,9 +209,10 @@ pub use ci_faults::{Fault, FaultKind, JobFaults, KeptOutput, UnreadStep, read_jo
 pub use ci_monitor::{
     CI_MAX_FIX_ATTEMPTS, CI_MAX_ITERATIONS, CI_MAX_REBASES, CI_POLL_INTERVAL_SECONDS,
     CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiStatus, CiStatusKind,
-    StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
-    decide as ci_decide,
+    FailedCheck, StatusFailureState, action_ids as ci_action_ids, classify_checks,
+    conflicted as ci_merge_state_conflicted, decide as ci_decide,
 };
+pub use ci_report::{CiFailure, CiReport, one_line as ci_line};
 pub use context::{RunId, RunIdError, RunIdErrorKind, RuntimeContext};
 pub use design::{
     AssessmentCompleteness, BLOCKED_REVIEW_STATUSES, PUBLISH_RESULT_ENV_ALLOW, ReviewProvenance,
@@ -460,7 +462,7 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
-pub use merge_gate::{MergeGate, OpenGate, merge_gate};
+pub use merge_gate::{HeadChecks, MergeGate, OpenCheck, OpenGate, head_checks, merge_gate};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,

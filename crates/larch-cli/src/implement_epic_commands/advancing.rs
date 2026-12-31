@@ -26,7 +26,10 @@ use super::{
     watching::{newest_progress, owner_context},
     write_atomic,
 };
-use crate::{bgjob_commands::entries_left_under, checks_run_commands::{last_of_each, lasting::goes_on}};
+use crate::{
+    bgjob_commands::entries_left_under,
+    checks_run_commands::{last_of_each, lasting::goes_on},
+};
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     advance::{

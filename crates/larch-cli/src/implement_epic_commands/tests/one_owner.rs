@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod one_owner_tests {
     use super::super::{
+        left_jobs::left_jobs_tests::leave,
         names,
         recovering::recovering_tests::{Says, first},
         session_command::session_command_tests::{Host, verb},
@@ -15,12 +16,16 @@ mod one_owner_tests {
         one_owner::{current, owe, owner_turn_at},
         session_requests::{requests_of, save},
     };
+    use larch_adapters::GixRepository;
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
         forge::ForgeKind,
         requests::{Cause, Channel, Due, How},
         table::{Step, StepKind, StepState},
     };
+    use larch_core::{Head, RepositoryRead as _};
+    use larch_test_support::{GitRepository, StoredGit};
+    use serde_json::json;
     use std::{
         fs,
         path::PathBuf,
@@ -316,6 +321,65 @@ mod one_owner_tests {
         // It is recorded, and its owner should have ended by now.
         assert_eq!(lines[0], "action stop a.1");
         assert!(host.step_dir("a").join("recorded.tsv").exists());
+    }
+
+    /// A long check waits for its turn on the machine, so it goes on when the
+    /// owner's turn ends, until its commit is left or the step ends (#9558).
+    #[test]
+    fn a_long_check_goes_on_over_the_end_of_the_turn() {
+        let checkout = GitRepository::stored(StoredGit::Refs).expect("repository");
+        let head_file = checkout.root().join(".git/HEAD");
+        let at = GixRepository::open(checkout.root()).expect("repository");
+        let head = match at.head().expect("head") {
+            Head::Symbolic { target, .. } | Head::Detached { target } => target.to_hex(),
+            Head::Unborn { .. } => panic!("no commit"),
+        };
+        for ends in ["the check", "another commit", "the step"] {
+            let host = begun(ForgeKind::GitHub, "wakes");
+            let dir = host.step_dir("a");
+            let registry = host.looped.scratch().join("registry");
+            let long = leave(&dir, &registry, "check-1");
+            let _other = leave(&dir, &registry, "build-1");
+            let note = json!({"repo_root": checkout.root(), "head": head});
+            fs::write(dir.join("long-check-check-1.json"), note.to_string()).expect("note");
+            answer(&host, "wakes", "round 1 triage");
+            assert_eq!(host.next(), "wait -", "{ends}");
+            let log = fs::read_to_string(dir.join("log.md")).expect("log");
+            assert!(log.contains("stopped build-1"), "{log}");
+            assert!(!log.contains("stopped check-1"), "{log}");
+            let lines = host.call(&[]);
+            assert!(has(&lines, "outstanding a long check check-1"), "{lines:?}");
+            match ends {
+                "the check" => {
+                    drop(long);
+                    fs::remove_file(dir.join("long-check-check-1.json")).expect("gone");
+                    assert_eq!(host.next(), "wake a.2");
+                }
+                "another commit" => {
+                    let old = fs::read_to_string(&head_file).expect("HEAD");
+                    fs::write(&head_file, "a".repeat(40) + "\n").expect("HEAD");
+                    assert_eq!(host.next(), "wake a.2");
+                    host.started("a.2", "id-a", "a own");
+                    answer(&host, "wakes", "round 1 triage");
+                    host.next();
+                    fs::write(&head_file, old).expect("HEAD");
+                    let log = fs::read_to_string(dir.join("log.md")).expect("log");
+                    assert!(log.contains("stopped check-1"), "{log}");
+                }
+                _ => {
+                    // What comes meanwhile wakes the owner beside its check.
+                    let red = findings(&host, 3, "## 1. blocking: the job ci/test failed\n");
+                    owe(&dir, &Due::new(Cause::Red, vec![red])).expect("owed");
+                    assert_eq!(host.next(), "wake a.2");
+                    host.started("a.2", "id-a", "a own");
+                    host.hand_back("a", "already-done", "-", None);
+                    host.agent("id-a", "a own", Says::Ended);
+                    host.next();
+                    let log = fs::read_to_string(dir.join("log.md")).expect("log");
+                    assert!(log.contains("stopped check-1"), "{log}");
+                }
+            }
+        }
     }
 
     /// A woken owner whose reply is its hand-back: the one before is no answer.

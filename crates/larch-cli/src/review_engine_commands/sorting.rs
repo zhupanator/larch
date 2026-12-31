@@ -6,7 +6,7 @@
 //! a stopped one ended, and no decision on record is asked for again.
 
 use super::driving::{Brought, Ended, Out, Work, attempted, drive, keep, load, miss, missed, save};
-use crate::run_and_debug_commands::review::held_in_turn;
+use crate::run_and_debug_commands::review::held;
 use larch_adapters::GixRepository;
 use larch_core::{
     GitPath, ObjectId, RepositoryRead as _, Revision as GitRevision,
@@ -15,7 +15,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         claims::{Inventory, Outcome, Sorting},
-        conversation::{Launch, Launched, RunsOn},
+        conversation::{Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
         record::{RecordRef, write},
         sorting::{
@@ -78,7 +78,7 @@ pub enum Sorted {
 pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, String> + Sync + 'a;
 
 /// Have the round's new claims sorted to the end. Without a claim it calls
-/// nobody.
+/// nobody. One command at a time sorts a round.
 ///
 /// # Errors
 /// Claims, a plan or a result on disk that are not of this round's claims and
@@ -89,6 +89,9 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     if !begun {
         return Err(format!("the claims of {} were sorted", inventory.place));
     }
+    let dir = asked.dir;
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let _held = held(dir)?;
     hold_claims(asked)?;
     if inventory.claims.is_empty() {
         return Ok(Sorted::Done(Box::new(inventory.clone())));
@@ -200,10 +203,12 @@ fn altered(asked: &Asked<'_>) -> String {
 /// Keep the round's claims, none included, or hold them to the kept ones.
 fn hold_claims(asked: &Asked<'_>) -> Result<(), String> {
     let (dir, inventory) = (asked.dir, asked.inventory);
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let _held = held_in_turn(dir)?;
     let claims = write(inventory)?;
     match load::<Inventory>(dir, CLAIMS, &inventory.place)? {
+        None if [PLAN, SORTED].iter().any(|name| dir.join(name).exists()) => Err(format!(
+            "{} is gone, though the sorting was begun",
+            dir.join(CLAIMS).display()
+        )),
         None => keep(dir, CLAIMS, claims.as_bytes()),
         Some(before) if before == *inventory => Ok(()),
         Some(_) => Err(format!(
@@ -217,7 +222,6 @@ fn hold_claims(asked: &Asked<'_>) -> Result<(), String> {
 /// parts stay what they were at the start.
 fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
     let (dir, inventory) = (asked.dir, asked.inventory);
-    let _held = held_in_turn(dir)?;
     let claims = write(inventory)?;
     let party = Party::new(judge.role.id)?;
     let substitute = (asked.panel.substitute(&party))
@@ -346,7 +350,10 @@ fn ask<T>(
                 runs_on: runs_on.as_ref(),
                 bound,
                 files: &|_, refused| files(refused),
-                read: &|reply| read(&reply.answer),
+                read: &|reply| match reply.ran {
+                    Ran::Answered => read(&reply.answer),
+                    _ => Err(Fault::new("the call gave no answer".to_owned())),
+                },
                 lost,
             };
             let ended = drive(&work, &mut |chosen, stage| {

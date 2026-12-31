@@ -514,9 +514,18 @@ fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Fi
         .chain(lines.iter().map(String::as_str))
         .collect();
     let whole = whole.join("\n");
+    let lowered = whole.to_lowercase();
     let private = triage_text_is_security_sensitive(&whole)
-        || whole.to_lowercase().contains("security")
+        || ATTACKS.iter().any(|word| lowered.contains(word))
         || (all.iter().flat_map(|claim| &claim.from)).any(|from| from.finder.as_str() == SECURITY);
+    let size: usize = texts.iter().map(String::len).sum();
+    if size > TEXTS {
+        let most = TEXTS / texts.len();
+        for text in texts.iter_mut().filter(|text| text.len() > most) {
+            text.truncate(text.floor_char_boundary(most));
+            text.push_str("\n\n(Cut here. The review's own record has the whole text.)");
+        }
+    }
     if groups.len() > 1 {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
         texts.insert(0, note.to_owned());
@@ -535,6 +544,39 @@ fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Fi
         private,
     })
 }
+
+/// The most bytes of the reports in one issue, so that it fits both forges with
+/// all that stands around them.
+const TEXTS: usize = 45_000;
+
+/// What a report of a security matter says. One too many keeps an ordinary
+/// report in the review's record, and one too few publishes a hole.
+const ATTACKS: [&str; 24] = [
+    "security",
+    "attack",
+    "exploit",
+    "malicious",
+    "hostile",
+    "injection",
+    "traversal",
+    "cross-site",
+    "xss",
+    "csrf",
+    "ssrf",
+    "privilege",
+    "unauthori",
+    "unauthenticated",
+    "password",
+    "access token",
+    "untrusted",
+    "arbitrary code",
+    "arbitrary command",
+    "sandbox",
+    "forge a",
+    "forged",
+    "impersonat",
+    "another user",
+];
 
 /// The specialist whose every finding is about security.
 const SECURITY: &str = "epic-security";

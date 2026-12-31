@@ -294,8 +294,35 @@ mod review_engine_sorting_tests {
         assert!(why.contains("the judges' answers"), "{why}");
         fs::write(&path, &good).expect("restored");
         assert_eq!(round.done(&nobody), sorted);
+
+        // The claims gone, no other round can take the place.
+        let claims = round.folder.path().join("round-1/claims.json");
+        let kept = fs::read_to_string(&claims).expect("the claims");
+        fs::remove_file(&claims).expect("gone");
+        let empty = Round {
+            folder: round.folder,
+            ..Round::child(0)
+        };
+        let why = empty.sort(&nobody).expect_err("a begun round");
+        assert!(why.contains("is gone"), "{why}");
+        fs::write(&claims, kept).expect("restored");
+        let round = Round {
+            folder: empty.folder,
+            ..Round::split(2)
+        };
         fs::remove_dir_all(round.folder.path().join("sort-1-1")).expect("no answer");
         assert!(round.sort(&nobody).is_err(), "nothing shows the decision");
+    }
+
+    /// A second command finds the round taken, and changes nothing.
+    #[test]
+    fn one_command_at_a_time_sorts_a_round() {
+        let round = Round::child(1);
+        round.done(&|_, brief| {
+            let why = round.sort(&nobody).expect_err("the round is taken");
+            assert!(why.contains("another review is running"), "{why}");
+            all(brief, KEEP)
+        });
     }
 
     /// Acceptance 10: a judge that was replaced stays so, and a part that failed

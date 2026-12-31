@@ -256,12 +256,13 @@ impl Inventory {
     ///
     /// A proposal with the place and the failure of a claim of `before`, the
     /// review's earlier inventories, is that claim, whatever its title: nothing
-    /// is judged twice.
+    /// is judged twice. Of several such claims it is the one that was kept.
     ///
     /// The same proposals give the same inventory, in whatever order they come.
     ///
     /// # Errors
-    /// What [`Record::check`] refuses.
+    /// What [`Record::check`] refuses, and a `before` that is of another review
+    /// or isn't sorted yet.
     pub fn collect(
         (place, revisions): (&Place, &[Revision]),
         answered: Vec<CallId>,
@@ -272,16 +273,34 @@ impl Inventory {
         proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
         let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut earlier: BTreeMap<(String, String), ClaimRef> = BTreeMap::new();
+        let mut others: BTreeMap<(String, String), ClaimRef> = BTreeMap::new();
         for inventory in before.iter().filter(|it| it.place != *place) {
+            if !inventory.place.of_one_review(place) {
+                return Err(format!(
+                    "{} is no part of {place}'s review",
+                    inventory.place
+                ));
+            }
+            let kept: BTreeSet<&ClaimId> = (inventory.routed()?.kept.iter())
+                .flat_map(|group| &group.claims)
+                .collect();
             for claim in &inventory.claims {
+                let first = if kept.contains(&claim.id) {
+                    &mut earlier
+                } else {
+                    &mut others
+                };
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
-                    earlier.entry(key).or_insert_with(|| ClaimRef {
+                    first.entry(key).or_insert_with(|| ClaimRef {
                         place: inventory.place.clone(),
                         claim: claim.id.clone(),
                     });
                 }
             }
+        }
+        for (key, claim) in others {
+            earlier.entry(key).or_insert(claim);
         }
         let mut claims: Vec<Claim> = Vec::new();
         let mut known = Vec::new();

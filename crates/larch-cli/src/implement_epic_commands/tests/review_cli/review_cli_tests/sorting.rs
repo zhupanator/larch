@@ -2391,12 +2391,8 @@ mod sorting_tests {
         assert_eq!(rows.iter().filter(|row| row.issue == issue).count(), 1);
     }
 
-    /// #9553, acceptances 9, 11 and 12: under protocol 3 one defect that two
-    /// parts found is one filing, one held back beside a kept claim waits for
-    /// settlement, and a restart files nothing twice.
-    #[test]
-    fn what_protocol_3s_judge_sends_to_be_filed_is_filed_once() {
-        let setup = setup(ForgeKind::GitHub);
+    /// Five claims of the step's first round, as protocol 3's judge sorted them.
+    fn judged(setup: &Setup) -> Inventory {
         let place = Place {
             subject: setup.run.epic(),
             unit: Unit::Child {
@@ -2436,7 +2432,7 @@ mod sorting_tests {
                 fact: "a.rs:1 leaked before".to_owned(),
             },
         };
-        let mut inventory = Inventory {
+        Inventory {
             place: place.clone(),
             revisions: vec![Revision {
                 of: setup.prs[0].clone(),
@@ -2458,7 +2454,18 @@ mod sorting_tests {
                 maybe_same: vec![(id(1), id(4))],
                 same: Vec::new(),
             },
-        };
+        }
+    }
+
+    /// #9553, acceptances 9, 11 and 12: under protocol 3 one defect that two
+    /// parts found is one filing, one held back beside a kept claim waits for
+    /// settlement, and a restart files nothing twice.
+    #[test]
+    fn what_protocol_3s_judge_sends_to_be_filed_is_filed_once() {
+        let setup = setup(ForgeKind::GitHub);
+        let mut inventory = judged(&setup);
+        let place = inventory.place.clone();
+        let id = |number: u32| ClaimId::new(&format!("B{number:03}")).expect("claim id");
         let send = |inventory: &Inventory, released: Option<&[&ClaimRef]>| {
             let forge = setup.world.dyn_forge();
             block_on(file_judged(forge, &setup.run, "s1", (inventory, released)))

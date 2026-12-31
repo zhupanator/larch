@@ -219,6 +219,56 @@ fn archive_entry_labels(name: &str) -> Option<(String, String)> {
     (!job.is_empty() && !step.is_empty()).then(|| (job.to_owned(), step.to_owned()))
 }
 
+static LOG_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\u{feff}?\d{4}-\d\d-\d\dT[\d:.]+Z |\x1b\[[0-9;]*m").expect("log prefix pattern")
+});
+/// A line that names what failed: a test of nextest or Cargo, a compiler's or a
+/// linter's error, or a place in a file.
+static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG[A-Z]+) \[|test .* FAILED$|(?i:error)[:\[]|##\[error\]|In \S+ line \d+:|\S+\.\w+:\d+)",
+    )
+    .expect("failure line pattern")
+});
+
+/// The output of the step that ended one job's log, without times and colours.
+///
+/// Empty when the log names no error.
+#[must_use]
+pub fn failing_step(log: &str) -> Vec<String> {
+    const ERROR: &str = "##[error]";
+    let lines: Vec<String> = log
+        .lines()
+        .map(|line| sanitize_diagnostic_line(&LOG_PREFIX.replace_all(line, "")))
+        .collect();
+    let Some(end) = lines
+        .iter()
+        .position(|line| line.starts_with("##[error]Process completed with exit code"))
+        .or_else(|| lines.iter().rposition(|line| line.starts_with(ERROR)))
+    else {
+        return Vec::new();
+    };
+    let start = lines[..end]
+        .iter()
+        .rposition(|line| line == "##[endgroup]")
+        .map_or(0, |index| index + 1);
+    lines[start..=end].to_vec()
+}
+
+/// The first line of a failing step that names a failure, else the last one before
+/// its exit code: redacted, on one line and bounded.
+#[must_use]
+pub fn first_failure_line(step: &[String]) -> String {
+    let lines: Vec<&str> = step
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let (exit, output) = lines.split_last().unwrap_or((&"", &[]));
+    let named = output.iter().find(|line| FAILURE_LINE.is_match(line));
+    bounded_detail(redact(named.or_else(|| output.last()).unwrap_or(exit)).text())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StepBlock {
     job: String,
@@ -824,6 +874,47 @@ mod tests {
         assert_eq!(classified[4].unfixable_reason(), "unknown-job-name");
         assert_eq!(classify_failed_jobs(&[WorkflowJob { conclusion: Some("cancelled".to_owned()), ..job("lint") }]), [] as [crate::ci_failure::JobClass; 0]);
         assert_eq!(sanitize_job_list("lint:1=ok, drop\u{7f}me!"), "lint:1=ok,dropme");
+    }
+
+    #[test]
+    fn the_failing_step_names_its_test_or_lint() {
+        let step = |output: &str| {
+            let log = format!(
+                "\u{feff}2026-12-30T10:00:00.1234567Z ##[group]Run fetch\n\
+                 2026-12-30T10:00:00.1234567Z printf 'error: in a script'\n\
+                 2026-12-30T10:00:00.1234567Z ##[endgroup]\n{output}\n\
+                 2026-12-30T10:00:01.1234567Z ##[error]Process completed with exit code 1.\n\
+                 2026-12-30T10:00:02.1234567Z ##[error]No files were found\n"
+            );
+            first_failure_line(&failing_step(&log))
+        };
+        for (output, line) in [
+            (
+                "PASS [ 0.1s] a\n2026-12-30T10:00:00.1Z \u{1b}[31;1m        FAIL\u{1b}[0m [   0.078s] ( 57/259) larch-cli::integration a::b\nerror: test run failed",
+                "FAIL [ 0.078s] ( 57/259) larch-cli::integration a::b",
+            ),
+            (
+                "warning: x\nerror[E0425]: no `x`\nerror: could not compile",
+                "error[E0425]: no `x`",
+            ),
+            (
+                "larch 61.4.1\ndocs/a.md:1: no owner\nb.rs:2: other",
+                "docs/a.md:1: no owner",
+            ),
+            (
+                "\nIn a.sh line 184:\n  SC2128\nFor more information:",
+                "In a.sh line 184:",
+            ),
+            ("one\nthe report differs\n", "the report differs"),
+            ("", "##[error]Process completed with exit code 1."),
+        ] {
+            assert_eq!(step(output), line);
+        }
+        let timed_out = failing_step("##[endgroup]\nslow\n##[error]The action has timed out.");
+        assert_eq!(timed_out, ["slow", "##[error]The action has timed out."]);
+        assert_eq!(first_failure_line(&failing_step("all well\n")), "");
+        let secret = format!("ghp_{}", "a".repeat(36));
+        assert!(!step(&format!("error: {secret}")).contains(&secret));
     }
 
     #[test]

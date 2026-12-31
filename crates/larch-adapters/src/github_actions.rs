@@ -760,7 +760,10 @@ impl OctocrabGitHubService {
 
     /// One Actions job's plain-text log, its redirect followed only to an
     /// approved log host, within the workflow log's byte and time limits.
-    pub(crate) async fn download_job_log(
+    ///
+    /// # Errors
+    /// Returns an error when the log is absent, unsafe, or too large.
+    pub async fn download_job_log(
         &self,
         repository: &GitHubRepositoryRef,
         job_id: u64,

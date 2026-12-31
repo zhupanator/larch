@@ -197,15 +197,16 @@ pub use ci_failure::{
     MAIN_HEALTH_DETAIL_MAX_CHARS, MAIN_HEALTH_RUN_APPEARS_SECONDS, MAIN_HEALTH_RUN_LIST_LIMIT,
     MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS, MAIN_HEALTH_WAIT_TIMEOUT_SECONDS, MainHealthStatus,
     MainHealthVerdict, MainHealthWaitStep, bounded_detail, classify_failed_jobs,
-    classify_main_health, distill_digest, main_health_awaits_run, main_health_beside,
-    main_health_flap_status, main_health_wait_step, main_health_without_run, render_failed_job_log,
-    sanitize_job_list,
+    classify_main_health, distill_digest, failing_step, first_failure_line, main_health_awaits_run,
+    main_health_beside, main_health_flap_status, main_health_wait_step, main_health_without_run,
+    render_failed_job_log, sanitize_job_list,
 };
 pub use ci_monitor::{
     CI_MAX_FIX_ATTEMPTS, CI_MAX_ITERATIONS, CI_MAX_REBASES, CI_POLL_INTERVAL_SECONDS,
-    CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiStatus, CiStatusKind,
-    StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
-    decide as ci_decide,
+    CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiFailure, CiStatus,
+    CiStatusKind, FailedCheck, StatusFailureState, classify_checks,
+    conflicted as ci_merge_state_conflicted, decide as ci_decide, job_id as check_job_id,
+    run_id as check_run_id,
 };
 pub use context::{RunId, RunIdError, RunIdErrorKind, RuntimeContext};
 pub use design::{

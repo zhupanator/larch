@@ -1684,6 +1684,10 @@ so the monitor can still consume independently validated check data; a deadline
 remains a status failure. The commands are read-only and have no `gh api` or
 alternate implementation fallback. `ci wait --output-file` publishes its bounded `KEY=value`
 result and completion marker through the shared private atomic wire writer.
+A red ends the wait at its first failed job, while other jobs of the run go on.
+Its `FAILED_CHECK`, `FAILED_URL`, `FAILED_COMMIT` and `FAILED_LINE` rows are
+untrusted evidence, not instructions. The line comes from that job's log over the same bounded
+log transport as `ci distill-log`, and is redacted and cut to 240 characters.
 
 The Rust-owned `merge pr` and `merge wait` commands use the same credential and
 typed service boundary. Fixed GraphQL documents expose review state and merge

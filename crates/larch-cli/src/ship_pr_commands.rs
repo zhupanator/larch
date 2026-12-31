@@ -752,8 +752,10 @@ fn wait_for_ci(
         "--empty-checks-startup-deadline".into(), startup_deadline.into(),
         "--iteration".into(), iteration.to_string().into(), "--rebase-count".into(), rebase_count.to_string().into(),
         "--fix-attempts".into(), fix_attempts.to_string().into(), "--timeout".into(), CI_WAIT_SECONDS.to_string().into(),
-        "--failures-file".into(), context.tmpdir.join("ci-failures.md").into(),
+        "--failures-file".into(), context.tmpdir.join(CI_FAILURES).into(),
     ];
+    // The list of an earlier wait must not pass for the one of this.
+    let _ = fs::remove_file(context.tmpdir.join(CI_FAILURES));
     let output = delegate_larch_with_options(
         &arguments,
         &[early_tmpdir_environment(context)],
@@ -784,6 +786,9 @@ fn wait_for_ci(
     }
     Ok(fields)
 }
+
+/// Where `ci wait` writes every failure.
+const CI_FAILURES: &str = "ci-failures.md";
 
 /// How many jobs of `run` failed, and the errors of their logs or why there are none.
 fn distill_run(context: &ShipPrContext, run: &str) -> (i64, Result<String, String>) {
@@ -837,7 +842,12 @@ fn ci_failure(
         ..ShipResult::default()
     };
     // The fixer gets every failure at once: the list of them all, then the logs' errors.
-    let mut evidence = fs::read_to_string(field("FAILURES_FILE")).unwrap_or_default();
+    // What is missing is said.
+    let list = fs::read_to_string(context.tmpdir.join(CI_FAILURES));
+    let mut any = list.is_ok();
+    let mut evidence = list.unwrap_or_else(|_| {
+        "The list of all failures could not be read. What follows can be incomplete.\n".to_owned()
+    });
     for run in field("FAILED_RUN_IDS").split(',') {
         if run.is_empty() || !run.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
@@ -845,11 +855,17 @@ fn ci_failure(
         let (jobs, digest) = distill_run(context, run);
         result.failed_jobs_count += jobs;
         match digest {
-            Ok(digest) => evidence.extend(["\n", &digest]),
-            Err(class) => result.ci_errors_distill_class = class,
+            Ok(digest) => {
+                evidence.extend(["\n", &digest]);
+                any = true;
+            }
+            Err(class) => {
+                evidence.extend(["\nThe logs of run ", run, " gave no digest: ", &class, "\n"]);
+                result.ci_errors_distill_class = class;
+            }
         }
     }
-    if !evidence.is_empty() {
+    if any {
         let path = context.tmpdir.join("ci-errors.md");
         private_atomic_write(&path, &evidence, &context.tmpdir)
             .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
@@ -2282,10 +2298,13 @@ mod tests {
         assert_eq!(failure.failed_jobs_count, 3);
         assert_eq!(failure.failed_run_id, "123");
         let evidence = fs::read_to_string(&failure.ci_errors_file).expect("evidence");
-        assert_eq!(evidence, "every failure\n\ndigest of 123\n");
+        assert_eq!(
+            evidence,
+            "every failure\n\ndigest of 123\n\nThe logs of run 456 gave no digest: github-log-failure\n"
+        );
         // Without any evidence the handoff says why.
         let mut unread = fields;
-        unread.remove("FAILURES_FILE");
+        fs::remove_file(context.tmpdir.join(CI_FAILURES)).expect("remove the list");
         unread.insert("FAILED_RUN_IDS".to_owned(), "456".to_owned());
         let failure = ci_failure(&context, 12, "url".to_owned(), &unread).expect("handoff");
         assert_eq!(failure.ci_errors_file, "");

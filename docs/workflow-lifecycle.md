@@ -212,7 +212,9 @@ for the tokens, the receipt refresh, and the refusals.
 
 ## CI-fix push sequencing
 
-`ci wait` answers a failure when every check has ended, so that one repair can cover all failures. At the first one it says on stderr what has failed so far. A check that hasn't ended five minutes after that is named in `WITHOUT_RESULT`, and skipped or cancelled checks and steps in `NOT_CHECKED`. The result names each failed check and up to 30 faults, says in `FAULTS_NOT_SHOWN` how many more there are, and names in `FAILURES_FILE` the file with all of them.
+`ci wait` answers a failure when every check and every run of GitHub Actions behind the checks has ended, so that one repair can cover all failures. While others go on, stderr says what has failed so far. About five minutes after the first failure, or when the time for the whole wait is over, it answers with what is known and names what has no result yet.
+
+The result names the failed checks and the first faults, and counts all of them: `FAULTS` and `FAULT_<n>`, and the same for `FAILED_CHECKS`, `WITHOUT_RESULT` and `NOT_CHECKED` (skipped or cancelled checks and steps). Each count has a `..._NOT_SHOWN` beside it. `FAILURES_FILE` names the file with everything. What could not be read, such as a log, has a line that says so.
 
 On such a failure, the Rust-owned Step 8+ `ship pr` driver writes that list and a digest of the logs of every failed run to `$IMPLEMENT_TMPDIR/ci-errors.md` and bails to `NEXT_ACTION=ci-fix` without committing a fix. The `/implement` Step 8 ci-fixer subagent (`agents/ci-fixer.md`) reads the digest, commits the repair as `CI fix round <N>: <summary>`, and pushes via `scripts/larch.sh push branch`. The pre-fix rebase gate runs before the round loop, so the subagent pushes onto a current branch and the next `ci-wait` poll should see `BEHIND_COUNT=0`. A compose-time architectural-invariant violation (`NEXT_ACTION=invariants-assessment`) does not use the ci-fixer loop; it re-enters the Step 8 fix ladder (materialize, tier-1 coder fix, fresh-assessor re-judge, tier-2 main agent), and the coder/main-agent fixes commit and push via `scripts/larch.sh push branch`.
 

@@ -82,6 +82,7 @@ struct JobDto {
 
 #[derive(Deserialize)]
 struct JobSteps {
+    run_attempt: u32,
     steps: Vec<StepDto>,
 }
 
@@ -216,7 +217,7 @@ fn check_bucket(status: &str, conclusion: Option<&str>) -> CheckBucket {
     match conclusion {
         Some("success") => CheckBucket::Pass,
         Some("cancelled") => CheckBucket::Cancel,
-        Some("failure" | "timed_out" | "action_required") => CheckBucket::Fail,
+        Some("failure" | "timed_out" | "action_required" | "startup_failure") => CheckBucket::Fail,
         Some("skipped" | "neutral") => CheckBucket::Skipping,
         _ => CheckBucket::Pending,
     }
@@ -639,10 +640,6 @@ impl OctocrabGitHubService {
             )?;
             checks.push(status.into_core());
         }
-        let check_limit = self.transport_policy().limits().items();
-        if checks.len() >= check_limit {
-            return Ok(checks);
-        }
         for page in 1..=self.transport_policy().limits().pages() {
             let route = format!(
                 "{}/commits/{}/check-runs?filter=latest&per_page={PAGE_SIZE}&page={page}",
@@ -665,9 +662,6 @@ impl OctocrabGitHubService {
                     "check run details URL",
                 )?;
                 checks.push(check.into_core());
-                if checks.len() == check_limit {
-                    return Ok(checks);
-                }
             }
             if count < PAGE_SIZE {
                 return Ok(checks);
@@ -781,21 +775,22 @@ impl OctocrabGitHubService {
             .map(WorkflowLogArchive::new)
     }
 
-    /// The steps of a failed job that didn't run after the one that failed.
+    /// The try of its run that a failed job is of, and its steps that didn't run after
+    /// the one that failed.
     ///
     /// # Errors
     /// Returns an error when GitHub doesn't give the job.
-    pub async fn steps_not_run(
+    pub async fn failed_job(
         &self,
         repository: &GitHubRepositoryRef,
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<Vec<String>, GitHubActionsError> {
+    ) -> Result<(u32, Vec<String>), GitHubActionsError> {
         self.with_cancellation(cancellation, async move {
             require_positive_id(job_id)?;
             let route = format!("{}/actions/jobs/{job_id}", repository_route(repository));
             let job: JobSteps = self.read_json(&route).await?;
-            Ok(job.not_run())
+            Ok((job.run_attempt, job.not_run()))
         })
         .await
     }
@@ -1731,7 +1726,7 @@ mod tests {
         );
         assert_eq!(
             check_bucket("completed", Some("startup_failure")),
-            CheckBucket::Pending
+            CheckBucket::Fail
         );
     }
 
@@ -1800,7 +1795,7 @@ mod tests {
     #[test]
     fn the_steps_after_the_failed_one_that_did_not_run_are_named() {
         let job: JobSteps = serde_json::from_str(
-            r#"{"steps":[{"name":"again","conclusion":"skipped"},{"name":"lint","conclusion":"failure"},
+            r#"{"run_attempt":2,"steps":[{"name":"again","conclusion":"skipped"},{"name":"lint","conclusion":"failure"},
                 {"name":"scan","conclusion":"skipped"},{"name":"always","conclusion":"success"}]}"#,
         )
         .unwrap();

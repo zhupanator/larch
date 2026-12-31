@@ -15,14 +15,13 @@ use larch_adapters::{
 };
 use larch_core::{
     CI_POLL_INTERVAL_SECONDS, CheckObservation, CheckRun, CiCounters, CiDecision, CiFailure,
-    CiReport, CiStatus, CiStatusKind, ExternalProcessRunner, GitHubActionsError,
+    CiReport, CiStatus, CiStatusKind, ExternalProcessRunner, FailedCheck, GitHubActionsError,
     GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, ProcessCancellation,
     ProcessErrorKind, PullRequestCiState, PullRequestMergeState, StatusFailureState, WorkflowRun,
-    ci_decide, ci_merge_state_conflicted, classify_checks, private_atomic_write, read_job_faults,
-    redact,
+    ci_decide, ci_line, ci_merge_state_conflicted, classify_checks, private_atomic_write,
+    read_job_faults,
 };
 use std::{
-    collections::BTreeSet,
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -114,12 +113,13 @@ trait CiStatusService: Sync {
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<String, GitHubActionsError>;
-    async fn read_steps_not_run(
+    /// The try of its run that the job is of, and its steps that didn't run.
+    async fn read_job(
         &self,
         repository: &GitHubRepositoryRef,
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<Vec<String>, GitHubActionsError>;
+    ) -> Result<(u32, Vec<String>), GitHubActionsError>;
 }
 
 impl CiStatusService for OctocrabGitHubService {
@@ -162,13 +162,13 @@ impl CiStatusService for OctocrabGitHubService {
             .await
     }
 
-    async fn read_steps_not_run(
+    async fn read_job(
         &self,
         repository: &GitHubRepositoryRef,
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<Vec<String>, GitHubActionsError> {
-        self.steps_not_run(repository, job_id, cancellation).await
+    ) -> Result<(u32, Vec<String>), GitHubActionsError> {
+        self.failed_job(repository, job_id, cancellation).await
     }
 }
 
@@ -479,6 +479,17 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
             return Err(ExitCode::from(1));
         }
     }
+    let output_file = optional_text(parsed, "--output-file").map(PathBuf::from);
+    let failures_file = optional_text(parsed, "--failures-file").map(PathBuf::from);
+    if let Some(failures) = &failures_file {
+        let taken = output_file.iter().flat_map(|output| wait_files(output));
+        if failures.to_string_lossy().contains(char::is_control)
+            || taken.take(3).any(|path| path == *failures)
+        {
+            eprintln!("ERROR: --failures-file must be a path of its own on one line");
+            return Err(ExitCode::from(1));
+        }
+    }
     Ok(WaitArguments {
         status,
         counters: CiCounters {
@@ -488,8 +499,8 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
         },
         timeout: timeout.cast_unsigned(),
         startup_deadline: startup_deadline.cast_unsigned(),
-        output_file: optional_text(parsed, "--output-file").map(PathBuf::from),
-        failures_file: optional_text(parsed, "--failures-file").map(PathBuf::from),
+        output_file,
+        failures_file,
     })
 }
 
@@ -558,7 +569,7 @@ fn live_wait(arguments: &WaitArguments) -> Result<WaitCompletion, String> {
             let service = OctocrabGitHubService::from_gh(&runner, &cwd, &cancellation)
                 .await
                 .map_err(|error| error.to_string())?;
-            poll_ci(&service, &runner, &cancellation, &cwd, arguments)
+            Box::pin(poll_ci(&service, &runner, &cancellation, &cwd, arguments))
                 .await
                 .map(|result| WaitCompletion::Complete(Box::new(result)))
         };
@@ -650,7 +661,8 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         tokio::time::sleep(Duration::from_secs(arguments.empty_checks_grace)).await;
         checks = check_runs(service, arguments, &head_reference, cancellation).await?;
     }
-    let mut observation = classify_checks(&checks, arguments.empty_checks_grace);
+    let repository = &arguments.repository;
+    let mut observation = classify_checks(repository, &checks, arguments.empty_checks_grace);
     let (behind_count, squash_merged) = behind_state(cwd, arguments).unwrap_or((0, false));
     if squash_merged {
         return Ok(CiStatus {
@@ -660,7 +672,13 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             ..CiStatus::pending()
         });
     }
-    settle(service, arguments, &mut observation, cancellation).await;
+    if !observation.failed.is_empty()
+        && settle(service, arguments, &mut observation, cancellation).await
+    {
+        // Every run has ended, but the checks were listed before that was sure.
+        checks = check_runs(service, arguments, &head_reference, cancellation).await?;
+        observation = classify_checks(repository, &checks, 0);
+    }
     let red = observation.kind == CiStatusKind::Fail;
     let run = observation.failed.iter().find_map(|check| check.run_id);
     Ok(CiStatus {
@@ -676,34 +694,49 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     })
 }
 
-/// Look at the runs of the failed checks. A job shows no check before the jobs that it
-/// needs have ended, so only its run says that more is to come. And while a run is
-/// tried again, the failures of the try before can still show: they don't count.
+/// Whether all runs of the checks have ended, if all checks have. A job shows no check
+/// before the jobs that it needs have ended, so only its run says that more is to come.
+/// And while a run is tried again, the failures of the try before can still show: they
+/// don't count.
 async fn settle(
     service: &(impl CiStatusService + ?Sized),
     arguments: &StatusArguments,
     observation: &mut CheckObservation,
     cancellation: &dyn ProcessCancellation,
-) {
-    let runs: BTreeSet<u64> = observation
-        .failed
-        .iter()
-        .filter_map(|check| check.run_id)
-        .collect();
-    for id in runs {
-        let run = service
-            .read_run(&arguments.repository, id, cancellation)
-            .await;
-        if let Ok(run) = run
-            && run.status != "completed"
-        {
-            if run.attempt > 1 {
-                observation.failed.retain(|check| check.run_id != Some(id));
+) -> bool {
+    let repository = &arguments.repository;
+    for id in observation.runs.clone() {
+        let run = service.read_run(repository, id, cancellation).await;
+        match run {
+            Ok(run) if run.status == "completed" => continue,
+            Ok(run) => {
+                if run.attempt > 1 {
+                    let mut failed = Vec::new();
+                    for check in std::mem::take(&mut observation.failed) {
+                        let job = check.job_id.filter(|_| check.run_id == Some(id));
+                        let old = match job {
+                            Some(job) => {
+                                let job = service.read_job(repository, job, cancellation).await;
+                                job.is_ok_and(|(attempt, _)| attempt < run.attempt)
+                            }
+                            None => false,
+                        };
+                        if !old {
+                            failed.push(check);
+                        }
+                    }
+                    observation.failed = failed;
+                }
+                observation.unfinished.push(format!("run {id}"));
             }
-            observation.unfinished.push(format!("run {id}"));
-            observation.kind = CiStatusKind::Pending;
+            Err(_) => {
+                let run = format!("run {id}, whose state could not be read");
+                observation.unfinished.push(run);
+            }
         }
+        observation.kind = CiStatusKind::Pending;
     }
+    observation.kind == CiStatusKind::Fail
 }
 
 /// How long the wait goes on after the first failed check. Nine of ten red runs of
@@ -717,35 +750,63 @@ const LOGS_TIME: Duration = Duration::from_secs(120);
 struct Red {
     since: Option<tokio::time::Instant>,
     told: String,
+    /// The status with the newest failures.
+    known: Option<CiStatus>,
 }
 
 impl Red {
     /// Say what has failed so far, and end the wait when it has lasted long enough or
-    /// this is its last look, whose end must not hide what is known.
+    /// this is its last look, whose end must not hide what is known. A status that could
+    /// not be read changes nothing of that.
     fn look(&mut self, status: &mut CiStatus, last: bool) {
+        if !status.checks_observed
+            && let Some(known) = &self.known
+        {
+            *status = known.clone();
+        }
         if status.kind != CiStatusKind::Pending || status.failed.is_empty() {
             self.since = None;
+            self.known = None;
             return;
         }
+        self.known = Some(status.clone());
         let since = *self.since.get_or_insert_with(tokio::time::Instant::now);
-        let names: Vec<_> = status.failed.iter().map(|check| &*check.name).collect();
-        let names = redact(&names.join(", ")).text().to_owned();
+        let names: Vec<_> = status
+            .failed
+            .iter()
+            .map(|check| ci_line(&check.name))
+            .collect();
+        let names = names.join(", ");
         if names != self.told {
             eprintln!(
-                "ci_monitor: failed so far: {names}; this list is not complete, the wait goes on for at most {}s after the first failure",
+                "ci_monitor: failed so far: {names}; this list is not complete, the wait goes on for at most about {}s after the first failure",
                 RED_LIMIT.as_secs()
             );
             self.told = names;
         }
         if last || since.elapsed() >= RED_LIMIT {
-            status.kind = CiStatusKind::Fail;
-            let run = status.failed.iter().find_map(|check| check.run_id);
-            status.failed_run_id = run.map(|run| run.to_string());
+            end_red(status);
         }
+    }
+
+    /// What is known when the status can't be read any more.
+    fn after_errors(&mut self) -> Option<CiStatus> {
+        let mut status = self.known.take()?;
+        let lost = "the state of the checks, which could not be read any more";
+        status.unfinished.push(lost.to_owned());
+        end_red(&mut status);
+        Some(status)
     }
 }
 
-/// Read what each failed check says of its failure.
+/// Take the failures so far for the answer.
+fn end_red(status: &mut CiStatus) {
+    status.kind = CiStatusKind::Fail;
+    let run = status.failed.iter().find_map(|check| check.run_id);
+    status.failed_run_id = run.map(|run| run.to_string());
+}
+
+/// Read what every failed check says of its failure, four at a time.
 async fn read_report(
     service: &(impl CiStatusService + ?Sized),
     repository: &GitHubRepositoryRef,
@@ -753,33 +814,57 @@ async fn read_report(
     cancellation: &dyn ProcessCancellation,
 ) -> CiReport {
     let end = tokio::time::Instant::now() + LOGS_TIME;
-    let mut failures = Vec::new();
-    for check in &status.failed {
-        let read = async {
-            let job = check.job_id?;
-            let steps = service.read_steps_not_run(repository, job, cancellation);
-            let steps = steps.await.unwrap_or_default();
-            let mut log = service.read_job_log(repository, job, cancellation).await;
-            if log.is_err() {
-                // GitHub can need a moment to store the log of a job that just ended.
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                log = service.read_job_log(repository, job, cancellation).await;
-            }
-            Some((log.ok().map(|log| read_job_faults(&log)), steps))
-        };
-        let read = tokio::time::timeout_at(end, read).await;
-        let (faults, steps_not_run) = read.ok().flatten().unwrap_or_default();
-        failures.push(CiFailure {
-            check: check.clone(),
-            faults,
-            steps_not_run,
-        });
-    }
+    let lane = async |first: usize| {
+        let mut read = Vec::new();
+        for (index, check) in status.failed.iter().enumerate().skip(first).step_by(4) {
+            let failure = read_failure(service, repository, check, end, cancellation).await;
+            read.push((index, failure));
+        }
+        read
+    };
+    let lanes = tokio::join!(lane(0), lane(1), lane(2), lane(3));
+    let mut failures = <[_; 4]>::from(lanes).concat();
+    failures.sort_by_key(|(index, _)| *index);
     CiReport {
-        failures,
+        failures: failures.into_iter().map(|(_, failure)| failure).collect(),
         unfinished: status.unfinished.clone(),
         unchecked: status.unchecked.clone(),
     }
+}
+
+async fn read_failure(
+    service: &(impl CiStatusService + ?Sized),
+    repository: &GitHubRepositoryRef,
+    check: &FailedCheck,
+    end: tokio::time::Instant,
+    cancellation: &dyn ProcessCancellation,
+) -> CiFailure {
+    let mut failure = CiFailure {
+        check: check.clone(),
+        faults: Err("the check is not a job of GitHub Actions".to_owned()),
+        steps_not_run: Some(Vec::new()),
+    };
+    let Some(job) = check.job_id else {
+        return failure;
+    };
+    let steps = service.read_job(repository, job, cancellation);
+    let steps = tokio::time::timeout_at(end, steps).await;
+    failure.steps_not_run = steps.ok().and_then(Result::ok).map(|(_, steps)| steps);
+    let log = async {
+        let log = service.read_job_log(repository, job, cancellation).await;
+        if log.is_ok() {
+            return log;
+        }
+        // GitHub can need a moment to store the log of a job that just ended.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        service.read_job_log(repository, job, cancellation).await
+    };
+    failure.faults = match tokio::time::timeout_at(end, log).await {
+        Ok(Ok(log)) => Ok(read_job_faults(&log)),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("the time for reading logs was over".to_owned()),
+    };
+    failure
 }
 
 async fn check_runs(
@@ -851,7 +936,10 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             .unwrap_or_else(|_| CiStatus::error());
         let mut status = match failures.observe(raw) {
             Ok(status) => status,
-            Err(decision) => return Ok(terminal(CiStatus::error(), decision, started)),
+            Err(decision) => match red.after_errors() {
+                Some(known) => known,
+                None => return Ok(terminal(CiStatus::error(), decision, started)),
+            },
         };
         red.look(&mut status, polls + 1 >= max_polls);
         last_status = status.clone();
@@ -864,16 +952,13 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         }
         let decision = ci_decide(&status, arguments.counters);
         if decision.action != "wait" {
-            let report = if status.kind == CiStatusKind::Fail {
-                let repository = &arguments.status.repository;
-                Some(read_report(service, repository, &status, cancellation).await)
-            } else {
-                None
-            };
-            return Ok(WaitResult {
-                report,
-                ..terminal(status, decision, started)
-            });
+            let repository = &arguments.status.repository;
+            let mut result = terminal(status, decision, started);
+            if result.status.kind == CiStatusKind::Fail {
+                result.report =
+                    Some(read_report(service, repository, &result.status, cancellation).await);
+            }
+            return Ok(result);
         }
         if startup_active && status.checks_observed {
             if status.checks_empty {
@@ -961,11 +1046,15 @@ fn emit_decision(decision: CiDecision) {
     println!("BAIL_REASON={}", decision.bail_reason.unwrap_or_default());
 }
 
-/// How many faults the result itself shows. Its file has them all.
-const FAULTS_SHOWN: usize = 30;
+/// How many faults, and how many names of a list, the result itself shows, and how many
+/// failed checks. Its file has them all.
+const SHOWN: usize = 30;
+const CHECKS_SHOWN: usize = 100;
+/// The longest value of the result.
+const VALUE_BYTES: usize = 1000;
 
-/// The result. A red has more fields: every failed check, the first faults, how many
-/// others there are, and the file that has them all.
+/// The result. A red has more fields: the file with every failure, the failed checks,
+/// the first faults, and how many others there are.
 fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
     let mut text = format!(
         "ACTION={}\nCI_STATUS={}\nBEHIND_COUNT={}\nCONFLICTED={}\nFAILED_RUN_ID={}\nBAIL_REASON={}\nITERATION={}\nELAPSED={}\n",
@@ -983,33 +1072,49 @@ fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
     };
     let file = failures_file(query);
     let written = atomic_output_write(&file, &report.render());
-    let lines = report.lines();
-    let shown = match &written {
-        Ok(()) => lines.len().min(FAULTS_SHOWN),
-        Err(error) => {
-            eprintln!("ci_monitor: the list of all failures could not be written: {error}");
-            lines.len()
-        }
-    };
+    if let Err(error) = &written {
+        eprintln!("ci_monitor: the list of all failures could not be written: {error}");
+    }
+    let file = written.map_or_default(|()| file.display().to_string());
     let mut field = |key: &str, value: &str| {
+        let value = if value.len() > VALUE_BYTES {
+            let end = value.floor_char_boundary(VALUE_BYTES);
+            format!("{} ... (cut here, see FAILURES_FILE)", &value[..end])
+        } else {
+            value.to_owned()
+        };
         let _ = writeln!(text, "{key}={value}");
     };
+    let mut list = |count: &str, one: &str, lines: &[String], most: usize| {
+        let shown = lines.len().min(most);
+        field(count, &lines.len().to_string());
+        for (index, line) in lines[..shown].iter().enumerate() {
+            field(&format!("{one}_{}", index + 1), line);
+        }
+        field(
+            &format!("{count}_NOT_SHOWN"),
+            &(lines.len() - shown).to_string(),
+        );
+    };
+    list(
+        "FAILED_CHECKS",
+        "FAILED_CHECK",
+        &report.checks(),
+        CHECKS_SHOWN,
+    );
+    list("FAULTS", "FAULT", &report.lines(), SHOWN);
+    list(
+        "WITHOUT_RESULT",
+        "WITHOUT_RESULT",
+        &report.without_result(),
+        SHOWN,
+    );
+    list("NOT_CHECKED", "NOT_CHECKED", &report.not_checked(), SHOWN);
     let runs: Vec<String> = report.run_ids().iter().map(u64::to_string).collect();
-    field("FAILED_RUN_IDS", &runs.join(","));
-    field("FAILED_CHECKS", &report.failures.len().to_string());
-    for (index, check) in report.checks().iter().enumerate() {
-        field(&format!("FAILED_CHECK_{}", index + 1), check);
-    }
-    field("FAULTS", &lines.len().to_string());
-    for (index, line) in lines[..shown].iter().enumerate() {
-        field(&format!("FAULT_{}", index + 1), line);
-    }
-    field("FAULTS_NOT_SHOWN", &(lines.len() - shown).to_string());
-    field("WITHOUT_RESULT", &report.without_result().join(", "));
-    field("NOT_CHECKED", &report.not_checked().join(", "));
-    let file = written.map_or_default(|()| file.display().to_string());
-    field("FAILURES_FILE", &file);
-    text
+    format!(
+        "{text}FAILED_RUN_IDS={}\nFAILURES_FILE={file}\n",
+        runs.join(",")
+    )
 }
 
 /// The file with every failure: as asked, else beside the output file, else a new one
@@ -1029,13 +1134,14 @@ fn failures_file(query: &WaitArguments) -> PathBuf {
         })
 }
 
+/// The files of a wait with the output file `path`. The last one is that of the failures,
+/// unless `--failures-file` names another.
+fn wait_files(path: &Path) -> [PathBuf; 4] {
+    ["", ".done", ".tmp", ".failures.md"].map(|suffix| appended(path, suffix))
+}
+
 fn clean_wait_files(path: &Path) -> Result<(), String> {
-    for candidate in [
-        path.to_path_buf(),
-        appended(path, ".done"),
-        appended(path, ".tmp"),
-        appended(path, ".failures.md"),
-    ] {
+    for candidate in wait_files(path) {
         if let Err(error) = fs::remove_file(&candidate)
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -1116,7 +1222,9 @@ mod tests {
             std::future::ready(self.pulls.lock().unwrap().pop_front().unwrap())
         }
         fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Checks> {
-            std::future::ready(self.checks.lock().unwrap().pop_front().unwrap())
+            let mut checks = self.checks.lock().unwrap();
+            let next = if checks.len() > 1 { checks.pop_front() } else { checks.front().cloned() };
+            std::future::ready(next.unwrap())
         }
         fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
             let run = self.runs.lock().unwrap().get_mut(&run_id).and_then(|run| if run.len() > 1 { run.pop_front() } else { run.front().copied() });
@@ -1126,8 +1234,8 @@ mod tests {
             let log = self.logs.lock().unwrap().get_mut(&job_id).and_then(VecDeque::pop_front);
             std::future::ready(log.filter(|log| !log.is_empty()).ok_or_else(offline))
         }
-        fn read_steps_not_run(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<Vec<String>, GitHubActionsError>> {
-            std::future::ready(if job_id == 4 { Ok(vec!["scan".to_owned()]) } else { Err(offline()) })
+        fn read_job(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<(u32, Vec<String>), GitHubActionsError>> {
+            std::future::ready(match job_id { 4 => Ok((1, vec!["scan".to_owned()])), 5 => Ok((2, Vec::new())), _ => Err(offline()) })
         }
     }
 
@@ -1155,17 +1263,13 @@ mod tests {
     /// Wait for these checks, a poll after the other, and give the result, its fields and
     /// the file of the failures.
     async fn wait_for(
-        polls: Vec<Vec<CheckRun>>,
+        polls: Vec<Checks>,
         runs: &[(u64, &[(&'static str, u32)])],
         logs: &[(u64, &[String])],
         timeout: u64,
     ) -> (WaitResult, BTreeMap<String, String>, String) {
-        let count = polls.len();
         let clean = || Ok(pull(false, PullRequestMergeState::Clean));
-        let mut service = FakeCiService::new(
-            std::iter::repeat_with(clean).take(count),
-            polls.into_iter().map(Ok),
-        );
+        let mut service = FakeCiService::new(std::iter::repeat_with(clean).take(200), polls);
         let runs = runs
             .iter()
             .map(|(id, run)| (*id, run.iter().copied().collect()));
@@ -1175,14 +1279,13 @@ mod tests {
             .map(|(id, logs)| (*id, logs.iter().cloned().collect()));
         service.logs = Mutex::new(logs.collect());
         let fetch = || Ok(ProcessOutputBuilder::success().build());
-        let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(count));
+        let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(200));
         let root = tempfile::tempdir().unwrap();
         let mut query = wait_query(timeout, 0, 0);
         query.failures_file = Some(root.path().join("failures.md"));
         let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
             .await
             .unwrap();
-        assert!(service.checks.lock().unwrap().is_empty(), "polls are left");
         let output = wait_output(&result, &query);
         let fields = KvDocument::parse(&output, ParseOptions::legacy()).unwrap();
         let fields = fields.select(DuplicatePolicy::Last);
@@ -1206,11 +1309,20 @@ mod tests {
         let many: String = (0..400).fold(String::new(), |rows, row| {
             rows + "docs/a.md:" + &row.to_string() + ": no owner\n"
         });
-        // After the second poll every check has ended, and the gate has none yet.
-        let polls = vec![checks(Pending, &[]), checks(Fail, &[]), checks(Fail, &late)];
+        // After the second poll every check has ended, and the gate has none yet, also
+        // not when the run has just ended.
+        let polls = vec![
+            Ok(checks(Pending, &[])),
+            Ok(checks(Fail, &[])),
+            Ok(checks(Fail, &[])),
+            Ok(checks(Fail, &late)),
+        ];
         let (result, fields, file) = wait_for(
             polls,
-            &[(9, &[("completed", 1), ("in_progress", 1), ("completed", 1)])],
+            &[(
+                9,
+                &[("in_progress", 1), ("in_progress", 1), ("completed", 1)],
+            )],
             &[
                 // The log comes a moment after the job's end.
                 (4, &[String::new(), log("a.rs:1: x")]),
@@ -1236,8 +1348,14 @@ mod tests {
             ("FAULT_1", "lint: lint at a.rs:1: x"),
             ("FAULT_30", "tests: lint at docs/a.md:28: no owner"),
             ("FAULTS_NOT_SHOWN", "372"),
-            ("WITHOUT_RESULT", ""),
-            ("NOT_CHECKED", "lint / scan, publish"),
+            ("WITHOUT_RESULT", "0"),
+            ("NOT_CHECKED", "3"),
+            ("NOT_CHECKED_1", "lint / scan"),
+            (
+                "NOT_CHECKED_2",
+                "gate / its list of steps could not be read",
+            ),
+            ("NOT_CHECKED_3", "publish"),
         ] {
             assert_eq!(fields[key], value, "{key}");
         }
@@ -1251,36 +1369,75 @@ mod tests {
     async fn a_job_that_does_not_end_is_named_after_the_limit() {
         use CheckBucket::{Fail, Pending};
         let checks = || vec![job(9, 4, "lint", Fail), job(8, 5, "slow", Pending)];
-        let polls = |count| std::iter::repeat_with(checks).take(count).collect();
-        for (count, timeout) in [(31, 1800), (3, 30)] {
+        // The end of the limit, that of the whole wait, and a status that can't be read
+        // any more: none hides what is known.
+        for (polls, timeout, lost) in [
+            (vec![Ok(checks())], 1800, false),
+            (vec![Ok(checks())], 30, false),
+            (vec![Ok(checks()), Err(offline())], 1800, true),
+        ] {
             let logs = [(4, &[log("a.rs:1: x")][..])];
-            let (result, fields, file) =
-                wait_for(polls(count), &[(9, &[("completed", 1)])], &logs, timeout).await;
+            let runs = [(9, &[("completed", 1)][..]), (8, &[("in_progress", 1)][..])];
+            let (result, fields, file) = wait_for(polls, &runs, &logs, timeout).await;
             assert_eq!(result.decision.action, "evaluate_failure");
-            assert_eq!(fields["WITHOUT_RESULT"], "slow");
+            assert_eq!(fields["WITHOUT_RESULT_1"], "slow");
             assert_eq!(fields["FAULTS"], "1");
-            assert!(file.contains("## Without a result yet\n\n- slow\n"));
+            assert!(file.contains("## Without a result yet\n\n- slow\n- run 8\n"));
+            assert_eq!(file.contains("could not be read any more"), lost);
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_failures_of_an_earlier_try_do_not_count() {
         use CheckBucket::Fail;
-        let polls = vec![vec![job(9, 4, "lint", Fail)], vec![pass_check()]];
-        let (result, ..) = wait_for(polls, &[(9, &[("queued", 2)])], &[], 1800).await;
+        let runs = [(9, &[("queued", 2)][..])];
+        let old = job(9, 4, "lint", Fail);
+        let polls = vec![Ok(vec![old.clone()]), Ok(vec![pass_check()])];
+        let (result, ..) = wait_for(polls, &runs, &[], 1800).await;
         assert_eq!(result.decision.action, "merge");
         assert_eq!(result.report, None);
+        // Those of the newest try do.
+        let polls = vec![Ok(vec![old, job(9, 5, "tests", Fail)])];
+        let (_, fields, _) = wait_for(polls, &runs, &[], 1800).await;
+        assert_eq!(fields["FAILED_CHECKS"], "1");
+        assert!(fields["FAILED_CHECK_1"].starts_with("tests "));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_check_without_a_log_is_no_check_without_a_fault() {
+    async fn what_could_not_be_read_is_said() {
         let mut other = job(1, 1, "scan", CheckBucket::Fail);
         other.details_url = Some("https://ci.example/7".to_owned());
         let jobs = vec![job(9, 4, "lint", CheckBucket::Fail), other];
-        let (_, fields, _) = wait_for(vec![jobs], &[], &[], 1800).await;
+        let (_, fields, _) = wait_for(vec![Ok(jobs)], &[], &[], 1800).await;
         assert_eq!(fields["FAULTS"], "2");
-        assert_eq!(fields["FAULT_1"], "lint: no log could be read");
-        assert_eq!(fields["FAULT_2"], "scan: no log could be read");
+        assert_eq!(fields["FAULT_1"], "lint: no log could be read: offline");
+        let none = "scan: no log could be read: the check is not a job of GitHub Actions";
+        assert_eq!(fields["FAULT_2"], none);
+        let run = "run 9, whose state could not be read";
+        assert_eq!(fields["WITHOUT_RESULT_1"], run);
+    }
+
+    #[test]
+    fn the_file_of_the_failures_has_a_path_of_its_own() {
+        for (path, good) in [
+            ("/a/failures", true),
+            ("/a/out", false),
+            ("/a/out.done", false),
+            ("/a/x\nACTION=merge", false),
+        ] {
+            let values = [
+                "--pr",
+                "7",
+                "--repo",
+                "o/r",
+                "--output-file",
+                "/a/out",
+                "--failures-file",
+                path,
+            ];
+            let parsed = parse(&raw(&values).arguments, WAIT_OPTIONS, WAIT_USAGE, "wait").unwrap();
+            assert_eq!(wait_arguments(&parsed).is_ok(), good, "{path}");
+        }
     }
 
     #[rustfmt::skip]

@@ -7,10 +7,10 @@ use std::fmt::Write as _;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CiFailure {
     pub check: FailedCheck,
-    /// Nothing when no log could be read, or the check has none.
-    pub faults: Option<JobFaults>,
-    /// The steps of the job that its failure kept from running.
-    pub steps_not_run: Vec<String>,
+    /// The faults of the log, or why it could not be read.
+    pub faults: Result<JobFaults, String>,
+    /// The steps that the failure kept from running. Nothing when they could not be read.
+    pub steps_not_run: Option<Vec<String>>,
 }
 
 /// Every failure of the checks of one commit.
@@ -42,7 +42,7 @@ impl CiReport {
     pub fn checks(&self) -> Vec<String> {
         let checks = self.failures.iter().map(|failure| &failure.check);
         checks
-            .map(|check| one_line(&format!("{} {}", check.name, check.url)))
+            .map(|check| format!("{} {}", one_line(&check.name), address(check)))
             .collect()
     }
 
@@ -54,9 +54,16 @@ impl CiReport {
         let mut gates = Vec::new();
         for failure in &self.failures {
             let check = one_line(&failure.check.name);
-            let Some(faults) = &failure.faults else {
-                lines.push(format!("{check}: no log could be read"));
-                continue;
+            let at = |step: &str| match one_line(step) {
+                step if step.is_empty() => check.clone(),
+                step => format!("{check} / {step}"),
+            };
+            let faults = match &failure.faults {
+                Ok(faults) => faults,
+                Err(why) => {
+                    lines.push(format!("{check}: no log could be read: {}", one_line(why)));
+                    continue;
+                }
             };
             for fault in &faults.faults {
                 let to = if fault.kind == FaultKind::Gate {
@@ -64,13 +71,11 @@ impl CiReport {
                 } else {
                     &mut lines
                 };
-                to.push(format!("{check}: {}", describe(fault)));
+                to.push(format!("{}: {}", at(&fault.step), describe(fault)));
             }
             for unread in &faults.unread {
-                lines.push(format!(
-                    "{check}: not understood: {}",
-                    one_line(&unread.why)
-                ));
+                let why = one_line(&unread.why);
+                lines.push(format!("{}: not understood: {why}", at(&unread.step)));
             }
         }
         lines.append(&mut gates);
@@ -90,8 +95,14 @@ impl CiReport {
     #[must_use]
     pub fn not_checked(&self) -> Vec<String> {
         let steps = self.failures.iter().flat_map(|failure| {
-            let steps = failure.steps_not_run.iter();
-            steps.map(|step| one_line(&format!("{} / {step}", failure.check.name)))
+            let check = one_line(&failure.check.name);
+            let steps = failure.steps_not_run.as_ref().map_or_else(
+                || vec!["its list of steps could not be read".to_owned()],
+                |steps| steps.iter().map(|step| one_line(step)).collect(),
+            );
+            steps
+                .into_iter()
+                .map(move |step| format!("{check} / {step}"))
         });
         steps
             .chain(self.unchecked.iter().map(|check| one_line(check)))
@@ -110,14 +121,23 @@ impl CiReport {
                 text,
                 "\n## {}\n\n{}\n\n",
                 one_line(&failure.check.name),
-                one_line(&failure.check.url)
+                address(&failure.check)
             );
-            let Some(faults) = &failure.faults else {
-                text.push_str("- no log could be read\n");
-                continue;
+            let faults = match &failure.faults {
+                Ok(faults) => faults,
+                Err(why) => {
+                    let _ = writeln!(text, "- no log could be read: {}", one_line(why));
+                    continue;
+                }
             };
             for fault in &faults.faults {
-                let _ = writeln!(text, "- {}", describe(fault));
+                let step = one_line(&fault.step);
+                let step = if step.is_empty() {
+                    step
+                } else {
+                    format!("({step}) ")
+                };
+                let _ = writeln!(text, "- {step}{}", describe(fault));
             }
             for unread in &faults.unread {
                 let step = one_line(&unread.step);
@@ -169,10 +189,18 @@ fn describe(fault: &Fault) -> String {
     one_line(&text)
 }
 
-/// `text` without secrets, on one line.
-fn one_line(text: &str) -> String {
+/// The address of a check without its query, which can hold a credential.
+fn address(check: &FailedCheck) -> String {
+    let url = check.url.split(['?', '#']).next().unwrap_or_default();
+    one_line(url)
+}
+
+/// `text` without secrets and control characters, on one line.
+#[must_use]
+pub fn one_line(text: &str) -> String {
     let text = redact(text);
-    let words: Vec<&str> = text.text().split_whitespace().collect();
+    let text = text.text().replace(char::is_control, " ");
+    let words: Vec<&str> = text.split_whitespace().collect();
     words.join(" ")
 }
 
@@ -185,12 +213,14 @@ mod tests {
         CiFailure {
             check: FailedCheck {
                 name: name.to_owned(),
-                url: format!("https://ci.example/{name}"),
+                url: format!("https://ci.example/{name}?signature=abc"),
                 run_id,
                 job_id: run_id,
             },
-            faults: log.map(|log| read_job_faults(&format!("{log}\nCleaning up orphan processes"))),
-            steps_not_run: Vec::new(),
+            faults: log
+                .map(|log| read_job_faults(&format!("{log}\nCleaning up orphan processes")))
+                .ok_or_else(|| "HTTP\n400".to_owned()),
+            steps_not_run: Some(Vec::new()),
         }
     }
 
@@ -201,14 +231,18 @@ mod tests {
         let mut lint = failure(
             "lint",
             Some(9),
-            Some(&format!("a.rs:1: x\nb.rs:2: y\n{EXIT}")),
+            Some(&format!(
+                "##[start-action display=Run make lint;id=a.b]\na.rs:1: x\nb.rs:2: y\n{EXIT}\n##[end-action id=a.b;outcome=failure;conclusion=failure;duration_ms=1]"
+            )),
         );
-        lint.steps_not_run = vec!["scan".to_owned()];
+        lint.steps_not_run = Some(vec!["scan\u{1b}[31m".to_owned()]);
+        let mut odd = failure("odd", Some(8), Some(&format!("what\n{EXIT}")));
+        odd.steps_not_run = None;
         let report = CiReport {
             failures: vec![
                 failure("gate", Some(9), Some("##[error]lint result=failure")),
                 lint,
-                failure("odd", Some(8), Some(&format!("what\n{EXIT}"))),
+                odd,
                 failure(&token, None, None),
             ],
             unfinished: vec!["slow".to_owned()],
@@ -220,21 +254,28 @@ mod tests {
         assert_eq!(
             lines[..3],
             [
-                "lint: lint at a.rs:1: x",
-                "lint: lint at b.rs:2: y",
+                "lint / Run make lint: lint at a.rs:1: x",
+                "lint / Run make lint: lint at b.rs:2: y",
                 "odd: not understood: no known form of a fault",
             ]
         );
-        assert!(lines[3].ends_with(": no log could be read"));
+        assert!(lines[3].ends_with(": no log could be read: HTTP 400"));
         assert_eq!(lines[4], "gate: gate lint: lint result=failure");
-        assert_eq!(report.not_checked(), ["lint / scan", "later"]);
+        assert_eq!(
+            report.not_checked(),
+            [
+                "lint / scan [31m",
+                "odd / its list of steps could not be read",
+                "later",
+            ]
+        );
         let text = report.render();
         assert!(!text.contains(&token) && !lines.concat().contains(&token));
         for part in [
-            "\n## lint\n\nhttps://ci.example/lint\n\n- lint at a.rs:1: x\n- lint at b.rs:2: y\n",
+            "\n## lint\n\nhttps://ci.example/lint\n\n- (Run make lint) lint at a.rs:1: x\n- (Run make lint) lint at b.rs:2: y\n",
             "- not understood (): no known form of a fault\n\n      what\n",
             "\n## Without a result yet\n\n- slow\n",
-            "cancelled\n\n- lint / scan\n- later\n",
+            "cancelled\n\n- lint / scan [31m\n- odd / its list of steps could not be read\n- later\n",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }

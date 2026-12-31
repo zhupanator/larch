@@ -1,6 +1,7 @@
 //! Pure CI status classification and monitor transitions.
 
-use crate::{CheckBucket, CheckRun, PullRequestMergeState};
+use crate::{CheckBucket, CheckRun, GitHubRepositoryRef, PullRequestMergeState};
+use std::collections::BTreeSet;
 
 pub const CI_POLL_INTERVAL_SECONDS: u64 = 10;
 pub const CI_MAX_ITERATIONS: u64 = 50;
@@ -171,11 +172,18 @@ pub struct CheckObservation {
     pub unfinished: Vec<String>,
     /// The checks that were skipped or cancelled.
     pub unchecked: Vec<String>,
+    /// The runs of GitHub Actions that the checks are of.
+    pub runs: BTreeSet<u64>,
     pub empty: bool,
 }
 
 #[must_use]
-pub fn classify_checks(checks: &[CheckRun], empty_checks_grace: u64) -> CheckObservation {
+pub fn classify_checks(
+    repository: &GitHubRepositoryRef,
+    checks: &[CheckRun],
+    empty_checks_grace: u64,
+) -> CheckObservation {
+    let ids = |check: &CheckRun| action_ids(repository, check.details_url.as_deref()?);
     let names = |buckets: &[CheckBucket]| {
         let of = checks
             .iter()
@@ -185,7 +193,14 @@ pub fn classify_checks(checks: &[CheckRun], empty_checks_grace: u64) -> CheckObs
     let failed = checks
         .iter()
         .filter(|check| check.bucket == CheckBucket::Fail);
-    let mut failed: Vec<FailedCheck> = failed.map(FailedCheck::new).collect();
+    let mut failed: Vec<FailedCheck> = failed
+        .map(|check| FailedCheck {
+            name: check.name.clone(),
+            url: check.details_url.clone().unwrap_or_default(),
+            run_id: ids(check).map(|(run, _)| run),
+            job_id: ids(check).and_then(|(_, job)| job),
+        })
+        .collect();
     // A gate gets its id after the jobs that it waits for.
     failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
     let unfinished = names(&[CheckBucket::Pending]);
@@ -202,29 +217,27 @@ pub fn classify_checks(checks: &[CheckRun], empty_checks_grace: u64) -> CheckObs
         failed,
         unfinished,
         unchecked: names(&[CheckBucket::Cancel, CheckBucket::Skipping]),
+        runs: checks.iter().filter_map(ids).map(|(run, _)| run).collect(),
         empty: checks.is_empty(),
     }
 }
 
-impl FailedCheck {
-    fn new(check: &CheckRun) -> Self {
-        let url = check.details_url.as_deref().unwrap_or_default();
-        // Another service can have an address of the same form.
-        let id_after = |marker: &str| {
-            let (_, tail) = url
-                .strip_prefix("https://github.com/")?
-                .split_once(marker)?;
-            let end = tail.find(|character: char| !character.is_ascii_digit());
-            tail[..end.unwrap_or(tail.len())].parse().ok()
-        };
-        let run_id = id_after("/actions/runs/");
-        Self {
-            name: check.name.clone(),
-            url: url.to_owned(),
-            run_id,
-            job_id: run_id.and_then(|_| id_after("/job/")),
-        }
+/// The run and the job that `url` names, if it is an address of GitHub Actions in
+/// `repository`.
+fn action_ids(repository: &GitHubRepositoryRef, url: &str) -> Option<(u64, Option<u64>)> {
+    let path = url.strip_prefix("https://github.com/")?;
+    let path = path.split(['?', '#']).next()?;
+    let mut parts = path.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let own = owner.eq_ignore_ascii_case(repository.owner())
+        && name.eq_ignore_ascii_case(repository.name());
+    if !own || parts.next() != Some("actions") || parts.next() != Some("runs") {
+        return None;
     }
+    let run = parts.next()?.parse().ok()?;
+    let job = parts.next().filter(|part| *part == "job");
+    let job = job.and_then(|_| parts.next()?.parse().ok());
+    Some((run, job))
 }
 
 #[must_use]
@@ -292,6 +305,25 @@ mod tests {
     #[rustfmt::skip]
     fn check(name: &str, url: &str, bucket: CheckBucket) -> CheckRun { CheckRun { name: name.to_owned(), status: String::new(), conclusion: None, details_url: Some(url.to_owned()), description: None, wall_clock_seconds: None, bucket } }
 
+    fn repository(name: &str) -> GitHubRepositoryRef {
+        GitHubRepositoryRef::new("o", name).unwrap()
+    }
+
+    #[test]
+    fn only_an_address_of_the_repository_names_a_run() {
+        for (url, ids) in [
+            (
+                "https://github.com/O/job/actions/runs/12/job/34?pr=5",
+                Some((12, Some(34))),
+            ),
+            ("https://github.com/o/job/actions/runs/12", Some((12, None))),
+            ("https://github.com/o/other/actions/runs/12/job/34", None),
+            ("https://ci.example/o/job/actions/runs/12/job/34", None),
+        ] {
+            assert_eq!(action_ids(&repository("job"), url), ids, "{url}");
+        }
+    }
+
     #[test]
     fn a_red_counts_when_every_check_has_ended() {
         use CheckBucket::{Cancel, Fail, Pass, Pending, Skipping};
@@ -316,9 +348,10 @@ mod tests {
             check("stopped", "", Cancel),
             check("good", "", Pass),
         ];
-        let observed = classify_checks(&checks, 0);
+        let observed = classify_checks(&repository("r"), &checks, 0);
         assert_eq!(observed.kind, CiStatusKind::Pending);
         assert_eq!(observed.unfinished, ["slow"]);
+        assert_eq!(observed.runs, BTreeSet::from([7, 123]));
         assert_eq!(observed.unchecked, ["later", "stopped"]);
         let failed = observed.failed.iter();
         let failed: Vec<_> = failed
@@ -333,8 +366,14 @@ mod tests {
             ]
         );
         checks[3].bucket = Pass;
-        assert_eq!(classify_checks(&checks, 0).kind, CiStatusKind::Fail);
-        assert_eq!(classify_checks(&checks[5..], 0).kind, CiStatusKind::Pass);
+        assert_eq!(
+            classify_checks(&repository("r"), &checks, 0).kind,
+            CiStatusKind::Fail
+        );
+        assert_eq!(
+            classify_checks(&repository("r"), &checks[5..], 0).kind,
+            CiStatusKind::Pass
+        );
     }
 
     #[test]

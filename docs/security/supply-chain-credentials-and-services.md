@@ -1694,10 +1694,11 @@ so the monitor can still consume independently validated check data; a deadline
 remains a status failure. The commands are read-only and have no `gh api` or
 alternate implementation fallback. `ci wait --output-file` publishes its `KEY=value`
 result and completion marker through the shared private atomic wire writer.
-After a failure `ci wait` also reads the state of each failed run and, for each
-failed job of GitHub Actions, its steps and its log, within the limits of a log
-below and two minutes in all. Only an address on `github.com` names a run or a
-job. Each log is redacted as a whole before its faults are read, and so are the
+After a failure both also read the state of each run behind the checks, and
+`ci wait` reads the steps and the log of each failed job, within the limits of a
+log below and two minutes for all jobs. Only an address of the same repository on
+`github.com` names a run or a job, and the address of a check is shown without its
+query. Each log is redacted as a whole before its faults are read, and so are the
 names of the checks. The list of all failures goes through the same writer to
 `--failures-file`, else beside the output file or to the directory for temporary
 files. Its text is untrusted evidence and says so.

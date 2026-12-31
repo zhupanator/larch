@@ -211,7 +211,7 @@ pub use ci_monitor::{
     FailedCheck, StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
     decide as ci_decide,
 };
-pub use ci_report::{CiFailure, CiReport};
+pub use ci_report::{CiFailure, CiReport, one_line as ci_line};
 pub use context::{RunId, RunIdError, RunIdErrorKind, RuntimeContext};
 pub use design::{
     AssessmentCompleteness, BLOCKED_REVIEW_STATUSES, PUBLISH_RESULT_ENV_ALLOW, ReviewProvenance,

@@ -7,7 +7,8 @@ use crate::changed_files;
 use larch_adapters::GixRepository;
 use larch_core::{
     ChildEnvironment, Head, ObjectId, RepositoryRead as _, Revision, StatusOptions,
-    checked_run::Subject, hex_lower,
+    checked_run::{CheckCommand, Subject},
+    hex_lower,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -93,8 +94,8 @@ pub fn tree_of(repository: &GixRepository, commit: &ObjectId) -> Option<String> 
     Some(repository.resolve_revision(&revision).ok()?.to_hex())
 }
 
-/// The commits by which a check of `words` on `commit` chooses its files. Cargo
-/// and agent-lint take them from the tree. `pre-commit` names commits, also
+/// The commits by which a check of `words` on `commit` chooses its files. The
+/// checks of Cargo and agent-lint that larch knows take them from the tree. `pre-commit` names commits, also
 /// behind another program such as `env`. A make target, or a program that larch
 /// doesn't know, may ask what differs from the default branch.
 fn base(
@@ -103,7 +104,7 @@ fn base(
     words: &[String],
 ) -> Result<Option<String>, String> {
     let program = words.first().map(String::as_str);
-    if matches!(program, Some("cargo" | "agent-lint")) {
+    if matches!(program, Some("cargo" | "agent-lint")) && CheckCommand::parse(words).is_ok() {
         return Ok(None);
     }
     let mut found = named_commits(repository, commit, words)?;
@@ -120,7 +121,9 @@ fn base(
     Ok((!found.is_empty()).then(|| found.join(" ")))
 }
 
-/// The commits that `--from-ref` and `--to-ref` name in `words`.
+/// The commits that `--from-ref` and `--to-ref` name in `words`. Behind another
+/// program than `pre-commit` the words may mean something else, so what names no
+/// commit is told as `none`.
 fn named_commits(
     repository: &GixRepository,
     commit: &ObjectId,
@@ -136,14 +139,19 @@ fn named_commits(
             };
             let Some(name) = given else { continue };
             // `HEAD` is the commit asked about, whatever is checked out.
-            let real = name.strip_prefix("HEAD").map_or_else(
-                || name.to_owned(),
-                |rest| format!("{}{rest}", commit.to_hex()),
-            );
-            let id = repository
-                .resolve_revision(&Revision::new(format!("{real}^{{commit}}")))
-                .map_err(|_| format!("{name} names no commit here"))?;
-            found.push(format!("{option}={}", id.to_hex()));
+            let real = match name.strip_prefix("HEAD") {
+                Some(rest) if rest.is_empty() || rest.starts_with(['~', '^', '@']) => {
+                    format!("{}{rest}", commit.to_hex())
+                }
+                _ => name.to_owned(),
+            };
+            let id = match repository.resolve_revision(&Revision::new(format!("{real}^{{commit}}")))
+            {
+                Ok(id) => id.to_hex(),
+                Err(_) if words[0] != "pre-commit" => "none".to_owned(),
+                Err(_) => return Err(format!("{name} names no commit here")),
+            };
+            found.push(format!("{option}={id}"));
         }
     }
     Ok(found)

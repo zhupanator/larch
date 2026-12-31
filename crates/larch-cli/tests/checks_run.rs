@@ -1215,27 +1215,40 @@ fn a_check_of_chosen_files_counts_for_these_files_alone() {
     git(&repo, &["checkout", "-q", "-b", "one"]);
     sandbox.commit("x.py", "x");
     sandbox.commit("y.py", "y");
-    // The same behind a variable, which the owner runs by hand.
-    let by_hand = [&["env", "SKIP=slow"], check].concat();
-    let word = [&["--text", "all passed", "--"], &by_hand[..]].concat();
-    let (code, answer) = sandbox.other("vouch", &word);
-    assert_eq!(code, Some(0), "{answer}");
-    assert_eq!(sandbox.owed(&[&by_hand]).0, Some(7));
+    // The same behind another program, which the owner runs by hand. The branch's
+    // name only begins like `HEAD`, and `--to-ref` may be no option at all.
+    git(&repo, &["branch", "HEAD-base", "HEAD~1"]);
+    let by_hand = [
+        [&["env", "SKIP=slow"], check].concat(),
+        [&["cargo", "xtask"], check].concat(),
+        vec!["env", "A=1", "pre-commit", "run", "--from-ref", "HEAD-base", "--to-ref", "HEAD"],
+        vec!["rg", "-q", "--", "--to-ref", "a.rs"],
+    ];
+    for words in &by_hand {
+        let word = [&["--text", "all passed", "--"], &words[..]].concat();
+        let (code, answer) = sandbox.other("vouch", &word);
+        assert_eq!(code, Some(0), "{answer}");
+        assert_eq!(sandbox.owed(&[words]).0, Some(7), "{words:?}");
+    }
     let (code, answer) = sandbox.run(&once);
     assert_eq!(code, Some(0), "{answer}");
     sandbox.run(&once);
     assert_eq!(hooks(), 1);
     assert_eq!(sandbox.owed(&[check]).0, Some(0));
-    // The same tree in one commit, whose parent is another.
-    git(&repo, &["checkout", "-q", "main"]);
+    // The same tree in one commit, whose parent is another. `main` stays, and so
+    // does what the branch has in common with it.
+    git(&repo, &["checkout", "-q", "-b", "two", "main"]);
     fs::write(repo.join("x.py"), "x").expect("x");
     git(&repo, &["add", "x.py"]);
     sandbox.commit("y.py", "y");
     let (code, answer) = sandbox.owed(&[check]);
     assert_eq!(code, Some(8), "{answer}");
     assert!(answer.contains("another base"), "{answer}");
-    let (code, answer) = sandbox.owed(&[&by_hand]);
-    assert_eq!(code, Some(8), "{answer}");
+    git(&repo, &["branch", "-f", "HEAD-base", "HEAD~1"]);
+    for (words, owed) in by_hand.iter().zip([8, 8, 8, 7]) {
+        let (code, answer) = sandbox.owed(&[words]);
+        assert_eq!(code, Some(owed), "{words:?}: {answer}");
+    }
     sandbox.run(&once);
     assert_eq!(hooks(), 2);
 }

@@ -9,10 +9,12 @@ use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{
     OrderedJson, bounded_ascii_identifier,
     gitlab::{GitLabProjectPath, GitLabReference},
+    implement_epic::epic_snapshot::{Role, Source, criteria},
     issue::{
         PLAN_MARKER, first_line_opens_leaf, first_line_opens_new_leaf,
         is_protected_dependency_target, opens_larch_marker,
     },
+    review_engine::ledger::{self, At, Inventory, Ledger, Status, Summary, Violation},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -23,16 +25,16 @@ use std::{
 
 /// Current JSON version for an immutable audit snapshot.
 pub const AUDIT_SNAPSHOT_VERSION: u8 = 1;
-/// Current JSON version for a requirements ledger.
-pub const AUDIT_LEDGER_VERSION: u8 = 1;
 /// Current JSON version for a persisted corrective proposal.
 pub const AUDIT_PROPOSAL_VERSION: u8 = 1;
+/// The constraint that an invalid snapshot violates.
+const SNAPSHOT: &str = "snapshot";
 /// The largest complete issue/source snapshot the audit will accept.
 pub const MAX_AUDIT_SOURCES: usize = 128;
 /// Bound one model-authored corrective leaf batch before public mutation.
 pub const MAX_AUDIT_PROPOSAL_LEAVES: usize = 30;
-/// Bound model-authored ledger rows before they reach a durable file.
-pub const MAX_AUDIT_REQUIREMENTS: usize = 20_000;
+/// Bound the gaps that one leaf names by those that a ledger can hold.
+pub const MAX_AUDIT_REQUIREMENTS: usize = ledger::MOST;
 /// Bound one model-authored issue body before a public mutation.
 pub const MAX_AUDIT_LEAF_BODY_BYTES: usize = 64 * 1024;
 /// Bound one public audit leaf title.
@@ -102,157 +104,6 @@ pub struct AuditSnapshot {
     pub historical_leaf_numbers: Vec<u64>,
 }
 
-/// A line-level immutable source item which a ledger must account for.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct AuditSourceItem {
-    pub id: String,
-    pub digest: String,
-}
-
-/// One final classification of a normative source item.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RequirementStatus {
-    Satisfied,
-    Gap,
-    NotApplicable,
-    Blocked,
-}
-
-/// One requirement and its code/test evidence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuditLedgerEntry {
-    pub id: String,
-    pub source_id: String,
-    pub requirement: String,
-    pub status: RequirementStatus,
-    #[serde(default)]
-    pub code_evidence: Vec<String>,
-    #[serde(default)]
-    pub test_evidence: Vec<String>,
-    #[serde(default)]
-    pub reason: String,
-}
-
-/// The model-authored but mechanically checked requirements ledger.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuditLedger {
-    pub version: u8,
-    pub snapshot_sha256: String,
-    pub entries: Vec<AuditLedgerEntry>,
-}
-
-/// Resolved counts from one valid ledger.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct AuditLedgerSummary {
-    pub total: usize,
-    pub satisfied: usize,
-    pub gaps: usize,
-    pub not_applicable: usize,
-    pub blocked: usize,
-}
-
-/// The first constraint a ledger violated, named for a diagnostic surface.
-///
-/// This is the diagnostic granularity behind [`validate_audit_ledger`]'s stable
-/// [`AuditEpicRefusal`]. Each variant maps back to exactly one refusal token
-/// through [`AuditLedgerViolation::refusal`], so the accept/reject outcome and
-/// exit contract stay unchanged while the failure is now nameable.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AuditLedgerViolation {
-    /// The immutable snapshot itself failed its bounded contract.
-    Snapshot,
-    /// The ledger `version` did not match [`AUDIT_LEDGER_VERSION`].
-    Version,
-    /// The ledger `snapshot_sha256` did not bind the supplied snapshot.
-    SnapshotBinding,
-    /// The ledger carried no entries.
-    EmptyEntries,
-    /// The ledger carried more than [`MAX_AUDIT_REQUIREMENTS`] entries.
-    TooManyEntries,
-    /// One entry `id` was not a bounded ASCII identifier.
-    MalformedEntryId { id: String },
-    /// One entry `id` repeated an earlier entry `id`.
-    DuplicateEntryId { id: String },
-    /// One entry `requirement` was not a single trimmed line.
-    RequirementLine { id: String },
-    /// One entry `code_evidence` array had a malformed line.
-    CodeEvidence { id: String },
-    /// One entry `test_evidence` array had a malformed line.
-    TestEvidence { id: String },
-    /// One entry `reason` was too long or contained a carriage return.
-    ReasonShape { id: String },
-    /// A `satisfied` entry lacked required evidence or carried a reason.
-    SatisfiedEvidence { id: String },
-    /// A `gap` entry carried no code or test evidence.
-    GapEvidence { id: String },
-    /// A `not_applicable` entry had evidence or lacked a reason.
-    NotApplicableShape { id: String },
-    /// A `blocked` entry had evidence or lacked a reason.
-    BlockedShape { id: String },
-    /// The ledger left source items uncovered or referenced unknown source ids.
-    Coverage { uncovered: usize, unknown: usize },
-}
-
-impl AuditLedgerViolation {
-    /// Return the stable kebab-case constraint name for this violation.
-    #[must_use]
-    pub const fn constraint(&self) -> &'static str {
-        match self {
-            Self::Snapshot => "snapshot",
-            Self::Version => "version",
-            Self::SnapshotBinding => "snapshot-binding",
-            Self::EmptyEntries => "empty-entries",
-            Self::TooManyEntries => "too-many-entries",
-            Self::MalformedEntryId { .. } => "malformed-entry-id",
-            Self::DuplicateEntryId { .. } => "duplicate-entry-id",
-            Self::RequirementLine { .. } => "requirement-line",
-            Self::CodeEvidence { .. } => "code-evidence",
-            Self::TestEvidence { .. } => "test-evidence",
-            Self::ReasonShape { .. } => "reason-shape",
-            Self::SatisfiedEvidence { .. } => "satisfied-evidence",
-            Self::GapEvidence { .. } => "gap-evidence",
-            Self::NotApplicableShape { .. } => "not-applicable-shape",
-            Self::BlockedShape { .. } => "blocked-shape",
-            Self::Coverage { .. } => "coverage",
-        }
-    }
-
-    /// Return the offending entry id when the violation is scoped to one entry.
-    #[must_use]
-    pub const fn entry_id(&self) -> Option<&str> {
-        match self {
-            Self::MalformedEntryId { id }
-            | Self::DuplicateEntryId { id }
-            | Self::RequirementLine { id }
-            | Self::CodeEvidence { id }
-            | Self::TestEvidence { id }
-            | Self::ReasonShape { id }
-            | Self::SatisfiedEvidence { id }
-            | Self::GapEvidence { id }
-            | Self::NotApplicableShape { id }
-            | Self::BlockedShape { id } => Some(id.as_str()),
-            Self::Snapshot
-            | Self::Version
-            | Self::SnapshotBinding
-            | Self::EmptyEntries
-            | Self::TooManyEntries
-            | Self::Coverage { .. } => None,
-        }
-    }
-
-    /// Map this violation to the stable refusal token that owns the exit contract.
-    #[must_use]
-    pub const fn refusal(&self) -> AuditEpicRefusal {
-        match self {
-            Self::Snapshot => INVALID_AUDIT_SNAPSHOT,
-            _ => INVALID_AUDIT_LEDGER,
-        }
-    }
-}
-
 /// The first constraint a proposal draft or lifecycle transition violated.
 ///
 /// This is the diagnostic granularity behind [`build_audit_proposal`]'s stable
@@ -265,7 +116,7 @@ pub enum AuditProposalViolation {
     /// The immutable snapshot itself failed its bounded contract.
     Snapshot,
     /// The supplied ledger failed its own validation contract.
-    Ledger { violation: AuditLedgerViolation },
+    Ledger { violation: Violation },
     /// At least one ledger entry was still blocked.
     BlockedLedger,
     /// The draft `version` did not match [`AUDIT_PROPOSAL_VERSION`].
@@ -511,7 +362,7 @@ impl AuditProposalViolation {
     pub const fn refusal(&self) -> AuditEpicRefusal {
         match self {
             Self::Snapshot => INVALID_AUDIT_SNAPSHOT,
-            Self::Ledger { violation } => violation.refusal(),
+            Self::Ledger { .. } => INVALID_AUDIT_LEDGER,
             _ => INVALID_AUDIT_PROPOSAL,
         }
     }
@@ -724,38 +575,13 @@ pub fn audit_snapshot_sha256(snapshot: &AuditSnapshot) -> String {
     render_audit_snapshot(snapshot).map_or_else(|_error| String::new(), |text| sha256(&text))
 }
 
-/// Enumerate every non-empty issue title/body line that a ledger must resolve.
-#[must_use]
-pub fn audit_source_items(snapshot: &AuditSnapshot) -> Vec<AuditSourceItem> {
-    let mut items = Vec::new();
-    let mut source_rows = snapshot.sources.clone();
-    source_rows.sort_by(|left, right| left.id.cmp(&right.id));
-    for source in source_rows {
-        if !source.issue.title.trim().is_empty() {
-            items.push(AuditSourceItem {
-                id: format!("{}:title", source.id),
-                digest: sha256(&source.issue.title),
-            });
-        }
-        for (index, line) in source.issue.body.lines().enumerate() {
-            if !line.trim().is_empty() {
-                items.push(AuditSourceItem {
-                    id: format!("{}:body:{}", source.id, index + 1),
-                    digest: sha256(line),
-                });
-            }
-        }
-    }
-    items
-}
-
 /// Render one valid ledger as deterministic private JSON.
 ///
 /// # Errors
 ///
 /// Returns [`INVALID_AUDIT_LEDGER`] if serialization cannot produce the
 /// durable artifact.
-pub fn render_audit_ledger(ledger: &AuditLedger) -> Result<String, AuditEpicRefusal> {
+pub fn render_audit_ledger(ledger: &Ledger) -> Result<String, AuditEpicRefusal> {
     render_artifact(ledger, INVALID_AUDIT_LEDGER)
 }
 
@@ -763,179 +589,85 @@ pub fn render_audit_ledger(ledger: &AuditLedger) -> Result<String, AuditEpicRefu
 ///
 /// # Errors
 ///
-/// Returns [`INVALID_AUDIT_LEDGER`] for malformed or duplicate-keyed JSON.
-pub fn parse_audit_ledger(text: &str) -> Result<AuditLedger, AuditEpicRefusal> {
+/// Names what [`Ledger::parse`] refuses, or `too-long`.
+pub fn parse_audit_ledger(text: &str) -> Result<Ledger, Violation> {
     if text.len() > MAX_AUDIT_ARTIFACT_BYTES {
-        return Err(INVALID_AUDIT_LEDGER);
+        return Err(Violation::of("too-long"));
     }
-    parse_unique(text, INVALID_AUDIT_LEDGER)
-        .and_then(|()| serde_json::from_str(text).map_err(|_error| INVALID_AUDIT_LEDGER))
+    Ledger::parse(text)
 }
 
-/// Validate full coverage and evidence of one ledger against an immutable snapshot.
+/// All that a ledger of `snapshot` must account for: every title and body line
+/// of its sources, read at the audited commit, and the exit and acceptance
+/// criteria of the epic and its leaves.
+#[must_use]
+pub fn audit_inventory(snapshot: &AuditSnapshot) -> Inventory<'_> {
+    let at = At {
+        project: snapshot.repository.clone(),
+        revision: snapshot.audited_sha.clone(),
+    };
+    let mut sources: Vec<&AuditSource> = snapshot.sources.iter().collect();
+    sources.sort_by(|left, right| left.id.cmp(&right.id));
+    let texts = sources.iter().map(|source| {
+        let issue = &source.issue;
+        (
+            source.id.as_str(),
+            issue.title.as_str(),
+            issue.body.as_str(),
+        )
+    });
+    let mut inventory = Inventory::new(&audit_snapshot_sha256(snapshot), [at], texts);
+    let sources = sources.iter().map(|source| {
+        let has = |name: &str| source.roles.iter().any(|role| role == name);
+        let role = match (has("epic"), has("control")) {
+            (true, _) => Role::Epic,
+            (_, true) => Role::Control,
+            _ => Role::Child,
+        };
+        let issue = &source.issue;
+        Source::new(
+            role,
+            &source.id,
+            &issue.url,
+            &issue.title,
+            issue.body.clone(),
+        )
+    });
+    let sources: Vec<Source> = sources.collect();
+    for criterion in criteria(&sources) {
+        criterion.demand(&mut inventory);
+    }
+    inventory
+}
+
+/// Check `ledger` against `snapshot`, naming the first violated constraint.
 ///
-/// This is the thin, refusal-typed wrapper over [`diagnose_audit_ledger`]. It
-/// preserves the exact [`AuditEpicRefusal`] contract every caller relies on;
-/// use [`diagnose_audit_ledger`] directly when the named constraint is wanted.
+/// [`Ledger::check`] decides, as it does for the final review of an epic.
 ///
 /// # Errors
 ///
-/// Returns [`INVALID_AUDIT_SNAPSHOT`] or [`INVALID_AUDIT_LEDGER`] when the
-/// immutable source or ledger is invalid.
-pub fn validate_audit_ledger(
-    snapshot: &AuditSnapshot,
-    ledger: &AuditLedger,
-) -> Result<AuditLedgerSummary, AuditEpicRefusal> {
-    diagnose_audit_ledger(snapshot, ledger).map_err(|violation| violation.refusal())
-}
-
-/// Validate one ledger, naming the first violated constraint on failure.
-///
-/// The single validation authority for `/audit-epic`. Accept/reject outcome
-/// and the refusal token surfaced by [`validate_audit_ledger`] are unchanged;
-/// this variant additionally names the failing constraint, the offending entry
-/// id, and the uncovered/unknown coverage counts.
-///
-/// # Errors
-///
-/// Returns the [`AuditLedgerViolation`] for the first constraint the immutable
-/// source or ledger failed.
+/// Returns the violated constraint, `snapshot` for an invalid snapshot.
 pub fn diagnose_audit_ledger(
     snapshot: &AuditSnapshot,
-    ledger: &AuditLedger,
-) -> Result<AuditLedgerSummary, AuditLedgerViolation> {
-    validate_snapshot(snapshot).map_err(|_error| AuditLedgerViolation::Snapshot)?;
-    if ledger.version != AUDIT_LEDGER_VERSION {
-        return Err(AuditLedgerViolation::Version);
-    }
-    if ledger.snapshot_sha256 != audit_snapshot_sha256(snapshot) {
-        return Err(AuditLedgerViolation::SnapshotBinding);
-    }
-    if ledger.entries.is_empty() {
-        return Err(AuditLedgerViolation::EmptyEntries);
-    }
-    if ledger.entries.len() > MAX_AUDIT_REQUIREMENTS {
-        return Err(AuditLedgerViolation::TooManyEntries);
-    }
-    let source_items = audit_source_items(snapshot);
-    let expected_source_ids = source_items
-        .iter()
-        .map(|item| item.id.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut entry_ids = BTreeSet::new();
-    let mut covered = BTreeSet::new();
-    let mut unknown = BTreeSet::new();
-    let mut summary = AuditLedgerSummary::default();
-    for entry in &ledger.entries {
-        check_entry_shape(entry, &mut entry_ids)?;
-        if expected_source_ids.contains(entry.source_id.as_str()) {
-            let _ = covered.insert(entry.source_id.as_str());
-        } else {
-            let _ = unknown.insert(entry.source_id.as_str());
-        }
-        match check_entry_status(entry)? {
-            RequirementStatus::Satisfied => summary.satisfied += 1,
-            RequirementStatus::Gap => summary.gaps += 1,
-            RequirementStatus::NotApplicable => summary.not_applicable += 1,
-            RequirementStatus::Blocked => summary.blocked += 1,
-        }
-    }
-    let uncovered = expected_source_ids.len() - covered.len();
-    if uncovered != 0 || !unknown.is_empty() {
-        return Err(AuditLedgerViolation::Coverage {
-            uncovered,
-            unknown: unknown.len(),
-        });
-    }
-    summary.total = ledger.entries.len();
-    Ok(summary)
+    ledger: &Ledger,
+) -> Result<Summary, Violation> {
+    validate_snapshot(snapshot).map_err(|_error| Violation::of(SNAPSHOT))?;
+    ledger.check(&audit_inventory(snapshot))
 }
 
-/// Check one entry's identifier, single-line, and evidence shape.
-fn check_entry_shape<'entry>(
-    entry: &'entry AuditLedgerEntry,
-    entry_ids: &mut BTreeSet<&'entry str>,
-) -> Result<(), AuditLedgerViolation> {
-    if !bounded_ascii_identifier(&entry.id, true) {
-        return Err(AuditLedgerViolation::MalformedEntryId {
-            id: entry.id.clone(),
-        });
+/// Map a violated ledger constraint to the refusal token of the exit contract.
+#[must_use]
+pub fn audit_ledger_refusal(violation: &Violation) -> AuditEpicRefusal {
+    if violation.constraint == SNAPSHOT {
+        INVALID_AUDIT_SNAPSHOT
+    } else {
+        INVALID_AUDIT_LEDGER
     }
-    if !entry_ids.insert(entry.id.as_str()) {
-        return Err(AuditLedgerViolation::DuplicateEntryId {
-            id: entry.id.clone(),
-        });
-    }
-    if !valid_single_line(&entry.requirement, 8 * 1024) {
-        return Err(AuditLedgerViolation::RequirementLine {
-            id: entry.id.clone(),
-        });
-    }
-    if !evidence_valid(&entry.code_evidence) {
-        return Err(AuditLedgerViolation::CodeEvidence {
-            id: entry.id.clone(),
-        });
-    }
-    if !evidence_valid(&entry.test_evidence) {
-        return Err(AuditLedgerViolation::TestEvidence {
-            id: entry.id.clone(),
-        });
-    }
-    if entry.reason.len() > 8 * 1024 || entry.reason.contains('\r') {
-        return Err(AuditLedgerViolation::ReasonShape {
-            id: entry.id.clone(),
-        });
-    }
-    Ok(())
-}
-
-/// Check one entry's per-status evidence and reason rules.
-fn check_entry_status(entry: &AuditLedgerEntry) -> Result<RequirementStatus, AuditLedgerViolation> {
-    match entry.status {
-        RequirementStatus::Satisfied => {
-            if entry.code_evidence.is_empty()
-                || entry.test_evidence.is_empty()
-                || !entry.reason.is_empty()
-            {
-                return Err(AuditLedgerViolation::SatisfiedEvidence {
-                    id: entry.id.clone(),
-                });
-            }
-        }
-        RequirementStatus::Gap => {
-            if entry.code_evidence.is_empty() && entry.test_evidence.is_empty() {
-                return Err(AuditLedgerViolation::GapEvidence {
-                    id: entry.id.clone(),
-                });
-            }
-        }
-        RequirementStatus::NotApplicable => {
-            if !entry.code_evidence.is_empty()
-                || !entry.test_evidence.is_empty()
-                || !valid_text(&entry.reason, 8 * 1024)
-            {
-                return Err(AuditLedgerViolation::NotApplicableShape {
-                    id: entry.id.clone(),
-                });
-            }
-        }
-        RequirementStatus::Blocked => {
-            if !entry.code_evidence.is_empty()
-                || !entry.test_evidence.is_empty()
-                || !valid_text(&entry.reason, 8 * 1024)
-            {
-                return Err(AuditLedgerViolation::BlockedShape {
-                    id: entry.id.clone(),
-                });
-            }
-        }
-    }
-    Ok(entry.status)
 }
 
 /// Return the SHA-256 binding for exact serialized ledger bytes.
 #[must_use]
-pub fn audit_ledger_sha256(ledger: &AuditLedger) -> String {
+pub fn audit_ledger_sha256(ledger: &Ledger) -> String {
     render_audit_ledger(ledger).map_or_else(|_error| String::new(), |text| sha256(&text))
 }
 
@@ -947,7 +679,7 @@ pub fn audit_ledger_sha256(ledger: &AuditLedger) -> String {
 /// does not satisfy the closed batch contract.
 pub fn build_audit_proposal(
     snapshot: &AuditSnapshot,
-    ledger: &AuditLedger,
+    ledger: &Ledger,
     draft: &AuditProposalDraft,
 ) -> Result<AuditProposal, AuditEpicRefusal> {
     diagnose_audit_proposal(snapshot, ledger, draft).map_err(|violation| violation.refusal())
@@ -966,11 +698,11 @@ pub fn build_audit_proposal(
 /// ledger, draft, or proposed graph failed.
 pub fn diagnose_audit_proposal(
     snapshot: &AuditSnapshot,
-    ledger: &AuditLedger,
+    ledger: &Ledger,
     draft: &AuditProposalDraft,
 ) -> Result<AuditProposal, AuditProposalViolation> {
     let summary = diagnose_audit_ledger(snapshot, ledger).map_err(|violation| match violation {
-        AuditLedgerViolation::Snapshot => AuditProposalViolation::Snapshot,
+        violation if violation.constraint == SNAPSHOT => AuditProposalViolation::Snapshot,
         violation => AuditProposalViolation::Ledger { violation },
     })?;
     if summary.blocked != 0 {
@@ -980,9 +712,9 @@ pub fn diagnose_audit_proposal(
         return Err(AuditProposalViolation::Version);
     }
     let gap_ids = ledger
-        .entries
+        .obligations
         .iter()
-        .filter(|entry| entry.status == RequirementStatus::Gap)
+        .filter(|entry| entry.status == Status::Gap)
         .map(|entry| entry.id.as_str())
         .collect::<BTreeSet<_>>();
     let leaves = diagnose_proposal_leaves(snapshot, draft, &gap_ids)?;
@@ -1148,9 +880,10 @@ pub fn render_audit_proposal(proposal: &AuditProposal) -> Result<String, AuditEp
 pub fn validate_audit_proposal_binding(
     proposal: &AuditProposal,
     snapshot: &AuditSnapshot,
-    ledger: &AuditLedger,
+    ledger: &Ledger,
 ) -> Result<(), AuditEpicRefusal> {
-    let summary = validate_audit_ledger(snapshot, ledger)?;
+    let summary = diagnose_audit_ledger(snapshot, ledger)
+        .map_err(|violation| audit_ledger_refusal(&violation))?;
     if summary.blocked != 0
         || proposal.repository != snapshot.repository
         || proposal.epic != snapshot.epic.number
@@ -1164,9 +897,9 @@ pub fn validate_audit_proposal_binding(
         return Err(STALE_AUDIT_PROPOSAL);
     }
     let gap_ids = ledger
-        .entries
+        .obligations
         .iter()
-        .filter(|entry| entry.status == RequirementStatus::Gap)
+        .filter(|entry| entry.status == Status::Gap)
         .map(|entry| entry.id.as_str())
         .collect::<BTreeSet<_>>();
     validate_audit_proposal(proposal, Some(&gap_ids))?;
@@ -2073,13 +1806,6 @@ fn valid_optional_text(value: &str, limit: usize) -> bool {
     value.is_empty() || valid_text(value, limit)
 }
 
-fn evidence_valid(values: &[String]) -> bool {
-    values.len() <= 256
-        && values
-            .iter()
-            .all(|value| valid_single_line(value, 4 * 1024))
-}
-
 fn normalized_numbers(values: &[u64]) -> Vec<u64> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
@@ -2097,7 +1823,10 @@ fn normalized_strings(values: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::issue::{epic_leaf_opening_text, umbrella_leaf_opening_text};
+    use crate::{
+        issue::{epic_leaf_opening_text, umbrella_leaf_opening_text},
+        review_engine::ledger::{Answer, tests::ledger_tests::each_line},
+    };
 
     fn issue(number: u64, title: &str, body: &str) -> AuditIssue {
         AuditIssue {
@@ -2153,152 +1882,30 @@ mod tests {
         }
     }
 
-    fn ledger(snapshot: &AuditSnapshot) -> AuditLedger {
-        let entries = audit_source_items(snapshot)
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| AuditLedgerEntry {
-                id: format!("R-{}", index + 1),
-                source_id: item.id,
-                requirement: "Account for the source item".to_owned(),
-                status: RequirementStatus::Gap,
-                code_evidence: vec!["src/lib.rs: symbol is absent".to_owned()],
-                test_evidence: vec!["tests/fixture.rs: missing assertion".to_owned()],
-                reason: String::new(),
-            })
-            .collect();
-        AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries,
-        }
+    /// A ledger in which each item of `snapshot` gives one gap.
+    fn ledger(snapshot: &AuditSnapshot) -> Ledger {
+        each_line(&audit_inventory(snapshot), &audit_snapshot_sha256(snapshot))
     }
 
     #[test]
-    fn a_ledger_must_cover_every_immutable_source_item() {
+    fn a_ledger_is_refused_by_the_name_of_its_fault() {
         let snapshot = snapshot();
         let mut ledger = ledger(&snapshot);
-        let _ = ledger.entries.pop();
-        assert_eq!(
-            validate_audit_ledger(&snapshot, &ledger),
-            Err(INVALID_AUDIT_LEDGER)
-        );
-    }
-
-    #[test]
-    fn diagnose_accepts_a_complete_ledger() {
-        let snapshot = snapshot();
-        let ledger = ledger(&snapshot);
         let summary = diagnose_audit_ledger(&snapshot, &ledger).expect("valid ledger");
-        assert_eq!(summary.total, ledger.entries.len());
-    }
-
-    #[test]
-    fn diagnose_reports_uncovered_source_count() {
-        let snapshot = snapshot();
-        let mut ledger = ledger(&snapshot);
-        let _ = ledger.entries.pop();
-        assert_eq!(
-            diagnose_audit_ledger(&snapshot, &ledger),
-            Err(AuditLedgerViolation::Coverage {
-                uncovered: 1,
-                unknown: 0,
-            })
-        );
-    }
-
-    #[test]
-    fn diagnose_reports_unknown_source_count() {
-        let snapshot = snapshot();
-        let mut ledger = ledger(&snapshot);
-        let next = ledger.entries.len() + 1;
-        ledger.entries.push(AuditLedgerEntry {
-            id: format!("R-{next}"),
-            source_id: "unknown:source:1".to_owned(),
-            requirement: "Account for the source item".to_owned(),
-            status: RequirementStatus::Gap,
-            code_evidence: vec!["src/lib.rs: symbol is absent".to_owned()],
-            test_evidence: vec!["tests/fixture.rs: missing assertion".to_owned()],
-            reason: String::new(),
-        });
-        assert_eq!(
-            diagnose_audit_ledger(&snapshot, &ledger),
-            Err(AuditLedgerViolation::Coverage {
-                uncovered: 0,
-                unknown: 1,
-            })
-        );
-    }
-
-    #[test]
-    fn diagnose_reports_duplicate_entry_id() {
-        let snapshot = snapshot();
-        let mut ledger = ledger(&snapshot);
-        let first = ledger.entries[0].id.clone();
-        ledger.entries[1].id = first.clone();
-        assert_eq!(
-            diagnose_audit_ledger(&snapshot, &ledger),
-            Err(AuditLedgerViolation::DuplicateEntryId { id: first })
-        );
-    }
-
-    #[test]
-    fn diagnose_reports_satisfied_evidence_and_maps_to_ledger_refusal() {
-        let snapshot = snapshot();
-        let mut ledger = ledger(&snapshot);
-        ledger.entries[0].status = RequirementStatus::Satisfied;
-        ledger.entries[0].reason = "an unexpected reason".to_owned();
+        assert_eq!(summary.gaps, audit_inventory(&snapshot).items().len());
+        let _ = ledger.coverage.pop();
         let violation = diagnose_audit_ledger(&snapshot, &ledger).expect_err("violation");
         assert_eq!(
-            violation,
-            AuditLedgerViolation::SatisfiedEvidence {
-                id: "R-1".to_owned(),
-            }
+            violation.to_string(),
+            "ledger-violation constraint=coverage uncovered=1 unknown=0 first=leaf:41:body:2"
         );
-        assert_eq!(violation.refusal(), INVALID_AUDIT_LEDGER);
-    }
+        assert_eq!(audit_ledger_refusal(&violation), INVALID_AUDIT_LEDGER);
 
-    #[test]
-    fn diagnose_accepts_security_keywords_as_ordinary_audit_text() {
-        let snapshot = snapshot();
-        let mut ledger = ledger(&snapshot);
-        ledger.entries[0].requirement = "Preserve the secret-scrub guarantees".to_owned();
-        diagnose_audit_ledger(&snapshot, &ledger).expect("security terms are ordinary text");
-    }
-
-    #[test]
-    fn violation_constraint_names_are_stable() {
-        assert_eq!(
-            AuditLedgerViolation::Coverage {
-                uncovered: 0,
-                unknown: 0,
-            }
-            .constraint(),
-            "coverage"
-        );
-        assert_eq!(
-            AuditLedgerViolation::DuplicateEntryId {
-                id: "R-1".to_owned()
-            }
-            .constraint(),
-            "duplicate-entry-id"
-        );
-        assert_eq!(AuditLedgerViolation::Snapshot.constraint(), "snapshot");
-        assert_eq!(
-            AuditLedgerViolation::SatisfiedEvidence {
-                id: "R-1".to_owned()
-            }
-            .entry_id(),
-            Some("R-1")
-        );
-        assert_eq!(
-            AuditLedgerViolation::Coverage {
-                uncovered: 1,
-                unknown: 0,
-            }
-            .entry_id(),
-            None
-        );
+        let mut invalid = snapshot;
+        invalid.version = 0;
+        let violation = diagnose_audit_ledger(&invalid, &ledger).expect_err("violation");
+        assert_eq!(violation.constraint, "snapshot");
+        assert_eq!(audit_ledger_refusal(&violation), INVALID_AUDIT_SNAPSHOT);
     }
 
     fn assert_proposal_violation_contract(violations: &[(AuditProposalViolation, &'static str)]) {
@@ -2326,7 +1933,7 @@ mod tests {
             (AuditProposalViolation::Snapshot, "snapshot"),
             (
                 AuditProposalViolation::Ledger {
-                    violation: AuditLedgerViolation::Version,
+                    violation: Violation::of("version"),
                 },
                 "ledger",
             ),
@@ -2564,7 +2171,7 @@ mod tests {
         let snapshot = snapshot();
         let ledger = ledger(&snapshot);
         let gap_ids = ledger
-            .entries
+            .obligations
             .iter()
             .map(|entry| entry.id.clone())
             .collect::<Vec<_>>();
@@ -2615,7 +2222,7 @@ mod tests {
                     snapshot.audited_sha,
                 ),
                 gap_ids: ledger
-                    .entries
+                    .obligations
                     .iter()
                     .map(|entry| entry.id.clone())
                     .collect(),
@@ -2673,7 +2280,7 @@ mod tests {
                 title: "[LEAF OF 40] Close every gap".to_owned(),
                 body,
                 gap_ids: ledger
-                    .entries
+                    .obligations
                     .iter()
                     .map(|entry| entry.id.clone())
                     .collect(),
@@ -2712,7 +2319,7 @@ mod tests {
                 title: "[LEAF OF 40] Keep the audit binding".to_owned(),
                 body,
                 gap_ids: ledger
-                    .entries
+                    .obligations
                     .iter()
                     .map(|entry| entry.id.clone())
                     .collect(),
@@ -2742,12 +2349,12 @@ mod tests {
             dependencies: Vec::new(),
             remove_dependencies: Vec::new(),
         };
-        let no_gap_ledger = AuditLedger {
-            entries: ledger
-                .entries
+        let no_gap_ledger = Ledger {
+            obligations: ledger
+                .obligations
                 .into_iter()
                 .map(|mut entry| {
-                    entry.status = RequirementStatus::Satisfied;
+                    entry.status = Status::Satisfied;
                     entry.reason.clear();
                     entry
                 })
@@ -2776,7 +2383,7 @@ mod tests {
         )
     }
 
-    fn gap_draft(snapshot: &AuditSnapshot, ledger: &AuditLedger) -> AuditProposalDraft {
+    fn gap_draft(snapshot: &AuditSnapshot, ledger: &Ledger) -> AuditProposalDraft {
         AuditProposalDraft {
             version: AUDIT_PROPOSAL_VERSION,
             leaves: vec![AuditLeafDraft {
@@ -2786,9 +2393,9 @@ mod tests {
                 ),
                 body: leaf_body(snapshot),
                 gap_ids: ledger
-                    .entries
+                    .obligations
                     .iter()
-                    .filter(|entry| entry.status == RequirementStatus::Gap)
+                    .filter(|entry| entry.status == Status::Gap)
                     .map(|entry| entry.id.clone())
                     .collect(),
             }],
@@ -2812,10 +2419,14 @@ mod tests {
         let ledger_text = render_audit_ledger(&ledger).expect("render ledger");
         assert_eq!(parse_audit_ledger(&ledger_text), Ok(ledger.clone()));
         assert_eq!(audit_ledger_sha256(&ledger).len(), 64);
-        assert_eq!(
-            parse_audit_ledger(r#"{"version":1,"version":1}"#),
-            Err(INVALID_AUDIT_LEDGER)
-        );
+        for (text, constraint) in [
+            (r#"{"version":1,"version":1}"#, "json"),
+            (r#"{"version":1,"entries":[]}"#, "version"),
+        ] {
+            let why = parse_audit_ledger(text).expect_err(constraint);
+            assert_eq!(why.constraint, constraint);
+            assert_eq!(audit_ledger_refusal(&why), INVALID_AUDIT_LEDGER);
+        }
 
         let proposal = build_audit_proposal(&snapshot, &ledger, &gap_draft(&snapshot, &ledger))
             .expect("build proposal");
@@ -2831,85 +2442,12 @@ mod tests {
             parse_audit_snapshot(&oversized),
             Err(INVALID_AUDIT_SNAPSHOT)
         );
-        assert_eq!(parse_audit_ledger(&oversized), Err(INVALID_AUDIT_LEDGER));
+        let why = parse_audit_ledger(&oversized).expect_err("too long");
+        assert_eq!(why.constraint, "too-long");
         assert_eq!(
             parse_audit_proposal(&oversized),
             Err(INVALID_AUDIT_PROPOSAL)
         );
-    }
-
-    #[test]
-    fn ledger_classification_requires_evidence_and_tracks_every_status() {
-        let snapshot = snapshot();
-        let mut classified = ledger(&snapshot);
-        for (index, entry) in classified.entries.iter_mut().enumerate() {
-            match index % 4 {
-                0 => entry.status = RequirementStatus::Satisfied,
-                1 => {
-                    entry.status = RequirementStatus::Gap;
-                    entry.test_evidence.clear();
-                }
-                2 => {
-                    entry.status = RequirementStatus::NotApplicable;
-                    entry.code_evidence.clear();
-                    entry.test_evidence.clear();
-                    entry.reason = "The source item does not define runtime behavior.".to_owned();
-                }
-                _ => {
-                    entry.status = RequirementStatus::Blocked;
-                    entry.code_evidence.clear();
-                    entry.test_evidence.clear();
-                    entry.reason = "The required upstream evidence is unavailable.".to_owned();
-                }
-            }
-        }
-
-        let summary = validate_audit_ledger(&snapshot, &classified).expect("valid ledger");
-        assert_eq!(summary.total, classified.entries.len());
-        assert_eq!(
-            summary.satisfied + summary.gaps + summary.not_applicable + summary.blocked,
-            summary.total
-        );
-        assert!(summary.satisfied > 0);
-        assert!(summary.gaps > 0);
-        assert!(summary.not_applicable > 0);
-        assert!(summary.blocked > 0);
-
-        let mut satisfied_with_reason = classified.clone();
-        satisfied_with_reason.entries[0].reason = "must remain empty".to_owned();
-        assert_eq!(
-            validate_audit_ledger(&snapshot, &satisfied_with_reason),
-            Err(INVALID_AUDIT_LEDGER)
-        );
-
-        let mut gap_without_evidence = classified.clone();
-        gap_without_evidence.entries[1].code_evidence.clear();
-        assert_eq!(
-            validate_audit_ledger(&snapshot, &gap_without_evidence),
-            Err(INVALID_AUDIT_LEDGER)
-        );
-
-        let mut not_applicable_with_evidence = classified.clone();
-        not_applicable_with_evidence.entries[2]
-            .code_evidence
-            .push("src/lib.rs:1".to_owned());
-        assert_eq!(
-            validate_audit_ledger(&snapshot, &not_applicable_with_evidence),
-            Err(INVALID_AUDIT_LEDGER)
-        );
-
-        let mut blocked_without_reason = classified.clone();
-        blocked_without_reason.entries[3].reason.clear();
-        assert_eq!(
-            validate_audit_ledger(&snapshot, &blocked_without_reason),
-            Err(INVALID_AUDIT_LEDGER)
-        );
-
-        let mut security_terms = classified;
-        security_terms.entries[0].requirement =
-            "Document the credential redaction behavior".to_owned();
-        validate_audit_ledger(&snapshot, &security_terms)
-            .expect("security terms do not invalidate the ledger");
     }
 
     #[test]
@@ -3047,8 +2585,9 @@ mod tests {
     fn proposal_diagnostics_name_numbered_scope_and_ledger_entry_ids() {
         let snapshot = snapshot();
         let mut ledger = ledger(&snapshot);
-        for entry in &mut ledger.entries[1..] {
-            entry.status = RequirementStatus::Satisfied;
+        for entry in &mut ledger.obligations[1..] {
+            entry.status = Status::Satisfied;
+            entry.reason.clear();
         }
         let valid = gap_draft(&snapshot, &ledger);
 
@@ -3062,12 +2601,12 @@ mod tests {
         assert_eq!(numbered.refusal(), INVALID_AUDIT_PROPOSAL);
 
         let mut source_id_gap = valid;
-        source_id_gap.leaves[0].gap_ids = vec![ledger.entries[0].source_id.clone()];
+        source_id_gap.leaves[0].gap_ids = vec![ledger.coverage[0].items.clone()];
         let unknown = diagnose_audit_proposal(&snapshot, &ledger, &source_id_gap)
             .expect_err("source_id is not a gap id");
         assert_eq!(unknown.constraint(), "leaf-gap-id-malformed");
         assert_eq!(unknown.leaf_index(), Some(1));
-        assert_eq!(unknown.gap_id(), Some(ledger.entries[0].source_id.as_str()));
+        assert_eq!(unknown.gap_id(), Some(ledger.coverage[0].items.as_str()));
         assert_eq!(unknown.refusal(), INVALID_AUDIT_PROPOSAL);
     }
 
@@ -3096,10 +2635,10 @@ mod tests {
         );
 
         let mut blocked = ledger.clone();
-        blocked.entries[0].status = RequirementStatus::Blocked;
-        blocked.entries[0].code_evidence.clear();
-        blocked.entries[0].test_evidence.clear();
-        blocked.entries[0].reason = "Source evidence is unavailable.".to_owned();
+        blocked.obligations[0].status = Status::Blocked;
+        blocked.obligations[0].code_evidence = Answer::Open;
+        blocked.obligations[0].test_evidence = Answer::Open;
+        blocked.obligations[0].reason = "Source evidence is unavailable.".to_owned();
         assert_eq!(
             diagnose_audit_proposal(&snapshot, &blocked, &valid)
                 .expect_err("blocked ledger")
@@ -3117,8 +2656,8 @@ mod tests {
         );
 
         let mut no_gaps = ledger.clone();
-        for entry in &mut no_gaps.entries {
-            entry.status = RequirementStatus::Satisfied;
+        for entry in &mut no_gaps.obligations {
+            entry.status = Status::Satisfied;
             entry.reason.clear();
         }
         assert_eq!(
@@ -3165,8 +2704,9 @@ mod tests {
             number += 1;
         }
         let mut ledger = ledger(&snapshot);
-        for entry in &mut ledger.entries[1..] {
-            entry.status = RequirementStatus::Satisfied;
+        for entry in &mut ledger.obligations[1..] {
+            entry.status = Status::Satisfied;
+            entry.reason.clear();
         }
         let draft = gap_draft(&snapshot, &ledger);
 
@@ -3643,8 +3183,6 @@ mod tests {
         assert!(valid_optional_text("", 32));
         assert!(valid_single_line("one line", 32));
         assert!(!valid_single_line("one\nline", 32));
-        assert!(evidence_valid(&["src/lib.rs:1".to_owned()]));
-        assert!(!evidence_valid(&["bad\nvalue".to_owned()]));
         assert_eq!(normalized_numbers(&[3, 1, 3, 2]), vec![1, 2, 3]);
         assert_eq!(
             normalized_strings(&["b".to_owned(), "a".to_owned(), "b".to_owned()]),

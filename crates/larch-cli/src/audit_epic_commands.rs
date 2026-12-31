@@ -28,17 +28,19 @@ use larch_adapters::{
 use larch_adapters::{forge::GitLabOrigin, git::WorktreePath};
 use larch_core::{
     AUDIT_PROPOSAL_VERSION, AuditGraphState, AuditIssue, AuditIssueFingerprint, AuditLeafState,
-    AuditLedger, AuditLedgerViolation, AuditProposal, AuditProposalDraft, AuditProposalViolation,
-    AuditSnapshot, AuditSource, DONE_PREFIX, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList,
-    GitHubIssueSearch, GitHubIssueSearchResult, GitHubIssueSearchSort, GitHubIssueState,
-    GitHubRepositoryRef, GitHubService, GitHubTransportPolicy, IMPLEMENTING_PREFIX,
-    ISSUE_DEDUP_LIMIT, MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint,
-    audit_leaf_prefix, audit_leaf_requiring_redaction, audit_proposal_epic_label,
+    AuditProposal, AuditProposalDraft, AuditProposalViolation, AuditSnapshot, AuditSource,
+    DONE_PREFIX, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueSearch,
+    GitHubIssueSearchResult, GitHubIssueSearchSort, GitHubIssueState, GitHubRepositoryRef,
+    GitHubService, GitHubTransportPolicy, IMPLEMENTING_PREFIX, ISSUE_DEDUP_LIMIT,
+    MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
+    audit_leaf_requiring_redaction, audit_ledger_refusal, audit_proposal_epic_label,
     audit_snapshot_sha256, diagnose_audit_ledger, diagnose_audit_proposal, emit_kv,
-    first_line_opens_leaf, gitlab::GitLabReference, has_proposal_marker, is_controlling_epic_title,
-    leaf_opening_texts, parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot,
-    render_audit_proposal, render_audit_snapshot, strip_epic_title_prefix,
-    validate_audit_proposal_binding,
+    first_line_opens_leaf,
+    gitlab::GitLabReference,
+    has_proposal_marker, is_controlling_epic_title, leaf_opening_texts, parse_audit_ledger,
+    parse_audit_proposal, parse_audit_snapshot, render_audit_proposal, render_audit_snapshot,
+    review_engine::ledger::{Ledger, Violation},
+    strip_epic_title_prefix, validate_audit_proposal_binding,
 };
 use regex::Regex;
 use std::{
@@ -377,48 +379,22 @@ fn validate_ledger(arguments: &ValidateLedgerArguments) -> Result<(), String> {
     let ledger = read_ledger(&arguments.ledger, &arguments.root, &root)?;
     let summary = match diagnose_audit_ledger(&snapshot, &ledger) {
         Ok(summary) => summary,
-        Err(violation) => {
-            let entry = violation
-                .entry_id()
-                .map_or_default(|id| format!(" entry={}", sanitize_entry_id(id)));
-            let coverage = match violation {
-                AuditLedgerViolation::Coverage { uncovered, unknown } => {
-                    format!(" uncovered={uncovered} unknown={unknown}")
-                }
-                _ => String::new(),
-            };
-            eprintln!(
-                "audit-epic: ledger-violation constraint={}{entry}{coverage}",
-                violation.constraint()
-            );
-            return Err(violation.refusal().reason().to_owned());
-        }
+        Err(violation) => return Err(refused_ledger(&violation)),
     };
     emit_kv("AUDIT_LEDGER_VALID", "true");
     emit_kv("AUDIT_REQUIREMENT_COUNT", &summary.total.to_string());
     emit_kv("AUDIT_GAP_COUNT", &summary.gaps.to_string());
+    emit_kv("AUDIT_UNTESTED_COUNT", &summary.untested.to_string());
     emit_kv("AUDIT_BLOCKED_COUNT", &summary.blocked.to_string());
     Ok(())
-}
-
-/// Bound an untrusted entry id to printable ASCII before it reaches a log line.
-fn sanitize_entry_id(id: &str) -> String {
-    id.chars()
-        .filter(char::is_ascii_graphic)
-        .take(128)
-        .collect()
 }
 
 fn proposal_violation_diagnostic(violation: &AuditProposalViolation) -> String {
     let mut detail = format!("proposal-violation constraint={}", violation.constraint());
     if let AuditProposalViolation::Ledger { violation } = violation {
-        let _ = write!(detail, " ledger_constraint={}", violation.constraint());
-        if let Some(entry) = violation.entry_id() {
-            let _ = write!(detail, " entry={}", sanitize_entry_id(entry));
-        }
-        if let AuditLedgerViolation::Coverage { uncovered, unknown } = violation {
-            let _ = write!(detail, " uncovered={uncovered} unknown={unknown}");
-        }
+        let violation = violation.to_string();
+        let named = violation.trim_start_matches("ledger-violation constraint=");
+        let _ = write!(detail, " ledger_constraint={named}");
     }
     if let Some(leaf) = violation.leaf_index() {
         let _ = write!(detail, " leaf={leaf}");
@@ -1220,13 +1196,15 @@ fn read_snapshot(
     parse_audit_snapshot(&text).map_err(|error| error.reason().to_owned())
 }
 
-fn read_ledger(
-    path: &Path,
-    supplied_root: &Path,
-    root: &TemporaryRoot,
-) -> Result<AuditLedger, String> {
+/// Say what a ledger is refused for, and give the refusal's token.
+fn refused_ledger(violation: &Violation) -> String {
+    eprintln!("audit-epic: {violation}");
+    audit_ledger_refusal(violation).reason().to_owned()
+}
+
+fn read_ledger(path: &Path, supplied_root: &Path, root: &TemporaryRoot) -> Result<Ledger, String> {
     let text = read_expected_file(path, supplied_root, root, "--ledger", FILE_LIMIT)?;
-    parse_audit_ledger(&text).map_err(|error| error.reason().to_owned())
+    parse_audit_ledger(&text).map_err(|violation| refused_ledger(&violation))
 }
 
 fn read_proposal(
@@ -1432,14 +1410,15 @@ mod tests {
     };
     use larch_adapters::{github::OctocrabGitHubService, runtime::Cancellation};
     use larch_core::{
-        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditGraphState, AuditIssue, AuditLeaf,
-        AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry, AuditLedgerViolation,
-        AuditProposal, AuditProposalDraft, AuditProposalViolation, AuditSnapshot, GitHubIssue,
-        GitHubIssueState, GitHubLabel, GitHubRepositoryRef, MAX_AUDIT_PROPOSAL_LEAVES,
-        RequirementStatus, audit_issue_fingerprint, audit_leaf_identity, audit_snapshot_sha256,
-        audit_source_items, build_audit_proposal, epic_leaf_opening_text,
-        mark_audit_leaf_in_flight, umbrella_leaf_opening_text,
+        AUDIT_PROPOSAL_VERSION, AuditGraphState, AuditIssue, AuditLeaf, AuditLeafDraft,
+        AuditLeafState, AuditProposal, AuditProposalDraft, AuditProposalViolation, AuditSnapshot,
+        GitHubIssue, GitHubIssueState, GitHubLabel, GitHubRepositoryRef, MAX_AUDIT_PROPOSAL_LEAVES,
+        audit_issue_fingerprint, audit_leaf_identity, build_audit_proposal, epic_leaf_opening_text,
+        mark_audit_leaf_in_flight,
+        review_engine::ledger::{Ledger, Violation},
+        umbrella_leaf_opening_text,
     };
+    use larch_test_support::audit_ledger;
 
     fn epic_leaf_opening(epic: u64) -> String {
         umbrella_leaf_opening_text(&epic.to_string())
@@ -1795,27 +1774,11 @@ mod tests {
         ]
     }
 
-    fn gap_ledger(snapshot: &AuditSnapshot) -> AuditLedger {
-        AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries: audit_source_items(snapshot)
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| AuditLedgerEntry {
-                    id: format!("R-{:04}", index + 1),
-                    source_id: item.id,
-                    requirement: "Account for the immutable source item".to_owned(),
-                    status: RequirementStatus::Gap,
-                    code_evidence: vec!["src/lib.rs:1".to_owned()],
-                    test_evidence: vec!["tests/audit.rs:1".to_owned()],
-                    reason: String::new(),
-                })
-                .collect(),
-        }
+    fn gap_ledger(snapshot: &AuditSnapshot) -> Ledger {
+        audit_ledger(snapshot, usize::MAX)
     }
 
-    fn gap_proposal(snapshot: &AuditSnapshot, ledger: &AuditLedger) -> AuditProposal {
+    fn gap_proposal(snapshot: &AuditSnapshot, ledger: &Ledger) -> AuditProposal {
         let body = format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nA gap remains.\n\n## Scope\n\n1. Repair the audited boundary.\n\n## Acceptance\n\n- The audit gap is covered.\n",
             epic_leaf_opening_text(&snapshot.epic.number.to_string()),
@@ -1827,7 +1790,7 @@ mod tests {
                 title: format!("[LEAF OF {}] Repair the audit gap", snapshot.epic.number),
                 body,
                 gap_ids: ledger
-                    .entries
+                    .obligations
                     .iter()
                     .map(|entry| entry.id.clone())
                     .collect(),
@@ -2245,20 +2208,24 @@ mod tests {
     fn proposal_diagnostic_formats_nested_ledger_section_and_dependency_context() {
         assert_eq!(
             proposal_violation_diagnostic(&AuditProposalViolation::Ledger {
-                violation: AuditLedgerViolation::MalformedEntryId {
-                    id: "bad id\n".to_owned(),
+                violation: Violation {
+                    constraint: "malformed-entry-id",
+                    entry: Some("bad id\n".to_owned()),
+                    ..Violation::default()
                 },
             }),
             "proposal-violation constraint=ledger ledger_constraint=malformed-entry-id entry=badid"
         );
         assert_eq!(
             proposal_violation_diagnostic(&AuditProposalViolation::Ledger {
-                violation: AuditLedgerViolation::Coverage {
-                    uncovered: 2,
-                    unknown: 1,
+                violation: Violation {
+                    constraint: "coverage",
+                    coverage: Some((2, 1)),
+                    first: vec!["leaf:41:body:7".to_owned(), "x\ny".to_owned()],
+                    ..Violation::default()
                 },
             }),
-            "proposal-violation constraint=ledger ledger_constraint=coverage uncovered=2 unknown=1"
+            "proposal-violation constraint=ledger ledger_constraint=coverage uncovered=2 unknown=1 first=leaf:41:body:7,xy"
         );
         assert_eq!(
             proposal_violation_diagnostic(&AuditProposalViolation::LeafSection {

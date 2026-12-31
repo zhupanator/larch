@@ -476,12 +476,13 @@ impl<'a> Table<'a> {
             let firsts = self.sides(joint, false);
             let brought: Vec<String> = (firsts.iter())
                 .flat_map(|it| &it.position.refutations)
-                .map(|it| it.evidence.named())
+                .map(Refutation::named)
                 .collect();
-            if let Some(answer) = one.against.iter().find(|it| !brought.contains(&it.to)) {
+            // The retry is told this, so it has none of the answer's own text.
+            if one.against.iter().any(|it| !brought.contains(&it.to)) {
                 return Err(format!(
-                    "{}: nobody brought `{}` against it",
-                    one.item, answer.to
+                    "{}: an `answers:` line names no evidence that somebody brought, as `test <where>`, or `grade test <where>` for `refuted grade`",
+                    one.item
                 ));
             }
             if one.changed.is_none() && !kept {
@@ -1035,19 +1036,37 @@ impl<'a> Table<'a> {
             reasons: Vec::new(),
             refuted_by: Vec::new(),
         };
-        let scopes: Vec<_> = sides.iter().map(|side| (side.asks.scope, side)).collect();
+        if sides.iter().all(|side| side.asks == Asks::NOTHING) {
+            return decided;
+        }
+        // Who calls it older and minor says like the others who call it older that
+        // it is there: only how grave it is keeps them apart.
+        let minor = |side: &Side<'_>| side.position.view == View::Older { severity: None };
+        let scope = |side: &Side<'_>| {
+            if minor(side) {
+                Scope::File
+            } else {
+                side.asks.scope
+            }
+        };
+        let scopes: Vec<_> = sides.iter().map(|side| (scope(side), side)).collect();
         if let Some(scope) = self.stands(joint, &scopes, |_, one| !one.grade, &mut decided) {
             decided.asks.scope = scope;
         }
         if decided.asks.scope != Scope::Nothing {
+            let filed = decided.asks.scope == Scope::File;
             let grades: Vec<_> = (sides.iter())
-                .filter_map(|side| Some((side.asks.grade?, side)))
+                .filter(|side| side.asks.grade.is_some() || (filed && minor(side)))
+                .map(|side| (side.asks.grade, side))
                 .collect();
             // Who calls the defect older shows its age, which says nothing of how
             // grave it is unless it says so.
             let counts =
                 |side: &Side<'_>, one: &Refutation| one.grade || side.asks.scope == Scope::Repair;
-            decided.asks.grade = self.stands(joint, &grades, counts, &mut decided);
+            decided.asks.grade = self.stands(joint, &grades, counts, &mut decided).flatten();
+            if decided.asks.grade.is_none() {
+                decided.asks = Asks::NOTHING;
+            }
         }
         decided
     }
@@ -1147,7 +1166,7 @@ impl<'a> Table<'a> {
             let of_all = left.count() <= new.count();
             let counts = |one: &&Refutation| {
                 if shown(one) {
-                    !answered.contains(one.evidence.named().as_str()) && (of_all || decisive(one))
+                    !answered.contains(one.named().as_str()) && (of_all || decisive(one))
                 } else {
                     decisive(one)
                 }
@@ -1266,7 +1285,7 @@ impl<'a> Table<'a> {
 
 /// Whether both bring one piece of evidence, however its judgment is worded.
 fn same(one: &Refutation, other: &Refutation) -> bool {
-    place(&one.evidence) == place(&other.evidence)
+    one.named() == other.named()
 }
 
 /// The repairs that `sides` name, each once, in the order of the roles.
@@ -1345,11 +1364,6 @@ fn evidence_of(backing: &[&Side<'_>], refuted_by: &[&Refutation]) -> Vec<Evidenc
         }
     }
     all
-}
-
-/// What makes two pieces of evidence the same, whatever is said of them.
-const fn place(evidence: &Evidence) -> (EvidenceKind, &String) {
-    (evidence.kind, &evidence.reference)
 }
 
 /// The unchanged condition that `position` words or refers to.

@@ -77,4 +77,4 @@ changed by: test tests/b.rs::two: <second exchange: what changed your mind>
 {{close}}
 ```
 
-Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. The same holds for `refuted grade`. Copy the kind and the place of the evidence that `answers` names from the position that brought it. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.
+Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. The same holds for `refuted grade`. Copy the kind and the place of the evidence that `answers` names from the position that brought it. Where that was a `refuted grade`, write `grade` before them: `answers: grade contract docs/b.md:2`. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.

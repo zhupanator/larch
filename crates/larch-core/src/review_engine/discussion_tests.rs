@@ -1229,7 +1229,7 @@ mod review_engine_discussion_tests {
         let grave = wants("critical", "repair: write it first\n");
         talk.all_say(1, [&tested, &grave, &plain]);
         for (answer, why) in [
-            (two.as_str(), "nobody brought `contract docs/a.md:7`"),
+            (two.as_str(), "an `answers:` line names no evidence"),
             (
                 "against: code src/b.rs:3: a shorter one\n",
                 "needs an `answers:` line",
@@ -1241,6 +1241,18 @@ mod review_engine_discussion_tests {
         ] {
             talk.refused(GRAND, 2, &format!("{grave}{answer}"), why);
         }
+
+        // The retry reads the fault alone, and nothing that the answer says.
+        let table = talk.table();
+        let request = &table.requests(&party(GRAND), 2).expect("asked")[0];
+        let binding = request.text.lines().next().expect("binding");
+        let faulty = format!(
+            "<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{grave}against: code a: b\nanswers: a secret\nIMPLEMENT-EPIC-ANSWER>>>"
+        );
+        let told = table.take(request, (&party(GRAND), None), &faulty);
+        let told = told.expect_err("faulty").correction();
+        assert!(told.contains("names no evidence") && !told.contains("secret"));
+        drop(table);
 
         // On a joined item each piece is answered apart too.
         for (answer, end) in [(one, None), (two.as_str(), Some(Blocking))] {
@@ -1309,9 +1321,36 @@ mod review_engine_discussion_tests {
         let says = old("one") + mild;
         talk.all_say(1, [&says, &grave, &says]);
         let answer =
-            "against: code src/b.rs:3: there is no backup\nanswers: contract docs/a.md:9\n";
+            "against: code src/b.rs:3: there is no backup\nanswers: grade contract docs/a.md:9\n";
         talk.all_say(2, [&says, &format!("{grave}{answer}"), &says]);
         assert_eq!(talk.settle().items[0].outcome, filed(Critical));
+        // Nor where one test was brought for both.
+        let both = old("one")
+            + "refuted grade: test tests/a.rs::one: a backup is kept\njudgment: nothing is lost\n";
+        for (named, end) in [
+            ("grade test tests/a.rs::one", filed(Critical)),
+            ("test tests/a.rs::one", filed(Blocking)),
+        ] {
+            let mut talk = Talk::grand();
+            talk.all_say(1, [&both, &simple(DEFECT, "older critical"), &both]);
+            let answer =
+                format!("against: code src/b.rs:3: there is no backup\nanswers: {named}\n");
+            let holds = simple(DEFECT, "older critical") + &answer;
+            talk.all_say(2, [&both, &holds, &both]);
+            assert_eq!(talk.settle().items[0].outcome, end, "{named}");
+        }
+        // Who calls it older and minor has to refute the harm too.
+        let minor = old("one").replace("older blocking", "older minor");
+        let (harmless, not_needed) = (minor.clone() + mild, Settled::NotNeeded { severity: None });
+        for holds in [&grave, &simple(DEFECT, "older critical")] {
+            for (says, end) in [(&minor, filed(Critical)), (&harmless, not_needed.clone())] {
+                let mut talk = Talk::grand();
+                for exchange in [1, 2] {
+                    talk.all_say(exchange, [says, holds, says]);
+                }
+                assert_eq!(talk.settle().items[0].outcome, end, "{holds} {says}");
+            }
+        }
         let mut talk = Talk::grand();
         let only = simple(DEFECT, "older blocking") + mild;
         for exchange in [1, 2] {

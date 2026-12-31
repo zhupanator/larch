@@ -108,11 +108,25 @@ pub struct Refutation {
     pub judgment: String,
 }
 
+impl Refutation {
+    /// How an answer names it: `test a.rs::cut`, and `grade test a.rs::cut` where
+    /// it refutes only the grade. Its judgment may be worded in any way.
+    #[must_use]
+    pub fn named(&self) -> String {
+        let grade = if self.grade { "grade " } else { "" };
+        format!(
+            "{grade}{} {}",
+            self.evidence.kind.word(),
+            self.evidence.reference
+        )
+    }
+}
+
 /// Evidence of the case that a refutation leaves open.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
-    /// The evidence it answers, as [`Evidence::named`] has it.
+    /// The refutation it answers, as [`Refutation::named`] has it.
     pub to: String,
     pub evidence: Evidence,
 }
@@ -272,7 +286,7 @@ impl Position {
             ));
         }
         for one in &self.against {
-            filled(&what, "answered evidence", &one.to)?;
+            filled(&what, "answered refutation", &one.to)?;
         }
         let against = self.against.iter().map(|it| &it.evidence);
         for one in against.chain(&self.changed) {

@@ -248,22 +248,23 @@ const NONE: &str = "result: none";
 #[must_use]
 pub fn form(revisions: &[Revision], examines: bool) -> String {
     let heads: Vec<&str> = revisions.iter().map(|it| it.head.as_str()).collect();
-    let examined = if examines {
+    let part = if examines {
         examined::form()
     } else {
         String::new()
     };
     format!(
-        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{examined}{READ} <each file you read completely, comma-separated>\nfindings: 1\n{CLOSE}\n",
+        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{part}{READ} <each file you read completely, comma-separated>\nfindings: 1\n{CLOSE}\n",
         heads.join(",")
     )
 }
 
-/// Read a finder's `answer` to `call`, in its public form. `brief` is the version
-/// of its brief. `before` counts the
-/// findings that the role raised in this assignment in earlier rounds: numbers
-/// go on from there. What the answer says of each of `owes` is part of it, and one
-/// that it leaves out is no fault: see [`examined::read`].
+/// Read a finder's `answer` to `call`, in its public form.
+///
+/// `brief` is the version of its brief. `before` counts the findings that the role
+/// raised in this assignment in earlier rounds: numbers go on from there. What the
+/// answer says of each of `owes` is part of it, and one that it leaves out is no
+/// fault: see [`examined::read`].
 ///
 /// # Errors
 /// Its fault, in words that can be told to the finder. A finding without a
@@ -489,13 +490,21 @@ pub fn collect(
                 answer.call
             ));
         }
-        for one in &answer.findings {
+        // An answer names its findings by their places in it.
+        for (at, one) in (1..).zip(&answer.findings) {
             proposals.push(Proposal {
                 from: answer.reference(one.number)?,
                 title: &one.title,
                 at: &one.at,
                 text: &one.text,
                 older: one.older.as_deref(),
+                carried: (answer.examined.iter())
+                    .filter(|it| it.finding.is_some_and(|own| at == own))
+                    .filter_map(|it| match &it.what {
+                        Obligation::Carried(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect(),
             });
         }
     }

@@ -364,9 +364,8 @@ impl<'a> Held<'a> {
         };
         let mut why = text(&self.dir.join(&left))?;
         let mut out = (why.is_some() || stood_in(&shown, &seat.role)).then(taken_over);
-        let mut taken: Vec<Positions> = Vec::new();
         let requests = table.requests(with.role, exchange)?;
-        let mut replaced = false;
+        let (mut replaced, mut taken) = (false, Vec::<Positions>::new());
         for (at, request) in requests.iter().enumerate() {
             loop {
                 let (by, runs_on) = match (&out, stand_in) {

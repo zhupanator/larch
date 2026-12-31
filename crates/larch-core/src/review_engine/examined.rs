@@ -15,19 +15,25 @@ use std::collections::BTreeMap;
 /// The heading of the part.
 pub const HEADING: &str = "## Examined";
 
+/// The reference of what was looked for and isn't there.
+pub const NONE: &str = "none";
+
 /// One assigned thing, and what the answer says of it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Looked {
     pub what: Obligation,
     pub result: Examined,
+    /// The finding of the answer that says why it doesn't hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<u32>,
 }
 
 /// The form of the part, as the brief shows it.
 #[must_use]
 pub fn form() -> String {
     format!(
-        "{HEADING}\n1: holds\ncode <tree>/<file>:<line>: <what it shows>\ntest <tree>/<file>:<line>: <what it shows>\n2: broken, finding 1\ncode <tree>/<file>:<line>: <what it shows>\n3: void\ncontract <issue or file>: <why nothing of it is demanded any more>\n4: unseen\n<where you looked, and what was missing>\n"
+        "{HEADING}\n1: holds\ncode <tree>/<file>:<line>: <what it shows>\ntest <tree>/<file>:<line>: <what it shows>\n2: broken, finding 1\ncode <tree>/<file>:<line>: <what it shows>\ntest none: <where you looked for one>\n3: void\ncontract <issue or file>: <why nothing of it is demanded any more>\n4: unseen\n<where you looked, and what was missing>\n"
     )
 }
 
@@ -66,36 +72,57 @@ pub fn read(lines: &[&str], owes: &[Obligation], findings: usize) -> Vec<Looked>
             Some([one]) => one.result(findings),
             Some(_) => Err("the answer speaks of it more than once".to_owned()),
         };
+        let (result, finding) = result.unwrap_or_else(|why| (Examined::No { why }, None));
         Looked {
             what: what.clone(),
-            result: result.unwrap_or_else(|why| Examined::No { why }),
+            result,
+            finding,
         }
     };
     (1..).zip(owes).map(one).collect()
 }
 
 impl Said<'_> {
-    /// The error says why it counts as not examined.
-    fn result(&self, findings: usize) -> Result<Examined, String> {
+    /// What it says, with the finding that it names. The error says why the thing
+    /// counts as not examined.
+    ///
+    /// The evidence shows by itself that code and tests were examined, so nothing
+    /// hangs on what a judge makes of the finding.
+    fn result(&self, findings: usize) -> Result<(Examined, Option<u32>), String> {
+        let word = self.word;
         let evidence: Vec<_> = self.lines.iter().filter_map(|line| piece(line)).collect();
-        let has = |kind| evidence.iter().any(|it| it.kind == kind);
-        let finding = self.word.strip_prefix("broken, finding ");
-        let lacks = if self.word == "holds" {
-            // Without a test nothing shows that it holds.
-            [(EvidenceKind::Code, "code"), (EvidenceKind::Test, "test")]
-                .into_iter()
-                .find(|(kind, _)| !has(*kind))
-                .map(|(_, word)| format!("a `{word}` line"))
-        } else if let Some(finding) = finding {
-            let number = finding.trim().parse::<usize>();
-            if number.is_ok_and(|it| (1..=findings).contains(&it)) {
-                evidence.is_empty().then(|| "evidence".to_owned())
-            } else {
-                Some("a finding of the answer".to_owned())
+        let without = |what: &str| format!("the answer says `{word}` of it without {what}");
+        let has = |kind, none: bool| {
+            let mut own = evidence.iter().filter(|it| it.kind == kind);
+            own.any(|it| none || it.reference != NONE)
+        };
+        let both = |none| {
+            for (kind, what) in [
+                (EvidenceKind::Code, "a `code` line"),
+                (EvidenceKind::Test, "a `test` line"),
+            ] {
+                if !has(kind, none) {
+                    return Err(without(what));
+                }
             }
-        } else if self.word == "void" {
-            evidence.is_empty().then(|| "evidence".to_owned())
-        } else if self.word == "unseen" {
+            Ok(())
+        };
+        let mut finding = None;
+        if word == "holds" {
+            both(false)?;
+        } else if let Some(number) = word.strip_prefix("broken, finding ") {
+            let number = number.trim().parse::<usize>().ok();
+            let number = number.filter(|it| (1..=findings).contains(it));
+            finding = number.and_then(|it| u32::try_from(it).ok());
+            if finding.is_none() {
+                return Err(without("a finding of the answer"));
+            }
+            both(true)?;
+        } else if word == "void" {
+            if evidence.is_empty() {
+                return Err(without("evidence"));
+            }
+        } else if word == "unseen" {
             let why = self.lines.join(" ").trim().to_owned();
             return Err(if why.is_empty() {
                 "it was not seen, and the answer doesn't say why".to_owned()
@@ -104,14 +131,8 @@ impl Said<'_> {
             });
         } else {
             return Err("the answer doesn't say how it stands".to_owned());
-        };
-        match lacks {
-            None => Ok(Examined::Yes { evidence }),
-            Some(what) => Err(format!(
-                "the answer says `{}` of it without {what}",
-                self.word
-            )),
         }
+        Ok((Examined::Yes { evidence }, finding))
     }
 }
 
@@ -149,13 +170,13 @@ mod tests {
     #[test]
     fn a_claim_needs_its_evidence() {
         let whole = format!(
-            "1: holds\n{CODE}\n- {TEST}\n\n2: broken, finding 1\n{CODE}\n3: void\ncontract a/app#2: a later child took it back\n4: unseen\nI looked in src/\nand tests/ is missing"
+            "1: holds\n{CODE}\n- {TEST}\n\n2: broken, finding 1\n{CODE}\ntest none: nothing in tests/ names it\n3: void\ncontract a/app#2: a later child took it back\n4: unseen\nI looked in src/\nand tests/ is missing"
         );
         assert_eq!(
             said(&whole, 5),
             [
                 Ok(2),
-                Ok(1),
+                Ok(2),
                 Ok(1),
                 Err("I looked in src/ and tests/ is missing".to_owned()),
                 Err("the answer says nothing of it".to_owned()),
@@ -166,8 +187,10 @@ mod tests {
             format!("1: holds\n{TEST}"),
             "1: holds\ncode it is there".to_owned(),
             "1: broken, finding 1".to_owned(),
-            format!("1: broken\n{CODE}"),
-            format!("1: broken, finding 2\n{CODE}"),
+            format!("1: broken\n{CODE}\n{TEST}"),
+            format!("1: broken, finding 1\n{CODE}"),
+            format!("1: holds\n{CODE}\ntest none: nothing there"),
+            format!("1: broken, finding 2\n{CODE}\n{TEST}"),
             "1: void".to_owned(),
             "1: unseen".to_owned(),
             format!("1: fine\n{CODE}\n{TEST}"),

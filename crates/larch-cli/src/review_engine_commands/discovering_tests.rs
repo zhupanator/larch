@@ -20,15 +20,16 @@ mod review_engine_discovering_tests {
             conversation::{Conversation, Launch, Ran, RunsOn},
             costs::{conversation, rows},
             ledger::{Answer, Status},
-            left::Gap,
+            left::{Gap, Open},
             panel::Reviewer,
             record::write,
-            subject::{Commit, Digest, ItemId, Obligation, Place},
+            subject::{Commit, Digest, ItemId, Obligation, Place, Severity},
         },
     };
     use larch_test_support::git;
     use std::{
         collections::BTreeMap,
+        fmt::Write as _,
         fs,
         path::Path,
         sync::{Condvar, Mutex},
@@ -106,7 +107,7 @@ mod review_engine_discovering_tests {
                 name: "run".to_owned(),
                 kind: Kind::Command,
                 producers: Answer::Found(vec![path(3)]),
-                consumers: Answer::Found(vec![path(3)]),
+                consumers: Answer::Found(vec![path(1)]),
                 said: Vec::new(),
             }]);
             judged.areas = (1..=3)
@@ -195,6 +196,12 @@ mod review_engine_discovering_tests {
                 .expect("a round")
         }
 
+        /// The driver's answer to the question `name`.
+        fn tell(&self, name: &str, answer: &str) {
+            let (name, answer) = (name.to_owned(), answer.to_owned());
+            self.driver.lock().expect("driver").insert(name, answer);
+        }
+
         fn launched(&self) -> Vec<String> {
             let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
             all.sort();
@@ -232,7 +239,8 @@ mod review_engine_discovering_tests {
         let heads = heads.expect("the heads");
         let mut body = String::new();
         for number in 1..=found {
-            body += &format!(
+            let _ = write!(
+                body,
                 "### {number}. loss {number}\nat: {TREE}/part1/a.rs:1\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n"
             );
         }
@@ -245,9 +253,10 @@ mod review_engine_discovering_tests {
             body += "## Examined\n";
         }
         for line in owed.lines() {
-            let number = line.split_once(". ").and_then(|it| it.0.parse::<u8>().ok());
+            let number = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok());
             if let Some(number) = number.filter(|_| examines(line)) {
-                body += &format!(
+                let _ = write!(
+                    body,
                     "{number}: holds\ncode {TREE}/part1/a.rs:1: it is written\ntest {TREE}/part1/b.rs:1-2: it is cut off\n"
                 );
             }
@@ -260,6 +269,15 @@ mod review_engine_discovering_tests {
 
     fn all_well(_: &CallId, _: &Launch, stage: &Path) -> Brought {
         finds(stage, 0, &|_| true)
+    }
+
+    /// Wait until `due` calls are out.
+    fn all_out(begun: &Mutex<usize>, more: &Condvar, due: usize) {
+        *begun.lock().expect("begun") += 1;
+        more.notify_all();
+        let limit = Duration::from_secs(60);
+        let all = more.wait_timeout_while(begun.lock().expect("begun"), limit, |it| *it < due);
+        assert!(all.is_ok_and(|(all, _)| *all >= due), "not at once");
     }
 
     fn nobody(call: &CallId, _: &Launch, _: &Path) -> Brought {
@@ -292,12 +310,7 @@ mod review_engine_discovering_tests {
         let (begun, more) = (Mutex::new(0), Condvar::new());
         let says = |call: &CallId, _: &Launch, stage: &Path| {
             assert_eq!(call.duty, Duty::Search);
-            let mut count = begun.lock().expect("begun");
-            *count += 1;
-            more.notify_all();
-            let limit = Duration::from_secs(60);
-            let all = more.wait_timeout_while(count, limit, |it| *it < 9);
-            assert!(all.is_ok_and(|(all, _)| *all >= 9), "not at once");
+            all_out(&begun, &more, 9);
             let brief = file(stage, "brief.md");
             let rules = file(stage, &format!("rules/{TREE}/AGENTS.md"));
             assert_eq!(rules, "Be strict.\n");
@@ -344,11 +357,16 @@ mod review_engine_discovering_tests {
     fn a_skipped_interface_is_given_out_again() {
         let panel = Panel::new(200, Vec::new());
         let says = |call: &CallId, _: &Launch, stage: &Path| {
-            let skips = call.assignment == assignment("area-3");
+            let skips = call.assignment == assignment("area-1");
             if call.assignment == assignment("gap-1") {
                 let assigned = file(stage, "assigned.md");
-                assert!(assigned.contains("1. The interface `run`"), "{assigned}");
-                assert!(!assigned.contains("\n2. "), "{assigned}");
+                assert!(assigned.contains("1: The interface `run`"), "{assigned}");
+                assert!(!assigned.contains("\n2: "), "{assigned}");
+                assert!(assigned.contains("still open, since: the answer says nothing"));
+                // Both sides, though the first conversation had one area.
+                for side in [path(1), path(3)] {
+                    assert!(assigned.contains(side.as_str()), "{assigned}");
+                }
                 assert!(file(stage, "brief.md").contains("don't make it again"));
             }
             finds(stage, 0, &|line| !skips || !line.contains("`run`"))
@@ -370,7 +388,7 @@ mod review_engine_discovering_tests {
                 )
             })
             .collect();
-        assert_eq!(of, [("area-3", false), ("gap-1", true)]);
+        assert_eq!(of, [("area-1", false), ("gap-1", true)]);
     }
 
     /// Acceptance 3 and 4: omitted again and again it stays a gap by name, after
@@ -382,11 +400,9 @@ mod review_engine_discovering_tests {
         let says = |call: &CallId, _: &Launch, stage: &Path| {
             let generic = call.reviewer.as_str().starts_with("epic-generic");
             let mut said = finds(stage, 0, &|line| !generic || !line.contains("`run`"));
-            if generic && call.assignment != assignment("area-3") {
+            if generic && call.assignment.as_str().starts_with("gap") {
                 let missing = "1: unseen\nthe source of `run` is not in the trees\nread:";
-                if call.assignment.as_str().starts_with("gap") {
-                    said.answer = said.answer.replace("read:", missing);
-                }
+                said.answer = said.answer.replace("read:", missing);
             }
             said
         };
@@ -561,7 +577,7 @@ mod review_engine_discovering_tests {
         let panel = Panel::new(200, Vec::new());
         let one = |_: &CallId, _: &Launch, stage: &Path| finds(stage, 1, &|_| true);
         let mut first = searched(panel.goes(&one));
-        assert!(!first.claims.is_empty());
+        assert_ne!(first.claims.len(), 0);
         first.sorting = Sorting::Ended {
             calls: Vec::new(),
             groups: Vec::new(),
@@ -576,13 +592,67 @@ mod review_engine_discovering_tests {
             let is_there = |claim: &Claim| list.contains(&claim.title);
             assert!(first.claims.iter().all(is_there), "{list}");
             assert!(!list.contains("epic-"), "{list}");
+            assert!(!list.contains("Kept in an earlier cycle"), "{list}");
             assert!(file(stage, "brief.md").contains("Look elsewhere"));
             finds(stage, 0, &|_| true)
         };
         let earlier = [first.clone()];
         let second = panel.round((&earlier, ledger()), &runs_on, &says);
-        assert!(searched(second.expect("a round")).claims.is_empty());
+        assert_eq!(searched(second.expect("a round")).claims.len(), 0);
         assert_eq!(panel.launched().len(), 9);
+    }
+
+    /// An agreed repair that still fails is no new claim: no judge sees it, and it
+    /// goes to the discussion. What nobody had reviewed is one.
+    #[test]
+    fn a_failed_repair_goes_to_no_judge() {
+        let id = ItemId::new("s1.F1").expect("id");
+        let gap = Handed::Gap(Gap {
+            reviewer: party("child-generic"),
+            assignment: assignment("whole"),
+            what: None,
+            why: "it was out".to_owned(),
+        });
+        let open = Handed::Open(Open {
+            item: id.clone(),
+            severity: Severity::Critical,
+            why: "the tail is lost".to_owned(),
+        });
+        for (what, is_new) in [(open, false), (gap, true)] {
+            let panel = Panel::new(
+                200,
+                vec![Carried {
+                    id: id.clone(),
+                    step: Some("s1".to_owned()),
+                    what,
+                }],
+            );
+            panel.tell("specialists", "s1.F1: state");
+            let says = |call: &CallId, _: &Launch, stage: &Path| {
+                let assigned = file(stage, "assigned.md");
+                let generic = call.reviewer == party("epic-generic");
+                let own = generic && assigned.contains("`s1.F1`");
+                let mut said = finds(stage, usize::from(own), &|_| true);
+                if own {
+                    let mut lines = assigned.lines();
+                    let line = lines.find(|it| it.contains("`s1.F1`")).expect("it");
+                    let number = line.split_once(':').expect("a number").0;
+                    let holds = format!("{number}: holds\n");
+                    let broken = format!("{number}: broken, finding 1\n");
+                    assert!(said.answer.contains(&holds), "{}", said.answer);
+                    said.answer = said.answer.replace(&holds, &broken);
+                }
+                said
+            };
+            let found = searched(panel.goes(&says));
+            assert_eq!(found.claims.len(), 1);
+            assert_eq!(found.claims[0].is_new(), is_new);
+            assert_eq!(found.sorting == Sorting::Pending, is_new);
+            if !is_new {
+                assert_eq!(found.claims[0].carried.first(), Some(&id));
+                assert_eq!(found.routed().expect("routed").kept.len(), 1);
+            }
+        }
     }
 
     /// An item that was handed on goes to the generic reviewer and to the
@@ -599,20 +669,14 @@ mod review_engine_discovering_tests {
             }],
         );
         assert_eq!(panel.goes(&nobody), Discovered::Asked);
-        let answers = panel.driver.lock().map(|mut it| {
-            it.insert("specialists".to_owned(), "s1.q3: speed\n".to_owned());
-        });
-        answers.expect("answers");
+        panel.tell("specialists", "s1.q3: speed\n");
         assert_eq!(panel.goes(&nobody), Discovered::Asked);
         let last = panel.asked.lock().expect("asked").last().cloned();
         let (name, text) = last.expect("a question");
         assert_eq!(name, "specialists-2");
         assert!(text.contains("`s1.q3: speed` is no"), "{text}");
         assert!(text.contains("q3"), "{text}");
-        let answers = panel.driver.lock().map(|mut it| {
-            it.insert("specialists-2".to_owned(), "s1.q3: state\n".to_owned());
-        });
-        answers.expect("answers");
+        panel.tell("specialists-2", "s1.q3: state\n");
         let first = searched(panel.goes(&all_well));
         let mut by: Vec<&str> = (first.coverage.iter())
             .filter(|it| it.what == Obligation::Carried(id.clone()))

@@ -10,8 +10,8 @@ use super::{
     decision::{Decision, Route},
     record::Record,
     subject::{
-        Assignment, ClaimId, ClaimRef, Evidence, FindingRef, Obligation, Party, Place, Revision,
-        check_evidence, distinct, filled,
+        Assignment, ClaimId, ClaimRef, Evidence, FindingRef, ItemId, Obligation, Party, Place,
+        Revision, check_evidence, distinct, filled,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,10 @@ pub struct Claim {
     /// The evidence of a finder that marks the defect as older than the
     /// change.
     pub older: Option<String>,
+    /// The items that an earlier review settled and handed on, and that still fail
+    /// by this claim. No judge decides it again: it goes to the discussion.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub carried: BTreeSet<ItemId>,
 }
 
 /// How far the judge's work on an inventory is.
@@ -99,6 +103,31 @@ pub enum Sorting {
         /// Each claim that a judge found to be the same defect as another.
         same: Vec<Same>,
     },
+}
+
+impl Sorting {
+    /// The same with a group for each of `claims` that no judge decides. Two of them
+    /// on one item may be one defect.
+    #[must_use]
+    pub fn with_carried(mut self, claims: &[Claim]) -> Self {
+        if let Self::Ended {
+            groups, maybe_same, ..
+        } = &mut self
+        {
+            let carried: Vec<&Claim> = claims.iter().filter(|it| !it.is_new()).collect();
+            for (at, one) in carried.iter().enumerate() {
+                groups.push(Group {
+                    claims: vec![one.id.clone()],
+                    outcome: Outcome::Unfiltered,
+                });
+                let others = carried[at + 1..].iter();
+                let others = others.filter(|it| !it.carried.is_disjoint(&one.carried));
+                maybe_same.extend(others.map(|it| (one.id.clone(), it.id.clone())));
+            }
+            groups.sort_by(|one, other| one.claims.first().cmp(&other.claims.first()));
+        }
+        self
+    }
 }
 
 /// One claim that lies in the group of another.
@@ -122,6 +151,8 @@ pub struct Proposal<'a> {
     pub at: &'a str,
     pub text: &'a str,
     pub older: Option<&'a str>,
+    /// As in [`Claim::carried`].
+    pub carried: BTreeSet<ItemId>,
 }
 
 /// The lines of a finding's text that come behind its failure.
@@ -147,6 +178,12 @@ impl Proposal<'_> {
 }
 
 impl Claim {
+    /// Whether a judge decides it.
+    #[must_use]
+    pub fn is_new(&self) -> bool {
+        self.carried.is_empty()
+    }
+
     fn order(&self) -> (&str, u64, &str, String) {
         let text = self.texts.first().map_or("", String::as_str);
         order(&self.at, &self.title, text)
@@ -352,7 +389,7 @@ impl Inventory {
     /// # Errors
     /// As [`Self::collect`], and an inventory whose claims are decided.
     pub fn with(self, mut proposals: Vec<Proposal<'_>>, before: &[Self]) -> Result<Self, String> {
-        if self.sorting != Sorting::Pending && !self.claims.is_empty() {
+        if self.sorting != Sorting::Pending && self.claims.iter().any(Claim::is_new) {
             return Err(format!("the claims of {} were sorted", self.place));
         }
         let place = &self.place;
@@ -381,6 +418,7 @@ impl Inventory {
             if let Some(at) = seen.get(&key).copied() {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
+                claim.carried.extend(one.carried);
                 if !claim.texts.contains(&text) {
                     claim.texts.push(text);
                 }
@@ -400,23 +438,26 @@ impl Inventory {
                 texts: vec![text],
                 from: vec![one.from],
                 older,
+                carried: one.carried,
             });
         }
         claims.sort_by(|one, other| one.order().cmp(&other.order()));
         for (number, claim) in (1..).zip(&mut claims) {
             claim.id = ClaimId::new(&format!("B{number:03}"))?;
         }
+        let sorting = if claims.iter().any(Claim::is_new) {
+            Sorting::Pending
+        } else {
+            let nobody = Sorting::Ended {
+                calls: Vec::new(),
+                groups: Vec::new(),
+                maybe_same: Vec::new(),
+                same: Vec::new(),
+            };
+            nobody.with_carried(&claims)
+        };
         let inventory = Self {
-            sorting: if claims.is_empty() {
-                Sorting::Ended {
-                    calls: Vec::new(),
-                    groups: Vec::new(),
-                    maybe_same: Vec::new(),
-                    same: Vec::new(),
-                }
-            } else {
-                Sorting::Pending
-            },
+            sorting,
             claims,
             known,
             place: self.place,
@@ -568,7 +609,8 @@ impl Record for Inventory {
             return Ok(());
         };
         let sorts = [Duty::Sort, Duty::Join];
-        check_calls(&self.place, calls, &sorts, !self.claims.is_empty())?;
+        let judged = self.claims.iter().any(Claim::is_new);
+        check_calls(&self.place, calls, &sorts, judged)?;
         let grouped = || groups.iter().flat_map(|group| &group.claims);
         distinct("a claim of a group", grouped())?;
         let known: BTreeSet<&ClaimId> = self.claims.iter().map(|claim| &claim.id).collect();

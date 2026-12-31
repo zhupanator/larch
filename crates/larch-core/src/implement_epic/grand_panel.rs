@@ -8,7 +8,10 @@
 
 use super::{
     brief::section,
-    epic_snapshot::{Snapshot, TreePath, map::Map},
+    epic_snapshot::{
+        Snapshot, TreePath,
+        map::{Interface, Map},
+    },
 };
 use crate::review_engine::{
     call::CallId,
@@ -56,6 +59,9 @@ pub struct Part {
     /// The changed paths. The whole has every one, and names none.
     pub paths: BTreeSet<TreePath>,
     pub owes: Vec<Obligation>,
+    /// For a gap, why each of these still counts as open, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -101,6 +107,25 @@ fn name(round: u8, own: &str) -> Result<Assignment, String> {
     }
 }
 
+/// The paths that belong to `one` by `map`, wherever they are.
+fn paths_of<'a>(map: &'a Map, one: &Obligation) -> BTreeSet<&'a TreePath> {
+    let rows = map.requirements.iter();
+    match one {
+        Obligation::Requirement(id) => rows
+            .filter(|it| it.id == *id)
+            .flat_map(|it| &it.paths)
+            .collect(),
+        Obligation::Interface(name) => (map.interfaces.all().iter())
+            .filter(|it| it.name == *name)
+            .flat_map(Interface::paths)
+            .collect(),
+        Obligation::Carried(id) => rows
+            .filter(|it| it.carried.iter().any(|it| it.item == *id))
+            .flat_map(|it| &it.paths)
+            .collect(),
+    }
+}
+
 /// `owes` and `paths` as parts that one conversation each can have. An obligation
 /// goes where the first of its paths is, by `at`.
 fn split(
@@ -132,6 +157,7 @@ fn split(
         areas: areas.clone(),
         paths: paths.clone(),
         owes: owes.to_vec(),
+        why: Vec::new(),
     };
     let mut parts = Vec::new();
     for (paths, owes) in &groups {
@@ -202,10 +228,8 @@ pub fn read_nearest(snapshot: &Snapshot, answer: &str) -> Result<BTreeMap<ItemId
         }
     }
     let mut all = snapshot.gathered.carried.iter();
-    match all.find(|it| !nearest.contains_key(&it.id)) {
-        Some(item) => Err(format!("{} is left out", item.id)),
-        None => Ok(nearest),
-    }
+    let left = all.find(|it| !nearest.contains_key(&it.id));
+    left.map_or(Ok(nearest), |it| Err(format!("{} is left out", it.id)))
 }
 
 impl Assignments {
@@ -226,15 +250,8 @@ impl Assignments {
         let lines = snapshot.paths();
         let [demands, sides] = [Specialty::Requirements, Specialty::Data].map(specialist);
         let (demands, sides) = (demands?, sides?);
-        let at = |one: &Obligation, paths: &BTreeSet<TreePath>| match one {
-            Obligation::Requirement(id) => (map.requirements.iter())
-                .any(|it| it.id == *id && it.paths.iter().any(|it| paths.contains(it))),
-            Obligation::Interface(name) => (map.interfaces.all().iter())
-                .any(|it| it.name == *name && it.paths().any(|it| paths.contains(it))),
-            Obligation::Carried(id) => map.requirements.iter().any(|it| {
-                it.carried.iter().any(|it| it.item == *id)
-                    && it.paths.iter().any(|it| paths.contains(it))
-            }),
+        let at = |one: &Obligation, own: &BTreeSet<TreePath>| {
+            paths_of(map, one).iter().any(|it| own.contains(*it))
         };
         let mut wave = Vec::new();
         for one in panel.finders(Level::Epic) {
@@ -254,6 +271,9 @@ impl Assignments {
                 Ok::<_, String>(())
             };
             let mut areas = Vec::new();
+            // What lies between two areas is in both. One conversation of a reviewer
+            // has it, with all its paths, and so it has one allowance of attempts.
+            let mut taken = BTreeSet::new();
             for area in &map.areas {
                 let requirements = area.obligations.iter().cloned();
                 let mut owes: Vec<_> = requirements.map(Obligation::Requirement).collect();
@@ -269,6 +289,7 @@ impl Assignments {
                                 Obligation::Carried(id) => &nearest[id],
                             }
                 });
+                owes.retain(|one| taken.insert(one.clone()));
                 let paths = area.paths.iter();
                 let paths: Vec<_> = paths
                     .map(|it| (it, lines.get(it).copied().unwrap_or_default()))
@@ -282,9 +303,8 @@ impl Assignments {
                 };
                 give("whole", whole)?;
             } else {
-                let mut seen = BTreeSet::new();
-                let owes = areas.iter().flat_map(|(_, _, owes)| owes);
-                let owes: Vec<_> = owes.filter(|it| seen.insert(*it)).cloned().collect();
+                let owes = areas.iter().flat_map(|(_, _, owes)| owes.iter().cloned());
+                let owes: Vec<_> = owes.collect();
                 let paths = areas.iter().flat_map(|(_, paths, _)| paths.iter().copied());
                 let names = areas.iter().map(|(name, _, _)| name.clone()).collect();
                 let mut all = split(&names, paths.collect(), &owes, &at);
@@ -384,19 +404,21 @@ impl Assignments {
         for reviewer in self.reviewers() {
             let own = || self.all().filter(|it| it.reviewer == *reviewer);
             let mut number = own().filter(|it| it.part.kind == Kind::Gap).count();
-            let mut by: BTreeMap<[u32; 2], Vec<&Obligation>> = BTreeMap::new();
-            for (what, _, attempts) in self.left(reviewer, answers) {
+            let mut by: BTreeMap<[u32; 2], Vec<(&Obligation, String)>> = BTreeMap::new();
+            for (what, why, attempts) in self.left(reviewer, answers) {
                 if attempts != [0, 0] {
-                    by.entry(attempts).or_default().push(what);
+                    by.entry(attempts).or_default().push((what, why));
                 }
             }
             for (attempts, owes) in by {
                 for owes in owes.chunks(OWED) {
                     number += 1;
-                    let from = own().filter(|it| owes.iter().any(|one| it.part.owes.contains(one)));
+                    let from =
+                        own().filter(|it| owes.iter().any(|one| it.part.owes.contains(one.0)));
                     let mut part = Part {
                         kind: Kind::Gap,
-                        owes: owes.iter().map(|it| (*it).clone()).collect(),
+                        owes: owes.iter().map(|it| it.0.clone()).collect(),
+                        why: owes.iter().map(|it| it.1.clone()).collect(),
                         ..Part::default()
                     };
                     for one in from {
@@ -452,6 +474,14 @@ pub fn coverage(answers: &[Answered<'_>]) -> Vec<Coverage> {
 }
 
 impl Assigned {
+    /// The changed or named paths that it is about: its own, and those of what it
+    /// has to examine.
+    #[must_use]
+    pub fn paths<'a>(&'a self, map: &'a Map) -> BTreeSet<&'a TreePath> {
+        let owed = self.part.owes.iter().flat_map(|it| paths_of(map, it));
+        owed.chain(&self.part.paths).collect()
+    }
+
     /// What its reviewer is told of the subject. `files` says what the material's
     /// files are.
     ///
@@ -501,16 +531,22 @@ impl Assigned {
         if !self.part.owes.is_empty() {
             text.push_str("\n## Examine\n\n");
         }
-        for (number, one) in (1..).zip(&self.part.owes) {
+        for (at, one) in self.part.owes.iter().enumerate() {
+            let number = at + 1;
             let _ = match one {
                 Obligation::Requirement(id) => {
                     let entry = map.ledger.obligations.iter().find(|it| it.id == *id);
                     let row = map.requirements.iter().find(|it| it.id == *id);
+                    let paths: Vec<&str> = paths_of(map, one)
+                        .into_iter()
+                        .map(TreePath::as_str)
+                        .collect();
                     writeln!(
                         text,
-                        "{number}. The requirement `{id}`: {}\n   It comes from: {}",
+                        "{number}: The requirement `{id}`: {}\n   It comes from: {}\n   Changed for it: {}",
                         entry.map_or("", |it| &it.requirement),
-                        row.map_or(String::new(), |it| it.sources.join(", "))
+                        row.map_or(String::new(), |it| it.sources.join(", ")),
+                        paths.join(", ")
                     )
                 }
                 Obligation::Interface(name) => {
@@ -526,7 +562,7 @@ impl Assigned {
                             paths(it.consumers.all())
                         )
                     });
-                    writeln!(text, "{number}. The interface `{name}`: {paths}")
+                    writeln!(text, "{number}: The interface `{name}`: {paths}")
                 }
                 Obligation::Carried(id) => {
                     let mut all = snapshot.gathered.carried.iter();
@@ -534,23 +570,37 @@ impl Assigned {
                     let facts = facts.unwrap_or_default().join("\n   ");
                     writeln!(
                         text,
-                        "{number}. The item `{id}` of `epic/carried.json`:\n   {facts}"
+                        "{number}: The item `{id}` of `epic/carried.json`:\n   {facts}"
                     )
                 }
             };
+            if let Some(why) = self.part.why.get(at) {
+                let _ = writeln!(text, "   It is still open, since: {why}");
+            }
         }
         text
     }
 }
 
-/// The file `epic/earlier.md`: the claims of the review's earlier rounds.
-#[must_use]
-pub fn earlier(rounds: &[Inventory]) -> String {
-    let mut text = String::from("# What earlier rounds raised\n");
+/// The file `epic/earlier.md` for the round `place`: the claims of the review's
+/// `rounds` before it.
+///
+/// # Errors
+/// One whose claims aren't sorted.
+pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
+    let (mut closed, mut repaired) = (String::new(), String::new());
     for round in rounds {
+        let routed = round.routed()?;
+        let is_kept = |id| routed.kept.iter().any(|it| it.claims.contains(id));
         for claim in &round.claims {
+            // An earlier cycle read other trees.
+            let to = if !round.place.same_unit(place) && is_kept(&claim.id) {
+                &mut repaired
+            } else {
+                &mut closed
+            };
             let _ = write!(
-                text,
+                to,
                 "\n## {} at {}\n\n{}\n",
                 claim.title,
                 claim.at,
@@ -558,17 +608,22 @@ pub fn earlier(rounds: &[Inventory]) -> String {
             );
         }
     }
-    text
+    let mut text = String::new();
+    for (heading, claims) in [
+        ("Raised on these trees, or closed", closed),
+        ("Kept in an earlier cycle, on earlier trees", repaired),
+    ] {
+        if !claims.is_empty() {
+            let _ = write!(text, "# {heading}\n{claims}\n");
+        }
+    }
+    Ok(text)
 }
 
 impl Record for Assignments {
     const KIND: &'static str = "review-assignments";
     const VERSION: u32 = 1;
     type Id = Place;
-
-    fn id(&self) -> Place {
-        self.place.clone()
-    }
 
     fn check(&self) -> Result<(), String> {
         of_an_epic(&self.place)?;
@@ -587,11 +642,20 @@ impl Record for Assignments {
         }
         Ok(())
     }
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::review_engine::{
+        claims::{Claim, Group, Outcome, Sorting},
+        decision::Decision,
+        subject::{ClaimId, Unit},
+    };
 
     fn assigned(kind: Kind, owes: Vec<Obligation>) -> Assigned {
         Assigned {
@@ -619,7 +683,11 @@ mod tests {
                 for owes in [vec![], vec![Obligation::Interface("run".to_owned())]] {
                     let one = assigned(kind, owes);
                     let text = one.scope("The files.", later).expect("scope");
-                    assert!(text.starts_with("The files.\n\nEach child was"), "{text}");
+                    assert!(
+                        text.starts_with("The files.\n\nEach child's change"),
+                        "{text}"
+                    );
+                    assert!(!text.contains("two reviewers"), "{text}");
                     for (other, words) in kinds {
                         assert_eq!(text.contains(words), other == kind, "{own}");
                     }
@@ -656,5 +724,58 @@ mod tests {
         assert_eq!(parts[5].owes, [Obligation::Interface("i7".to_owned())]);
         // Without a path there is still one conversation.
         assert_eq!(split(&areas, Vec::new(), &[], &at).len(), 1);
+    }
+
+    /// A defect that an earlier cycle kept may be back in the new trees. What was
+    /// raised on the same trees, or is closed, isn't to be raised again.
+    #[test]
+    fn a_kept_claim_of_an_earlier_cycle_may_be_raised_again() {
+        let place = |cycle, round| Place {
+            subject: "a/app#1".to_owned(),
+            unit: Unit::Epic { cycle },
+            round,
+        };
+        let of = |cycle, title: &str, outcome| {
+            let claim = ClaimId::new("B001").expect("claim");
+            Inventory {
+                place: place(cycle, 1),
+                revisions: Vec::new(),
+                answered: Vec::new(),
+                coverage: Vec::new(),
+                claims: vec![Claim {
+                    id: claim.clone(),
+                    title: title.to_owned(),
+                    at: "a.rs:1".to_owned(),
+                    texts: vec!["it is lost".to_owned()],
+                    from: Vec::new(),
+                    older: None,
+                    carried: BTreeSet::new(),
+                }],
+                known: Vec::new(),
+                sorting: Sorting::Ended {
+                    calls: Vec::new(),
+                    groups: vec![Group {
+                        claims: vec![claim],
+                        outcome,
+                    }],
+                    maybe_same: Vec::new(),
+                    same: Vec::new(),
+                },
+            }
+        };
+        let discarded = || Outcome::Decided {
+            decision: Decision::DiscardMinor,
+            fact: "it heals".to_owned(),
+        };
+        let rounds = [
+            of(1, "kept before", Outcome::Unfiltered),
+            of(1, "closed before", discarded()),
+            of(2, "kept here", Outcome::Unfiltered),
+        ];
+        let text = earlier(&place(2, 2), &rounds).expect("text");
+        let (closed, repaired) = text.split_once("# Kept in an earlier").expect("both");
+        assert!(closed.contains("closed before") && closed.contains("kept here"));
+        assert!(repaired.contains("kept before"));
+        assert!(!closed.contains("kept before") && !repaired.contains("closed"));
     }
 }

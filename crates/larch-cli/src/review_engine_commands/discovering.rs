@@ -15,7 +15,7 @@ use super::{
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
-        epic_snapshot::{Change, Pinned},
+        epic_snapshot::{Carried, Change, Handed, Pinned, Snapshot},
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
@@ -25,11 +25,11 @@ use larch_core::{
         call::CallId,
         claims::Examined,
         evidence::Findings,
-        examined::Looked,
+        examined::{Looked, NONE},
         left::Gap,
         record::write,
         searching::{Material, collect},
-        subject::{Digest, EvidenceKind, ItemId, Party, Revision},
+        subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
 use std::{
@@ -77,12 +77,34 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
                 return Ok(Discovered::Held(Held::Incomplete(missing)));
             }
             let of = (given.place, revisions.as_slice());
-            let found = collect(of, &answers, coverage(&own), given.earlier)?;
+            let coverage = coverage(&own);
+            let settled = settled(given.snapshot);
+            for (answer, mut seen) in answers.iter_mut().zip(seen) {
+                seen.retain(
+                    |it| matches!(&it.what, Obligation::Carried(id) if settled.contains(id)),
+                );
+                answer.examined = seen;
+            }
+            let found = collect(of, &answers, coverage, given.earlier)?;
             return Ok(Discovered::Searched(Box::new(found)));
         }
         plan.waves.push(next);
         save(given.dir, PLAN, &plan)?;
     }
+}
+
+/// The items that an earlier review settled and handed on. That one of them still
+/// fails is no new claim. What nobody reviewed gives new ones.
+fn settled(snapshot: &Snapshot) -> BTreeSet<&ItemId> {
+    let settled = |it: &&Carried| {
+        let what = &it.what;
+        matches!(
+            what,
+            Handed::Repair(_) | Handed::Disagreement(_) | Handed::Open(_)
+        )
+    };
+    let all = snapshot.gathered.carried.iter().filter(settled);
+    all.map(|it| &it.id).collect()
 }
 
 /// The round's assignments, on record. `None` while the driver owes an answer.
@@ -241,12 +263,16 @@ impl Brief {
         let mut files = given.material.to_vec();
         files.push(("assigned.md".to_owned(), it.list(given.map, given.snapshot)));
         if later {
-            files.push(("epic/earlier.md".to_owned(), earlier(given.earlier)));
+            files.push((
+                "epic/earlier.md".to_owned(),
+                earlier(given.place, given.earlier)?,
+            ));
         }
         let whole = it.part.kind == Kind::Whole;
+        let about = it.paths(given.map);
         let own = |change: &&Change| {
             let mut paths = change.paths.iter();
-            whole || paths.any(|one| it.part.paths.contains(&one.path))
+            whole || paths.any(|one| about.contains(&one.path))
         };
         for change in given.snapshot.gathered.changes.iter().filter(own) {
             let name = change.patch();
@@ -298,10 +324,10 @@ impl Brief {
 /// The rule files of each repository that `it` has a part of, as they are after
 /// the epic, under the name of their tree.
 fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
-    let all = given.snapshot.paths();
+    let (all, about) = (given.snapshot.paths(), it.paths(given.map));
     let mut changed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for path in all.keys() {
-        if it.part.kind == Kind::Whole || it.part.paths.contains(*path) {
+        if it.part.kind == Kind::Whole || about.contains(*path) {
             let (tree, name) = path.as_str().split_once('/').unwrap_or_default();
             changed.entry(tree).or_default().insert(name.to_owned());
         }
@@ -330,12 +356,14 @@ fn looked(trees: &Path, answers: &[Findings]) -> Vec<Vec<Looked>> {
     let one = |looked: &Looked| {
         let mut looked = looked.clone();
         if let Examined::Yes { evidence } = &looked.result {
-            let mut code = (evidence.iter())
-                .filter(|it| matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test));
+            let mut code = evidence.iter().filter(|it| {
+                matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test) && it.reference != NONE
+            });
             if let Some(bad) = code.find(|it| !is_there(trees, &it.reference)) {
                 looked.result = Examined::No {
                     why: format!("its evidence `{}` is not in the trees", bad.reference),
                 };
+                looked.finding = None;
             }
         }
         looked

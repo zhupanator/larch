@@ -84,6 +84,7 @@ mod review_engine_tests {
             texts: vec!["`a` | \"b\"\nit loses the rest".to_owned()],
             from,
             older: None,
+            carried: std::collections::BTreeSet::new(),
         }
     }
 

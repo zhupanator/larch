@@ -4,18 +4,15 @@
 //! `heavy-tests <tests> <counts> <sets> [<again>]`: the tests that a shard ran, one a
 //! line, what `crates/larch-unit-test-starts/src/files.c` wrote for them, and the marks.
 //! With `<again>` none fails: those over the limit get a warning, and that file their
-//! names, one a line, to be run and judged once more. A test that asks until another
-//! thread is done makes more calls on a busy machine.
+//! names, one a line, to be run and judged once more. A test takes more processor time
+//! on a busy machine.
 
 use std::{collections::BTreeMap, env, fs, process::ExitCode};
 
-/// Above these a test without a mark fails the shard. The numbers are Linux's.
-const MOST: Counts = Counts {
-    opens: 6_000,
-    changes: 3_000,
-    milliseconds: u64::MAX,
-};
-/// Above these it is named. The time only names, since the runners differ.
+/// Above this processor time a test without a mark fails the shard. In 99 runs the same
+/// test took up to 1.5 times its median, so one of 3 s should stay below.
+const MOST_MILLISECONDS: u64 = 5_000;
+/// Above these it is named. The numbers are Linux's.
 const MUCH: Counts = Counts {
     opens: 4_000,
     changes: 2_000,
@@ -95,14 +92,14 @@ fn judge<'a>(tests: &'a str, counts: &str, sets: &str) -> Result<Judged<'a>, Str
         let what = format!(
             "title=Heavy unit test::{test} makes {opens} opens and {changes} file changes and takes {milliseconds} ms of processor time."
         );
-        if counts.over(MOST) {
-            let advice = "A test without a mark may make 6000 and 3000. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv.";
+        if milliseconds > MOST_MILLISECONDS {
+            let advice = "A test without a mark may take 5000 ms. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv.";
             judged
                 .errors
                 .push((test, format!("::error {what} {advice}")));
         } else {
             judged.warnings.push(format!(
-                "::warning {what} That is much for a test that runs on every Mac."
+                "::warning {what} That is much for a test without a mark."
             ));
         }
     }
@@ -182,10 +179,10 @@ mod tests {
         for (counts, over) in [
             ("4001\t1\t1", false),
             ("1\t2001\t1", false),
-            ("6000\t3000\t1", false),
-            ("6001\t1\t1", true),
-            ("1\t3001\t1", true),
-            ("1\t1\t99999", false),
+            ("99999\t99999\t1", false),
+            ("1\t1\t2201", false),
+            ("1\t1\t5000", false),
+            ("1\t1\t5001", true),
         ] {
             let (warnings, errors) = of("a::plain\n", &format!("a::plain\t{counts}\n"));
             assert_eq!(
@@ -197,7 +194,7 @@ mod tests {
 
     #[test]
     fn the_processes_of_a_test_count_together() {
-        let counts = "a::plain\t3500\t1\t1\na::plain\t3500\t1\t1\n";
+        let counts = "a::plain\t1\t1\t3000\na::plain\t1\t1\t3000\n";
         assert_eq!(of("a::plain\n", counts).1, ["a::plain"]);
     }
 
@@ -226,7 +223,7 @@ mod tests {
             file("tests", "a::light\na::one\na::two\n"),
             file(
                 "counts",
-                "a::light\t1\t1\t1\na::one\t7000\t1\t1\na::two\t1\t4000\t1\n",
+                "a::light\t9000\t1\t1\na::one\t1\t1\t7000\na::two\t1\t1\t5001\n",
             ),
             file("sets", SETS),
         ];

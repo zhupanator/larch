@@ -82,14 +82,19 @@ fn compose(step: &str, file: &str, what: &str, content: &str, gap: &str) -> Resu
             "`{step}` / `{file}` is not a safe step and file name"
         ));
     }
+    Ok(frame(&marker(step, file), what, content, gap))
+}
+
+/// A comment: the line `marker`, the line saying `what` it is, `gap`, then
+/// `content` in a fence longer than any run of backticks in it.
+pub(crate) fn frame(marker: &str, what: &str, content: &str, gap: &str) -> String {
     let longest = longest_backtick_run(content);
     let fence = "`".repeat(longest.max(2) + 1);
     let what = super::table::one_line(what);
-    Ok(format!(
-        "{}\n{what}\n{gap}{fence}text\n{}{fence}\n",
-        marker(step, file),
+    format!(
+        "{marker}\n{what}\n{gap}{fence}text\n{}{fence}\n",
         framed(content)
-    ))
+    )
 }
 
 /// `content` as its comment holds it between the fences: its last line ended.
@@ -180,15 +185,19 @@ pub fn same_but_redacted(one: &str, other: &str) -> bool {
 /// 2's) is allowed.
 #[must_use]
 pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
-    let mut lines = body.split_inclusive('\n');
-    let first = lines.next()?.trim_end();
-    let inner = first
+    let inner = (body.lines().next()?.trim_end())
         .strip_prefix("<!-- implement-epic:")?
         .strip_suffix(" -->")?;
     let (named_step, file) = inner.split_once(':')?;
     if named_step != step || !is_round_file_name(file) {
         return None;
     }
+    Some((file.to_owned(), unframe(body)?))
+}
+
+/// The content that a [`frame`]d comment holds.
+pub(crate) fn unframe(body: &str) -> Option<String> {
+    let mut lines = body.split_inclusive('\n').skip(1);
     lines.next()?;
     let mut opening = lines.next()?.trim_end();
     if opening.is_empty() {
@@ -202,7 +211,7 @@ pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
     let mut content = String::new();
     for line in lines {
         if line.trim_end() == fence {
-            return Some((file.to_owned(), content));
+            return Some(content);
         }
         content.push_str(line);
     }

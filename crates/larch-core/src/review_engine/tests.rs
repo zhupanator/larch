@@ -70,6 +70,7 @@ mod review_engine_tests {
             finder: party(finder),
             assignment: whole(),
             number,
+            record: Digest::of(finder),
         }
     }
 

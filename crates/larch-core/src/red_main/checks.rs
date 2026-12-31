@@ -29,15 +29,23 @@ pub enum BranchState {
 /// The newest result of each check.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Verdict {
-    /// The commit that is red, or one that all green results contain.
+    /// The newest commit that is red, or one that all green results contain.
     pub commit: String,
     /// When the last of these results came, in seconds since 1970. A later
     /// verdict has a later one, also where a check ran again.
     pub ended: u64,
-    /// The checks that failed at `commit`; none when the branch is green.
-    pub failed: Vec<Check>,
+    /// The checks whose newest result failed, the newest commit's first; none
+    /// when the branch is green.
+    pub failed: Vec<Failed>,
     /// Those that passed, the newest commit's first.
     pub passed: Vec<Passed>,
+}
+
+/// A check whose newest result is bad.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Failed {
+    pub commit: String,
+    pub check: Check,
 }
 
 /// A check whose newest result is good.
@@ -92,12 +100,13 @@ fn passed(check: &Check) -> Option<bool> {
 }
 
 /// When the check ended, in seconds since 1970.
-fn ended(check: &Check) -> u64 {
+pub(super) fn ended(check: &Check) -> u64 {
     let end = check.completed.or(check.started);
     end.and_then(|end| u64::try_from(end).ok()).unwrap_or(0)
 }
 
-/// Judge the branch by the checks of its `commits`, the newest first.
+/// Judge the branch by the checks of its `commits`, the newest first. One whose
+/// checks came at several times has an entry for each, the newest first.
 ///
 /// Each counts, required or not, but for one that its run may pass without. It
 /// does by its own newest result, so one that is missing or still runs at a
@@ -157,16 +166,25 @@ pub fn judge(commits: &[(String, Vec<Check>)]) -> BranchState {
     };
     let deciding: Vec<_> = good().filter(|own| own.0).map(|own| own.1).collect();
     let passed = good().map(|own| own.1).chain(good_runs).collect();
-    for (at, (commit, _)) in commits.iter().enumerate() {
-        let failed: Vec<_> = results(at, false).filter(decides).cloned().collect();
-        if !failed.is_empty() {
-            return BranchState::Known(Verdict {
-                commit: commit.clone(),
-                ended: failed.iter().map(ended).max().unwrap_or(0),
-                failed,
-                passed,
-            });
-        }
+    let bad = |at: usize| {
+        let own = results(at, false).filter(decides);
+        own.map(move |check| Failed {
+            commit: commits[at].0.clone(),
+            check: check.clone(),
+        })
+    };
+    let failed: Vec<_> = (0..commits.len()).flat_map(bad).collect();
+    if let Some(newest) = failed.first() {
+        return BranchState::Known(Verdict {
+            commit: newest.commit.clone(),
+            ended: failed
+                .iter()
+                .map(|own| ended(&own.check))
+                .max()
+                .unwrap_or(0),
+            failed,
+            passed,
+        });
     }
     let is_open = running.iter().any(|name| !newest.contains_key(name));
     match deciding.last() {
@@ -198,13 +216,15 @@ pub async fn log_of(
     Ok(log.unwrap_or_default())
 }
 
-/// The end of a GitLab pipeline as a check: it passed, or it failed for what no
-/// job shows, such as its configuration.
+/// The end of a GitLab pipeline as a check, which fails only for what no job
+/// shows, such as its configuration.
 fn pipeline_of(read: &DefaultCi) -> Option<Check> {
     let is_shown = || read.checks.iter().any(|own| own.failed() && own.required);
     let conclusion = match read.status.as_str() {
         "success" => Conclusion::Success,
-        "failed" if !is_shown() => Conclusion::Failure,
+        // With a job that failed, the pipeline itself came about.
+        "failed" if is_shown() => Conclusion::Success,
+        "failed" => Conclusion::Failure,
         _ => return None,
     };
     Some(Check {
@@ -275,7 +295,7 @@ mod tests {
         else {
             panic!("{state:?}");
         };
-        let failed = failed.into_iter().map(|check| check.name).collect();
+        let failed = failed.into_iter().map(|own| own.check.name).collect();
         (commit, ended, failed)
     }
 
@@ -366,14 +386,36 @@ mod tests {
             required: true,
             ..done("build", BAD, 3)
         };
-        for unclear in [of("failed", &[bad]), of("running", &[]), of("", &[])] {
+        for unclear in [of("running", &[]), of("", &[])] {
             assert_eq!(pipeline_of(&unclear), None);
         }
+        // A job that failed says so itself, and that the pipeline came about.
+        let by_job = pipeline_of(&of("failed", &[bad])).expect("a check");
         let red = pipeline_of(&of("failed", &[])).expect("a check");
         let green = pipeline_of(&of("success", &[])).expect("a check");
         let commits: [&[Check]; 2] = [std::slice::from_ref(&red), &[]];
         assert_eq!(known(state(&commits)).2, ["run"]);
-        assert_eq!(known(state(&[&[green], &[red]])).2, [""; 0]);
+        for later in [green, by_job] {
+            let state = state(&[&[later], std::slice::from_ref(&red)]);
+            assert_eq!(known(state).2, [""; 0]);
+        }
+    }
+
+    /// What still fails since an earlier commit is told with that commit.
+    #[test]
+    fn every_failure_that_no_later_result_ended_is_told() {
+        let (docs, build) = (done("docs", BAD, 9), done("build", BAD, 5));
+        let lint = |conclusion| done("lint", conclusion, 4);
+        let commits: [&[Check]; 3] = [&[docs, lint(GOOD)], &[build, lint(BAD)], &[lint(BAD)]];
+        let BranchState::Known(verdict) = state(&commits) else {
+            panic!("no verdict");
+        };
+        let failed = verdict.failed.iter();
+        let failed: Vec<_> = failed
+            .map(|own| (own.commit.as_str(), own.check.name.as_str()))
+            .collect();
+        assert_eq!(failed, [("c0", "docs"), ("c1", "build")]);
+        assert_eq!((verdict.commit.as_str(), verdict.ended), ("c0", 9));
     }
 
     #[test]

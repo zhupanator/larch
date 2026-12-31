@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
-        ChangeNow, Checked, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry,
-        enter,
+        ChangeNow, Checked, Entered, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
+        Retry, enter,
     };
     use crate::{
         WorkflowRun,
@@ -12,7 +12,7 @@ pub(in crate::red_main) mod enter_tests {
         },
         red_main::{
             FailureKey,
-            checks::{BranchState, CHECKS, Passed, Verdict},
+            checks::{BranchState, CHECKS, Failed, Passed, Verdict},
             claim::{
                 self, Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash,
             },
@@ -177,7 +177,7 @@ pub(in crate::red_main) mod enter_tests {
             }))
         }
 
-        fn checks(&self, _: bool) -> RunFuture<'_, Checked> {
+        fn checks(&self, _: Reach) -> RunFuture<'_, Checked> {
             let failed = || Err(Failure::new(FailureKind::Denied, "no"));
             let state = self.state(|own| {
                 if own.no_checks {
@@ -663,7 +663,12 @@ pub(in crate::red_main) mod enter_tests {
         BranchState::Known(Verdict {
             commit: commit(at),
             ended,
-            failed: (failed.iter().map(|name| missing_check((*name).to_owned()))).collect(),
+            failed: (failed.iter())
+                .map(|name| Failed {
+                    commit: commit(at),
+                    check: missing_check((*name).to_owned()),
+                })
+                .collect(),
             passed: if failed.is_empty() {
                 vec![passed("buildkite/build", at, ended)]
             } else {
@@ -743,6 +748,36 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Mine);
         // The log names what failed in it.
         assert!(fake.issues()[0].0.contains("job: unit"));
+    }
+
+    /// Checks that failed at different commits are one repair, each told with its
+    /// own commit.
+    #[test]
+    fn a_check_that_is_red_since_an_earlier_commit_is_of_the_same_claim() {
+        let fake = Fake::default();
+        let of = |at: u64, name: &str| match checks(at, 100 + at, &[name]) {
+            BranchState::Known(own) => own,
+            state => panic!("{state:?}"),
+        };
+        let (mut docs, build) = (of(5, "docs"), of(3, "build"));
+        docs.failed.extend(build.failed);
+        fake.state(|state| state.checks = BranchState::Known(docs));
+        let entered = fake.enter(&session("a").at(0));
+        assert_eq!(entered.entry, Entry::Mine);
+        assert_eq!(entered.commit, Some(commit(5)));
+        assert_eq!(entered.red_commits, [commit(5), commit(3)]);
+        let claim = entered.claim.expect("a claim");
+        let failures: Vec<_> = (claim.incidents.iter())
+            .flat_map(|one| &one.failures)
+            .map(claim::Failure::display)
+            .collect();
+        for name in ["docs", "build"] {
+            assert!(
+                failures.iter().any(|own| own.contains(name)),
+                "{failures:?}"
+            );
+        }
+        assert_eq!(fake.enter(&session("b").at(1)).entry, Entry::Claimed);
     }
 
     /// Whatever its name, whoever reports it and whether the branch requires it.

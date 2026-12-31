@@ -1171,6 +1171,32 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         (run, file)
     }
 
+    /// What a session gave up stays so until a person comes back to the loop
+    /// (#10622): with a command of its own, or from another process.
+    #[test]
+    fn a_red_branch_given_up_is_tried_again_only_when_a_person_comes_back() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let (left, mark) = (
+            looped.dir().join("red-main-left"),
+            looped.dir().join("by-person"),
+        );
+        let read = |file: &Path| fs::read_to_string(file).unwrap_or_default();
+        session_with(&looped, 1, "next", &[]);
+        let first = read(&mark);
+        assert!(!first.is_empty());
+        fs::write(&left, "o/r\n").expect("left");
+        assert_eq!(looped.end()[0].split('\t').next(), Some("start"));
+        session_with(&looped, 2, "next", &[]);
+        assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
+        looped.end();
+        // Its process is gone, and the lock with it.
+        let locks = epic_locks(looped.epic, &|_| None).expect("the epic's locks");
+        fs::remove_file(&locks.looping).expect("the lock");
+        let id = value(&looped.start(), "id").to_owned();
+        assert_ne!(id, first);
+        assert_eq!((read(&mark), read(&left)), (id, String::new()));
+    }
+
     fn answer(looped: &Loop, reference: &str, text: &str) -> Result<Vec<String>, String> {
         record_answer(&looped.dir(), reference, text, None, &Pace::fake(0))
     }

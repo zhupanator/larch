@@ -3,7 +3,7 @@
 
 use super::{
     FailureKey, MainState, RedRun,
-    checks::{BranchState, CHECKS, NAMED, Passed, Verdict, name_of},
+    checks::{BranchState, CHECKS, Failed, NAMED, Passed, Verdict, ended, name_of},
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
         Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
@@ -74,6 +74,15 @@ pub struct Checked {
     pub unread: Option<String>,
 }
 
+/// How far back [`RepairForge::checks`] reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reach {
+    /// As far as it takes to see what is red.
+    Newest,
+    /// To the last commit that is ever looked at: a claim waits for a check.
+    Whole,
+}
+
 /// What [`enter`] asks of the forge, all about one repository.
 pub trait RepairForge: Send + Sync {
     /// `owner/name`.
@@ -82,8 +91,8 @@ pub trait RepairForge: Send + Sync {
     /// that is still there: those of each newest first.
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>>;
     /// The default branch by the checks of its newest commits that aren't among
-    /// [`Self::runs`]. `is_named`: a claim waits for one of them.
-    fn checks(&self, is_named: bool) -> RunFuture<'_, Checked>;
+    /// [`Self::runs`].
+    fn checks(&self, reach: Reach) -> RunFuture<'_, Checked>;
     /// The log of one check, `None` when it has none that can be read.
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>>;
     /// The jobs that failed in one attempt of a run.
@@ -167,6 +176,8 @@ pub struct Entered {
     pub run: Option<u64>,
     /// The commit whose checks decided it, or are red beside that run.
     pub commit: Option<String>,
+    /// Every commit with a red check, the newest first.
+    pub red_commits: Vec<String>,
     /// Every red run.
     pub reds: Vec<u64>,
     /// What couldn't be read: whether it is red isn't known.
@@ -186,6 +197,7 @@ impl Entered {
             entry,
             run: run.filter(|run| !is_checks(run)).map(|run| run.database_id),
             commit,
+            red_commits: Vec::new(),
             reds: Vec::new(),
             unread: None,
             claim,
@@ -198,11 +210,14 @@ impl Entered {
         if let Read::Red(reds) = read {
             for Red { red, .. } in reds {
                 if red.run.workflow_name == CHECKS {
-                    self.commit = Some(red.run.head_sha.clone());
+                    self.red_commits.push(red.run.head_sha.clone());
                 } else {
                     self.reds.push(red.run.database_id);
                 }
             }
+        }
+        if let Some(newest) = self.red_commits.first() {
+            self.commit = Some(newest.clone());
         }
         self.unread = unread;
         self
@@ -635,14 +650,23 @@ async fn read_main(
     }
     // Checks that can't be read say nothing, and nobody's work waits for them.
     let is_named = named.contains(CHECKS);
-    let checked = forge.checks(is_named).await;
+    let reach = if is_named {
+        Reach::Whole
+    } else {
+        Reach::Newest
+    };
+    let checked = forge.checks(reach).await;
     let Checked { state, unread } = checked.unwrap_or_else(|error| Checked {
         state: BranchState::Open(Vec::new()),
         unread: Some(error.detail),
     });
     match state {
         BranchState::Known(verdict) if !verdict.failed.is_empty() => {
-            reds.push(red_checks(forge, &verdict).await?);
+            // Each commit is a reading of its own: only those that have a repair
+            // say anything about it.
+            for failed in verdict.failed.chunk_by(|one, two| one.commit == two.commit) {
+                reds.push(red_checks(forge, failed).await?);
+            }
         }
         BranchState::Known(Verdict { passed, .. }) | BranchState::Open(passed) if is_named => {
             let proof = claim.and_then(|claim| proof(claim, &passed));
@@ -666,17 +690,12 @@ async fn read_main(
 }
 
 /// The checks of a commit as the one run that a claim keeps of a workflow.
-fn checks_run(verdict: &Verdict) -> WorkflowRun {
-    let conclusion = if verdict.failed.is_empty() {
-        "success"
-    } else {
-        "failure"
-    };
+fn checks_run(commit: &str, ended: u64, conclusion: &str) -> WorkflowRun {
     WorkflowRun {
-        database_id: verdict.ended,
+        database_id: ended,
         status: "completed".to_owned(),
         conclusion: Some(conclusion.to_owned()),
-        head_sha: verdict.commit.clone(),
+        head_sha: commit.to_owned(),
         event: "push".to_owned(),
         workflow_name: CHECKS.to_owned(),
         attempt: 1,
@@ -712,16 +731,17 @@ fn proof(claim: &Claim, passed: &[Passed]) -> Option<Verdict> {
 
 fn green_checks(verdict: &Verdict) -> Green {
     Green {
-        run: checks_run(verdict),
+        run: checks_run(&verdict.commit, verdict.ended, "success"),
         retried: false,
         beside: Vec::new(),
         failed_before: Vec::new(),
     }
 }
 
-async fn red_checks(forge: &dyn RepairForge, verdict: &Verdict) -> Result<Red, Failure> {
+/// The checks that `failed` at one commit.
+async fn red_checks(forge: &dyn RepairForge, failed: &[Failed]) -> Result<Red, Failure> {
     let mut log = String::new();
-    for check in &verdict.failed {
+    for Failed { check, .. } in failed {
         if is_readable(&check.name) {
             let text = forge.check_log(check).await?.unwrap_or_default();
             log.extend(
@@ -730,11 +750,13 @@ async fn red_checks(forge: &dyn RepairForge, verdict: &Verdict) -> Result<Red, F
             );
         }
     }
-    let names: Vec<_> = verdict.failed.iter().map(name_of).collect();
+    let names: Vec<_> = failed.iter().map(|own| name_of(&own.check)).collect();
+    let commit = failed.first().map_or("", |own| &own.commit);
+    let last = failed.iter().map(|own| ended(&own.check)).max();
     Ok(Red {
         red: RedRun {
-            run: checks_run(verdict),
-            first_red: verdict.commit.clone(),
+            run: checks_run(commit, last.unwrap_or(0), "failure"),
+            first_red: commit.to_owned(),
             last_green: None,
         },
         keys: Some(failure_keys(&names, &log)),

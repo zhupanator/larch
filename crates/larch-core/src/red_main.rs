@@ -76,7 +76,8 @@ impl FailureKey {
 }
 
 /// Untrusted `name` in one bounded line without secrets.
-fn shown(name: &str) -> String {
+#[must_use]
+pub fn shown(name: &str) -> String {
     let safe = redact(&sanitize_diagnostic_line(name))
         .text()
         .replace('`', "'");
@@ -248,7 +249,8 @@ fn final_result(run: &WorkflowRun) -> Option<bool> {
 /// A run that is under way, cancelled or skipped, or that has a conclusion
 /// GitHub adds later, says nothing. But if it was tried again, it counts as
 /// failed; the jobs of its earlier attempt tell whether it was.
-fn result(run: &WorkflowRun) -> Option<bool> {
+#[must_use]
+pub fn result(run: &WorkflowRun) -> Option<bool> {
     if run.head_sha.is_empty() {
         return None;
     }

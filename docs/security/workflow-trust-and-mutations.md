@@ -1106,7 +1106,8 @@ land their steps, so they may merge a repair too.
   would never write is refused, and nothing in it is run or merged without
   asking GitHub about the pull request, its head and the commits of a run.
 - The record is public in a public repository. It holds the names of the failed
-  workflows, jobs and tests, redacted and cut, numbers of runs, issues and pull requests,
+  workflows, jobs and tests, redacted and cut, and hashes in place of what another
+  project on GitLab calls its jobs, numbers of runs, issues and pull requests,
   commits, times, and a hash that stands for the owner's session. Which process
   that is stays in a private file in larch's state directory. The logs of a run
   come as one archive. They are read for the names alone, and what a job whose
@@ -1128,8 +1129,13 @@ land their steps, so they may merge a repair too.
   that may fail isn't red. One that is missing, runs, waits for a person, was
   skipped or cancelled, or failed on the forge's own machines says nothing. A
   workflow is asked for by itself where the newest 100 runs leave it out. The checks
-  of other providers count in the 3 newest commits, and in up to 10 for one that
-  failed there or that a claim waits for.
+  of other providers are read for the 3 newest commits, and for 10 when anything is
+  red, still runs or is what a claim waits for. All that is still red is repaired
+  together, also what has failed since an earlier one of these commits.
+- On GitLab the pipelines count that a push to the default branch started, those of
+  other providers, and up to 50 that these start, also in projects that the account
+  may read. A failed job counts no more once the branch's CI configuration, as
+  GitLab reads it, has no such job.
 - What can't be read is not taken for green: the answer names it in
   `RED_MAIN_UNREAD`, and the run goes on by what can be read.
 - A claim names each failed workflow, and the checks together. The log of a failed
@@ -1144,7 +1150,8 @@ land their steps, so they may merge a repair too.
   nothing out of the scan. For a false alarm it gives up, and asks the person in its
   own session.
 - After it is given up, the claim is free. `/implement-epic` tries twice in a session
-  and then leaves the branch to the person. Nothing waits for that.
+  and then leaves the branch to the person, in the later sessions of its loop too,
+  until a person starts or resumes the loop. Nothing waits for that.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.

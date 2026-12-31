@@ -544,6 +544,8 @@ fn start_two(
         super::moving::keep_up(site.epic, two.dir, pace, &locks)?;
         installation::keep(two.dir, site.epic, two.pin)?;
         let comments = comments(site.epic)?;
+        let by_person =
+            two.new_loop || given.is_some() || two.limit.is_some() || !taken.is_of_same_process();
         ledger::start_session(
             &SessionStart {
                 dir: two.dir,
@@ -564,6 +566,9 @@ fn start_two(
                     // The id of a start that fails after this is no session's.
                     if site.debugged {
                         super::debugging::note_session(two.dir, id)?;
+                    }
+                    if by_person {
+                        ledger::keep_person(two.dir, id)?;
                     }
                     // After every refusal of the start.
                     panel.bind(&locks.looping)

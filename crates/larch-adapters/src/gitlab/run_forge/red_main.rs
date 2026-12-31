@@ -19,7 +19,7 @@ use larch_core::{
     red_main::{
         checks,
         claim::{ClaimStore, ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
+        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
         land::{Checks, LandForge, Look, Merge},
     },
@@ -205,8 +205,8 @@ impl RepairForge for GitLabRepair<'_> {
         Box::pin(self.close(number, comment))
     }
 
-    fn checks(&self, is_named: bool) -> RunFuture<'_, Checked> {
-        Box::pin(self.merged_pipelines(is_named))
+    fn checks(&self, reach: Reach) -> RunFuture<'_, Checked> {
+        Box::pin(self.merged_pipelines(reach))
     }
 
     fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
@@ -370,6 +370,11 @@ mod tests {
         children: BTreeMap<u64, (&'static str, Value)>,
         /// What started the newest pipeline, if no push did.
         source: Option<&'static str>,
+        /// The commit of a pipeline that has another one's.
+        shas: BTreeMap<usize, usize>,
+        /// The branch's configuration, and what was asked for.
+        lint: Option<Value>,
+        asked: Vec<String>,
         issues: Vec<Value>,
     }
 
@@ -384,8 +389,13 @@ mod tests {
     }
 
     fn answer(project: &mut Project, request: &StubRequest) -> HttpResponse {
+        project.asked.push(request.path.clone());
         let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
-        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp");
+        let rest = rest.or_else(|| path.strip_prefix("/api/v4/projects/other%2Fplace"));
+        let rest = rest
+            .or_else(|| path.strip_prefix("/api/v4"))
+            .unwrap_or(path);
         let count = project.commits.len();
         let of = |number: usize| project.commits.get(count.checked_sub(number)?);
         let source = |number| match project.source {
@@ -396,7 +406,7 @@ mod tests {
         let pipeline = |number: usize| {
             let own = of(number).filter(|(status, _)| !status.is_empty());
             own.map(|(status, _)| {
-                json!({"id": number, "sha": sha(number), "ref": "main", "status": status,
+                json!({"id": number, "sha": sha(*project.shas.get(&number).unwrap_or(&number)), "ref": "main", "status": status,
                     "source": source(number), "tag": false, "finished_at": "2026-01-02T00:01:00Z"})
             })
         };
@@ -416,7 +426,22 @@ mod tests {
             }
             ["pipelines"] => {
                 assert!(query.contains("ref=main"), "{query}");
-                Some((1..=count).rev().filter_map(pipeline).collect())
+                let all = (1..=count).rev().filter_map(pipeline);
+                let is_asked = |own: &Value| {
+                    let source = own["source"].as_str().unwrap_or_default();
+                    query.contains(&format!("source={source}"))
+                };
+                Some(all.filter(is_asked).collect())
+            }
+            // The project 99, another one, which only some may see.
+            ["projects", "99"]
+                if !project
+                    .bridges
+                    .values()
+                    .any(|own| own.to_string().contains("starts-503")) =>
+            {
+                Some(json!({"id": 99, "path_with_namespace": "other/place",
+                    "default_branch": "main", "merge_method": "merge"}))
             }
             ["pipelines", id] if let Some((status, _)) = child(id) => {
                 Some(json!({"id": id.parse::<u64>().ok(), "sha": sha(1), "status": status}))
@@ -445,6 +470,7 @@ mod tests {
                 let answer = HttpResponseBuilder::new(200).body(trace);
                 return answer.build().expect("a trace");
             }
+            ["ci", "lint"] => project.lint.clone(),
             ["issues"] if is_post => {
                 let mut issue: Value = serde_json::from_slice(&request.body).expect("an issue");
                 issue["iid"] = json!(project.issues.len() + 1);
@@ -506,12 +532,12 @@ mod tests {
             entered.expect("an answer").entry
         };
         let failed = || async move {
-            let state = repair.checks(false).await.expect("a state").state;
+            let state = repair.checks(Reach::Newest).await.expect("a state").state;
             let BranchState::Known(verdict) = state else {
                 panic!("{state:?}")
             };
             let failed = verdict.failed.into_iter();
-            let names: Vec<_> = failed.map(|own| own.name).collect();
+            let names: Vec<_> = failed.map(|own| own.check.name).collect();
             (names, verdict.ended)
         };
         let push = |status, jobs| {
@@ -561,12 +587,15 @@ mod tests {
         let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
         let repair = GitLabRepair::new(&forge, "g/p", STORE);
         let look = || async {
-            let checked = repair.checks(false).await.expect("a state");
+            let checked = repair.checks(Reach::Newest).await.expect("a state");
             let failed = match checked.state {
                 BranchState::Known(verdict) => verdict.failed,
                 state => panic!("{state:?}"),
             };
-            let names = failed.iter().map(Check::label).collect::<Vec<_>>();
+            let names = failed
+                .iter()
+                .map(|own| own.check.label())
+                .collect::<Vec<_>>();
             (names, checked.unread)
         };
         let change = |change: &dyn Fn(&mut Project)| change(&mut project.lock().expect("project"));
@@ -578,7 +607,10 @@ mod tests {
         change(&|own| {
             own.commits = vec![("success", json!([job("test", "success", false)]))];
         });
+        change(&|own| own.asked.clear());
         assert_eq!(look().await, (vec![], None));
+        // What a look at a green branch costs, with one pipeline.
+        change(&|own| assert_eq!(own.asked.len(), 7, "{:#?}", own.asked));
         // Another provider's status, beside the pipeline's own job.
         change(&|own| {
             let status = |id, name, status, may_fail| {
@@ -628,6 +660,200 @@ mod tests {
         assert_eq!(look().await, (vec![], None));
         change(&|own| own.source = Some("push"));
         assert_eq!(look().await.0, ["ci/nightly"]);
+    }
+
+    /// Run `$body` with a project and its repair.
+    macro_rules! with_project {
+        (|$change:ident, $repair:ident, $project:ident| $body:expr) => {{
+            let project = Arc::new(Mutex::new(Project::default()));
+            let own = Arc::clone(&project);
+            let stub = IssueServiceStub::start_with_handler(move |request| {
+                answer(&mut own.lock().expect("project"), request)
+            })
+            .expect("GitLab stub");
+            let client = stub_client(stub.base_url()).await;
+            let stop = crate::runtime::Cancellation::new();
+            let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
+            let $repair = GitLabRepair::new(&forge, "g/p", STORE);
+            let $project = &project;
+            let $change =
+                |change: &dyn Fn(&mut Project)| change(&mut $project.lock().expect("project"));
+            $body
+        }};
+    }
+
+    /// What failed, and what is unread. `None` for a branch that is open.
+    async fn seen(repair: &GitLabRepair<'_>) -> (Option<Vec<String>>, Option<String>) {
+        let checked = repair.checks(Reach::Newest).await.expect("a state");
+        let failed = match checked.state {
+            BranchState::Known(verdict) => {
+                let failed = verdict.failed.iter();
+                Some(failed.map(|own| own.check.label()).collect())
+            }
+            _ => None,
+        };
+        (failed, checked.unread)
+    }
+
+    fn starts(name: &str, (child, home): (u64, u64), status: &str) -> Value {
+        json!({"id": 20 + child, "name": name, "stage": "ci", "status": "success",
+            "downstream_pipeline": {"id": child, "project_id": home, "status": status}})
+    }
+
+    fn one(name: &str, status: &str) -> Value {
+        json!([job(name, status, false)])
+    }
+
+    #[tokio::test]
+    async fn each_pipeline_of_a_commit_counts_by_its_place() {
+        with_project!(|change, repair, _project| {
+            let red = Some(vec!["ci/test".to_owned()]);
+            for (new, old, failed) in [
+                ("success", "failed", Some(vec![])),
+                ("failed", "success", red.clone()),
+                ("running", "failed", red.clone()),
+            ] {
+                change(&|own| {
+                    own.commits = vec![(new, one("test", new)), (old, one("test", old))];
+                    own.shas.insert(2, 1);
+                });
+                assert_eq!(seen(&repair).await, (failed, None), "{new} {old}");
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_failed_pipeline_that_an_older_good_one_started_is_seen() {
+        with_project!(|change, repair, _project| {
+            change(&|own| {
+                own.commits = vec![("success", one("test", "success")); 5];
+                let deploy = json!([starts("deploy", (501, 42), "failed")]);
+                own.bridges.insert(1, deploy);
+                own.children.insert(501, ("failed", one("ship", "failed")));
+            });
+            let red = vec!["deploy/ci/ship".to_owned()];
+            assert_eq!(seen(&repair).await, (Some(red), None));
+            // A newer one that did it again and passed.
+            change(&|own| {
+                let deploy = json!([starts("deploy", (502, 42), "success")]);
+                own.bridges.insert(4, deploy);
+                own.children
+                    .insert(502, ("success", one("ship", "success")));
+            });
+            assert_eq!(seen(&repair).await, (Some(vec![]), None));
+        });
+    }
+
+    #[tokio::test]
+    async fn pipelines_that_start_each_other_without_end_are_told() {
+        with_project!(|change, repair, _project| {
+            change(&|own| {
+                own.commits = vec![("success", one("test", "success"))];
+                // Two that start each other are read once each.
+                own.bridges
+                    .insert(1, json!([starts("one", (501, 42), "success")]));
+                own.bridges
+                    .insert(501, json!([starts("two", (502, 42), "failed")]));
+                own.bridges
+                    .insert(502, json!([starts("one", (501, 42), "success")]));
+                own.children.insert(501, ("success", json!([])));
+                own.children.insert(502, ("failed", one("deep", "failed")));
+            });
+            let deep = Some(vec!["one/two/ci/deep".to_owned()]);
+            assert_eq!(seen(&repair).await, (deep, None));
+            change(&|own| {
+                let all = (501..=560).map(|id| starts(&format!("n{id}"), (id, 42), "success"));
+                own.bridges = [(1, all.collect())].into();
+                let good = (501..=560).map(|id| (id, ("success", one("unit", "success"))));
+                own.children = good.collect();
+            });
+            let (failed, unread) = seen(&repair).await;
+            assert_eq!(failed, Some(vec![]));
+            assert!(unread.expect("unread").starts_with("only 50"));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_job_that_the_branch_has_no_more_is_not_red() {
+        with_project!(|change, repair, _project| {
+            change(&|own| {
+                own.commits = vec![
+                    ("success", one("test", "success")),
+                    ("failed", one("old: [a, b]", "failed")),
+                ];
+            });
+            let red = Some(vec!["ci/old:_[a,_b]".to_owned()]);
+            // Its configuration can't be read, or has the job still.
+            assert_eq!(seen(&repair).await, (red.clone(), None));
+            let jobs = |names: &[&str], valid: bool| {
+                let jobs = names
+                    .iter()
+                    .map(|name| json!({"name": name, "stage": "ci"}));
+                Some(json!({"valid": valid, "jobs": jobs.collect::<Vec<_>>()}))
+            };
+            for (lint, failed) in [
+                (jobs(&["test", "old"], true), red.clone()),
+                (jobs(&["test"], false), red.clone()),
+                (jobs(&[], true), red.clone()),
+                (jobs(&["test"], true), Some(vec![])),
+            ] {
+                change(&|own| own.lint.clone_from(&lint));
+                assert_eq!(seen(&repair).await, (failed, None), "{lint:?}");
+            }
+        });
+    }
+
+    /// Another project's jobs may be private, and the claim and the issue are not.
+    #[tokio::test]
+    async fn what_another_project_calls_its_jobs_is_told_to_nobody() {
+        static KEPT: Mutex<(Option<StoredClaim>, u64)> = Mutex::new((None, 0));
+        with_project!(|change, repair, project| {
+            let mut repair = repair;
+            repair.claims = ClaimStore {
+                read: |_| Ok(KEPT.lock().expect("record").0.clone()),
+                write: |_, before, after| {
+                    Ok(replace(&mut KEPT.lock().expect("record"), before, after))
+                },
+            };
+            let push = |status: &'static str, child: u64| {
+                change(&|own| {
+                    own.commits.insert(0, ("success", one("test", "success")));
+                    let number = own.commits.len() as u64;
+                    let bridge = json!([starts("deploy", (child, 99), status)]);
+                    own.bridges.insert(number, bridge);
+                    let nested = json!([starts("hush-bridge", (child + 1, 99), status)]);
+                    own.bridges.insert(child, nested);
+                    own.children
+                        .insert(child, (status, one("hush-job", status)));
+                    own.children
+                        .insert(child + 1, (status, one("hush-inner", status)));
+                });
+            };
+            push("failed", 501);
+            let token = short_hash("one");
+            let me = Me {
+                token: &token,
+                skill: Skill::ImplementEpic,
+                may_merge: true,
+                owner_gone: false,
+                incident: &token,
+                now: 1000,
+            };
+            let entered = enter(&repair, &me, &|_| false, &mut BTreeSet::new()).await;
+            assert_eq!(entered.expect("an answer").entry, Entry::Mine);
+            let claim = KEPT.lock().expect("record").0.clone().expect("a claim");
+            let issues = project.lock().expect("project").issues.clone();
+            assert_eq!(issues.len(), 1);
+            for text in [&claim.text, &issues[0].to_string()] {
+                assert!(text.contains("deploy/"), "{text}");
+                for hidden in ["hush", "other/place"] {
+                    assert!(!text.contains(hidden), "{text}");
+                }
+            }
+            // The same job of the next one still shows that it is over.
+            push("success", 601);
+            assert_eq!(seen(&repair).await, (Some(vec![]), None));
+        });
     }
 
     #[tokio::test]

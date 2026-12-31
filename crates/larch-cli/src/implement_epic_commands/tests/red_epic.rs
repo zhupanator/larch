@@ -22,7 +22,8 @@ mod red_epic_tests {
             checks::{judge, of_pipeline},
             claim::{Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             enter::{
-                ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
+                ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry,
+                enter,
             },
         },
     };
@@ -177,7 +178,7 @@ mod red_epic_tests {
             done(self.state(|own| own.runs.clone()))
         }
 
-        fn checks(&self, _: bool) -> RunFuture<'_, Checked> {
+        fn checks(&self, _: Reach) -> RunFuture<'_, Checked> {
             done(self.state(|own| Checked {
                 state: judge(&own.pipelines),
                 unread: None,

@@ -17,7 +17,7 @@ use larch_core::{
     red_main::{
         checks,
         claim::{ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
+        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
     },
     render_failed_job_log,
@@ -329,8 +329,8 @@ impl RepairForge for GitHubRepair<'_> {
         Box::pin(self.merged_runs())
     }
 
-    fn checks(&self, is_named: bool) -> RunFuture<'_, Checked> {
-        Box::pin(self.other_providers(is_named))
+    fn checks(&self, reach: Reach) -> RunFuture<'_, Checked> {
+        Box::pin(self.other_providers(reach))
     }
 
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
@@ -410,7 +410,9 @@ impl RepairForge for GitHubRepair<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeNow, FailedJob, GitHubRepair, PushRun, RepairForge as _, Retry, Seen};
+    use super::{
+        ChangeNow, FailedJob, GitHubRepair, PushRun, Reach, RepairForge as _, Retry, Seen,
+    };
     use crate::github::run_forge::{GitHubRunForge, tests::github_run_forge_tests::scripted};
     use larch_core::{implement_epic::forge::FailureKind, red_main::checks::BranchState};
     use serde_json::{Value, json};
@@ -474,7 +476,9 @@ mod tests {
             .map(|(at, commit)| {
                 let mut commit = commit.clone();
                 commit["oid"] = json!(format!("c{at}"));
-                commit["parents"] = json!({"nodes": [{"oid": format!("c{}", at + 1)}]});
+                if at + 1 < commits.len() {
+                    commit["parents"] = json!({"nodes": [{"oid": format!("c{}", at + 1)}]});
+                }
                 commit
             })
             .collect();
@@ -704,30 +708,55 @@ mod tests {
         }
     }
 
+    fn status(name: &str, state: &str) -> Value {
+        json!({"context": name, "state": state, "createdAt": PUSHED, "targetUrl": "u"})
+    }
+
+    fn suite(id: &str, app: &str, status: &str, conclusion: &Value) -> Value {
+        json!({"id": id, "status": status, "conclusion": conclusion, "app": {"slug": app}})
+    }
+
+    fn commit(statuses: &[Value], suites: &[Value]) -> Value {
+        json!({"status": {"contexts": statuses},
+            "checkSuites": {"totalCount": suites.len(), "nodes": suites}})
+    }
+
+    /// The checks of the suite `id`, each with its conclusion.
+    fn checks(id: &str, app: (u64, &str), rows: &[(&str, &str)]) -> Value {
+        let rows: Vec<_> = (rows.iter().zip(1..))
+            .map(|((name, conclusion), number)| {
+                let page = if name.starts_with("job") {
+                    "https://github.com/o/r/actions/runs/7/job/3"
+                } else {
+                    "https://github.com/o/r/runs/3"
+                };
+                json!({"databaseId": number, "name": name, "status": "COMPLETED",
+                    "conclusion": conclusion, "completedAt": PUSHED, "permalink": page})
+            })
+            .collect();
+        json!({"id": id, "app": {"databaseId": app.0, "slug": app.1},
+            "checkRuns": {"nodes": rows, "pageInfo": {"hasNextPage": false}}})
+    }
+
+    fn read_suites(suites: &[Value]) -> Answer {
+        let answer = json!({"data": {"nodes": suites}});
+        ("POST", "/graphql", 200, answer)
+    }
+
+    /// The names of what failed, `None` when the branch is open.
+    fn failed_of(state: &BranchState) -> Option<Vec<&str>> {
+        match state {
+            BranchState::Known(verdict) => {
+                let failed = verdict.failed.iter();
+                Some(failed.map(|own| own.check.name.as_str()).collect())
+            }
+            BranchState::Nothing => Some(vec![]),
+            BranchState::Open(_) => None,
+        }
+    }
+
     #[tokio::test]
     async fn a_check_of_another_provider_counts_required_or_not() {
-        let status = |name: &str, state: &str| json!({"context": name, "state": state, "createdAt": PUSHED, "targetUrl": "u"});
-        let suite = |id: &str, app: &str, status: &str, conclusion: Value| json!({"id": id, "status": status, "conclusion": conclusion, "app": {"slug": app}});
-        let commit = |statuses: &[Value], suites: &[Value]| {
-            json!({"status": {"contexts": statuses},
-                "checkSuites": {"totalCount": suites.len(), "nodes": suites}})
-        };
-        let checks = |id: &str, app: (u64, &str), rows: &[(&str, &str)]| {
-            let rows: Vec<_> = (rows.iter().zip(1..))
-                .map(|((name, conclusion), number)| {
-                    let page = if name.starts_with("job") {
-                        "https://github.com/o/r/actions/runs/7/job/3"
-                    } else {
-                        "https://github.com/o/r/runs/3"
-                    };
-                    json!({"databaseId": number, "name": name, "status": "COMPLETED",
-                        "conclusion": conclusion, "completedAt": PUSHED, "permalink": page})
-                })
-                .collect();
-            let suite = json!({"id": id, "app": {"databaseId": app.0, "slug": app.1},
-                "checkRuns": {"nodes": rows, "pageInfo": {"hasNextPage": false}}});
-            ("POST", "/graphql", 200, json!({"data": {"nodes": [suite]}}))
-        };
         let (kite, actions, bad) = ((77, "kite"), (15_368, "github-actions"), json!("FAILURE"));
         for (commits, more, failed) in [
             (
@@ -742,7 +771,7 @@ mod tests {
             (
                 vec![commit(
                     &[status("lint", "SUCCESS")],
-                    &[suite("a", "kite", "QUEUED", json!(null))],
+                    &[suite("a", "kite", "QUEUED", &json!(null))],
                 )],
                 vec![],
                 Some(vec![]),
@@ -753,8 +782,8 @@ mod tests {
                 None,
             ),
             (
-                vec![commit(&[], &[suite("a", "kite", "COMPLETED", bad.clone())])],
-                vec![checks("a", kite, &[("unit", "FAILURE")])],
+                vec![commit(&[], &[suite("a", "kite", "COMPLETED", &bad)])],
+                vec![read_suites(&[checks("a", kite, &[("unit", "FAILURE")])])],
                 Some(vec!["unit"]),
             ),
             // Its newest result is good.
@@ -770,46 +799,186 @@ mod tests {
             (
                 vec![commit(
                     &[],
-                    &[suite("b", "github-actions", "COMPLETED", bad.clone())],
+                    &[suite("b", "github-actions", "COMPLETED", &bad)],
                 )],
-                vec![checks("b", actions, &[("job", "FAILURE")])],
+                vec![read_suites(&[checks("b", actions, &[("job", "FAILURE")])])],
                 Some(vec![]),
             ),
             (
                 vec![commit(
                     &[],
-                    &[suite("b", "github-actions", "COMPLETED", bad)],
+                    &[suite("b", "github-actions", "COMPLETED", &bad)],
                 )],
-                vec![
-                    checks("b", actions, &[("job", "SUCCESS"), ("report", "FAILURE")]),
-                    checks("b", actions, &[("job", "SUCCESS"), ("report", "FAILURE")]),
-                ],
+                vec![read_suites(&[checks(
+                    "b",
+                    actions,
+                    &[("job", "SUCCESS"), ("report", "FAILURE")],
+                )])],
                 Some(vec!["report"]),
             ),
         ] {
             let mut answers = vec![branch(&[], &commits)];
             answers.extend(more);
-            let (checked, log) = ask!(answers, |own| own.checks(false));
+            let (checked, log) = ask!(answers, |own| own.checks(Reach::Newest));
             let checked = checked.unwrap_or_else(|error| panic!("{error:?}: {log:#?}"));
-            let found = match &checked.state {
-                BranchState::Known(verdict) => {
-                    let names = verdict.failed.iter().map(|check| check.name.as_str());
-                    Some(names.collect::<Vec<_>>())
-                }
-                BranchState::Nothing => Some(vec![]),
-                BranchState::Open(_) => None,
-            };
+            let found = failed_of(&checked.state);
             assert_eq!((found, checked.unread), (failed, None), "{log:#?}");
         }
         // What can't be read is said, and is never green.
-        let (checked, _) = ask!(vec![], |own| own.checks(false));
+        let (checked, _) = ask!(vec![], |own| own.checks(Reach::Newest));
         let checked = checked.expect("an answer");
         assert_eq!(checked.state, BranchState::Open(Vec::new()));
         assert!(checked.unread.expect("unread").contains("other providers"));
         let mut cut = commit(&[status("lint", "SUCCESS")], &[]);
         cut["checkSuites"]["totalCount"] = json!(300);
-        let (checked, _) = ask!(vec![branch(&[], &[cut])], |own| own.checks(false));
+        let (checked, _) = ask!(vec![branch(&[], &[cut])], |own| own.checks(Reach::Newest));
         assert!(checked.expect("an answer").unread.is_some());
+    }
+
+    /// An older failure that a commit in between ended is no failure, and only
+    /// the suites that weren't read yet are asked for.
+    #[tokio::test]
+    async fn a_red_look_reads_every_newer_result_too() {
+        let (kite, bad, good) = ((77, "kite"), json!("FAILURE"), json!("SUCCESS"));
+        let own = |id: &str, conclusion: &Value| {
+            commit(&[], &[suite(id, "kite", "COMPLETED", conclusion)])
+        };
+        let mut commits: Vec<Value> = (["n0", "n1", "n2", "n3"].iter())
+            .map(|id| own(id, &good))
+            .collect();
+        commits.push(own("old", &bad));
+        let first: Vec<_> = ["n0", "n1", "n2"]
+            .map(|id| checks(id, kite, &[("docs", "SUCCESS")]))
+            .into();
+        let old = checks("old", kite, &[("unit", "FAILURE")]);
+        for (between, failed) in [("SUCCESS", vec![]), ("CANCELLED", vec!["unit"])] {
+            let answers = vec![
+                branch(&[], &commits),
+                read_suites(&[first.clone(), vec![old.clone()]].concat()),
+                read_suites(&[checks("n3", kite, &[("unit", between)])]),
+            ];
+            let (checked, log) = ask!(answers, |own| own.checks(Reach::Newest));
+            let checked = checked.expect("an answer");
+            assert_eq!(failed_of(&checked.state), Some(failed), "{log:#?}");
+            assert_eq!(log.len(), 3, "{log:#?}");
+        }
+    }
+
+    /// Long branches that were merged can take up all the newest commits.
+    #[tokio::test]
+    async fn a_first_parent_that_the_newest_commits_leave_out_is_asked_for() {
+        let mut head = commit(&[], &[]);
+        head["oid"] = json!("head");
+        head["parents"] = json!({"nodes": [{"oid": "c0"}]});
+        let of_branch = json!({"data": {"repository": {"object": {"entries": []},
+            "defaultBranchRef": {"target": {"history": {"nodes": [head]}}}}}});
+        let red = commit(&[status("deploy", "FAILURE")], &[]);
+        let mut parent = red;
+        parent["oid"] = json!("c0");
+        let parent = json!({"data": {"repository": {"object": {"history": {"nodes": [parent]}}}}});
+        let first = ("POST", "/graphql", 200, of_branch);
+        let answers = vec![first.clone(), ("POST", "/graphql", 200, parent)];
+        let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+        let checked = checked.expect("an answer");
+        assert_eq!(
+            (failed_of(&checked.state), checked.unread),
+            (Some(vec!["deploy"]), None)
+        );
+        // It can't be read.
+        let (checked, _) = ask!(vec![first], |own| own.checks(Reach::Newest));
+        assert!(
+            checked
+                .expect("an answer")
+                .unread
+                .expect("unread")
+                .contains("c0")
+        );
+    }
+
+    /// One that follows another run is asked for by its file, and only a list
+    /// that ends before the newest merge leaves anything out.
+    #[tokio::test]
+    async fn a_following_workflow_that_the_newest_runs_leave_out_is_asked_for() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        let after = (".github/workflows/after.yml", "After");
+        let followed = |at: &str| {
+            with(
+                run(3, after, "workflow_run", "failure"),
+                &[("created_at", at)],
+            )
+        };
+        for (at, count, found_now, is_unread) in [
+            ("2026-12-01T10:10:04Z", 500, vec![3, 9], false),
+            // Of a pull request, and newer or older than the merge.
+            ("2026-12-01T12:00:00Z", 500, vec![9], true),
+            ("2026-12-01T12:00:00Z", 1, vec![9], false),
+            ("2026-12-01T09:00:00Z", 500, vec![9], false),
+        ] {
+            let answers = vec![
+                repo(),
+                branch(&[("ship.yml", ON_PUSH), ("after.yml", AFTER)], &[]),
+                (
+                    "GET",
+                    RUNS,
+                    200,
+                    runs(&[run(9, ship, "push", "success")], 1),
+                ),
+                ("GET", RUNS, 200, runs(&[], 0)),
+                ("GET", RUNS, 200, runs(&[], 500)),
+                (
+                    "GET",
+                    "/repos/o/r/actions/workflows/after.yml/runs",
+                    200,
+                    runs(&[followed(at)], count),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/actions/workflows/40",
+                    200,
+                    json!({"state": "active"}),
+                ),
+            ];
+            let ((names, checked), log) = ask!(answers, |own| async {
+                let runs = found(own.runs().await.expect("runs"));
+                let ids: Vec<_> = runs.into_iter().map(|own| own.1).collect();
+                (ids, own.checks(Reach::Newest).await.expect("an answer"))
+            });
+            assert_eq!(names, found_now, "{at} {count}: {log:#?}");
+            assert_eq!(checked.unread.is_some(), is_unread, "{at} {count}");
+        }
+    }
+
+    /// The claim is public, and holds what this gives as a name.
+    #[tokio::test]
+    async fn a_workflow_whose_name_holds_a_secret_is_told_by_its_number() {
+        let secret = format!("Ship ghp_{}", "a1B2".repeat(9));
+        let files = [
+            (".github/workflows/we@ird.yml@refs/heads/main", "Odd"),
+            (".github/workflows/ship.yml", secret.as_str()),
+        ];
+        let answers = vec![
+            repo(),
+            branch(&[("we@ird.yml", ON_PUSH), ("ship.yml", ON_PUSH)], &[]),
+            (
+                "GET",
+                RUNS,
+                200,
+                runs(
+                    &[
+                        run(9, files[0], "push", "success"),
+                        run(8, files[1], "push", "success"),
+                    ],
+                    2,
+                ),
+            ),
+            ("GET", RUNS, 200, runs(&[], 0)),
+        ];
+        let (runs, _) = ask!(answers, |own| own.runs());
+        let names = found(runs.expect("runs"));
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.iter().any(|own| own.0 == "Odd"), "{names:?}");
+        assert!(names.iter().any(|own| own.0.ends_with("#40")), "{names:?}");
+        assert!(names.iter().all(|own| !own.0.contains("a1B2")), "{names:?}");
     }
 
     #[tokio::test]

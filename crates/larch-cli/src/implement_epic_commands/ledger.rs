@@ -619,6 +619,25 @@ pub struct SessionStart<'a> {
     pub limit: Option<usize>,
 }
 
+/// The loop's file with the id of the last session that a person started or
+/// resumed it with.
+const BY_PERSON: &str = "by-person";
+
+/// Note that a person started or resumed the loop with the session `id`. Who comes
+/// back wants the repairs that were given up tried again.
+///
+/// # Errors
+/// A file error.
+pub fn keep_person(dir: &Path, id: &str) -> Result<(), String> {
+    larch_adapters::remove_file_if_present(&dir.join(super::red_main::LEFT))?;
+    write_atomic(&dir.join(BY_PERSON), id)
+}
+
+/// The session of [`BY_PERSON`], empty when the loop in `dir` has none.
+pub fn started_by_person(dir: &Path) -> String {
+    read(dir, BY_PERSON).trim().to_owned()
+}
+
 /// The session's number, id and loop id, issued under the write lock.
 struct Issued {
     session: u32,

@@ -1222,6 +1222,28 @@ impl<'a> GitLabRunForge<'a> {
             .map(|job| job_check(job, false, &origin, project.as_str()).label())
             .collect();
         let retries = listed_retries(labels.iter().map(String::as_str));
+        let mut checks = self.default_branch_jobs(project, pipeline, lenient).await?;
+        let bridges = self
+            .client
+            .pipeline_bridges(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        checks.extend(
+            bridges
+                .iter()
+                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
+        );
+        Ok((checks, retries))
+    }
+
+    /// The jobs of [`Self::default_branch_checks`].
+    async fn default_branch_jobs(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+        lenient: bool,
+    ) -> Result<Vec<Check>, Failure> {
+        let origin = self.origin();
         let jobs = self
             .client
             .pipeline_jobs(project, pipeline, false, self.cancellation)
@@ -1249,17 +1271,7 @@ impl<'a> GitLabRunForge<'a> {
             }
             checks.push(check);
         }
-        let bridges = self
-            .client
-            .pipeline_bridges(project, pipeline, self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?;
-        checks.extend(
-            bridges
-                .iter()
-                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
-        );
-        Ok((checks, retries))
+        Ok(checks)
     }
 
     /// A pipeline's jobs as checks, failures infrastructure-classified; and

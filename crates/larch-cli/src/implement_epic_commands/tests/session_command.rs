@@ -9,7 +9,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         names,
         recovering::recovering_tests::{Says, agent, first},
     };
-    use crate::implement_epic_commands::ledger::LEDGER;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
         binding::Pace,
@@ -177,6 +176,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 entry: Entry::Green,
                 run: None,
                 commit: None,
+                red_commits: Vec::new(),
                 reds: Vec::new(),
                 unread: None,
                 claim: None,
@@ -1542,8 +1542,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     /// A red landed commit whose branch somebody repairs has its report: the
     /// emergency issue, and no other is filed.
     #[test]
-    fn a_red_commit_under_repair_is_reported_by_its_emergency_issue() {
-        for (answer, has_issue) in [("claimed 90", true), ("claimed -", false)] {
+    fn a_red_commit_under_repair_is_told_with_the_emergency_issues() {
+        for (answer, issues) in [("claimed 90,91", Some(["90", "91"])), ("claimed -", None)] {
             let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
             let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
             host.row("a", |step| step.state = StepState::Done);
@@ -1553,32 +1553,31 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             ];
             let lines = host.call(&[]);
             assert_eq!(lines[0], "action judge a");
-            let run = host.dir();
-            let command = format!(
-                "command post-merge --run {run} --project {app} --commit {sha} --reported {app}#90"
+            // Which of them is of this commit's failure, the session reads.
+            let own = lines
+                .iter()
+                .find_map(|line| line.strip_prefix("emergency "));
+            let named = issues.map(|all| all.map(|issue| format!("{app}#{issue}")).join(","));
+            assert_eq!(own.map(str::to_owned), named, "{lines:?}");
+            assert!(
+                !lines.iter().any(|line| line.contains("--reported")),
+                "{lines:?}"
             );
-            assert_eq!(lines.contains(&command), has_issue, "{lines:?}");
         }
     }
 
     /// A later session of the loop finds the branch red: that holds nothing. One that a
-    /// person started does.
+    /// person started or resumed the loop with does.
     #[test]
     fn only_the_first_session_of_a_loop_repairs_before_its_steps() {
         for (is_first, then) in [(true, "start b.1"), (false, "start a.1")] {
             let (host, repair) = red();
-            if !is_first {
-                let ledger = host.looped.dir().join(LEDGER);
-                let text = fs::read_to_string(&ledger).expect("the ledger");
-                let mut lines: Vec<&str> = text.lines().collect();
-                let (_, key) = host.run.session();
-                let mut cells: Vec<&str> = lines[1].split('\t').collect();
-                assert_eq!(cells[1], key);
-                (cells[1], cells[5]) = ("an-earlier-one", "continue");
-                let before = cells.join("\t");
-                lines.insert(1, &before);
-                fs::write(&ledger, lines.join("\n") + "\n").expect("the ledger");
-            }
+            let id = if is_first {
+                host.run.session().1
+            } else {
+                "an-earlier-one".to_owned()
+            };
+            fs::write(host.looped.dir().join("by-person"), id).expect("the mark");
             assert_eq!(host.next(), "start @red-main.1");
             assert_eq!(host.started("@red-main.1", "id-r", &repair), then);
         }

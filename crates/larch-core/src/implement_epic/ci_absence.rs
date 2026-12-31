@@ -347,13 +347,19 @@ pub fn applies(text: &str, event: Event, subject: Subject<'_>) -> Applies {
 /// another run. A filter by path keeps it from some merges alone.
 #[must_use]
 pub fn after_merge(text: &str, branch: &str) -> bool {
+    after_run(text) || after_push(text, branch)
+}
+
+/// Whether a push to `branch` can start the workflow file `text`.
+#[must_use]
+pub fn after_push(text: &str, branch: &str) -> bool {
     let subject = Subject {
         target: branch,
         branch,
         activity: Activity::Unknown,
         files: &[],
     };
-    after_run(text) || applies(text, Event::Push, subject) != Applies::No
+    applies(text, Event::Push, subject) != Applies::No
 }
 
 /// Whether the workflow file `text` can start after the run of another one.

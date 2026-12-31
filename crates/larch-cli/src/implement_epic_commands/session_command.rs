@@ -1552,7 +1552,7 @@ impl Driver<'_> {
         if self.run.exists(RED_AT_START) {
             let first = self.run.read(RED_AT_START);
             red.retain(|project| first.lines().any(|own| own == project));
-        } else if !self.is_first()? {
+        } else if !self.is_first() {
             red.clear();
         }
         self.run.write(RED_AT_START, &red.join("\n"))?;
@@ -1560,15 +1560,9 @@ impl Driver<'_> {
     }
 
     /// Whether a person started or resumed the loop with this session.
-    fn is_first(&self) -> Result<bool, String> {
-        let Some(dir) = loop_of(self.run) else {
-            return Ok(true);
-        };
-        let (_, key) = self.run.session();
-        let rows = ledger(&dir)?;
-        let of_loop = rows.iter().find(|row| row.id == key);
-        let first = of_loop.and_then(|own| rows.iter().find(|row| row.loop_id == own.loop_id));
-        Ok(first.is_none_or(|first| first.id == key))
+    fn is_first(&self) -> bool {
+        let started = loop_of(self.run).map(|dir| super::ledger::started_by_person(&dir));
+        started.is_none_or(|id| id.is_empty() || id == self.run.session().1)
     }
 
     /// What the session does when `line` says that its own process isn't known.
@@ -2010,7 +2004,7 @@ impl Driver<'_> {
     fn post_merge(
         &self,
         step: &str,
-        (project, commit, known): (&str, &str, Option<&str>),
+        (project, commit, known): (&str, &str, Option<String>),
         state: &str,
         view: &mut View,
     ) -> Result<Checking, String> {
@@ -2048,12 +2042,9 @@ impl Driver<'_> {
         if state == "red" || fails {
             let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
             if state == "red"
-                && let Some(issue) = known
+                && let Some(issues) = known
             {
-                act.lines.push(format!(
-                    "command post-merge --run {} --project {project} --commit {commit} --reported {project}#{issue}",
-                    self.run_dir()
-                ));
+                act.lines.push(format!("emergency {issues}"));
             }
             // Once the session has looked at a failure, the check is made once more.
             let again =
@@ -2320,9 +2311,9 @@ fn chore_done(dir: &Path, operation: &Operation) -> Result<bool, String> {
     Ok(result.lines().any(|line| line == "BGJOB_RC=0"))
 }
 
-/// The first emergency issue of the red default branch of `project`, by the
-/// `lines` of `next`.
-fn emergency<'a>(lines: &'a [String], project: &str) -> Option<&'a str> {
+/// The emergency issues of the red default branch of `project`, by the `lines` of
+/// `next`. Which of them is about a commit's own failure is not known here.
+fn emergency(lines: &[String], project: &str) -> Option<String> {
     let mut rows = lines
         .iter()
         .filter_map(|line| line.strip_prefix("red-main "));
@@ -2332,8 +2323,11 @@ fn emergency<'a>(lines: &'a [String], project: &str) -> Option<&'a str> {
         }
         _ => None,
     })?;
-    let first = issues.split(',').next()?;
-    first.parse::<u64>().is_ok().then_some(first)
+    let issues = issues
+        .split(',')
+        .filter(|issue| issue.parse::<u64>().is_ok());
+    let issues: Vec<_> = issues.map(|issue| format!("{project}#{issue}")).collect();
+    (!issues.is_empty()).then(|| issues.join(","))
 }
 
 /// The one wait for everything under way.

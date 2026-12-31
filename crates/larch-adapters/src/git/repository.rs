@@ -412,6 +412,21 @@ impl GixRepository {
             .map_err(|_| error(RepositoryErrorKind::MissingObject))
     }
 
+    /// Return the mode and the object of `path` at a commit, `None` where
+    /// nothing is. Whatever a clone's settings are, two of them say the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, or tree-read failure.
+    pub fn entry_at_commit(
+        &self,
+        commit: &ObjectId,
+        path: &GitPath,
+    ) -> Result<Option<(GitMode, ObjectId)>, RepositoryError> {
+        let entry = tree_entry(&self.local()?, commit, path)?;
+        Ok(entry.map(|(mode, id)| (GitMode::new(mode.value().into()), object_id(id.as_ref()))))
+    }
+
     /// Return local status for a compatibility command without interpreting diff text.
     ///
     /// This deliberately retains configured filters in the gix traversal: these

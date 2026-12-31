@@ -26,7 +26,10 @@ Issue #9202 adds two closed families for `implement-epic lift-carry`:
 merge-tree --write-tree --name-only --no-messages -z` of two validated
 revisions). `lift-carry` runs both in a bare clone it made, with system and
 user configuration off. The records of what an epic landed (#9561) run
-`MergeTreeRequest` in the same kind of clone.
+`MergeTreeRequest` in the same kind of clone. The snapshot of an epic (#9562)
+keeps whole clones: it runs `CloneRequest`, `CheckoutRequest` to a commit and
+`ExactDiffRequest`, with the user's configuration as `clone` does. No request
+family is new.
 
 Issue #9190 adds the `shared` option to `CloneRequest` for `implement-epic
 checks same`'s replay. It emits only the fixed `--shared --no-checkout`
@@ -85,6 +88,7 @@ crates/larch-cli/src/checks_run_commands/subject.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/evidence_gate.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/fixing.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/lift_carry.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/merge_target.rs	gix-read	#7671	typed-read
@@ -161,6 +165,7 @@ crates/larch-cli/src/repo_size_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/research_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_engine_commands/checks.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/review_engine_commands/child_rounds.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_and_fix_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/review_engine_commands/repair_check.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/review_engine_commands/searching.rs	gix-read	#7671	typed-read

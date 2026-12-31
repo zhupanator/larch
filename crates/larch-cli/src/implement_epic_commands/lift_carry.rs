@@ -31,7 +31,7 @@ use larch_adapters::{
     unified_blob_diff,
 };
 use larch_core::{
-    RepositoryRead as _, Revision,
+    RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
         forge::RunForge,
         identity::{ObjectSource, Target, head_ref},
@@ -143,7 +143,8 @@ fn runs_dir() -> PathBuf {
 /// A bare clone of the target project, with the PR's head at
 /// `refs/larch/head` and an open PR's target branch at `refs/larch/target`.
 pub(super) struct Bare {
-    _scratch: tempfile::TempDir,
+    /// Deleted with it; none for the repository of a clone that stays.
+    _scratch: Option<tempfile::TempDir>,
     _lender: Option<Lender>,
     dir: PathBuf,
     git: rows::Git,
@@ -202,7 +203,7 @@ impl Bare {
         // configuration for its transport and credentials alone, so it
         // reaches a private project.
         let bare = Self {
-            _scratch: scratch,
+            _scratch: Some(scratch),
             _lender: lender,
             remote: clone::Git::in_bare(&dir),
             dir,
@@ -211,6 +212,62 @@ impl Bare {
         bare.fetch_ref(&target.head_ref, "refs/larch/head")?;
         if let Target::Branch(branch) = &target.target {
             bare.fetch_ref(&format!("refs/heads/{branch}"), "refs/larch/target")?;
+        }
+        Ok(bare)
+    }
+
+    /// The repository of the clone of `url`, of `project`, at `dir`, which has
+    /// `head` checked out on no branch: the one that is there while it is so and
+    /// nothing in it was changed, else a new one.
+    ///
+    /// # Errors
+    /// Why there is no such clone.
+    pub(super) fn checked_out(
+        (url, project): (Result<&str, &str>, &str),
+        dir: &Path,
+        head: &str,
+    ) -> Result<Self, String> {
+        let git = rows::Git::new()?;
+        let kept = is_as_made(dir, head);
+        if !kept {
+            let url = url?;
+            if dir.exists() {
+                fs::remove_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            }
+            let (beneath, name) = dir
+                .parent()
+                .zip(dir.file_name().and_then(|name| name.to_str()))
+                .ok_or_else(|| format!("{} is no place for a clone", dir.display()))?;
+            fs::create_dir_all(beneath)
+                .map_err(|error| format!("{}: {error}", beneath.display()))?;
+            let lender = Lender::find(&runs_dir(), url);
+            let lent = lender.as_ref().map(Lender::repository);
+            let make = |lent| {
+                let made = clone::Git::new(beneath);
+                git.runtime
+                    .block_on(async { made.clone_into(url, name, project, lent).await })
+            };
+            // The other clone may have been repacked or deleted meanwhile.
+            if lent.is_none() || make(lent).is_err() {
+                let _ = fs::remove_dir_all(dir);
+                make(None)?;
+            }
+            git.set_config(dir, "core.hooksPath", "/dev/null")
+                .map_err(|error| format!("the clone's {error}"))?;
+        }
+        let repository = dir.join(".git");
+        let bare = Self {
+            _scratch: None,
+            _lender: None,
+            remote: clone::Git::in_bare(&repository),
+            dir: repository,
+            git,
+        };
+        if !kept {
+            bare.read(head)
+                .ok_or_else(|| format!("the commit {head} can't be read"))?;
+            let tree = clone::Git::new(dir);
+            bare.git.runtime.block_on(tree.detach(head))?;
         }
         Ok(bare)
     }
@@ -262,6 +319,22 @@ impl Bare {
             resolve()
         })
     }
+}
+
+/// Whether the clone at `dir` has `head` checked out, whole and unchanged.
+fn is_as_made(dir: &Path, head: &str) -> bool {
+    let Ok(repository) = GixRepository::open(dir) else {
+        return false;
+    };
+    let at = repository.resolve_revision(&Revision::new("HEAD"));
+    let status = || repository.local_status(&StatusOptions::default());
+    at.is_ok_and(|at| at.to_hex() == head)
+        && status().is_ok_and(|status| {
+            status.tree_to_index.entries().is_empty()
+                && status.index_to_worktree.entries().is_empty()
+                && status.unmerged.is_empty()
+                && status.untracked.is_empty()
+        })
 }
 
 /// Exit code and stdout of a call whose nonzero exit can be an answer.

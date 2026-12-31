@@ -851,6 +851,30 @@ nowhere else, it saves the whole clone in the private run directory as
 The owner is `crates/larch-cli/src/implement_epic_commands/leftover.rs`. How a
 clone is judged and saved is in [Clones](../implement-epic.md#clones).
 
+## The snapshot of an epic
+
+`epic-snapshot` and `epic-map` keep what a review of a whole epic reads in the
+folder `epic-review` of the loop, under the run's scratch root (#9562): clones of
+each project, patches, and the texts of the epic, its children and the issues that
+they name. A private project's code and text are there beside those of a project
+that others can read.
+
+- **Where it may go.** To the reviewers of this epic, on this machine, and nowhere
+  else. No command posts, uploads or carries any of it. The epic's description
+  holds the records of [what landed](../implement-epic.md#what-landed) and nothing
+  of the snapshot.
+- **What is printed.** References of issues and PRs, ids of criteria, titles of
+  areas and the reasons why something couldn't be read, to the operator's session.
+  No text of an issue, a PR or a file.
+- **Whose instructions it holds.** None. The texts are other people's, and a
+  reviewer reads them as material.
+- **How long it stays.** Like the rest of the loop's folder, until the scratch root
+  is cleared.
+
+The owner is `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs`. The
+contract is in
+[The epic's snapshot and map](../implement-epic.md#the-epics-snapshot-and-map).
+
 ## `/implement-epic` round files
 
 Only a step's public round files are posted on its PR (#9786): findings,
@@ -871,6 +895,34 @@ mark may be a key that no redaction can be proved to take out. The refusal names
 the line and quotes nothing of it. A reviewer's or judge's answer with the mark
 is refused before any of it is kept, printed or given to another agent, and one
 that an older larch kept is set aside in the step directory (#10119).
+
+## Findings of an epic's final review
+
+Protocol 3 (#9565, inactive until #9577) posts what a round of an epic's final
+review found in each project where the epic landed, on an issue or PR of that
+project. The owner of the posts is
+`crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
+records are made is in [Protocol 3's
+discussion](../implement-epic.md#protocol-3s-discussion).
+
+A project's record holds nothing of another project of the epic. Where there
+are several, no settled text is copied: the driver words each finding anew for
+each project, and a text that names another project or a file of its tree is
+refused. That check reads names. Whether the words give away more is left to the
+driver, whom the brief forbids it. A record names the epic, the project's own
+branches and commits, and names of defects such as `C1-R1-B002`, which say
+nothing by themselves.
+
+A finding that is about security, or may be, is posted without any text of it,
+in a private project too. The wide test errs on that side: one word of the
+finding, of its claims, of what a negotiator said or of the words for any project
+is enough, or that the security specialist raised it. The decision is one for the
+defect: it holds in every project, and each time the defect comes back.
+The text stays in the review's directory on the machine of the run.
+
+Everything else goes through the shared redaction, and a text with a private
+key's BEGIN mark is refused. Only the run's own account counts when a record is
+read, and a posted record is never changed.
 
 ## The list of a red CI run
 

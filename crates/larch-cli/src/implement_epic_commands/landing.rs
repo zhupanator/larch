@@ -964,6 +964,8 @@ struct Lander<'a> {
     pre: Before,
     /// The `approvals` lines of the lifts made, printed before the heads.
     approvals: Vec<String>,
+    /// The head that each PR handled before ended at.
+    ended: BTreeMap<String, String>,
     halt: &'a Halt,
 }
 
@@ -994,6 +996,29 @@ fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
         |now| scheduler::unmet(&table, now),
     );
     Ok(why.map(Landing::Blocked))
+}
+
+/// Where a step lands by its review's evidence, whether its PRs' targets still
+/// hold what the review read them on: a target can be reset without a change of
+/// its name or of a head. `step` has the PRs that this landing was given, which its
+/// row can lack. `Some` ends the pass before the merge of `pr`.
+async fn target_stands(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    pr: &str,
+) -> Result<Option<Next>, String> {
+    if !reviewing::by_evidence(run, step)? {
+        return Ok(None);
+    }
+    Ok(
+        match super::evidence_gate::target_lost(forge, run, step).await {
+            Ok(lost) => lost.map(|(head, why)| {
+                Next::Done(Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}"))))
+            }),
+            Err(why) => Some(unread_again(pr, &why)),
+        },
+    )
 }
 
 /// Whether `change` is still the one a merge was decided for: open, marked
@@ -1046,6 +1071,9 @@ fn merge_call_failed(failure: &Failure) -> Landing {
 
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
+/// What begins the reason of a landing that the `reviewed` gate blocked, before
+/// the head and why.
+const NO_REVIEW: &str = "no review of ";
 
 /// Whether a landing's `last` line says that a read which failed ended it,
 /// with nothing sent and no approval lifted.
@@ -1277,6 +1305,9 @@ impl Lander<'_> {
         if let Some(end) = self.regate_reformat().await {
             return Ok(Some(Next::Done(Some(end))));
         }
+        if let Some(next) = target_stands(self.forge, self.run, &self.step, &attempt.pr).await? {
+            return Ok(Some(next));
+        }
         Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
     }
 
@@ -1336,7 +1367,7 @@ impl Lander<'_> {
     }
 
     async fn adopt(&mut self, attempt: &mut Attempt, head: String) -> Result<Next, String> {
-        if let Some(end) = self.judge(attempt, &head).await {
+        if let Some(end) = self.judge_open(attempt, &head).await {
             return Ok(Next::Done(Some(end)));
         }
         attempt.expected = head;
@@ -1439,7 +1470,7 @@ impl Lander<'_> {
             if self.queue_waited(start) {
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
-                    status: "failed".to_owned(),
+                    status: "timeout".to_owned(),
                     url: change.url,
                 })));
             }
@@ -1767,6 +1798,44 @@ impl Lander<'_> {
         }
     }
 
+    /// Judge a head that an open PR moved to. Where a step lands by its review's
+    /// evidence, that decides once more: it names what nothing accounts for, and
+    /// the proof of a head that makes the same change goes on record. `Some` ends
+    /// the landing.
+    async fn judge_open(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
+        match reviewing::by_evidence(self.run, &self.step) {
+            Ok(false) => self.judge(attempt, head).await,
+            Ok(true) => {
+                let step = self.at_heads(Some((&attempt.pr, head)));
+                reviewed_gate(self.forge, self.run, &step).await
+            }
+            Err(why) => Some(Landing::Blocked(why)),
+        }
+    }
+
+    /// The step with each PR handled before at the head it ended at, and the PR
+    /// `now` at its head.
+    fn at_heads(&self, now: Option<(&str, &str)>) -> Step {
+        let mut step = self.step.clone();
+        for (pr, at) in self.step.mr.iter().zip(&mut step.head) {
+            let now = now.filter(|(of, _)| of == pr).map(|(_, head)| head);
+            if let Some(head) = now.or_else(|| self.ended.get(pr).map(String::as_str)) {
+                head.clone_into(at);
+            }
+        }
+        step
+    }
+
+    /// Put on record what landed, where a step lands by its review's evidence:
+    /// the heads that merged, whoever merged them and whenever. `Some` when that
+    /// can't be proven, and then the landing is no success.
+    async fn keep_landed(&self) -> Result<Option<Landing>, String> {
+        let step = self.at_heads(None);
+        proven_landed(self.forge, self.run, &step)
+            .await
+            .map(|why| why.map(Landing::Blocked))
+    }
+
     /// Bring a protocol-2 change's base up (rule 11) where the forge insists
     /// on it: GitHub's update as today; on GitLab the typed rebase, falling
     /// back to merging the target in, and the merge-in at once for kept
@@ -1994,7 +2063,7 @@ impl Lander<'_> {
     async fn lift_stands(
         forge: &dyn RunForge,
         run: &Run,
-        row: &Step,
+        (step, row): (&Step, &Step),
         (pr, head, target, waived, absence): LiftFacts<'_>,
     ) -> Result<Option<Next>, String> {
         let stands: Result<bool, String> = async {
@@ -2022,6 +2091,9 @@ impl Lander<'_> {
             Ok(true) => {}
             Ok(false) => return Ok(Some(Next::Again)),
             Err(why) => return Ok(Some(unread_again(pr, &why))),
+        }
+        if let Some(next) = target_stands(forge, run, step, pr).await? {
+            return Ok(Some(next));
         }
         Ok(held(run, row)?.map(|end| Next::Done(Some(end))))
     }
@@ -2058,7 +2130,7 @@ impl Lander<'_> {
             &waived,
             absence.as_ref(),
         );
-        if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+        if let Some(next) = Self::lift_stands(forge, run, (&self.step, row), facts).await? {
             return Ok(next);
         }
         self.sending(attempt, false)?;
@@ -2076,7 +2148,7 @@ impl Lander<'_> {
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
             > {
                 Box::pin(async move {
-                    if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+                    if let Some(next) = Self::lift_stands(forge, run, (step, row), facts).await? {
                         let why = match &next {
                             Next::Done(Some(Landing::Blocked(why))) => why.clone(),
                             _ => "the PR or its target changed".to_owned(),
@@ -2338,8 +2410,13 @@ impl Lander<'_> {
     /// Adopt a head the landing didn't expect: as rule 11 judges it.
     /// `Some` ends the landing.
     async fn unexpected(&self, attempt: &mut Attempt, change: &ChangeRequest) -> Option<Landing> {
-        if let Some(end) = self.judge(attempt, &change.head).await {
-            return Some(end);
+        let end = if change.state == ChangeState::Open {
+            self.judge_open(attempt, &change.head).await
+        } else {
+            self.judge(attempt, &change.head).await
+        };
+        if end.is_some() {
+            return end;
         }
         attempt.expected.clone_from(&change.head);
         None
@@ -2385,7 +2462,12 @@ impl Lander<'_> {
             return Ok(Some(end));
         }
         if attempt.target.as_ref() != Some(&change.base) {
-            if let Some(end) = reviewed_gate(self.forge, self.run, &self.step).await {
+            let step = if reviewing::by_evidence(self.run, &self.step)? {
+                self.at_heads(Some((&attempt.pr, &attempt.expected)))
+            } else {
+                self.step.clone()
+            };
+            if let Some(end) = reviewed_gate(self.forge, self.run, &step).await {
                 return Ok(Some(end));
             }
             attempt.target = Some(change.base.clone());
@@ -2660,13 +2742,38 @@ pub(super) async fn open_project(forge: &dyn RunForge, prs: &[String]) -> Result
 /// when reviewed, else the landing's `blocked` outcome. A gate that cannot
 /// read is `blocked its review unread: <why>`.
 pub(super) async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<Landing> {
-    match super::reviewing::gate(forge, run, step, &step.mr, &step.head, true).await {
+    match reviewing::gate(forge, run, step, &step.mr, &step.head, true).await {
         Ok(Verdict::Reviewed(_)) => None,
         Ok(Verdict::Blocked { head, why }) => {
-            Some(Landing::Blocked(format!("no review of {head}: {why}")))
+            Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}")))
         }
         Err(why) => Some(Landing::Blocked(format!("{REVIEW_UNREAD}{why}"))),
     }
+}
+
+/// Judge once more what merged, at the heads of `step`, so that the evidence kept
+/// names them. `Some` says what isn't proven. A step of another protocol has no
+/// such evidence, nor has a merge at a head that the operator settled.
+///
+/// # Errors
+/// A protocol that can't be read.
+pub(super) async fn proven_landed(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Option<String>, String> {
+    let mut heads = step.mr.iter().zip(&step.head);
+    if !reviewing::by_evidence(run, step)?
+        || heads.any(|(pr, head)| elsewhere::settled(&step.note, pr, head))
+    {
+        return Ok(None);
+    }
+    Ok(match reviewed_gate(forge, run, step).await {
+        Some(Landing::Blocked(why)) => {
+            Some(format!("it merged, and what landed isn't proven: {why}"))
+        }
+        _ => None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // the landing's context and its request
@@ -2769,6 +2876,7 @@ async fn land_held(
         lifts: may_lift(step.kind),
         pre,
         approvals: Vec::new(),
+        ended: BTreeMap::new(),
         halt,
     };
     // Only the project whose lock is held is recovered: a migrated step's
@@ -2807,6 +2915,7 @@ async fn land_held(
             Err(error) => return Err(error.to_string()),
         };
         let end = lander.land_one(&mut attempt).await?;
+        lander.ended.insert(pr.clone(), attempt.expected.clone());
         merged_any |= before != Some(ChangeState::Merged) && attempt.merge_commit.is_some();
         heads.push(format!(
             "head {pr} {} {}",
@@ -2814,6 +2923,9 @@ async fn land_held(
             attempt.merge_commit.as_deref().unwrap_or("-")
         ));
         outcome = end;
+    }
+    if outcome.is_none() {
+        outcome = lander.keep_landed().await?;
     }
     let logged = protocol::logs_conflicts(table.protocol);
     if let (true, Some(Landing::Conflict { pr, why })) = (logged, &outcome) {
@@ -3020,6 +3132,7 @@ fn landing_op(
     landing: &Landing,
     effects: &LandingEffects,
     unstarted: Option<&str>,
+    protocol: u8,
 ) -> Option<Op> {
     match &landing {
         Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
@@ -3033,6 +3146,13 @@ fn landing_op(
                 step.note =
                     larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
             }
+            Some(Op::Review)
+        }
+        Landing::Blocked(why)
+            if step.kind == StepKind::Issue
+                && why.starts_with(NO_REVIEW)
+                && protocol::lands_by_evidence(protocol) =>
+        {
             Some(Op::Review)
         }
         // A review owner once for each head, target and evidence, whose
@@ -3063,7 +3183,7 @@ pub async fn record_landing_checked(
     let last = last_line(checked.output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
     let (name, output) = (checked.step.name.as_str(), checked.output);
-    run.protocol()?;
+    let protocol = run.protocol()?;
     // The approval row is written after the heads.
     if matches!(landing, Landing::ReviewRequired { .. })
         || matches!(&landing, Landing::Blocked(why) if Elsewhere::blocked(why, "").is_some())
@@ -3077,7 +3197,7 @@ pub async fn record_landing_checked(
     write_heads(step, &effects.heads)?;
     let elsewhere = note_landing(step, &landing, output);
     let unstarted = unstarted(output);
-    let op = landing_op(step, &landing, &effects, unstarted.as_deref());
+    let op = landing_op(step, &landing, &effects, unstarted.as_deref(), protocol);
     let effect = match &op {
         Some(op) => apply(&mut table, &mut lists, name, op)?,
         None => Effect::default(),
@@ -3104,9 +3224,18 @@ pub async fn record_landing_checked(
         })?;
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
-        if protocol::keeps_owner(run.protocol()?) {
+        if protocol::keeps_owner(protocol) {
+            super::evidence_gate::keep_red(&run.step_dir(name)?, round, output, &text)?;
             owe_repair(run, name, round, &landing, tested)?;
         }
+    }
+    if let Landing::Blocked(why) = &landing
+        && let Some((head, why)) =
+            (why.strip_prefix(NO_REVIEW)).and_then(|rest| rest.split_once(": "))
+        && op.is_some()
+    {
+        let own = table.get(name).ok_or("no such step")?;
+        reviewing::owe_block(run, own, head, why)?;
     }
     let question = match &landing {
         Landing::Blocked(why) if unstarted.is_some() && effects.asked => {

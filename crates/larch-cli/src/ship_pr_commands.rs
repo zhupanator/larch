@@ -37,8 +37,8 @@ use crate::{
     github_repository_resolution::{remote_slug, repository_ref},
     github_service::with_github_service,
     implement_child_seam::{
-        delegate_larch_with_environment, delegate_larch_with_options, delegate_merge_wait,
-        verify_merge_wait,
+        delegate_larch_watched, delegate_larch_with_environment, delegate_larch_with_options,
+        delegate_merge_wait, verify_merge_wait,
     },
     implement_preflight_commands::{GovernanceGateOutcome, parse_governance_gate_output},
     implement_scope_disposition_commands::{ship_pr_disposition, validate_ship_disposition},
@@ -90,7 +90,8 @@ const OPTIONS: &[&str] = &[
 ];
 const DEFAULT_TEST_PLAN: &str = "- [ ] `make rust-check`\n- [ ] `make test-harnesses`\n";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
-const CI_WAIT_SECONDS: u64 = 1_800;
+/// As long as `/implement-epic` waits.
+const CI_WAIT_SECONDS: u64 = 7_200;
 /// What `ci wait` may take after that for a last look and the logs of many failed jobs.
 const CI_LOGS_SECONDS: u64 = 3_600;
 const MERGE_WAIT_SECONDS: u64 = 7_500;
@@ -767,7 +768,7 @@ fn wait_for_ci(
         "--fix-attempts".into(), fix_attempts.to_string().into(), "--timeout".into(), CI_WAIT_SECONDS.to_string().into(),
         "--failures-file".into(), context.tmpdir.join(CI_FAILURES).into(),
     ];
-    let output = delegate_larch_with_options(
+    let output = delegate_larch_watched(
         &arguments,
         &[early_tmpdir_environment(context)],
         Duration::from_secs(CI_WAIT_SECONDS + CI_LOGS_SECONDS),

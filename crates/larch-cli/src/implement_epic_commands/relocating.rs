@@ -18,7 +18,7 @@ use super::{
     granting, installation,
     landing::MERGE_SENT,
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
-    locks,
+    lifting, locks,
     migrating::write_body,
     moving, posting, real_path, recording, recovering, unfinished, write_atomic,
 };
@@ -109,6 +109,19 @@ fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
         || Ok(Vec::new()),
         |text| Relocation::parse_all(&text).map_err(|why| format!("{}: {why}", dir.display())),
     )
+}
+
+/// The changes of name of a repository of `run`'s loop, in their order: from which
+/// name to which.
+///
+/// # Errors
+/// The loop's record of them can't be read.
+pub fn moves(run: &Run) -> Result<Vec<(String, String)>, String> {
+    let Some(dir) = lifting::loop_dir(run) else {
+        return Ok(Vec::new());
+    };
+    let all = relocations(&dir)?.into_iter().filter(|one| one.done);
+    Ok(all.map(|one| (one.from, one.to)).collect())
 }
 
 /// Refuse the loop in `dir` while its last `loop-relocate` is not done.

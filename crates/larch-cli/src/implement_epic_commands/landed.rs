@@ -11,6 +11,7 @@ use super::{
     ImplementEpicCommand, Outcome, Run, RunArgs, StepOnlyArgs, Verb, allowance,
     attempts::newest_landing,
     binding::with_forge,
+    epic_snapshot,
     lift_carry::{Bare, BareGit},
     merge_target::logged_heads,
     programs, progress,
@@ -18,6 +19,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     blocks::DurableState,
+    epic_snapshot::{Change, Gathered, carried_by},
     forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
     identity::{ObjectSource, Target, head_ref},
     landed::{self, Landed, Landing, Merged, Sure},
@@ -29,6 +31,9 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// The run's copy of the record, in the state block's own tables.
 const LANDED: &str = "landed";
+
+/// Where a throwaway clone has the ref that it was made for.
+const TIP: &str = "refs/larch/head";
 
 /// How often a target that doesn't show a merge yet is fetched again.
 const LATE_READS: u32 = 3;
@@ -237,13 +242,53 @@ pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
             .collect();
         let (_, failed) = add(&mut landed, &mut places, &works);
         run.write(LANDED, &landed.render())?;
-        Ok(failed
-            .iter()
-            .map(|(pr, why)| owes(pr, why))
-            .collect::<Vec<_>>())
+        let lines: Vec<String> = failed.iter().map(|(pr, why)| owes(pr, why)).collect();
+        Ok((lines, brought(&landed, &table, &mut places, &works)))
     })?;
-    lines.extend(recorded);
+    let (owing, brought) = recorded;
+    lines.extend(owing);
+    // The landing is on record by now, so nothing here fails it.
+    match brought {
+        Ok(brought) if brought.changes.is_empty() => {}
+        Ok(brought) => match epic_snapshot::grow(forge, run, brought).await {
+            Ok(unread) => lines.extend(unread),
+            Err(why) => lines.push(format!("grown unrecorded: {why}")),
+        },
+        Err(why) => lines.push(format!("grown unrecorded: {why}")),
+    }
     Ok(lines)
+}
+
+/// The changes that `works` brought, and what their steps carry on, of those that
+/// `landed` has.
+///
+/// # Errors
+/// One that can't be read.
+fn brought(
+    landed: &Landed,
+    table: &StateTable,
+    places: &mut Places,
+    works: &[&Work],
+) -> Result<Gathered, String> {
+    let mut all = Gathered::default();
+    for work in works {
+        let Some(landing) = landed.get(&work.merged.pr) else {
+            continue;
+        };
+        let child = epic_snapshot::child_of(table, &landing.step);
+        let (of, text) = ((landed, landing), &work.merged.text);
+        let change = if work.unknown.is_none() {
+            let bare = places.of(work)?;
+            let tip = bare.read(TIP).ok_or("the target can't be read")?;
+            Change::of(&BareGit::open(bare)?, of, &child, text, &tip)
+        } else {
+            Change::with(of, &child, text, &[])
+        };
+        all.changes
+            .push(change.map_err(|why| format!("{}: {why}", landing.pr))?);
+        all.carried.extend(carried_by(landing)?);
+    }
+    Ok(all)
 }
 
 fn owes(pr: &str, why: &str) -> String {
@@ -421,9 +466,11 @@ async fn outer_of(
 ///
 /// # Errors
 /// As the work.
-fn in_git<T: Send>(work: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+pub(super) fn in_git<T: Send>(
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
     let result = std::thread::scope(|scope| scope.spawn(programs::handed_on(work)).join());
-    programs::joined(result, "the Git work of a landing's record")?
+    programs::joined(result, "the Git work of a landing")?
 }
 
 /// The bare clones of the refs that landings are on, each fetched once.
@@ -454,7 +501,6 @@ impl Places {
     /// # Errors
     /// The ref can't be fetched or read, or not as new as the forge shows it.
     fn tip(&mut self, works: &[&Work], landed: &Landed) -> Result<(BareGit<'_>, String), String> {
-        const TIP: &str = "refs/larch/head";
         let first = *works.first().ok_or("no landing")?;
         let bare = self.of(first)?;
         for work in works {
@@ -567,6 +613,17 @@ fn add<'a>(
     (changed, failed)
 }
 
+/// What the forge shows of all that the epic landed.
+pub(super) struct Look {
+    pub(super) landed: Landed,
+    /// A line for each thing that isn't as it was recorded.
+    pub(super) changed: Vec<String>,
+    /// Each PR that can't be read now, and why: its record is as it was.
+    pub(super) failed: Vec<(String, String)>,
+    /// The title and description of each PR that was read.
+    pub(super) texts: BTreeMap<String, String>,
+}
+
 /// Read again how everything in `landed` stands, with the merged PRs that it
 /// lacks of the steps of `table` that landed or were dropped: the record with
 /// how sure each landing is now, and a line for each landing and for what
@@ -580,43 +637,84 @@ pub(super) async fn read_again(
     table: &StateTable,
     landed: &Landed,
 ) -> Result<(Landed, Vec<String>), String> {
+    let look = look(forge, run, table, landed).await?;
+    if let Some((pr, why)) = look.failed.first() {
+        return Err(format!("{pr} can't be read: {why}"));
+    }
+    let mut lines = look.changed;
+    let landings = look.landed.landings.iter();
+    lines.extend(landings.map(|now| shown(&look.landed, now)));
+    Ok((look.landed, lines))
+}
+
+/// Look at everything in `landed`, and at the merged PRs that it lacks, as
+/// [`read_again`] has them.
+///
+/// # Errors
+/// The Git work can't be run at all.
+pub(super) async fn look(
+    forge: &dyn RunForge,
+    run: &Run,
+    table: &StateTable,
+    landed: &Landed,
+) -> Result<Look, String> {
     let mut works: Vec<Work> = Vec::new();
+    let mut unread: Vec<(String, String)> = Vec::new();
     for step in &table.steps {
         for pr in &step.mr {
             let known = landed.get(pr).is_some();
             // What a step carries on is settled when it ends.
             let merged = landed::merged_prs(step).any(|merged| merged == pr);
             let ended = merged || step.state.is_finished();
-            if works.iter().any(|work| work.merged.pr == *pr) || !(known || ended) {
+            let seen = works.iter().any(|work| work.merged.pr == *pr)
+                || unread.iter().any(|(other, _)| other == pr);
+            if seen || !(known || ended) {
                 continue;
             }
             let reviewed = reviewed_head(run, step, pr);
-            let found = work(forge, (&run.epic(), table), step, pr, reviewed).await;
-            let found = found.map_err(|why| format!("{pr} can't be read: {why}"))?;
+            let found = match work(forge, (&run.epic(), table), step, pr, reviewed).await {
+                Ok(found) => found,
+                Err(why) => {
+                    unread.push((pr.clone(), why));
+                    continue;
+                }
+            };
             if known || merged || found.unknown.is_none() {
                 works.push(found);
             }
         }
     }
-    let gone = |landing: &&Landing| works.iter().all(|work| work.merged.pr != landing.pr);
+    let gone = |landing: &&Landing| {
+        works.iter().all(|work| work.merged.pr != landing.pr)
+            && unread.iter().all(|(pr, _)| *pr != landing.pr)
+    };
     let mut lines: Vec<String> = landed
         .landings
         .iter()
         .filter(gone)
         .map(|landing| format!("changed {}: no step has it", landing.pr))
         .collect();
-    let (again, changed) = in_git(|| {
+    let (again, changed, failed) = in_git(|| {
         let mut again = landed.clone();
         let works: Vec<&Work> = works.iter().collect();
         let (changed, failed) = add(&mut again, &mut Places::default(), &works);
-        match failed.first() {
-            Some((pr, why)) => Err(format!("{pr}: {why}")),
-            None => Ok((again, changed)),
-        }
+        let failed: Vec<_> = failed
+            .into_iter()
+            .map(|(pr, why)| (pr.to_owned(), why))
+            .collect();
+        Ok((again, changed, failed))
     })?;
     lines.extend(changed);
-    lines.extend(again.landings.iter().map(|now| shown(&again, now)));
-    Ok((again, lines))
+    unread.extend(failed);
+    let texts = works
+        .into_iter()
+        .map(|work| (work.merged.pr, work.merged.text));
+    Ok(Look {
+        landed: again,
+        changed: lines,
+        failed: unread,
+        texts: texts.collect(),
+    })
 }
 
 fn shown(landed: &Landed, landing: &Landing) -> String {

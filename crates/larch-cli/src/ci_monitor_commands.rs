@@ -256,14 +256,9 @@ pub fn decide(arguments: &Arguments) -> ExitCode {
             kind,
             behind_count: usize::try_from(behind).unwrap_or(usize::MAX),
             failed_run_id: optional_text(&parsed, "--failed-run-id"),
-            failing: Vec::new(),
-            failed: Vec::new(),
-            unfinished: Vec::new(),
-            unchecked: Vec::new(),
-            open_checks: None,
             conflicted: conflicted_text.eq_ignore_ascii_case("true"),
-            checks_empty: false,
             checks_observed: true,
+            ..CiStatus::pending()
         },
         CiCounters {
             iteration: iteration.cast_unsigned(),
@@ -479,7 +474,7 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
     let iteration = integer(parsed, "--iteration", 0, WAIT_USAGE, "wait")?;
     let rebase_count = integer(parsed, "--rebase-count", 0, WAIT_USAGE, "wait")?;
     let fix_attempts = integer(parsed, "--fix-attempts", 0, WAIT_USAGE, "wait")?;
-    let timeout = integer(parsed, "--timeout", 1800, WAIT_USAGE, "wait")?;
+    let timeout = integer(parsed, "--timeout", 7200, WAIT_USAGE, "wait")?;
     let startup_deadline = integer(
         parsed,
         "--empty-checks-startup-deadline",
@@ -727,7 +722,8 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     status.behind_count = behind_count;
     status.conflicted = conflicted;
     status.failing = observation.failing;
-    if last || !observation.goes_on {
+    status.going = observation.going;
+    if last || status.going.is_empty() {
         let gate = service.read_gate(&arguments.repository, number, cancellation);
         take_head(&arguments.repository, &mut status, gate.await?, last);
     }
@@ -988,9 +984,10 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         let spent = clock.elapsed().saturating_sub(suspended);
         let pause = pause(&status, timeout.saturating_sub(spent));
         eprintln!(
-            "ci_monitor: poll {polls} pending after {}s{}{}; sleeping {}s",
+            "ci_monitor: poll {polls} pending after {}s{}{}{}; sleeping {}s",
             started.elapsed().as_secs(),
-            failing_told(&status),
+            names_told("failed so far", &status.failing),
+            names_told("without a result", &status.going),
             open_told(&status),
             pause.as_secs()
         );
@@ -1039,17 +1036,14 @@ fn terminal(status: CiStatus, decision: CiDecision, started: Instant) -> WaitRes
     }
 }
 
-/// The checks that show a failure while others go on, for those who watch.
-fn failing_told(status: &CiStatus) -> String {
-    let names: Vec<_> = status.failing.iter().map(|name| ci_line(name)).collect();
+/// The first of these checks, for those who watch.
+fn names_told(what: &str, names: &[String]) -> String {
+    let shown: Vec<_> = names.iter().take(5).map(|name| ci_line(name)).collect();
+    let shown = shown.join(", ");
     match names.len() {
         0 => String::new(),
-        1..=5 => format!("; failed so far: {}", names.join(", ")),
-        all => format!(
-            "; failed so far: {} and {} others",
-            names[..5].join(", "),
-            all - 5
-        ),
+        1..=5 => format!("; {what}: {shown}"),
+        all => format!("; {what}: {shown} and {} others", all - 5),
     }
 }
 
@@ -1555,6 +1549,14 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_names_the_first_checks_and_counts_the_others() {
+        let names = ["a", "b\nc", "d", "e", "f", "g", "h"].map(str::to_owned);
+        assert_eq!(names_told("x", &[]), "");
+        assert_eq!(names_told("x", &names[..2]), "; x: a, b c");
+        assert_eq!(names_told("x", &names), "; x: a, b c, d, e, f and 2 others");
+    }
+
+    #[test]
     fn the_head_as_the_merge_reads_it_is_the_status() {
         use CheckState::{Done, Missing, Running, WaitingApproval};
         use Conclusion::{Cancelled, Failure, Skipped};
@@ -1826,7 +1828,7 @@ mod tests {
     #[rustfmt::skip]
     fn wait_parser_preserves_defaults_and_additive_startup_deadline() {
         let parsed=parse(&raw(&["--pr","7","--repo","o/r"]).arguments,WAIT_OPTIONS,WAIT_USAGE,"wait").unwrap(); let query=wait_arguments(&parsed).unwrap();
-        assert_eq!((query.status.empty_checks_grace,query.timeout,query.startup_deadline),(120,1800,0));
+        assert_eq!((query.status.empty_checks_grace,query.timeout,query.startup_deadline),(120,7200,0));
     }
 
     #[test]

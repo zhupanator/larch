@@ -62,6 +62,8 @@ mod asked_tests {
         let question = Question {
             harm: "h1",
             open: &harm,
+            also: &[],
+            change: options.contains(&Choice::Revert).then_some("acme/app#1"),
             options,
             leaving,
             before: "",
@@ -100,6 +102,12 @@ mod asked_tests {
         let foreign = whole.replace("reverts: acme/app#2", "reverts: acme/web#3");
         let why = answer(&[Choice::Revert], false, &foreign).expect_err("foreign");
         assert!(why.contains("no PR of the epic that landed in acme/app"));
+        let another = own.replace("reverts: acme/app#1", "reverts: acme/app#2");
+        let why = answer(&[Choice::Revert], false, &another).expect_err("another change");
+        assert!(
+            why.contains("leaves out acme/app#1, which brought"),
+            "{why}"
+        );
     }
 
     const LEFT: &str = "## document\nremains: as it is\nunmet: acme/app#7:exit:1\n## document in acme/app\ntitle: It stops\neffect: it stops\nmitigation: ask twice\nchanges: docs/a.md\n";
@@ -137,6 +145,16 @@ mod asked_tests {
                 &[Choice::Repair],
                 text.replace("ask twice", "see acme/web"),
                 "names another project",
+            ),
+            (
+                &[Choice::Repair],
+                text.replace("docs/a.md", "acme~web@main/docs/a.md"),
+                "`document in acme/app` names another project",
+            ),
+            (
+                &[Choice::Repair],
+                text.replace("document in acme/app", "document in acme/web"),
+                "nothing is left there",
             ),
         ] {
             let why = answer(options, true, &lines).expect_err("refused");
@@ -180,6 +198,9 @@ mod asked_tests {
         let whole = "## 1\nharm: C3-R1-B001\npath: acme~app@main/a.rs\n## 2\nharm: C3-R1-B002\npath: unknown\n";
         let taken = take(whole).expect("taken");
         assert_eq!((taken[0].paths.len(), taken[1].paths.len()), (1, 0));
+        // In doubt it may lie anywhere.
+        let doubt = whole.replace("a.rs\n", "a.rs\npath: unknown\n");
+        assert_eq!(take(&doubt).expect("taken")[0].paths, []);
         for (from, to, expected) in [
             ("B002", "B001", "is there twice"),
             ("harm: C3-R1-B002\n", "", "is in no group"),

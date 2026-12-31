@@ -10,7 +10,7 @@ mod going_on_tests {
                 TreePath,
                 map::{Interface, Kind},
             },
-            grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open},
+            grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open, operation},
             phases::{Phase, Position},
             repair_children::noted,
             table::{StateTable, Step, StepKind, StepState},
@@ -549,6 +549,11 @@ mod going_on_tests {
             "its repair by b3 doesn't hold: the test says so"
         );
         assert!(played.last().contains("= the last cycle: a critical"));
+        // What the resolution does about it changes no figure and no harm.
+        let mut remedy = played.findings.last().expect("the check's").clone();
+        remedy.place = operation(EPIC, 1);
+        played.findings.push(remedy);
+        assert_eq!(played.harms(), harms);
         assert_eq!(played.course().decided.len(), 9);
         played.cycle = 4;
         assert!(played.try_course().is_err());

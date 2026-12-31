@@ -88,12 +88,12 @@ changes: tests/pages.rs
 
 ## The harms that are left
 
-The last cycle of the review is over, and the defects below are still serious and open. There is no other cycle. For each harm the team now chooses a remedy. First say which defects belong together, because one remedy would have to deal with all of them, and where each group lies. Two groups that share a path or an interface are dealt with one after the other, all others at the same time.
+The last cycle of the review is over, and the defects below are still serious and open. There is no other cycle. For each harm the team now chooses a remedy. First say which defects belong together, because one remedy would have to deal with all of them, and where each group lies. Two groups that share a path, an interface or a PR that one builds on are dealt with one after the other, all others at the same time.
 
 Give one heading to each group: `## 1`, `## 2`. Every defect is in exactly one. Below it write:
 
 - `harm`: a defect's name, one line for each.
-- `path`: a file where the harm lies or a remedy would change something, by its tree, one line for each: `acme~app@main/src/pages.rs`. Name the ones that you have read. Write `path: unknown` when you can't tell.
+- `path`: a file where the harm lies or a remedy would change something, by its tree, one line for each: `acme~app@main/src/pages.rs`. Name the ones that you have read. Write `path: unknown` when you can't tell, or when there may be more. The group then waits for every other.
 
 End with your answer between the two marker lines. Copy the request's first line:
 
@@ -113,7 +113,7 @@ Three negotiators answer this at the same time, and none sees another's answer. 
 - `repair`: the whole repair.
 - `smaller`: a smaller repair that takes away the material harm.
 - `off`: the part is switched off, and the rest stays.
-- `revert`: the responsible change is reverted, with what can't stand without it.
+- `revert`: the responsible change is reverted, with what can't stand without it. When the request names the PR that brought the harm, that one is taken back.
 - `undo`: the last remedy did serious harm, and is taken back.
 - `disable`: the last remedy stays, and what of it does the harm is switched off.
 - `document`: the harm is left, and people are told.
@@ -138,7 +138,7 @@ When `document` is listed, always answer it, also when another choice is better.
 - `remains`: the state that remains, and why it does the least harm of those that can be had without another change.
 - `unmet`: the id of an exit criterion that stays unmet, one line for each. Leave it out when there is none.
 
-Below `## document in acme/app`, for each project where the harm is open:
+Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project:
 
 - `title`: one line, the harm that is left.
 - `effect`: what goes wrong, when, and for whom.

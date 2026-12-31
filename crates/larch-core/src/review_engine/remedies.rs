@@ -250,6 +250,10 @@ pub struct Question<'a> {
     pub harm: &'a str,
     /// What has to go: the harm or, in a recovery, what the remedy did.
     pub open: &'a [Open],
+    /// What is left as well, and that no remedy is for: it is told of.
+    pub also: &'a [Open],
+    /// The PR that brought the harm, where that is known.
+    pub change: Option<&'a str>,
     /// In their order.
     pub options: &'a [Choice],
     /// Whether the answer says too what leaving the harm means.
@@ -322,6 +326,13 @@ impl Question<'_> {
             text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE)
         );
         self.open.iter().for_each(|it| it.write(&mut body));
+        if let Some(change) = self.change {
+            let _ = writeln!(body, "{change} brought it. A revert takes that one back.\n");
+        }
+        if !self.also.is_empty() {
+            body.push_str("# What else is left\n\nNo remedy is for it.\n\n");
+            self.also.iter().for_each(|it| it.write(&mut body));
+        }
         body.push_str("# What was done before\n\n");
         let nothing = self.before.trim().is_empty();
         let _ = writeln!(body, "{}", if nothing { "Nothing.\n" } else { self.before });
@@ -447,7 +458,9 @@ impl Question<'_> {
                 });
             }
             for plan in &one.plans {
-                self.stays(&format!("{what} in {}", plan.project), plan, faults);
+                let what = format!("{what} in {}", plan.project);
+                let texts = [&*plan.title, &plan.what];
+                self.stays((&what, &plan.project), &texts, &plan.changes, faults);
             }
             if better && one.choice == Choice::Revert {
                 self.reverts(one, faults);
@@ -457,33 +470,43 @@ impl Question<'_> {
             None if self.leaving => faults.push("`document` is missing".to_owned()),
             None => {}
             Some(it) => {
-                let own: BTreeSet<&str> = self.open.iter().map(|it| &*it.project).collect();
+                let own = self.open.iter().chain(self.also);
+                let own: BTreeSet<&str> = own.map(|it| &*it.project).collect();
                 let told = it.notes.iter().map(|it| &it.project);
                 faults.extend(distinct("`document`", told).err());
-                for project in own {
-                    if !it.notes.iter().any(|it| it.project == project) {
+                for project in &own {
+                    if !it.notes.iter().any(|it| it.project == *project) {
                         faults.push(format!("`document in {project}` is missing"));
                     }
                 }
                 for one in &it.notes {
                     let what = format!("`document in {}`", one.project);
+                    if !own.contains(&*one.project) {
+                        faults.push(format!("{what}: nothing is left there"));
+                    }
                     let texts = [&*one.title, &one.effect, &one.mitigation];
-                    let told = stays_in(&what, &one.project, (&texts, &[]), self.projects);
-                    faults.extend(told.err());
+                    self.stays((&what, &one.project), &texts, &one.changes, faults);
                 }
             }
         }
     }
 
-    /// Refuse a plan whose words belong to another project.
-    fn stays(&self, what: &str, plan: &Plan, faults: &mut Vec<String>) {
-        let paths: Vec<String> = plan.changes.iter().map(ToString::to_string).collect();
-        let mut texts = vec![plan.title.as_str(), &plan.what];
+    /// Refuse `texts` and `changes` for `project` that belong to another one.
+    fn stays(
+        &self,
+        (what, project): (&str, &str),
+        texts: &[&str],
+        changes: &[Lines],
+        faults: &mut Vec<String>,
+    ) {
+        let paths: Vec<String> = changes.iter().map(ToString::to_string).collect();
+        let mut texts = texts.to_vec();
         texts.extend(paths.iter().map(String::as_str));
-        faults.extend(stays_in(what, &plan.project, (&texts, &[]), self.projects).err());
+        faults.extend(stays_in(what, project, (&texts, &[]), self.projects).err());
     }
 
-    /// Refuse a revert that leaves out what was built on it.
+    /// Refuse a revert that leaves out the harm's own change, or what was built on
+    /// a change that it takes back.
     fn reverts(&self, one: &Opinion, faults: &mut Vec<String>) {
         let mut gone: BTreeSet<&str> = BTreeSet::new();
         for plan in &one.plans {
@@ -505,6 +528,11 @@ impl Question<'_> {
                     )),
                 }
             }
+        }
+        if let Some(change) = self.change.filter(|it| !gone.contains(it)) {
+            faults.push(format!(
+                "`revert` leaves out {change}, which brought the harm"
+            ));
         }
         let below = self.landed.iter().filter(|it| gone.contains(&*it.pr));
         let below: BTreeSet<&str> = below.flat_map(|it| &it.below).map(String::as_str).collect();
@@ -665,6 +693,9 @@ impl Inventory<'_> {
                     Ok(_) => faults.push(format!("{what}: {} is in no tree", quoted(one))),
                     Err(why) => faults.push(format!("{what}: {why}")),
                 }
+            }
+            if fields.all("path").any(|it| it == "unknown") {
+                paths.clear();
             }
             all.push(Related { defects, paths });
         }

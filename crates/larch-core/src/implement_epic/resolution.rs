@@ -59,6 +59,8 @@ pub enum Event {
         number: u16,
         prs: Vec<String>,
         conditions: Vec<Held>,
+        /// The exit criteria of the epic that don't hold on it, by their ids.
+        unmet: Vec<String>,
         /// The serious defects that it brought.
         regressions: Vec<Open>,
     },
@@ -147,6 +149,13 @@ impl Operation {
     const fn is_open(&self) -> bool {
         self.outcome.is_none()
     }
+
+    /// Whether `pr` is one that it landed, its note in the docs included.
+    fn has(&self, pr: &str) -> bool {
+        let is_note = |it: &Write| it.means == Means::Docs && it.there.as_deref() == Ok(pr);
+        self.prs.iter().any(|it| it == pr)
+            || matches!(&self.outcome, Some(Outcome::Documented(all)) if all.iter().any(is_note))
+    }
 }
 
 /// What a series needs next.
@@ -177,6 +186,8 @@ pub struct Series {
     /// What its operations did that nothing took back, and what else was found of its
     /// change too late. No remedy is for it.
     pub did: Vec<Open>,
+    /// The exit criteria that didn't hold at its last check.
+    pub unmet: Vec<String>,
     stage: Stage,
 }
 
@@ -187,6 +198,8 @@ pub enum Due<'a> {
     Ask {
         series: &'a Series,
         open: Vec<Open>,
+        /// What is left as well, and that no remedy is for.
+        also: Vec<Open>,
         options: Vec<Choice>,
         leaving: bool,
     },
@@ -202,19 +215,28 @@ fn meet(one: &BTreeSet<String>, other: &BTreeSet<String>) -> bool {
     one.is_empty() || other.is_empty() || !one.is_disjoint(other)
 }
 
-/// `paths` with each of the `interfaces` that they produce or consume.
+/// `paths` with each of the `interfaces` that they produce or consume, and each PR
+/// of `landed` that changed one of them or was built on such a PR. `landed` names
+/// the paths that each changed.
 #[must_use]
 pub fn touches<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     interfaces: &[Interface],
+    landed: &[(Landed, Vec<String>)],
 ) -> BTreeSet<String> {
     let mut all: BTreeSet<String> = paths.into_iter().map(str::to_owned).collect();
+    let changed = landed
+        .iter()
+        .filter(|(_, its)| its.iter().any(|it| all.contains(it)));
+    let changed = changed.flat_map(|(it, _)| std::iter::once(&it.pr).chain(&it.below));
+    let changed: Vec<String> = changed.map(|it| format!("change {it}")).collect();
     let touched = interfaces.iter().filter(|it| {
         let mut own = it.paths();
         own.any(|path| all.contains(path.as_str()))
     });
     let names: Vec<String> = touched.map(|it| format!("interface {}", it.name)).collect();
     all.extend(names);
+    all.extend(changed);
     all
 }
 
@@ -224,6 +246,7 @@ impl Series {
             name,
             left: harm.open.clone(),
             did: Vec::new(),
+            unmet: Vec::new(),
             harm,
             change,
             spent: BTreeMap::new(),
@@ -280,9 +303,56 @@ impl Series {
         open.filter(|it| told.insert(it.key())).cloned().collect()
     }
 
+    /// Whether it is about the defect of `one`, in whichever project.
     fn knows(&self, one: &Open) -> bool {
         let mut known = self.harm.open.iter().chain(&self.did);
-        known.any(|it| it.key() == one.key())
+        known.any(|it| it.key().0 == one.key().0)
+    }
+
+    /// Defects of it that were found again: each was taken away and is back, or is
+    /// in another project too. None has a new choice.
+    fn again(&mut self, harm: &Harm) -> Result<(), String> {
+        let told = self.operations.iter();
+        let told = told.filter(|it| it.choice == Choice::Document);
+        let mut open = self.left.iter().chain(&self.did);
+        let open: BTreeSet<_> = open
+            .by_ref()
+            .chain(told.flat_map(|it| &it.targets))
+            .map(Open::key)
+            .collect();
+        if let Some(known) = harm.open.iter().find(|it| open.contains(&it.key())) {
+            let name = known.key().0;
+            return Err(format!("{name} is a harm of {} already", self.name));
+        }
+        let is_own = |it: &&Open| self.harm.open.iter().any(|one| one.key() == it.key());
+        let (back, other): (Vec<&Open>, Vec<&Open>) = harm.open.iter().partition(is_own);
+        let other = Harm {
+            open: other.into_iter().cloned().collect(),
+            touches: harm.touches.clone(),
+        };
+        self.left.extend(back.into_iter().cloned());
+        self.join(&other);
+        if self.is_over() {
+            self.end("it came back after its remedy");
+        }
+        Ok(())
+    }
+
+    /// Take `harm` in. Once an operation has begun, a remedy that follows is for it
+    /// too, and else it is told of.
+    fn join(&mut self, harm: &Harm) {
+        self.harm.open.extend(harm.open.iter().cloned());
+        if self.harm.touches.is_empty() || harm.touches.is_empty() {
+            self.harm.touches.clear();
+        } else {
+            self.harm.touches.extend(harm.touches.iter().cloned());
+        }
+        let open = if self.operations.is_empty() {
+            &mut self.left
+        } else {
+            &mut self.did
+        };
+        open.extend(harm.open.iter().cloned());
     }
 
     /// What the last remedy did, while a recovery may still take it back.
@@ -433,6 +503,12 @@ impl State {
         }
         let open = harms.iter().flat_map(|it| &it.open);
         distinct("a harm", open.map(Open::key))?;
+        // One defect in several projects is one harm.
+        let names = harms.iter().flat_map(|it| {
+            let names: BTreeSet<&ItemId> = it.open.iter().map(|it| it.key().0).collect();
+            names
+        });
+        distinct("a defect", names)?;
         if harms.iter().any(|it| it.open.is_empty()) {
             return Err("a harm without a defect".to_owned());
         }
@@ -450,42 +526,28 @@ impl State {
         if harm.open.is_empty() {
             return Err("a harm without a defect".to_owned());
         }
-        // A defect goes by its first name, whoever found it again. One that was
-        // taken away and is back has no choice left.
+        // A defect goes by its first name, whoever found it again.
         for series in all.iter_mut() {
             if let Some(known) = harm.open.iter().find(|it| series.knows(it)) {
-                let is_back = series.is_over() && series.rest().is_empty();
-                let told = series.operations.last();
-                let told = told.is_some_and(|it| it.choice == Choice::Document);
-                if !is_back || told || !harm.open.iter().all(|it| series.knows(it)) {
+                if !harm.open.iter().all(|it| series.knows(it)) {
                     let name = known.key().0;
                     return Err(format!("{name} is a harm of {} already", series.name));
                 }
-                series.left.extend(harm.open.iter().cloned());
-                series.end("it came back after its remedy");
-                return Ok(());
+                return series.again(harm);
             }
         }
         let is_of = |it: &&mut Series| {
-            let own = it.operations.iter().flat_map(|it| &it.prs);
-            let own = own.chain(&it.change).any(|pr| Some(pr.as_str()) == change);
-            change.is_some() && own
+            change.is_some_and(|change| {
+                it.change.as_deref() == Some(change)
+                    || it.operations.iter().any(|it| it.has(change))
+            })
         };
         if let Some(series) = all.iter_mut().find(is_of) {
             if series.change.as_deref() == change {
-                series.harm.open.extend(harm.open.iter().cloned());
-                let known = !series.harm.touches.is_empty() && !harm.touches.is_empty();
-                if known {
-                    series.harm.touches.extend(harm.touches.iter().cloned());
-                } else {
-                    series.harm.touches.clear();
-                }
-                if series.operations.is_empty() {
-                    series.left.extend(harm.open.iter().cloned());
-                    return Ok(());
-                }
+                series.join(harm);
+            } else {
+                series.did.extend(harm.open.iter().cloned());
             }
-            series.did.extend(harm.open.iter().cloned());
             if series.is_over() {
                 series.end("it was found when the choices of its change were spent");
             }
@@ -564,11 +626,28 @@ impl State {
             series.end(&format!("no recovery was possible: {}", why.join(". ")));
             return Ok(());
         };
+        let reverts = plans(weighed, choice).iter().flat_map(|it| &it.reverts);
+        let reverts: BTreeSet<&String> = reverts.collect();
+        if choice == Choice::Revert
+            && let Some(change) = series.change.as_ref().filter(|it| !reverts.contains(it))
+        {
+            return Err(format!(
+                "{name} is of {change}, and its revert leaves that out"
+            ));
+        }
         let targets = match choice {
             Choice::Document => series.rest(),
             _ if recovers => series.harmed().to_vec(),
             _ => series.harm.open.clone(),
         };
+        if choice == Choice::Document {
+            for one in weighed.iter().filter_map(|it| it.leaving.as_ref()) {
+                let has = |it: &&Open| one.notes.iter().any(|note| note.project == it.project);
+                if let Some(other) = targets.iter().find(|it| !has(it)) {
+                    return Err(format!("nobody said what {} is told", other.project));
+                }
+            }
+        }
         series.operations.push(Operation {
             number: next,
             choice,
@@ -579,6 +658,14 @@ impl State {
             outcome: None,
         });
         series.stage = Stage::Carry;
+        // A change has one revert, whoever asked for it.
+        for other in all.iter_mut().filter(|it| it.name != name) {
+            let is_gone = other.change.as_ref().is_some_and(|it| reverts.contains(it));
+            if choice == Choice::Revert && is_gone {
+                let why = format!("its change is reverted for {name}");
+                other.spent.entry(Choice::Revert).or_insert(why);
+            }
+        }
         Ok(())
     }
 
@@ -587,6 +674,7 @@ impl State {
             number,
             prs,
             conditions,
+            unmet,
             regressions,
         } = event
         else {
@@ -631,6 +719,9 @@ impl State {
             Outcome::Failed(why)
         });
         let choice = one.choice;
+        unmet.clone_into(&mut series.unmet);
+        let judged: BTreeSet<_> = one.targets.iter().map(Open::key).collect();
+        series.did.retain(|it| !judged.contains(&it.key()));
         if choice.is_recovery() {
             // The remedy may be gone as well, and all of the harm back.
             series.left.clone_from(&series.harm.open);
@@ -779,18 +870,21 @@ impl State {
                 Stage::Recover => due.push(Due::Ask {
                     series,
                     open: series.harmed().to_vec(),
+                    also: Vec::new(),
                     options: Choice::RECOVERIES.to_vec(),
                     leaving: false,
                 }),
                 Stage::Choose => {
                     if series.is_settled() || !all[..at].iter().any(waits) {
+                        let is_left = |it: &Open| {
+                            series.options().is_empty()
+                                || series.left.iter().any(|one| one.key() == it.key())
+                        };
+                        let (open, also) = series.rest().into_iter().partition(is_left);
                         due.push(Due::Ask {
                             series,
-                            open: if series.options().is_empty() {
-                                series.rest()
-                            } else {
-                                series.left.clone()
-                            },
+                            open,
+                            also,
                             options: series.options(),
                             leaving: true,
                         });
@@ -883,7 +977,8 @@ impl Account {
                 }
             }
             let leaving = one.weighed.iter().filter_map(|it| it.leaving.as_ref());
-            let unmet: BTreeSet<&String> = leaving.flat_map(|it| &it.unmet).collect();
+            let unmet = leaving.flat_map(|it| &it.unmet).chain(&series.unmet);
+            let unmet: BTreeSet<&String> = unmet.collect();
             let unmet: Vec<String> = unmet.into_iter().cloned().collect();
             for open in &one.targets {
                 let finding = &open.finding;
@@ -897,7 +992,7 @@ impl Account {
                     project: open.project.clone(),
                     severity: finding.severity,
                     private: is_private,
-                    regression: !harm.any(|it| it.key() == open.key()),
+                    regression: !harm.any(|it| it.key().0 == open.key().0),
                     what: told.map(|it| it.title.clone()),
                     told: own.filter_map(|it| it.there.clone().ok()).collect(),
                     unmet: unmet.clone(),
@@ -906,9 +1001,14 @@ impl Account {
         }
         if series.is_over()
             && let Some(last) = series.operations.last()
-            && last.choice != Choice::Repair
         {
-            self.settled.push(format!("{of}: `{}`", last.choice));
+            if !series.unmet.is_empty() {
+                let unmet = series.unmet.join(", ");
+                self.settled
+                    .push(format!("{of}: `{}`, unmet: {unmet}", last.choice));
+            } else if last.choice != Choice::Repair {
+                self.settled.push(format!("{of}: `{}`", last.choice));
+            }
         }
     }
 }

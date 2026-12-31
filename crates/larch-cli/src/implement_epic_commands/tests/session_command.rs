@@ -196,16 +196,27 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
-            let id = value(&printed, "id").to_owned();
+            let protocol = value(&printed, "protocol").parse().expect("a protocol");
+            let limit = limit.map(|_| value(&printed, "limit").to_owned());
+            Self::loaded(looped, (n, value(&printed, "id")), protocol, limit)
+        }
+
+        /// What `start-run` loads for the session `n`, which the loop knows as `id`.
+        pub fn loaded(
+            looped: &Loop,
+            (n, id): (u32, &str),
+            protocol: u8,
+            limit: Option<String>,
+        ) -> (Run, String) {
             let lines = start_run(&StartRunArgs {
                 scratch: looped.scratch(),
                 epic: looped.epic.to_owned(),
                 session: n,
-                protocol: value(&printed, "protocol").parse().expect("a protocol"),
+                protocol,
                 transcript: Some(looped.transcript.clone()),
-                session_id: Some(id),
+                session_id: Some(id.to_owned()),
                 loop_dir: Some(looped.dir()),
-                limit: limit.map(|_| value(&printed, "limit").to_owned()),
+                limit,
             })
             .expect("start-run")
             .lines;

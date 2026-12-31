@@ -11,6 +11,7 @@ mod beside_ci;
 mod bound_checkpoint;
 mod bound_ending;
 mod bound_hand_backs;
+mod broken_epic;
 mod broken_session;
 mod call_forms;
 mod caps;

@@ -11,7 +11,7 @@ use super::{
     write_atomic,
 };
 use larch_core::implement_epic::{found::AGAINST_NONE, landed::digest, table::one_line};
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
 /// The step's file: the digest and the end of each change that was dealt with, so
 /// that a hand-back recorded again files and asks nothing twice.
@@ -47,7 +47,10 @@ pub(super) fn settle(
         return Err("the file isn't in the step's directory".to_owned());
     }
     let text = read_file(&path)?;
-    let (title, body) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let (title, body) = text
+        .trim()
+        .split_once('\n')
+        .unwrap_or_else(|| (text.trim(), ""));
     let (title, body) = (title.trim_start_matches('#').trim(), body.trim());
     if title.is_empty() || body.is_empty() {
         return Err("the file has no title in its first line, or nothing below it".to_owned());
@@ -94,7 +97,7 @@ pub(super) fn settle(
             ),
         )?
     };
-    settled += &format!("{key}{}\n", one_line(&end));
+    let _ = writeln!(settled, "{key}{}", one_line(&end));
     write_atomic(&dir.join(SETTLED), &settled)?;
     Ok(true)
 }

@@ -2,7 +2,7 @@
 //! forges: the `session` command drives it, its jobs run in this process, and the
 //! test plays only what the host and the owner do.
 #[cfg(test)]
-mod whole_child_tests {
+pub(in crate::implement_epic_commands) mod whole_child_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, TEXT},
@@ -22,26 +22,29 @@ mod whole_child_tests {
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{fmt::Write as _, fs, path::Path};
+    use std::{cell::Cell, fmt::Write as _, fs, path::Path};
 
     /// The host and its one step, whose change is in a clone of its owner.
-    struct Whole {
-        host: Host,
-        child: Child,
+    pub struct Whole {
+        pub host: Host,
+        pub child: Child,
+        /// The owner at work: its id and description.
+        pub owner: Cell<(&'static str, &'static str)>,
     }
 
     impl Whole {
-        fn new(kind: ForgeKind) -> Self {
+        pub fn new(kind: ForgeKind) -> Self {
             let host = Host::new(kind, &[("s1", "")]);
             let child = Child::changed(kind, host.looped.clone(), host.run.clone());
             Self {
                 host: host.begun(),
                 child,
+                owner: Cell::new(("id-1", "s1 own")),
             }
         }
 
         /// Do what each live job does, and end it.
-        fn jobs(&self) {
+        pub fn jobs(&self) {
             for (name, words) in self.host.live_jobs() {
                 let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
                 let done = if words[0] == "advance" {
@@ -63,7 +66,7 @@ mod whole_child_tests {
             }
         }
 
-        fn advance(&self, job: &str) -> Result<Outcome, String> {
+        pub fn advance(&self, job: &str) -> Result<Outcome, String> {
             let start = |_: &Path, job: &str, _: &[String], _: u32| {
                 // A reviewer's call is a process of this one, not of the host's.
                 let hosts = test_processes();
@@ -92,7 +95,7 @@ mod whole_child_tests {
         }
 
         /// What the owner's request says.
-        fn turn(&self) -> Vec<String> {
+        pub fn turn(&self) -> Vec<String> {
             let asked = verb(&["owner-turn", "--run", &self.host.dir(), "--step", "s1"]);
             let lines = asked.expect("owner-turn").lines;
             println!("{}", lines.join("\n"));
@@ -100,7 +103,7 @@ mod whole_child_tests {
         }
 
         /// The owner hands `pr` back with `next`, by the form in its brief.
-        fn hands_back(&self, pr: &str, next: &str) {
+        pub fn hands_back(&self, pr: &str, next: &str) {
             let dir = self.host.step_dir("s1");
             let mut request = requests_of(&dir).expect("requests").pop().expect("one");
             // It took the owner a while, for which nobody waits here.
@@ -132,7 +135,8 @@ mod whole_child_tests {
                 &own,
             ])
             .expect("the account");
-            self.host.agent("id-1", "s1 own", Says::Ended);
+            let (id, description) = self.owner.get();
+            self.host.agent(id, description, Says::Ended);
         }
 
         /// The commit that the merge of the change makes, which no repository has yet
@@ -147,7 +151,7 @@ mod whole_child_tests {
         }
 
         /// CI ends as `end` at the change's head.
-        fn ci(&self, pr: &str, end: Conclusion) {
+        pub fn ci(&self, pr: &str, end: Conclusion) {
             let app = names(self.child.kind).app;
             let polls = vec![vec![check("test", end)]];
             let forge = &self.child.looped.world.forge;
@@ -178,7 +182,7 @@ mod whole_child_tests {
         }
 
         /// The owner starts, opens its PR and hands it over for its first review.
-        fn opened(&self) -> String {
+        pub fn opened(&self) -> String {
             assert_eq!(self.host.next(), "start s1.1");
             self.host.started("s1.1", "id-1", "s1 own");
             assert_eq!(self.turn()[0], "request s1.1");
@@ -191,7 +195,7 @@ mod whole_child_tests {
         }
 
         /// Go on with the jobs until the session has another action than to wait.
-        fn on(&self) -> String {
+        pub fn on(&self) -> String {
             for _ in 0..8 {
                 let next = self.host.next();
                 if !next.starts_with("wait") {
@@ -203,7 +207,7 @@ mod whole_child_tests {
         }
 
         /// How often an agent was started or woken for the step.
-        fn turns(&self) -> Vec<String> {
+        pub fn turns(&self) -> Vec<String> {
             let of_the_step = |act: &String| {
                 ["start s1.", "wake s1."]
                     .iter()
@@ -213,7 +217,7 @@ mod whole_child_tests {
             given.filter(of_the_step).collect()
         }
 
-        fn state(&self) -> StepState {
+        pub fn state(&self) -> StepState {
             self.host.run.table().expect("table").steps[0].state
         }
     }
@@ -226,9 +230,10 @@ mod whole_child_tests {
 
     impl Whole {
         /// The owner is woken with `action`, and does what the review asks it.
-        fn owner_answers(&self, action: &str, pr: &str) {
+        pub fn owner_answers(&self, action: &str, pr: &str) {
             let name = action.split(' ').nth(1).expect("a request");
-            self.host.woken(name, "id-1", "s1 own");
+            let (id, description) = self.owner.get();
+            self.host.woken(name, id, description);
             let turn = self.turn();
             let asks = Request {
                 id: said(&turn, "review request ").to_owned(),
@@ -256,7 +261,7 @@ mod whole_child_tests {
         }
 
         /// The epic's session breaks off, and the next one goes on.
-        fn breaks(&mut self, n: u32) {
+        pub fn breaks(&mut self, n: u32) {
             self.host.broken_off_quietly(n);
             self.child.run = self.host.run.clone();
             self.host.read_on();
@@ -266,7 +271,7 @@ mod whole_child_tests {
     impl Whole {
         /// The disputed child has merged, by the calls that one without a break has,
         /// and its record counts the one finding once.
-        fn lands_once(&self) {
+        pub fn lands_once(&self) {
             assert_eq!(self.host.next(), "judge s1");
             assert_eq!(self.state(), StepState::Merged);
             assert_eq!(self.child.machine.panel.reads().len(), 6);
@@ -282,7 +287,7 @@ mod whole_child_tests {
     }
 
     /// Where the reviewer first refutes the finding, and then gives it up.
-    fn disputed(child: &Child) {
+    pub fn disputed(child: &Child) {
         child.found();
         let refuted = format!(
             "## {ITEM}. no defect\nrefuted: contract AGENTS.md:1: the second login is dropped\njudgment: it is to be lost\n"
@@ -344,6 +349,38 @@ mod whole_child_tests {
             }
         }
         whole.lands_once();
+    }
+
+    /// Acceptance 2: an owner whose conversation is lost has one successor, which
+    /// finishes the child from the records, with the counts of one owner.
+    #[test]
+    fn a_successor_finishes_what_a_lost_owner_began() {
+        let whole = Whole::new(ForgeKind::GitHub);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        assert_eq!(whole.on(), "wake s1.2");
+        whole.owner_answers("wake s1.2", &pr);
+        assert_eq!(whole.on(), "wake s1.3");
+        let lost = ["--failed", "s1.3", "--why", "no such agent"];
+        assert_eq!(whole.host.after(&lost), "confirm host");
+        let mut next = whole.host.after(&["--host", "wakes"]);
+        assert_eq!(next, "start s1.4");
+        whole.owner.set(("id-2", "s1 own 2"));
+        while next != "judge s1" {
+            whole.owner_answers(&next, &pr);
+            next = whole.on();
+        }
+        whole.lands_once();
+        assert_eq!(
+            whole.turns(),
+            [
+                "start s1.1",
+                "wake s1.2",
+                "wake s1.3",
+                "start s1.4",
+                "wake s1.5"
+            ]
+        );
     }
 
     /// Acceptance 1: a clean child lands, and its owner is asked nothing more.

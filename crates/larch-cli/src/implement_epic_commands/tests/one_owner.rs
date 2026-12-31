@@ -355,7 +355,7 @@ mod one_owner_tests {
             let host = begun(ForgeKind::GitHub, "wakes");
             let dir = host.step_dir("a");
             let registry = host.looped.scratch().join("registry");
-            let long = leave(&dir, &registry, "check-1");
+            let waiting = leave(&dir, &registry, "check-1");
             let _other = leave(&dir, &registry, "build-1");
             let note = json!({"repo_root": checkout.root(), "head": head});
             fs::write(dir.join("long-check-check-1.json"), note.to_string()).expect("note");
@@ -368,7 +368,7 @@ mod one_owner_tests {
             assert!(has(&lines, "outstanding a long check check-1"), "{lines:?}");
             match ends {
                 "the check" => {
-                    drop(long);
+                    drop(waiting);
                     fs::remove_file(dir.join("long-check-check-1.json")).expect("gone");
                     assert_eq!(host.next(), "wake a.2");
                 }

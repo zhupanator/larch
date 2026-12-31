@@ -1254,12 +1254,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         take_slot(run, &lock, &args.step, &dir)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
-    if let Some(own) = super::assignments::launch_lines(run.protocol()?, role)? {
-        lines.retain(|line| !line.starts_with("model "));
-        lines.extend(own);
-    } else {
-        lines.extend(launch_lines(role));
-    }
+    super::assignments::add_launch(run.protocol()?, role, &mut lines)?;
     lines.extend(clone_note);
     Ok(Outcome::ok(lines))
 }
@@ -1372,7 +1367,7 @@ fn owner_template(template: &Path, role: brief::Role, protocol: u8) -> PathBuf {
 
 /// What `brief` prints after [`brief_lines`] for a role with an agent type of
 /// its own (#9827).
-fn launch_lines(role: brief::Role) -> Vec<String> {
+pub(super) fn launch_lines(role: brief::Role) -> Vec<String> {
     role.launch().map_or_else(Vec::new, |(agent, effort)| {
         vec![format!("agent-type {agent}"), format!("effort {effort}")]
     })

@@ -64,11 +64,10 @@ mod child_ends_tests {
             answers(&host, "a", "more", &line);
             assert_eq!(host.next(), "wake a.2");
             let filed = || {
-                let state = host.looped.world.forge.state();
-                let new = state.issues.values();
-                let new = new.filter(|issue| issue.title == "Allow a second login");
-                let new: Vec<_> = new.cloned().collect();
-                new
+                let issues = host.looped.world.forge.state().issues.clone();
+                let new = issues.into_values();
+                new.filter(|issue| issue.title == "Allow a second login")
+                    .collect::<Vec<_>>()
             };
             let [issue] = &filed()[..] else {
                 panic!("{:?}", filed());
@@ -144,9 +143,12 @@ mod child_ends_tests {
         };
         assert_eq!((&**name, &*words[2]), ("a:clean-1", "clean"));
         // It leaves the clone, and isn't made again.
-        host.ended(name, &Outcome::ok(Vec::new()));
+        host.ended(
+            name,
+            &crate::implement_epic_commands::Outcome::ok(Vec::new()),
+        );
         host.next();
-        assert!(host.live_jobs().is_empty());
+        assert_eq!(host.live_jobs(), []);
     }
 
     /// Acceptance 4 and 8: what the session and the owner really get is short and

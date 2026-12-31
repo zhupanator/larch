@@ -35,7 +35,7 @@ const TAIL: u64 = 256 * 1024;
 ///
 /// # Errors
 /// Names the fault of the shipped table.
-pub(super) fn launch_lines(own: u8, role: brief::Role) -> Result<Option<Vec<String>>, String> {
+fn launch_lines(own: u8, role: brief::Role) -> Result<Option<Vec<String>>, String> {
     let role = match role {
         brief::Role::Session => HostRole::Session,
         brief::Role::Owner => HostRole::Owner,
@@ -46,6 +46,36 @@ pub(super) fn launch_lines(own: u8, role: brief::Role) -> Result<Option<Vec<Stri
         return Ok(None);
     }
     Ok(Some(Panel::shipped()?.hosted(role)?.launch_lines()))
+}
+
+/// Add the arguments of the launch of `role` to `lines`, which `brief` prints.
+///
+/// # Errors
+/// As [`launch_lines`].
+pub(super) fn add_launch(
+    own: u8,
+    role: brief::Role,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Some(assigned) = launch_lines(own, role)? {
+        lines.retain(|line| !line.starts_with("model "));
+        lines.extend(assigned);
+    } else {
+        lines.extend(super::steps::launch_lines(role));
+    }
+    Ok(())
+}
+
+/// The description of the session `number` and what it is launched with, in the form
+/// of `loop-start`: the description alone under protocol 2.
+///
+/// # Errors
+/// As [`launch_lines`].
+pub(super) fn session_lines(own: u8, number: u32) -> Result<Vec<String>, String> {
+    let mut lines = vec![format!("description\tsession {number}")];
+    let launch = launch_lines(own, brief::Role::Session)?.unwrap_or_default();
+    lines.extend(launch.iter().map(|line| line.replacen(' ', "\t", 1)));
+    Ok(lines)
 }
 
 /// The model of the last answer that the transcript at `path` ends with; `None`

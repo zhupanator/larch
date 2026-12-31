@@ -403,7 +403,7 @@ pub enum ImplementEpicCommand {
     /// The session agent's watcher wait (section 3, Waiting without turns).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 3, What a run finds).
-    Found(FoundArgs),
+    Found(Box<FoundArgs>),
     /// File the older defects a step's sorted rounds found, each once (#9990).
     ///
     /// Prints `found`'s lines for each filed now, `kept <round> <id> <issue>`
@@ -2356,7 +2356,6 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SkillRecord(StepOnlyArgs { run, .. })
         | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
-        | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
@@ -2382,6 +2381,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
+        C::Found(args) => Some(&args.run),
         C::Round(RoundArgs { run, .. })
         | C::ReviewCli(ReviewCliArgs { run, .. })
         | C::Price(PriceArgs { run, .. })

@@ -207,6 +207,7 @@ pub mod review_engine_rounds_tests {
                 place: place(round),
                 exchange: 1,
                 by: party("child-generic"),
+                calls: Vec::new(),
                 stands_for: None,
                 claims: name(&claims),
                 shown: Vec::new(),

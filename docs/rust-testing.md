@@ -598,6 +598,14 @@ neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
 `MetadataCommand::exec(&command)` for the other one.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
+### Debug information
+
+Builds and tests leave debug information out, by `[profile.dev]` in `Cargo.toml`. A panic
+still names its file and line, and a backtrace its functions. For a debugger, or for lines in
+a backtrace, set `CARGO_PROFILE_DEV_DEBUG=2`, and a `CARGO_TARGET_DIR` of its own that you
+remove afterwards: on a Mac each incremental build with debug information leaves its object
+files behind.
+
 ### Heavy unit tests
 
 A unit test of `larch-cli` runs on every Mac unless `crates/larch-validate/test-sets.tsv`

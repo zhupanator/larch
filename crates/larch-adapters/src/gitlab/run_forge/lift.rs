@@ -7,7 +7,7 @@
 use super::{
     GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of, public_comment,
 };
-use larch_core::gitlab::{GitLabIssue, escape_quick_actions};
+use larch_core::gitlab::{GitLabIssue, GitLabNote, GitLabState, escape_quick_actions};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     parse_utc,
 };
 use reqwest::Method;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 /// The wall clock, for a lift and a restore.
@@ -211,8 +212,8 @@ impl GitLabRunForge<'_> {
         body: &str,
     ) -> Result<String, Failure> {
         let body = escape_quick_actions(&public_comment(body)?);
-        let project = project.to_string();
-        let issues = ["projects", project.as_str(), "issues"];
+        let number = project.to_string();
+        let issues = ["projects", number.as_str(), "issues"];
         let newest = [
             ("state", "opened"),
             ("issue_type", "issue"),
@@ -220,6 +221,7 @@ impl GitLabRunForge<'_> {
             ("sort", "desc"),
             ("per_page", "100"),
         ];
+        let _mutation = self.client.mutation_lock.lock().await;
         let open: Result<Vec<GitLabIssue>, _> = self
             .client
             .get_json(&issues, &newest, self.cancellation)
@@ -227,20 +229,45 @@ impl GitLabRunForge<'_> {
         // A lookup that fails files a new issue: the project's maintainers
         // are told either way.
         let open = open.unwrap_or_default();
-        if let Some(issue) = open.into_iter().find(|issue| issue.title == title) {
+        let found = open.into_iter().find(|issue| issue.title == title);
+        let commented = found.is_some();
+        let filed = if let Some(issue) = found {
             let iid = issue.iid.to_string();
             let notes = [&issues[..], &[iid.as_str(), "notes"]].concat();
-            self.lift_write(Method::POST, &notes, json!({ "body": body }))
-                .await?;
-            return Ok(issue.web_url);
-        }
-        let new = json!({ "title": title, "description": body });
-        let created: GitLabIssue = self
+            let _: GitLabNote = self.lift_post(&notes, json!({ "body": body })).await?;
+            issue
+        } else {
+            let new = json!({ "title": title, "description": body });
+            self.lift_post(&issues, new).await?
+        };
+        // Read after the write: the project may have moved since the lookup.
+        let iid = filed.iid.to_string();
+        let read: Result<GitLabIssue, _> = self
             .client
-            .write_json(Method::POST, &issues, Some(new), self.cancellation)
+            .get_json(&[&issues[..], &[&iid]].concat(), &[], self.cancellation)
+            .await;
+        let as_sent = |read: &GitLabIssue| {
+            (read.id, read.project_id, &read.state) == (filed.id, project, &GitLabState::Opened)
+                && read.title == title
+                && read.description.as_deref() == Some(body.as_str())
+        };
+        match read {
+            Ok(read) if commented || as_sent(&read) => Ok(read.web_url),
+            _ if commented => Ok(filed.web_url),
+            _ => Err(other(format!("issue {iid} was filed but not confirmed"))),
+        }
+    }
+
+    /// Post `body`, and read GitLab's answer.
+    async fn lift_post<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        body: Value,
+    ) -> Result<T, Failure> {
+        self.client
+            .write_json(Method::POST, segments, Some(body), self.cancellation)
             .await
-            .map_err(|error| failure(&error))?;
-        Ok(created.web_url)
+            .map_err(|error| failure(&error))
     }
 
     async fn lift_mr_state(&self, mr: LiftMr) -> Result<ChangeState, Failure> {
@@ -625,6 +652,7 @@ mod tests {
         };
         let issue = |iid: u64, title: &str| {
             json!({"id": iid, "iid": iid, "project_id": 42, "title": title, "state": "opened",
+                "description": "text\n\\/close <REDACTED-TOKEN>",
                 "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}")})
         };
         match (request.method.as_str(), rest) {
@@ -682,14 +710,30 @@ mod tests {
             ("POST", "/merge_requests/16/cancel_merge_when_pipeline_succeeds") => {
                 answer(422, &json!({"message": "422 Unprocessable"}))
             }
-            ("POST", "/merge_requests/12/notes") => answer(
+            ("POST", "/merge_requests/12/notes" | "/issues/7/notes") => answer(
                 201,
                 &json!({"id": 5, "body": "A note.", "author": {"id": 1, "username": "bot"}, "system": false, "created_at": "2027-01-15T08:00:05Z"}),
             ),
             ("GET", "/issues") if query.contains("state=opened") => {
                 answer(200, &json!([issue(6, "Other"), issue(7, "Told")]))
             }
-            ("POST", "/issues") => answer(201, &issue(8, "New")),
+            ("GET", "/issues/7") => {
+                let mut told = issue(7, "Told");
+                told["web_url"] = json!("https://gitlab.example.com/g/new/-/issues/7");
+                answer(200, &told)
+            }
+            ("GET", "/issues/8") => answer(200, &issue(8, "New")),
+            // One whose text is another than the one sent.
+            ("GET", "/issues/9") => {
+                let mut unlike = issue(9, "Unlike");
+                unlike["description"] = json!("");
+                answer(200, &unlike)
+            }
+            ("POST", "/issues") => {
+                let sent: Value = serde_json::from_slice(&request.body).expect("an issue");
+                let title = sent["title"].as_str().expect("title");
+                answer(201, &issue(if title == "New" { 8 } else { 9 }, title))
+            }
             ("PUT" | "PATCH" | "POST", _) => answer(200, &json!({})),
             _ => answer(404, &json!({"message": "404 Not found"})),
         }
@@ -911,29 +955,48 @@ mod tests {
 
     #[tokio::test]
     async fn what_a_lift_left_is_filed_by_the_project_s_number_alone() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let body = format!("text\n/close {token}");
         let requests = on_lift_stub(async |forge| {
-            for (title, iid) in [("Told", 7), ("New", 8)] {
-                let url = forge.file_left_behind(42, title, "text\n/close").await;
-                let filed = format!("https://gitlab.example.com/g/p/-/issues/{iid}");
-                assert_eq!(url, Ok(filed));
+            // The comment's URL is the project's once the comment is there.
+            for (title, at) in [("Told", "g/new/-/issues/7"), ("New", "g/p/-/issues/8")] {
+                let url = forge.file_left_behind(42, title, &body).await;
+                assert_eq!(url, Ok(format!("https://gitlab.example.com/{at}")));
             }
+            let unlike = forge.file_left_behind(42, "Unlike", &body).await;
+            assert!(unlike.is_err(), "{unlike:?}");
         })
         .await;
         let by_number = |path: &str| path.starts_with("/api/v4/projects/42/issues");
         assert!(requests.iter().all(|request| by_number(&request.path)));
-        // Its text runs no quick action.
-        let text = "text\n\\/close";
+        // Its text runs no quick action and tells no secret.
+        let text = "text\n\\/close <REDACTED-TOKEN>";
+        let new = |title: &str| json!({ "title": title, "description": text });
         assert_writes(
             &requests,
             vec![
                 ("POST", "/issues/7/notes", json!({ "body": text })),
-                (
-                    "POST",
-                    "/issues",
-                    json!({ "title": "New", "description": text }),
-                ),
+                ("POST", "/issues", new("New")),
+                ("POST", "/issues", new("Unlike")),
             ],
         );
+    }
+
+    /// Its maintainers are told, though the open issues can't be read.
+    #[tokio::test]
+    async fn a_failed_lookup_still_files_what_a_lift_left() {
+        let requests = on_lift_stub(async |forge| {
+            forge
+                .file_left_behind(44, "New", "text")
+                .await
+                .expect_err("no such project");
+        })
+        .await;
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|request| request.method.as_str())
+            .collect();
+        assert_eq!(sent, ["GET", "POST"]);
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ mod child_issues_tests {
     };
     use larch_core::implement_epic::{
         blocks,
-        forge::{Closer, FailureKind, ForgeKind, Resolution},
+        forge::{ChangeState, Closer, FailureKind, ForgeKind, Resolution},
         ops::ChildStatus,
         sync::unadopted_marker,
         table::{FoundRow, StateTable, Step, StepKind, StepState},
@@ -205,6 +205,84 @@ mod child_issues_tests {
     fn done_closes_a_step_with_no_pr_once_on_both_forges() {
         done_with_no_pr(ForgeKind::GitHub);
         done_with_no_pr(ForgeKind::GitLab);
+    }
+
+    fn merged(world: &World, pr: &str) {
+        world
+            .forge
+            .add_change(pr, &format!("{pr}-branch"), "abc1234");
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(pr).expect("change");
+        change.state = ChangeState::Merged;
+        change.merge_commit = Some("c0ffee".to_owned());
+        drop(state);
+    }
+
+    /// #9971: `already-done` whose comment or status failed is finished by the
+    /// same command, on an issue that another step shares too.
+    #[test]
+    fn an_already_done_made_again_finishes_its_comment_and_status() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let pr = |number| format!("{}{}{number}", names(kind).app, names(kind).change);
+            for shared in [false, true] {
+                for fails in ["post_comment", "set_status"] {
+                    let world = world(kind);
+                    let other = (if shared { 2 } else { 3 }, StepState::Doing);
+                    let steps = [
+                        ("s1", Some(2), StepState::Todo, false),
+                        ("s2", Some(other.0), other.1, false),
+                    ];
+                    table(&world, kind, &steps);
+                    merged(&world, &pr(50));
+                    merged(&world, &pr(51));
+                    world.forge.state().fail_times.insert(fails.to_owned(), 1);
+                    let first = step(&world, "already-done", "s1", Some(&pr(50)));
+                    assert_eq!(first.is_err(), fails == "post_comment", "{first:?}");
+                    // An edit of the note keeps what the retry needs.
+                    let mut edited = world.run.table().expect("table");
+                    edited.get_mut("s1").expect("s1").note = "by hand".to_owned();
+                    world.run.save_table(&edited).expect("table");
+                    let kept = world.run.read("state.tsv");
+
+                    let by_another = step(&world, "already-done", "s1", Some(&pr(51)));
+                    let refused = by_another.expect_err("another PR");
+                    assert!(refused.contains(&pr(50)), "{refused}");
+                    let s1 = issue(kind, 2);
+                    let mut want = vec!["step s1 done".to_owned()];
+                    if shared {
+                        want.push(format!("status {s1} in-progress"));
+                        want.push(format!("kept {s1} s2"));
+                    } else {
+                        want.push(format!("status {s1} done"));
+                    }
+                    for _ in 0..2 {
+                        let again = step(&world, "already-done", "s1", Some(&pr(50)));
+                        assert_eq!(lines(again), want);
+                        let posted = comments(&world, &s1);
+                        assert_eq!(posted.len(), 1, "{posted:?}");
+                        assert!(posted[0].starts_with(&format!("Done already by {}", pr(50))));
+                    }
+                    assert_eq!(world.forge.state().issues[&s1].open, shared);
+                    assert_eq!(world.run.read("state.tsv"), kept);
+                    let lists = world.run.lists().expect("lists");
+                    assert_eq!(lists.finished, ["s1"]);
+                }
+            }
+        }
+    }
+
+    /// A step that an earlier larch moved to `done` names no PR: its table
+    /// loads, and the operation made again is refused as before.
+    #[test]
+    fn an_already_done_of_an_earlier_larch_loads_and_is_not_repeated() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind);
+        table(&world, kind, &[("s1", Some(2), StepState::Done, false)]);
+        let pr = format!("{}#50", names(kind).app);
+        merged(&world, &pr);
+        let refused = step(&world, "already-done", "s1", Some(&pr)).expect_err("refused");
+        assert_eq!(refused, "`s1` cannot already-done from done");
+        assert_eq!(comments(&world, &issue(kind, 2)), [""; 0]);
     }
 
     fn reopened_on_the_operators_word(kind: ForgeKind) {
@@ -630,6 +708,67 @@ mod child_issues_tests {
     fn split_at_the_child_limit_records_the_issue_and_marks_it_once() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             split_at_the_limit(kind);
+        }
+    }
+
+    fn split(world: &World, kind: ForgeKind, title: &str) -> Result<Vec<String>, String> {
+        let body = world.scratch().join("part.md");
+        std::fs::write(&body, "A part.").expect("body");
+        steps::split(&SplitArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            project: names(kind).lib.to_owned(),
+            title: title.to_owned(),
+            body_file: body,
+        })
+        .map(|outcome| outcome.lines)
+    }
+
+    fn step_issue(world: &World) -> String {
+        let table = world.run.table().expect("table");
+        table.get("s1").expect("s1").issue.clone().expect("issue")
+    }
+
+    fn filed(world: &World, title: &str) -> usize {
+        let state = world.forge.state();
+        state
+            .issues
+            .values()
+            .filter(|issue| issue.title.ends_with(title))
+            .count()
+    }
+
+    /// #9971: a `split` made again after a failed add, or after the run lost
+    /// the issue it filed, adopts that one and files no other.
+    #[test]
+    fn a_split_made_again_adopts_the_issue_it_filed() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for lost in [false, true] {
+                let world = world(kind);
+                table(&world, kind, &[("s1", Some(2), StepState::Todo, false)]);
+                let epic = names(kind).epic;
+                world
+                    .forge
+                    .script_refusal("add_child", FailureKind::Other, "502");
+                split(&world, kind, "Part 2").expect_err("the add failed");
+                let part = step_issue(&world);
+                assert_ne!(part, issue(kind, 2), "a step with an issue is split");
+                if lost {
+                    table(&world, kind, &[("s1", Some(2), StepState::Todo, false)]);
+                }
+                let kept = format!("kept {part}: an earlier split of this step filed it");
+                for _ in 0..2 {
+                    let again = split(&world, kind, "Part 2").expect("split again");
+                    assert_eq!(again, [format!("split s1 {part}"), kept.clone()]);
+                    assert_eq!(step_issue(&world), part);
+                    assert_eq!(filed(&world, "Part 2"), 1);
+                    let parent = world.forge.state().issues[&part].parent.clone();
+                    assert_eq!(parent.as_deref(), Some(epic));
+                }
+                let body = world.forge.state().issues[&part].body.clone();
+                assert!(body.starts_with("A part.\n<!-- "), "{body}");
+                assert!(!body.contains(epic), "the epic is not named: {body}");
+            }
         }
     }
 

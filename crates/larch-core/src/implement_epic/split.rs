@@ -6,6 +6,7 @@
 //! checks the whole split with [`plan`] before it posts or files anything.
 
 use super::forge::{Issue, Parent};
+use super::handback::recording::digest;
 use super::is_token;
 use super::lift::NOTE_SEPARATOR;
 use super::table::{
@@ -207,6 +208,15 @@ pub fn part_step(step: &str, part: u32) -> String {
 #[must_use]
 pub fn split_marker(step: &str) -> String {
     format!("<!-- implement-epic:split:{step} -->")
+}
+
+/// The hidden marker line in the issue `split` files for `step` of `epic`, by
+/// which a `split` made again finds it (#9971). The epic is only a digest in
+/// it: the issue may be in a project more people can read.
+#[must_use]
+pub fn split_issue_marker(epic: &str, step: &str) -> String {
+    let digest = digest(format!("{}\n{step}", epic.to_lowercase()).as_bytes());
+    format!("<!-- implement-epic:split-issue:{} -->", &digest[..16])
 }
 
 /// The identity of one part of a split: the epic, the split step and its

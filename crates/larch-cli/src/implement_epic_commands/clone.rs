@@ -473,6 +473,29 @@ impl Git {
         self.fetch(&format!("fetch {branch}"), request).await
     }
 
+    /// Fetch `branch` of the clone at `dir` as the local branch `change-<number>`.
+    pub(super) async fn bring(
+        &self,
+        number: usize,
+        dir: &Path,
+        branch: &str,
+    ) -> Result<(), String> {
+        let from = dir.to_string_lossy();
+        self.add_remote(number, &from, &from).await?;
+        let request = FetchRequest {
+            remote: GitRemote::new(format!("project-{number}"))
+                .map_err(|error| error.to_string())?,
+            refspec: Some(
+                GitRefspec::new(format!("+refs/heads/{branch}:refs/heads/change-{number}"))
+                    .map_err(|error| error.to_string())?,
+            ),
+            quiet: true,
+            no_tags: true,
+            mode: FetchMode::Standard,
+        };
+        self.fetch(&format!("fetch {branch}"), request).await
+    }
+
     async fn track(&self, branch: &str) -> Result<(), String> {
         let request = BranchMutationRequest::SetUpstream {
             name: git_ref(branch)?,

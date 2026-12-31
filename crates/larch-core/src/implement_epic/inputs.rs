@@ -639,6 +639,19 @@ pub fn starting(
         newest(files, source, prs)?;
         return Ok(Some(agreed));
     }
+    last_read(files, source, prs)
+}
+
+/// The heads of `prs` that a review or check read last, in round `source` or
+/// before.
+///
+/// # Errors
+/// As [`read_in`].
+pub fn last_read(
+    files: &Files,
+    source: u32,
+    prs: &[String],
+) -> Result<Option<Vec<String>>, String> {
     for round in (1..=source).rev() {
         if let Some(heads) = read_in(files, round, prs)? {
             return Ok(Some(heads));

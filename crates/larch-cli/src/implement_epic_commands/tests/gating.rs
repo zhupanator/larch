@@ -13,7 +13,10 @@ mod gating_tests {
         agreement::RECHECK_FILE,
         ci::{Check, CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         ci_absence::Evidence,
-        forge::{AccessTier, Branch, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        forge::{
+            AccessTier, Branch, ChangeState, DefaultCi, Failure, FailureKind, ForgeKind,
+            Mergeability,
+        },
         landing::{Change, FileChange},
         reformat::{self, Recheck},
         settings::limits,
@@ -298,6 +301,60 @@ mod gating_tests {
             .ci_config_paths
             .insert(project, "other/group@ci.yml".to_owned());
         timed_out(wait(&world, &pr, HEAD, false).0);
+    }
+
+    #[test]
+    fn another_providers_pipeline_on_the_target_is_waited_for() {
+        // Whether the merged change had one, and whether the target can be read.
+        for (merged, is_read, seconds) in [
+            (None, true, 900),
+            (Some(true), true, 900),
+            (Some(false), true, 60),
+            (None, false, 0),
+        ] {
+            let (world, pr, project) = world(ForgeKind::GitLab);
+            let mut state = world.forge.state();
+            let target = state.changes[&pr].base.clone();
+            if !is_read {
+                state.parents.remove(&format!("{project}@{target}"));
+            }
+            let ci = DefaultCi {
+                pipeline: "1".to_owned(),
+                ..DefaultCi::default()
+            };
+            state
+                .default_ci
+                .insert(format!("{project}@{target}"), [Some(ci)].into());
+            if let Some(has_ci) = merged {
+                let change = if has_ci {
+                    pr.clone()
+                } else {
+                    format!("{project}!99")
+                };
+                state
+                    .commit_changes
+                    .insert(format!("{project}@{target}"), vec![change]);
+                if has_ci {
+                    let pipeline = FakePipeline {
+                        change: pr.clone(),
+                        project,
+                        sha: Some("9".repeat(40)),
+                        ..FakePipeline::default()
+                    };
+                    state.pipelines.insert("77".to_owned(), pipeline);
+                }
+            }
+            drop(state);
+            let (result, notes) = wait(&world, &pr, HEAD, true);
+            if seconds == 60 {
+                assert_eq!(result.expect("none").lines, ["none - - -"]);
+            } else {
+                assert!(result.is_err(), "{notes:?}");
+            }
+            if seconds > 0 {
+                assert_eq!(waited(&world), seconds, "{merged:?} {notes:?}");
+            }
+        }
     }
 
     #[test]

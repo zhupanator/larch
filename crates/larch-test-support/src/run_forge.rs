@@ -269,6 +269,8 @@ pub struct FakeState {
     /// Whether a project requires checks (GitHub: of its default branch and
     /// of any PR's target).
     pub requires_checks: BTreeMap<String, bool>,
+    /// The projects where a workflow runs for some pushes (GitHub).
+    pub push_workflows: BTreeSet<String>,
     /// The red runs of a project's default branch: each read takes one, and
     /// then it is green.
     pub red_main: BTreeMap<String, VecDeque<u64>>,
@@ -589,6 +591,8 @@ impl FakeRunForge {
         self.state()
             .requires_checks
             .insert(project.to_owned(), true);
+        // The head of the default branch, which a commit is read by too.
+        (self.state().parents).insert(format!("{project}@main"), Vec::new());
         self.state().settings.insert(
             project.to_owned(),
             RepoSettings {
@@ -597,6 +601,7 @@ impl FakeRunForge {
                 merge_without_checks: false,
                 clone_url: format!("https://forge.test/{project}.git"),
                 squash: SquashPolicy::DefaultOff,
+                public_files: false,
             },
         );
     }
@@ -1436,6 +1441,48 @@ fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
     Box::pin(std::future::ready(result))
 }
 
+impl FakeRunForge {
+    fn write_body(
+        &self,
+        operation: &str,
+        epic: &str,
+        (before, after): (&str, &str),
+    ) -> Result<(), Failure> {
+        self.check(operation)?;
+        // As both adapters' mutation owner does.
+        let after = redact_issue_description_outbound(after).map_err(unpublished)?;
+        let mut state = self.state();
+        if let Some(path) = state.watch.clone() {
+            state.watched.push(format!("write {}", path.exists()));
+        }
+        let edit = state.body_edits.pop_front();
+        let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+        match edit {
+            Some(BodyEdit::Append(text)) => issue.body.push_str(&text),
+            Some(BodyEdit::Replace(text)) => issue.body = text,
+            None => {}
+        }
+        if issue.body != before {
+            return Err(Failure::new(FailureKind::Conflict, "the body changed"));
+        }
+        let lost = state.lost_writes.pop_front();
+        if lost == Some(LostWrite::Dropped) {
+            return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+        }
+        if lost == Some(LostWrite::Unapplied) {
+            return Ok(());
+        }
+        let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+        issue.body = after;
+        state.calls.push(format!("write-body {epic}"));
+        drop(state);
+        if lost == Some(LostWrite::Applied) {
+            return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+        }
+        Ok(())
+    }
+}
+
 impl RunForge for FakeRunForge {
     fn kind(&self) -> ForgeKind {
         self.kind
@@ -1474,39 +1521,16 @@ impl RunForge for FakeRunForge {
         before: &'a str,
         after: &'a str,
     ) -> RunFuture<'a, ()> {
-        boxed(self.check("write_epic_body").and_then(|()| {
-            // As both adapters' mutation owner does.
-            let after = redact_issue_description_outbound(after).map_err(unpublished)?;
-            let mut state = self.state();
-            if let Some(path) = state.watch.clone() {
-                state.watched.push(format!("write {}", path.exists()));
-            }
-            let edit = state.body_edits.pop_front();
-            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            match edit {
-                Some(BodyEdit::Append(text)) => issue.body.push_str(&text),
-                Some(BodyEdit::Replace(text)) => issue.body = text,
-                None => {}
-            }
-            if issue.body != before {
-                return Err(Failure::new(FailureKind::Conflict, "the body changed"));
-            }
-            let lost = state.lost_writes.pop_front();
-            if lost == Some(LostWrite::Dropped) {
-                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
-            }
-            if lost == Some(LostWrite::Unapplied) {
-                return Ok(());
-            }
-            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            issue.body = after;
-            state.calls.push(format!("write-body {epic}"));
-            drop(state);
-            if lost == Some(LostWrite::Applied) {
-                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
-            }
-            Ok(())
-        }))
+        boxed(self.write_body("write_epic_body", epic, (before, after)))
+    }
+
+    fn write_issue_body<'a>(
+        &'a self,
+        issue: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.write_body("write_issue_body", issue, (before, after)))
     }
 
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {
@@ -2212,17 +2236,23 @@ impl RunForge for FakeRunForge {
         )
     }
 
+    fn ran_on_push<'a>(&'a self, project: &'a str, _: &'a str, _: i64) -> RunFuture<'a, bool> {
+        let ran = self.state().push_workflows.contains(project);
+        boxed(self.check("ran_on_push").map(|()| ran))
+    }
+
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool> {
         let required = self.state().requires_checks.get(project).copied();
         boxed(required.ok_or_else(|| not_found(project)))
     }
 
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>> {
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>> {
         let mut state = self.state();
         boxed(Ok(state
             .red_main
             .get_mut(project)
-            .and_then(VecDeque::pop_front)))
+            .and_then(VecDeque::pop_front)
+            .map(|run| format!("run {run}"))))
     }
 
     fn update_branch<'a>(

@@ -54,6 +54,7 @@ use larch_core::implement_epic::{
     timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
 };
+use larch_core::is_public_comment_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -1794,6 +1795,24 @@ pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Resul
     append_in_place(path, line.as_bytes())
 }
 
+/// How a comment about the plan begins.
+const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
+
+/// The end of `queued` that no comment on `epic` tells: a comment whose answer
+/// was lost may be there, and what was queued behind it since is not in it.
+async fn untold(forge: &dyn RunForge, epic: &str, queued: &str) -> Result<String, String> {
+    let account = (forge.current_user().await).map_err(|error| error.to_string())?;
+    let comments = (forge.comments(epic).await).map_err(|error| error.to_string())?;
+    let is_told = |lines: &str| {
+        let body = format!("{PLAN_CHANGED}{lines}");
+        (comments.iter())
+            .any(|own| own.author == account.login && is_public_comment_of(&own.body, &body))
+    };
+    let mut ends = queued.match_indices('\n').map(|(at, _)| at + 1);
+    let told = ends.rfind(|end| is_told(&queued[..*end]));
+    Ok(queued[told.unwrap_or(0)..].to_owned())
+}
+
 /// Post what changed in the plan, after what is queued in [`PLAN_NOTE`].
 async fn plan_note(
     forge: &dyn RunForge,
@@ -1815,11 +1834,23 @@ async fn plan_note(
             return Ok(format!("plan {rows} unnoted {why}"));
         }
     };
-    if changes.is_empty() && queued.is_empty() {
+    let queued = if queued.is_empty() {
+        queued
+    } else {
+        match untold(forge, epic, &queued).await {
+            Ok(untold) => untold,
+            Err(why) => {
+                run.write(PLAN_NOTE, &(queued + &line))?;
+                return Ok(format!("plan {rows} unnoted {why}"));
+            }
+        }
+    };
+    let note = queued + &line;
+    if note.is_empty() {
+        let _ = std::fs::remove_file(&path);
         return Ok(format!("plan {rows} unchanged"));
     }
-    let note = queued + &line;
-    let body = format!("The /implement-epic plan changed:\n\n{note}");
+    let body = format!("{PLAN_CHANGED}{note}");
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
             let _ = std::fs::remove_file(&path);
@@ -1910,10 +1941,7 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
                 let text = format!(
                     "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
                 );
-                forge
-                    .post_comment(issue, &text)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                post_comment_once(forge, issue, &text).await?;
                 let wanted = larch_core::implement_epic::ops::shared_status(&table, issue);
                 forge
                     .set_status(issue, wanted)
@@ -2142,6 +2170,8 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .map_err(|error| error.to_string())?
         .open
     {
+        // An earlier call may have opened it and stopped before the question.
+        settle_reopened(run, &table, &issue, step).await?;
         return Ok(Outcome::ok(vec![format!("open {issue}")]));
     }
     let login = match forge
@@ -2165,6 +2195,20 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
+    settle_reopened(run, &table, &issue, step).await?;
+    Ok(Outcome::ok(vec![
+        format!("reopened {issue} {login}"),
+        format!("status {issue} {}", wanted.as_str()),
+    ]))
+}
+
+/// Settle the question why the open `issue` of `step` was closed, if one waits.
+async fn settle_reopened(
+    run: &Run,
+    table: &StateTable,
+    issue: &str,
+    step: &str,
+) -> Result<(), String> {
     let _ledger = hold_run_ledger(run).await?;
     let _lock = super::recording::StateLock::take(run, step)?;
     let mut rows = run.waiting()?;
@@ -2173,7 +2217,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .iter()
         .find(|row| {
             row.kind == WaitingKind::Question
-                && sync::is_closed_early_question(&row.why, &issue, step)
+                && sync::is_closed_early_question(&row.why, issue, step)
         })
         .cloned();
     if let Some(row) = asked {
@@ -2189,10 +2233,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         }
         park(run, &mut parked, &row.holds)?;
     }
-    Ok(Outcome::ok(vec![
-        format!("reopened {issue} {login}"),
-        format!("status {issue} {}", wanted.as_str()),
-    ]))
+    Ok(())
 }
 
 pub fn reopen(args: &ReopenArgs) -> Verb {

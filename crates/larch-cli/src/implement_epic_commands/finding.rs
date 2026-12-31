@@ -6,14 +6,8 @@ pub mod judged;
 pub mod sorted;
 
 use super::{
-    FoundArgs, Outcome, Repairs, Run, Verb,
-    checkpoint::{marked_by_run, unadopt},
-    epic_driver,
-    recording::StateLock,
-    room::unfiled,
-    steps::question_reads,
-    waitlist::add_row_locked,
-    write_atomic,
+    FoundArgs, Outcome, Repairs, Run, Verb, checkpoint::unadopt, epic_driver, recording::StateLock,
+    room::unfiled, steps::question_reads, waitlist::add_row_locked, write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, Issue, RunForge},
@@ -27,6 +21,7 @@ use larch_core::implement_epic::{
     utc_now,
     waiting::note_holding,
 };
+use larch_core::is_public_comment_of;
 
 use std::collections::BTreeMap;
 
@@ -296,9 +291,7 @@ async fn file(
     target: Option<&str>,
 ) -> Result<(String, String), String> {
     if let Some(issue) = target {
-        if let Some(marker) = &args.marker
-            && filed_as(forge, issue, marker).await?
-        {
+        if filed_as(forge, issue, args.marker.as_deref(), body).await? {
             let url = issue_url(forge, issue).await;
             return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
         }
@@ -352,16 +345,29 @@ fn filed_by(issue: &Issue, login: &str) -> bool {
     (issue.author.as_ref()).is_some_and(|author| author.login == login)
 }
 
-/// Whether the run's account already filed `marker`'s finding as `issue`, or
-/// commented it there: an earlier run stopped before it recorded that.
-async fn filed_as(forge: &dyn RunForge, issue: &str, marker: &str) -> Result<bool, String> {
+/// Whether the run's account already filed the finding of `marker`, or of
+/// `body` without one, as `issue`, or commented it there: an earlier run
+/// stopped before it recorded that.
+async fn filed_as(
+    forge: &dyn RunForge,
+    issue: &str,
+    marker: Option<&str>,
+    body: &str,
+) -> Result<bool, String> {
+    let is_it = |text: &str| {
+        marker.map_or_else(
+            || is_public_comment_of(text, body),
+            |marker| text.lines().any(|line| line == marker),
+        )
+    };
     let own = async {
         let account = forge.current_user().await?;
         let read = forge.read_issue(issue).await?;
-        Ok(
-            filed_by(&read, &account.login) && read.body.lines().any(|line| line == marker)
-                || marked_by_run(forge, issue, marker).await?,
-        )
+        if filed_by(&read, &account.login) && is_it(&read.body) {
+            return Ok(true);
+        }
+        let comments = forge.comments(issue).await?;
+        Ok((comments.iter()).any(|one| one.author == account.login && is_it(&one.body)))
     };
     own.await
         .map_err(|error: larch_core::implement_epic::forge::Failure| error.to_string())

@@ -2624,6 +2624,41 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's stat
 
 **`landed --run <run>`** reads all of it again from the forge, with the merged PRs of dropped steps. A landing on record keeps its commits, its patch and its text as they were: only `sure` changes, and what was unknown is filled in. The command writes that to the run and prints a line for each landing: `landing <PR> <how> <before>..<last> [within <PR>] <stands | reverted <commit> | reapplied <commit>> <sure>`. A line `changed <PR>: …` says what isn't as it was recorded, each time it is asked. If something can't be read now, it changes nothing. The final review of the epic uses the same reading, which needs no clone.
 
+#### The epic's snapshot and map
+
+Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the review of a whole epic reads fixed commits and fixed texts, and a map of what belongs to what (#9562). The rules are in `crates/larch-core/src/implement_epic/epic_snapshot.rs` and its `map.rs`. The files are in `epic-review/cycle-<n>/` of the loop's folder, which the loop's sessions share. They hold text of every project of the epic, so none of them is published.
+
+**`epic-snapshot --run <run> --cycle <n>`** freezes the cycle. It reads the forge, checks each target branch out at one commit, and writes:
+
+| File | What it holds |
+| --- | --- |
+| `snapshot.json`, `snapshot.id` | The record, and the SHA-256 of its text, which is its id. The id is written last, and both before any review call |
+| `trees/<project>@<branch>/` | A whole clone at the frozen commit, with `~` for each `/` of the names. A path in the records begins with this folder's name |
+| `changes/<PR>.patch`, `changes/later-<commit>.patch` | What each PR landed, and later commits of others on the same files |
+| `sources/<issue>.md`, `criteria.md` | The texts read, and the criteria with their ids |
+| `to-judge.json` | The questions of the map, with a proposal for the areas |
+| `said.txt` | The lines of the freeze, which the command prints again |
+
+- **Sources.** The epic without larch's own blocks, its direct children (on GitLab the epics in it too) and the issues of its steps, and each other issue that one of these names outside code: as `#<n>`, as `<project>#<n>` with the whole path, or by its page. GitLab's short `<project>#<n>` means a project of the same group. A mere word with a number, as `step#3`, looks the same: it is missing until `--without` leaves it out. An issue that is an epic itself is marked `control`, and so is a GitLab epic that is named as `&<n>`, `<group>&<n>` or by its page. A named PR is no source. Each source has its text, its digest and why it is read, and the number of each listing is kept.
+- **Criteria.** The list items beneath the epic's heading on its exit (`<issue>:exit:<n>`) and beneath each child's on its acceptance (`<issue>:acceptance:<n>`). An issue without such a list is one criterion, `<issue>:whole`.
+- **Changes.** Each PR from [what landed](#what-landed), in landing order, with its child, its commits, its paths and how sure it is. Commits of others that touch the same files later are context, and the record says whose lines they removed. A PR's words beneath a heading on interfaces are kept, each with an id.
+- **Carried items.** What the landing records name, and what each child's review left, read from the [file that its row names](#protocol-3s-rounds-and-what-they-leave): last repairs that nobody checked, disagreements, open defects and missing coverage. A file that can't be read is missing evidence. A reviewed step whose row names no file gives the item `<step>.no-remainder`. A later cycle also needs the `review-left` record of the one before, as `--left <file>`.
+- **What can't be read** gives a line `missing <name>: <why>`, and the snapshot is `incomplete`. Run it again: the branches keep the commits they had, and a PR that landed since is left out with a line `later <PR>`. An issue on another forge than the epic's can't be read either, and is named by its page. An issue that no longer exists, or that has nothing to do with the epic, is left out by `--without <issue> '<why>'`, and the record keeps the reason. A target branch, a child or the epic can't be left out.
+- **A complete snapshot is never made again.** The same command, in any later session, makes the trees and files that are gone at the same commits, and gives the same id. If evidence is gone from the forge, it names it and says `incomplete`. A record that doesn't match its id is refused. After `loop-relocate` a record stays as it was written, with its id, and is compared under the present names.
+- **A later cycle** needs the complete snapshot and the map of each earlier one. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.
+
+The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `folder <path>` stands before it.
+
+**It grows with the landings.** When a landing is recorded, its change, its child and the epic's text are kept in `grown.json` beside the cycles. A failure there gives a line `grown unrecorded: <why>` and stops nothing. The freeze reads everything anew and prints a line `changed <PR or issue>: …` for whatever differs: a landing that was left out, a PR's text or commits, an edited criterion. What was read at the freeze counts.
+
+**`epic-map --run <run> --cycle <n> --judged <file>`** checks the judgment and writes `map.json`. The file is `to-judge.json` with every question answered:
+
+- `criteria`: for each one the `children` that answer it, the `paths` and the `tests`. Each answer is `{"found": [...]}` or `{"none": "<why>"}`. `"open"` is refused.
+- `interfaces`: each changed command, file format, schema, API, message or stored state, with its `producers` and `consumers` in every project, and in `said` the ids of the PRs' words that tell of it. Words that tell of none go to `no_interface` with the reason.
+- `areas`: one to six, each with a name, a title and the folders or files in it. A changed path belongs to the area that names the longest beginning of it, and to the last of two that name the same. The proposal is one area for a small epic, else the largest folders.
+
+The program adds the rest: each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. It refuses a map that leaves out or doubles a criterion, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. The last line is `map <digest>` with whether its snapshot is complete.
+
 ### Post-merge
 
 `post-merge --run <run> --project <project> --commit <sha>` waits for the default branch's CI on a merge commit (#9196):

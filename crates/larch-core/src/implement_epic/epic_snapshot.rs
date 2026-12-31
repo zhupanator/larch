@@ -1,0 +1,1254 @@
+//! What a review of a whole epic reads (#9562), fixed at the start of a cycle.
+//!
+//! It is the commit of each target branch, the epic's requirements as their
+//! issues say them, what the epic landed, and what its children's reviews hand
+//! on.
+//!
+//! A [`Snapshot`] is one record, and the digest of its text is its id. It says
+//! by name what couldn't be read: a review on such a one is never complete.
+//! [`map`] holds what the requirements, interfaces and paths have to do with
+//! each other. This module reads no session and no forge. Its caller does, and
+//! gives it what it read.
+
+pub mod map;
+
+#[cfg(test)]
+mod tests;
+
+use super::{
+    forge::ForgeKind,
+    landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
+    relocation::rename_project,
+    staging::issues_named,
+};
+use crate::{
+    gitlab::GitLabHost,
+    review_engine::{
+        left::{self, Cause, Gap, LastRepair, Left, Open},
+        record::Record,
+        subject::{Commit, Digest, ItemId, Place, Revision, Unit, distinct, filled},
+    },
+    text::balanced_fence_line_indices,
+};
+use map::Interface;
+use regex::{Captures, Regex};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::LazyLock,
+};
+
+/// The folder name of the frozen tree of `branch` of `project`.
+///
+/// A slash becomes `~`, which neither a project nor a branch can hold, so no
+/// two trees share a name.
+#[must_use]
+pub fn tree_name(project: &str, branch: &str) -> String {
+    format!("{project}@{branch}").replace('/', "~")
+}
+
+/// A path in a frozen tree: `<tree>/<path>`, as it lies beneath the folder of
+/// the trees.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TreePath(String);
+
+impl TreePath {
+    /// # Errors
+    /// Refuses a text that names no path within a tree.
+    pub fn new(text: &str) -> Result<Self, String> {
+        let bad = |part: &str| matches!(part, "" | "." | "..");
+        match text.split_once('/') {
+            Some((tree, path)) if tree.contains('@') && !path.split('/').any(bad) => {
+                Ok(Self(text.to_owned()))
+            }
+            _ => Err(format!("`{text}` is no `<tree>/<path>`")),
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name of its tree.
+    #[must_use]
+    pub fn tree(&self) -> &str {
+        self.0.split_once('/').map_or("", |(tree, _)| tree)
+    }
+}
+
+impl TryFrom<String> for TreePath {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        Self::new(&text)
+    }
+}
+
+impl From<TreePath> for String {
+    fn from(path: TreePath) -> Self {
+        path.0
+    }
+}
+
+impl fmt::Display for TreePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a target branch stood before the epic, or at the last snapshot, and
+/// where it is read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinned {
+    pub project: String,
+    pub branch: String,
+    pub start: Commit,
+    pub head: Commit,
+}
+
+impl Pinned {
+    #[must_use]
+    pub fn tree(&self) -> String {
+        tree_name(&self.project, &self.branch)
+    }
+
+    /// As the review engine names what is read.
+    #[must_use]
+    pub fn revision(&self) -> Revision {
+        Revision {
+            of: self.tree(),
+            base: self.start.clone(),
+            head: self.head.clone(),
+        }
+    }
+}
+
+/// Why an issue is read.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    Epic,
+    /// One of its direct children, or the issue of one of its steps.
+    Child,
+    /// A child that an earlier cycle read, with the same text: its criteria are
+    /// not asked again.
+    Earlier,
+    /// Another epic that one of the first two names.
+    Control,
+    /// Any other issue that one of them names.
+    Reference,
+}
+
+/// One issue as it was when the requirements were frozen.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub role: Role,
+    /// Its project and number, as the forge writes them.
+    pub reference: String,
+    pub url: String,
+    pub title: String,
+    /// Its text as written, without the blocks that larch keeps in an epic's.
+    /// The lines that a criterion names are counted in it from 1.
+    pub body: String,
+    /// Of the title and the body.
+    pub digest: Digest,
+}
+
+impl Source {
+    #[must_use]
+    pub fn new(role: Role, reference: &str, url: &str, title: &str, body: String) -> Self {
+        Self {
+            role,
+            reference: reference.to_owned(),
+            url: url.to_owned(),
+            digest: Self::digest_of(title, &body),
+            title: title.to_owned(),
+            body,
+        }
+    }
+
+    fn digest_of(title: &str, body: &str) -> Digest {
+        Digest::of(&format!("{title}\n{body}"))
+    }
+}
+
+/// How many sources each listing gave: a source that is lost later shows.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Collected {
+    pub children: usize,
+    /// Those that the epic and its children name, but for the ones left out.
+    pub named: usize,
+}
+
+/// An issue that is named and not read, and why it is no source.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftOut {
+    pub reference: String,
+    pub why: String,
+}
+
+/// One criterion that the epic must meet: of its end, or of one child.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Criterion {
+    /// `<reference>:exit:<n>`, `<reference>:acceptance:<n>`, or
+    /// `<reference>:whole` for an issue that lists none.
+    pub id: String,
+    /// The reference of its source.
+    pub source: String,
+    /// Its first and its last line in the source's body.
+    pub lines: [usize; 2],
+    pub digest: Digest,
+}
+
+/// The items of the lists beneath the headings that `wanted` takes, each with
+/// its first and last line, counted from 1.
+fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)> {
+    let lines: Vec<&str> = body.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    // The level of the wanted heading that the line is beneath.
+    let mut within: Option<usize> = None;
+    let mut margin: Option<usize> = None;
+    let mut found: Vec<([usize; 2], Vec<&str>)> = Vec::new();
+    let mut open = false;
+    let mut blank = false;
+    for (at, line) in lines.iter().enumerate() {
+        let level = line.bytes().take_while(|byte| *byte == b'#').count();
+        let heading = (1..=6).contains(&level) && line[level..].starts_with([' ', '\t']);
+        if heading && !fenced.contains(&at) {
+            if within.is_none_or(|outer| level <= outer) {
+                let name = line[level..].trim().trim_end_matches('#').trim();
+                within = wanted(&name.to_lowercase()).then_some(level);
+            }
+            (margin, open, blank) = (None, false, false);
+            continue;
+        }
+        if within.is_none() {
+            continue;
+        }
+        if line.trim().is_empty() {
+            blank = true;
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if !fenced.contains(&at)
+            && is_item(line.trim_start())
+            && margin.is_none_or(|it| indent <= it)
+        {
+            margin = Some(indent);
+            found.push(([at + 1, at + 1], vec![line]));
+            open = true;
+        } else if open && blank && margin.is_some_and(|it| indent <= it) && !fenced.contains(&at) {
+            // Prose after the list: another one can follow, wherever it stands.
+            (margin, open) = (None, false);
+        } else if open && let Some((span, text)) = found.last_mut() {
+            text.extend(&lines[span[1]..=at]);
+            span[1] = at + 1;
+        }
+        blank = false;
+    }
+    found
+        .into_iter()
+        .map(|(span, text)| (span, text.join("\n")))
+        .collect()
+}
+
+/// Whether a line begins an item of a list.
+fn is_item(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = if digits > 0 {
+        line[digits..].strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    rest.is_some_and(|rest| rest.starts_with([' ', '\t']) && !rest.trim().is_empty())
+}
+
+/// The numbered inventory of what the epic and its children demand.
+///
+/// They are the items beneath the epic's heading on its exit and beneath each
+/// child's on its acceptance. An issue that lists none is one criterion as a
+/// whole, so none is left out unseen.
+#[must_use]
+pub fn criteria(sources: &[Source]) -> Vec<Criterion> {
+    let mut all = Vec::new();
+    for source in sources {
+        let (kind, heading) = match source.role {
+            Role::Epic => ("exit", "exit"),
+            Role::Child => ("acceptance", "acceptance"),
+            Role::Earlier | Role::Control | Role::Reference => continue,
+        };
+        let first = |name: &str| name.split(|c: char| !c.is_alphanumeric()).next() == Some(heading);
+        let mut found = items(&source.body, first);
+        if found.is_empty() && source.role == Role::Epic {
+            found = items(&source.body, |name| name.starts_with("acceptance"));
+        }
+        let named = |kind: &str, lines, text: &str| Criterion {
+            id: format!("{}:{kind}", source.reference),
+            source: source.reference.clone(),
+            lines,
+            digest: Digest::of(text),
+        };
+        if found.is_empty() {
+            let count = source.body.lines().count();
+            all.push(named("whole", [1, count.max(1)], &source.body));
+        }
+        for (number, (lines, text)) in (1..).zip(found) {
+            all.push(named(&format!("{kind}:{number}"), lines, &text));
+        }
+    }
+    all
+}
+
+/// A GitLab epic, by its group and number, or by its page without a host.
+static EPIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[\s(\[,;])([A-Za-z0-9._/-]*)&([1-9][0-9]*)\b|/groups/([A-Za-z0-9._/-]+?)/-/(?:epics|work_items)/([1-9][0-9]*)\b",
+    )
+    .expect("a constant pattern")
+});
+
+/// An address: its scheme, its host and the rest.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(https?)://([^/\s]+)/([^\s()<>\[\]"'|,;]*)"#).expect("a constant pattern")
+});
+
+/// The page of an issue or an epic.
+struct Page<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    /// The project, or `groups/<group>`.
+    owner: &'a str,
+    number: &'a str,
+    /// Its address, without what follows the number.
+    address: &'a str,
+}
+
+impl<'a> Page<'a> {
+    fn of(found: &Captures<'a>) -> Option<Self> {
+        let part = |at: usize| found.get(at).map(|it| it.as_str());
+        let path = part(3)?;
+        let (owner, rest) = match path.split_once("/-/") {
+            Some((owner, rest)) => {
+                let mut kinds = ["issues/", "work_items/", "epics/"].iter();
+                (owner, kinds.find_map(|kind| rest.strip_prefix(kind))?)
+            }
+            None => path.split_once("/issues/")?,
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, after) = rest.split_at(digits);
+        let goes_on = after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if owner.is_empty() || digits == 0 || number.starts_with('0') || goes_on {
+            return None;
+        }
+        let whole = part(0)?;
+        Some(Self {
+            scheme: part(1)?,
+            host: part(2)?,
+            owner,
+            number,
+            address: &whole[..whole.len() - after.len()],
+        })
+    }
+
+    fn is_at(&self, host: &str) -> bool {
+        let named = match self.scheme {
+            "http" => self.host.strip_suffix(":80").unwrap_or(self.host),
+            _ => self.host,
+        };
+        let same = GitLabHost::parse(named).is_ok_and(|it| Ok(it) == GitLabHost::parse(host));
+        same || named.eq_ignore_ascii_case("www.github.com") && host == "github.com"
+    }
+
+    /// Its reference on the forge at `host`, or its address when it is elsewhere.
+    fn name(&self, projects: &[&str], host: &str) -> String {
+        let number = self.number;
+        match self.owner.strip_prefix("groups/") {
+            _ if !self.is_at(host) => self.address.to_owned(),
+            Some(group) => format!("{group}&{number}"),
+            None => {
+                let mut known = projects.iter();
+                let known = known.find(|known| known.eq_ignore_ascii_case(self.owner));
+                format!("{}#{number}", known.copied().unwrap_or(self.owner))
+            }
+        }
+    }
+}
+
+/// `text` without its code.
+fn prose(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let mut prose = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        if fenced.contains(&at) {
+            continue;
+        }
+        // An odd backtick opens nothing.
+        let parts: Vec<&str> = line.split('`').collect();
+        for (at, part) in parts.iter().enumerate() {
+            if at % 2 == 0 || at + 1 == parts.len() {
+                prose.push_str(part);
+            }
+            prose.push(' ');
+        }
+        prose.push('\n');
+    }
+    prose
+}
+
+/// A project's issue by the project's own name, without its group.
+static SIBLING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\s(\[,;])([A-Za-z0-9_][A-Za-z0-9._-]*)#([1-9][0-9]*)\b")
+        .expect("a constant pattern")
+});
+
+/// The issues that `text`, of an issue of `projects`' first, names outside its
+/// code. One of another forge than that at `host` is named by its page.
+///
+/// On GitLab, where the text is one of `group`, it gives the epics too, and
+/// `<project>#<n>` of the same group. A word with a number, as `step#3`, looks the
+/// same: only somebody who reads it can tell.
+#[must_use]
+pub fn named_in(text: &str, projects: &[&str], group: Option<&str>, host: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: String| {
+        if !names.iter().any(|it| it.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    };
+    let prose = prose(text);
+    let prose = ADDRESS.replace_all(&prose, |found: &Captures<'_>| {
+        // The rest of a page's address names no issue.
+        Page::of(found).map_or_else(
+            || found[0].to_owned(),
+            |page| {
+                add(page.name(projects, host));
+                " ".to_owned()
+            },
+        )
+    });
+    let issues = issues_named(&prose, projects).into_iter();
+    // `../docs#3` is a link to a file.
+    issues.filter(|name| is_issue(name)).for_each(&mut add);
+    if let Some(own) = group {
+        for found in SIBLING.captures_iter(&prose) {
+            add(format!("{own}/{}#{}", &found[1], &found[2]));
+        }
+        for found in EPIC.captures_iter(&prose) {
+            let part = |at: usize| found.get(at).map(|it| it.as_str());
+            let path = part(1).or_else(|| part(3)).filter(|path| !path.is_empty());
+            let number = part(2).or_else(|| part(4)).unwrap_or_default();
+            add(format!("{}&{number}", path.unwrap_or(own)));
+        }
+    }
+    names
+}
+
+/// Whether `reference` names an issue: `<project>#<n>`. A project's name can
+/// begin with a dot, as `.github` does.
+fn is_issue(reference: &str) -> bool {
+    let of_project = |(project, number): (&str, &str)| {
+        let whole =
+            |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_whitespace);
+        number.parse::<u64>().is_ok_and(|number| number > 0)
+            && project.contains('/')
+            && project.split('/').all(whole)
+    };
+    reference.rsplit_once('#').is_some_and(of_project)
+}
+
+/// Whether `reference` names an issue or an epic, of this forge or, by its page,
+/// of another.
+#[must_use]
+pub fn is_source(reference: &str) -> bool {
+    is_issue(reference) || is_group_epic(reference) || is_elsewhere(reference)
+}
+
+/// Whether `reference` is the page of an issue of another forge.
+#[must_use]
+pub fn is_elsewhere(reference: &str) -> bool {
+    let found = ADDRESS.captures(reference);
+    found.is_some_and(|found| found[0] == *reference && Page::of(&found).is_some())
+}
+
+/// Whether `reference` names a GitLab epic.
+#[must_use]
+pub fn is_group_epic(reference: &str) -> bool {
+    !is_elsewhere(reference) && reference.contains('&')
+}
+
+/// An interface as the text of a PR says it: an item beneath a heading on
+/// interfaces.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    /// `<PR>:interface:<n>`.
+    pub id: String,
+    pub text: String,
+}
+
+/// The interfaces that `text`, of `pr`, says it changes.
+#[must_use]
+pub fn said(pr: &str, text: &str) -> Vec<Said> {
+    (1..)
+        .zip(items(text, |name| name.contains("interface")))
+        .map(|(number, (_, text))| Said {
+            id: format!("{pr}:interface:{number}"),
+            text,
+        })
+        .collect()
+}
+
+/// A path that a change touches, and how many lines it adds and removes there.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Touched {
+    pub path: TreePath,
+    pub lines: usize,
+}
+
+/// The paths of `files` in `tree`, both sides of a rename.
+fn touched(tree: &str, files: &[FileChange]) -> Result<Vec<Touched>, String> {
+    let mut all: BTreeMap<TreePath, usize> = BTreeMap::new();
+    for file in files {
+        let path = |name: &str| TreePath::new(&format!("{tree}/{name}"));
+        *all.entry(path(&file.path)?).or_default() += file.lines.len();
+        if let Some(from) = &file.from {
+            all.entry(path(from)?).or_default();
+        }
+    }
+    Ok(all
+        .into_iter()
+        .map(|(path, lines)| Touched { path, lines })
+        .collect())
+}
+
+/// One PR as it landed: the reference to its landing record, and what git
+/// shows of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub pr: String,
+    pub child: String,
+    pub step: String,
+    /// The name of the tree it landed in.
+    pub tree: String,
+    /// The commits that its patch lies between, unless it is unknown.
+    pub before: Option<Commit>,
+    pub last: Option<Commit>,
+    /// The identity of its patch in its landing record.
+    pub identity: Option<String>,
+    /// `attributed`, `partly: <why>` or `unknown: <why>`.
+    pub sure: String,
+    /// `stands`, or what took it back or made it again.
+    pub standing: String,
+    /// The PR that brought it in, and counts it.
+    pub within: Option<String>,
+    /// Of the PR's title and description.
+    pub text: Digest,
+    pub said: Vec<Said>,
+    /// Empty for one that is unknown or within another.
+    pub paths: Vec<Touched>,
+}
+
+impl Change {
+    /// `landing` of `child` as `git` shows it at the commit `at`, with the
+    /// `text` of its PR.
+    ///
+    /// # Errors
+    /// Its patch can't be read, or is not the one on record.
+    pub fn of(
+        git: &impl LandedGit,
+        (landed, landing): (&Landed, &Landing),
+        child: &str,
+        text: &str,
+        at: &str,
+    ) -> Result<Self, String> {
+        let counted = landing.within.is_none() && landing.range().is_some();
+        let files = if counted {
+            patch_of(git, landing, at)?
+        } else {
+            Vec::new()
+        };
+        Self::with((landed, landing), child, text, &files)
+    }
+
+    /// `landing` of `child` whose patch is `files`.
+    ///
+    /// # Errors
+    /// A path that can't be named.
+    pub fn with(
+        (landed, landing): (&Landed, &Landing),
+        child: &str,
+        text: &str,
+        files: &[FileChange],
+    ) -> Result<Self, String> {
+        let tree = tree_name(landing.project(), &landing.branch);
+        let range = landing.range();
+        Ok(Self {
+            pr: landing.pr.clone(),
+            child: child.to_owned(),
+            step: landing.step.clone(),
+            before: range.map(|(before, _)| Commit::new(before)).transpose()?,
+            last: range.map(|(_, last)| Commit::new(last)).transpose()?,
+            identity: landing.identity.clone(),
+            sure: landing.sure.to_string(),
+            standing: landed.standing(&landing.pr).to_string(),
+            within: landing.within.clone(),
+            text: Digest::of(text),
+            said: said(&landing.pr, text),
+            paths: touched(&tree, files)?,
+            tree,
+        })
+    }
+
+    /// Read it anew in `git`, where its target is at `head`: its patch.
+    ///
+    /// # Errors
+    /// Names what is missing, or not as it was.
+    pub fn again(&self, git: &impl LandedGit, head: &str) -> Result<Vec<FileChange>, String> {
+        let (Some(before), Some(last)) = (&self.before, &self.last) else {
+            return Err(self.sure.clone());
+        };
+        for commit in [before, last] {
+            if git.parents(commit.as_str()).is_err() {
+                return Err(format!("the commit {commit} can't be read"));
+            }
+        }
+        if !git.is_ancestor(last.as_str(), head)? {
+            return Err(LEFT_TARGET.to_owned());
+        }
+        let files = git.changes(before.as_str(), last.as_str())?;
+        if identity(&files) == self.identity && touched(&self.tree, &files)? == self.paths {
+            Ok(files)
+        } else {
+            Err("its commits give another patch than was read".to_owned())
+        }
+    }
+
+    /// Whether its landing is on record as exactly the PR's change.
+    #[must_use]
+    pub fn is_sure(&self) -> bool {
+        self.sure == Sure::Attributed.to_string()
+    }
+}
+
+/// A commit after a landing that touches what the epic landed: context, and no
+/// work of the epic's own.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaterEdit {
+    pub tree: String,
+    pub commit: Commit,
+    /// `reverts`, `reapplies` or `edits`.
+    pub relation: String,
+    /// The landing it takes back or makes again.
+    pub pr: Option<String>,
+    /// The landings of whose own lines it removes some.
+    pub same_lines: Vec<String>,
+    pub paths: Vec<Touched>,
+}
+
+/// The later commits up to the head of `pinned` that `landed` relates to the
+/// epic's `changes`.
+///
+/// # Errors
+/// A commit that can't be read.
+pub fn later_edits(
+    git: &impl LandedGit,
+    landed: &Landed,
+    pinned: &Pinned,
+    changes: &[Change],
+) -> Result<Vec<LaterEdit>, String> {
+    let tree = pinned.tree();
+    // A commit that isn't in the clone isn't in the branch.
+    let is_read = |commit: &str| {
+        Ok::<_, String>(
+            git.parents(commit).is_ok() && git.is_ancestor(commit, pinned.head.as_str())?,
+        )
+    };
+    let own: Vec<&Change> = changes
+        .iter()
+        .filter(|change| change.tree == tree)
+        .collect();
+    let mut added: Vec<(&Change, BTreeSet<(String, String)>)> = Vec::new();
+    for change in &own {
+        if let (Some(before), Some(last)) = (&change.before, &change.last)
+            && !change.paths.is_empty()
+            && is_read(last.as_str())?
+        {
+            let files = git.changes(before.as_str(), last.as_str())?;
+            added.push((change, lines_of(&files, '+')));
+        }
+    }
+    let mut edits = Vec::new();
+    for later in &landed.later {
+        // A landing that takes another back is told as the epic's own change.
+        let of_epic = own.iter().any(|change| {
+            change
+                .last
+                .as_ref()
+                .is_some_and(|last| last.as_str() == later.commit)
+        });
+        let on = (later.project.as_str(), later.branch.as_str());
+        if on != (pinned.project.as_str(), pinned.branch.as_str())
+            || of_epic
+            || !is_read(&later.commit)?
+        {
+            continue;
+        }
+        let parents = git.parents(&later.commit)?;
+        let parent = parents.first().ok_or("a later commit has no parent")?;
+        let files = git.changes(parent, &later.commit)?;
+        let gone = lines_of(&files, '-');
+        let mut same: Vec<String> = Vec::new();
+        for (change, lines) in &added {
+            // What the commit was made before is not its work.
+            let last = change.last.as_ref().map_or("", Commit::as_str);
+            if !lines.is_disjoint(&gone) && git.is_ancestor(last, &later.commit)? {
+                same.push(change.pr.clone());
+            }
+        }
+        edits.push(LaterEdit {
+            tree: tree.clone(),
+            commit: Commit::new(&later.commit)?,
+            relation: later.relation.as_str().to_owned(),
+            pr: later.pr.clone(),
+            same_lines: same,
+            paths: touched(&tree, &files)?,
+        });
+    }
+    Ok(edits)
+}
+
+/// The lines of `files` that begin with `sign` and say something, each with its
+/// path.
+fn lines_of(files: &[FileChange], sign: char) -> BTreeSet<(String, String)> {
+    let mut lines = BTreeSet::new();
+    for file in files {
+        // A line that a rename took along is told by the old name.
+        let path = match (&file.from, sign) {
+            (Some(from), '-') => from,
+            _ => &file.path,
+        };
+        for line in &file.lines {
+            if let Some(line) = line.strip_prefix(sign)
+                && line.contains(char::is_alphanumeric)
+            {
+                lines.insert((path.clone(), line.to_owned()));
+            }
+        }
+    }
+    lines
+}
+
+/// What a child's review, or the last cycle's, hands on.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Handed {
+    /// Named in the landing record, as `unread:q3`.
+    Named(String),
+    /// A last repair that nobody checked.
+    Repair(LastRepair),
+    Disagreement(left::Carried),
+    /// A serious defect whose condition is not met.
+    Open(Open),
+    /// Coverage that nobody gave.
+    Gap(Gap),
+}
+
+/// One carried item.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carried {
+    pub id: ItemId,
+    /// The step it comes from; `None` for the epic's own review.
+    pub step: Option<String>,
+    pub what: Handed,
+}
+
+/// `parts` as one item's id: whatever an id can't hold becomes `-`.
+fn item_id(parts: &[&str]) -> Result<ItemId, String> {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let text = parts.join(".");
+    ItemId::new(&text.replace(|c| !kept(c), "-"))
+}
+
+/// What the landing record names of `landing`'s step, but for the file of what its
+/// review left: [`carried_from`] has the items of that one.
+///
+/// # Errors
+/// A step without a name.
+pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
+    let one = |name: &String| {
+        Ok(Carried {
+            id: item_id(&[&landing.step, name])?,
+            step: Some(landing.step.clone()),
+            what: Handed::Named(name.clone()),
+        })
+    };
+    let names = landing.left.iter();
+    names
+        .filter(|name| !name.starts_with("remainder:"))
+        .map(one)
+        .collect()
+}
+
+/// The item of a `step` whose record names no file of what its review left: nobody
+/// knows then what that is.
+///
+/// # Errors
+/// A step without a name.
+pub fn unknown_rest(step: &str) -> Result<Carried, String> {
+    const NAME: &str = "no-remainder";
+    Ok(Carried {
+        id: item_id(&[step, NAME])?,
+        step: Some(step.to_owned()),
+        what: Handed::Named(NAME.to_owned()),
+    })
+}
+
+/// The items that a review's last round left.
+///
+/// # Errors
+/// An item that can't be named.
+pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
+    let (step, whose) = match &left.place.unit {
+        Unit::Child { step } => (Some(step.clone()), step.clone()),
+        Unit::Epic { cycle } => (None, format!("cycle-{cycle}")),
+        _ => return Err(format!("{} hands nothing on to a cycle", left.place)),
+    };
+    let mut items = Vec::new();
+    let mut add = |kind: &str, name: &str, what: Handed| {
+        // Two names can come to one id: the later one is numbered.
+        let taken = |id: &ItemId, items: &[Carried]| items.iter().any(|item| item.id == *id);
+        let mut id = item_id(&[&whose, kind, name])?;
+        for number in 2.. {
+            if !taken(&id, &items) {
+                break;
+            }
+            id = item_id(&[&whose, kind, name, &number.to_string()])?;
+        }
+        items.push(Carried {
+            id,
+            step: step.clone(),
+            what,
+        });
+        Ok::<_, String>(())
+    };
+    for repair in &left.repairs {
+        let name = match &repair.due.cause {
+            Cause::Item(item) => item.to_string(),
+            cause => cause.to_string(),
+        };
+        add("repair", &name, Handed::Repair(repair.clone()))?;
+    }
+    for one in &left.disagreements {
+        add(
+            "disagreement",
+            one.item.as_str(),
+            Handed::Disagreement(one.clone()),
+        )?;
+    }
+    for one in &left.open {
+        add("open", one.item.as_str(), Handed::Open(one.clone()))?;
+    }
+    for gap in &left.gaps {
+        let name = format!("{}.{}", gap.reviewer, gap.assignment);
+        add("gap", &name, Handed::Gap(gap.clone()))?;
+    }
+    Ok(items)
+}
+
+/// A direct child of the epic, or a step without an issue.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Child {
+    /// The reference of its issue; without one, the step's name.
+    pub name: String,
+    /// The steps that build it: a split has several.
+    pub steps: Vec<String>,
+}
+
+/// What couldn't be read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Missing {
+    /// The project, issue or PR.
+    pub what: String,
+    pub why: String,
+}
+
+/// What a child brings, as it was read at a landing or at the freeze.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gathered {
+    pub sources: Vec<Source>,
+    pub children: Vec<Child>,
+    /// In landing order on each target.
+    pub changes: Vec<Change>,
+    pub carried: Vec<Carried>,
+}
+
+impl Gathered {
+    /// Take over what `other` brings, in place of what is there of the same
+    /// name.
+    pub fn take(&mut self, other: Self) {
+        fn put<T, K: PartialEq>(all: &mut Vec<T>, new: Vec<T>, key: impl Fn(&T) -> K) {
+            for one in new {
+                match all.iter().position(|it| key(it) == key(&one)) {
+                    Some(at) => all[at] = one,
+                    None => all.push(one),
+                }
+            }
+        }
+        for child in other.children {
+            match self.children.iter_mut().find(|it| it.name == child.name) {
+                Some(known) => {
+                    for step in child.steps {
+                        if !known.steps.contains(&step) {
+                            known.steps.push(step);
+                        }
+                    }
+                }
+                None => self.children.push(child),
+            }
+        }
+        put(&mut self.sources, other.sources, |it| it.reference.clone());
+        put(&mut self.changes, other.changes, |it| it.pr.clone());
+        put(&mut self.carried, other.carried, |it| it.id.clone());
+    }
+
+    /// Put the changes of `tree` into the order of `line`, its commits from the
+    /// oldest on, among the places they have.
+    pub fn order(&mut self, tree: &str, line: &[String]) {
+        let place = |change: &Change| {
+            let last = change.last.as_ref().map(Commit::as_str);
+            last.and_then(|last| line.iter().position(|commit| commit == last))
+        };
+        let is = |at: &usize| self.changes[*at].tree == tree && place(&self.changes[*at]).is_some();
+        let slots: Vec<usize> = (0..self.changes.len()).filter(is).collect();
+        let mut own: Vec<Change> = slots.iter().map(|at| self.changes[*at].clone()).collect();
+        own.sort_by_key(|change| place(change));
+        for (slot, change) in slots.into_iter().zip(own) {
+            self.changes[slot] = change;
+        }
+    }
+
+    /// How `grown`, what the landings brought one by one, differs from this,
+    /// read at the freeze: a line for each. What `earlier` cycles read already
+    /// is no difference.
+    #[must_use]
+    pub fn differences(&self, grown: &Self, earlier: &[Snapshot]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for change in &self.changes {
+            let Some(known) = grown.changes.iter().find(|it| it.pr == change.pr) else {
+                lines.push(format!("changed {}: it was left out", change.pr));
+                continue;
+            };
+            let commits = |it: &Change| (it.before.clone(), it.last.clone(), it.paths.clone());
+            let differs: Vec<&str> = [
+                ("its text", known.text != change.text),
+                ("its commits", commits(known) != commits(change)),
+                ("its certainty", known.sure != change.sure),
+                ("what became of it", known.standing != change.standing),
+                ("what brought it in", known.within != change.within),
+            ]
+            .into_iter()
+            .filter_map(|(what, differs)| differs.then_some(what))
+            .collect();
+            if !differs.is_empty() {
+                lines.push(format!("changed {}: {}", change.pr, differs.join(", ")));
+            }
+        }
+        for known in &grown.changes {
+            let read = |it: &Snapshot| it.gathered.changes.iter().any(|it| it.pr == known.pr);
+            if !(self.changes.iter().any(|it| it.pr == known.pr) || earlier.iter().any(read)) {
+                lines.push(format!("changed {}: it is not there now", known.pr));
+            }
+        }
+        for source in &self.sources {
+            let Some(known) = grown
+                .sources
+                .iter()
+                .find(|it| it.reference == source.reference)
+            else {
+                continue;
+            };
+            if known.digest == source.digest {
+                continue;
+            }
+            let digests = |source: &Source| -> BTreeMap<String, Digest> {
+                let all = criteria(std::slice::from_ref(source)).into_iter();
+                all.map(|one| (one.id, one.digest)).collect()
+            };
+            let (before, now) = (digests(known), digests(source));
+            let ids: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+            let ids: Vec<&str> = ids
+                .into_iter()
+                .filter(|id| before.get(*id) != now.get(*id))
+                .map(String::as_str)
+                .collect();
+            lines.push(if ids.is_empty() {
+                format!("changed {}: its text", source.reference)
+            } else {
+                format!("changed {}: {}", source.reference, ids.join(", "))
+            });
+        }
+        for item in &self.carried {
+            let known = grown.carried.iter().find(|it| it.id == item.id);
+            if known.is_some_and(|known| known != item) {
+                lines.push(format!("changed {}: what is carried on", item.id));
+            }
+        }
+        lines
+    }
+}
+
+/// `record` with each project of `moves`, from its old name to its new one in
+/// their order, under the name that it has now.
+///
+/// What names no project stays as it is: a source's title and text, its page, a
+/// branch, an interface's name, and the reasons that somebody gave. So it is for comparing with new records: the record
+/// itself, whose id others name, is never rewritten.
+///
+/// # Errors
+/// A record that isn't one with the other names.
+pub fn renamed<T: Serialize + DeserializeOwned>(
+    record: &T,
+    moves: &[(String, String)],
+) -> Result<T, String> {
+    let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    rename(&mut value, moves);
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+fn rename(value: &mut Value, moves: &[(String, String)]) {
+    match value {
+        Value::String(text) => {
+            for (from, to) in moves {
+                let [old, new] = [from, to].map(|name| tree_name(name, ""));
+                *text = text.strip_prefix(&old).map_or_else(
+                    || rename_project(text, from, to),
+                    |rest| format!("{new}{rest}"),
+                );
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(|one| rename(one, moves)),
+        Value::Object(all) => {
+            // An interface's name is its own.
+            let is_interface = all.contains_key("producers");
+            let as_read = |key: &str| {
+                matches!(key, "title" | "body" | "url" | "why" | "text" | "branch")
+                    || is_interface && key == "name"
+            };
+            let all = all.iter_mut().filter(|(key, _)| !as_read(key));
+            all.for_each(|(_, one)| rename(one, moves));
+        }
+        _ => {}
+    }
+}
+
+/// What the landings brought one by one while the epic ran.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grown {
+    pub place: Place,
+    pub gathered: Gathered,
+}
+
+impl Record for Grown {
+    const KIND: &'static str = "epic-grown";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The place of the records of `cycle` of `epic`'s review: its rounds share
+/// them.
+#[must_use]
+pub fn place(epic: &str, cycle: u8) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Epic { cycle },
+        round: 1,
+    }
+}
+
+/// What one cycle of the review of an epic reads. See the module.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub place: Place,
+    /// `github` or `gitlab`, and its host.
+    pub forge: String,
+    pub host: String,
+    pub revisions: Vec<Pinned>,
+    pub gathered: Gathered,
+    /// The other children that earlier cycles read. Nothing of theirs is read
+    /// anew, and they can still answer a criterion.
+    pub earlier: Vec<Child>,
+    pub collected: Collected,
+    pub left_out: Vec<LeftOut>,
+    /// The inventory that [`criteria`] gives of the sources.
+    pub criteria: Vec<Criterion>,
+    pub later: Vec<LaterEdit>,
+    /// In a later cycle, the interfaces that the last one's map has and that
+    /// the changes since touch.
+    pub touches: Vec<Interface>,
+    pub missing: Vec<Missing>,
+}
+
+impl Snapshot {
+    #[must_use]
+    pub const fn cycle(&self) -> u8 {
+        match self.place.unit {
+            Unit::Epic { cycle } => cycle,
+            _ => 0,
+        }
+    }
+
+    /// Whether all of it was read.
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+
+    #[must_use]
+    pub fn revision(&self, project: &str, branch: &str) -> Option<&Pinned> {
+        self.revisions
+            .iter()
+            .find(|it| (it.project.as_str(), it.branch.as_str()) == (project, branch))
+    }
+
+    /// Each path that the epic's work changed, once, with its changed lines.
+    #[must_use]
+    pub fn paths(&self) -> BTreeMap<&TreePath, usize> {
+        let mut all = BTreeMap::new();
+        for touched in self.gathered.changes.iter().flat_map(|it| &it.paths) {
+            *all.entry(&touched.path).or_default() += touched.lines;
+        }
+        all
+    }
+
+    /// Every child that can answer a criterion.
+    pub fn children(&self) -> impl Iterator<Item = &Child> {
+        self.gathered.children.iter().chain(&self.earlier)
+    }
+
+    fn of_role(&self, role: Role) -> usize {
+        self.gathered
+            .sources
+            .iter()
+            .filter(|it| it.role == role)
+            .count()
+    }
+}
+
+impl Record for Snapshot {
+    const KIND: &'static str = "epic-snapshot";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let Unit::Epic { .. } = self.place.unit else {
+            return Err(format!("{} is no cycle of an epic's review", self.place));
+        };
+        let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
+        if !kinds.iter().any(|kind| kind.as_str() == self.forge) {
+            return Err(format!("`{}` is no forge", self.forge));
+        }
+        filled("the snapshot", "host", &self.host)?;
+        let gathered = &self.gathered;
+        // A disk may not tell upper from lower case.
+        let trees = self.revisions.iter().map(|it| it.tree().to_lowercase());
+        distinct("a target branch", trees)?;
+        distinct("a source", gathered.sources.iter().map(|it| &it.reference))?;
+        distinct("a child", self.children().map(|it| &it.name))?;
+        distinct("a PR", gathered.changes.iter().map(|it| &it.pr))?;
+        distinct("a carried item", gathered.carried.iter().map(|it| &it.id))?;
+        distinct(
+            "a touched interface",
+            self.touches.iter().map(|it| &it.name),
+        )?;
+        for source in &gathered.sources {
+            if !is_source(&source.reference) && source.role != Role::Epic {
+                return Err(format!("`{}` is no issue", source.reference));
+            }
+            if source.digest != Source::digest_of(&source.title, &source.body) {
+                return Err(format!(
+                    "{}: its text is not the one read",
+                    source.reference
+                ));
+            }
+        }
+        if self.criteria != criteria(&gathered.sources) {
+            return Err("the inventory of criteria is not that of the sources".to_owned());
+        }
+        for change in &gathered.changes {
+            if !gathered
+                .children
+                .iter()
+                .any(|child| child.name == change.child)
+            {
+                return Err(format!("{} is of no child", change.pr));
+            }
+            for touched in &change.paths {
+                if touched.path.tree() != change.tree {
+                    return Err(format!(
+                        "{}: {} is in another tree",
+                        change.pr, touched.path
+                    ));
+                }
+            }
+        }
+        for missing in &self.missing {
+            filled("what is missing", "name", &missing.what)?;
+            filled(&missing.what, "reason", &missing.why)?;
+        }
+        if !self.is_complete() {
+            return Ok(());
+        }
+        // All of it was read, so every listing is there whole.
+        if self.of_role(Role::Epic) != 1 {
+            return Err("the epic's own text is missing".to_owned());
+        }
+        let named = self.of_role(Role::Control) + self.of_role(Role::Reference);
+        let there = Collected {
+            children: self.of_role(Role::Child) + self.of_role(Role::Earlier),
+            named,
+        };
+        if there != self.collected {
+            return Err(format!(
+                "it has {} children and {} named issues, and {} and {} were listed",
+                there.children, there.named, self.collected.children, self.collected.named
+            ));
+        }
+        for change in &gathered.changes {
+            let pinned = self.revisions.iter().any(|it| it.tree() == change.tree);
+            if change.last.is_some() && change.within.is_none() && !pinned {
+                return Err(format!("{}: its target branch is not pinned", change.pr));
+            }
+        }
+        Ok(())
+    }
+}

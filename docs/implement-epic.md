@@ -1947,6 +1947,8 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-epic-findings` | `grand_review::Findings` | What one round of an epic's review found that one project has to change, a record for each project. That of a cycle's check also holds each defect whose repair failed |
 | `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, and the count of new defects |
 | `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed |
+| `review-epic-check` | `epic_check::Subject` | What one of these two checks reads, frozen before its first call: the revisions, the repairs with their PRs, the findings whose conditions are judged, or the late PRs |
+| `review-epic-began` | `epic_check::Began` | The earlier rounds and checks whose claims such a check reads, kept before its first call |
 | `review-epic-resolution` | `resolution::Resolution` | What happened in the epic's resolution, in order: the inventory of harms, the judgments and choices, how each operation ended, and what people were told |
 | `review-epic-result` | `grand_result::GrandResult` | What one round of an epic's review came to: the snapshot and map read, the obligations owed and examined and those that the map calls a gap, the defects confirmed and the new ones by severity, and the names of the findings |
 | `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
@@ -2066,6 +2068,16 @@ The program decides whether protocol 3's final review goes on (#9567, inactive u
 round 2: C0 B2 = 8, another round
 cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, new C0 B0 = another cycle: serious and still open: 1
 ```
+
+**How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
+
+- The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
+- Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
+- The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
+- What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.
+- A checker also raises a repaired defect that is there again. In the same words nobody judges it twice: the check of the repairs keeps it as a finding, and the focused check names it as serious.
+- What a check reads is on record before its first call, with the earlier rounds and checks whose claims it knows. Its note names the defects among them, so a checker can tell which to raise again. So one of two checks that run side by side changes nothing in the other. Asked again, in another session too, it goes on and repeats no answered call. A check of something else under the same name is refused.
+- `records::Records::read` reads all rounds and checks of a review for `course`, by the names that the projects have now.
 
 Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, a failed repair or a returned defect that no finding keeps open, and figures that differ from the findings.
 

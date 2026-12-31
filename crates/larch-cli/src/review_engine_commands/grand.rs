@@ -282,6 +282,34 @@ impl Review<'_> {
         Ok(Some(before))
     }
 
+    /// Each project's findings of this settled round and of all before it, whole,
+    /// by the names that the projects have now. They may be private: only
+    /// [`Findings::public`] is for a forge.
+    ///
+    /// # Errors
+    /// A round that isn't settled and worded, and records that don't belong
+    /// together.
+    pub fn findings(&self) -> Result<Vec<Findings>, String> {
+        self.check()?;
+        let claims = self.on_record(&self.place())?;
+        let mut rounds = self.earlier()?;
+        rounds.push(Before {
+            dir: self.keeper.discussion(self.round),
+            claims: claims.ok_or("the round's claims are gone")?,
+            moves: &[],
+        });
+        let mut all = Vec::new();
+        for Before { dir, claims, moves } in &rounds {
+            let Told::Findings(findings) = Discussed::again(dir, claims)?.told()? else {
+                return Err(format!("the findings of {} aren't worded", claims.place));
+            };
+            for one in &findings {
+                all.push(renamed(one, moves)?);
+            }
+        }
+        Ok(all)
+    }
+
     fn check(&self) -> Result<(), String> {
         let place = &self.snapshot.place;
         if self.keeper.subject != place.subject || *self.keeper.unit != place.unit {

@@ -647,8 +647,7 @@ impl<'a> Broken<'a> {
                     continue;
                 };
                 let failed = |end: &Ended| matches!(end.how, How::Failed | How::Withdrawn);
-                if request.channel != Channel::Start || request.ended.as_ref().is_some_and(failed)
-                {
+                if request.channel != Channel::Start || request.ended.as_ref().is_some_and(failed) {
                     continue;
                 }
                 let named = request.launch.as_ref().map(|launch| &launch.description);

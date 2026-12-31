@@ -204,7 +204,9 @@ impl Record {
                 if newest == number {
                     Ok(())
                 } else {
-                    Err(format!("driver {number} has ended: driver {newest} came after it"))
+                    Err(format!(
+                        "driver {number} has ended: driver {newest} came after it"
+                    ))
                 }
             }
         }

@@ -157,13 +157,13 @@ impl Record for GrandResult {
     }
 
     fn check(&self) -> Result<(), String> {
-        of_an_epic(&self.place)?;
         if self.examined != self.owed {
             return Err(format!(
                 "only {} of {} obligations were examined",
                 self.examined, self.owed
             ));
         }
-        distinct("a finding", &self.findings)
+        distinct("a finding", &self.findings)?;
+        of_an_epic(&self.place)
     }
 }

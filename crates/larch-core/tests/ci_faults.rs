@@ -1,0 +1,415 @@
+//! The fault reader over pieces of real logs of this repository's CI, and over made ones
+//! for the forms that no recent red run had.
+
+use larch_core::{Fault, FaultKind, JobFaults, read_job_faults};
+
+const END: &str = "Cleaning up orphan processes";
+const EXIT: &str = "##[error]Process completed with exit code 1.";
+
+/// A GitHub log of one step that printed `output` and failed.
+fn github(output: &str) -> JobFaults {
+    read_job_faults(&format!(
+        "##[group]Run make x\nmake x\n##[endgroup]\n{output}\n{EXIT}\n{END}\n"
+    ))
+}
+
+/// Kind, name, place and message of each fault, when nothing is left unread.
+fn rows(found: &JobFaults) -> Vec<[&str; 4]> {
+    assert_eq!(found.unread, []);
+    faults(found)
+}
+
+fn faults(found: &JobFaults) -> Vec<[&str; 4]> {
+    let row = |fault: &Fault| fault.kind.as_str();
+    found
+        .faults
+        .iter()
+        .map(|fault| [row(fault), &fault.name, &fault.place, &fault.message])
+        .collect()
+}
+
+/// The one reason why something is unread.
+fn why(found: &JobFaults) -> &str {
+    assert_eq!(found.unread.len(), 1, "{found:?}");
+    assert_ne!(found.unread[0].end, [""; 0]);
+    &found.unread[0].why
+}
+
+#[test]
+fn real_logs_give_every_fault_once() {
+    let nextest = read_job_faults(include_str!("fixtures/ci-faults/nextest.log"));
+    assert_eq!(
+        rows(&nextest),
+        [
+            [
+                "test",
+                "larch-cli::integration ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too",
+                "crates/larch-cli/tests/ci_workflow_contract.rs:2532:5",
+                r#"assertion failed: prompts.contains("      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n")"#,
+            ],
+            [
+                "test",
+                "larch-cli::integration ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile",
+                "crates/larch-cli/tests/ci_workflow_contract.rs:1133:5",
+                r#"assertion `left == right` failed | left: ["rust-lint", "rust-lint", "build", "prompt-text"] | right: ["rust-lint", "build", "prompt-text", "rust-lint"]"#,
+            ],
+        ]
+    );
+    assert_eq!(nextest.faults[0].step, "Run this shard's tests");
+
+    // The step checked twice, so its log has each fault twice.
+    let clippy = include_str!("fixtures/ci-faults/clippy.log");
+    assert_eq!(
+        rows(&read_job_faults(clippy)),
+        [
+            [
+                "lint",
+                "clippy::assert-is-empty",
+                "crates/larch-cli/tests/ci_workflow_contract.rs:2636:5",
+                "used `assert!` to check that a value is not empty",
+            ],
+            [
+                "lint",
+                "clippy::format-push-string",
+                "crates/larch-cli/tests/ci_workflow_contract.rs:2640:9",
+                "`format!(..)` appended to existing `String`",
+            ],
+        ]
+    );
+    let compile = read_job_faults(include_str!("fixtures/ci-faults/compile.log"));
+    let lines = ["932:5", "934:5", "942:5"]
+        .map(|line| format!("crates/larch-cli/tests/ci_workflow_contract.rs:{line}"));
+    let message = "cannot find function `executable` in this scope";
+    let row = |place| ["compile", "E0425", place, message];
+    assert_eq!(rows(&compile), lines.each_ref().map(|place| row(place)));
+}
+
+#[test]
+fn real_logs_of_the_linters_give_each_row() {
+    let policy = read_job_faults(include_str!("fixtures/ci-faults/policy.log"));
+    let inventory = "docs/git-operation-inventory.md:1";
+    assert_eq!(
+        rows(&policy),
+        [
+            [
+                "policy",
+                "",
+                ".github/workflows/after-merge.yaml:261",
+                "developer tooling spawns git; a Rust crate already provides this capability",
+            ],
+            [
+                "policy",
+                "",
+                inventory,
+                "Git operation has no current typed owner: .github/workflows/after-merge.yaml",
+            ],
+            [
+                "policy",
+                "",
+                inventory,
+                "production Git surface is missing from the matrix: .github/workflows/after-merge.yaml\tlater-domain\t#7685\tmerge-base",
+            ],
+        ]
+    );
+    let hooks = read_job_faults(include_str!("fixtures/ci-faults/pre-commit.log"));
+    let found: Vec<_> = rows(&hooks).iter().map(|row| [row[1], row[2]]).collect();
+    assert_eq!(
+        found,
+        [
+            ["markdownlint", "docs/implement-epic.md:590:682"],
+            ["markdownlint", "docs/implement-epic.md:2754:268"],
+        ]
+    );
+    assert!(hooks.faults.iter().all(|fault| fault.kind == FaultKind::Hook));
+    let shell = read_job_faults(include_str!("fixtures/ci-faults/shellcheck.log"));
+    let script = "crates/larch-test-support/isolation/run-test.sh";
+    assert_eq!(
+        rows(&shell),
+        [
+            [
+                "lint",
+                "SC2178",
+                &format!("{script}:178"),
+                "Variable was used as an array but is now assigned a string.",
+            ],
+            [
+                "lint",
+                "SC2128",
+                &format!("{script}:184"),
+                "Expanding an array without an index only gives the first element.",
+            ],
+        ]
+    );
+    let agent = read_job_faults(include_str!("fixtures/ci-faults/agent-lint.log"));
+    assert_eq!(rows(&agent).len(), 4);
+    assert_eq!(agent.faults[0].name, "S062/skill-closure-large");
+    let gate = read_job_faults(include_str!("fixtures/ci-faults/gate.log"));
+    let message = "rust-full shard result=failure";
+    assert_eq!(rows(&gate), [["gate", "rust-full shard", "", message]]);
+}
+
+#[test]
+fn a_form_that_is_not_known_gives_the_raw_end() {
+    let unknown = read_job_faults(include_str!("fixtures/ci-faults/unknown.log"));
+    assert_eq!(unknown.faults, []);
+    assert_eq!(why(&unknown), "no known form of a fault");
+    let end = &unknown.unread[0].end;
+    let last = "test_data/git/whole-run.txt differs: run `make store-whole-run-git`";
+    assert_eq!(end[end.len() - 2], last);
+
+    let long = github(&"output\n".repeat(200));
+    assert_eq!(
+        why(&long),
+        "no known form of a fault; the last 80 of 202 lines follow"
+    );
+    assert_eq!(long.unread[0].end.len(), 80);
+    // The words of a step can be the sum of rows that it printed.
+    let own = github("row 1\n##[error]2 rows are wrong");
+    assert_eq!(faults(&own), [["other", "", "", "2 rows are wrong"]]);
+    assert_eq!(why(&own), "only the step's own error line is understood");
+    let link = github("   Compiling a v1\nerror: could not compile `a` (lib)");
+    assert_eq!(
+        why(&link),
+        "a crate didn't compile, and no error has a known form"
+    );
+}
+
+#[test]
+fn a_log_that_is_cut_off_does_not_look_complete() {
+    let policy = include_str!("fixtures/ci-faults/policy.log");
+    let cut = &policy[..policy.find("##[error]").expect("an error")];
+    let found = read_job_faults(cut);
+    assert_eq!(found.faults, []);
+    assert_eq!(why(&found), "the log stops before the end of the job");
+    let without_end = policy.replace(END, "");
+    let found = read_job_faults(&without_end);
+    assert_eq!(found.faults.len(), 3);
+    assert_eq!(why(&found), "the log stops before the end of the job");
+    for log in ["", "output\n"] {
+        let why = &read_job_faults(log).unread[0].why;
+        assert_eq!(why, "the log stops before the end of the job");
+    }
+
+    let canceled = "a.rs:1: x\n##[error]The operation was canceled.\n";
+    let found = read_job_faults(&format!("{canceled}{END}\n"));
+    assert_eq!(found.faults.len(), 1);
+    assert_eq!(
+        why(&found),
+        "the runner stopped the step: The operation was canceled."
+    );
+    let green = read_job_faults(&format!("all well\n{END}\n"));
+    assert_eq!(why(&green), "no step of the log ends with an error");
+}
+
+#[test]
+fn hundreds_of_failed_tests_all_have_a_name() {
+    use std::fmt::Write as _;
+    let mut output = String::new();
+    let mut list = String::new();
+    for test in 0..300 {
+        let row = format!("        FAIL [   0.1s] ({test:3}/900) a::integration t::n{test}\n");
+        write!(output, "{row}  stderr ───\n\n    thread 't' (1) panicked at a.rs:{test}:1:\n    no {test}\n\n").unwrap();
+        list += &row;
+    }
+    // One of them prints what looks like a summary.
+    output += "    Summary [ 0.1s] 1 tests run: 0 passed, 1 failed\n        FAIL [ 0.1s] (1/1) a printed\n";
+    let summary = |failed| format!("     Summary [   9.0s] 900 tests run: 590 passed, {failed}\n");
+    let whole = github(&format!("{output}{}{list}", summary("300 failed")));
+    let found = rows(&whole);
+    assert_eq!(found.len(), 300);
+    let end = ["test", "a::integration t::n299", "a.rs:299:1", "no 299"];
+    assert_eq!(found[299], end);
+
+    let some = github(&format!(
+        "{output}{}{list}warning: 7/900 tests were not run due to test failure\n",
+        summary("300 failed, 10 timed out")
+    ));
+    assert_eq!(some.faults.len(), 300);
+    assert!(
+        why(&some).starts_with(
+            "310 tests failed, and 300 have a name; 7/900 tests were not run; the last 80 of"
+        ),
+        "{}",
+        why(&some)
+    );
+}
+
+#[test]
+fn a_test_without_a_panic_and_a_killed_one_have_a_name() {
+    let found = github(concat!(
+        "        PASS [   0.1s] (1/3) a t::ok\n",
+        "     SIGABRT [   0.1s] (2/3) a t::aborts\n  stderr ───\n    out of memory\n\n",
+        "     TIMEOUT [   9.1s] (3/3) a t::hangs\n────────\n",
+        "     Summary [   9.1s] 3 tests run: 1 passed, 1 failed, 1 timed out, 0 skipped\n",
+        "     SIGABRT [   0.1s] (2/3) a t::aborts\n",
+        "     TIMEOUT [   9.1s] (3/3) a t::hangs\nerror: test run failed",
+    ));
+    assert_eq!(
+        rows(&found),
+        [
+            ["test", "a t::aborts", "", "out of memory"],
+            ["test", "a t::hangs", "", ""],
+        ]
+    );
+}
+
+#[test]
+fn cargo_test_and_shell_harnesses_name_what_failed() {
+    let cargo = concat!(
+        "running 2 tests\ntest t::one ... FAILED\ntest src/lib.rs - doc (line 3) ... FAILED\n\n",
+        "failures:\n\n---- t::one stdout ----\n\nthread 't::one' (7) panicked at src/a.rs:5:9:\nno\n",
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n",
+        "---- src/lib.rs - doc (line 3) stdout ----\nerror[E0425]: no `x`\n\n",
+        "failures:\n    t::one\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n",
+    );
+    let tests = [
+        ["test", "t::one", "src/a.rs:5:9", "no"],
+        [
+            "test",
+            "src/lib.rs - doc (line 3)",
+            "",
+            "error[E0425]: no `x`",
+        ],
+    ];
+    assert_eq!(rows(&github(cargo)), tests);
+    let missing = github(&cargo.replace("test t::one ... FAILED\n", ""));
+    assert_eq!(missing.faults.len(), 1);
+    assert_eq!(why(&missing), "2 tests failed, and 1 have a name");
+
+    let harnesses = github(&format!(
+        concat!(
+            "ok: 3\nLARCH_HARNESS_TIMING\ttest-good\t0.10s\n",
+            "ok: 1\nFAIL: a.sh:4: no output\nLARCH_HARNESS_TIMING\ttest-bad\t0.20s\n",
+            "make: *** [Makefile:315: test-bad] Error 1\n",
+            "{}make: *** [Makefile:320: test-cargo] Error 101\n",
+            "make: Target 'test-harnesses-1' not remade because of errors.\n",
+        ),
+        cargo
+    ));
+    let bad = ["harness", "test-bad", "", "FAIL: a.sh:4: no output"];
+    assert_eq!(rows(&harnesses), [tests[0], tests[1], bad]);
+}
+
+#[test]
+fn every_failed_step_and_hook_counts() {
+    let step = |name: &str, output: &str, conclusion: &str| {
+        format!(
+            "##[start-action display={name};id=__run]\n##[group]Run x\n##[endgroup]\n{output}\n{EXIT}\n\
+             ##[end-action id=__run;outcome=failure;conclusion={conclusion};duration_ms=1]\n"
+        )
+    };
+    let log = [
+        step("policy", "larch 1.2.3\na.rs:1: one", "failure"),
+        step("may fail", "b.rs:1: two", "success"),
+        step("format", "Diff in /home/runner/work/r/r/crates/c.rs:3:", "failure"),
+    ]
+    .concat();
+    let found = read_job_faults(&format!("{log}{END}\n"));
+    let format = "not formatted as `cargo fmt` does it";
+    assert_eq!(
+        rows(&found),
+        [
+            ["policy", "", "a.rs:1", "one"],
+            ["lint", "rustfmt", "crates/c.rs:3", format],
+        ]
+    );
+    assert_eq!(found.faults[1].step, "format");
+
+    let hooks = github(concat!(
+        "Lint A......(no files to check)Skipped\nLint B.........Failed\n- hook id: b\n- exit code: 1\n",
+        "- files were modified by this hook\n\nLint C.........Failed\n- hook id: c\n- exit code: 2\n\nodd\n",
+        "Lint D.........Passed\nmake: *** [Makefile:185: lint-only] Error 1",
+    ));
+    let changed = "files were modified by this hook";
+    assert_eq!(faults(&hooks), [["hook", "b", "", changed]]);
+    assert_eq!(why(&hooks), "no known form in the hook c");
+}
+
+#[test]
+fn warnings_count_when_cargo_denies_them() {
+    let warnings = concat!(
+        "    Checking a v1\nwarning: failed to connect to jobserver\n",
+        "warning: unused variable: `y`\n --> a/src/lib.rs:1:13\n  |\n",
+        "  = note: `#[warn(unused_variables)]` on by default\n\n",
+    );
+    let denied = "error: `a` (lib) generated 1 warning\n\
+                  error: warnings are denied by `build.warnings` configuration";
+    let found = github(&format!("{warnings}{denied}"));
+    let row = ["lint", "", "a/src/lib.rs:1:13", "unused variable: `y`"];
+    assert_eq!(rows(&found), [row]);
+    let other = github(&format!("{warnings}error: could not find `Cargo.toml`"));
+    let row = ["compile", "", "", "could not find `Cargo.toml`"];
+    assert_eq!(rows(&other), [row]);
+}
+
+/// The same programs in a GitLab trace: sections, colours and no `##[error]`.
+#[test]
+fn a_gitlab_trace_gives_the_same_faults() {
+    let trace = |script: &str, end: &str| {
+        format!(
+            "Running with gitlab-runner 18.1.0\n\
+             section_start:1:get_sources\r\x1b[0K\x1b[36;1mGetting source from Git repository\x1b[0;m\n\
+             section_end:2:get_sources\r\x1b[0K\n\
+             section_start:2:step_script\r\x1b[0K\x1b[36;1mExecuting \"step_script\"\x1b[0;m\n\
+             \x1b[32;1m$ make check\x1b[0;m\n{script}\n\
+             section_end:9:step_script\r\x1b[0Ksection_start:9:after_script\r\x1b[0KRunning after_script\n\
+             c.rs:9: not a fault\nsection_end:9:after_script\r\x1b[0K\n{end}\n"
+        )
+    };
+    let failed = "\x1b[31;1mERROR: Job failed: exit code 1\n\x1b[0;m";
+    let test = "     Summary [ 1.0s] 2 tests run: 1 passed, 1 failed\n\x1b[31m        FAIL\x1b[0m [ 0.1s] (1/2) a t::x";
+    let found = read_job_faults(&trace(test, failed));
+    assert_eq!(rows(&found), [["test", "a t::x", "", ""]]);
+    assert_eq!(found.faults[0].step, "step_script");
+    // The script can fold a part of its own output.
+    let folded = "section_start:3:lints[collapsed=true]\r\x1b[0KLints\n\
+                  error: unused\n   --> a.rs:1:2\n   = note: `-D unused` implied by `-D warnings`\n\
+                  section_end:4:lints\r\x1b[0K";
+    let found = read_job_faults(&trace(folded, failed));
+    assert_eq!(rows(&found), [["lint", "unused", "a.rs:1:2", "unused"]]);
+
+    let odd = read_job_faults(&trace("odd", failed));
+    assert_eq!(why(&odd), "no known form of a fault");
+    assert!(odd.unread[0].end.contains(&"odd".to_owned()));
+    let hung = "ERROR: Job failed: execution took longer than 1h0m0s seconds";
+    let hung = read_job_faults(&trace(test, hung));
+    assert_eq!(hung.faults.len(), 1);
+    assert_eq!(why(&hung), "the runner ended the job, not its script");
+    let cut = read_job_faults(&trace(test, ""));
+    assert_eq!(why(&cut), "the log stops before the end of the job");
+    let green = read_job_faults(&trace("ok", "Job succeeded"));
+    assert_eq!(why(&green), "the log says that the job succeeded");
+    // Newer runners write a time and a stream before each line.
+    let timed = "2026-12-30T10:00:00.000000Z 01O section_start:2:step_script\r\x1b[0KRun\n\
+                 2026-12-30T10:00:00.000000Z 01O a.rs:1: one\n\
+                 2026-12-30T10:00:00.000000Z 00O ERROR: Job failed: exit code 1\n";
+    let timed = read_job_faults(timed);
+    assert_eq!(faults(&timed), [["lint", "", "a.rs:1", "one"]]);
+}
+
+#[test]
+fn text_is_redacted_and_a_cut_is_told() {
+    let token = format!("ghp_{}", "a".repeat(36));
+    let long = "x".repeat(600);
+    let found = github(&format!("a.rs:1: {token}\nb.rs:2: {long}"));
+    assert!(!format!("{found:?}").contains(&token));
+    let message = &found.faults[1].message;
+    assert_eq!(
+        *message,
+        format!("{}… (100 more characters)", "x".repeat(500))
+    );
+    let body = "TUlJRXZRSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2N3Z2dTakFnRUFBb0lCQVFD";
+    let key = github(&format!("-----BEGIN PRIVATE KEY-----\n{body}"));
+    assert!(!format!("{key:?}").contains(body));
+}
+
+#[test]
+fn each_kind_has_a_text_of_its_own() {
+    let texts = [
+        "test", "harness", "compile", "lint", "policy", "hook", "gate", "other",
+    ];
+    for text in texts {
+        assert_eq!(FaultKind::parse(text).map(FaultKind::as_str), Some(text));
+    }
+    assert_eq!(FaultKind::parse("tests"), None);
+}

@@ -2,7 +2,10 @@
 #[cfg(test)]
 mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
-    use crate::implement_epic_commands::landing::{land, record_landing};
+    use crate::implement_epic_commands::{
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        landing::{land, record_landing},
+    };
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
@@ -454,6 +457,31 @@ mod landing_rules_tests {
                     .iter()
                     .any(|call| call == &format!("enqueue {pr}"))
             );
+        }
+    }
+
+    /// #9829: a landing's conflict or red waits for the step's owner, with the
+    /// head it was found at.
+    #[test]
+    fn a_landing_leaves_its_round_to_the_owner_under_protocol_three() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (repo, cause) in [("conflict", "conflict"), ("red", "red")] {
+                let (world, pr) = agreed(kind, &format!("{repo}3"));
+                set_test_var(TEST_NEWEST_PROTOCOL, "3");
+                world.run.write("protocol", "3\n").expect("protocol");
+                let line = match cause {
+                    "conflict" => format!("conflict {pr} dirty"),
+                    _ => format!("head {pr} {HEAD} -\nred {pr} failed https://queue"),
+                };
+                let recorded = record_landing(world.dyn_forge(), &world.run, "s1", &line);
+                block_on(recorded).expect("record");
+                let dir = world.run.step_dir("s1").expect("dir");
+                let owed = std::fs::read_to_string(dir.join("owed-1.json")).expect("owed");
+                for part in [cause, "findings-2.md", HEAD] {
+                    assert!(owed.contains(part), "{part}: {owed}");
+                }
+                assert!(!dir.join("owed-2.json").exists());
+            }
         }
     }
 

@@ -9,7 +9,7 @@ mod review_engine_covering_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Setup, Spent, State,
+                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Spent, State,
             },
             panel::{Panel, Reviewer, SHIPPED},
             record::{read, write},
@@ -103,11 +103,7 @@ mod review_engine_covering_tests {
                 return Err(why.clone());
             }
             Ok(RunsOn {
-                setup: Setup {
-                    program: one.setup.cli,
-                    model: one.setup.model.clone(),
-                    effort: one.setup.effort.clone(),
-                },
+                setup: one.setup.clone(),
                 account: "a".to_owned(),
             })
         }
@@ -161,6 +157,8 @@ mod review_engine_covering_tests {
                     Ok(Read(reply.of.call.clone(), reply.answer.clone()))
                 },
                 lost: None,
+                holds: &|_| Ok(true),
+                restored: &|_| Ok(None),
             };
             drive(&work, launch)
         }

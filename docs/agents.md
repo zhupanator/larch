@@ -80,7 +80,7 @@ The `/implement` Step 5 `--self-review` path (and the runtime `self-review-requi
 
 ### Epic Owner and Fixer Agents
 
-`/implement-epic` launches a step's owner as `larch:epic-owner` and the owner's fixer as `larch:epic-fixer`, defined in `agents/epic-owner.md` and `agents/epic-fixer.md`. Both have Read/Edit/Write/Bash/Grep/Glob and TaskStop; the owner also has Agent, to start its fixer, and the fixer can start no agent. Neither file names a model or an effort: the launch asks for Opus at medium effort. Both load the repository's instructions, and the brief file their prompt names carries the step note and every duty. See [Agent types](implement-epic.md#agent-types).
+`/implement-epic` launches a step's owner as `larch:epic-owner` and the owner's fixer as `larch:epic-fixer`, defined in `agents/epic-owner.md` and `agents/epic-fixer.md`. Both have Read/Edit/Write/Bash/Grep/Glob and TaskStop; the owner also has Agent, to start its fixer, and the fixer can start no agent. Under protocol 3, which no epic can choose yet, there is no fixer: one owner keeps a step from start to merge in one conversation and makes every repair ([One owner for a step](implement-epic.md#one-owner-for-a-step)). Neither file names a model or an effort: the launch asks for Opus at medium effort. Both load the repository's instructions, and the brief file their prompt names carries the step note and every duty. See [Agent types](implement-epic.md#agent-types).
 
 Between an owner's completed push and the first decision that CI or a review asks for, a step may have no agent at all: see [A step that goes on without its owner](implement-epic.md#a-step-that-goes-on-without-its-owner).
 

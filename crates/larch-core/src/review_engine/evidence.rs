@@ -1,5 +1,5 @@
-//! Each reviewer's evidence under its own id (#9550): the names of its files
-//! and comments, what it found, and how a finding is referred to.
+//! Each reviewer's evidence under its own id (#9550): the names of its files,
+//! what it found, and how a finding is referred to.
 //!
 //! Nothing here goes by a CLI. A name holds the reviewer's id and, where one
 //! reviewer works on several parts of a round at once, its assignment. No id
@@ -11,23 +11,16 @@ use super::{
     call::{CallId, Duty},
     checked::Checked,
     panel::{ROLES, Setup},
-    record::{Record, read, write},
-    subject::{Assignment, FindingRef, Party, Place, Revision, Unit, distinct, filled},
+    record::Record,
+    subject::{Assignment, FindingRef, Party, Place, Revision, Unit, WHOLE, distinct, filled},
 };
 use crate::{
-    implement_epic::{
-        is_token,
-        panel_answer::key_mark,
-        rounds::{IdComment, frame, order_key, unframe},
-    },
-    private_key_line, redact_issue_text_outbound,
+    implement_epic::{is_token, panel_answer::key_mark},
+    private_key_line,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt};
 
-/// The assignment of a reviewer that has the whole of its round's work. Names
-/// leave it out.
-pub const WHOLE: &str = "whole";
 /// What a stand-in's file name puts before the reviewer it stands for.
 const FOR: &str = "for";
 
@@ -130,7 +123,7 @@ fn counted(text: &str) -> Option<u32> {
 
 /// Who answers under protocol 3: a reviewer of the panel, or one of the two
 /// negotiators that are none.
-fn worker(id: &str) -> Option<Party> {
+pub(super) fn worker(id: &str) -> Option<Party> {
     let known = ROLES.iter().any(|role| role.id == id) || matches!(id, "owner" | "driver");
     Party::new(id).ok().filter(|_| known)
 }
@@ -176,24 +169,7 @@ pub fn parse_unit(name: &str) -> Option<Unit> {
     }
 }
 
-/// The marker line of the comment that holds `file` of the review `unit`.
-#[must_use]
-pub fn marker(unit: &Unit, file: &AnswerFile) -> String {
-    format!("<!-- implement-epic:{}:{file} -->", unit_name(unit))
-}
-
-/// Read a [`marker`] back.
-#[must_use]
-pub fn parse_marker(line: &str) -> Option<(Unit, AnswerFile)> {
-    let (unit, file) = line
-        .strip_prefix("<!-- implement-epic:")?
-        .strip_suffix(" -->")?
-        .split_once(':')?;
-    Some((parse_unit(unit)?, AnswerFile::parse(file)?))
-}
-
-/// What one answered search found. A check's is
-/// [`Checked`].
+/// What one answered search found. A check's is [`Checked`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
@@ -204,7 +180,15 @@ pub struct Findings {
     pub brief: String,
     /// What it read, one for each PR or project.
     pub revisions: Vec<Revision>,
+    /// The files it says it read completely.
+    pub read: Vec<String>,
     pub findings: Vec<Finding>,
+}
+
+impl AsRef<CallId> for Findings {
+    fn as_ref(&self) -> &CallId {
+        &self.call
+    }
 }
 
 /// One finding in its finder's words.
@@ -214,6 +198,10 @@ pub struct Finding {
     /// Its number in the assignment, over all rounds of the review.
     pub number: u32,
     pub title: String,
+    /// `file:line`, or the unmet requirement.
+    pub at: String,
+    /// How its finder knows that the defect is older than the change.
+    pub older: Option<String>,
     pub text: String,
 }
 
@@ -226,30 +214,16 @@ impl Findings {
         self.call.raised(number, self)
     }
 
-    /// It with each text in its public form.
-    ///
-    /// This is taken once, before the answer is kept: the file and the comment
-    /// then hold the same text, and a reference resolves alike in both.
-    ///
-    /// # Errors
-    /// A text whose secrets can't be taken out, such as one with the BEGIN mark
-    /// of a private key: redacting would cut the finding there.
-    pub fn public(mut self) -> Result<Self, String> {
-        self.no_key_mark()?;
-        let public =
-            |text: &str| redact_issue_text_outbound(text).map_err(|error| error.to_string());
-        for one in &mut self.findings {
-            one.title = public(&one.title)?;
-            one.text = public(&one.text)?;
-        }
-        Ok(self)
-    }
-
     /// Refuse the BEGIN mark of a private key in any finding, naming where it is
     /// and quoting nothing.
     fn no_key_mark(&self) -> Result<(), String> {
         for one in &self.findings {
-            for (part, text) in [("title", &one.title), ("text", &one.text)] {
+            for (part, text) in [
+                ("title", &one.title),
+                ("place", &one.at),
+                ("evidence of its age", one.older.as_ref().unwrap_or(&one.at)),
+                ("text", &one.text),
+            ] {
                 if let Some(line) = private_key_line(text) {
                     let number = one.number;
                     return Err(format!("finding {number}: its {part}'s {}", key_mark(line)));
@@ -257,34 +231,6 @@ impl Findings {
             }
         }
         Ok(())
-    }
-
-    /// The comment that holds it.
-    ///
-    /// # Errors
-    /// What [`Record::check`] refuses, and an answer not in its
-    /// [`public`](Self::public) form, which would come back as another.
-    pub fn comment(&self) -> Result<String, String> {
-        let file = AnswerFile::of(&self.call);
-        let by = &self.call.reviewer;
-        let whose = (self.call.stands_for.as_ref())
-            .map_or_else(|| by.to_string(), |role| format!("{by} for {role}"));
-        let body = frame(
-            &marker(&self.call.place.unit, &file),
-            &format!(
-                "Findings of {whose} in round {}, by {}",
-                self.call.place.round, self.setup
-            ),
-            &write(self)?,
-            "\n",
-        );
-        if redact_issue_text_outbound(&body).is_ok_and(|public| public == body) {
-            Ok(body)
-        } else {
-            Err(format!(
-                "{file} is not in its public form: it was not posted"
-            ))
-        }
     }
 }
 
@@ -310,92 +256,15 @@ impl Record for Findings {
                 return Err("a finding's number counts from 1".to_owned());
             }
             filled(&what, "title", &one.title)?;
+            filled(&what, "place", &one.at)?;
             filled(&what, "text", &one.text)?;
+            if let Some(older) = &one.older {
+                filled(&what, "evidence of its age", older)?;
+            }
         }
         self.no_key_mark()?;
         distinct("a finding", self.findings.iter().map(|one| one.number))
     }
-}
-
-/// The answers that a review's comments hold.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Restored {
-    /// Each with its record, the one of the first comment that counts.
-    pub answers: BTreeMap<AnswerFile, Findings>,
-    /// Why each other comment of the review doesn't count, in posting order.
-    pub skipped: Vec<String>,
-}
-
-/// Read the findings of the review `unit` of `subject` back from `comments`,
-/// those of its pull request or issue in posting order.
-///
-/// As under protocol 2, only what the run's own `accounts` wrote counts, and
-/// the first readable comment of a file does. A comment that is there and can't be read
-/// is told, so that a missing answer never passes for one that found nothing.
-#[must_use]
-pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&str]) -> Restored {
-    let mut restored = Restored::default();
-    let mut ordered: Vec<(usize, &IdComment)> = comments.iter().enumerate().collect();
-    ordered.sort_by_key(|(index, comment)| order_key(*index, &comment.id));
-    for (_, comment) in ordered {
-        let first = comment.body.lines().next().unwrap_or_default().trim_end();
-        let Some((of, file)) = parse_marker(first) else {
-            continue;
-        };
-        if of != *unit || file.duty != Duty::Search {
-            continue;
-        }
-        let taken = if !accounts.contains(&comment.author.as_str()) {
-            Err(format!(
-                "by {}, not the run's own account {}",
-                comment.author,
-                accounts.join(" or ")
-            ))
-        } else if restored.answers.contains_key(&file) {
-            Err("an earlier comment of the name counts".to_owned())
-        } else {
-            unframe(&comment.body)
-                .ok_or_else(|| "its text is cut".to_owned())
-                .and_then(|text| answer(subject, unit, &file, &text))
-        };
-        match taken {
-            Ok(answer) => {
-                restored.answers.insert(file, answer);
-            }
-            Err(why) => {
-                let id = &comment.id;
-                (restored.skipped).push(format!("skipped {file} comment {id}: {why}"));
-            }
-        }
-    }
-    restored
-}
-
-/// The answer that `text`, a comment's content, holds: that of `file` alone.
-fn answer(subject: &str, unit: &Unit, file: &AnswerFile, text: &str) -> Result<Findings, String> {
-    // Which attempt answered, the record alone says.
-    let call = |attempt: u32| CallId {
-        place: Place {
-            subject: subject.to_owned(),
-            unit: unit.clone(),
-            round: file.round,
-        },
-        reviewer: file.reviewer.clone(),
-        stands_for: file.stands_for.clone(),
-        assignment: file.assignment.clone(),
-        duty: file.duty,
-        part: file.part,
-        attempt,
-    };
-    let name = file.to_string();
-    let first = read::<Findings>(&name, Some(text), &call(1));
-    let found = match first {
-        Err(_) => read::<Findings>(&name, Some(text), &call(2)).or(first),
-        found => found,
-    };
-    found
-        .map_err(|fault| fault.to_string())?
-        .ok_or_else(|| format!("{name} is empty"))
 }
 
 /// `<reviewer>-<number>`: a finding's name within its assignment.

@@ -332,6 +332,20 @@ fn stop_left(run: &Run, dir: &Path, dirs: &[(String, PathBuf)]) -> Result<Vec<St
     Ok(lines)
 }
 
+/// The hand-back in `text`, one that leaves work with the owner's account.
+fn parse_accounted(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    text: &str,
+) -> Result<OwnerHandbackV2, String> {
+    let given = parse_owner_v2(text, step)?;
+    if matches!(given.owner.verdict, Verdict::More | Verdict::Agreed) {
+        super::one_owner::hold_to_account(run, dir)?;
+    }
+    Ok(given)
+}
+
 /// A hand-back that is no replay: checked, its moves made, and recorded.
 fn record_anew(
     run: &Run,
@@ -347,7 +361,7 @@ fn record_anew(
         String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
     unfinished::adopt(run, step)?;
     let going_on = unfinished::resumed(run, step, dir, digest)?.is_some();
-    let given = parse_owner_v2(&text, step)?;
+    let given = parse_accounted(run, step, dir, &text)?;
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
     let mut handback = prepare(&table, &given)?;

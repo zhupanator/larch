@@ -1848,6 +1848,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "session",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-owner-turn",
+        "implement-epic",
+        "owner-turn",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-shared-note",
         "implement-epic",
         "shared-note",

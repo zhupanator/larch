@@ -145,6 +145,13 @@ pub const fn drives_session(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether one owner keeps a step from its first line to its merge, in one
+/// conversation, and makes every repair itself.
+#[must_use]
+pub const fn keeps_owner(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2
@@ -319,13 +326,13 @@ pub fn check_vote(protocol: u8) -> Result<(), String> {
 /// Whether a fixer may make a round's fixes in the owner's place.
 #[must_use]
 pub const fn has_fixer(protocol: u8) -> bool {
-    since_two(protocol)
+    since_two(protocol) && !keeps_owner(protocol)
 }
 
-/// Whether the size of an owner's context replaces it.
+/// Whether the size of its context replaces an owner or a session agent.
 #[must_use]
-pub const fn replaces_owner_by_context(protocol: u8) -> bool {
-    since_two(protocol)
+pub const fn replaces_by_context(protocol: u8) -> bool {
+    since_two(protocol) && !keeps_owner(protocol)
 }
 
 /// The directory of the briefs that apply, below the skill's `references/`.

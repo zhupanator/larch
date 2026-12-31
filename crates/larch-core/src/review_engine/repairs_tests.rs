@@ -261,6 +261,7 @@ elsewhere: every caller of `read`: none other took a short read
             place: place(),
             exchange: 1,
             by: Party::new("owner").expect("party"),
+            calls: Vec::new(),
             stands_for: None,
             claims: RecordRef {
                 record: "review-claims".to_owned(),
@@ -322,8 +323,8 @@ elsewhere: every caller of `read`: none other took a short read
             inventory: &inventory,
             positions: &known,
         };
-        let due = Due::of(&settled("7b-1"), &known).expect("resolved");
-        let due = due.expect("a repair");
+        let due = Due::of(&settled("7b-1"), &known);
+        let due = due.expect("resolved").expect("a repair");
         assert_eq!(due.required, "refuse it by name");
         let evidence = "settled on: run crash_run: the tail is gone\n  ## for good\n";
         assert!(asked(&[due]).contains(evidence));
@@ -340,10 +341,8 @@ elsewhere: every caller of `read`: none other took a short read
             positions: &gone,
         };
         assert!(Due::of(&settled("7b-1"), &gone).is_err());
-        let refuted = Item {
-            outcome: Settled::Refuted,
-            ..settled("7b-1")
-        };
+        let mut refuted = settled("7b-1");
+        refuted.outcome = Settled::Refuted;
         assert_eq!(Due::of(&refuted, &known), Ok(None));
     }
 

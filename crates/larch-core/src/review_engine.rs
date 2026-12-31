@@ -17,8 +17,8 @@
 //! * [`decision`]: the lines by which a judge decides claims (#9990).
 //! * [`discussion`]: who takes positions on a round's claims, and what they
 //!   settle (#9554).
-//! * [`evidence`]: what one reviewer found, and the names of its files,
-//!   comments and findings (#9550).
+//! * [`evidence`]: what one reviewer found, and the names of its files and
+//!   findings (#9550).
 //! * [`figures`]: what the repairs of a review cost (#9830).
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
@@ -26,8 +26,10 @@
 //! * [`settled`]: what the negotiators settled, item by item.
 //! * [`left`]: what is left after the last round.
 //! * [`landing`]: why a head may land.
+//! * [`posted`]: the reviewers' records in comments, and their way back (#9550).
 //! * [`record`]: the form all of them are written in, and its reader.
 //! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
+//! * [`searching`]: what each finder is asked, and its answer (#9553).
 //! * [`sorting`]: the judge's work on new claims (#9553).
 //! * [`subject`]: what was reviewed, and the names the records use.
 
@@ -58,10 +60,14 @@ pub mod panel;
 #[cfg(test)]
 mod panel_tests;
 pub mod position;
+pub mod posted;
 pub mod record;
 pub mod repairs;
 #[cfg(test)]
 mod repairs_tests;
+pub mod searching;
+#[cfg(test)]
+mod searching_tests;
 pub mod settled;
 pub mod sorting;
 #[cfg(test)]

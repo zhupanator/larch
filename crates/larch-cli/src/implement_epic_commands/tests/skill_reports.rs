@@ -33,6 +33,7 @@ mod skill_reports_tests {
             answered: None,
             relayed: None,
             file: None,
+            project: None,
         }
     }
 

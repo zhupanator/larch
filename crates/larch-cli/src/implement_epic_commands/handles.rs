@@ -14,7 +14,7 @@
 use super::{
     ImplementEpicCommand, Run, all_file_names,
     allowance::issued_runs,
-    bindings,
+    bindings, call_forms,
     cleaning::CLONES,
     file_names, fixing,
     ledger::{
@@ -47,7 +47,7 @@ use std::{
 };
 
 /// The flag, given once and before any `--`.
-const FLAG: &str = "--handle";
+pub(super) const FLAG: &str = "--handle";
 /// The step of a session's handle.
 const NO_STEP: &str = "-";
 /// The loop of a run that has none.
@@ -448,7 +448,8 @@ fn refused(name: &str, why: &str) -> String {
 fn find(name: &str) -> Result<Record, String> {
     let refused = |why: &str| refused(name, why);
     if !in_form(name) {
-        return Err(refused("it has not the form of one"));
+        // It can be any text.
+        return Err("--handle: it has not the form of one; nothing was changed".to_owned());
     }
     let made = records()?.join(name);
     // One an older larch made says which installation to call.
@@ -549,6 +550,7 @@ fn stands_for(
 /// that writes the state tables.
 pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
     BY_HANDLE.set(None);
+    call_forms::keep(&argv);
     let given: Vec<String> = argv
         .iter()
         .take_while(|text| *text != "--")
@@ -602,7 +604,13 @@ pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
         run: record.run.display().to_string(),
         step: record.step,
     }));
+    call_forms::keep(&line);
     Ok(line)
+}
+
+/// Whether the call under way was made by a handle.
+pub(super) fn is_given() -> bool {
+    BY_HANDLE.with_borrow(Option::is_some)
 }
 
 /// `line` with each `long`, a whole run of arguments, as `short`.

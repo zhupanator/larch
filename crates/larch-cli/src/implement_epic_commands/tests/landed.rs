@@ -549,6 +549,56 @@ pub(super) mod landed_tests {
         }
     }
 
+    /// #9558: a skill finds a project that no step names. Its start is on record
+    /// before the first change there, and what the skill lands is told from what
+    /// was there.
+    #[test]
+    fn a_project_that_a_skill_finds_has_its_start_before_its_first_change() {
+        for kind in KINDS {
+            let epic = Epic::new(kind);
+            let (app, lib) = (epic.app(), names(kind).lib);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.state = StepState::Todo;
+            skill.note = "/refresh".to_owned();
+            let mut one = Step::new("one", StepKind::Issue, Some(&format!("{app}#2")));
+            one.state = StepState::Todo;
+            let issue = one.issue.clone().expect("issue");
+            epic.looped.world.forge.add_issue(&issue, "Child", "Text.\n");
+            epic.save(vec![skill, one]);
+            phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
+            epic.verb("step start k").expect("k starts");
+            assert!(epic.landed().target(lib, "main").is_none());
+
+            let reports = |step: &str, project: &str| {
+                let dir = epic.run.step_dir(step).expect("directory");
+                let dir = dir.display().to_string();
+                let words = ["implement-epic", "reports", "--step-dir", &dir, "--project", project];
+                dispatch(Line::try_parse_from(words).expect("parses").verb)
+                    .map(|outcome| outcome.lines)
+            };
+            let before = epic.shown(lib);
+            assert_eq!(reports("k", lib), Ok(vec![format!("started {lib}")]));
+            epic.on_main(lib, "the skill's", &[("s.txt", "skill\n")]);
+            assert_eq!(reports("k", lib), Ok(vec![format!("known {lib}")]));
+            let landed = epic.landed();
+            let target = landed.target(lib, "main").expect("a start");
+            assert_eq!((&target.start, target.by.as_str()), (&before, "step k"));
+
+            for (step, project, why) in [
+                ("one", lib, "one is no skill step"),
+                ("k", "the project's name", "names no project"),
+                ("k", "acme/none", "can't be read"),
+            ] {
+                let said = reports(step, project).expect_err("refused");
+                assert!(said.contains(why), "{said}");
+            }
+            assert_eq!(epic.landed(), landed);
+            epic.run.write("protocol", "2\n").expect("protocol");
+            let said = reports("k", lib).expect_err("refused");
+            assert!(said.contains("--project is protocol 3's"), "{said}");
+        }
+    }
+
     /// Acceptance 3: what a person merged under another message, at another head
     /// than was agreed, and with a change of their own.
     #[test]

@@ -344,6 +344,9 @@ pub fn reports_with(
             return Err(format!("`{target}` is no target"));
         }
     }
+    if let Some(project) = &args.project {
+        return super::landed::name_project(dir, project);
+    }
     let lines = if let Some(target) = &args.answered {
         answer(dir, target)?
     } else if let Some(target) = &args.relayed {

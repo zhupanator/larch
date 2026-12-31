@@ -1909,7 +1909,7 @@ pub(super) fn kind_form(kind: &str) -> String {
         }
         _ => {
             return format!(
-                "no kind `{kind}`: check-worker takes {FINDINGS_FORM}, {COMPILED_FORM}, {ANSWERS_FORM} or {CHECKED_FORM}"
+                "no such --kind: check-worker takes {FINDINGS_FORM}, {COMPILED_FORM}, {ANSWERS_FORM} or {CHECKED_FORM}"
             );
         }
     };

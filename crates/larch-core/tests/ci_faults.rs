@@ -432,6 +432,8 @@ fn nothing_hides_an_unknown_error() {
         let found = github(output);
         assert_eq!(faults(&found).len(), 1, "{output}");
         assert!(why(&found).contains("look like an error"), "{found:?}");
+        let whole = &found.unread[0].whole;
+        assert!(output.lines().all(|line| whole.contains(line)), "{found:?}");
     }
     // A group of the program that starts like the header of a step.
     let found = github("before\n##[group]Run tests\n  FAIL src/a.test.js\n##[endgroup]\nafter");

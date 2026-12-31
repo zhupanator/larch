@@ -664,6 +664,9 @@ fn missed<'a>(output: &Output<'a>) -> Vec<&'a str> {
 
 /// The lines with which `make` names a failed target that has no fault. A target's line
 /// comes after its output, or before it when the two are different streams.
+///
+/// Two faults in one piece of output can be of two targets that ran at once, or of one
+/// alone. So only one target gets them: a needless remark costs less than a lost fault.
 fn unnamed_targets(output: &Output<'_>) -> HashSet<usize> {
     let mut targets = Vec::new();
     let mut inner = 0;

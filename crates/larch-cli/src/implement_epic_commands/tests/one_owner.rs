@@ -73,8 +73,6 @@ mod one_owner_tests {
             host.agent("id-a", "a own", Says::Ended);
         }
         host.after_given("a", &account);
-        assert_eq!(host.next(), "record a");
-        host.record("a");
     }
 
     fn findings(host: &Host, round: u32, text: &str) -> String {
@@ -277,9 +275,10 @@ mod one_owner_tests {
             fs::write(dir.join("handback.md"), "step: a\n").expect("hand-back");
             host.after_given("a", &dir.join("handback.md"));
             assert!(has(&told(&host), "wait: "));
-            assert_eq!(host.next(), "record a");
-            verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
-            assert_eq!(host.next(), "wait -");
+            let refused = host.next();
+            let refused = refused.strip_prefix("judge ").expect("refused").to_owned();
+            assert!(refused.ends_with(":refused"), "{refused}");
+            assert_eq!(host.after(&["--done", &refused]), "wait -");
         }
         assert_eq!(host.how("a"), [Some(How::NoResult); 2]);
         let lines = told(&host);
@@ -306,7 +305,6 @@ mod one_owner_tests {
             fs::write(&mine, text).expect("account");
             turn(&host, Some(mine)).expect("owner-turn");
             host.after_given("a", &account);
-            assert_eq!(host.next(), "record a");
             host.record("a");
         }
         // One that forgets the account is told so in the end.
@@ -315,7 +313,9 @@ mod one_owner_tests {
         fs::remove_file(host.step_dir("a").join("turn-over")).expect("gone");
         let late = Pace::fake(Host::now() + 700);
         let lines = host.call_at(&late, &[]).expect("session").lines;
-        assert_eq!(lines[0], "action record a");
+        // It is recorded, and its owner should have ended by now.
+        assert_eq!(lines[0], "action stop a.1");
+        assert!(host.step_dir("a").join("recorded.tsv").exists());
     }
 
     /// A woken owner whose reply is its hand-back: the one before is no answer.
@@ -336,7 +336,10 @@ mod one_owner_tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let reply = host.run.dir.join("reply-a.md");
-        fs::write(&reply, before.replace("round 1 triage", "round 1 fix")).expect("reply");
+        let answer_of = before
+            .replace("round 1 triage", "round 1 fix")
+            .replace("request: a.1", "request: a.2");
+        fs::write(&reply, answer_of).expect("reply");
         // Its account is of this turn.
         let account = dir.join("account.md");
         host.after_given("a", &account);
@@ -386,7 +389,6 @@ mod one_owner_tests {
         for (step, id) in [("a", "id-a"), ("b", "id-b")] {
             host.hand_back(step, "more", "implement the rest", None);
             host.agent(id, &format!("{step} own"), Says::Ended);
-            assert_eq!(host.next(), format!("record {step}"));
             if step == "a" {
                 fs::write(host.step_dir("a").join("owed-1.json"), "{").expect("bad");
             }
@@ -413,7 +415,6 @@ mod one_owner_tests {
         assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
         host.hand_back("a", "more", "implement the rest", None);
         host.agent("id-a", "a own", Says::Ended);
-        assert_eq!(host.next(), "record a");
         fs::write(host.step_dir("a").join("owed-1.json"), "{").expect("bad");
         host.record("a");
         assert_eq!(host.next(), "start b.1");
@@ -435,7 +436,6 @@ mod one_owner_tests {
         assert_eq!(host.started("a.x.1", "id-a", "a.x own"), "wait -");
         host.hand_back("a.x", "more", "implement the rest", None);
         host.agent("id-a", "a.x own", Says::Ended);
-        assert_eq!(host.next(), "record a.x");
         host.record("a.x");
         let path = host.step_dir("a.x").join("deadline");
         fs::remove_file(&path).ok();
@@ -448,7 +448,6 @@ mod one_owner_tests {
         assert_eq!(host.next(), "wait -");
         host.hand_back("b", "more", "implement the rest", None);
         host.agent("id-b", "b own", Says::Ended);
-        assert_eq!(host.next(), "record b");
         host.record("b");
         assert_eq!(host.next(), "wake a.x.3");
     }
@@ -488,8 +487,6 @@ mod one_owner_tests {
         owe(&host.step_dir("a"), &red).expect("owed");
         host.broken_off_quietly(2);
         host.read_on();
-        assert_eq!(host.next(), "record a");
-        host.record("a");
         assert_eq!(host.next(), "wake a.2");
         assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
         let lines = told(&host);
@@ -511,7 +508,6 @@ mod one_owner_tests {
             for (step, id) in [("a", "id-a"), ("b", "id-b")] {
                 host.hand_back(step, "more", "implement the rest", None);
                 host.agent(id, &format!("{step} own"), Says::Ended);
-                assert_eq!(host.next(), format!("record {step}"));
                 host.record(step);
                 if step == "a" {
                     // A directory is read, replaced and removed as no file.
@@ -608,7 +604,6 @@ mod one_owner_tests {
         host.run.save_table(&table).expect("table");
         host.hand_back("a", "more", "round 1 triage", None);
         host.agent("id-a", "a own", Says::Ended);
-        assert_eq!(host.next(), "record a");
         host.record("a");
         host.ask("a");
         assert_eq!([host.next(), host.next()], ["judge p"; 2]);
@@ -714,14 +709,10 @@ mod one_owner_tests {
             // No checkpoint kept the record, which is only made again.
             host.broken_off_quietly(2);
             host.read_on();
-            assert_eq!(host.next(), "record a");
-            host.record("a");
             assert_eq!(host.next(), "wake a.2");
             // The wake was given, and its session broke off unanswered.
             host.broken_off_quietly(3);
             host.read_on();
-            assert_eq!(host.next(), "record a");
-            host.record("a");
             assert_eq!(host.next(), "wake a.3");
             let requests = requests_of(&host.step_dir("a")).expect("requests");
             // The same is due, from the files that this session has.
@@ -758,8 +749,6 @@ mod one_owner_tests {
             "{lines:?}"
         );
         host.agent("id-a", "a own", Says::Ended);
-        assert_eq!(host.next(), "record a");
-        host.record("a");
         assert_eq!(host.next(), "start a.2");
     }
 

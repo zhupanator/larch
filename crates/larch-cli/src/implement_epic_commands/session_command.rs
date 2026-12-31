@@ -17,11 +17,12 @@ use super::{
     dispatch,
     ledger::{APPROVALS_LEFT, ledger},
     one_owner::{self, OWNER},
-    progress,
+    outcomes, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
     replying::{jobs_stopped, modified},
     review_first::dispatch::{job_files, start_step_job},
+    revision::SUPERSEDED,
     session_requests::{
         Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, of_any, operation_of,
         red_dir, red_project, repaired, requests_of, save, save_operation, unused_briefs,
@@ -32,7 +33,7 @@ use super::{
 use clap::Parser;
 use larch_core::implement_epic::{
     brief::Role,
-    handback::{Verdict, recording::last_record},
+    handback::{Verdict, recording::last_record, v2::parse_owner_v2},
     is_token,
     one_owner::{Mode, Owner, owner, still_counts, unanswered},
     protocol,
@@ -48,6 +49,7 @@ use larch_core::implement_epic::{
     watch::{Event, look},
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -57,6 +59,11 @@ use std::{
 const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
+mod ending;
+pub(super) mod results;
+use ending::Ending;
+use results::Of;
+
 /// The keys of the actions given and still open, a line each, so that one that
 /// can't be settled doesn't keep the others back.
 const TOLD: &str = "session-told";
@@ -166,6 +173,13 @@ struct View {
     red: Vec<String>,
     /// The steps whose next request can't be prepared or given.
     failed: Vec<String>,
+    /// Something is settled before anything else, so nothing is recorded yet:
+    /// what an earlier session left may still be carried in over it.
+    barred: bool,
+    /// A result was recorded, or refused: the look is made again.
+    taken: bool,
+    /// The steps with a result recorded since the last checkpoint.
+    unsaved: Vec<String>,
 }
 
 impl View {
@@ -178,7 +192,12 @@ impl View {
     /// What isn't settled: the actions given before, the steps that no agent
     /// could be started for, and the waiting list.
     fn left(&self, pass: &Pass) -> Vec<String> {
-        let open = self.acts.iter().map(|act| format!("open {}", act.key));
+        let open = self.acts.iter().map(|act| {
+            let why = act.lines.iter().find_map(|line| line.strip_prefix("why "));
+            let why = why.filter(|why| !act.key.contains(why));
+            let why = why.map_or_else(String::new, |why| format!(": {why}"));
+            format!("open {}{why}", act.key)
+        });
         let broken = self.broken.iter();
         open.chain(self.recovering.iter().cloned())
             .chain(broken.map(|(step, why)| format!("unstartable {step} {why}")))
@@ -212,6 +231,8 @@ struct Driver<'a> {
     pace: &'a Pace,
     settings: &'a Settings,
     began: i64,
+    /// What this call has recorded, or tried to.
+    tried: RefCell<BTreeSet<String>>,
 }
 
 /// `session`: the session's next action.
@@ -261,6 +282,7 @@ pub(super) fn session_at(
         pace,
         settings,
         began: pace.now(),
+        tried: RefCell::default(),
     };
     driver.answered(args)?;
     driver.go_on()
@@ -405,20 +427,31 @@ impl Driver<'_> {
 
     /// The result of the operation `name` is recorded: its step is free.
     fn recorded(&self, name: &str) -> Result<(), String> {
-        let step = name
+        let result = name.strip_suffix(results::REFUSED).unwrap_or(name);
+        let step = result
             .split_once(':')
             .map(|(step, _)| step)
+            .or_else(|| Request::named(result).map(|(step, _)| step))
             .filter(|step| is_token(step))
-            .ok_or_else(|| format!("`{name}` is no operation, `<step>:<job>`"))?;
+            .ok_or_else(|| {
+                format!("`{name}` is no result, `<step>:<job>` or `<step>.<request>`")
+            })?;
         let dir = self.dir(step);
-        let Some(operation) = operation_of(&dir)?.filter(|kept| kept.name() == name) else {
+        self.job_done(&dir, step, result)?;
+        // Last: a session cut short before this acts on the lines again.
+        results::acted_on(&dir, name)
+    }
+
+    /// The session has judged the ended job `name` of `step`.
+    fn job_done(&self, dir: &Path, step: &str, name: &str) -> Result<(), String> {
+        let Some(operation) = operation_of(dir)?.filter(|kept| kept.name() == name) else {
             // Answered before.
             return Ok(());
         };
-        if job_state(&dir, &operation.job).is_some() {
+        if job_state(dir, &operation.job).is_some() {
             return Err(format!("{name} still runs: nothing was changed"));
         }
-        if operation.verb == "chore" && chore_done(&dir, &operation)? {
+        if operation.verb == "chore" && chore_done(dir, &operation)? {
             let table = self.run.table()?;
             let state = super::named_step(&table, step)?.state;
             let waiting = self.run.waiting()?;
@@ -472,6 +505,11 @@ impl Driver<'_> {
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
         let mut notes = Vec::new();
+        if let Some(ending) = Ending::begun(self.run)?
+            && results::superseded(self.run)?.is_none()
+        {
+            return self.give(&self.conclude(ending)?, &notes);
+        }
         // The forge may have settled what a step waits for. A record that can't
         // be kept is told of in the pass.
         self.keep_holds().ok();
@@ -487,9 +525,25 @@ impl Driver<'_> {
                 };
                 notes = done.lines.into_iter().filter(told).collect();
             }
+            if let Some(act) = results::superseded(self.run)? {
+                return self.give(&act, &notes);
+            }
             let mut view = self.look()?;
+            if view.taken {
+                // What was recorded changes what every step is due.
+                continue;
+            }
+            if !view.unsaved.is_empty() {
+                notes.extend(self.checkpoint(&view));
+                if self.run.exists(SUPERSEDED) {
+                    continue;
+                }
+            }
             let mark = view.mark();
             let verdict = self.pass(&mut view)?;
+            if view.taken {
+                continue;
+            }
             if let Some(act) = self.choose(&mut view, &verdict.held)? {
                 return self.give(&act, &notes);
             }
@@ -564,14 +618,20 @@ impl Driver<'_> {
         if let Err(why) = self.repairs(&evidence, &mut view) {
             view.acts.push(Act::judge("red-main", &why));
         }
+        view.barred = self.barrier(&view)?.is_some();
         for step in &table.steps {
             let dir = self.dir(&step.name);
             if !dir.is_dir() {
                 continue;
             }
-            let looked = self
-                .request(step, &dir, &evidence, &mut view)
-                .and_then(|()| self.operation(step, &dir, &evidence, &mut view));
+            let looked = self.outcome(step, &dir, &mut view).and_then(|refused| {
+                if refused {
+                    // Nothing else of the step goes on before the session acted.
+                    return Ok(());
+                }
+                self.request(step, &dir, &evidence, &mut view)?;
+                self.operation(step, &dir, &evidence, &mut view)
+            });
             if let Err(why) = looked {
                 view.stop(&step.name, &format!("uncertain: {why}"));
                 view.acts.push(Act::judge(&step.name, &why));
@@ -678,7 +738,12 @@ impl Driver<'_> {
             Stands::Ready if request.channel == Channel::Serve => self.given(&name)?,
             Stands::Ready => view.acts.push(self.begin_act(request)),
             Stands::Unconfirmed => view.acts.push(self.confirm_act(request)),
-            Stands::Returned => view.acts.push(self.record_act(request, dir)),
+            Stands::Returned => {
+                let run = self.run_dir();
+                let verb = results::record_verb(&request.role);
+                let words = [verb, "--run", &run, "--step", &step.name];
+                return self.record_result((&step.name, &name, Of::Agent), &words, view);
+            }
             Stands::Live | Stands::Uncertain(_) | Stands::Leaving => {
                 self.overtime(request, dir, stands == Stands::Leaving)?;
                 view.acts.extend(self.overtime_act(request, dir)?);
@@ -705,7 +770,6 @@ impl Driver<'_> {
                 view.stop(&step.name, &format!("{name} ready"));
             }
             Stands::Unconfirmed => view.stop(&step.name, &format!("{name} unconfirmed")),
-            Stands::Returned => view.stop(&step.name, &format!("{name} handed back")),
             Stands::Leaving => {
                 view.hold(&step.name, &format!("{name} handed back, and not ended"));
             }
@@ -845,19 +909,19 @@ impl Driver<'_> {
         } else {
             "reformat-record"
         };
-        let command = format!("{verb} --run {run} --step {} --file {output}", step.name);
-        view.acts.push(Act::new(
-            Kind::Record,
-            &name,
-            "-",
-            vec![
-                format!("command {command}"),
-                format!("result {}", file("result.env")),
-                format!("output {output}"),
-                format!("errors {}", file("stderr.log")),
-                then,
-            ],
-        ));
+        let refused = format!("{name}{}", results::REFUSED);
+        let kept = outcomes::read(dir)?.map(|kept| kept.name);
+        if kept.as_ref() == Some(&refused) {
+            // The session has acted on that: the job is made again.
+            return larch_adapters::remove_file_if_present(&dir.join(OPERATION_FILE));
+        }
+        if kept.as_ref() != Some(&name) {
+            let words = [verb, "--run", &run, "--step", &step.name, "--file", &output];
+            self.record_result((&step.name, &name, Of::Job), &words, view)?;
+        }
+        if outcomes::read(dir)?.is_some_and(|kept| kept.name == name) {
+            larch_adapters::remove_file_if_present(&dir.join(OPERATION_FILE))?;
+        }
         Ok(())
     }
 
@@ -1046,32 +1110,6 @@ impl Driver<'_> {
         Act::new(Kind::Confirm, &request.name(), "-", lines)
     }
 
-    fn record_act(&self, request: &Request, dir: &Path) -> Act {
-        let file = dir.join(&request.expects);
-        let verb = if request.role == SKILL {
-            "skill-record"
-        } else {
-            "record"
-        };
-        self.record_file(&request.step, verb, &file)
-    }
-
-    fn record_file(&self, step: &str, verb: &str, file: &Path) -> Act {
-        // Another file, or the same one written again, is another action.
-        let written = modified(file)
-            .and_then(|time| jiff::Timestamp::try_from(time).ok())
-            .map_or_else(|| "-".to_owned(), |time| time.to_string());
-        Act::new(
-            Kind::Record,
-            step,
-            &written,
-            vec![
-                format!("command {verb} --run {} --step {step}", self.run_dir()),
-                format!("file {}", file.display()),
-            ],
-        )
-    }
-
     /// What waits for the session in its inbox.
     fn inbox(&self) -> Option<Act> {
         // A run of no loop has none.
@@ -1144,11 +1182,10 @@ impl Driver<'_> {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
                 ["record", step] => {
-                    view.acts.push(self.record_file(
-                        step,
-                        "record",
-                        &self.dir(step).join("handback.md"),
-                    ));
+                    let row = super::named_step(&table, step)?;
+                    if let Err(why) = self.record_named(row, view) {
+                        view.acts.push(Act::judge(step, &why));
+                    }
                 }
                 ["advance" | "land" | "chore" | "reformat", step] => {
                     pass.began |= self.begin(words[0], step, view)?;
@@ -1709,6 +1746,7 @@ impl Driver<'_> {
             }
             let (_, key) = self.run.session();
             let operation = Operation::new(&key, (step, verb, &job), self.pace.now());
+            super::outcomes::forget(&dir, &operation.name())?;
             save_operation(&dir, &operation)?;
         }
         if let Err(why) = (self.ports.start)(&dir, &job, &words, budget)
@@ -1832,14 +1870,9 @@ impl Driver<'_> {
 
     /// Why the session ends: nothing is ready and nothing is under way.
     fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
-        let trip = self.run.read_kept("tripped")?;
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
-        let approvals = approvals_left(self.run);
-        let (cause, why) = if !approvals.is_empty() {
-            // A merge gate may still be open: this comes before the tripwire.
-            ("blocked", format!("failed: {}", one_line(&approvals)))
-        } else if self.run.exists("tripped") {
-            ("tripwire", one_line(trip.lines().next().unwrap_or("-")))
+        let (cause, why) = if let Some(forced) = self.forced()? {
+            forced
         } else if word == "drain" {
             (
                 "wind-down",
@@ -1868,9 +1901,11 @@ impl Driver<'_> {
                 "only the operator, or what a row names, can free a step".to_owned(),
             )
         };
-        let mut lines = vec![format!("why {why}")];
-        lines.extend(view.left(pass));
-        Ok(Act::new(Kind::End, cause, "-", lines))
+        self.conclude(Ending {
+            cause: cause.to_owned(),
+            why,
+            left: view.left(pass),
+        })
     }
 }
 
@@ -2040,6 +2075,18 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
     let receipts = super::read_optional_file(&dir.join("recorded.tsv"))?;
     Ok(match last_record(&receipts) {
         Some(last) if last.verdict == Verdict::More.as_str() => Cause::More,
+        // The scheduler gives the step again once nothing holds it any more.
+        Some(last) if last.verdict == Verdict::Escalate.as_str() => {
+            let text = super::read_optional_file(&dir.join("handback.md"))?;
+            let stuck = parse_owner_v2(&text, &step.name).is_ok_and(|owner| {
+                owner
+                    .owner
+                    .escalate
+                    .iter()
+                    .any(|why| why.starts_with("stuck"))
+            });
+            if stuck { Cause::Stuck } else { Cause::Answered }
+        }
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })

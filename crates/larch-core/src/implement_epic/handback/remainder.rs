@@ -17,6 +17,10 @@ use std::fmt::Write as _;
 /// A step's record of who holds the rest of its issue: `<text>\t<steps>`.
 pub const LEFT_TSV: &str = "left.tsv";
 
+/// What the owner of a step under protocol 3 named last as the `left` of a `more`:
+/// that of the agreement which larch writes. Its account never says it.
+pub const REST: &str = "rest.md";
+
 /// Who holds the rest of a step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Holders {

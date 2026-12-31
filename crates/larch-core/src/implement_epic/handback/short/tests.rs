@@ -32,7 +32,11 @@ mod short_tests {
         let mut want = parse_owner_v2(&long, "a").expect("long");
         assert_eq!(want.request, None);
         want.request = Some("a.2".to_owned());
+        // It says nothing of what is left, which isn't to say that nothing is.
+        assert!(std::mem::replace(&mut want.gives_left, false));
         assert_eq!(short, want);
+        let says = read(&format!("{}left: none\n", agreed())).expect("says");
+        assert!(says.gives_left && says.left.is_none());
         // What larch itself writes: the long form made short, and read again.
         let made = of("a.2", &long).expect("made");
         assert_eq!(made.lines().count(), 8, "{made}");

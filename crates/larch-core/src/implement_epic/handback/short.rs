@@ -125,6 +125,8 @@ pub(super) struct Long {
     /// The counts it calls unknown. The text has their defaults, which nobody
     /// may take for their values.
     pub unknown: BTreeSet<String>,
+    /// Whether it has a `left` of its own, `none` too.
+    pub gives_left: bool,
 }
 
 /// Read the short hand-back `text` into the long form, whose keys are `single`.
@@ -163,6 +165,7 @@ pub(super) fn long(text: &str, single: &[&str]) -> Result<Long, String> {
         request,
         text: long,
         unknown,
+        gives_left: given.contains("left"),
     })
 }
 

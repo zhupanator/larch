@@ -1146,7 +1146,11 @@ impl Walk<'_> {
         let _ = fs::remove_file(self.dir.join("deadline"));
         let _ = fs::remove_file(self.dir.join("fix-round"));
         keep_next_phase(self.dir, owner.verdict, self.handback.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (owner.verdict, &self.handback.left) {
+        if protocol::keeps_owner(self.run.protocol()?) {
+            if owner.verdict == Verdict::More {
+                super::one_owner::keep_rest(self.dir, &self.handback)?;
+            }
+        } else if let (Verdict::More, Some(left)) = (owner.verdict, &self.handback.left) {
             note_once(
                 self.run,
                 &owner.step,

@@ -31,6 +31,7 @@ use larch_core::{
         brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
+        handback::{remainder::REST, v2::OwnerHandbackV2},
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
@@ -306,6 +307,30 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     last.map_or(Ok(()), |request| accounted(dir, &request))
 }
 
+/// Keep in `dir` what the hand-back `given` of the step's owner says of the rest of
+/// the issue: another text replaces it, `none` takes it back, and one that says
+/// nothing of it leaves it.
+///
+/// # Errors
+/// Names the file that can't be written or removed.
+pub(super) fn keep_rest(dir: &Path, given: &OwnerHandbackV2) -> Result<(), String> {
+    let path = dir.join(REST);
+    match &given.left {
+        Some(left) => write_atomic(&path, &format!("{left}\n")),
+        None if given.gives_left => remove_file_if_present(&path),
+        None => Ok(()),
+    }
+}
+
+/// What of the step's issue its pull requests don't do, as its owner named it last.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn rest(dir: &Path) -> Result<Option<String>, String> {
+    let kept = read_optional_text(&dir.join(REST))?;
+    Ok(kept.map(|text| one_line(&text)))
+}
+
 /// Whether the account of the owner of request `request` is there, in form and
 /// written since the request reached it.
 ///
@@ -579,6 +604,7 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     if dir.join(ACCOUNT).exists() {
         lines.push(format!("account {}", dir.join(ACCOUNT).display()));
     }
+    lines.extend(rest(dir)?.map(|rest| format!("left {rest}")));
     let before = requests.iter().rev().skip(1).find_map(|request| {
         let end = request.ended.as_ref()?;
         (end.how != How::Result)

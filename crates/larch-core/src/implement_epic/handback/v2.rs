@@ -73,6 +73,8 @@ pub struct OwnerHandbackV2 {
     pub decided_alone: u32,
     pub next: Option<NextPhase>,
     pub left: Option<String>,
+    /// Whether it says itself what is left, `none` too: a short one may leave it out.
+    pub gives_left: bool,
     /// The request that a short hand-back answers (#9740).
     pub request: Option<String>,
     /// The counts that a short hand-back calls unknown.
@@ -290,6 +292,7 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
         risk,
         done_why,
         request: short.as_ref().map(|short| short.request.clone()),
+        gives_left: short.as_ref().is_none_or(|short| short.gives_left),
         unknown: short.map_or_default(|short| short.unknown),
         owner,
     };

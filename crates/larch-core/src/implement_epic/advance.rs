@@ -144,7 +144,7 @@ impl Transfer {
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
-    /// an agreement, which a `more` hand-back can't carry.
+    /// an agreement under protocol 2, whose `more` can't carry one.
     #[must_use]
     pub fn left(&self) -> String {
         let left = evidence(&self.evidence).ok().and_then(|mut had| had.pop());
@@ -324,11 +324,17 @@ pub enum Ending {
 }
 
 /// The hand-back of `ending`, in the fixed grammar, for the step of
-/// `transfer`, of which `rounds` review rounds ran.
+/// `transfer`, of which `rounds` review rounds ran. An agreement leaves `rest`
+/// of the issue undone, `none` for nothing.
 ///
 /// # Errors
 /// A text that the grammar refuses.
-pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<String, String> {
+pub fn handback(
+    transfer: &Transfer,
+    ending: &Ending,
+    rounds: usize,
+    rest: &str,
+) -> Result<String, String> {
     let given = |key: &str, other: &str| {
         let prefix = format!("handback {key}: ");
         let lines = if let Ending::Agreed(lines) = ending {
@@ -342,7 +348,7 @@ pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<S
     let none = || "none".to_owned();
     let dash = || "-".to_owned();
     let (verdict, next, escalate, left) = match ending {
-        Ending::Agreed(_) => ("agreed", dash(), none(), transfer.left()),
+        Ending::Agreed(_) => ("agreed", dash(), none(), rest.to_owned()),
         Ending::More(next) => ("more", super::table::one_line(next), none(), none()),
         Ending::Escalate(what) => ("escalate", dash(), super::table::one_line(what), none()),
     };
@@ -493,7 +499,8 @@ mod tests {
             "other: 0",
         ]
         .map(|line| format!("handback {line}"));
-        let text = handback(&made, &Ending::Agreed(clean.to_vec()), 1).expect("agreed");
+        let text =
+            handback(&made, &Ending::Agreed(clean.to_vec()), 1, &made.left()).expect("agreed");
         let read = parse_owner_v2(&text, "s1").expect("read");
         assert_eq!(read.owner.blocking, Some(0));
         assert_eq!(read.left.as_deref(), Some("the docs, of part 2"));
@@ -502,12 +509,12 @@ mod tests {
             "round 1 triage",
             "first review: a head\nmoved",
         ] {
-            let text = handback(&made, &Ending::More(next.to_owned()), 0).expect(next);
+            let text = handback(&made, &Ending::More(next.to_owned()), 0, "none").expect(next);
             assert!(parse_owner_v2(&text, "s1").expect(next).next.is_some());
         }
         let infra = Ending::Escalate("infra https://ci/1".to_owned());
-        assert!(handback(&made, &infra, 0).is_ok());
+        assert!(handback(&made, &infra, 0, "none").is_ok());
         let odd = Ending::Escalate("disputed x".to_owned());
-        assert!(handback(&made, &odd, 0).is_err());
+        assert!(handback(&made, &odd, 0, "none").is_err());
     }
 }

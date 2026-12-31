@@ -55,6 +55,10 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub refuses: Cell<u8>,
         /// Whether the owner gives counts of its own, wrong ones.
         pub counts: Cell<bool>,
+        /// What its account says under `## left`.
+        noted: Cell<&'static str>,
+        /// The `left` line of its hand-backs, if any.
+        left: Cell<&'static str>,
         _demands: Demanded,
     }
 
@@ -109,6 +113,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 owner: Cell::new(("id-1", "s1 own")),
                 refuses: Cell::new(0),
                 counts: Cell::new(true),
+                noted: Cell::new("none"),
+                left: Cell::new(""),
                 _demands: Demanded::new(),
             }
         }
@@ -184,16 +190,22 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 ""
             };
             let text = format!(
-                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\n{counts}next: {next}\nend: handback\n",
+                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\n{counts}next: {next}\n{}end: handback\n",
                 request.name(),
-                self.child.head()
+                self.child.head(),
+                self.left.get()
             );
             let file = dir.join("handback.md");
             fs::write(&file, text).expect("hand-back");
             self.host.after_given("s1", &file);
             let mut account = String::new();
             for heading in HEADINGS {
-                let _ = writeln!(account, "## {heading}\nnone");
+                let said = if heading == "left" {
+                    self.noted.get()
+                } else {
+                    "none"
+                };
+                let _ = writeln!(account, "## {heading}\n{said}");
             }
             let own = self.child.own.with_file_name("account.md");
             fs::write(&own, account).expect("account");
@@ -338,8 +350,9 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     }
 
     impl Whole {
-        /// The owner is woken with `action`, and does what the review asks it.
-        pub fn owner_answers(&self, action: &str, pr: &str) {
+        /// The owner is woken with `action`, and does what the review asks it. Gives what
+        /// its request said.
+        pub fn owner_answers(&self, action: &str, pr: &str) -> Vec<String> {
             let name = action.split(' ').nth(1).expect("a request");
             let (id, description) = self.owner.get();
             self.host.woken(name, id, description);
@@ -383,6 +396,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 self.child.answers(&asks.id, &text).expect("the position");
             }
             self.hands_back(pr, "round 1 check");
+            turn
         }
 
         /// The epic's session breaks off, and the next one goes on.
@@ -630,6 +644,91 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(whole.turns(), ["start s1.1"]);
             assert_eq!(whole.host.how("s1"), [Some(How::Result)]);
             assert_eq!(whole.child.machine.panel.reads().len(), 3);
+        }
+    }
+
+    /// The step lands from `next` on, the session adding each step that it is asked for.
+    /// Gives how often it was, and who holds a rest of the issue by the step's records.
+    fn landed_with(whole: &Whole, mut next: String) -> (usize, String) {
+        let mut added = 0;
+        while whole.state() != StepState::Merged {
+            let name = next.strip_prefix("judge ").expect("a judgment").to_owned();
+            let asked = whole.host.call(&[]);
+            let words = said(&asked, "line remainder add ").splitn(4, ' ');
+            let [new, issue, step, note] = words.collect::<Vec<_>>()[..] else {
+                panic!("{asked:?}");
+            };
+            let run = whole.host.dir();
+            let add = ["add", "--run", &run, "--step", new, "--kind", "issue"];
+            let of = ["--issue", issue, "--blocked-by", step, "--note", note];
+            verb(&[&add[..], &of].concat()).expect("the step");
+            added += 1;
+            whole.host.after(&["--done", &name]);
+            next = whole.on();
+        }
+        // Without a rest, whether the issue is done is the session's to say.
+        assert_eq!(next, ["judge s1", "start s1-rest.1"][added]);
+        let dir = whole.host.step_dir("s1");
+        let text = fs::read_to_string(dir.join("handback.md")).expect("the hand-back");
+        assert!(text.contains("verdict: agreed\n"), "{text}");
+        let left = text.lines().find_map(|line| line.strip_prefix("left: "));
+        let holds = fs::read_to_string(dir.join("left.tsv")).unwrap_or_default();
+        assert_eq!(left, holds.split_once('\t').map(|(text, _)| text));
+        let steps = whole.host.run.table().expect("table").steps;
+        assert_eq!(steps.len(), 1 + added);
+        (added, holds)
+    }
+
+    /// #10625: a check that its account says still runs is no rest of the issue. One
+    /// that its hand-back names is, and gets its step once.
+    #[test]
+    fn only_a_rest_that_the_hand_back_names_gets_a_step() {
+        for kind in KINDS {
+            for (left, rest) in [
+                ("", (0, String::new())),
+                ("left: the docs\n", (1, "the docs\ts1-rest\n".to_owned())),
+            ] {
+                let whole = Whole::new(kind);
+                whole
+                    .noted
+                    .set("- The check of the repair (job first-1-3) runs, not awaited.");
+                whole.left.set(left);
+                let head = whole.child.head();
+                for program in ["codex", "sonnet"] {
+                    whole.child.finds_nothing(program, &head);
+                }
+                whole.confirms();
+                whole.opened();
+                let next = whole.on();
+                assert_eq!(landed_with(&whole, next), rest);
+            }
+        }
+    }
+
+    /// #10625: a rest stands over the turns that say nothing of it, each of which shows
+    /// it, until its owner takes it back.
+    #[test]
+    fn a_rest_stands_until_its_owner_takes_it_back() {
+        for (last, rest) in [
+            ("", (1, "the docs\ts1-rest\n".to_owned())),
+            ("left: none\n", (0, String::new())),
+        ] {
+            let whole = Whole::new(ForgeKind::GitHub);
+            disputed(&whole.child);
+            whole.left.set("left: the docs\n");
+            let pr = whole.opened();
+            whole.left.set("");
+            let mut next = whole.on();
+            let mut turns = 0;
+            while next.starts_with("wake ") {
+                turns += 1;
+                whole.left.set(if turns == 3 { last } else { "" });
+                let turn = whole.owner_answers(&next, &pr);
+                assert_eq!(said(&turn, "left "), "the docs");
+                next = whole.on();
+            }
+            assert_eq!(turns, 3);
+            assert_eq!(landed_with(&whole, next), rest);
         }
     }
 

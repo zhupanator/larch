@@ -7,6 +7,7 @@
 use super::{
     GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of, public_comment,
 };
+use larch_core::gitlab::{GitLabIssue, escape_quick_actions};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
@@ -198,6 +199,48 @@ impl GitLabRunForge<'_> {
             .await
             .map(|_| ())
             .map_err(|error| failure(&error))
+    }
+
+    /// File what a lift left behind ([`RunForge::file_left_behind`]).
+    ///
+    /// [`RunForge::file_left_behind`]: larch_core::implement_epic::forge::RunForge::file_left_behind
+    pub(super) async fn file_left_behind(
+        &self,
+        project: u64,
+        title: &str,
+        body: &str,
+    ) -> Result<String, Failure> {
+        let body = escape_quick_actions(&public_comment(body)?);
+        let project = project.to_string();
+        let issues = ["projects", project.as_str(), "issues"];
+        let newest = [
+            ("state", "opened"),
+            ("issue_type", "issue"),
+            ("order_by", "created_at"),
+            ("sort", "desc"),
+            ("per_page", "100"),
+        ];
+        let open: Result<Vec<GitLabIssue>, _> = self
+            .client
+            .get_json(&issues, &newest, self.cancellation)
+            .await;
+        // A lookup that fails files a new issue: the project's maintainers
+        // are told either way.
+        let open = open.unwrap_or_default();
+        if let Some(issue) = open.into_iter().find(|issue| issue.title == title) {
+            let iid = issue.iid.to_string();
+            let notes = [&issues[..], &[iid.as_str(), "notes"]].concat();
+            self.lift_write(Method::POST, &notes, json!({ "body": body }))
+                .await?;
+            return Ok(issue.web_url);
+        }
+        let new = json!({ "title": title, "description": body });
+        let created: GitLabIssue = self
+            .client
+            .write_json(Method::POST, &issues, Some(new), self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(created.web_url)
     }
 
     async fn lift_mr_state(&self, mr: LiftMr) -> Result<ChangeState, Failure> {
@@ -580,6 +623,10 @@ mod tests {
                 "merge_user": {"username": "bob"}, "squash": true,
                 "should_remove_source_branch": false, "force_remove_source_branch": false})
         };
+        let issue = |iid: u64, title: &str| {
+            json!({"id": iid, "iid": iid, "project_id": 42, "title": title, "state": "opened",
+                "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}")})
+        };
         match (request.method.as_str(), rest) {
             ("GET", "") => answer(200, &json!({"id": 42, "path_with_namespace": "g/p"})),
             ("GET", "/approval_rules") => answer(
@@ -639,6 +686,10 @@ mod tests {
                 201,
                 &json!({"id": 5, "body": "A note.", "author": {"id": 1, "username": "bot"}, "system": false, "created_at": "2027-01-15T08:00:05Z"}),
             ),
+            ("GET", "/issues") if query.contains("state=opened") => {
+                answer(200, &json!([issue(6, "Other"), issue(7, "Told")]))
+            }
+            ("POST", "/issues") => answer(201, &issue(8, "New")),
             ("PUT" | "PATCH" | "POST", _) => answer(200, &json!({})),
             _ => answer(404, &json!({"message": "404 Not found"})),
         }
@@ -855,6 +906,33 @@ mod tests {
                 .contains("updated_after=2027-01-15T08%3A00%3A00Z"),
             "{}",
             merged.path
+        );
+    }
+
+    #[tokio::test]
+    async fn what_a_lift_left_is_filed_by_the_project_s_number_alone() {
+        let requests = on_lift_stub(async |forge| {
+            for (title, iid) in [("Told", 7), ("New", 8)] {
+                let url = forge.file_left_behind(42, title, "text\n/close").await;
+                let filed = format!("https://gitlab.example.com/g/p/-/issues/{iid}");
+                assert_eq!(url, Ok(filed));
+            }
+        })
+        .await;
+        let by_number = |path: &str| path.starts_with("/api/v4/projects/42/issues");
+        assert!(requests.iter().all(|request| by_number(&request.path)));
+        // Its text runs no quick action.
+        let text = "text\n\\/close";
+        assert_writes(
+            &requests,
+            vec![
+                ("POST", "/issues/7/notes", json!({ "body": text })),
+                (
+                    "POST",
+                    "/issues",
+                    json!({ "title": "New", "description": text }),
+                ),
+            ],
         );
     }
 

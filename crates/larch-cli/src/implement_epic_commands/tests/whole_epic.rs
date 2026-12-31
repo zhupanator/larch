@@ -884,8 +884,6 @@ pub mod whole_epic_tests {
         pub fails: Vec<&'static str>,
         /// The remedy for each harm, by a word of it. The first one offered for others.
         pub remedies: Vec<(&'static str, &'static str)>,
-        /// How many children only tell of a harm, in the docs of their project.
-        pub notes: usize,
         /// How many owners were replaced, since they were lost.
         pub successors: usize,
         /// The last repair of a child may stay unchecked: its rounds were used up.
@@ -1269,7 +1267,7 @@ pub mod whole_epic_tests {
 
     /// Two projects, a finding in each cycle, and two harms that are left after the
     /// last: one of the library, and one on both sides. Each has its remedy.
-    fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2], notes: usize) {
+    fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2]) {
         let n = names(kind);
         let plot = Plot {
             finds: vec![
@@ -1283,7 +1281,6 @@ pub mod whole_epic_tests {
             ],
             fails: vec!["@repairs-2", "@repairs-3"],
             remedies: vec![("the library", remedies[0]), ("both sides", remedies[1])],
-            notes,
             ..Plot::default()
         };
         let calls = closed(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
@@ -1306,11 +1303,11 @@ pub mod whole_epic_tests {
 
     #[test]
     fn every_cycle_finds_something_on_github() {
-        every_cycle_finds_something(ForgeKind::GitHub, ["smaller", "document"], 2);
+        every_cycle_finds_something(ForgeKind::GitHub, ["smaller", "document"]);
     }
 
     #[test]
     fn every_cycle_finds_something_on_gitlab() {
-        every_cycle_finds_something(ForgeKind::GitLab, ["revert", "off"], 0);
+        every_cycle_finds_something(ForgeKind::GitLab, ["revert", "off"]);
     }
 }

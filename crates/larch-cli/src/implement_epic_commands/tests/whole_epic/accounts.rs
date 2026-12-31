@@ -76,9 +76,7 @@ mod accounts_tests {
                     assert!(log[..asked].iter().any(of("sort")), "{log:?}");
                 }
             }
-            // A note that tells of a harm changes no code: its own review is enough.
-            let notes = self.plot.lock().expect("the plot").notes;
-            assert_eq!(unread.len(), notes, "{unread:?}");
+            assert_eq!(unread, Vec::<&String>::new(), "{log:#?}");
         }
 
         /// Exit criterion 4, by the counts that the run itself keeps.

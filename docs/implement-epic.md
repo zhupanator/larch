@@ -2191,7 +2191,7 @@ The program decides whether protocol 3's final review goes on (#9567, inactive u
   - a serious defect is still open, with or without a repair;
   - other work landed after the cycle's snapshot, unless the resolution has begun.
 - **After the third cycle** serious defects that are still open go to the resolution, each with the reason why it is open. A review without any goes there too, with an empty list.
-- **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. In the third cycle it may run beside the check of the repairs.
+- **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. So does a documentation note that a resolution's `document` wrote: an operation's own check reads the PRs of every other remedy, and a note has no such check. In the third cycle it may run beside the check of the repairs.
 - **The log** of the cycle, under `@cycle-<c>`, has one line for each decision, with its figures:
 
 ```text

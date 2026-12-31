@@ -13,7 +13,7 @@ use super::{
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
     ProcessBirthIdentityProbeOutput, ProcessEvent, ProcessEventKind, ProcessIdentityHost,
-    ProcessObserver, ProcessRow, VendorProgram, collect_process_group_members_checked, hex_lower,
+    ProcessObserver, ProcessRow, VendorProgram, hex_lower,
     implement_epic::{
         reviewer_admission::{Ends, Process, Queue, Stage},
         settings::places_setting,
@@ -55,12 +55,6 @@ impl Ends for Machine {
             ProcessBirthIdentityProbeOutput::Error
             | ProcessBirthIdentityProbeOutput::Unsupported => false,
         }
-    }
-
-    fn group_ended(&self, process: &Process) -> bool {
-        self.ended(process)
-            && collect_process_group_members_checked(&*self.0, process.pid)
-                .is_some_and(|members| members.is_empty())
     }
 
     fn table(&self) -> Option<Vec<ProcessRow>> {
@@ -249,6 +243,16 @@ impl Place {
         Arc::new(Watch(self.places.clone(), self.number))
     }
 
+    /// End the looks.
+    fn look_no_more(&mut self) {
+        if let Some((stop, looks)) = self.looks.take() {
+            drop(stop);
+            if looks.join().is_err() {
+                eprintln!("the looks at a reviewer's place panicked");
+            }
+        }
+    }
+
     fn at(&self, stage: Stage) -> Result<(), String> {
         (self.places).held(|queue| queue.at(self.number, stage))?
     }
@@ -256,14 +260,9 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        if let Some((stop, looks)) = self.looks.take() {
-            drop(stop);
-            if looks.join().is_err() {
-                eprintln!("the looks at a reviewer's place panicked");
-            }
-        }
+        self.look_no_more();
         let machine = Machine(process_host());
-        let given = (self.places).change(&machine, |queue| queue.give_back(self.number, &machine));
+        let given = (self.places).change(&machine, |queue| queue.give_back(self.number));
         if let Err(why) = given {
             // It is reclaimed once this process ends.
             eprintln!("a reviewer's place was not given back: {why}");
@@ -274,9 +273,8 @@ impl Drop for Place {
 struct Watch(Places, u64);
 
 impl Watch {
-    fn at(&self, stage: Stage) {
-        let place = self.0.held(|queue| queue.at(self.1, stage));
-        if let Err(why) = place.and_then(|at| at) {
+    fn record(&self, change: impl FnOnce(&mut Queue) -> Result<(), String>) {
+        if let Err(why) = self.0.held(change).and_then(|recorded| recorded) {
             eprintln!("the program at a reviewer's place was not recorded: {why}");
         }
     }
@@ -285,17 +283,21 @@ impl Watch {
 impl ProcessObserver for Watch {
     fn observe(&self, event: ProcessEvent) {
         if event.kind() == ProcessEventKind::Started {
-            self.at(Stage::Starting);
+            self.record(|queue| queue.at(self.1, Stage::Starting));
         }
     }
 
     fn spawned(&self, pid: i32) {
+        let row = move || {
+            let rows = process_host().process_table()?;
+            rows.into_iter().find(|row| row.pid == pid)
+        };
         // It is called within an asynchronous runtime, where the host, which has
         // one of its own, can't be dropped.
-        let asked = thread::scope(|scope| scope.spawn(handed_on(|| process(pid))).join());
+        let asked = thread::scope(|scope| scope.spawn(handed_on(row)).join());
         match joined(asked, "the look at a started program") {
-            Ok(Some(program)) => self.at(Stage::Running(program)),
-            // One that ended already is its launcher's to tell of.
+            Ok(Some(program)) => self.record(|queue| queue.runs(self.1, &program)),
+            // Its start stays uncertain: its launcher tells how it ended.
             Ok(None) => {}
             Err(why) => eprintln!("{why}"),
         }
@@ -341,6 +343,12 @@ mod admission_tests {
         (processes, start)
     }
 
+    /// What a killed launcher leaves: its looks end, and it drops nothing.
+    fn killed(mut place: Place) {
+        place.look_no_more();
+        std::mem::forget(place);
+    }
+
     /// A place at once, or none.
     fn now(places: &Places, call: &str) -> Option<Place> {
         places.wait(("a", call), false, &|| false).expect("wait")
@@ -353,8 +361,8 @@ mod admission_tests {
         let dir = tempfile::tempdir().expect("dir");
         let (processes, start) = machine();
         let (launcher, reviewer) = (start(), start());
-        let killed = places(&dir, 1, launcher.clone());
-        let place = now(&killed, "first").expect("place");
+        let first = places(&dir, 1, launcher.clone());
+        let place = now(&first, "first").expect("place");
         let watch = place.watch();
         watch.observe(ProcessEvent::new(
             ProcessEventKind::Started,
@@ -364,8 +372,7 @@ mod admission_tests {
             0,
         ));
         watch.spawned(reviewer.pid);
-        // A killed process drops nothing.
-        std::mem::forget(place);
+        killed(place);
         processes.end(launcher.pid);
         let other = places(&dir, 1, start());
         assert!(now(&other, "second").is_none());
@@ -387,7 +394,7 @@ mod admission_tests {
         let launcher = start();
         let place = now(&places(&dir, 1, launcher.clone()), "first").expect("place");
         place.starting().expect("recorded");
-        std::mem::forget(place);
+        killed(place);
         processes.end(launcher.pid);
         let other = places(&dir, 1, start());
         assert!(now(&other, "second").is_none());
@@ -462,9 +469,13 @@ mod admission_tests {
         let program = own();
         runtime.block_on(async { watch.spawned(program.pid) });
         let stage = (place.places)
-            .held(|queue| queue.ticket(place.number).map(|it| it.stage.clone()))
+            .held(|queue| {
+                queue
+                    .ticket(place.number)
+                    .map(|it| (it.stage.clone(), it.work.contains_key(&program.pid)))
+            })
             .expect("read");
-        assert_eq!(stage, Some(Stage::Running(program)));
+        assert_eq!(stage, Some((Stage::Running, true)));
     }
 
     /// A file that can't be read is no empty queue.

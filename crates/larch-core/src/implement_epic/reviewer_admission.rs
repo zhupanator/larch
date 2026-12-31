@@ -11,7 +11,7 @@
 
 use crate::{ProcessBirthIdentity, ProcessRow};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The places that serve positions, checks and judges first, of `places`. One
 /// is always left to the searches.
@@ -28,24 +28,6 @@ pub struct Process {
     pub birth: ProcessBirthIdentity,
 }
 
-/// A process group. It never changes its session, so the same number in another
-/// session is another group.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Group {
-    pub pgid: i32,
-    pub sid: i32,
-}
-
-impl Group {
-    const fn of(row: &ProcessRow) -> Self {
-        Self {
-            pgid: row.pgid,
-            sid: row.sid,
-        }
-    }
-}
-
 /// How far the holder of a ticket is.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -55,8 +37,8 @@ pub enum Stage {
     Placed,
     /// It starts a program. Whether that runs is not known.
     Starting,
-    /// This program runs for it, in a process group of its own.
-    Running(Process),
+    /// A program ran for it. What is left of it is in [`Ticket::work`].
+    Running,
 }
 
 /// One call that waits for a place, or has one.
@@ -74,58 +56,40 @@ pub struct Ticket {
     /// The process that makes the call, `None` once it gave the call up.
     pub launcher: Option<Process>,
     pub stage: Stage,
-    /// The groups beside its program's own that the looks found a process of
-    /// the call in, for as long as one is left there.
-    pub groups: BTreeSet<Group>,
+    /// The processes of the call that the looks found, by their numbers, with the
+    /// time that [`ProcessRow::started`] gives. One that ended stays for as long as
+    /// the group it led has a member.
+    pub work: BTreeMap<i32, i64>,
 }
 
 impl Ticket {
-    /// Whether a process of the call is left, as the last look found it.
-    fn is_left(&self, ends: &impl Ends) -> bool {
-        let program = match &self.stage {
-            Stage::Running(program) => !ends.group_ended(program),
-            Stage::Waiting | Stage::Placed | Stage::Starting => false,
-        };
-        program || !self.groups.is_empty()
-    }
-
-    /// Find the groups that the call has in `rows`, every process there is: those
-    /// known, and those of every process that comes from the program or from one
-    /// in them.
-    fn look(&mut self, rows: &[ProcessRow], ends: &impl Ends) {
-        let program = match &self.stage {
-            Stage::Running(program) => Some(program),
-            Stage::Waiting | Stage::Placed | Stage::Starting => None,
-        };
-        let root = program.filter(|it| !ends.ended(it)).map(|it| it.pid);
-        let own = program.filter(|it| !ends.group_ended(it)).map(|it| it.pid);
-        let mut found: BTreeSet<i32> = rows
-            .iter()
-            .filter(|row| {
-                root == Some(row.pid)
-                    || own == Some(row.pgid)
-                    || self.groups.contains(&Group::of(row))
-            })
-            .map(|row| row.pid)
-            .collect();
+    /// Find the call's processes in `rows`, every process there is: those known,
+    /// whatever group they went to, those in a group that one of them led, and
+    /// whatever any of these started.
+    fn look(&mut self, rows: &[ProcessRow]) {
+        self.work.retain(|pid, started| {
+            // A number is given to no other process while its group has a member.
+            let now = rows.iter().find(|row| row.pid == *pid);
+            now.map_or_else(
+                || rows.iter().any(|row| row.pgid == *pid),
+                |row| row.started == *started,
+            )
+        });
         loop {
-            let before = found.len();
+            let before = self.work.len();
             for row in rows {
                 // The parent may have ended, and its number be a later process's.
-                let parent = |it: &&ProcessRow| it.pid == row.ppid && it.started <= row.started;
-                if found.contains(&row.ppid) && rows.iter().any(|it| parent(&it)) {
-                    found.insert(row.pid);
+                let is_child = (self.work.get(&row.ppid)).is_some_and(|it| *it <= row.started);
+                if is_child || self.work.contains_key(&row.pgid) {
+                    self.work.entry(row.pid).or_insert(row.started);
                 }
             }
-            if found.len() == before {
-                break;
+            if self.work.len() == before {
+                return;
             }
         }
-        self.groups = (rows.iter())
-            .filter(|row| found.contains(&row.pid) && own != Some(row.pgid))
-            .map(Group::of)
-            .collect();
     }
+
     fn waits(&self) -> bool {
         self.stage == Stage::Waiting
     }
@@ -135,8 +99,6 @@ impl Ticket {
 pub trait Ends {
     /// Whether `process` itself is proven to have ended.
     fn ended(&self, process: &Process) -> bool;
-    /// Whether `process` and everything in its process group is.
-    fn group_ended(&self, process: &Process) -> bool;
     /// Every process there is, `None` when they can't be read.
     fn table(&self) -> Option<Vec<ProcessRow>>;
 }
@@ -165,7 +127,7 @@ impl Queue {
             first,
             launcher: Some(launcher),
             stage: Stage::Waiting,
-            groups: BTreeSet::new(),
+            work: BTreeMap::new(),
         });
         self.newest
     }
@@ -222,28 +184,45 @@ impl Queue {
         Ok(())
     }
 
-    /// Look for what the running calls started. A child that leaves its program's
-    /// group is known as the call's only from a look while its parent runs.
+    /// Record the program that started for ticket `number`, which leads a process
+    /// group of its own, as the table of the processes tells it.
+    ///
+    /// # Errors
+    /// The ticket has no place.
+    pub fn runs(&mut self, number: u64, program: &ProcessRow) -> Result<(), String> {
+        self.at(number, Stage::Running)?;
+        let held = self.tickets.iter_mut().filter(|it| it.number == number);
+        held.for_each(|it| {
+            it.work.insert(program.pid, program.started);
+        });
+        Ok(())
+    }
+
+    /// Look for what the running calls started. A child is known as the call's from
+    /// a look while its parent runs, or while it is in a group of the call's.
     pub fn look(&mut self, ends: &impl Ends) {
-        let runs =
-            |it: &&mut Ticket| matches!(it.stage, Stage::Running(_)) || !it.groups.is_empty();
+        let runs = |it: &&mut Ticket| !it.work.is_empty();
         let mut running = self.tickets.iter_mut().filter(runs).peekable();
         if running.peek().is_some()
             && let Some(rows) = ends.table()
         {
-            running.for_each(|ticket| ticket.look(&rows, ends));
+            running.for_each(|ticket| ticket.look(&rows));
         }
     }
 
     /// Give ticket `number` back once its call returned or was given up. The
-    /// place stays taken while a process of the call's program is left.
-    pub fn give_back(&mut self, number: u64, ends: &impl Ends) {
+    /// place stays taken while a process of the call is left, by the last look.
+    pub fn give_back(&mut self, number: u64) {
         self.tickets.retain_mut(|ticket| {
             if ticket.number != number {
                 return true;
             }
             ticket.launcher = None;
-            ticket.is_left(ends)
+            if ticket.stage == Stage::Starting {
+                // Its launcher returned, so no start is uncertain any more.
+                ticket.stage = Stage::Running;
+            }
+            !ticket.work.is_empty()
         });
     }
 
@@ -252,7 +231,7 @@ impl Queue {
     pub fn reclaim(&mut self, ends: &impl Ends) {
         self.tickets.retain(|ticket| {
             let is_alone = ticket.launcher.as_ref().is_none_or(|it| ends.ended(it));
-            !is_alone || ticket.stage == Stage::Starting || ticket.is_left(ends)
+            !is_alone || ticket.stage == Stage::Starting || !ticket.work.is_empty()
         });
     }
 
@@ -280,7 +259,6 @@ impl Queue {
 mod reviewer_admission_tests {
     use super::{Ends, Process, Queue, Stage};
     use crate::{ProcessBirthIdentity, ProcessRow};
-    use std::collections::BTreeSet;
 
     fn process(pid: i32) -> Process {
         Process {
@@ -292,36 +270,32 @@ mod reviewer_admission_tests {
         }
     }
 
-    /// The processes that ended, and those whose group did too.
-    #[derive(Default)]
-    struct Gone(BTreeSet<i32>, BTreeSet<i32>);
-
-    impl Ends for Gone {
-        fn ended(&self, process: &Process) -> bool {
-            self.0.contains(&process.pid)
-        }
-        fn group_ended(&self, process: &Process) -> bool {
-            self.1.contains(&process.pid)
-        }
-        fn table(&self) -> Option<Vec<ProcessRow>> {
-            None
-        }
-    }
-
-    /// A machine that has these processes alone.
+    /// A machine that has these processes alone, or that can't be read.
     struct Table(Option<Vec<ProcessRow>>);
 
     impl Ends for Table {
         fn ended(&self, process: &Process) -> bool {
-            (self.0.iter().flatten()).all(|row| row.pid != process.pid)
-        }
-        fn group_ended(&self, process: &Process) -> bool {
-            (self.0.iter().flatten()).all(|row| row.pgid != process.pid)
+            let rows = self.0.as_ref();
+            rows.is_some_and(|rows| rows.iter().all(|row| row.pid != process.pid))
         }
         fn table(&self) -> Option<Vec<ProcessRow>> {
             self.0.clone()
         }
     }
+
+    const fn row(pid: i32, parent: i32, group: i32, started: i64) -> ProcessRow {
+        ProcessRow {
+            pid,
+            ppid: parent,
+            pgid: group,
+            sid: 1,
+            started,
+        }
+    }
+
+    /// The launcher, and the program that it starts.
+    const LAUNCHER: ProcessRow = row(1, 0, 1, 1);
+    const PROGRAM: ProcessRow = row(2, 1, 2, 2);
 
     fn placed(queue: &Queue) -> Vec<&str> {
         let placed = queue.tickets.iter().filter(|it| !it.waits());
@@ -349,7 +323,7 @@ mod reviewer_admission_tests {
             let given = oldest.map(|it| (queue.served[&it.child], it.number, it.call.clone()));
             let (_, number, call) = given.min().expect("a place is taken");
             order.push(call);
-            queue.give_back(number, &Gone::default());
+            queue.give_back(number);
         }
         assert_eq!(order, ["a1", "b1", "c1", "a2", "b2", "c2"]);
         assert_eq!(queue.tickets.len(), 0);
@@ -371,7 +345,7 @@ mod reviewer_admission_tests {
                     if searches == 10 {
                         assert_eq!(placed(&queue).len(), 10);
                         join(&mut queue, "new", "new", false);
-                        queue.give_back(1, &Gone::default());
+                        queue.give_back(1);
                         queue.give(10);
                     }
                     let judge = queue.ticket(judge).expect("ticket");
@@ -407,43 +381,39 @@ mod reviewer_admission_tests {
     /// a child of that runs, or while nobody knows whether it does.
     #[test]
     fn a_place_is_reclaimed_once_its_call_is_proven_ended() {
-        let ended = |pids: &[i32]| pids.iter().copied().collect::<BTreeSet<_>>();
-        for (stage, gone, left) in [
-            (Stage::Waiting, Gone(ended(&[1]), ended(&[])), 0),
-            (Stage::Placed, Gone(ended(&[1]), ended(&[])), 0),
-            (Stage::Starting, Gone(ended(&[1]), ended(&[])), 1),
-            (Stage::Running(process(2)), Gone(ended(&[1]), ended(&[])), 1),
+        for (stage, rows, left) in [
+            (Stage::Waiting, Some(vec![]), 0),
+            (Stage::Placed, Some(vec![]), 0),
+            (Stage::Starting, Some(vec![]), 1),
+            (Stage::Running, Some(vec![PROGRAM]), 1),
             // The program ended, and something it started did not.
-            (
-                Stage::Running(process(2)),
-                Gone(ended(&[1, 2]), ended(&[])),
-                1,
-            ),
-            (
-                Stage::Running(process(2)),
-                Gone(ended(&[1]), ended(&[2])),
-                0,
-            ),
+            (Stage::Running, Some(vec![row(3, 0, 2, 3)]), 1),
+            // Nobody can tell.
+            (Stage::Running, None, 1),
+            (Stage::Running, Some(vec![]), 0),
+            // Its number is another's now.
+            (Stage::Running, Some(vec![row(2, 0, 2, 9)]), 0),
             // While the launcher lives, the place is its own to give back.
-            (
-                Stage::Running(process(2)),
-                Gone(ended(&[2]), ended(&[2])),
-                1,
-            ),
+            (Stage::Running, Some(vec![LAUNCHER]), 1),
         ] {
+            let table = Table(rows);
             let mut queue = Queue::default();
             let number = join(&mut queue, "a", "call", false);
             if stage != Stage::Waiting {
                 queue.give(1);
                 queue.at(number, stage.clone()).expect("placed");
             }
-            queue.reclaim(&gone);
-            assert_eq!(queue.tickets.len(), left, "{stage:?}");
-            let uncertain = queue.uncertain(&gone).count();
+            if stage == Stage::Running {
+                queue.runs(number, &PROGRAM).expect("placed");
+            }
+            queue.look(&table);
+            queue.reclaim(&table);
+            assert_eq!(queue.tickets.len(), left, "{stage:?} {:?}", table.0);
+            let uncertain = queue.uncertain(&table).count();
             assert_eq!(uncertain, usize::from(stage == Stage::Starting));
-            queue.forget("another", &gone);
+            queue.forget("another", &table);
             assert_eq!(queue.tickets.len(), left, "{stage:?}");
-            queue.forget("call", &gone);
+            queue.forget("call", &table);
             assert_eq!(queue.tickets.len(), left - uncertain, "{stage:?}");
         }
     }
@@ -453,64 +423,81 @@ mod reviewer_admission_tests {
     fn a_place_given_back_waits_for_the_programs_children() {
         let mut queue = Queue::default();
         let number = join(&mut queue, "a", "call", false);
-        assert!(queue.at(number, Stage::Starting).is_err(), "no place yet");
+        assert!(queue.runs(number, &PROGRAM).is_err(), "no place yet");
         queue.give(1);
-        queue
-            .at(number, Stage::Running(process(2)))
-            .expect("placed");
-        queue.give_back(number, &Gone::default());
-        queue.reclaim(&Gone::default());
-        assert_eq!(placed(&queue), ["call"]);
-        queue.reclaim(&Gone(BTreeSet::new(), BTreeSet::from([2])));
-        assert_eq!(queue.tickets.len(), 0);
+        queue.runs(number, &PROGRAM).expect("placed");
+        // Another program that nobody saw run.
+        queue.at(number, Stage::Starting).expect("placed");
+        queue.give_back(number);
+        for (rows, left) in [(vec![LAUNCHER, row(3, 0, 2, 3)], 1), (vec![LAUNCHER], 0)] {
+            let table = Table(Some(rows));
+            queue.look(&table);
+            queue.reclaim(&table);
+            assert_eq!(placed(&queue).len(), left);
+        }
     }
 
-    /// Whatever the program started in groups of their own keeps the place too,
-    /// once a look saw it, and nothing else does.
+    /// Whatever the program started keeps the place too, once a look saw it and
+    /// wherever it goes then, and nothing else does.
     #[test]
     fn a_child_in_another_group_keeps_the_place() {
-        let row = |pid, ppid, pgid, started| ProcessRow {
-            pid,
-            ppid,
-            pgid,
-            sid: 1,
-            started,
-        };
-        let launcher = row(1, 0, 1, 1);
-        // A stranger, and one whose parent had the program's number before.
-        let others = [launcher, row(7, 0, 7, 1), row(8, 2, 8, 1)];
+        // The launcher, a stranger, and one whose parent had the program's number
+        // before.
+        let others = [LAUNCHER, row(7, 0, 7, 1), row(8, 2, 8, 1)];
         let with = |more: &[ProcessRow]| Table(Some([&others[..], more].concat()));
-        let program = [row(2, 1, 2, 2), row(3, 2, 3, 3)];
-        for killed in [false, true] {
-            let mut queue = Queue::default();
-            let number = join(&mut queue, "a", "call", false);
-            queue.give(1);
-            (queue.at(number, Stage::Running(process(2)))).expect("placed");
-            queue.look(&with(&program));
-            // The program ended. Its child runs, and makes a group of its own.
-            let left = with(&[row(3, 0, 3, 3), row(4, 3, 4, 4)]);
-            queue.look(&left);
-            if killed {
-                queue.tickets[0].launcher = Some(process(9));
-            } else {
-                queue.give_back(number, &left);
-            }
-            for (table, there) in [
-                (left, 1),
-                (with(&[row(4, 0, 4, 4)]), 1),
-                (Table(None), 1),
-                // The same number in another session is no more the call's.
-                (
-                    with(&[ProcessRow {
-                        sid: 5,
-                        ..row(4, 0, 4, 5)
-                    }]),
-                    0,
-                ),
-            ] {
-                queue.look(&table);
-                queue.reclaim(&table);
-                assert_eq!(queue.tickets.len(), there, "{killed} {:?}", table.0);
+        // The program ends after each first look.
+        let program = PROGRAM;
+        let mut cases = vec![
+            // The child has a group of its own, and starts one with another.
+            vec![
+                vec![program, row(3, 2, 3, 3)],
+                vec![row(3, 0, 3, 3), row(4, 3, 4, 4)],
+                vec![row(4, 0, 4, 4)],
+                vec![],
+            ],
+            // It leaves the program's group only when it has lost its parent.
+            vec![
+                vec![program, row(3, 2, 2, 3)],
+                vec![row(3, 0, 2, 3)],
+                vec![row(3, 0, 3, 3)],
+                vec![],
+            ],
+        ];
+        // It ends before what it left in its group.
+        cases.push(vec![
+            vec![program, row(3, 2, 3, 3)],
+            vec![row(4, 0, 3, 4)],
+            vec![],
+        ]);
+        // It goes to a stranger's group, which stays.
+        cases.push(vec![
+            vec![program, row(3, 2, 7, 3)],
+            vec![row(3, 0, 7, 3)],
+            vec![],
+        ]);
+        // Its number is another's later.
+        cases.push(vec![vec![program, row(3, 2, 3, 3)], vec![row(3, 0, 3, 9)]]);
+        for looks in &cases {
+            for killed in [false, true] {
+                let mut queue = Queue::default();
+                let number = join(&mut queue, "a", "call", false);
+                queue.give(1);
+                queue.runs(number, &program).expect("placed");
+                for (at, rows) in looks.iter().enumerate() {
+                    let table = with(rows);
+                    // One that can't be read in between proves nothing.
+                    for table in [&Table(None), &table] {
+                        queue.look(table);
+                        queue.reclaim(table);
+                    }
+                    if at == 0 && killed {
+                        queue.tickets[0].launcher = Some(process(9));
+                    } else if at == 0 {
+                        queue.give_back(number);
+                    }
+                    let left = usize::from(at + 1 < looks.len());
+                    assert_eq!(queue.tickets.len(), left, "{killed} {rows:?}");
+                }
             }
         }
     }
@@ -520,9 +507,7 @@ mod reviewer_admission_tests {
         let mut queue = Queue::default();
         let number = join(&mut queue, "a", "call", true);
         queue.give(1);
-        queue
-            .at(number, Stage::Running(process(2)))
-            .expect("placed");
+        queue.runs(number, &PROGRAM).expect("placed");
         join(&mut queue, "b", "other", false);
         let text = serde_json::to_string(&queue).expect("json");
         assert_eq!(serde_json::from_str::<Queue>(&text).expect("queue"), queue);

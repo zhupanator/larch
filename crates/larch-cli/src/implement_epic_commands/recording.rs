@@ -23,6 +23,7 @@
 
 use super::{
     Outcome, Run, Verb,
+    advancing::beside::is_review,
     answering::{Answers, answers, settle as settle_request},
     binding::with_forge,
     checkpoint::marked_by_run,
@@ -31,7 +32,7 @@ use super::{
     locks::{started, try_lock, unlock},
     named_step,
     recovering::refuse_hiding,
-    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs, succeeded},
+    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
     reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
     unfinished::{self, Identity},
@@ -49,7 +50,7 @@ use larch_core::implement_epic::{
     holder,
     identity::step_prs,
     ops::{Effect, RunLists},
-    read_optional_file,
+    protocol, read_optional_file,
     reviewed::Verdict as Gate,
     table::{StateTable, Step, StepKind, StepState, one_line},
     timeline::is_full_sha,
@@ -263,7 +264,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         if dir.join(UNSTOPPED).exists() {
             let stopped = match succeeded(dir, step) {
                 Ok(true) => Ok(Vec::new()),
-                Ok(false) => stop_left(run, dir, &dirs),
+                Ok(false) => stop_left(run, dir, &dirs, &bytes),
                 Err(why) => Err(unowned(&why)),
             };
             return with_stopped(Outcome::ok(lines), stopped, beside);
@@ -291,7 +292,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     };
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
-    let stopped = stop_left(run, dir, &dirs);
+    let stopped = stop_left(run, dir, &dirs, &bytes);
     match (recorded, stopped) {
         (Ok(outcome), stopped) => with_stopped(outcome, stopped, beside),
         (Err(why), Ok(lines)) => {
@@ -349,9 +350,25 @@ fn unowned(why: &str) -> String {
 /// Stop the jobs left under `dirs`, then take [`UNSTOPPED`] off `dir`.
 ///
 /// # Errors
-/// As [`stop_step_jobs`], with what to do next; a mark that can't be removed.
-fn stop_left(run: &Run, dir: &Path, dirs: &[(String, PathBuf)]) -> Result<Vec<String>, String> {
-    let lines = stop_step_jobs(run, dirs, HANDBACK_STOP_REASON).map_err(|why| unstopped(&why))?;
+/// As [`stop_step_jobs_but`], with what to do next; a mark that can't be removed.
+fn stop_left(
+    run: &Run,
+    dir: &Path,
+    dirs: &[(String, PathBuf)],
+    handback: &[u8],
+) -> Result<Vec<String>, String> {
+    // The owner's work alone is over: a child's review goes on beside it.
+    let more = || {
+        let text = String::from_utf8_lossy(handback);
+        text.lines().any(|line| line.trim() == "verdict: more")
+    };
+    let spares: fn(&str) -> bool = if protocol::keeps_owner(run.protocol()?) && more() {
+        is_review
+    } else {
+        |_| false
+    };
+    let lines = stop_step_jobs_but(run, dirs, HANDBACK_STOP_REASON, spares);
+    let lines = lines.map_err(|why| unstopped(&why))?;
     larch_adapters::remove_file_if_present(&dir.join(UNSTOPPED))?;
     Ok(lines)
 }

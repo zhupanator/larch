@@ -10,7 +10,7 @@ mod landing_rules_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            ChangeState, DefaultCi, Failure, ForgeKind, MergeResult, Mergeability, Moved,
+            Branch, ChangeState, DefaultCi, Failure, ForgeKind, MergeResult, Mergeability, Moved,
             RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
         },
         landing::{MergeCall, SENT_SECONDS, SentMerge, settle_merge},
@@ -36,6 +36,12 @@ mod landing_rules_tests {
         let base = Some("ba5e".repeat(10));
         let mut state = world.forge.state();
         state.changes.get_mut(&pr).expect("pr").base_commit = base;
+        let main = Branch {
+            head: "ba5e".repeat(10),
+            protected: false,
+            default: true,
+        };
+        state.branches.insert(format!("{project}:main"), main);
         drop(state);
         world.forge.add_issue(&format!("{project}#2"), "Do it", "");
         for head in [HEAD, UPDATED, OTHER] {

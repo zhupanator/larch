@@ -7,7 +7,7 @@
 //! operation, an [`Advance`], and ends in an ordinary hand-back. Neither record
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
-use super::{handback::recording::digest, timeline::is_full_sha};
+use super::{handback::recording::digest, remainder_record, timeline::is_full_sha};
 use serde::{Deserialize, Serialize};
 
 /// The owner's record of a completed push, in the step's directory.
@@ -50,6 +50,9 @@ pub struct Transfer {
     pub note: String,
     /// The evidence, as [`evidence`] checked it.
     pub evidence: String,
+    /// Those of `prs` that are merged already: nothing of them goes on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<String>,
 }
 
 impl Transfer {
@@ -77,6 +80,7 @@ impl Transfer {
             add,
             note: digest(note.as_bytes()),
             evidence: text.to_owned(),
+            merged: Vec::new(),
         };
         for (pr, head, target) in prs {
             made.prs.push(pr);
@@ -115,13 +119,28 @@ impl Transfer {
     /// `heads`. Any other is an earlier one's, and moves nothing.
     #[must_use]
     pub fn is_of(&self, step: &str, owner: &str, prs: &[String], heads: &[String]) -> bool {
-        self.step == step && self.owner == owner && self.prs == prs && self.heads == heads
+        let mut each = self.prs.iter().zip(self.heads.iter().zip(heads));
+        self.step == step
+            && self.owner == owner
+            && self.prs == prs
+            && self.heads.len() == heads.len()
+            && each.all(|(pr, (own, head))| own == head || self.merged.contains(pr))
     }
 
-    /// Whether the step's note is still `note`, as at the push.
+    /// The PRs that are to land yet, each with its head and target branch.
+    pub fn open(&self) -> impl Iterator<Item = (&String, &String, &String)> {
+        let each = self.prs.iter().zip(self.heads.iter().zip(&self.targets));
+        each.filter(|(pr, _)| !self.merged.contains(pr))
+            .map(|(pr, (head, target))| (pr, head, target))
+    }
+
+    /// Whether the step's note is still `note`, as at the push. What the review
+    /// left on the PR since is no rule, whatever the note names of it.
     #[must_use]
     pub fn has_note(&self, note: &str) -> bool {
-        self.note == digest(note.as_bytes())
+        let is = |note: &str| self.note == digest(note.as_bytes());
+        let own = remainder_record::without(note);
+        is(note) || is(&own) || own.is_empty() && is("-")
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
@@ -327,11 +346,20 @@ pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<S
         Ending::More(next) => ("more", super::table::one_line(next), none(), none()),
         Ending::Escalate(what) => ("escalate", dash(), super::table::one_line(what), none()),
     };
+    let heads: Vec<&str> = (transfer.prs.iter().zip(&transfer.heads))
+        .map(|(pr, head)| {
+            if transfer.merged.contains(pr) {
+                "-"
+            } else {
+                head
+            }
+        })
+        .collect();
     let rows = [
         ("step", transfer.step.clone()),
         ("verdict", verdict.to_owned()),
         ("mr", transfer.prs.join(", ")),
-        ("head", transfer.heads.join(", ")),
+        ("head", heads.join(", ")),
         ("merged", dash()),
         ("landing", dash()),
         ("approvals", none()),
@@ -407,8 +435,15 @@ mod tests {
         assert!(made.is_of("s1", "s1 own", &made.prs, &made.heads));
         assert!(!made.is_of("s1", "s1 own 2", &made.prs, &made.heads));
         assert!(!made.is_of("s1", "s1 own", &made.prs, &["b".repeat(40)]));
+        let mut landed = made.clone();
+        landed.merged.clone_from(&landed.prs);
+        assert!(landed.is_of("s1", "s1 own", &made.prs, &["-".to_owned()]));
+        assert_eq!((landed.open().count(), made.open().count()), (0, 1));
         assert!(made.has_note("a rule"));
         assert!(!made.has_note("a rule; another"));
+        let left = format!("review left review-remainder-1.md:{}", "1a".repeat(32));
+        assert!(made.has_note(&format!("a rule; {left}")));
+        assert!(!made.has_note(&format!("another; {left}")));
     }
 
     #[test]

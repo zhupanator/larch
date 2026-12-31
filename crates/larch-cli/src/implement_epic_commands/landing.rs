@@ -380,6 +380,21 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
 /// Refused arguments, and a log or a forge that can't be opened.
 pub(super) fn ci_wait_at(args: &CiWaitArgs) -> Result<Result<CiResult, CiStop>, String> {
     let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        ci_waited(&run, args, forge, pace).await
+    })
+}
+
+/// [`ci_wait_at`] within an operation of `run` that has its forge open.
+///
+/// # Errors
+/// As [`ci_wait_at`].
+pub(super) async fn ci_waited(
+    run: &Run,
+    args: &CiWaitArgs,
+    forge: &dyn RunForge,
+    pace: &Pace,
+) -> Result<Result<CiResult, CiStop>, String> {
     let protocol = run.protocol()?;
     let log = |phase: &str, text: &str| {
         args.step.as_ref().map_or(Ok(()), |step| {
@@ -392,38 +407,36 @@ pub(super) fn ci_wait_at(args: &CiWaitArgs) -> Result<Result<CiResult, CiStop>, 
         head: args.head.clone(),
     };
     log("wait", &wait.to_string())?;
-    with_forge(&run.epic(), async |forge, pace| {
-        let (pr, head) = (args.pr.as_str(), args.head.as_str());
-        let result = if args.ended {
-            let how = How {
-                start: args.start,
-                ended: true,
-            };
-            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await
-        } else {
-            gated_wait(forge, pace, pr, head, args.start, &mut Vec::new()).await
+    let (pr, head) = (args.pr.as_str(), args.head.as_str());
+    let result = if args.ended {
+        let how = How {
+            start: args.start,
+            ended: true,
         };
-        let mut result = match result {
-            Ok(result) => result,
-            Err(stop) => return Ok(Err(stop)),
-        };
-        let text = pipeline_text(&result, &args.head);
-        // First, so that the `pipeline` line says that the wait ended.
-        let waived = (!result.waived.is_empty()).then(|| timeline::Waived {
-            head: args.head.clone(),
-            jobs: result.waived.clone(),
-        });
-        let waived = waived.map(|note| ("note", note.to_string()));
-        if let Some(text) = text {
-            for (phase, text) in waived.into_iter().chain([("pipeline", text)]) {
-                // The wait is over: a line that can't be logged never loses its answer.
-                if let Err(why) = log(phase, &text) {
-                    result.lines.push(format!("unlogged {phase} {text}: {why}"));
-                }
+        gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await
+    } else {
+        gated_wait(forge, pace, pr, head, args.start, &mut Vec::new()).await
+    };
+    let mut result = match result {
+        Ok(result) => result,
+        Err(stop) => return Ok(Err(stop)),
+    };
+    let text = pipeline_text(&result, &args.head);
+    // First, so that the `pipeline` line says that the wait ended.
+    let waived = (!result.waived.is_empty()).then(|| timeline::Waived {
+        head: args.head.clone(),
+        jobs: result.waived.clone(),
+    });
+    let waived = waived.map(|note| ("note", note.to_string()));
+    if let Some(text) = text {
+        for (phase, text) in waived.into_iter().chain([("pipeline", text)]) {
+            // The wait is over: a line that can't be logged never loses its answer.
+            if let Err(why) = log(phase, &text) {
+                result.lines.push(format!("unlogged {phase} {text}: {why}"));
             }
         }
-        Ok(Ok(result))
-    })
+    }
+    Ok(Ok(result))
 }
 
 /// The `pipeline` log text of a CI wait on `head`: its first line, then the
@@ -3227,7 +3240,11 @@ pub async fn record_landing_checked(
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
         if protocol::keeps_owner(protocol) {
-            evidence_gate::keep_red(&run.step_dir(name)?, round, output, &text)?;
+            let dir = run.step_dir(name)?;
+            evidence_gate::keep_red(&dir, round, output, &text)?;
+            if let Landing::Conflict { pr, .. } = &landing {
+                evidence_gate::keep_conflict(forge, &dir, round, pr).await?;
+            }
             owe_repair(run, name, round, &landing, tested)?;
         }
     }

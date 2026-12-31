@@ -55,6 +55,12 @@ pub fn noted(note: &str, named: &Named) -> String {
     with_note(&note, &format!("{ENTRY}{}", named.reference()))
 }
 
+/// `note` without the file that it names, which the review itself puts there.
+#[must_use]
+pub fn without(note: &str) -> String {
+    note_without(note, |part| entry(part).is_some())
+}
+
 /// The file that `step` names. `None` says that no such file is on record,
 /// never that its review left nothing.
 #[must_use]
@@ -84,6 +90,7 @@ mod tests {
         assert_eq!(files, ["review-remainder-3.md", "review-remainder-3-2.md"]);
         assert!(step.note.starts_with("CI was late; it is green"));
         assert_eq!(step.note.matches(ENTRY).count(), 1);
+        assert_eq!(without(&step.note), "CI was late; it is green");
         for other in [
             "review left review-remainder-3.md soon",
             "review left review-remainder-3.md:1a",

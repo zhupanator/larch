@@ -50,13 +50,33 @@ const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.
 
 /// What a run compiles and tests, and its place on the Mac.
 pub struct Plan {
-    affected: BTreeSet<String>,
+    pub affected: BTreeSet<String>,
     own: BTreeSet<String>,
     /// What the test programs get, or nothing if there is room for Clippy alone.
     with: Option<Vec<String>>,
     /// What the look at the Mac has found.
     pub seen: String,
     _place: File,
+}
+
+impl Plan {
+    pub const fn has_room_for_builds(&self) -> bool {
+        self.with.is_some()
+    }
+}
+
+/// larch, for its own rules. The code has been judged already, so a failure is no fault.
+pub fn larch<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
+    let of = BTreeSet::from(["larch-cli".to_owned()]);
+    let step = cargo(
+        parts.root,
+        "larch-build",
+        &["build", "--bin", "larch"],
+        &of,
+        &[],
+    );
+    let end = Instant::now() + Duration::from_secs(LIMIT_S);
+    parts.run(&step, end, |_, _| false);
 }
 
 /// Look what there is to do, and if the Mac has room for it. This is before the other parts
@@ -342,7 +362,7 @@ fn is_test_fault(code: Option<i32>, log: &str) -> bool {
 
 /// Cargo lets one program at a time into a build directory, so each has its own.
 const CLIPPY_BUILD: &str = "target/push/clippy";
-const TEST_BUILD: &str = "target/push/test";
+pub const TEST_BUILD: &str = "target/push/test";
 
 fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
     let is_clippy = name == "clippy";

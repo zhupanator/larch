@@ -505,6 +505,7 @@ impl Worker<'_> {
             failures,
             end,
             left,
+            ..
         } = run.all(&steps.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,

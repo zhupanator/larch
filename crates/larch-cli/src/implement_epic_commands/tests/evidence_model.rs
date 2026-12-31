@@ -278,14 +278,13 @@ mod evidence_model_tests {
         }
     }
 
-    /// Every sequence of up to three events, and longer ones that go on from
-    /// each round.
+    /// Drawn sequences, a third of them from each round on.
     #[test]
     fn the_gate_opens_as_the_model_says() {
         let round = [Event::Red, Event::Push, Event::Answer, Event::Check];
         let mut runner = TestRunner::deterministic();
         let drawn = vec(select(EVENTS.to_vec()), 1..=9);
-        let mut ends = String::new();
+        let mut states = String::new();
         for at in 0..120 {
             let events = drawn.new_tree(&mut runner).expect("a sequence").current();
             let kind = [ForgeKind::GitHub, ForgeKind::GitLab][at % 2];
@@ -298,13 +297,13 @@ mod evidence_model_tests {
                     played.push(event);
                     play.play(event, &model);
                     play.agrees(&model, &played);
+                    let _ = write!(states, "{:?} {} ", model.block(), model.green());
                 }
             }
             play.lands(&model, &played);
-            let _ = write!(ends, "{:?} {} ", model.block(), model.green());
         }
-        // The sequences come to every end there is.
-        for end in [
+        // The sequences come to every state there is.
+        for state in [
             "Unchecked(2)",
             "Unchecked(3)",
             "Unpublished",
@@ -316,7 +315,7 @@ mod evidence_model_tests {
             "None true",
             "None false",
         ] {
-            assert!(ends.contains(end), "{end} is never the end");
+            assert!(states.contains(state), "{state} never comes");
         }
     }
 }

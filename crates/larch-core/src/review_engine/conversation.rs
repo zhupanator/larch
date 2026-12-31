@@ -336,8 +336,9 @@ impl Conversation {
     ///
     /// # Errors
     /// A call of another conversation, an attempt that is not the next or is
-    /// past [`ATTEMPTS`], and one beside a planned call at the same work,
-    /// of the same reviewer or of one that has no login.
+    /// past [`ATTEMPTS`], one beside a planned call of the same
+    /// reviewer, and any while another reviewer's at the same work waits for its
+    /// login.
     pub fn plan(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
         id.check()?;
         if ConversationId::of(id) != self.id {
@@ -353,11 +354,24 @@ impl Conversation {
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
             .collect();
-        if let Some(call) = own.iter().find(|call| call.id == *id) {
-            return Ok(match &call.state {
-                State::Ended { end, .. } => Next::Ended(end.clone()),
-                State::Planned | State::Started => Next::Launch(self.launch(call)),
+        // Another reviewer's missing login holds, also for a call that was
+        // planned before it.
+        let barred = work()
+            .find(|call| {
+                call.state == State::Planned && call.signed_out && call.id.reviewer != id.reviewer
+            })
+            .map(|call| {
+                format!(
+                    "{} is still to be launched once its account is signed in",
+                    call.id
+                )
             });
+        if let Some(call) = own.iter().find(|call| call.id == *id) {
+            return match (&call.state, barred) {
+                (State::Ended { end, .. }, _) => Ok(Next::Ended(end.clone())),
+                (State::Planned | State::Started, Some(why)) => Err(why),
+                (State::Planned | State::Started, None) => Ok(Next::Launch(self.launch(call))),
+            };
         }
         if id.attempt > ATTEMPTS {
             return Err(format!("{id} is past the {ATTEMPTS} attempts"));
@@ -366,16 +380,11 @@ impl Conversation {
         if usize::try_from(id.attempt) != Ok(made + 1) {
             return Err(format!("{id} is not the next attempt: {made} were made"));
         }
-        let waits = |call: &&Call| {
-            call.state == State::Planned && (call.signed_out || call.id.reviewer == id.reviewer)
-        };
-        if let Some(call) = work().find(waits) {
-            let why = if call.signed_out {
-                " once its account is signed in"
-            } else {
-                ""
-            };
-            return Err(format!("{} is still to be launched{why}", call.id));
+        if let Some(why) = barred {
+            return Err(why);
+        }
+        if let Some(call) = own.iter().find(|call| call.state == State::Planned) {
+            return Err(format!("{} is still to be launched", call.id));
         }
         let generation = self.generation(id, on);
         let call = Call {

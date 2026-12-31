@@ -561,8 +561,16 @@ mod review_engine_repair_check_tests {
             let session = launch.resume.as_deref().unwrap_or("s2");
             Ok(brought(session, says('c', DONE), 130))
         };
-        for failed_before in [false, true] {
+        for (failed_before, chosen_before) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let reviewer = Reviewer::new();
+            if chosen_before {
+                let mut conversation = reviewer.conversation();
+                let other = stand_in(&id);
+                conversation.plan(&other, &runs_on("a")).expect("planned");
+                reviewer.keep(&conversation);
+            }
             let ended = reviewer.check((&first, &id, "a"), None, &|_, _| {
                 if failed_before && reviewer.launched() == 1 {
                     return Ok(brought(THREAD, says('c', "new: 0"), 100));

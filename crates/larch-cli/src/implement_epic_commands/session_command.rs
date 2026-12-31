@@ -1400,8 +1400,12 @@ impl Driver<'_> {
             _ => 7500,
         };
         if verb != "advance" {
-            if verb == "reformat-do" && row.state == StepState::Todo {
-                self.move_step("start", step)?;
+            if verb == "reformat-do"
+                && row.state == StepState::Todo
+                && let Err(why) = self.move_step("start", step)
+            {
+                view.acts.push(Act::judge(step, &why));
+                return Ok(false);
             }
             let (_, key) = self.run.session();
             let operation = Operation::new(&key, (step, verb, &job), self.pace.now());

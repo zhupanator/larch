@@ -22,7 +22,7 @@ mod session_command_tests {
     use clap::Parser;
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
-        forge::ForgeKind,
+        forge::{Branch, ForgeKind},
         handback::recording::{RecordLine, digest},
         operator_answers::ANSWERED_HEADER_60,
         requests::{How, owner_of},
@@ -84,6 +84,18 @@ mod session_command_tests {
         no_job: RefCell<Option<&'static str>>,
     }
 
+    /// A project on the fake forge, with the branch that a first start reads.
+    fn project(looped: &Loop, name: &str) {
+        looped.world.forge.add_project(name);
+        let branch = Branch {
+            head: "b".repeat(40),
+            protected: false,
+            default: true,
+        };
+        let mut state = looped.world.forge.state();
+        state.branches.insert(format!("{name}:main"), branch);
+    }
+
     impl Host {
         /// A host whose first session has `steps`, each with its blockers.
         fn new(kind: ForgeKind, steps: &[(&str, &str)]) -> Self {
@@ -106,7 +118,7 @@ mod session_command_tests {
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
             set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
             let n = names(kind);
-            looped.world.forge.add_project(n.app);
+            project(&looped, n.app);
             let mut table = Vec::new();
             for (at, (name, blockers)) in steps.iter().enumerate() {
                 let issue = format!("{}#{}", n.app, at + 2);
@@ -925,8 +937,8 @@ mod session_command_tests {
     fn red() -> (Host, String) {
         let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
         let app = names(ForgeKind::GitHub).app;
+        project(&host.looped, "a/other");
         let forge = &host.looped.world.forge;
-        forge.add_project("a/other");
         forge.add_issue("a/other#3", "b", "A leaf.\n");
         host.row("b", |step| step.issue = Some("a/other#3".to_owned()));
         *host.first.borrow_mut() = vec![format!("red-main {app} mine {app}#90")];
@@ -1097,6 +1109,19 @@ mod session_command_tests {
             let table = host.run.table().expect("table");
             assert_eq!(table.get("b").expect("b").state, StepState::Doing);
         }
+    }
+
+    /// A reformat that can't start is told of, and the others go on.
+    #[test]
+    fn a_reformat_that_cannot_start_stops_nobody_else() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]);
+        host.row("a", |step| step.kind = StepKind::Reformat);
+        let host = host.begun();
+        *host.no_move.borrow_mut() = Some("no branch");
+        assert_eq!(host.next(), "start b.1");
+        *host.no_move.borrow_mut() = Some("no branch");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "judge a");
+        assert_eq!(host.jobs(), [""; 0]);
     }
 
     /// A step that can't be moved leaves nothing behind.

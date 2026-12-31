@@ -90,13 +90,13 @@ mod broken_epic_tests {
         }
 
         /// Another session goes on, by its run and handle: those of the one that did.
-        fn in_session(&mut self, (run, handle): (Run, String)) -> (Run, String) {
+        pub fn in_session(&mut self, (run, handle): (Run, String)) -> (Run, String) {
             let run = replace(&mut self.host.run, run);
             (run, replace(&mut self.handle, handle))
         }
 
         /// The session breaks off without a word, and the next one takes the epic over.
-        fn takes_over(&mut self) {
+        pub fn takes_over(&mut self) {
             let ended = self.ends();
             assert!(ended[0].contains("\tbroken\t"), "{ended:?}");
             self.follows();

@@ -124,7 +124,7 @@ pub use rows::RowsArgs;
 #[cfg(test)]
 mod tests;
 
-use crate::red_main_commands::enter_for_epic;
+use crate::red_main_commands::{enter_for_epic, session_process};
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     already_done,
@@ -2454,7 +2454,8 @@ fn next_steps(run: &Run) -> Verb {
     }
     let is_gitlab = binding::is_gitlab(&run.epic());
     let enter = |project: &str| enter_for_epic(project, is_gitlab);
-    red_main::before_steps(run, steps::next(run)?, &enter)
+    let session = session_process().map(drop);
+    red_main::before_steps(run, steps::next(run)?, session, &enter)
 }
 
 #[allow(clippy::too_many_lines)] // One table, a line for each verb.

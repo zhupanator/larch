@@ -99,6 +99,7 @@ mod real_trees;
 mod record_once;
 mod record_session;
 mod recovering;
+mod red_epic;
 mod red_main;
 mod red_round;
 mod reformat_proof;

@@ -56,9 +56,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::canonicalize(here).expect("root").display().to_string()
     }
 
-    fn acted(verb: ImplementEpicCommand) -> Verb {
+    /// Do `verb` as the installation at `root` does.
+    fn acted(root: &str, verb: ImplementEpicCommand) -> Verb {
         match verb {
-            ImplementEpicCommand::Brief(args) => steps::brief_at(&args, Some(&root())),
+            ImplementEpicCommand::Brief(args) => steps::brief_at(&args, Some(root)),
             verb => dispatch(verb),
         }
     }
@@ -70,7 +71,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     }
 
     pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
-        acted(parsed(words))
+        acted(&root(), parsed(words))
     }
 
     /// The jobs the command started, each with its words, and those that live.
@@ -242,7 +243,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             let acted = |verb| match verb {
                 ImplementEpicCommand::Next(_) => {
-                    let mut done = acted(verb)?;
+                    let mut done = acted(&self.root, verb)?;
                     done.lines.splice(0..0, self.first.borrow().clone());
                     Ok(done)
                 }
@@ -251,9 +252,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 }
                 ImplementEpicCommand::Checkpoint(_) => {
                     let next = self.no_checkpoints.borrow_mut().pop().flatten();
-                    next.map_or_else(|| acted(verb), |why| Err(why.to_owned()))
+                    next.map_or_else(|| acted(&self.root, verb), |why| Err(why.to_owned()))
                 }
-                verb => acted(verb),
+                verb => acted(&self.root, verb),
             };
             let start = |dir: &Path, job: &str, words: &[String], _: u32| {
                 if let Some(why) = self.no_job.take() {

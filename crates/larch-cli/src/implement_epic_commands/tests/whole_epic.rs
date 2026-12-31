@@ -3,6 +3,7 @@
 //! here does only what an action's lines say. What owners, the driver and the
 //! reviewers judge is played, and every job runs as its own words say.
 mod accounts;
+mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {
     use super::super::{
@@ -13,6 +14,7 @@ pub mod whole_epic_tests {
         session_command::session_command_tests::{Host, parsed, verb},
         whole_run::{harness::plugin_root, panel::FakePanel, scenario_k::install},
     };
+    use super::shown::shown_tests::{account, hand_back, launch, next, one, then, turn, typed_out};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
         advancing::{Ports, advance_at},
@@ -31,7 +33,6 @@ pub mod whole_epic_tests {
     use larch_core::{
         ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessRequest,
         implement_epic::{
-            advance::HEADINGS,
             ci::Conclusion,
             epic_snapshot::{
                 Snapshot,
@@ -109,6 +110,8 @@ pub mod whole_epic_tests {
         pub kind: ForgeKind,
         pub plot: Arc<Mutex<Plot>>,
         pub changes: RefCell<BTreeMap<String, Rc<Change>>>,
+        /// The brief that each owner's start named.
+        pub briefs: RefCell<BTreeMap<String, String>>,
         /// The number of the PR that is opened next.
         next: Cell<u32>,
         /// The actions given, but for waits.
@@ -241,6 +244,7 @@ pub mod whole_epic_tests {
                 kind,
                 plot,
                 changes: RefCell::default(),
+                briefs: RefCell::default(),
                 next: Cell::new(50),
                 acts: RefCell::default(),
                 jobs: RefCell::default(),
@@ -296,7 +300,16 @@ pub mod whole_epic_tests {
                     "judge" => self.judges(name, &lines),
                     _ => panic!("{lines:?}"),
                 }
-                lines = self.host.call(&[]);
+                // An action without this line has the plain command run again.
+                let has_then = lines.iter().any(|it| it.starts_with("then "));
+                let words = if has_then {
+                    then(&self.host.dir(), &lines, &[]).expect("what comes then")
+                } else {
+                    Vec::new()
+                };
+                lines = self
+                    .host
+                    .call(&words.iter().map(String::as_str).collect::<Vec<_>>());
                 working = false;
             }
             panic!("it never ends: {:?}", self.acts.borrow());
@@ -458,29 +471,28 @@ pub mod whole_epic_tests {
         pub fn agent(&self, name: &str, lines: &[String]) -> Vec<String> {
             let (key, _) = Request::named(name).expect("a request");
             let is_new = lines[0].starts_with("action start ");
-            let (id, described) = if is_new {
+            let root = &self.host.root;
+            let (id, described, told) = if is_new {
+                let (described, brief) = launch(root, lines).expect("a launch");
                 let number = self.acts.borrow().len();
-                assert!(
-                    ["model ", "prompt "]
-                        .iter()
-                        .all(|it| !said(lines, it).is_empty())
-                );
-                (
-                    format!("id-{number}"),
-                    said(lines, "description ").to_owned(),
-                )
+                let told = typed_out(&fs::read_to_string(brief).expect("the brief"));
+                (format!("id-{number}"), described.to_owned(), told)
             } else {
-                assert_ne!(said(lines, "say "), "");
-                let id = said(lines, "agent ").to_owned();
+                let id = one(lines, "agent ").expect("whom").to_owned();
                 let known = self
                     .changes
                     .borrow()
                     .get(key)
                     .map(|it| it.owner.borrow().1.clone());
-                (id, known.unwrap_or_else(|| format!("{key} own")))
+                let told = one(lines, "say ").expect("what").to_owned();
+                (id, known.unwrap_or_else(|| format!("{key} own")), told)
             };
+            let answer = then(&self.host.dir(), lines, &[("<its id>", &id)]).expect("the answer");
+            assert_eq!(answer, ["--started", name, "--agent", &id]);
             self.host.agent(&id, &described, Says::Working);
-            let after = self.host.call(&["--started", name, "--agent", &id]);
+            let after = self
+                .host
+                .call(&answer.iter().map(String::as_str).collect::<Vec<_>>());
             // Its work takes it a while, for which nobody waits here.
             let dir = self.host.step_dir(key);
             let mut request = requests_of(&dir).expect("requests").pop().expect("one");
@@ -488,14 +500,17 @@ pub mod whole_epic_tests {
             save(&dir, &request).expect("request");
             if key.starts_with('@') {
                 // Its command is in its brief at first, and then in each wake.
-                let told = if is_new {
-                    fs::read_to_string(said(lines, "brief ")).expect("the brief")
-                } else {
-                    said(lines, "say ").to_owned()
-                };
                 self.driver(key, &told);
             } else {
-                self.owner(key, (&id, &described));
+                // So is the owner's. Its brief is the one that its start named.
+                if is_new {
+                    self.briefs
+                        .borrow_mut()
+                        .insert(key.to_owned(), told.clone());
+                }
+                let turn = turn(root, &told).expect("its command");
+                let expects = one(lines, "expects ").expect("what it owes");
+                self.owner(key, (&id, &described), (&turn, expects));
             }
             self.host.agent(&id, &described, Says::Ended);
             after
@@ -590,20 +605,26 @@ pub mod whole_epic_tests {
             }
         }
 
-        pub fn owner(&self, step: &str, (id, described): (&str, &str)) {
-            let asked = verb(&["owner-turn", "--run", &self.host.dir(), "--step", step]);
-            let asked = asked.expect("owner-turn").lines;
+        pub fn owner(
+            &self,
+            step: &str,
+            (id, described): (&str, &str),
+            (turn, expects): (&[String], &str),
+        ) {
+            let turn: Vec<&str> = turn.iter().map(String::as_str).collect();
+            let asked = verb(&turn).expect("owner-turn").lines;
             println!("{}", asked.join("\n"));
+            assert_eq!(one(&asked, "expects "), Ok(expects));
             let known = self.changes.borrow().get(step).cloned();
             let Some(change) = known else {
-                return self.opens(step, (id, described));
+                return self.opens(step, (id, described), (&turn, &asked));
             };
             change.owner.replace((id.to_owned(), described.to_owned()));
-            self.answers(step, &change, &asked);
+            self.answers(step, &change, (&turn, &asked));
         }
 
         /// The owner does what the review asks it: its position, or a repair.
-        fn answers(&self, step: &str, change: &Change, asked: &[String]) {
+        fn answers(&self, step: &str, change: &Change, (turn, asked): (&[&str], &[String])) {
             let request = said(asked, "review request ");
             let evidence = said(asked, "review evidence ");
             let text = fs::read_to_string(evidence).expect("the request");
@@ -650,7 +671,7 @@ pub mod whole_epic_tests {
                 .position(|it| *it == "review-first")
                 .expect("the verb");
             self.reviews(&words[at..]);
-            self.hands_back(step, &self.pr(change), "round 1 check");
+            self.hands_back(step, (turn, asked), &self.pr(change), Some(request));
         }
 
         /// The owner's call of `review-first`.
@@ -668,7 +689,12 @@ pub mod whole_epic_tests {
         }
 
         /// The owner writes the change of `step`, and hands its PR to its first review.
-        fn opens(&self, step: &str, (id, described): (&str, &str)) {
+        fn opens(
+            &self,
+            step: &str,
+            (id, described): (&str, &str),
+            (turn, asked): (&[&str], &[String]),
+        ) {
             let table = self.host.run.table().expect("table");
             let issue = table
                 .get(step)
@@ -711,15 +737,14 @@ pub mod whole_epic_tests {
             self.pushed(step, &change);
 
             // The call that its brief shows.
-            let brief = self.host.step_dir(step).join("brief-own.md");
-            let brief = fs::read_to_string(brief).expect("the brief");
+            let brief = self.briefs.borrow()[step].clone();
             let shown = brief.split('`').find(|it| it.starts_with("review-first "));
             let call = (shown.expect("the call").replace("<run>", &self.host.dir()))
                 .replace("<PRs>", &pr)
                 .replace("<clone>", &change.own.display().to_string());
             let words: Vec<&str> = call.split(' ').collect();
             self.reviews(&words);
-            self.hands_back(step, &pr, "first review");
+            self.hands_back(step, (turn, asked), &pr, None);
         }
 
         /// The owner's commits are at its PR, and CI is green there.
@@ -766,35 +791,33 @@ pub mod whole_epic_tests {
             state.pipelines.insert(id, pipeline);
         }
 
-        /// The owner hands `pr` back with `next`, by the form in its brief.
-        fn hands_back(&self, step: &str, pr: &str, next: &str) {
-            let dir = self.host.step_dir(step);
-            let request = requests_of(&dir).expect("requests").pop().expect("one");
+        /// The owner hands `pr` back, after its answer to the review's `request` if one
+        /// was due, by the forms in its brief and to where its turn says.
+        fn hands_back(
+            &self,
+            step: &str,
+            (turn, asked): (&[&str], &[String]),
+            pr: &str,
+            request: Option<&str>,
+        ) {
+            let brief = self.briefs.borrow()[step].clone();
             let own = self.changes.borrow()[step].own.clone();
             let head = git(&own, &["rev-parse", "HEAD"]);
-            let text = format!(
-                "handback: 3\nrequest: {}\nstep: {step}\nverdict: more\nmr: {pr}\nhead: {head}\nnext: {next}\nend: handback\n",
-                request.name(),
-            );
-            let file = dir.join("handback.md");
-            fs::write(&file, text).expect("hand-back");
-            self.host.after_given(step, &file);
-            let account = HEADINGS
-                .map(|heading| format!("## {heading}\nnone\n"))
-                .concat();
-            let file = own.with_file_name(format!("{step}-account.md"));
-            fs::write(&file, account).expect("account");
-            let (run, file) = (self.host.dir(), file.display().to_string());
-            let words = [
-                "owner-turn",
-                "--run",
-                &run,
-                "--step",
-                step,
-                "--account",
-                &file,
+            let fields = [
+                ("request", one(asked, "request ").expect("its request")),
+                ("mr", pr),
+                ("head", &head),
+                ("next", &next(&brief, request).expect("what comes next")),
             ];
-            verb(&words).expect("the account");
+            let text = hand_back(&brief, &fields).expect("a hand-back");
+            let file = Path::new(one(asked, "expects ").expect("where"));
+            fs::write(file, text).expect("hand-back");
+            self.host.after_given(step, file);
+            let file = own.with_file_name(format!("{step}-account.md"));
+            fs::write(&file, account(&brief).expect("its headings")).expect("account");
+            let file = file.display().to_string();
+            assert!(brief.contains(&format!("--step {step} --account <file>")));
+            verb(&[turn, &["--account", &file]].concat()).expect("the account");
         }
     }
 
@@ -1209,12 +1232,20 @@ pub mod whole_epic_tests {
 
     /// Run an epic of `steps` to its closing: what was done, in order.
     fn closed(kind: ForgeKind, steps: &[(&str, &str, &str)], plot: Plot) -> Vec<String> {
+        at_its_end(kind, steps, plot).1
+    }
+
+    fn at_its_end(
+        kind: ForgeKind,
+        steps: &[(&str, &str, &str)],
+        plot: Plot,
+    ) -> (Whole, Vec<String>) {
         let whole = Whole::new(kind, steps, plot);
         let lines = whole.goes();
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         whole.finishes();
-        let plot = whole.plot.lock().expect("the plot");
-        plot.calls.clone()
+        let calls = whole.plot.lock().expect("the plot").calls.clone();
+        (whole, calls)
     }
 
     fn did(calls: &[String], what: &str) -> usize {
@@ -1223,7 +1254,8 @@ pub mod whole_epic_tests {
 
     /// One child with one PR, and nobody finds anything.
     fn a_clean_epic(kind: ForgeKind) {
-        let calls = closed(kind, &[("s1", names(kind).app, "")], Plot::default());
+        let (whole, calls) = at_its_end(kind, &[("s1", names(kind).app, "")], Plot::default());
+        whole.repetitions_are_seen();
         // The generic reviewer reads both areas of its duty, and five specialists do.
         assert_eq!(did(&calls, "search 1-1 "), 7, "{calls:?}");
         assert_eq!(did(&calls, "sort "), 0);

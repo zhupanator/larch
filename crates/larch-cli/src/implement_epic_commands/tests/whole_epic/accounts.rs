@@ -6,12 +6,19 @@ mod accounts_tests {
     use crate::implement_epic_commands::ledger::{RUN_TSV, read_pairs};
     use larch_core::{
         implement_epic::{
+            forge::Comment,
             requests::{ACTION, counts},
             table::StepState,
         },
         read_optional_text,
     };
-    use std::{collections::BTreeSet, fs, path::Path};
+    use larch_test_support::FakeIssue;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+    };
 
     /// What the forge is asked at most once for the same thing.
     const ONCE: [&str; 8] = [
@@ -25,11 +32,49 @@ mod accounts_tests {
         "start-ci ",
     ];
 
+    /// The line of a child's text that names the findings it repairs.
+    const REPAIRS: &str = "<!-- implement-epic:repairs ";
+
     fn each_once(what: &str, all: &[String]) {
         let mut seen = BTreeSet::new();
         for one in all {
             assert!(seen.insert(one), "{what} twice: {one}");
         }
+    }
+
+    fn body(comment: &Comment) -> String {
+        comment.body.clone()
+    }
+
+    /// What tells one confirmed write from another. A new thing gets a new number each
+    /// time, so a repair is known by the findings that its text names, and any other by
+    /// its project and title. What merges a merged PR again is
+    /// a repetition however it is called; an attempt before the merge is none.
+    fn written(calls: &[String], issues: &BTreeMap<String, FakeIssue>) -> Vec<String> {
+        let mut all = Vec::new();
+        let mut merged = BTreeSet::new();
+        for call in calls {
+            let mut words = call.splitn(3, ' ');
+            let (what, on) = (words.next().unwrap_or_default(), words.next());
+            let (on, rest) = (on.unwrap_or_default(), words.next().unwrap_or_default());
+            match what {
+                "create-issue" | "create-change" => {
+                    let project = on.split(['#', '!']).next().unwrap_or_default();
+                    let text = issues.get(on).map_or("", |it| &it.body);
+                    let repairs = text.lines().rfind(|it| it.starts_with(REPAIRS));
+                    let which = repairs.unwrap_or(rest);
+                    all.push(format!("{what} {project} {which}"));
+                }
+                "merge" => {
+                    merged.insert(on);
+                    all.push(format!("merge {on}"));
+                }
+                "enqueue" | "lift" if merged.contains(on) => all.push(format!("merge {on}")),
+                _ if ONCE.iter().any(|once| call.starts_with(once)) => all.push(call.clone()),
+                _ => {}
+            }
+        }
+        all
     }
 
     impl Whole {
@@ -128,18 +173,81 @@ mod accounts_tests {
         /// No confirmed write to the forge was repeated, and no comment is there twice.
         fn nothing_was_done_twice(&self) {
             let state = self.host.looped.world.forge.state();
-            let is_once = |it: &&String| ONCE.iter().any(|once| it.starts_with(once));
-            let calls: Vec<String> = state.calls.iter().filter(is_once).cloned().collect();
+            let calls = written(&state.calls, &state.issues);
+            let issues = state.issues.values().map(|it| &it.comments);
+            let all = issues.chain(state.changes.values().map(|it| &it.comments));
+            let texts = |it: &Vec<_>| it.iter().map(body).collect::<Vec<String>>();
+            let comments: Vec<Vec<String>> = all.map(texts).collect();
+            drop(state);
             assert_ne!(calls.len(), 0);
             each_once("written", &calls);
-            for issue in state.issues.values() {
-                let texts: Vec<String> = issue.comments.iter().map(|it| it.body.clone()).collect();
+            for texts in comments {
                 each_once("commented", &texts);
             }
-            drop(state);
             let jobs = self.jobs.borrow().clone();
             each_once("the job ran", &jobs);
             assert!(Path::new(&self.host.dir()).is_dir());
+        }
+
+        /// Each write that is made once more is seen: the closed epic, spoiled so.
+        pub fn repetitions_are_seen(&self) {
+            let is_seen = |what: &str| {
+                let checked = catch_unwind(AssertUnwindSafe(|| self.nothing_was_done_twice()));
+                assert!(checked.is_err(), "{what} twice, and nobody saw it");
+            };
+            let forge = &self.host.looped.world.forge;
+            let calls = forge.state().calls.clone();
+            let merge = calls.iter().find(|it| it.starts_with("merge "));
+            let merge = merge.expect("a merge").clone();
+            let pr = merge.split(' ').nth(1).expect("its PR").to_owned();
+            let project = pr.split(['#', '!']).next().expect("its project");
+            let made = |number: u32| format!("create-issue {project}#{number} Lost order");
+            for more in [
+                vec![merge],
+                vec![format!("enqueue {pr}")],
+                vec![format!("lift {pr}")],
+                vec![made(901), made(902)],
+            ] {
+                forge.state().calls.extend(more.clone());
+                is_seen(&more[0]);
+                forge.state().calls.clone_from(&calls);
+            }
+            // One repair filed twice under other titles, and two of one title.
+            let text = |finding: &str| format!("Lost.\n\n{REPAIRS}{finding} in {project}#1 -->\n");
+            let more = [made(901), made(902) + " again"];
+            let file = |second: &str| {
+                for (number, finding) in [(901, "C1-R1-F1"), (902, second)] {
+                    let name = format!("{project}#{number}");
+                    forge.add_issue(&name, "Lost order", &text(finding));
+                }
+            };
+            forge.state().calls.extend(more);
+            file("C1-R1-F1");
+            is_seen("a repair");
+            forge.state().calls.clone_from(&calls);
+            forge.state().calls.extend([made(901), made(902)]);
+            file("C1-V-F1");
+            self.nothing_was_done_twice();
+            forge
+                .state()
+                .issues
+                .retain(|_, it| it.title != "Lost order");
+            // An attempt that came before the merge, and two repairs, are no repetition.
+            let mut other = calls.clone();
+            other.insert(0, format!("enqueue {pr}"));
+            other.extend([made(901), made(902) + " again"]);
+            forge.state().calls = other;
+            self.nothing_was_done_twice();
+            forge.state().calls = calls;
+            let mut state = forge.state();
+            let comments = &mut state.changes.get_mut(&pr).expect("the PR").comments;
+            let one = comments.first().expect("a comment").clone();
+            comments.push(one);
+            drop(state);
+            is_seen("a comment on a PR");
+            let mut state = forge.state();
+            state.changes.get_mut(&pr).expect("the PR").comments.pop();
+            drop(state);
         }
     }
 }

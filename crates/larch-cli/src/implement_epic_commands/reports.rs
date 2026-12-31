@@ -9,6 +9,7 @@
 
 use super::{Outcome, ReportsArgs, Run, Verb, read_file, write_atomic};
 use larch_core::implement_epic::{
+    read_optional_file,
     reports::{
         ANSWERED_DIR, BOOK, RELAYED_DIR, REPORT_COLUMNS, REPORT_LEDGER, REPORTS_DIR, Report,
         Source, WAITS_LOG, add_ledger_row, append, blocks, file_part, is_target, parse_ledger,
@@ -110,7 +111,10 @@ fn answered(step_dir: &Path, target: &str) -> Vec<Report> {
 }
 
 /// Every target the step has seen: in `reports/`, answered, or gathered.
-fn known_targets(step_dir: &Path, found: &[Waiting]) -> BTreeSet<String> {
+///
+/// # Errors
+/// Names a ledger that can't be read.
+fn known_targets(step_dir: &Path, found: &[Waiting]) -> Result<BTreeSet<String>, String> {
     let mut known: BTreeSet<String> = found
         .iter()
         .map(|item| item.report.target.clone())
@@ -120,11 +124,11 @@ fn known_targets(step_dir: &Path, found: &[Waiting]) -> BTreeSet<String> {
             known.insert(report.target);
         }
     }
-    let ledger = fs::read_to_string(step_dir.join(REPORT_LEDGER)).unwrap_or_default();
+    let ledger = read_optional_file(&step_dir.join(REPORT_LEDGER))?;
     if let Ok(rows) = parse_ledger(&ledger, &REPORT_COLUMNS) {
         known.extend(rows.into_iter().filter_map(|row| row.into_iter().next()));
     }
-    known
+    Ok(known)
 }
 
 /// Add each waiting report that differs from the last under its heading to
@@ -132,12 +136,12 @@ fn known_targets(step_dir: &Path, found: &[Waiting]) -> BTreeSet<String> {
 /// `skipped` lines, and each target's report.
 fn gather(step_dir: &Path) -> Result<(Vec<String>, BTreeMap<String, Waiting>), String> {
     let (found, mut lines) = waiting(step_dir);
-    let known = known_targets(step_dir, &found);
+    let known = known_targets(step_dir, &found)?;
     let reports = newest(&found);
     let book_path = step_dir.join(BOOK);
     let ledger_path = step_dir.join(REPORT_LEDGER);
-    let mut book = fs::read_to_string(&book_path).unwrap_or_default();
-    let mut ledger = fs::read_to_string(&ledger_path).unwrap_or_default();
+    let mut book = read_optional_file(&book_path)?;
+    let mut ledger = read_optional_file(&ledger_path)?;
     let mut changed = false;
     for (target, item) in &reports {
         let seen = blocks(&book, target, &known);
@@ -283,8 +287,8 @@ fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, Stri
         return Err(format!("{} holds no report", file.display()));
     }
     let (found, _) = waiting(step_dir);
-    let known = known_targets(step_dir, &found);
-    let book = fs::read_to_string(step_dir.join(BOOK)).unwrap_or_default();
+    let known = known_targets(step_dir, &found)?;
+    let book = read_optional_file(&step_dir.join(BOOK))?;
     let waits = found.iter().any(|item| item.report.target == target);
     let seen = blocks(&book, target, &known)
         .iter()
@@ -299,6 +303,14 @@ fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, Stri
         .join(REPORTS_DIR)
         .join(RELAYED_DIR)
         .join(format!("{}.md", file_part(target)));
+    // One there that can't be read, or couldn't be just now, is not replaced.
+    let there = read_optional_file(&path)?;
+    if !found.iter().any(|item| item.path == path) && Report::parse(&there).is_ok() {
+        return Err(format!(
+            "{} was not read a moment ago: run this again",
+            path.display()
+        ));
+    }
     write_atomic(&path, &report.render())?;
     Ok(vec![format!("recorded\t{target}")])
 }

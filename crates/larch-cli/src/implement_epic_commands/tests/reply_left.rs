@@ -8,12 +8,14 @@ mod reply_left_tests {
     use super::super::{World, lines, names};
     use crate::{
         bgjob_commands::JobStop,
-        implement_epic_commands::{Outcome, RecordArgs, Run, replying},
+        implement_epic_commands::{Outcome, RecordArgs, Run, recording::REFUSED, replying},
+        launcher_support::unread_stays,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::CallHook;
     use std::{
         fmt::Write as _,
         fs,
@@ -483,6 +485,92 @@ mod reply_left_tests {
             Some("remainder linked s4-rest2")
         );
         assert_eq!(row(&world, "s4").note, "left: the docs, in step s4-rest2");
+    }
+
+    /// #9945: a `left.tsv` that can't be read stays, names itself and hides
+    /// nothing: the replay still says what is left, and asks for no step that
+    /// may be there. A new hand-back is recorded once it can be read.
+    #[test]
+    fn an_unreadable_record_of_what_is_left_hides_nothing() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind, Vec::new());
+        let text = merged(kind, "the docs");
+        write_handback(&world, "s4", &text);
+        lines(record(&world, "s4", None));
+        let path = dir(&world, "s4").join("left.tsv");
+        for replay in unread_stays(&path, || lines(record(&world, "s4", None))) {
+            assert_eq!(replay.len(), 2, "{replay:?}");
+            assert!(replay[1].starts_with("remainder s4: unread "), "{replay:?}");
+            assert!(replay[1].contains("left.tsv"), "{replay:?}");
+            assert!(replay[1].ends_with(": the docs"), "{replay:?}");
+        }
+        write_handback(&world, "s4", &merged(kind, "the docs and more"));
+        for refused in unread_stays(&path, || record(&world, "s4", None)) {
+            assert!(refused.expect_err("refused").contains("left.tsv"));
+            for left in ["recording.json", "jobs-unstopped", REFUSED] {
+                assert!(!dir(&world, "s4").join(left).exists(), "{left}");
+            }
+        }
+        let recorded = lines(record(&world, "s4", None));
+        assert!(!recorded[0].starts_with("replay "), "{recorded:?}");
+    }
+
+    /// #9945: a list that can't be read once the forge was asked is no refusal
+    /// of the hand-back, which stays there to be recorded.
+    #[test]
+    fn a_list_unread_after_the_forge_refuses_no_hand_back() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kind = ForgeKind::GitHub;
+        let world = world(kind, Vec::new());
+        write_handback(&world, "s4", &merged(kind, "the docs"));
+        let list = world.run.dir.join("running");
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let unread = list.clone();
+        world.forge.state().before.insert(
+            "read_change".to_owned(),
+            CallHook(Box::new(move || set_mode(&unread, 0o200))),
+        );
+        let why = record(&world, "s4", None).expect_err("unread");
+        assert!(why.contains("running"), "{why}");
+        assert!(!dir(&world, "s4").join(REFUSED).exists());
+        set_mode(&list, 0o600);
+        lines(record(&world, "s4", None));
+        assert_eq!(row(&world, "s4").state, StepState::Merged);
+        assert_eq!(world.run.lists().expect("lists").running, ["s3"]);
+    }
+
+    /// #9945: a `left.tsv` that can't be read once the moves are made ends no
+    /// recording: the step stays held, and a run again records it whole.
+    #[test]
+    fn a_read_that_fails_amid_a_recording_keeps_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kind = ForgeKind::GitHub;
+        let world = world(kind, Vec::new());
+        write_handback(&world, "s4", &merged(kind, "the docs"));
+        let path = dir(&world, "s4").join("left.tsv");
+        fs::write(&path, "another\ts9\n").expect("left");
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let unread = path.clone();
+        world.forge.state().before.insert(
+            "read_change".to_owned(),
+            CallHook(Box::new(move || set_mode(&unread, 0o200))),
+        );
+        let why = record(&world, "s4", None).expect_err("unread");
+        assert!(why.contains("left.tsv"), "{why}");
+        assert!(dir(&world, "s4").join("recording.json").exists());
+        assert_eq!(row(&world, "s4").state, StepState::Review);
+        set_mode(&path, 0o600);
+        assert_eq!(fs::read_to_string(&path).expect("kept"), "another\ts9\n");
+        let recorded = lines(record(&world, "s4", None));
+        let last = recorded.last().expect("a line");
+        assert!(last.starts_with("remainder add s4-rest "), "{recorded:?}");
+        assert_eq!(row(&world, "s4").state, StepState::Merged);
+        assert!(!dir(&world, "s4").join("recording.json").exists());
+        assert!(lines(record(&world, "s4", None))[0].starts_with("replay s4: "));
     }
 
     fn add_step(world: &World, added: Step) {

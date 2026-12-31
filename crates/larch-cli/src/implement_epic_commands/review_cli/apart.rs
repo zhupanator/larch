@@ -102,7 +102,7 @@ impl Apart {
     /// The call may wait for as long as its job then still has time for its
     /// own CLI, Cursor's chat and call both.
     pub(super) fn new(run: &Run, request: &Request, limits: &ProbeLimits) -> Result<Self, String> {
-        let locks = locks::lock_dir(&Run::settings()?, &run.dir);
+        let locks = locks::lock_dir(&Run::settings()?)?;
         fs::create_dir_all(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
         let longest = limits.probe.duration.saturating_add(limits.grace.duration);
         let wait = JOB_BUDGET.saturating_sub(FORGE_TIME + longest.saturating_mul(2));

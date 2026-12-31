@@ -1711,7 +1711,7 @@ mod scripted_session_tests {
             ok(&["step", "--run", &session.run, "give-up", step]);
             assert_eq!(state(&session, step), StepState::Doing, "{step}");
         }
-        assert_eq!(session.world.run.lists().running.len(), 0);
+        assert_eq!(session.world.run.lists().expect("lists").running.len(), 0);
 
         // The next session's pass closes or finishes each, starting no new
         // first agent, at no further cost.
@@ -1726,7 +1726,10 @@ mod scripted_session_tests {
         assert_eq!(brief_finish(&session, "k", 3), "k skill 3");
         assert_eq!(brief_finish(&session, "m", 2), "m skill 2");
         assert_eq!(brief_finish(&session, "n", 2), "n skill 2");
-        assert_eq!(session.world.run.lists().running, ["k", "m", "n"]);
+        assert_eq!(
+            session.world.run.lists().expect("lists").running,
+            ["k", "m", "n"]
+        );
         for step in ["k", "m", "n"] {
             assert_eq!(state(&session, step), StepState::Doing, "{step}");
         }

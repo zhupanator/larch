@@ -13,8 +13,12 @@ mod tripwire_v2_tests {
         ledger::{RUN_TSV, render_pairs},
         programs::{handed_on, joined},
         steps::waiting_add,
-        watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
+        watching::{
+            EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_rows, keep_trip, pricing, session_costs,
+            tripwire_verb, watch_once,
+        },
     };
+    use crate::launcher_support::{unread_stays, unreadable_stays};
     use larch_core::implement_epic::{
         cost::{CARRIED_PARTIAL_FILE, cli},
         forge::{Comment, FailureKind, ForgeKind},
@@ -387,6 +391,84 @@ mod tripwire_v2_tests {
             assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
             assert_eq!(last(&lower), Some("tripwire 7.50 tripped s1 30.00"));
         }
+    }
+
+    /// #9945: what a pricing kept is not replaced by the next one's figures
+    /// when it can't be read or is malformed, and each says that they lack it.
+    #[test]
+    fn what_a_pricing_kept_is_not_replaced_unread() {
+        let session = Session::new(ForgeKind::GitHub, Some(2), DOLLARS_25);
+        session.checkpoint();
+        let run = session.run();
+        let lacks = "the rows of the session's last pricing are unread";
+        let says = |outcome: &Outcome, what: &str| {
+            assert!(
+                outcome.lines.iter().any(|line| line.contains(what)),
+                "{what}: {:?}",
+                outcome.lines
+            );
+        };
+        let rows = run.path("priced-rows.tsv");
+        for outcome in unread_stays(&rows, || session.checkpoint()) {
+            says(&outcome, lacks);
+        }
+        let whole = fs::read_to_string(&rows).expect("rows");
+        let damaged = whole.replace("25.00", "lots");
+        assert_ne!(damaged, whole, "{whole}");
+        fs::write(&rows, &damaged).expect("damaged");
+        for _ in 0..2 {
+            says(&session.checkpoint(), lacks);
+            assert_eq!(fs::read_to_string(&rows).expect("rows"), damaged);
+        }
+        // One read that fails lets no pricing replace what it lacks.
+        let earlier = whole.replace("25.00", "35.00");
+        fs::write(&rows, &earlier).expect("earlier");
+        let prices = pricing(run, &Run::settings().expect("settings")).expect("prices");
+        let found = unreadable_stays(&rows, || {
+            session_costs(run, Some(&session.transcripts), &prices)
+        })
+        .expect("priced");
+        assert!(found.gaps.iter().any(|gap| gap.contains(lacks)));
+        keep_rows(run, &found).expect("kept");
+        assert_eq!(fs::read_to_string(&rows).expect("rows"), earlier);
+        fs::write(&rows, whole).expect("whole");
+
+        let points = run.path("checkpoint-lines");
+        for outcome in unread_stays(&points, || session.checkpoint()) {
+            says(&outcome, "checkpoint-lines unread");
+        }
+        run.write("plan-note.md", "- a change\n").expect("queued");
+        let refused = unread_stays(&run.path("plan-note.md"), || {
+            block_on(checkpoint(
+                session.world.dyn_forge(),
+                run,
+                Some(&session.transcripts),
+                false,
+                false,
+            ))
+        });
+        for refused in refused {
+            assert!(refused.expect_err("refused").contains("plan-note.md"));
+        }
+        run.write("anomalies.md", "1. one\n").expect("anomalies");
+        let refused = unread_stays(&run.path("anomalies.md"), || {
+            crate::implement_epic_commands::steps::log_anomaly(run, "a", "b", "c", "none")
+        });
+        for refused in refused {
+            assert!(refused.expect_err("refused").contains("anomalies.md"));
+        }
+        for name in ["trip-lines", "tripped"] {
+            let refused = unread_stays(&run.path(name), || {
+                tripwire_verb(&TripwireArgs {
+                    run: run.dir.clone(),
+                    set: Some("60".to_owned()),
+                })
+            });
+            for refused in refused {
+                assert!(refused.expect_err("refused").contains(name));
+            }
+        }
+        assert_eq!(run.read("tripwire"), "", "no limit was set");
     }
 
     /// #9526: `--set` keeps a trip whose own figure is over the new limit and

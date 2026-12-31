@@ -1089,17 +1089,16 @@ there `after-merge` runs lint and dependency policy.
 
 ### The claim on the repair of a red default branch
 
-`larch red-main enter` reads the push runs of the workflows `CI` and `Main from
-nothing` on the default branch. When the newest result of one is red, one session
-claims the repair. In a repository where one of the two has no run, the checks of
-the newest commits decide too, whatever their names and whoever reports them
-(#10537), as described below. The claim
+`larch red-main enter` reads all that a merge into the default branch started, by
+how it was started and never by its name (#10622), as described below. When the
+newest result of any of it is red, one session claims the repair of all. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
 wins. `/implement` and
 `/design` run the command before anything else, `/implement` not in a fork. The
 person who starts a run gives it the right to merge with `--merge`, and no text
-of an issue or a plan does. `/implement-epic` runs it before each step. Its runs
+of an issue or a plan does. `/implement-epic` runs it each time it looks for the
+next step. Its runs
 land their steps, so they may merge a repair too.
 
 - Whoever can push to the repository can write, replace or delete the ref, as
@@ -1107,41 +1106,48 @@ land their steps, so they may merge a repair too.
   would never write is refused, and nothing in it is run or merged without
   asking GitHub about the pull request, its head and the commits of a run.
 - The record is public in a public repository. It holds the names of the failed
-  jobs and tests, redacted and cut, numbers of runs, issues and pull requests,
+  workflows, jobs and tests, redacted and cut, numbers of runs, issues and pull requests,
   commits, times, and a hash that stands for the owner's session. Which process
   that is stays in a private file in larch's state directory. The logs of a run
   come as one archive. They are read for the names alone, and what a job whose
   name contains `secret` wrote is not read from it.
 - The command files one issue for a failure that it claims, and one ordinary
-  issue for a failure that turned green without a proven repair. It adds to an
+  issue for a failure that turned green without a proven repair. An issue says that
+  a session works on the repair, and says so when that session has given it up. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
-- Checks decide like this. Required checks do, and those of a required workflow.
-  Where the branch requires none, every check does but one that its run passed
-  without. Each counts by its newest result in the 3 newest commits, or in up to
-  10 while one runs without a result. One that is missing, runs, waits for a
-  person, was skipped or cancelled, or failed on the forge's own machines says
-  nothing, and neither does a failed job that isn't required while its run goes
-  on. The state is open, neither green nor red, while a check that runs has no
-  result, and when the checks or what the branch requires can't be read. A
-  workflow `CI` that has runs is judged by them, as in larch's own repository.
-  Code scanning, the workflow `CodeQL` or GitHub's own app, counts only where it
-  is required. The log of a failed job is read for the names of tests; without
-  one the name of the check is the failure. No job is run again. A repair is
-  proven only by the checks that failed, each by its workflow or provider and its
-  name: it needs a newer good result on a commit with the repair, or, for a run
-  that failed without a job, a newer good run of its workflow. The issue doesn't list what other checks cover. Red
-  checks hold a merge only while a session's claim is less than an hour old and
-  its repair isn't merged, so nobody waits for a branch that nobody repairs, and
-  the next commits can show that a repair works.
+- On GitHub these runs count: those of a push to the default branch, those that
+  another workflow's run started right after one of them, and GitHub's own of a
+  push, such as code scanning without a file, Pages and the dependency graph. Runs
+  of a schedule, of a person or of a pull request don't, nor does a workflow whose
+  file is gone from the default branch, that no merge starts any more, or that a
+  person switched off. A run that follows another one names it nowhere, so its time
+  shows it. Beside the runs count the commit statuses and the checks of other
+  providers for the branch's newest commits.
+- Each workflow and each check counts by its own newest result, required or not. One
+  that may fail isn't red. One that is missing, runs, waits for a person, was
+  skipped or cancelled, or failed on the forge's own machines says nothing. A
+  workflow is asked for by itself where the newest 100 runs leave it out. The checks
+  of other providers count in the 3 newest commits, and in up to 10 for one that
+  failed there or that a claim waits for.
+- What can't be read is not taken for green: the answer names it in
+  `RED_MAIN_UNREAD`, and the run goes on by what can be read.
+- A claim names each failed workflow, and the checks together. The log of a failed
+  job is read for the names of tests; without one the name of the check is the
+  failure. A repair is proven only by what failed: it needs a newer good result of
+  the same workflow, or of the same check by its provider and its name, on a commit
+  with the repair. A workflow that isn't there any more ends that part once nobody
+  has the claim.
+- An open alert of code scanning is repaired like any other failure. Its text is
+  not public: the command doesn't read it, and the agent that repairs names at most
+  its number in anything public. The agent never dismisses an alert and takes
+  nothing out of the scan. For a false alarm it gives up, and asks the person in its
+  own session.
+- After it is given up, the claim is free. `/implement-epic` tries twice in a session
+  and then leaves the branch to the person. Nothing waits for that.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.
-- A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
-  new alerts, and an alert can be a false alarm that a person has to dismiss. The
-  command files one ordinary issue with the numbers of the alerts, once `main` is
-  green otherwise. Nobody claims it, and no merge waits for it. The text of an
-  alert is not public, and the command doesn't read it.
 - If every failed job failed on GitHub's own machines, it runs these jobs again,
   once for each run.
 - A login that may not write claims nothing, and its session goes on.
@@ -1159,11 +1165,13 @@ land their steps, so they may merge a repair too.
 - In a repository with a merge queue it asks to go to the front, and takes an
   ordinary place if GitHub refuses that.
 
-On GitLab the same command goes by the pipelines of the default branch (#10537),
-one for each commit. A job decides unless it may fail, and a pipeline that failed
-without a failed job, as by its configuration, is a failure of its own. Another
-provider's status counts as that of its pipeline. A scheduled pipeline counts only where the
-commit has no other. No job is run again.
+On GitLab the same command goes by the pipelines of pushes to the default branch
+(#10537). Every job counts unless it may fail, and a pipeline that failed without a
+failed job, as by its configuration, is a failure of its own. So do the pipelines
+that these start, in the project or in another one that the account may read, and
+the statuses of other providers. Pipelines of a schedule, a person or the API don't
+count. The 3 newest are read, and up to 10 where one of them failed or a claim waits
+for one. No job is run again.
 
 - Larch writes these into the project: the ref `refs/larch-repair/v1`, which
   GitLab's pages don't show, the issues named above, and the repair's branch and
@@ -1175,7 +1183,7 @@ commit has no other. No job is run again.
   with the login that Git has for it. The commit has the name and address that
   Git is set to.
 - Where the project or the login doesn't allow that push, or Git has no password
-  for it, nobody claims the repair and no merge waits. `/implement-epic` says so
+  for it, nobody claims the repair. `/implement-epic` says so
   once in a run. Only a refusal that the server names counts, or Git's own word
   that it has no name or password (#9576). Any other failure, as of the
   connection or of a ref that is locked, may pass and is tried again. A word in

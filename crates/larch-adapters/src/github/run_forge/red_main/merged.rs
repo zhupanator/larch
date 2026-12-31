@@ -1,0 +1,458 @@
+//! What a merge into the default branch starts on GitHub (#10622): the runs of
+//! every workflow, by how each was started and never by its name, and the
+//! checks that other providers report for the branch's commits.
+
+use super::{
+    super::{JudgedRuns, encode_path_segment, other_checks, status_check},
+    GitHubRepair, failure, repository, route, text,
+};
+use larch_core::{
+    GitHubRepositoryRef,
+    implement_epic::{
+        ci::Check,
+        ci_absence::{after_merge, after_run},
+        forge::{Failure, FailureKind},
+    },
+    red_main::{
+        MainState,
+        checks::{self, BranchState, MOST_COMMITS, name_of},
+        claim::MAX_WORKFLOW_NAME,
+        enter::{Checked, PushRun},
+        main_state,
+    },
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The app by which the workflows report.
+const ACTIONS: &str = "github-actions";
+const FILES: &str = ".github/workflows/";
+/// The workflows of GitHub's own that a push starts, whatever they call the run.
+const PUSHED: [&str; 2] = ["dynamic/pages/", "dynamic/dependency-graph/"];
+/// The files of the default branch's workflows, and its newest commits with
+/// what other providers report for them. In one answer the check runs of each
+/// suite would be too much for GitHub.
+const BRANCH: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){object(expression:\"HEAD:.github/workflows\"){... on Tree{entries{name object{... on Blob{text}}}}} defaultBranchRef{target{... on Commit{history(first:20){nodes{oid parents(first:1){nodes{oid}} status{contexts{context state createdAt targetUrl}} checkSuites(first:50){totalCount nodes{id status conclusion app{slug}}}}}}}}}}";
+const RUNS_OF: &str = "query($ids:[ID!]!){nodes(ids:$ids){... on CheckSuite{id app{databaseId slug} checkRuns(first:100,filterBy:{checkType:LATEST}){pageInfo{hasNextPage} nodes{databaseId name status conclusion startedAt completedAt permalink}}}}}";
+/// How many suites one request asks about.
+const SUITES: usize = 50;
+/// The newest commits whose checks are always read.
+const COMMITS: usize = 3;
+/// How long after its cause GitHub may start a run that follows another one,
+/// in seconds.
+const FOLLOWS: std::ops::RangeInclusive<i64> = -5..=120;
+
+/// One read of the default branch.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Branch {
+    /// The workflows by file, each with its text where that can be read.
+    /// `None` when nobody knows which there are.
+    files: Option<BTreeMap<String, Option<String>>>,
+    /// Along the first parents, the newest first.
+    commits: Vec<Commit>,
+    unread: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Commit {
+    id: String,
+    statuses: Vec<Check>,
+    suites: Vec<Suite>,
+    /// It has more suites than were read.
+    is_cut: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Suite {
+    id: String,
+    is_actions: bool,
+    failed: bool,
+    /// An installed app that reports nothing leaves its suite queued.
+    is_begun: bool,
+}
+
+fn rows<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
+    let rows = value.pointer(pointer).and_then(Value::as_array);
+    rows.map_or(&[], Vec::as_slice)
+}
+
+fn time(row: &Value, key: &str) -> Option<i64> {
+    let time = text(row, key).parse::<jiff::Timestamp>().ok()?;
+    Some(time.as_second())
+}
+
+fn commit(row: &Value) -> Commit {
+    let status = |row: &Value| {
+        status_check(&json!({"context": text(row, "context"),
+            "state": text(row, "state").to_lowercase(), "target_url": text(row, "targetUrl"),
+            "created_at": text(row, "createdAt"), "updated_at": text(row, "createdAt")}))
+    };
+    let suite = |row: &Value| Suite {
+        id: text(row, "id"),
+        is_actions: row.pointer("/app/slug").and_then(Value::as_str) == Some(ACTIONS),
+        failed: matches!(
+            text(row, "conclusion").as_str(),
+            "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE"
+        ),
+        is_begun: text(row, "status") != "QUEUED",
+    };
+    let suites = rows(row, "/checkSuites/nodes");
+    let count = row
+        .pointer("/checkSuites/totalCount")
+        .and_then(Value::as_u64);
+    Commit {
+        id: text(row, "oid"),
+        statuses: rows(row, "/status/contexts").iter().map(status).collect(),
+        suites: suites.iter().map(suite).collect(),
+        is_cut: count.is_some_and(|count| count > suites.len() as u64),
+    }
+}
+
+fn branch_of(answer: &Value) -> Branch {
+    let entries = rows(answer, "/repository/object/entries").iter();
+    let files = entries.map(|entry| {
+        let body = entry.pointer("/object/text").and_then(Value::as_str);
+        let path = format!("{FILES}{}", text(entry, "name"));
+        (path, body.map(str::to_owned))
+    });
+    let history = rows(answer, "/repository/defaultBranchRef/target/history/nodes");
+    let mut commits: Vec<Commit> = Vec::new();
+    let mut next = history.first();
+    while let Some(row) = next.filter(|_| commits.len() < MOST_COMMITS) {
+        commits.push(commit(row));
+        let parent = row.pointer("/parents/nodes/0/oid").and_then(Value::as_str);
+        next = parent.and_then(|id| history.iter().find(|row| text(row, "oid") == id));
+    }
+    let unread = commits.iter().find(|commit| commit.is_cut).map(|commit| {
+        let id = &commit.id;
+        format!("{id} has more check suites than GitHub lists at once, so not all were read")
+    });
+    Branch {
+        files: Some(files.collect()),
+        commits,
+        unread,
+    }
+}
+
+/// The path of a run's workflow, without the ref that it ran at.
+fn path_of(row: &Value) -> String {
+    let path = text(row, "path");
+    path.split('@').next().unwrap_or_default().to_owned()
+}
+
+/// Whether a merge into `branch` started the run `row`. One that follows another
+/// run names it nowhere, so `causes`, the times at which those that a merge
+/// started began or ended, have to show it.
+fn is_of_merge(row: &Value, branch: &str, causes: &[i64]) -> bool {
+    if text(row, "head_branch") != branch {
+        return false;
+    }
+    match text(row, "event").as_str() {
+        "push" => true,
+        "workflow_run" => time(row, "created_at")
+            .is_some_and(|at| causes.iter().any(|cause| FOLLOWS.contains(&(at - cause)))),
+        "dynamic" => {
+            let path = path_of(row);
+            PUSHED.iter().any(|own| path.starts_with(own))
+                || text(row, "display_title").ends_with(&format!("Push on {branch}"))
+        }
+        _ => false,
+    }
+}
+
+/// Those of `listed` that a merge started, also through another run.
+fn of_merges(listed: Vec<Value>, branch: &str) -> Vec<Value> {
+    let mut causes = Vec::new();
+    let mut left = listed;
+    let mut found = Vec::new();
+    loop {
+        let (own, others): (Vec<_>, Vec<_>) =
+            (left.into_iter()).partition(|row| is_of_merge(row, branch, &causes));
+        if own.is_empty() {
+            break;
+        }
+        for row in &own {
+            causes.extend(time(row, "created_at"));
+            causes.extend(time(row, "updated_at"));
+        }
+        found.extend(own);
+        left = others;
+    }
+    found.sort_by_key(|row| std::cmp::Reverse(row.get("id").and_then(Value::as_u64)));
+    found.dedup_by_key(|row| row.get("id").and_then(Value::as_u64));
+    found
+}
+
+/// How a claim calls each workflow, by its path. Its name, unless two have it. A
+/// run that has a title of its own shows that in place of the name.
+fn keys(found: &[Value]) -> BTreeMap<String, String> {
+    let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for row in found {
+        let own = names.entry(path_of(row)).or_default();
+        let name = text(row, "name");
+        if own.is_none() && !name.is_empty() && name != text(row, "display_title") {
+            *own = Some(name);
+        }
+    }
+    let count = |name: &String| names.values().flatten().filter(|own| *own == name).count();
+    let key = |(path, name): (&String, &Option<String>)| {
+        let own = name.as_ref().filter(|name| count(name) == 1);
+        let mut key = own.unwrap_or(path).clone();
+        if key.len() > MAX_WORKFLOW_NAME {
+            let row = found.iter().find(|row| path_of(row) == *path);
+            let id = row
+                .and_then(|row| row.get("workflow_id"))
+                .and_then(Value::as_u64);
+            let id = format!("#{}", id.unwrap_or(0));
+            let mut end = MAX_WORKFLOW_NAME - id.len();
+            while !key.is_char_boundary(end) {
+                end -= 1;
+            }
+            key.truncate(end);
+            key.push_str(&id);
+        }
+        (path.clone(), key)
+    };
+    names.iter().map(key).collect()
+}
+
+impl GitHubRepair<'_> {
+    async fn read_branch(&self) -> Branch {
+        let parts = self.project.split_once('/').unwrap_or_default();
+        let variables = json!({"owner": parts.0, "name": parts.1});
+        match self.forge.graphql(BRANCH, variables).await {
+            Ok(answer) => branch_of(&answer),
+            Err(error) => Branch {
+                unread: Some(format!(
+                    "the checks of other providers can't be read: {}",
+                    error.detail
+                )),
+                ..Branch::default()
+            },
+        }
+    }
+
+    /// The rows of `list`, a list of runs, and whether there are more.
+    async fn listed(
+        &self,
+        repository: &GitHubRepositoryRef,
+        list: &str,
+    ) -> Result<(Vec<Value>, bool), Failure> {
+        let list = route(repository, &format!("{list}&per_page=100"));
+        let answer = match self.forge.get(&list).await {
+            // The repository was readable a moment ago, so it has no such list.
+            Err(error) if error.kind == FailureKind::NotFound => return Ok((Vec::new(), false)),
+            answer => answer?,
+        };
+        let runs = answer.get("workflow_runs").and_then(Value::as_array);
+        let runs =
+            runs.ok_or_else(|| failure(FailureKind::Other, format!("{list} is no list of runs")))?;
+        let count = answer.get("total_count").and_then(Value::as_u64);
+        Ok((
+            runs.clone(),
+            count.is_some_and(|count| count > runs.len() as u64),
+        ))
+    }
+
+    /// The runs that a merge into the default branch started, of each workflow
+    /// that is there and that a merge still starts.
+    pub(super) async fn merged_runs(&self) -> Result<Vec<PushRun>, Failure> {
+        let (repository, name) = self.default_branch().await?;
+        let read = self.read_branch().await;
+        let files = read.files.clone();
+        if let Ok(mut branch) = self.branch.lock() {
+            *branch = Some(read);
+        }
+        let files = files.as_ref();
+        let body = |path: &str| files.and_then(|files| files.get(path));
+        // One that can't be read may be started by it.
+        let is_there = |path: &str| {
+            !path.starts_with(FILES)
+                || files.is_none()
+                || body(path)
+                    .is_some_and(|text| text.as_ref().is_none_or(|text| after_merge(text, &name)))
+        };
+        let follows = files.is_none_or(|files| {
+            let mut texts = files.values();
+            texts.any(|text| text.as_ref().is_none_or(|text| after_run(text)))
+        });
+        let at = encode_path_segment(&name);
+        let of_branch = |event: &str| format!("actions/runs?branch={at}&event={event}");
+        let (mut listed, is_cut) = self.listed(&repository, &of_branch("push")).await?;
+        let (dynamic, is_dynamic_cut) = self.listed(&repository, &of_branch("dynamic")).await?;
+        listed.extend(dynamic);
+        if follows {
+            listed.extend(
+                self.listed(&repository, &of_branch("workflow_run"))
+                    .await?
+                    .0,
+            );
+        }
+        let mut found = of_merges(listed.clone(), &name);
+        // What the newest runs of all leave out is asked for by itself.
+        let has_result = |path: &str| {
+            let mut own = found.iter().filter(|row| path_of(row) == path);
+            own.any(|row| {
+                matches!(
+                    text(row, "conclusion").as_str(),
+                    "success" | "failure" | "timed_out" | "startup_failure" | "neutral"
+                )
+            })
+        };
+        let mut missing: Vec<String> = Vec::new();
+        if is_cut {
+            let paths = files.into_iter().flat_map(BTreeMap::keys);
+            let paths = paths.filter(|path| is_there(path) && !has_result(path));
+            let own = paths.filter_map(|path| path.strip_prefix(FILES));
+            missing.extend(own.map(|file| {
+                format!(
+                    "actions/workflows/{}/runs?branch={at}&event=push",
+                    encode_path_segment(file)
+                )
+            }));
+        }
+        if is_dynamic_cut {
+            let all = route(&repository, "actions/workflows?per_page=100");
+            let all = self.forge.get(&all).await?;
+            let own = rows(&all, "/workflows").iter();
+            let own = own.filter(|row| {
+                let path = text(row, "path");
+                let is_scan = path.starts_with("dynamic/github-code-");
+                (is_scan || PUSHED.iter().any(|own| path.starts_with(own))) && !has_result(&path)
+            });
+            missing.extend(own.filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_u64)?;
+                Some(format!(
+                    "actions/workflows/{id}/runs?branch={at}&event=dynamic"
+                ))
+            }));
+        }
+        if !missing.is_empty() {
+            for list in missing {
+                listed.extend(self.listed(&repository, &list).await?.0);
+            }
+            found = of_merges(listed, &name);
+        }
+        found.retain(|row| is_there(&path_of(row)));
+        let keys = keys(&found);
+        let unreadable = || failure(FailureKind::Other, "a run can't be read".to_owned());
+        let mut runs = Vec::new();
+        for (path, key) in keys {
+            let own: Vec<&Value> = found.iter().filter(|row| path_of(row) == path).collect();
+            let read = own
+                .iter()
+                .map(|row| self.push_run(row, &key).ok_or_else(unreadable));
+            let read: Vec<PushRun> = read.collect::<Result<_, _>>()?;
+            let newest: Vec<_> = read.iter().map(|own| own.run.clone()).collect();
+            if matches!(main_state(&newest), MainState::Red(_)) && !self.is_active(own[0]).await? {
+                continue;
+            }
+            runs.extend(read);
+        }
+        Ok(runs)
+    }
+
+    /// Whether the workflow of the run `row` can still run: a person may have
+    /// switched it off, or have removed one of GitHub's own.
+    async fn is_active(&self, row: &Value) -> Result<bool, Failure> {
+        let repository = repository(self.project)?;
+        let Some(id) = row.get("workflow_id").and_then(Value::as_u64) else {
+            return Ok(true);
+        };
+        let own = route(&repository, &format!("actions/workflows/{id}"));
+        match self.forge.get(&own).await {
+            Ok(answer) => Ok(text(&answer, "state") == "active"),
+            Err(error) if error.kind == FailureKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// What other providers say of the default branch. While a claim waits for
+    /// one of them, `is_named`, every result is read.
+    pub(super) async fn other_providers(&self, is_named: bool) -> Result<Checked, Failure> {
+        let known = self.branch.lock().ok().and_then(|branch| branch.clone());
+        let branch = match known {
+            Some(branch) => branch,
+            None => self.read_branch().await,
+        };
+        let mut unread = branch.unread.clone();
+        let first = |at: usize, suite: &Suite| suite.failed || (at < COMMITS && !suite.is_actions);
+        let (mut state, mut has_own) = (BranchState::default(), false);
+        if !is_named {
+            (state, has_own) = self.judged(&branch.commits, first, &mut unread).await?;
+        }
+        if is_named || has_own || matches!(state, BranchState::Open(_)) {
+            (state, _) = self
+                .judged(&branch.commits, |_, _| true, &mut unread)
+                .await?;
+        }
+        if branch.files.is_none() {
+            // Nothing was read.
+            state = BranchState::Open(Vec::new());
+        }
+        Ok(Checked { state, unread })
+    }
+
+    /// The branch by its statuses and by the suites that `takes` picks, and
+    /// whether a workflow reported a check of its own among them.
+    async fn judged(
+        &self,
+        commits: &[Commit],
+        takes: impl Fn(usize, &Suite) -> bool,
+        unread: &mut Option<String>,
+    ) -> Result<(BranchState, bool), Failure> {
+        let suites = commits.iter().enumerate().flat_map(|(at, commit)| {
+            let takes = &takes;
+            let own = commit.suites.iter();
+            own.filter(move |suite| suite.is_begun && takes(at, suite))
+        });
+        let ids: Vec<&str> = suites.map(|suite| suite.id.as_str()).collect();
+        let mut runs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut has_own = false;
+        for ids in ids.chunks(SUITES) {
+            let answer = self.forge.graphql(RUNS_OF, json!({"ids": ids})).await?;
+            for suite in rows(&answer, "/nodes") {
+                if suite.pointer("/checkRuns/pageInfo/hasNextPage") == Some(&Value::Bool(true)) {
+                    let why = "a check suite has more than 100 checks, so not all were read";
+                    unread.get_or_insert_with(|| why.to_owned());
+                }
+                let app = json!({"id": suite.pointer("/app/databaseId"),
+                    "slug": suite.pointer("/app/slug")});
+                let is_actions = text(&app, "slug") == ACTIONS;
+                for row in rows(suite, "/checkRuns/nodes") {
+                    // A job, which its run answers for.
+                    let page = text(row, "permalink");
+                    if is_actions && page.contains("/actions/runs/") {
+                        continue;
+                    }
+                    has_own |= is_actions;
+                    runs.entry(text(suite, "id")).or_default().push(
+                        json!({"id": row.get("databaseId"), "name": row.get("name"),
+                        "status": text(row, "status").to_lowercase(),
+                        "conclusion": text(row, "conclusion").to_lowercase(),
+                        "started_at": row.get("startedAt"),
+                        "completed_at": row.get("completedAt"),
+                        "html_url": page, "app": app}),
+                    );
+                }
+            }
+        }
+        let checks_of = |commit: &Commit| {
+            let own = commit.suites.iter();
+            let mut own: Vec<Value> = own
+                .filter_map(|suite| runs.get(&suite.id))
+                .flatten()
+                .cloned()
+                .collect();
+            // The newest one of a name counts, as GitHub has it.
+            own.sort_by_key(|row| std::cmp::Reverse(row.get("id").and_then(Value::as_u64)));
+            let mut checks = other_checks(&own, &JudgedRuns::default());
+            let mut seen = BTreeSet::new();
+            checks.retain(|check| seen.insert(name_of(check)));
+            checks.extend(commit.statuses.iter().cloned());
+            (commit.id.clone(), checks)
+        };
+        let commits: Vec<_> = commits.iter().map(checks_of).collect();
+        Ok((checks::judge(&commits), has_own))
+    }
+}

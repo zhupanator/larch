@@ -233,6 +233,10 @@ fn answer(entered: &Entered) -> String {
     if let Some(commit) = &entered.commit {
         line("COMMIT", commit);
     }
+    if entered.reds.len() > 1 {
+        let reds: Vec<_> = entered.reds.iter().map(u64::to_string).collect();
+        line("RUNS", &reds.join(","));
+    }
     let is_mine = entered.entry == Entry::Mine;
     if let Some(branch) = entered.branch().filter(|_| is_mine) {
         line("BRANCH", &branch);
@@ -251,6 +255,9 @@ fn answer(entered: &Entered) -> String {
         .take(SHOWN_FAILURES)
     {
         line("FAILURE", &failure.display());
+    }
+    if let Some(unread) = &entered.unread {
+        line("UNREAD", &larch_core::sanitize_diagnostic_line(unread));
     }
     if let Some(problem) = &entered.problem {
         line("DETAIL", &larch_core::sanitize_diagnostic_line(problem));
@@ -484,6 +491,8 @@ mod tests {
             entry,
             run: None,
             commit: None,
+            reds: Vec::new(),
+            unread: None,
             claim: None,
             problem: None,
         };
@@ -512,9 +521,23 @@ mod tests {
             entry: Entry::Green,
             run: Some(7),
             commit: None,
+            reds: Vec::new(),
+            unread: None,
             claim: None,
             problem: None,
         };
         assert_eq!(answer(&entered), "RED_MAIN=green\nRED_MAIN_RUN=7\n");
+        let red = Entered {
+            entry: Entry::Claimed,
+            commit: Some("abc".to_owned()),
+            reds: vec![7, 9],
+            unread: Some("no\nright".to_owned()),
+            ..entered
+        };
+        let said = "RED_MAIN=claimed\nRED_MAIN_RUN=7\nRED_MAIN_COMMIT=abc\nRED_MAIN_RUNS=7,9\n";
+        let text = answer(&red);
+        assert!(text.starts_with(said), "{text}");
+        assert!(text.contains("RED_MAIN_UNREAD=no"), "{text}");
+        assert_eq!(text.lines().count(), 5, "{text}");
     }
 }

@@ -33,8 +33,6 @@ pub enum Kind {
     Emergency,
     /// It turned green without a proven repair. Nothing waits for this one.
     Unrepaired,
-    /// The scan of the default branch has new alerts. Nothing waits for them.
-    Alerts,
 }
 
 /// The first line, which finds the issue again. It holds the incident's id
@@ -50,7 +48,6 @@ pub fn title(kind: Kind, incident: &Incident) -> String {
     let start = match kind {
         Kind::Emergency => "Emergency main fix",
         Kind::Unrepaired => "[BUG] Failed on main, then green without a proven repair",
-        Kind::Alerts => "Code scanning on main",
     };
     let first = incident.failures.first().map(Failure::display);
     let mut title = format!("{start}: {}", first.unwrap_or_default());
@@ -70,15 +67,25 @@ pub fn title(kind: Kind, incident: &Incident) -> String {
 pub const fn opening(kind: Kind) -> &'static str {
     match kind {
         Kind::Emergency => {
-            "The default branch is red. One session of larch has claimed the repair and works on it now. The others go on with their work, and their merges wait.\n"
+            "The default branch is red. One session of larch has claimed the repair and works on it now, so nobody else has to. All other work goes on.\n"
         }
         Kind::Unrepaired => {
             "This failed on the default branch, which is green again. Larch knows of no proven repair, so it may be flaky. Nobody has claimed it, and nothing waits for it.\n"
         }
-        Kind::Alerts => {
-            "The scan of the default branch has new alerts. The log of its run links to them. What an alert says is not public, so write nothing about a real weakness here. Fix the code, or let a person with that right dismiss a false alarm with its reason. The run stays red until then. Nobody has claimed it, and nothing waits for it.\n"
-        }
     }
+}
+
+/// Added when the session that had the claim gives it up.
+pub const GIVEN_UP: &str =
+    "\nThe session that worked on the repair has given it up. Nobody works on it now.\n";
+/// Added when another one claims it after that.
+pub const TAKEN_AGAIN: &str =
+    "\nA session of larch has claimed the repair again, and works on it now.\n";
+
+/// Whether the last word of an issue's `body` is that nobody works on it.
+#[must_use]
+pub fn is_given_up(body: &str) -> bool {
+    body.rfind(GIVEN_UP.trim()) > body.rfind(TAKEN_AGAIN.trim())
 }
 
 /// The issue's body. `repository` is `owner/name` on github.com.
@@ -113,7 +120,7 @@ pub fn run_line(seen: Seen, repository: &str) -> String {
 #[must_use]
 pub fn seen_line(incident: &Incident, repository: &str) -> String {
     let Seen { run, .. } = incident.seen;
-    if incident.workflows.contains_key(CHECKS.name) {
+    if incident.workflows.contains_key(CHECKS) {
         return format!(
             "- Checks of the default branch, the last of which ended at {run} (Unix time)\n"
         );
@@ -204,7 +211,7 @@ mod tests {
         assert!(title(Kind::Emergency, &incident(3)).ends_with("a::t0 (+2)"));
         let mut checks = one.clone();
         checks.seen = Seen { run: 9, attempt: 1 };
-        (checks.workflows).insert(CHECKS.name.to_owned(), checks.seen);
+        (checks.workflows).insert(CHECKS.to_owned(), checks.seen);
         let text = body(Kind::Emergency, &checks, "o/r");
         assert!(!text.contains("/actions/"), "{text}");
         assert_eq!(runs(&text), [checks.seen]);

@@ -3679,12 +3679,6 @@ impl GitHubRunForge<'_> {
             .ok_or_else(|| failure(FailureKind::Other, format!("{list} is no list of runs")))
     }
 
-    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
-        let now = jiff::Timestamp::now().as_second();
-        let main = red_main::GitHubRepair::new(self, project, now);
-        larch_core::red_main::enter::red_run(&main, now).await
-    }
-
     async fn update_branch(
         &self,
         change: &str,

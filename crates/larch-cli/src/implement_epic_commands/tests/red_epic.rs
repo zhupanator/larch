@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod red_epic_tests {
     use super::super::{
-        names,
+        check, names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::Host,
         whole_epic::whole_epic_tests::{Plot, Whole},
@@ -13,50 +13,294 @@ mod red_epic_tests {
         red_main_commands::TEST_ENTER,
     };
     use larch_core::{
-        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
-        implement_epic::forge::ForgeKind,
-        red_main::enter::{Entered, Entry},
+        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, WorkflowRun,
+        implement_epic::{
+            ci::{Check, CheckState, Conclusion},
+            forge::{DefaultCi, ForgeKind, RunFuture},
+        },
+        red_main::{
+            checks::{judge, of_pipeline},
+            claim::{Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
+            enter::{
+                ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
+            },
+        },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
-    use std::{cell::RefCell, fs, rc::Rc};
+    use std::{
+        collections::BTreeSet,
+        fs,
+        pin::pin,
+        rc::Rc,
+        sync::{Arc, Mutex},
+        task::{Context, Poll, Waker},
+    };
 
-    /// The default branch of every project, and who repairs it.
+    /// The names of the workflows, or of the jobs, of a repository that has none of
+    /// larch's.
+    const NAMES: [&str; 2] = ["Ship it", "Proofs of strength"];
+
+    /// The default branch of every project, as the forge shows it. The second of
+    /// [`NAMES`] is red there, and no merge needs it.
     #[derive(Default)]
-    struct Branch {
+    struct Shown {
+        is_gitlab: bool,
         red: bool,
-        owner: Option<String>,
+        /// The newest commit, by whose number its runs go too.
+        newest: u64,
+        /// What an earlier look read of it, the newest first.
+        runs: Vec<PushRun>,
+        pipelines: Vec<(String, Vec<Check>)>,
+        claim: Option<StoredClaim>,
+        writes: u32,
+        issues: Vec<KnownIssue>,
         /// Who asked, once each.
         asked: Vec<String>,
     }
 
-    /// Have the forge answer about `branch` as `red-main` reads it there.
-    fn answers(branch: &Rc<RefCell<Branch>>) {
-        let branch = branch.clone();
-        let enter = move |_: &str, token: &str| {
-            let mut now = branch.borrow_mut();
-            if !now.asked.iter().any(|it| it == token) {
-                now.asked.push(token.to_owned());
-            }
-            let entry = if now.red {
-                let owner = now.owner.get_or_insert_with(|| token.to_owned());
-                if owner == token {
-                    Entry::Mine
-                } else {
-                    Entry::Claimed
+    /// A forge that answers `red-main` about it.
+    #[derive(Clone, Default)]
+    struct Branch(Arc<Mutex<Shown>>);
+
+    fn commit(number: u64) -> String {
+        format!("{number:040}")
+    }
+
+    fn done<'a, T: Send + 'a>(value: T) -> RunFuture<'a, T> {
+        Box::pin(std::future::ready(Ok(value)))
+    }
+
+    impl Branch {
+        /// The branch of a repository on `kind`.
+        fn new(kind: ForgeKind, red: bool) -> Self {
+            let branch = Self::default();
+            branch.state(|own| own.is_gitlab = kind == ForgeKind::GitLab);
+            branch.merges(red);
+            branch
+        }
+
+        fn state<T>(&self, use_it: impl FnOnce(&mut Shown) -> T) -> T {
+            use_it(&mut self.0.lock().expect("the branch"))
+        }
+
+        /// A merge, which leaves the branch `red` or not.
+        fn merges(&self, red: bool) {
+            self.state(|own| {
+                own.newest += 1;
+                own.red = red;
+                let (id, sha) = (own.newest, commit(own.newest));
+                if own.is_gitlab {
+                    let job = |name: &str, failed: bool, required: bool| {
+                        let mut job = check(name, Conclusion::Success);
+                        if failed {
+                            job.state = CheckState::Done(Conclusion::Failure);
+                        }
+                        job.completed = Some(1_000 + i64::try_from(id).expect("a time"));
+                        job.required = required;
+                        job
+                    };
+                    let read = DefaultCi {
+                        status: if red { "failed" } else { "success" }.to_owned(),
+                        checks: vec![
+                            job(NAMES[0], false, true),
+                            job(NAMES[1], red, true),
+                            // It may fail, and always does.
+                            job("advice", true, false),
+                        ],
+                        ..DefaultCi::default()
+                    };
+                    own.pipelines.insert(0, (sha, of_pipeline(read)));
+                    return;
                 }
-            } else {
-                now.owner = None;
-                Entry::Green
+                for (at, name) in (0..).zip(NAMES) {
+                    let conclusion = if red && at == 1 { "failure" } else { "success" };
+                    let run = WorkflowRun {
+                        database_id: id * 10 + at,
+                        status: "completed".to_owned(),
+                        conclusion: Some(conclusion.to_owned()),
+                        head_sha: sha.clone(),
+                        event: "push".to_owned(),
+                        workflow_name: name.to_owned(),
+                        attempt: 1,
+                    };
+                    let run = PushRun {
+                        run,
+                        is_recent: true,
+                    };
+                    own.runs.insert(0, run);
+                }
+            });
+        }
+
+        /// Whoever has the claim merges its repair, whose jobs are good.
+        fn repaired(&self) {
+            self.state(|own| {
+                let stored = own.claim.as_ref().expect("a claim");
+                let mut claim = Claim::parse(&stored.text).expect("a record");
+                for incident in &mut claim.incidents {
+                    incident.in_repair = true;
+                }
+                claim.repair = Repair::Verifying {
+                    merge_commit: commit(own.newest + 1),
+                };
+                own.stores(&claim.render().expect("a record"));
+            });
+            self.merges(false);
+        }
+
+        fn asked(&self) -> usize {
+            self.state(|own| own.asked.len())
+        }
+
+        /// The titles aren't kept, so by number: whether each issue is open.
+        fn open(&self) -> Vec<bool> {
+            self.state(|own| own.issues.iter().map(|issue| issue.open).collect())
+        }
+    }
+
+    impl Shown {
+        fn stores(&mut self, text: &str) {
+            self.writes += 1;
+            self.claim = Some(StoredClaim {
+                commit: format!("record {}", self.writes),
+                text: text.to_owned(),
+            });
+        }
+    }
+
+    impl RepairForge for Branch {
+        fn repository(&self) -> &'static str {
+            "a/shop"
+        }
+
+        fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
+            done(self.state(|own| own.runs.clone()))
+        }
+
+        fn checks(&self, _: bool) -> RunFuture<'_, Checked> {
+            done(self.state(|own| Checked {
+                state: judge(&own.pipelines),
+                unread: None,
+            }))
+        }
+
+        fn check_log<'a>(&'a self, _: &'a Check) -> RunFuture<'a, Option<String>> {
+            done(None)
+        }
+
+        fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
+            done(vec![FailedJob {
+                name: "proof".to_owned(),
+                is_infra: false,
+            }])
+        }
+
+        fn log<'a>(&'a self, _: Seen, _: &'a [String]) -> RunFuture<'a, Option<String>> {
+            done(None)
+        }
+
+        fn retry(&self, _: Seen) -> RunFuture<'_, Retry> {
+            done(Retry::Refused)
+        }
+
+        fn change(&self, _: u64) -> RunFuture<'_, ChangeNow> {
+            done(ChangeNow::Closed)
+        }
+
+        fn contains<'a>(&'a self, commit: &'a str, contained: &'a str) -> RunFuture<'a, bool> {
+            done(contained <= commit)
+        }
+
+        fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
+            done(self.state(|own| own.claim.clone()))
+        }
+
+        fn write_claim<'a>(
+            &'a self,
+            before: Option<&'a str>,
+            after: Option<&'a str>,
+            _: &'a str,
+        ) -> RunFuture<'a, ClaimWrite> {
+            done(self.state(|own| {
+                if own.claim.as_ref().map(|own| own.commit.as_str()) != before {
+                    return ClaimWrite::Lost;
+                }
+                match after {
+                    Some(text) => own.stores(text),
+                    None => own.claim = None,
+                }
+                ClaimWrite::Written
+            }))
+        }
+
+        fn issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
+            done(self.state(|own| own.issues.clone()))
+        }
+
+        fn newest_issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
+            RepairForge::issues(self)
+        }
+
+        fn issue(&self, number: u64) -> RunFuture<'_, Option<KnownIssue>> {
+            done(self.state(|own| {
+                let mut all = own.issues.iter();
+                all.find(|issue| issue.number == number).cloned()
+            }))
+        }
+
+        fn create_issue<'a>(&'a self, _: &'a str, body: &'a str) -> RunFuture<'a, u64> {
+            done(self.state(|own| {
+                let number = 100 + own.issues.len() as u64;
+                own.issues.push(KnownIssue {
+                    number,
+                    open: true,
+                    body: body.to_owned(),
+                });
+                number
+            }))
+        }
+
+        fn add_to_issue<'a>(&'a self, _: u64, _: Option<&'a str>, _: &'a str) -> RunFuture<'a, ()> {
+            done(())
+        }
+
+        fn close_issue<'a>(&'a self, number: u64, _: bool, _: &'a str) -> RunFuture<'a, ()> {
+            self.state(|own| {
+                let mut all = own.issues.iter_mut();
+                let issue = all.find(|issue| issue.number == number).expect("an issue");
+                issue.open = false;
+            });
+            done(())
+        }
+    }
+
+    /// Have the forge answer about `branch` as `red-main` reads it there.
+    fn answers(branch: &Branch) {
+        let branch = branch.clone();
+        let look = move |_: &str, token: &str| {
+            branch.state(|own| {
+                if !own.asked.iter().any(|it| it == token) {
+                    own.asked.push(token.to_owned());
+                }
+            });
+            let me = Me {
+                token,
+                skill: Skill::ImplementEpic,
+                may_merge: true,
+                owner_gone: false,
+                incident: &short_hash(&format!("of {token}")),
+                now: 1_000,
             };
-            Entered {
-                entry,
-                run: Some(7),
-                commit: None,
-                claim: None,
-                problem: None,
-            }
+            let mut reported = BTreeSet::new();
+            let mut entered = pin!(enter(&branch, &me, &|_| false, &mut reported));
+            let mut context = Context::from_waker(Waker::noop());
+            // The branch answers at once.
+            let Poll::Ready(entered) = entered.as_mut().poll(&mut context) else {
+                panic!("it waits");
+            };
+            entered.expect("an answer")
         };
-        TEST_ENTER.set(Some(Rc::new(enter)));
+        TEST_ENTER.set(Some(Rc::new(look)));
     }
 
     /// Give the calls that follow the variables of a real one: those that the host sets
@@ -79,10 +323,7 @@ mod red_epic_tests {
     fn a_red_branch_is_repaired(kind: ForgeKind) {
         let app = names(kind).app;
         let whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
-        let branch = Rc::new(RefCell::new(Branch {
-            red: true,
-            ..Branch::default()
-        }));
+        let branch = Branch::new(kind, true);
         answers(&branch);
         called_by(&whole, FAKE_DAEMON_PID);
         *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
@@ -103,7 +344,9 @@ mod red_epic_tests {
         assert!(prompt.is_some_and(|it| it.contains(&launcher)));
         assert!(fs::read_to_string(steps).is_ok());
 
-        // Its project's step waits for it, and no second one starts.
+        // One claim and one issue. Its project's step waits for it, as the branch
+        // was red when the run began, and no second one starts.
+        assert_eq!(branch.open(), [true]);
         whole.host.agent("id-red", &described, Says::Working);
         let words = ["--started", "@red-main.1", "--agent", "id-red"];
         assert_eq!(whole.host.after(&words), "wait -");
@@ -111,7 +354,7 @@ mod red_epic_tests {
         whole.waits.set(whole.waits.get() + 2);
         assert!(!whole.host.run.dir.join("steps/s1").exists());
 
-        branch.borrow_mut().red = false;
+        branch.repaired();
         whole.host.agent("id-red", &described, Says::Ended);
         *whole.halts.borrow_mut() = Box::new(|_| false);
         let lines = whole.goes();
@@ -119,7 +362,74 @@ mod red_epic_tests {
         whole.finishes();
         let acts = whole.acts.borrow();
         assert!(!acts.iter().any(|it| it.contains("red-main")), "{acts:?}");
-        assert_eq!(branch.borrow().asked.len(), 1);
+        assert_eq!((branch.asked(), branch.open()), (1, vec![false]));
+    }
+
+    /// Whether a landing of `step` has merged it.
+    fn has_landed(plot: &Mutex<Plot>, step: &str) -> bool {
+        let landed = format!("land {step}");
+        let plot = plot.lock().expect("the plot");
+        plot.calls.contains(&landed)
+    }
+
+    /// The first merge of the run turns the branch red: a repair works beside the
+    /// other steps, whose starts, reviews and landings go on.
+    fn a_branch_that_turns_red_holds_nothing(kind: ForgeKind) {
+        let app = names(kind).app;
+        let steps = [("s1", app, ""), ("s2", app, "s1")];
+        let whole = Whole::answered("red_epic", kind, &steps, Plot::default());
+        let branch = Branch::new(kind, false);
+        answers(&branch);
+        called_by(&whole, FAKE_DAEMON_PID);
+        let (own, plot) = (branch.clone(), whole.plot.clone());
+        *whole.halts.borrow_mut() = Box::new(move |it| {
+            if it.starts_with("after s1:") && has_landed(&plot, "s1") && !own.state(|own| own.red) {
+                own.merges(true);
+            }
+            it.starts_with("action start @red-main")
+        });
+        assert_eq!(whole.goes()[0], "action start @red-main.1");
+        let described = format!("red-main {app}");
+        whole.host.agent("id-red", &described, Says::Working);
+        let words = ["--started", "@red-main.1", "--agent", "id-red"];
+        let mut lines = whole.host.call(&words);
+        assert_eq!(lines[0], "action start s2.1");
+
+        // All that is left is done while that agent works. Then the session waits
+        // for it alone, and doesn't end.
+        let plot = whole.plot.clone();
+        *whole.halts.borrow_mut() = Box::new(move |it| {
+            assert!(!it.starts_with("action start @red-main"), "a second repair");
+            it.starts_with("action end") || (it == "action wait -" && has_landed(&plot, "s2"))
+        });
+        loop {
+            lines = whole.goes_on(lines);
+            assert_eq!(lines[0], "action wait -", "{lines:?}");
+            whole.waits.set(whole.waits.get() + 1);
+            if whole.host.live_jobs().is_empty() {
+                break;
+            }
+            whole.runs_jobs();
+            lines = whole.host.call(&[]);
+        }
+        assert_eq!(branch.open(), [true]);
+
+        branch.repaired();
+        whole.host.agent("id-red", &described, Says::Ended);
+        *whole.halts.borrow_mut() = Box::new(|_| false);
+        assert_eq!(whole.goes()[0], "action end phase-done");
+        assert_eq!(branch.open(), [false]);
+        whole.finishes();
+    }
+
+    #[test]
+    fn a_branch_that_turns_red_holds_nothing_on_github() {
+        a_branch_that_turns_red_holds_nothing(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_branch_that_turns_red_holds_nothing_on_gitlab() {
+        a_branch_that_turns_red_holds_nothing(ForgeKind::GitLab);
     }
 
     /// The first session is taken over while it claims the repair: it starts none.
@@ -128,7 +438,7 @@ mod red_epic_tests {
         let app = names(ForgeKind::GitHub).app;
         let mut whole = Whole::new(ForgeKind::GitHub, &[("s1", app, "")], Plot::default());
         called_by(&whole, FAKE_DAEMON_PID);
-        let branch = Rc::new(RefCell::new(Branch::default()));
+        let branch = Branch::new(ForgeKind::GitHub, false);
         answers(&branch);
         *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
         assert_eq!(whole.goes()[0], "action start s1.1");
@@ -140,7 +450,7 @@ mod red_epic_tests {
         whole.in_session(first);
         // The loop's own record of it comes only while the first session asks.
         fs::write(&ledger, alone).expect("the ledger");
-        branch.borrow_mut().red = true;
+        branch.merges(true);
         let enter = TEST_ENTER.take().expect("an answer");
         let enter = move |project: &str, token: &str| {
             fs::write(&ledger, &taken).expect("the ledger");
@@ -150,7 +460,7 @@ mod red_epic_tests {
         let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
         let refused = refused.map(drop).expect_err("the first session goes on");
         assert_eq!(refused, "session 1 has ended: nothing was started");
-        assert!(branch.borrow().owner.is_some(), "it asked nothing");
+        assert!(branch.state(|own| own.claim.is_some()), "it asked nothing");
         assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
@@ -169,10 +479,7 @@ mod red_epic_tests {
     fn a_branch_that_another_session_repairs_gets_no_second_repair() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let app = names(kind).app;
-            let branch = Rc::new(RefCell::new(Branch {
-                red: true,
-                ..Branch::default()
-            }));
+            let branch = Branch::new(kind, true);
             for (pid, starts) in [
                 (FAKE_DAEMON_PID, "action start @red-main.1"),
                 (FAKE_CHILD_PID, "action start s1.1"),
@@ -183,7 +490,7 @@ mod red_epic_tests {
                 *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
                 assert_eq!(whole.goes()[0], starts);
             }
-            assert_eq!(branch.borrow().asked.len(), 2);
+            assert_eq!((branch.asked(), branch.open()), (2, vec![true]));
         }
     }
 }

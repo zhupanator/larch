@@ -2,6 +2,8 @@
 //! branch, the issues, and the repair's merge request. The claim is a ref that
 //! only Git can write, so the caller gives its store.
 
+mod merged;
+
 use super::{GitLabRunForge, failure, issue_parts, other, project, redact_issue_text_outbound};
 use crate::github::{bare, checks_of, look_of, settled};
 use larch_core::{
@@ -15,9 +17,9 @@ use larch_core::{
         landing::MergeCall,
     },
     red_main::{
-        checks::{self, BranchState},
+        checks,
         claim::{ClaimStore, ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
+        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
         land::{Checks, LandForge, Look, Merge},
     },
@@ -159,13 +161,9 @@ impl RepairForge for GitLabRepair<'_> {
         Box::pin(added)
     }
 
-    /// Larch's workflows are GitHub's.
+    /// GitLab has jobs of pipelines, which [`Self::checks`] reads.
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
-    }
-
-    fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
-        self.runs()
     }
 
     fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -207,17 +205,8 @@ impl RepairForge for GitLabRepair<'_> {
         Box::pin(self.close(number, comment))
     }
 
-    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
-        Box::pin(async move {
-            let place = self.place().await?;
-            let ci_at = |commit: String, branch: String| -> RunFuture<'a, _> {
-                Box::pin(async move {
-                    let at = (self.project, &*commit, &*branch);
-                    self.forge.default_run(at, None, true, true).await
-                })
-            };
-            checks::read(self.forge, self.project, &place.1, beside, ci_at).await
-        })
+    fn checks(&self, is_named: bool) -> RunFuture<'_, Checked> {
+        Box::pin(self.merged_pipelines(is_named))
     }
 
     fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
@@ -331,14 +320,15 @@ mod tests {
         gitlab::GitLabLifecycleConfig,
         implement_epic::lift::live::LiftWatch,
         red_main::{
+            checks::BranchState,
             claim::{Me, Skill, short_hash},
-            enter::{Entry, enter, red_run},
+            enter::{Entry, enter},
         },
     };
     use larch_test_support::{HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest};
     use serde_json::{Value, json};
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         sync::{Arc, Mutex},
     };
 
@@ -373,6 +363,13 @@ mod tests {
     #[derive(Default)]
     struct Project {
         commits: Vec<(&'static str, Value)>,
+        /// By pipeline, what other providers report and which it starts.
+        statuses: BTreeMap<u64, Value>,
+        bridges: BTreeMap<u64, Value>,
+        /// The status and the jobs of those that others start.
+        children: BTreeMap<u64, (&'static str, Value)>,
+        /// What started the newest pipeline, if no push did.
+        source: Option<&'static str>,
         issues: Vec<Value>,
     }
 
@@ -391,10 +388,16 @@ mod tests {
         let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
         let count = project.commits.len();
         let of = |number: usize| project.commits.get(count.checked_sub(number)?);
+        let source = |number| match project.source {
+            Some(source) if number == count => source,
+            _ => "push",
+        };
+        let child = |id: &str| project.children.get(&id.parse().ok()?);
         let pipeline = |number: usize| {
-            of(number).map(|(status, _)| {
+            let own = of(number).filter(|(status, _)| !status.is_empty());
+            own.map(|(status, _)| {
                 json!({"id": number, "sha": sha(number), "ref": "main", "status": status,
-                    "source": "push", "tag": false, "finished_at": "2026-01-02T00:01:00Z"})
+                    "source": source(number), "tag": false, "finished_at": "2026-01-02T00:01:00Z"})
             })
         };
         let parts: Vec<_> = rest.split('/').skip(1).collect();
@@ -412,15 +415,29 @@ mod tests {
                 Some(json!({"id": sha(number), "parent_ids": parents}))
             }
             ["pipelines"] => {
-                let own = (1..=count).filter(|number| query.contains(&sha(*number)));
-                Some(own.filter_map(pipeline).collect())
+                assert!(query.contains("ref=main"), "{query}");
+                Some((1..=count).rev().filter_map(pipeline).collect())
             }
+            ["pipelines", id] if let Some((status, _)) = child(id) => {
+                Some(json!({"id": id.parse::<u64>().ok(), "sha": sha(1), "status": status}))
+            }
+            ["pipelines", id, "jobs"] if let Some((_, jobs)) = child(id) => Some(jobs.clone()),
             ["pipelines", id] => id.parse().ok().and_then(pipeline),
             ["pipelines", id, "jobs"] => {
                 let id = id.parse().ok();
                 id.and_then(of).map(|(_, jobs)| jobs.clone())
             }
-            ["pipelines", _, "bridges"] => Some(json!([])),
+            ["pipelines", id, "bridges"] => {
+                let own = id.parse().ok().and_then(|id: u64| project.bridges.get(&id));
+                Some(own.cloned().unwrap_or_else(|| json!([])))
+            }
+            ["repository", "commits", _, "statuses"] => {
+                let id = query
+                    .split('&')
+                    .find_map(|own| own.strip_prefix("pipeline_id="));
+                let own = id.and_then(|id| project.statuses.get(&id.parse().ok()?));
+                Some(own.cloned().unwrap_or_else(|| json!([])))
+            }
             // A log that can't be read hides no failure.
             ["jobs", "12", "trace"] => return json_answer(502, &json!({})),
             ["jobs", _, "trace"] => {
@@ -475,7 +492,6 @@ mod tests {
         let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
         let repair = GitLabRepair::new(&forge, "g/p", STORE);
         let repair = &repair;
-        let is_red = || async { red_run(repair, 1060).await.expect("an answer") };
         let ask = |name: &'static str| async move {
             let (token, incident) = (short_hash(name), short_hash(&format!("of {name}")));
             let me = Me {
@@ -490,7 +506,7 @@ mod tests {
             entered.expect("an answer").entry
         };
         let failed = || async move {
-            let state = repair.checks(None).await.expect("a state");
+            let state = repair.checks(false).await.expect("a state").state;
             let BranchState::Known(verdict) = state else {
                 panic!("{state:?}")
             };
@@ -508,7 +524,6 @@ mod tests {
         assert_ne!(ask("a").await, Entry::Mine);
         push("running", json!([job("test", "running", false)]));
         assert_eq!(ask("a").await, Entry::Unknown);
-        assert_eq!(is_red().await, None);
         push(
             "success",
             json!([job("test", "success", false), job("lint", "failed", true)]),
@@ -517,8 +532,6 @@ mod tests {
         push("failed", json!([job("test", "failed", false)]));
         assert_eq!(ask("a").await, Entry::Mine);
         assert_eq!(ask("b").await, Entry::Claimed);
-        let red = sha(4);
-        assert_eq!(is_red().await, Some(format!("commit {red}")));
         let issues = project.lock().expect("project").issues.clone();
         assert_eq!(issues.len(), 1);
         assert!(issues[0].to_string().contains("x::one"));
@@ -532,6 +545,89 @@ mod tests {
         assert_eq!(failed().await.0, ["build"]);
         let url = format!("{}/g/p.git", stub.base_url());
         assert!((STORE.read)(&url).expect("a read").is_some());
+    }
+
+    /// What a merge starts is red by whichever name, pipeline or provider.
+    #[tokio::test]
+    async fn all_that_a_push_starts_counts_and_nothing_else_does() {
+        let project = Arc::new(Mutex::new(Project::default()));
+        let own = Arc::clone(&project);
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            answer(&mut own.lock().expect("project"), request)
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let stop = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
+        let repair = GitLabRepair::new(&forge, "g/p", STORE);
+        let look = || async {
+            let checked = repair.checks(false).await.expect("a state");
+            let failed = match checked.state {
+                BranchState::Known(verdict) => verdict.failed,
+                state => panic!("{state:?}"),
+            };
+            let names = failed.iter().map(Check::label).collect::<Vec<_>>();
+            (names, checked.unread)
+        };
+        let change = |change: &dyn Fn(&mut Project)| change(&mut project.lock().expect("project"));
+        let bridge = |id: u64, child: u64, home: u64, may_fail: bool| {
+            json!({"id": id, "name": format!("starts-{child}"), "stage": "ci",
+                "status": "success", "allow_failure": may_fail,
+                "downstream_pipeline": {"id": child, "project_id": home, "status": "failed"}})
+        };
+        change(&|own| {
+            own.commits = vec![("success", json!([job("test", "success", false)]))];
+        });
+        assert_eq!(look().await, (vec![], None));
+        // Another provider's status, beside the pipeline's own job.
+        change(&|own| {
+            let status = |id, name, status, may_fail| {
+                json!({"id": id, "name": name, "status": status, "allow_failure": may_fail,
+                    "finished_at": "2026-01-02T00:00:00Z"})
+            };
+            let all = json!([
+                status(11, "test", "success", false),
+                status(90, "deploy", "failed", false),
+                status(91, "advice", "failed", true)
+            ]);
+            own.statuses.insert(1, all);
+        });
+        assert_eq!(look().await, (vec!["status/deploy".to_owned()], None));
+        // A pipeline that this one starts and doesn't wait for, and one in a
+        // project that this account can't see.
+        change(&|own| {
+            own.statuses.clear();
+            own.bridges.insert(
+                1,
+                json!([
+                    bridge(20, 501, 42, false),
+                    bridge(21, 502, 42, true),
+                    bridge(22, 503, 99, false)
+                ]),
+            );
+            own.children.insert(
+                501,
+                (
+                    "failed",
+                    json!([job("unit", "failed", false), job("lint", "failed", true)]),
+                ),
+            );
+            own.children
+                .insert(502, ("failed", json!([job("may", "failed", false)])));
+        });
+        let (failed, unread) = look().await;
+        assert_eq!(failed, ["starts-501/ci/unit"]);
+        assert!(unread.expect("unread").contains("starts-503"));
+        // What a schedule or a person started says nothing.
+        change(&|own| {
+            own.bridges.clear();
+            own.commits
+                .insert(0, ("failed", json!([job("nightly", "failed", false)])));
+            own.source = Some("schedule");
+        });
+        assert_eq!(look().await, (vec![], None));
+        change(&|own| own.source = Some("push"));
+        assert_eq!(look().await.0, ["ci/nightly"]);
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         names,
         recovering::recovering_tests::{Says, agent, first},
     };
+    use crate::implement_epic_commands::ledger::LEDGER;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
         binding::Pace,
@@ -176,6 +177,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 entry: Entry::Green,
                 run: None,
                 commit: None,
+                reds: Vec::new(),
+                unread: None,
                 claim: None,
                 problem: None,
             };
@@ -1536,6 +1539,51 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs().len(), 2);
     }
 
+    /// A red landed commit whose branch somebody repairs has its report: the
+    /// emergency issue, and no other is filed.
+    #[test]
+    fn a_red_commit_under_repair_is_reported_by_its_emergency_issue() {
+        for (answer, has_issue) in [("claimed 90", true), ("claimed -", false)] {
+            let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
+            let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
+            host.row("a", |step| step.state = StepState::Done);
+            *host.first.borrow_mut() = vec![
+                format!("red-main {app} {answer}"),
+                format!("post-merge a {app} {sha} red"),
+            ];
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge a");
+            let run = host.dir();
+            let command = format!(
+                "command post-merge --run {run} --project {app} --commit {sha} --reported {app}#90"
+            );
+            assert_eq!(lines.contains(&command), has_issue, "{lines:?}");
+        }
+    }
+
+    /// A later session of the loop finds the branch red: that holds nothing. One that a
+    /// person started does.
+    #[test]
+    fn only_the_first_session_of_a_loop_repairs_before_its_steps() {
+        for (is_first, then) in [(true, "start b.1"), (false, "start a.1")] {
+            let (host, repair) = red();
+            if !is_first {
+                let ledger = host.looped.dir().join(LEDGER);
+                let text = fs::read_to_string(&ledger).expect("the ledger");
+                let mut lines: Vec<&str> = text.lines().collect();
+                let (_, key) = host.run.session();
+                let mut cells: Vec<&str> = lines[1].split('\t').collect();
+                assert_eq!(cells[1], key);
+                (cells[1], cells[5]) = ("an-earlier-one", "continue");
+                let before = cells.join("\t");
+                lines.insert(1, &before);
+                fs::write(&ledger, lines.join("\n") + "\n").expect("the ledger");
+            }
+            assert_eq!(host.next(), "start @red-main.1");
+            assert_eq!(host.started("@red-main.1", "id-r", &repair), then);
+        }
+    }
+
     /// Another run of the same session finds the repair that is at work.
     #[test]
     fn a_repair_of_another_run_of_the_session_is_the_only_one() {
@@ -1575,9 +1623,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(ended.expect("ended").how, How::Withdrawn);
     }
 
-    /// A start prepared before its project turned red leaves its slot.
+    /// Nor does a project that turns red later give one up: its repair needs none.
     #[test]
-    fn a_start_prepared_before_the_red_leaves_its_slot() {
+    fn a_start_prepared_before_a_later_red_keeps_its_slot() {
         let (host, repair) = red();
         set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
         let red = host.first.take();
@@ -1588,8 +1636,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         save(&dir, &cut).expect("cut");
         *host.first.borrow_mut() = red;
         assert_eq!(host.next(), "start @red-main.1");
-        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
-        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start a.1");
+        assert_eq!(host.how("a"), [None]);
     }
 
     /// The project under repair leaves the only slot to the others.

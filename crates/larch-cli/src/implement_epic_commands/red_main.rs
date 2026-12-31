@@ -1,18 +1,14 @@
-//! A red default branch in a run (#10291): one session repairs it before any
-//! other step, and no landing merges while it is red.
+//! A red default branch in a run (#10291): one session repairs it, before the
+//! project's other steps where the run finds it so at its start (#10622).
 
-use super::{
-    Outcome, Run, Verb,
-    binding::{Pace, is_gitlab},
-    steps::log_anomaly,
-};
+use super::{Outcome, Run, Verb, binding::is_gitlab, steps::log_anomaly};
 use crate::red_main_commands::issues;
 use larch_core::{
     implement_epic::{
-        forge::RunForge,
         protocol,
         table::{one_line, project_of},
     },
+    private_atomic_write,
     red_main::enter::{Entered, Entry},
     sanitize_diagnostic_line,
 };
@@ -23,10 +19,8 @@ const LEFT: &str = "red-main-left";
 /// Why the forge took no claim of a project, one a line. It never leaves the run's
 /// directory: a forge's words about one project may not be for the epic's readers.
 const REFUSED: &str = "red-main-refused";
-/// How long a landing waits for a green default branch, and between two looks.
-/// The session waits for its landings, so it is short, and it lands again later.
-const WAIT_SECONDS: i64 = 600;
-const LOOK_SECONDS: u64 = 60;
+/// What of a project's default branch couldn't be read, one a line. Private too.
+const UNREAD: &str = "red-main-unread";
 
 /// Put a `red-main <project> <answer> <issues>` line for each red default
 /// branch of the run's projects before the lines of `next`. Under the `session`
@@ -68,7 +62,15 @@ pub fn before_steps(
         .collect();
     let mut lines = Vec::new();
     for project in projects.into_values() {
-        match enter(project) {
+        let entered = enter(project);
+        if let Ok(Entered {
+            unread: Some(why), ..
+        }) = &entered
+            && is_driven
+        {
+            tell_unread(run, project, why)?;
+        }
+        match entered {
             // As where a project takes no ref but branches and tags. Said once,
             // and the run goes on without a claim.
             Ok(own) if own.entry == Entry::Refused && (is_driven || is_gitlab(&run.epic())) => {
@@ -76,8 +78,7 @@ pub fn before_steps(
                 let what =
                     format!("red-main {project} is red, and no session can claim its repair");
                 if is_driven {
-                    let kept = format!("{}{project} {why}\n", run.read(REFUSED));
-                    run.write(REFUSED, &kept)?;
+                    keep_private(run, REFUSED, &format!("{project} {why}"))?;
                     let what = format!("{what}: `{REFUSED}` of the run says why");
                     let instead = "nobody repairs it from here, and the run goes on";
                     log_anomaly(run, &what, "`next`", instead, "- no bug of larch reported")?;
@@ -98,6 +99,33 @@ pub fn before_steps(
     Ok(next)
 }
 
+/// Add `line` to the file `name` of the run, for this account alone.
+fn keep_private(run: &Run, name: &str, line: &str) -> Result<(), String> {
+    let text = format!("{}{line}\n", run.read(name));
+    private_atomic_write(&run.dir.join(name), &text, &run.dir).map_err(|error| error.to_string())
+}
+
+/// Say once in the run that nobody knows whether something of `project` is red.
+fn tell_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
+    let known = run.read(UNREAD);
+    if known
+        .lines()
+        .any(|line| line.split(' ').next() == Some(project))
+    {
+        return Ok(());
+    }
+    keep_private(
+        run,
+        UNREAD,
+        &format!("{project} {}", sanitize_diagnostic_line(why)),
+    )?;
+    let what = format!(
+        "not all that a merge starts in {project} can be read, so nobody knows whether it is red: `{UNREAD}` of the run says why"
+    );
+    let instead = "the run goes on by what can be read";
+    log_anomaly(run, &what, "`next`", instead, "- no bug of larch reported").map(|_| ())
+}
+
 fn line(project: &str, own: &Entered) -> Option<String> {
     let is_red = matches!(
         own.entry,
@@ -108,21 +136,4 @@ fn line(project: &str, own: &Entered) -> Option<String> {
         "-".clone_into(&mut issues);
     }
     is_red.then(|| format!("red-main {project} {} {issues}", own.entry.as_str()))
-}
-
-/// Wait before `pr` merges until its project's default branch isn't red.
-/// Says why the landing ends if it stays so, or can't be read.
-pub async fn wait(forge: &dyn RunForge, pace: &Pace, pr: &str) -> Option<String> {
-    let project = project_of(pr)?;
-    let end = pace.now() + WAIT_SECONDS;
-    loop {
-        match forge.red_main(project).await {
-            Ok(None) => return None,
-            Ok(Some(by)) if pace.now() >= end => {
-                return Some(format!("main is red {project} {by}"));
-            }
-            Err(why) if pace.now() >= end => return Some(format!("main can't be read: {why}")),
-            Ok(Some(_)) | Err(_) => pace.sleep(LOOK_SECONDS).await,
-        }
-    }
 }

@@ -27,8 +27,8 @@ use super::{
     },
     revision::SUPERSEDED,
     session_requests::{
-        Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, dir_of, of_any, operation_of,
-        red_project, repaired, requests_of, save, save_operation, unused_briefs,
+        Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count, dir_of, of_any,
+        operation_of, red_project, repaired, requests_of, save, save_operation, unused_briefs,
     },
     steps,
     watching::{self, AgentEnd, mtime, price_now},
@@ -1237,7 +1237,8 @@ impl Driver<'_> {
         }
         let held = self.red_main(&lines, view)?;
         let table = self.run.table()?;
-        // A project's repair comes before anything else of it starts or lands.
+        // The repair of a project that was red at the run's start comes before
+        // anything else of it starts or lands. Any later one runs beside that.
         let waits = |step: &str| table.get(step).is_some_and(|step| of_any(step, &held));
         view.acts.retain(|act| {
             let step = Request::named(&act.name).map(|(step, _)| step);
@@ -1266,7 +1267,8 @@ impl Driver<'_> {
                     pass.began |= self.begin(words[0], step, view)?;
                 }
                 ["post-merge", step, project, commit, state] => {
-                    let waits = self.post_merge(step, (project, commit), state, view)?;
+                    let known = emergency(&lines, project);
+                    let waits = self.post_merge(step, (project, commit, known), state, view)?;
                     pass.began |= waits.began;
                     pass.owed.push(line.clone());
                     // Its job runs beside everything else, so only an end that
@@ -1481,8 +1483,9 @@ impl Driver<'_> {
     }
 
     /// The projects, in small letters, whose starts and landings wait for the
-    /// repair of their red default branch. Prepares one that isn't under way,
-    /// unless nothing new may begin.
+    /// repair of their red default branch: those that were red at the first look
+    /// of a run that a person started. Prepares each repair that isn't under
+    /// way, unless nothing new may begin.
     fn red_main(&self, lines: &[String], view: &mut View) -> Result<Vec<String>, String> {
         let mut red = Vec::new();
         for line in lines {
@@ -1535,7 +1538,37 @@ impl Driver<'_> {
             view.acts.push(self.begin_act(&request));
             requests.push(request);
         }
-        Ok(held)
+        if lines
+            .iter()
+            .any(|line| line.starts_with("red-main unasked "))
+        {
+            return Ok(Vec::new());
+        }
+        self.since_start(held)
+    }
+
+    /// Those of the projects `red` that have been red since the run's first look.
+    fn since_start(&self, mut red: Vec<String>) -> Result<Vec<String>, String> {
+        if self.run.exists(RED_AT_START) {
+            let first = self.run.read(RED_AT_START);
+            red.retain(|project| first.lines().any(|own| own == project));
+        } else if !self.is_first()? {
+            red.clear();
+        }
+        self.run.write(RED_AT_START, &red.join("\n"))?;
+        Ok(red)
+    }
+
+    /// Whether a person started or resumed the loop with this session.
+    fn is_first(&self) -> Result<bool, String> {
+        let Some(dir) = loop_of(self.run) else {
+            return Ok(true);
+        };
+        let (_, key) = self.run.session();
+        let rows = ledger(&dir)?;
+        let of_loop = rows.iter().find(|row| row.id == key);
+        let first = of_loop.and_then(|own| rows.iter().find(|row| row.loop_id == own.loop_id));
+        Ok(first.is_none_or(|first| first.id == key))
     }
 
     /// What the session does when `line` says that its own process isn't known.
@@ -1977,7 +2010,7 @@ impl Driver<'_> {
     fn post_merge(
         &self,
         step: &str,
-        (project, commit): (&str, &str),
+        (project, commit, known): (&str, &str, Option<&str>),
         state: &str,
         view: &mut View,
     ) -> Result<Checking, String> {
@@ -2013,7 +2046,15 @@ impl Driver<'_> {
             failures += usize::from(fails);
         }
         if state == "red" || fails {
-            let act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            if state == "red"
+                && let Some(issue) = known
+            {
+                act.lines.push(format!(
+                    "command post-merge --run {} --project {project} --commit {commit} --reported {project}#{issue}",
+                    self.run_dir()
+                ));
+            }
             // Once the session has looked at a failure, the check is made once more.
             let again =
                 state != "red" && failures < FAILED_STARTS && self.told()?.contains(&act.key);
@@ -2277,6 +2318,22 @@ fn job_file(dir: &Path, operation: &Operation, end: &str) -> PathBuf {
 fn chore_done(dir: &Path, operation: &Operation) -> Result<bool, String> {
     let result = super::read_optional_file(&job_file(dir, operation, "result.env"))?;
     Ok(result.lines().any(|line| line == "BGJOB_RC=0"))
+}
+
+/// The first emergency issue of the red default branch of `project`, by the
+/// `lines` of `next`.
+fn emergency<'a>(lines: &'a [String], project: &str) -> Option<&'a str> {
+    let mut rows = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("red-main "));
+    let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
+        [own, "mine" | "claimed" | "retrying", issues] if own.eq_ignore_ascii_case(project) => {
+            Some(issues)
+        }
+        _ => None,
+    })?;
+    let first = issues.split(',').next()?;
+    first.parse::<u64>().is_ok().then_some(first)
 }
 
 /// The one wait for everything under way.

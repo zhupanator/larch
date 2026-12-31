@@ -1,10 +1,11 @@
 //! GitHub for [`larch_core::red_main::enter`] (#10291).
 
 pub mod landing;
+mod merged;
 
 use super::{
-    AUTHORIZATION, Conclusion, GitHubRunForge, Method, encode_path_segment, failure, job_entry,
-    parts, repository, route, text,
+    AUTHORIZATION, Conclusion, GitHubRunForge, Method, failure, job_entry, parts, repository,
+    route, text,
 };
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
@@ -14,10 +15,9 @@ use larch_core::{
         forge::{AccessTier, Failure, FailureKind, RunFuture},
     },
     red_main::{
-        SCAN, WORKFLOWS, Workflow,
-        checks::{self, BranchState},
+        checks,
         claim::{ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
+        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
     },
     render_failed_job_log,
@@ -38,6 +38,8 @@ pub struct GitHubRepair<'a> {
     now: i64,
     /// Whether an account, by its id, may write to the repository.
     writers: Mutex<BTreeMap<String, bool>>,
+    /// As the last look at its runs read it.
+    branch: Mutex<Option<merged::Branch>>,
 }
 
 impl<'a> GitHubRepair<'a> {
@@ -48,6 +50,7 @@ impl<'a> GitHubRepair<'a> {
             project,
             now,
             writers: Mutex::new(BTreeMap::new()),
+            branch: Mutex::new(None),
         }
     }
 
@@ -65,42 +68,8 @@ impl<'a> GitHubRepair<'a> {
         Ok((repository, branch))
     }
 
-    /// The push runs of the default branch of each of `workflows`.
-    async fn push_runs(&self, workflows: &[Workflow]) -> Result<Vec<PushRun>, Failure> {
-        let (repository, branch) = self.default_branch().await?;
-        let branch = encode_path_segment(&branch);
-        let mut runs = Vec::new();
-        for workflow in workflows {
-            runs.extend(self.runs_of(&repository, *workflow, &branch).await?);
-        }
-        Ok(runs)
-    }
-
-    async fn runs_of(
-        &self,
-        repository: &GitHubRepositoryRef,
-        Workflow { name, file }: Workflow,
-        branch: &str,
-    ) -> Result<Vec<PushRun>, Failure> {
-        let list = format!("actions/workflows/{file}/runs?branch={branch}&event=push&per_page=100");
-        let list = route(repository, &list);
-        let answer = match self.forge.get(&list).await {
-            // The repository was readable a moment ago, so the workflow is missing.
-            Err(error) if error.kind == FailureKind::NotFound => return Ok(Vec::new()),
-            answer => answer?,
-        };
-        let unreadable = || failure(FailureKind::Other, format!("{list} is no list of runs"));
-        let rows = answer
-            .get("workflow_runs")
-            .and_then(Value::as_array)
-            .ok_or_else(unreadable)?;
-        rows.iter()
-            .filter(|row| text(row, "name") == name)
-            .map(|row| self.push_run(row).ok_or_else(unreadable))
-            .collect()
-    }
-
-    fn push_run(&self, row: &Value) -> Option<PushRun> {
+    /// The run of `row`, whose workflow a claim calls `key`.
+    fn push_run(&self, row: &Value, key: &str) -> Option<PushRun> {
         let created = text(row, "created_at").parse::<jiff::Timestamp>().ok()?;
         let attempt = row.get("run_attempt").and_then(Value::as_u64)?;
         Some(PushRun {
@@ -113,7 +82,7 @@ impl<'a> GitHubRepair<'a> {
                     .map(str::to_owned),
                 head_sha: text(row, "head_sha"),
                 event: text(row, "event"),
-                workflow_name: text(row, "name"),
+                workflow_name: key.to_owned(),
                 attempt: u32::try_from(attempt).ok()?,
             },
             is_recent: self.now.saturating_sub(created.as_second()) < RECENT_SECONDS,
@@ -357,24 +326,11 @@ impl RepairForge for GitHubRepair<'_> {
     }
 
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
-        Box::pin(self.push_runs(&WORKFLOWS))
+        Box::pin(self.merged_runs())
     }
 
-    fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
-        Box::pin(self.push_runs(&[SCAN]))
-    }
-
-    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
-        Box::pin(async move {
-            let (_, branch) = self.default_branch().await?;
-            let ci_at = |commit: String, branch: String| -> RunFuture<'a, _> {
-                Box::pin(async move {
-                    let project = self.project;
-                    self.forge.default_ci(project, &commit, &branch, None).await
-                })
-            };
-            checks::read(self.forge, self.project, &branch, beside, ci_at).await
-        })
+    fn checks(&self, is_named: bool) -> RunFuture<'_, Checked> {
+        Box::pin(self.other_providers(is_named))
     }
 
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
@@ -454,13 +410,12 @@ impl RepairForge for GitHubRepair<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BranchState, ChangeNow, FailedJob, GitHubRepair, RepairForge as _, Retry, Seen};
+    use super::{ChangeNow, FailedJob, GitHubRepair, PushRun, RepairForge as _, Retry, Seen};
     use crate::github::run_forge::{GitHubRunForge, tests::github_run_forge_tests::scripted};
-    use larch_core::implement_epic::forge::FailureKind;
+    use larch_core::{implement_epic::forge::FailureKind, red_main::checks::BranchState};
     use serde_json::{Value, json};
 
     type Answer = (&'static str, &'static str, u16, Value);
-    const RUNS: &str = "/repos/o/r/actions/workflows/ci.yaml/runs";
     const JOBS: &str = "/repos/o/r/actions/runs/7/attempts/2/jobs";
     const LOGS: &str = "/repos/o/r/actions/runs/7/attempts/2/logs";
     const SEEN: Seen = Seen { run: 7, attempt: 2 };
@@ -485,154 +440,377 @@ mod tests {
         ("GET", "/repos/o/r", 200, repo)
     }
 
-    fn run(id: u64, name: &str, created: &str) -> Value {
-        json!({"id": id, "name": name, "status": "completed", "conclusion": "failure",
-            "head_sha": "abc", "event": "push", "run_attempt": 2, "created_at": created})
+    const RUNS: &str = "/repos/o/r/actions/runs";
+    /// When a merge started its runs.
+    const PUSHED: &str = "2026-12-01T10:00:00Z";
+
+    /// The run `id` of the workflow `path`, called `name`.
+    fn run(id: u64, (path, name): (&str, &str), event: &str, conclusion: &str) -> Value {
+        json!({"id": id, "name": name, "display_title": "Merge the thing", "path": path,
+            "workflow_id": 40, "status": "completed", "conclusion": conclusion,
+            "head_branch": "main", "head_sha": "abc", "event": event, "run_attempt": 2,
+            "created_at": PUSHED, "updated_at": "2026-12-01T10:10:00Z"})
+    }
+
+    fn with(mut run: Value, more: &[(&str, &str)]) -> Value {
+        for (key, value) in more {
+            run[key] = json!(value);
+        }
+        run
+    }
+
+    fn runs(rows: &[Value], count: usize) -> Value {
+        json!({"total_count": count, "workflow_runs": rows})
+    }
+
+    /// The answer about the branch, with the `files` of its workflows and what
+    /// others report for its `commits`, the newest first.
+    fn branch(files: &[(&str, &str)], commits: &[Value]) -> Answer {
+        let files = files.iter();
+        let files: Vec<_> = files
+            .map(|(name, text)| json!({"name": name, "object": {"text": text}}))
+            .collect();
+        let nodes: Vec<_> = (commits.iter().enumerate())
+            .map(|(at, commit)| {
+                let mut commit = commit.clone();
+                commit["oid"] = json!(format!("c{at}"));
+                commit["parents"] = json!({"nodes": [{"oid": format!("c{}", at + 1)}]});
+                commit
+            })
+            .collect();
+        let answer = json!({"data": {"repository": {"object": {"entries": files},
+            "defaultBranchRef": {"target": {"history": {"nodes": nodes}}}}}});
+        ("POST", "/graphql", 200, answer)
+    }
+
+    const ON_PUSH: &str = "on: push\n";
+    const PATHS: &str = "on:\n  push:\n    paths: [docs/**]\n";
+    const AFTER: &str = "on:\n  workflow_run:\n    workflows: [Ship it]\n";
+    const NIGHTLY: &str = "on:\n  schedule:\n    - cron: '0 1 * * *'\n";
+
+    fn found(runs: Vec<PushRun>) -> Vec<(String, u64)> {
+        let runs = runs.into_iter();
+        runs.map(|own| (own.run.workflow_name, own.run.database_id))
+            .collect()
+    }
+
+    /// A repository with none of larch's names: what counts is how a run was
+    /// started.
+    #[tokio::test]
+    async fn every_workflow_that_a_merge_starts_counts_by_whatever_name() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        let after = (".github/workflows/after.yml", "After");
+        let twin = (".github/workflows/twin.yml", "Ship it");
+        let files = [
+            ("ship.yml", ON_PUSH),
+            ("after.yml", AFTER),
+            ("night.yml", NIGHTLY),
+        ];
+        let pushed = [
+            run(9, ship, "push", "success"),
+            run(8, ship, "push", "failure"),
+            // Its file is gone, or no merge starts it any more.
+            run(7, (".github/workflows/old.yml", "Old"), "push", "failure"),
+            run(
+                6,
+                (".github/workflows/night.yml", "Night"),
+                "push",
+                "failure",
+            ),
+        ];
+        // GitHub's own: the scan of a push, that of a schedule, and an update.
+        let scan = ("dynamic/github-code-scanning/codeql", "Look for weaknesses");
+        let dynamic = [
+            with(
+                run(12, scan, "dynamic", "failure"),
+                &[("display_title", "Push on main")],
+            ),
+            with(
+                run(13, scan, "dynamic", "failure"),
+                &[("display_title", "Scheduled")],
+            ),
+            run(
+                14,
+                ("dynamic/dependabot/updates", "npm"),
+                "dynamic",
+                "failure",
+            ),
+        ];
+        // The name of one after another run is its title, so its path is its key.
+        let title = ("display_title", "After");
+        let followed = [
+            with(
+                run(11, after, "workflow_run", "success"),
+                &[title, ("created_at", "2026-12-01T10:10:04Z")],
+            ),
+            // After the run of a pull request.
+            with(
+                run(10, after, "workflow_run", "failure"),
+                &[title, ("created_at", "2026-12-01T12:00:00Z")],
+            ),
+        ];
+        let active = |state: &str| {
+            let answer = json!({"state": state});
+            ("GET", "/repos/o/r/actions/workflows/40", 200, answer)
+        };
+        let answers = |state: &str| {
+            vec![
+                repo(),
+                branch(&files, &[]),
+                ("GET", RUNS, 200, runs(&pushed, 4)),
+                ("GET", RUNS, 200, runs(&dynamic, 3)),
+                ("GET", RUNS, 200, runs(&followed, 2)),
+                active(state),
+            ]
+        };
+        let expected = |runs: &[(&str, u64)]| -> Vec<(String, u64)> {
+            runs.iter()
+                .map(|(name, id)| ((*name).to_owned(), *id))
+                .collect()
+        };
+        let mut all = expected(&[
+            (after.0, 11),
+            ("Ship it", 9),
+            ("Ship it", 8),
+            ("Look for weaknesses", 12),
+        ]);
+        let (runs_now, log) = ask!(answers("active"), |own| own.runs());
+        assert_eq!(found(runs_now.expect("runs")), all, "{log:#?}");
+        // A person switched the scan off.
+        all.pop();
+        let (runs_now, _) = ask!(answers("disabled_manually"), |own| own.runs());
+        assert_eq!(found(runs_now.expect("runs")), all);
+        // Two of one name are told apart by their files.
+        let answers = vec![
+            repo(),
+            branch(&[("ship.yml", ON_PUSH), ("twin.yml", ON_PUSH)], &[]),
+            (
+                "GET",
+                RUNS,
+                200,
+                runs(
+                    &[
+                        run(9, ship, "push", "success"),
+                        run(8, twin, "push", "success"),
+                    ],
+                    2,
+                ),
+            ),
+            ("GET", RUNS, 200, runs(&[], 0)),
+        ];
+        let (runs_now, log) = ask!(answers, |own| own.runs());
+        let twins = expected(&[(ship.0, 9), (twin.0, 8)]);
+        assert_eq!(found(runs_now.expect("runs")), twins);
+        // What a look at a green branch costs.
+        assert_eq!(log.len(), 4, "{log:#?}");
     }
 
     #[tokio::test]
-    async fn only_the_runs_of_ci_count_and_old_ones_are_not_reported() {
-        let list = json!({"workflow_runs": [
-            run(9, "CI", "2026-12-01T10:00:00Z"),
-            run(8, "Other", "2026-12-01T10:00:00Z"),
-            run(7, "CI", "2026-11-30T10:00:00Z"),
-        ]});
-        let (runs, _) = ask!(vec![repo(), ("GET", RUNS, 200, list)], |own| own.runs());
-        let runs: Vec<_> = runs
-            .expect("runs")
+    async fn a_workflow_that_the_newest_runs_leave_out_is_asked_for() {
+        let answers = vec![
+            repo(),
+            branch(&[("ship.yml", ON_PUSH), ("docs.yml", PATHS)], &[]),
+            (
+                "GET",
+                RUNS,
+                200,
+                runs(
+                    &[run(
+                        9,
+                        (".github/workflows/ship.yml", "Ship it"),
+                        "push",
+                        "success",
+                    )],
+                    500,
+                ),
+            ),
+            ("GET", RUNS, 200, runs(&[], 101)),
+            (
+                "GET",
+                "/repos/o/r/actions/workflows",
+                200,
+                json!({"workflows": [
+                {"id": 41, "path": "dynamic/github-code-scanning/codeql"},
+                {"id": 42, "path": "dynamic/dependabot/updates"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/workflows/docs.yml/runs",
+                200,
+                runs(
+                    &[run(
+                        3,
+                        (".github/workflows/docs.yml", "Docs"),
+                        "push",
+                        "failure",
+                    )],
+                    1,
+                ),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/workflows/41/runs",
+                200,
+                runs(
+                    &[with(
+                        run(
+                            4,
+                            ("dynamic/github-code-scanning/codeql", "Scan"),
+                            "dynamic",
+                            "success",
+                        ),
+                        &[("display_title", "Push on main")],
+                    )],
+                    1,
+                ),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/workflows/40",
+                200,
+                json!({"state": "active"}),
+            ),
+        ];
+        let (runs, log) = ask!(answers, |own| own.runs());
+        let names: Vec<_> = found(runs.expect("runs"))
             .into_iter()
+            .map(|own| own.1)
+            .collect();
+        assert_eq!(names, [3, 9, 4], "{log:#?}");
+    }
+
+    #[tokio::test]
+    async fn runs_have_their_age_and_unreadable_ones_are_an_error() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        // Which files there are can't be read, so every one counts.
+        let old = [("created_at", "2026-11-30T10:00:00Z")];
+        let rows = [
+            run(9, ship, "push", "success"),
+            with(run(7, ship, "push", "success"), &old),
+        ];
+        let answers = |rows: Value| vec![repo(), ("GET", RUNS, 200, rows)];
+        let (own, _) = ask!(answers(runs(&rows, 2)), |own| own.runs());
+        let own: Vec<_> = (own.expect("runs").into_iter())
             .map(|own| (own.run.database_id, own.run.attempt, own.is_recent))
             .collect();
-        assert_eq!(runs, [(9, 2, true), (7, 2, false)]);
-        let (runs, _) = ask!(vec![repo(), ("GET", RUNS, 404, json!({}))], |own| own
-            .runs());
-        assert_eq!(runs.expect("no workflow"), []);
-        let answers = vec![
-            repo(),
-            ("GET", RUNS, 200, json!({"workflow_runs": [{"name": "CI"}]})),
-        ];
-        let (runs, _) = ask!(answers, |own| own.runs());
-        assert_eq!(runs.expect_err("unreadable").kind, FailureKind::Other);
-    }
-
-    #[tokio::test]
-    async fn the_other_workflows_are_read_where_there_are_any() {
-        const NOTHING: &str = "/repos/o/r/actions/workflows/main-from-nothing.yaml/runs";
-        const SCANS: &str = "/repos/o/r/actions/workflows/codeql.yaml/runs";
-        let list = |id, name| json!({"workflow_runs": [run(id, name, "2026-12-01T10:00:00Z")]});
-        let answers = vec![
-            repo(),
-            ("GET", RUNS, 200, list(9, "CI")),
-            ("GET", NOTHING, 200, list(8, "Main from nothing")),
-        ];
-        let (runs, _) = ask!(answers, |own| own.runs());
-        let runs = runs.expect("runs").into_iter();
-        let runs: Vec<_> = runs.map(|own| own.run.workflow_name).collect();
-        assert_eq!(runs, ["CI", "Main from nothing"]);
-        let answers = vec![repo(), ("GET", SCANS, 200, list(7, "CodeQL"))];
-        let (runs, _) = ask!(answers, |own| own.scans());
-        assert_eq!(runs.expect("runs")[0].run.database_id, 7);
-    }
-
-    /// The answers about a default branch of one commit: the runs with their
-    /// `jobs`, the `statuses` of other providers, and the `required` contexts.
-    fn commit(jobs: &Value, statuses: &Value, required: &Value) -> Vec<Answer> {
-        let run = json!({"id": 7, "name": "pipeline", "head_branch": "main", "event": "push",
-            "run_attempt": 1, "status": "completed", "conclusion": "success"});
-        let has_jobs = jobs.as_array().is_some_and(|jobs| !jobs.is_empty());
-        let runs = if has_jobs { json!([run]) } else { json!([]) };
-        let list = |key: &str, rows: &Value| {
-            let count = rows.as_array().map_or(0, Vec::len);
-            json!({"total_count": count, key: rows})
-        };
-        let protection = "/repos/o/r/branches/main/protection/required_status_checks";
-        let read = json!({"sha": "abc", "parents": []});
-        let mut answers = vec![
-            repo(),
-            repo(),
-            repo(),
-            ("GET", "/repos/o/r/commits/main", 200, read),
-            (
-                "GET",
-                "/repos/o/r/actions/runs",
-                200,
-                list("workflow_runs", &runs),
-            ),
-            (
-                "GET",
-                "/repos/o/r/actions/runs/7/jobs",
-                200,
-                list("jobs", jobs),
-            ),
-            (
-                "GET",
-                "/repos/o/r/commits/abc/check-runs",
-                200,
-                list("check_runs", &json!([])),
-            ),
-            (
-                "GET",
-                "/repos/o/r/commits/abc/status",
-                200,
-                list("statuses", statuses),
-            ),
-            ("GET", "/repos/o/r/check-runs/2/annotations", 200, json!([])),
-        ];
-        for _ in 0..2 {
-            answers.push((
-                "GET",
-                protection,
-                200,
-                json!({"contexts": required, "checks": []}),
-            ));
-            answers.push(("GET", "/repos/o/r/rules/branches/main", 200, json!([])));
+        assert_eq!(own, [(9, 2, true), (7, 2, false)]);
+        for unreadable in [
+            json!({}),
+            json!({"workflow_runs": [
+            {"path": ship.0, "event": "push", "head_branch": "main"}]}),
+        ] {
+            let (own, _) = ask!(answers(unreadable), |own| own.runs());
+            assert_eq!(own.expect_err("unreadable").kind, FailureKind::Other);
         }
-        answers
     }
 
     #[tokio::test]
-    async fn a_check_of_any_name_and_provider_decides_as_the_branch_requires_it() {
-        let status = |name: &str, state: &str| {
-            json!({"id": name.len(), "context": name, "state": state,
-                "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:05:00Z"})
+    async fn a_check_of_another_provider_counts_required_or_not() {
+        let status = |name: &str, state: &str| json!({"context": name, "state": state, "createdAt": PUSHED, "targetUrl": "u"});
+        let suite = |id: &str, app: &str, status: &str, conclusion: Value| json!({"id": id, "status": status, "conclusion": conclusion, "app": {"slug": app}});
+        let commit = |statuses: &[Value], suites: &[Value]| {
+            json!({"status": {"contexts": statuses},
+                "checkSuites": {"totalCount": suites.len(), "nodes": suites}})
         };
-        let job = json!([{"id": 2, "name": "nightly", "status": "completed",
-            "conclusion": "failure", "runner_id": 1, "completed_at": "2026-12-01T10:01:00Z",
-            "steps": [{"name": "Run", "number": 2, "status": "completed", "conclusion": "failure"}]}]);
-        let (none, all) = (
-            json!([]),
-            json!([status("ci/build", "failure"), status("lint", "success")]),
-        );
-        for (jobs, statuses, required, failed) in [
-            // A provider without any workflow.
-            (&none, &all, &none, Some(vec!["ci/build"])),
-            (&none, &all, &json!(["ci/build"]), Some(vec!["ci/build"])),
-            (&none, &all, &json!(["lint"]), Some(vec![])),
-            // The run passed without this job, which may fail.
+        let checks = |id: &str, app: (u64, &str), rows: &[(&str, &str)]| {
+            let rows: Vec<_> = (rows.iter().zip(1..))
+                .map(|((name, conclusion), number)| {
+                    let page = if name.starts_with("job") {
+                        "https://github.com/o/r/actions/runs/7/job/3"
+                    } else {
+                        "https://github.com/o/r/runs/3"
+                    };
+                    json!({"databaseId": number, "name": name, "status": "COMPLETED",
+                        "conclusion": conclusion, "completedAt": PUSHED, "permalink": page})
+                })
+                .collect();
+            let suite = json!({"id": id, "app": {"databaseId": app.0, "slug": app.1},
+                "checkRuns": {"nodes": rows, "pageInfo": {"hasNextPage": false}}});
+            ("POST", "/graphql", 200, json!({"data": {"nodes": [suite]}}))
+        };
+        let (kite, actions) = ((77, "kite"), (15_368, "github-actions"));
+        let bad = json!("FAILURE");
+        for (commits, more, failed) in [
             (
-                &job,
-                &json!([status("lint", "success")]),
-                &none,
+                vec![commit(
+                    &[status("ci/build", "FAILURE"), status("lint", "SUCCESS")],
+                    &[],
+                )],
+                vec![],
+                Some(vec!["ci/build"]),
+            ),
+            // An installed app that reports nothing is no check that is waited for.
+            (
+                vec![commit(
+                    &[status("lint", "SUCCESS")],
+                    &[suite("a", "kite", "QUEUED", json!(null))],
+                )],
+                vec![],
                 Some(vec![]),
             ),
-            (&job, &json!([status("lint", "pending")]), &none, None),
-            (&none, &all, &json!(["on pull requests alone"]), None),
+            (
+                vec![commit(&[status("lint", "PENDING")], &[])],
+                vec![],
+                None,
+            ),
+            (
+                vec![commit(&[], &[suite("a", "kite", "COMPLETED", bad.clone())])],
+                vec![checks("a", kite, &[("unit", "FAILURE")])],
+                Some(vec!["unit"]),
+            ),
+            // Its newest result is good.
+            (
+                vec![
+                    commit(&[status("ci/build", "SUCCESS")], &[]),
+                    commit(&[status("ci/build", "ERROR")], &[]),
+                ],
+                vec![],
+                Some(vec![]),
+            ),
+            // The jobs of a workflow are its run's. A check that one reports isn't.
+            (
+                vec![commit(
+                    &[],
+                    &[suite("b", "github-actions", "COMPLETED", bad.clone())],
+                )],
+                vec![checks("b", actions, &[("job", "FAILURE")])],
+                Some(vec![]),
+            ),
+            (
+                vec![commit(
+                    &[],
+                    &[suite("b", "github-actions", "COMPLETED", bad)],
+                )],
+                vec![
+                    checks("b", actions, &[("job", "SUCCESS"), ("report", "FAILURE")]),
+                    checks("b", actions, &[("job", "SUCCESS"), ("report", "FAILURE")]),
+                ],
+                Some(vec!["report"]),
+            ),
         ] {
-            let (state, log) = ask!(commit(jobs, statuses, required), |own| own.checks(None));
-            let state = state.unwrap_or_else(|error| panic!("{error:?}: {log:#?}"));
-            let found = match &state {
+            let mut answers = vec![branch(&[], &commits)];
+            answers.extend(more);
+            let (checked, log) = ask!(answers, |own| own.checks(false));
+            let checked = checked.unwrap_or_else(|error| panic!("{error:?}: {log:#?}"));
+            let found = match &checked.state {
                 BranchState::Known(verdict) => {
                     let names = verdict.failed.iter().map(|check| check.name.as_str());
                     Some(names.collect::<Vec<_>>())
                 }
-                _ => None,
+                BranchState::Nothing => Some(vec![]),
+                BranchState::Open(_) => None,
             };
-            assert_eq!(found, failed, "{state:?}: {log:#?}");
+            assert_eq!((found, checked.unread), (failed, None), "{log:#?}");
         }
-        let (state, _) = ask!(commit(&none, &none, &none), |own| own.checks(None));
-        assert_eq!(state, Ok(BranchState::Nothing));
-        let (state, _) = ask!(vec![repo()], |own| own.checks(None));
-        assert!(state.is_err());
+        // What can't be read is said, and is never green.
+        let (checked, _) = ask!(vec![], |own| own.checks(false));
+        let checked = checked.expect("an answer");
+        assert_eq!(checked.state, BranchState::Open(Vec::new()));
+        assert!(checked.unread.expect("unread").contains("other providers"));
+        let mut cut = commit(&[status("lint", "SUCCESS")], &[]);
+        cut["checkSuites"]["totalCount"] = json!(300);
+        let (checked, _) = ask!(vec![branch(&[], &[cut])], |own| own.checks(false));
+        assert!(checked.expect("an answer").unread.is_some());
     }
 
     #[tokio::test]
@@ -761,7 +939,12 @@ mod tests {
         const RUN: &str = "/repos/o/r/actions/runs/7";
         const RERUN: &str = "/repos/o/r/actions/runs/7/rerun-failed-jobs";
         let run = |attempt: u64| {
-            let mut run = run(7, "CI", "2026-12-01T10:00:00Z");
+            let mut run = run(
+                7,
+                (".github/workflows/ship.yml", "Ship it"),
+                "push",
+                "failure",
+            );
             run["run_attempt"] = json!(attempt);
             ("GET", RUN, 200, run)
         };

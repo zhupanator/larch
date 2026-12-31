@@ -1280,9 +1280,6 @@ impl Lander<'_> {
     async fn still(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Option<Next>, String> {
         let mut waited = false;
         let change = loop {
-            if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
-                return Ok(Some(Next::Done(Some(Landing::Blocked(why)))));
-            }
             match self.ci_stands(attempt).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -2083,9 +2080,6 @@ impl Lander<'_> {
         let stands: Result<bool, String> = async {
             let project = project_of(pr).unwrap_or_default();
             let read = |error: Failure| error.to_string();
-            if forge.red_main(project).await.map_err(read)?.is_some() {
-                return Ok(false);
-            }
             let repo = forge.settings(project).await.map_err(read)?;
             let absence =
                 absence.filter(|evidence| evidence.is_of(head, target.unwrap_or_default()));
@@ -2124,10 +2118,6 @@ impl Lander<'_> {
         attempt: &mut Attempt,
         authorization: &Authorization,
     ) -> Result<Next, String> {
-        // Before the lift, which holds no setting open for a red main.
-        if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
-            return Ok(Next::Done(Some(Landing::Blocked(why))));
-        }
         let (merge, more) = match self.lift_merge(attempt).await? {
             Ok(merge) => merge,
             Err(end) => return Ok(Next::Done(Some(end))),

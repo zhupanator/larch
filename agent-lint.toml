@@ -724,9 +724,10 @@ closure-max-content-tokens = 26669
 # expansions that Claude Code refuses on Bash 3.2, adding four measured
 # conditional tokens.
 # Issue #10291 adds the shared repair of a red default branch.
-conditional-max-lines = 837
-conditional-max-tokens = 20847
-conditional-max-content-tokens = 20775
+# Issue #10622 adds all that a merge starts, and the alerts of a security scan, to it.
+conditional-max-lines = 839
+conditional-max-tokens = 21050
+conditional-max-content-tokens = 20978
 
 [[lint.prompt-source-budgets]]
 name = "implement"
@@ -783,9 +784,10 @@ closure-max-content-tokens = 35271
 # Issue #10291 adds the shared repair of a red default branch.
 # Issue #10575 adds the list of the checks that a repository demands before a push.
 # Issue #9577 adds a list of what is run by hand before the merge.
-conditional-max-lines = 687
-conditional-max-tokens = 21014
-conditional-max-content-tokens = 20955
+# Issue #10622 adds all that a merge starts, and the alerts of a security scan, to it.
+conditional-max-lines = 689
+conditional-max-tokens = 21224
+conditional-max-content-tokens = 21166
 
 [[lint.prompt-source-budgets]]
 name = "review"

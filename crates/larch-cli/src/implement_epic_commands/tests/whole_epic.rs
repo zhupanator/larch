@@ -317,7 +317,11 @@ pub mod whole_epic_tests {
 
         /// Do what the command asks for until the session ends: the lines of its end.
         pub fn goes(&self) -> Vec<String> {
-            let mut lines = self.host.call(&[]);
+            self.goes_on(self.host.call(&[]))
+        }
+
+        /// The same from the action of `lines` on.
+        pub fn goes_on(&self, mut lines: Vec<String>) -> Vec<String> {
             // The agent whose start brought the action, and whose end ends a wait.
             let mut working = false;
             for _ in 0..200 {

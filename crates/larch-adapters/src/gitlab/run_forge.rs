@@ -65,7 +65,6 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
-    red_main::{claim::ClaimStore, enter::red_run},
     redact_issue_text_outbound,
 };
 use serde_json::Value;
@@ -97,8 +96,6 @@ pub struct GitLabRunForge<'a> {
     lift_watch: Option<LiftWatch>,
     /// Compares two heads on complete trees.
     trees: TreeJudge,
-    /// Where the claims on a red default branch are.
-    claims: Option<ClaimStore>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -829,7 +826,6 @@ impl<'a> GitLabRunForge<'a> {
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
             trees: no_judge,
-            claims: None,
             lift_watch: None,
         }
     }
@@ -846,14 +842,6 @@ impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn with_trees(mut self, trees: TreeJudge) -> Self {
         self.trees = trees;
-        self
-    }
-
-    /// The same forge, whose merges wait while a claim of `claims` shows that
-    /// somebody repairs the default branch.
-    #[must_use]
-    pub const fn with_claims(mut self, claims: ClaimStore) -> Self {
-        self.claims = Some(claims);
         self
     }
 
@@ -3231,16 +3219,6 @@ impl GitLabRunForge<'_> {
         _since: i64,
     ) -> impl Future<Output = Result<bool, Failure>> {
         std::future::ready(Ok(true))
-    }
-
-    /// What can't be read holds nothing: no merge waits for the claim's store.
-    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
-        let Some(claims) = self.claims else {
-            return Ok(None);
-        };
-        let repair = red_main::GitLabRepair::new(self, project, claims);
-        let red = red_run(&repair, jiff::Timestamp::now().as_second()).await;
-        Ok(red.unwrap_or_default())
     }
 
     async fn update_branch(

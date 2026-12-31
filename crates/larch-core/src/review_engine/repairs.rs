@@ -774,7 +774,8 @@ fn left_answer(what: &Cause, left: &str) -> Result<Answer, String> {
 }
 
 /// `<kind> <reference>: <what it shows>`.
-pub(super) fn piece(text: &str) -> Option<Evidence> {
+#[must_use]
+pub fn piece(text: &str) -> Option<Evidence> {
     let (kind, rest) = text.split_once(' ')?;
     let kind = EvidenceKind::ALL
         .into_iter()

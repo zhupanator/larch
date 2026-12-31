@@ -324,7 +324,7 @@ impl Operation {
     /// All that is known of the harm of `of` in `project`, for the private file.
     #[must_use]
     pub fn private_file(&self, of: &Series, epic: &str, project: &str) -> String {
-        let mut text = format!("# Left in {project}\n");
+        let mut text = format!("{PRIVATE_TITLE}{project}\n");
         if let Some(note) = self.note(project) {
             let _ = write!(
                 text,
@@ -343,9 +343,21 @@ impl Operation {
                 );
             }
         }
-        let _ = write!(text, "\n## What was tried\n\n{}", of.history());
+        let _ = write!(text, "{TRIED}{}", of.history());
         text
     }
+}
+
+/// How an [`Operation::private_file`] begins, and what its last part is called.
+const PRIVATE_TITLE: &str = "# Left in ";
+const TRIED: &str = "\n## What was tried\n\n";
+
+/// The project that `text`, a whole [`Operation::private_file`], is about, by the name
+/// of the day when it was written.
+#[must_use]
+pub fn private_project(text: &str) -> Option<&str> {
+    let (project, rest) = text.strip_prefix(PRIVATE_TITLE)?.split_once('\n')?;
+    rest.contains(TRIED).then_some(project)
 }
 
 /// What the check of an operation reads, frozen before its first call.

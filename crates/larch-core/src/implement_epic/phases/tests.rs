@@ -81,6 +81,21 @@ pub mod phases_tests {
         }
     }
 
+    /// Every goal is reached by legal moves, and none leads past it.
+    #[test]
+    fn the_way_to_a_goal_goes_by_legal_moves() {
+        for goal in every().into_iter().filter(|it| it.exists()) {
+            let mut at = Position::START;
+            for _ in 0..20 {
+                let Some(next) = at.towards(goal) else { break };
+                assert!(at.next().contains(&next), "{at} {next}");
+                at = next;
+            }
+            assert_eq!(at, goal);
+            assert_eq!(goal.towards(Position::START), None);
+        }
+    }
+
     #[test]
     fn it_survives_writing_and_reading() {
         let start = Progress {

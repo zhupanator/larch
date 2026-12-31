@@ -37,6 +37,11 @@ pub struct Review {
     pub taken: BTreeSet<ItemId>,
     /// What else isn't finished, such as a finding that needs an issue.
     pub open: Vec<String>,
+    /// The older defects that go to no tracker, each with why. Only the operator may
+    /// read of them.
+    pub unfiled: Vec<String>,
+    /// The files on this machine that hold the private findings.
+    pub private: Vec<String>,
 }
 
 /// Each piece of evidence that the review of an epic at `position` still lacks, a
@@ -86,13 +91,20 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
             Action::CheckLate(prs) => {
                 lines.extend(prs.iter().map(|pr| format!("missing check of late {pr}")));
             }
+            Action::Resolve(harms) if harms.is_empty() && !resolved.frozen => {
+                lines.push("missing resolution: nothing says that all was looked at".to_owned());
+            }
             Action::Resolve(harms) => {
                 // One that is taken up is settled by a resolution that is on record.
                 let taken = |defect| resolved.frozen && review.taken.contains(defect);
                 let unsettled = harms.iter().filter(|it| !taken(&it.defect));
                 lines.extend(unsettled.map(|harm| {
-                    let names: Vec<String> =
+                    let mut names: Vec<String> =
                         harm.findings.iter().map(ToString::to_string).collect();
+                    // What a child's review left has no finding.
+                    if names.is_empty() {
+                        names.push(harm.defect.to_string());
+                    }
                     format!("missing resolution of {}", names.join(", "))
                 }));
             }
@@ -198,6 +210,26 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
     text += &rounds(&review.course);
     if let Some(resolved) = &review.resolution {
         text += &ended(resolved, said.is_some());
+    }
+    if said.is_some() && !review.unfiled.is_empty() {
+        text += "\nOlder defects that went to no tracker, for you alone:\n";
+        for one in &review.unfiled {
+            let _ = writeln!(text, "- {one}");
+        }
+    }
+    if said.is_some() && !review.private.is_empty() {
+        text += "\nThe private records, on this machine:\n";
+        for file in &review.private {
+            let _ = writeln!(text, "- {file}");
+        }
+    }
+    let kept = review.private.len() + review.unfiled.len();
+    if said.is_none() && kept > 0 {
+        let _ = writeln!(
+            text,
+            "\nOnly the operator can read more: {}.",
+            counted(kept, "private record")
+        );
     }
     text += &spent(figures);
     text.trim_end().to_owned()

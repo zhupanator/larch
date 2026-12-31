@@ -365,6 +365,30 @@ kept
         assert!(why.contains("constraint=json detail="), "{why}");
     }
 
+    /// The driver's text names each status by the word that its answer needs.
+    #[test]
+    fn the_driver_is_told_the_words_that_are_read() {
+        let text =
+            include_str!("../../../../../skills/implement-epic/references/v3/grand-driver.md");
+        let (_, rest) = text.split_once("how it stands, ").expect("the statuses");
+        let (words, _) = rest.split_once(", by evidence").expect("their end");
+        let words: Vec<Status> = words
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|word| serde_json::from_str(&format!("\"{word}\"")).expect("a status"))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                Status::Satisfied,
+                Status::Gap,
+                Status::NotApplicable,
+                Status::Blocked
+            ]
+        );
+    }
+
     #[test]
     fn a_long_text_loses_its_middle() {
         assert_eq!(bounded("a\u{1b}b\nc"), "a?b?c");

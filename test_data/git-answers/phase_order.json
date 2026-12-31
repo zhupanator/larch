@@ -1,0 +1,201 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "5b3512626b064eafee82b432be9957c5b1557bf6"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2"
+      ],
+      "code": 0,
+      "stdout": "2\t0\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "5b3512626b064eafee82b432be9957c5b1557bf6"
+      ],
+      "code": 0,
+      "stdout": "2\t0\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11"
+      ],
+      "code": 0,
+      "stdout": "2\t0\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
+        "5b3512626b064eafee82b432be9957c5b1557bf6"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "5b3512626b064eafee82b432be9957c5b1557bf6",
+        "--",
+        ":(top,literal)src/a.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..006fc83 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+21\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..9276487 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+20\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
+        "--",
+        ":(top,literal)src/a.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..9276487 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+20\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\nindex 0000000..814f4a4\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,2 @@\n+one\n+two\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
+        "5b3512626b064eafee82b432be9957c5b1557bf6"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 9276487..006fc83 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-20\n+21\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
+        "5b3512626b064eafee82b432be9957c5b1557bf6",
+        "--",
+        ":(top,literal)src/a.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 9276487..006fc83 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-20\n+21\n"
+    }
+  ],
+  "commits": {
+    "26b87159d4f3a9864f37509031d14fec02cfb0a2": {
+      "parents": [
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 11\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "src/a.rs": "100644 814f4a422927b82f5f8a43f8fab6d3839e3983f2"
+      }
+    },
+    "5b3512626b064eafee82b432be9957c5b1557bf6": {
+      "parents": [
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 21\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "src/a.rs": "100644 006fc83fb117ae05397a2be241afaad18d12a751"
+      }
+    },
+    "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e"
+      }
+    },
+    "939f5de7e50016d91afcdc44c0db4f73a73b0d11": {
+      "parents": [
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 20\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "src/a.rs": "100644 927648747f8b439c20ddc144b0424ba88c814934"
+      }
+    }
+  },
+  "blobs": {
+    "006fc83fb117ae05397a2be241afaad18d12a751": "one\n21\n",
+    "814f4a422927b82f5f8a43f8fab6d3839e3983f2": "one\ntwo\n",
+    "927648747f8b439c20ddc144b0424ba88c814934": "one\n20\n",
+    "de980441c3ab03a8c07dda1ad27b8a11f39deb1e": "a\nb\nc\n"
+  }
+}

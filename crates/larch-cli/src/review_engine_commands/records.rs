@@ -97,6 +97,18 @@ impl<'a> Records<'a> {
         Ok(claims.filter(|it| it.sorting != Sorting::Pending))
     }
 
+    /// The file of the claims of `place`.
+    #[must_use]
+    pub fn claims_file(&self, place: &Place) -> PathBuf {
+        let dir = self.dir(place);
+        let sorted = dir.join(SORTED);
+        if sorted.is_file() {
+            sorted
+        } else {
+            dir.join(CLAIMS)
+        }
+    }
+
     /// The changes of name that lie between `then`, a place as it was written, and
     /// `now`. The latest that do are the names of today.
     fn moved(&self, then: &Place, now: &Place) -> Result<&'a [(String, String)], String> {
@@ -206,6 +218,24 @@ impl<'a> Records<'a> {
             let claims = claims.ok_or_else(|| format!("the claims of {place} are gone"))?;
             all.push((renamed(&done, moves)?, renamed(&claims, moves)?));
         }
+    }
+
+    /// Every settled round and check, the focused ones and those of the resolution
+    /// included.
+    ///
+    /// # Errors
+    /// As [`Self::before`].
+    pub fn every(&self) -> Result<Vec<Before<'a>>, String> {
+        // No remedy has this number, so each comes before it.
+        let mut all = self.before(Some(&operation(self.epic, u16::MAX)))?;
+        for number in 1.. {
+            let place = late_place(self.epic, number);
+            let Some(done) = written::<LateChecked>(&self.dir(&place).join(OUTCOME))? else {
+                break;
+            };
+            all.push(self.settled(&place, &done.place, None)?);
+        }
+        Ok(all)
     }
 
     /// Everything, for [`going_on`](larch_core::implement_epic::going_on).

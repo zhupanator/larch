@@ -14,7 +14,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
-        dispatch, epic_driver, outcomes,
+        dispatch, epic_driver, outcomes, progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -27,6 +27,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         grand_driver::key_in,
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
+        phases::Phase,
         requests::{How, owner_of},
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -79,12 +80,16 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         live: Vec<(String, Left)>,
     }
 
+    type Plays = Box<dyn Fn(&[String]) -> Option<i32>>;
+
     /// The host of a session: it makes the calls that the command asks for.
     pub(in crate::implement_epic_commands) struct Host {
         pub looped: Rc<Loop>,
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
         pub settings: Settings,
+        /// Does what a started job would, at once: its exit code. `None` leaves it live.
+        pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
         given: RefCell<Vec<String>>,
         /// The lines that `next` has first, as of a red default branch.
@@ -92,6 +97,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
+        /// What each next checkpoint fails with, if it does.
+        no_checkpoints: RefCell<Vec<Option<&'static str>>>,
     }
 
     /// A project on the fake forge, with the branch that a first start reads.
@@ -114,19 +121,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
         /// [`Self::new`] of a run that may start `limit` steps.
         fn limited(kind: ForgeKind, steps: &[(&str, &str)], limit: Option<&str>) -> Self {
-            let looped = Loop::new(kind);
-            set_test_var(TEST_NEWEST_PROTOCOL, "3");
-            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
-            let plugin = looped.root().join(".claude-plugin");
-            fs::create_dir_all(&plugin).expect("plugin");
-            fs::write(
-                plugin.join("plugin.json"),
-                r#"{"name":"larch","version":"99.1.0"}"#,
-            )
-            .expect("plugin.json");
-            let registry = looped.scratch().join("registry");
-            set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
+            let looped = Rc::new(Loop::new(kind));
+            Self::plugin(&looped);
             let n = names(kind);
             project(&looped, n.app);
             let mut table = Vec::new();
@@ -147,9 +143,31 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 ..StateTable::new(table)
             };
             run.save_table(&table).expect("table");
+            Self::over(looped, run)
+        }
+
+        /// The plugin and the settings of a host's process.
+        pub fn plugin(looped: &Loop) {
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+            let plugin = looped.root().join(".claude-plugin");
+            fs::create_dir_all(&plugin).expect("plugin");
+            fs::write(
+                plugin.join("plugin.json"),
+                r#"{"name":"larch","version":"99.1.0"}"#,
+            )
+            .expect("plugin.json");
+            let registry = looped.scratch().join("registry");
+            set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
+            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
+        }
+
+        /// The host of `run`, a session of `looped`.
+        pub fn over(looped: Rc<Loop>, run: Run) -> Self {
             Self {
-                looped: Rc::new(looped),
+                looped,
                 run,
+                plays: None,
                 jobs: Rc::default(),
                 // Two looks a wait: each look reads every step's files.
                 settings: Settings {
@@ -160,6 +178,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
+                no_checkpoints: RefCell::default(),
             }
         }
 
@@ -227,6 +246,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 ImplementEpicCommand::Step(_) if self.no_move.borrow().is_some() => {
                     Err(self.no_move.take().unwrap_or_default().to_owned())
                 }
+                ImplementEpicCommand::Checkpoint(_) => {
+                    let next = self.no_checkpoints.borrow_mut().pop().flatten();
+                    next.map_or_else(|| acted(verb), |why| Err(why.to_owned()))
+                }
                 verb => acted(verb),
             };
             let start = |dir: &Path, job: &str, words: &[String], _: u32| {
@@ -234,13 +257,19 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                     return Err(why.to_owned());
                 }
                 let registry = self.looped.scratch().join("registry");
-                let mut jobs = self.jobs.borrow_mut();
                 let own = epic_driver::dirs(&self.run).into_iter();
                 let own = own.filter(|(_, own)| own == dir).map(|(key, _)| key).next();
                 let step = || dir.file_name().expect("step").display().to_string();
                 let name = format!("{}:{job}", own.unwrap_or_else(step));
-                jobs.live.push((name.clone(), leave(dir, &registry, job)));
-                jobs.started.push((name, words.to_vec()));
+                let started = (name.clone(), words.to_vec());
+                self.jobs.borrow_mut().started.push(started);
+                let code = self.plays.as_ref().and_then(|plays| plays(words));
+                if let Some(code) = code {
+                    self.end_job(&name, code);
+                } else {
+                    let left = leave(dir, &registry, job);
+                    self.jobs.borrow_mut().live.push((name, left));
+                }
                 Ok("BGJOB_STATUS=STARTED".to_owned())
             };
             let ports = Ports {
@@ -479,7 +508,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             self.broken_off(n);
         }
 
-        fn agent_of(&self, session: u32, id: &str, says: Says) {
+        pub fn agent_of(&self, session: u32, id: &str, says: Says) {
             agent(&self.looped, id, &format!("session {session}"), None, says);
         }
 
@@ -933,29 +962,92 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     /// Acceptance 4: a limited run counts before its agents start, and stops.
     #[test]
     fn a_limited_run_checkpoints_its_count_and_ends_at_its_limit() {
-        let steps = [("a", ""), ("b", "")];
-        let host = Host::limited(ForgeKind::GitHub, &steps, Some("1")).begun();
-        // a is counted, and no agent of it starts before a checkpoint has that.
+        let steps = ["a", "b", "c", "d", "e"].map(|name| (name, ""));
+        let host = Host::limited(ForgeKind::GitHub, &steps, Some("2")).begun();
+        // Each is counted, and no agent of it starts before a checkpoint has that.
         assert_eq!(host.next(), "record checkpoint");
         assert_eq!(host.how("a"), [None]);
         verb(&["checkpoint", "--run", &host.dir()]).expect("checkpoint");
         assert_eq!(host.next(), "start a.1");
-        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
-        assert!(!host.step_dir("b").exists());
-        host.finish("a");
-        host.agent("id-a", "a own", Says::Ended);
-        host.hand_back_read("a");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        assert!(!host.step_dir("c").exists());
+        for step in ["a", "b"] {
+            host.finish(step);
+            host.agent(&format!("id-{step}"), &format!("{step} own"), Says::Ended);
+            host.hand_back_read(step);
+        }
         assert_eq!(host.next(), "end limit");
+        // The epic isn't whole, so its final review doesn't begin.
+        assert_eq!(host.jobs(), Vec::<String>::new());
     }
 
-    /// Acceptance 5: a phase that is done says so.
+    /// The review of the epic begins by itself once the last child is done.
     #[test]
-    fn a_finished_phase_ends_the_session() {
+    fn the_last_child_brings_the_final_review() {
         let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
         host.finish("a");
-        let lines = host.call(&[]);
-        assert_eq!(lines[0], "action end phase-done");
-        assert_eq!(lines[1], "why every step of the phase children is done");
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.jobs(), ["@cycle-1:epic-snapshot-1"]);
+        let words = host.jobs.borrow().started[0].1.clone();
+        assert_eq!(
+            words[2..],
+            ["epic-snapshot", "--run", &host.dir(), "--cycle", "1"]
+        );
+        let epic = host.looped.world.forge.state().issues[host.looped.epic].clone();
+        assert!(epic.body.contains("Phase: grand-review cycle 1 round 1"));
+    }
+
+    /// Nothing of a phase begins before the epic says that it is there.
+    #[test]
+    fn a_move_that_the_epic_did_not_hear_of_is_told_again() {
+        // The one before the move compares the children, and the other tells it.
+        for (fails, phase) in [
+            (vec![Some("the forge is down")], Phase::Children),
+            (vec![Some("the forge is down"), None], Phase::GrandReview),
+        ] {
+            let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+            host.finish("a");
+            let told = || {
+                let epic = host.looped.world.forge.state().issues[host.looped.epic].clone();
+                epic.body.contains("Phase: grand-review")
+            };
+            *host.no_checkpoints.borrow_mut() = fails;
+            assert_eq!(host.next(), "record checkpoint");
+            let now = progress::of_run(&host.run).expect("read").expect("one");
+            assert_eq!(now.position.phase, phase);
+            assert_eq!((host.jobs().len(), told()), (0, false));
+            // The next pass goes on.
+            assert_eq!(host.next(), "wait -");
+            assert_eq!((host.jobs().len(), told()), (1, true));
+        }
+    }
+
+    /// An open child that no step works holds the review until it has one.
+    #[test]
+    fn a_child_without_a_step_holds_the_review() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.finish("a");
+            let issue = format!("{}#9", names(kind).app);
+            host.looped.world.forge.add_issue(&issue, "b", "A leaf.\n");
+            let mut state = host.looped.world.forge.state();
+            state.issues.get_mut(&issue).expect("child").parent = Some(host.looped.epic.to_owned());
+            drop(state);
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge children");
+            assert!(lines[1].contains(&format!("nostep {issue}")), "{lines:?}");
+            assert_eq!(host.next(), "end operator");
+            assert_eq!(host.jobs(), Vec::<String>::new());
+            let next = crate::implement_epic_commands::steps::next(&host.run)
+                .expect("next")
+                .lines;
+            let held = next.iter().find(|it| it.starts_with("phase "));
+            assert!(
+                held.is_some_and(|it| it.ends_with("its steps differ")),
+                "{next:?}"
+            );
+        }
     }
 
     /// An epic of protocol 2 keeps the session it has.
@@ -973,6 +1065,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert_eq!(host.next(), "wait -");
             assert_eq!(host.next(), "wait -");
             let job = |number| format!("a:post-merge-{}-{number}", &sha[..12]);
+            // The final review waits for its result.
             assert_eq!(host.jobs(), [job(1)]);
             let words = host.jobs.borrow().started[0].1.clone();
             assert_eq!(words[2], "post-merge");
@@ -990,7 +1083,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let run = host.dir();
             let words = ["post-merge", "--run", &run, "--project", app];
             verb(&[&words[..], &["--commit", &sha]].concat()).expect("post-merge");
-            assert_eq!(host.next(), "end phase-done");
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.jobs()[2..], ["@cycle-1:epic-snapshot-1"]);
         }
     }
 

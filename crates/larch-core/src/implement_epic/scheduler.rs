@@ -424,19 +424,16 @@ pub fn pass(inputs: Inputs<'_>) -> Result<(Vec<String>, Held), String> {
             .as_ref()
             .and_then(|pacing| pacing.capped(step))
             .filter(|_| step.state == StepState::Todo);
-        let mut by_cap = None;
-        if let (Some(pacing), Some(project)) = (&pacing, paced)
-            && !pacing.may_start(name, project)
-        {
-            by_cap = Some(project).filter(|_| context.ready && !inputs.draining);
-            context.ready = false;
-        }
+        let full = |project: &&str| pacing.as_ref().is_some_and(|p| !p.may_start(name, project));
+        let by_line = paced.filter(full);
+        let stopped = by_line.filter(|_| context.ready && !inputs.draining);
+        context.ready &= by_line.is_none();
         let fresh = room.as_ref().is_some_and(|room| room.fresh(step));
         if let Some(room) = room.as_mut().filter(|room| fresh && !room.affords(step)) {
             room.held |= context.ready;
             continue;
         }
-        capped.extend(by_cap.map(|project| (project, step)));
+        capped.extend(stopped.map(|project| (project, step)));
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
             if let (Some(pacing), Some(project)) = (&mut pacing, paced) {
                 pacing.started(name, project);
@@ -452,14 +449,6 @@ pub fn pass(inputs: Inputs<'_>) -> Result<(Vec<String>, Held), String> {
             lines.push((index, line));
         } else {
             drain_held |= inputs.draining && drained(step, context);
-        }
-    }
-    // Without a free slot the line isn't what an agent's step waits for.
-    let mut held_back = Held::new();
-    for (project, step) in capped {
-        if slots > 0 || !holds_agent(step.kind) {
-            let steps = held_back.entry(project.to_owned()).or_default();
-            steps.push(step.name.clone());
         }
     }
     lines.sort_by_key(|&(index, _)| index);
@@ -480,7 +469,20 @@ pub fn pass(inputs: Inputs<'_>) -> Result<(Vec<String>, Held), String> {
     } else {
         verdict(inputs, &running, acted)
     });
-    Ok((lines, held_back))
+    Ok((lines, held_by_lines(&capped, slots)))
+}
+
+/// The steps `capped` by their project's line, by project. Without a free slot
+/// the line isn't what an agent's step waits for.
+fn held_by_lines(capped: &[(&str, &Step)], slots: usize) -> Held {
+    let mut held = Held::new();
+    for (project, step) in capped {
+        if slots > 0 || !holds_agent(step.kind) {
+            let steps = held.entry((*project).to_owned()).or_default();
+            steps.push(step.name.clone());
+        }
+    }
+    held
 }
 
 /// A step's place in protocol 2's pass, so that steps under way take the

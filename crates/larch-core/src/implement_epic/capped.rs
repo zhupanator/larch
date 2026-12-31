@@ -5,7 +5,10 @@
 //! the summary adds them up.
 
 use super::timeline::{Entry, parse_timeline};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// The steps each project's line holds back.
 pub type Held = BTreeMap<String, Vec<String>>;
@@ -83,11 +86,12 @@ pub fn reported(sessions: &[Vec<Entry>], whole: bool, summary: &str) -> String {
             continue;
         }
         let least = if whole { "" } else { "at least " };
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n\nThe line `Parallel: {project}` held ready steps back for {least}{} h {} min.",
             minutes / 60,
             minutes % 60
-        ));
+        );
     }
     text
 }
@@ -127,13 +131,14 @@ mod tests {
     #[test]
     fn the_summary_adds_the_sessions_up() {
         let session = |lines: &[(&str, &str, &str)]| {
-            let text: String = lines
+            let text = lines
                 .iter()
                 .map(|(label, time, text)| {
                     let line = line(&format!("2026-01-01T{time}:00Z"), "note", text);
                     format!("### {label}\n{line}\n")
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             parse_timeline(&text).0
         };
         let first = session(&[

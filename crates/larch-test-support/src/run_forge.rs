@@ -1539,6 +1539,7 @@ impl RunForge for FakeRunForge {
                 open: state.issues.get(blocker).is_some_and(|issue| issue.open),
             }));
         }
+        drop(state);
         boxed(Ok(links))
     }
 

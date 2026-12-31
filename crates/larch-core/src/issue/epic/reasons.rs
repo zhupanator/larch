@@ -46,22 +46,22 @@ pub fn explain_dependencies(
             |(_, title)| format!("leaf {index} ({title})"),
         )
     };
-    let mut blockers = vec![String::new(); parsed.items.len()];
+    let mut sections = vec![String::new(); parsed.items.len()];
     let mut rows = String::new();
     let mut silent = Vec::new();
     for line in split_text_lines(deps) {
         let mut cells = line.splitn(3, '\t');
-        let (Some(blocker), Some(blocked)) = (cells.next(), cells.next()) else {
+        let (Some(blocker), Some(leaf)) = (cells.next(), cells.next()) else {
             let _ = writeln!(rows, "{line}");
             continue;
         };
-        let _ = writeln!(rows, "{blocker}\t{blocked}");
+        let _ = writeln!(rows, "{blocker}\t{leaf}");
         let reason = cells.next().unwrap_or_default();
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         if !reason.chars().any(char::is_alphanumeric) {
-            silent.push(format!("{} on {}", named(blocked), named(blocker)));
-        } else if let (Some((_, title)), Some((item, _))) = (title(blocker), title(blocked)) {
-            let _ = writeln!(blockers[item], "- {title}: {reason}");
+            silent.push(format!("{} on {}", named(leaf), named(blocker)));
+        } else if let (Some((_, title)), Some((item, _))) = (title(blocker), title(leaf)) {
+            let _ = writeln!(sections[item], "- {title}: {reason}");
         }
     }
     if !silent.is_empty() {
@@ -75,19 +75,19 @@ pub fn explain_dependencies(
     }
     let sound =
         parsed.mode == InputMode::Generic && !parsed.items.iter().any(|item| item.malformed);
-    if !sound || blockers.iter().all(String::is_empty) {
+    if !sound || sections.iter().all(String::is_empty) {
         return Ok(ExplainedDraft {
             batch: batch.to_owned(),
             deps: rows,
         });
     }
     let mut batch = String::new();
-    for (item, blockers) in parsed.items.iter().zip(blockers) {
+    for (item, section) in parsed.items.iter().zip(sections) {
         let body = item.body.trim_matches(is_python_whitespace);
         let _ = writeln!(batch, "### {}\n\n{body}\n", item.title.trim());
         // A leaf with no body is refused, so it gets none here.
-        if !blockers.is_empty() && !body.is_empty() {
-            let _ = writeln!(batch, "## Blocked by\n\n{blockers}");
+        if !section.is_empty() && !body.is_empty() {
+            let _ = writeln!(batch, "## Blocked by\n\n{section}");
         }
     }
     Ok(ExplainedDraft { batch, deps: rows })

@@ -38,10 +38,8 @@ impl PlanShape {
         let mut chain: Vec<usize> = Vec::new();
         let mut candidates: Vec<usize> = (0..blockers.len()).collect();
         for layer in (1..=layers.len()).rev() {
-            let item = candidates
-                .into_iter()
-                .find(|item| layer_of[*item] == layer)?;
-            candidates = blockers[item].clone();
+            let item = *candidates.iter().find(|item| layer_of[**item] == layer)?;
+            candidates.clone_from(&blockers[item]);
             chain.push(item);
         }
         chain.reverse();

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt::{self, Write as _},
     str::FromStr,
 };
 
@@ -92,6 +92,12 @@ impl Repair {
 
     #[must_use]
     pub fn text(&self) -> &str {
+        match self {
+            Self::Agreed { text } | Self::ByDriver { text } | Self::Open { why: text } => text,
+        }
+    }
+
+    const fn text_mut(&mut self) -> &mut String {
         match self {
             Self::Agreed { text } | Self::ByDriver { text } | Self::Open { why: text } => text,
         }
@@ -259,6 +265,54 @@ impl Finding {
     #[must_use]
     pub fn known_as(&self) -> &ItemId {
         self.first.as_ref().unwrap_or(&self.defect)
+    }
+
+    /// Go on under the conditions and the repairs of `failed`: the same defect, each
+    /// time that its repair failed. What was settled anew adds only cases and
+    /// evidence.
+    pub fn go_on_as(&mut self, failed: &[&Self]) {
+        self.severity = failed
+            .iter()
+            .fold(self.severity, |it, one| it.max(one.severity));
+        self.private |= failed.iter().any(|it| it.private);
+        let mut all = failed.iter().filter_map(|it| it.told.as_deref());
+        let (Some(new), Some(first)) = (&mut self.told, all.next()) else {
+            return;
+        };
+        let mut told = first.clone();
+        for one in all {
+            for (own, other) in [
+                (&mut told.due.failure, one.due.failure.as_str()),
+                (&mut told.due.required, one.due.required.as_str()),
+                (&mut told.due.proof, one.due.proof.as_str()),
+                (told.repair.text_mut(), one.repair.text()),
+            ] {
+                if !own.contains(other) {
+                    let _ = write!(own, "\n\n{other}");
+                }
+            }
+            told.due.adds(&one.due);
+        }
+        told.due.adds(&new.due);
+        told.due.cause = new.due.cause.clone();
+        told.due.severity = self.severity;
+        **new = told;
+    }
+
+    /// Whether it is the defect of `was`, and still asks for all that `was` did.
+    pub(super) fn goes_on_as(&self, was: &Self) -> bool {
+        let asks = |it: &Self| {
+            let due = it.told.as_ref().map(|it| &it.due);
+            due.map(|it| [&it.failure, &it.required, &it.proof].map(Clone::clone))
+        };
+        self.known_as() == was.known_as()
+            && match (asks(self), asks(was)) {
+                (Some(own), Some(was)) => {
+                    let mut all = own.iter().zip(&was);
+                    all.all(|(own, was)| own.contains(was))
+                }
+                (own, was) => own == was,
+            }
     }
 
     fn check(&self, number: u32) -> Result<(), String> {

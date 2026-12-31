@@ -5346,6 +5346,9 @@ pub fn answer(given: Vec<OsString>) -> ExitCode {
         Ok(arguments) => arguments,
         Err(why) => {
             eprintln!("refused {why}");
+            for line in implement_epic_commands::call_forms::beside() {
+                eprintln!("{line}");
+            }
             return ExitCode::FAILURE;
         }
     };
@@ -5359,8 +5362,18 @@ pub fn answer(given: Vec<OsString>) -> ExitCode {
                 eprintln!("{refusal}");
                 return ExitCode::FAILURE;
             }
-            // What `error.exit()` does, but for the end of the process.
-            let _ = error.print();
+            let own = arguments
+                .get(1)
+                .is_some_and(|domain| domain == "implement-epic");
+            let lines = own.then(|| implement_epic_commands::call_forms::refusal(&error));
+            if let Some(lines) = lines.flatten() {
+                for line in lines {
+                    eprintln!("{line}");
+                }
+            } else {
+                // What `error.exit()` does, but for the end of the process.
+                let _ = error.print();
+            }
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };

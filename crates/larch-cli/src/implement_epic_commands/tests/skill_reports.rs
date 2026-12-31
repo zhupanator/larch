@@ -33,6 +33,7 @@ mod skill_reports_tests {
             answered: None,
             relayed: None,
             file: None,
+            project: None,
         }
     }
 
@@ -627,6 +628,18 @@ mod skill_reports_tests {
                 .expect("timeline comment");
             assert_eq!(SkillSteps::parse(&again), Ok(Some(tables)));
         }
+    }
+
+    /// #9558: only protocol 3 keeps where a project stood.
+    #[test]
+    fn protocol_two_records_no_projects_start() {
+        let world = skill_world(ForgeKind::GitHub, 2);
+        let args = ReportsArgs {
+            project: Some("o/lib".to_owned()),
+            ..args(&world.run.step_dir("k").expect("directory"))
+        };
+        let why = run(&args, &|_| {}).expect_err("refused");
+        assert!(why.contains("--project is protocol 3's"), "{why}");
     }
 
     #[test]

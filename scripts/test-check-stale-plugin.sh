@@ -47,8 +47,8 @@ make_plugin_json() {
 
 make_larch_clone() {
     local root=$1
-    mkdir -p "$root/skills/implement"
-    touch "$root/skills/implement/SKILL.md"
+    mkdir -p "$root/crates/larch-core"
+    touch "$root/crates/larch-core/Cargo.toml"
     mkdir -p "$root/.claude-plugin"
 }
 
@@ -90,12 +90,12 @@ run_check "$dir2/installed/plugin.json" "$dir2/wt"
 assert_rc "$RC" 0 "case2: exits 0 when versions match"
 assert_kv "STALE_PLUGIN_CHECK" "versions-match" "$OUT" "case2: check=versions-match"
 
-# --- Case 3: not a dev clone (no skills/implement/SKILL.md) → not-a-dev-clone ---
+# --- Case 3: not a dev clone (no crates/larch-core/Cargo.toml) → not-a-dev-clone ---
 dir3="$SANDBOX/case3"
 mkdir -p "$dir3/installed" "$dir3/wt/.claude-plugin"
 make_plugin_json "$dir3/installed" "29.8.33"
 make_plugin_json "$dir3/wt/.claude-plugin" "29.8.39"
-# No skills/implement/SKILL.md in wt
+# No crates/larch-core/Cargo.toml in wt
 run_check "$dir3/installed/plugin.json" "$dir3/wt"
 assert_rc "$RC" 0 "case3: exits 0 when not dev clone"
 assert_kv "STALE_PLUGIN_CHECK" "not-a-dev-clone" "$OUT" "case3: check=not-a-dev-clone"

@@ -125,7 +125,8 @@ fn never_asked(dir: &Path, whole: &[PathBuf]) -> Result<Vec<WaitingRow>, String>
     if epic.is_empty() {
         return Ok(Vec::new());
     }
-    let published = blocks::read_state(&epic)?.map_or_default(|state| state.waiting);
+    let published =
+        blocks::read_state(&epic, &super::bindings::runs())?.map_or_default(|state| state.waiting);
     let mut rows = listed(run)?;
     rows.retain(|row| {
         held.iter()

@@ -290,7 +290,7 @@ impl Run {
         }
         let epic = self.dir.join("epic.md");
         let body = read_optional(&epic)?.unwrap_or_default();
-        let saved = blocks::read_state(&body)?;
+        let saved = blocks::read_state(&body, &super::bindings::runs())?;
         let allowance = Allowance { limit, counted };
         self.check_saved(&allowance, &body)
             .map_err(|why| format!("{}: {why}", epic.display()))?;

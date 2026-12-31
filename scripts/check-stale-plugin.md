@@ -8,9 +8,9 @@ Detects whether the installed larch plugin cache is behind the working-tree vers
 
 ## Dev-clone detection
 
-A larch dev clone is identified by the presence of `skills/implement/SKILL.md` in the working-tree root. This marker is unique to the larch source tree and is not present in user repos that merely have larch installed as a plugin.
+A larch dev clone is identified by the presence of `crates/larch-core/Cargo.toml` in the working-tree root. This marker is unique to the larch source tree and is not present in user repos that merely have larch installed as a plugin.
 
-Implementation source: `scripts/check-stale-plugin.sh` keeps the dev-clone marker predicate inline: the working tree must contain `skills/implement/SKILL.md`.
+Implementation source: `scripts/check-stale-plugin.sh` keeps the dev-clone marker predicate inline: the working tree must contain `crates/larch-core/Cargo.toml`.
 
 ## Output keys
 

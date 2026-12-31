@@ -46,11 +46,60 @@ mod protocol_tests {
         for (name, question) in brought_by_two {
             assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
         }
+        let brought_by_three: [(&str, Question); 2] = [
+            ("keeps_phases", keeps_phases),
+            ("needs_first_checkpoint", needs_first_checkpoint),
+        ];
+        for (name, question) in brought_by_three {
+            assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");
+        }
         assert_eq!([1, 2, 3].map(runs), [false, true, false]);
         assert_eq!([2, 3].map(briefs), ["v2", "v2"]);
         let source = include_str!("../protocol.rs");
         let asked = source.matches("pub const fn ").count();
-        assert_eq!(asked, brought_by_two.len() + 2, "a question without a test");
+        assert_eq!(
+            asked,
+            brought_by_two.len() + brought_by_three.len() + 2,
+            "a question without a test"
+        );
+    }
+
+    #[test]
+    fn an_epic_goes_on_only_in_a_larch_that_runs_its_protocol() {
+        let runs = |newest| Runs {
+            newest,
+            version: "1.2.3".to_owned(),
+        };
+        assert_eq!(ACTIVE, 2);
+        for (newest, protocol) in [(2, 2), (3, 2), (3, 3)] {
+            assert_eq!(runs(newest).check("it", protocol), Ok(()));
+        }
+        // One refusal, whichever protocol it is of.
+        for (newest, protocol, more) in [(3, 1, "larch 61.4.0 is the last"), (3, 4, ""), (2, 3, "")]
+        {
+            let refused = runs(newest).check("it", protocol).expect_err("refused");
+            let own = ["protocol 2 alone", "protocols 2 to 3"][usize::from(newest == 3)];
+            let start = format!(
+                "it is of protocol {protocol}, and this larch, 1.2.3, runs {own}: nothing was changed. Go on with it in a larch that runs protocol {protocol}"
+            );
+            assert!(refused.starts_with(&start), "{refused}");
+            assert!(refused.contains(more), "{refused}");
+        }
+        let agreed = |records: &[(&str, Option<u8>)]| runs(3).agreed(records);
+        assert_eq!(agreed(&[("a", None), ("b", None)]), Ok(None));
+        assert_eq!(
+            agreed(&[("a", None), ("b", Some(2)), ("c", Some(2))]),
+            Ok(Some(2))
+        );
+        let two = agreed(&[("a", Some(2)), ("b", None), ("c", Some(3))]).expect_err("two");
+        for part in [
+            "a is of protocol 2",
+            "c of protocol 3",
+            "1.2.3",
+            "put it back",
+        ] {
+            assert!(two.contains(part), "{two}");
+        }
     }
 
     fn step(name: &str, state: StepState, blocked_by: &str, merge_after: &str) -> Step {

@@ -6,17 +6,26 @@ pub(in crate::implement_epic_commands::tests) mod refusals_tests {
     use crate::implement_epic_commands::{
         AgentIdArgs, addressing,
         binding::Pace,
+        call_forms::{beside, hide_values},
         granting::{end_all_from, give_from},
+        handles,
         origins::{record_report, record_word},
         refusal,
     };
-    use larch_core::implement_epic::forge::ForgeKind;
+    use larch_core::implement_epic::{blocks::write_block, forge::ForgeKind, rules::insert_entry};
+    use std::ffi::OsString;
+
+    /// `error` is told with `refused` once.
+    pub(in crate::implement_epic_commands::tests) fn once(error: &str) {
+        let told = refusal(error);
+        assert_eq!(told.matches("refused").count(), 1, "{told}");
+    }
 
     /// `error` is told as `verb`'s own refusal, with `refused` once.
     pub(in crate::implement_epic_commands::tests) fn told_once(verb: &str, error: &str) {
         let told = refusal(error);
         assert!(told.starts_with(&format!("refused {verb}: ")), "{told}");
-        assert_eq!(told.matches("refused").count(), 1, "{told}");
+        once(error);
     }
 
     #[test]
@@ -48,17 +57,50 @@ pub(in crate::implement_epic_commands::tests) mod refusals_tests {
         told_once("agent-id", &error);
     }
 
+    /// The call's words kept as `main` keeps them, and the line made as
+    /// `run` makes it: one word is told as given, several can be anybody's
+    /// text.
     #[test]
-    fn loop_report_shows_the_agent_it_was_given() {
+    fn loop_report_tells_the_agent_it_was_given() {
         let looped = Loop::new(ForgeKind::GitHub);
         looped.start();
-        let given = "Epic 7 resumption";
-        let error = record_report(&looped.dir(), given, "Done.", looped.root(), &Pace::fake(0))
-            .expect_err("a name");
-        assert_eq!(
-            refusal(&error),
-            "refused loop-report: `Epic 7 resumption` is no agent id: take it from the notice of the agent's end, or from `agent-id`; nothing recorded"
-        );
+        for (given, told) in [("bad:id", "bad:id"), ("Epic 7 resumption", "<agent>")] {
+            let words = ["loop-report", "--agent", given, "--report", "Done."];
+            handles::expand(words.map(OsString::from).to_vec()).expect("no handle");
+            let error = record_report(&looped.dir(), given, "Done.", looped.root(), &Pace::fake(0))
+                .expect_err("no id");
+            assert_eq!(
+                refusal(&hide_values(&error)),
+                format!(
+                    "refused loop-report: `{told}` is no agent id: take it from the notice of the agent's end, or from `agent-id`; nothing recorded"
+                )
+            );
+        }
         assert!(!looped.dir().join("reports.tsv").exists());
+    }
+
+    /// A call that its verb refuses and that fits no form is told both, with
+    /// `refused` once.
+    #[test]
+    fn the_forms_beside_a_refusal_say_it_no_second_time() {
+        let words = "brief --run r --work q1 --step s1 --role review --template f";
+        let words = words.split(' ').map(OsString::from).collect();
+        handles::expand(words).expect("no handle");
+        let beside = beside();
+        assert_eq!(beside[0], "brief: not in this call: --step");
+        assert!(!beside.concat().contains("refused"), "{beside:?}");
+    }
+
+    #[test]
+    fn a_malformed_description_says_refused_once() {
+        let marker = "<!-- larch:epic-proposal:start -->";
+        for refused in [
+            write_block(marker, "state", Some("S")),
+            insert_entry("Goal.\n", &[marker.to_owned()]),
+        ] {
+            let error = refused.expect_err("malformed");
+            assert!(error.contains("can't be written"), "{error}");
+            once(&error);
+        }
     }
 }

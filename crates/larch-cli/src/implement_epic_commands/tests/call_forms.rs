@@ -286,10 +286,7 @@ mod call_forms_tests {
                 "check-worker --file f --counts 1,0 --fixed 1",
                 "refused check-worker: missing: --kind, not in this call: --fixed; or missing: --kind, --run, --step, --findings, --disputed, --later, not in this call: --counts",
             ),
-            (
-                "step --run r already-done s1",
-                "refused step: missing: <PR-or-why>",
-            ),
+            ("step --run r already-done s1", "step: missing: <PR-or-why>"),
             (
                 "start-run --scratch s --epic e --session 1 --loop d",
                 "refused start-run: missing: --protocol, --session-id",
@@ -406,7 +403,7 @@ mod call_forms_tests {
         assert_eq!(
             beside(),
             [
-                "refused log: missing: --phase, --text",
+                "log: missing: --phase, --text",
                 "form: implement-epic log --handle <handle> --phase <phase> --text <text>",
             ]
         );

@@ -3,6 +3,7 @@
 //! fake forges; and protocol 1 refusing them as before.
 #[cfg(test)]
 mod tables_v2_tests {
+    use super::super::refusals::refusals_tests::once;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         DraftArgs, FoundArgs, Outcome, SetArgs, WaitingAddArgs, checkpoint::check_waiting, steps,
@@ -283,6 +284,7 @@ mod tables_v2_tests {
             ] {
                 let why = set(&world, "s1", &format!("note={private}")).expect_err("private");
                 assert_eq!(why, steps::NOTE_NEEDS_PUBLIC_WORDING);
+                once(&why);
             }
             assert_eq!(world.run.read("state.tsv"), table);
             assert_eq!(world.forge.state().issues[names(kind).epic].body, epic);

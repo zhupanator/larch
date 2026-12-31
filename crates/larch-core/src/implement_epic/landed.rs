@@ -824,6 +824,20 @@ impl Landed {
         }
     }
 
+    /// Call the branch `from` of `project` `to` in each table.
+    pub fn rename_branch(&mut self, project: &str, from: &str, to: &str) {
+        let targets = self.targets.iter_mut();
+        let landings = self.landings.iter_mut();
+        let later = self.later.iter_mut();
+        let branches = targets
+            .map(|it| (it.project.clone(), &mut it.branch))
+            .chain(landings.map(|it| (it.project().to_owned(), &mut it.branch)))
+            .chain(later.map(|it| (it.project.clone(), &mut it.branch)));
+        for (_, branch) in branches.filter(|(of, branch)| of == project && *branch == from) {
+            to.clone_into(branch);
+        }
+    }
+
     /// Take over from `other`, the record of an earlier run of the same epic,
     /// the rows that this one lacks: a run can end before it is kept. Where it
     /// brings a landing it looked at the branch last, so what came later there

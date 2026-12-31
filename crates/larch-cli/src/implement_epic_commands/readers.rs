@@ -107,8 +107,17 @@ impl<'a> Readers<'a> {
         let mut closed = self
             .closed(state.waiting.iter().map(|row| &row.reference))
             .await;
-        let landings = state.landed.iter().flat_map(|landed| &landed.landings);
-        closed.extend(self.closed(landings.map(|landing| &landing.pr)).await);
+        if let Some(landed) = &state.landed {
+            let landings = landed.landings.iter();
+            closed.extend(self.closed(landings.map(|landing| &landing.pr)).await);
+            // A step can start in a project before it has a PR there.
+            let targets = landed.targets.iter().map(|it| &it.project);
+            for project in targets.chain(landed.later.iter().map(|it| &it.project)) {
+                if !self.read_all(&BTreeSet::from([project.clone()])).await {
+                    closed.insert(project.clone());
+                }
+            }
+        }
         let mut steps = Vec::new();
         for step in &state.table.steps {
             let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
@@ -256,9 +265,6 @@ pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
 pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
     let own = |root: &Path| {
         let shown = blocks_of(body).ok()?;
-        if !shown.contains(withheld_words::HELD) {
-            return None;
-        }
         let entries = fs::read_dir(root).ok()?.flatten();
         let whole = entries
             .filter_map(|entry| published(&Run { dir: entry.path() }))
@@ -286,6 +292,8 @@ pub(super) fn missing_line(state: Option<&DurableState>, continuation: bool) -> 
         named.extend(notes.map(|step| format!("the note of {}", step.name)));
         let rows = state.waiting.iter().filter(|row| has(&row.why));
         named.extend(rows.map(|row| format!("why {} waits", row.reference)));
+        let branches = state.landed.iter().flat_map(withheld_words::branches);
+        named.extend(branches.map(|(project, _)| format!("a branch of {project}")));
     }
     if continuation {
         named.push("the continuation".to_owned());

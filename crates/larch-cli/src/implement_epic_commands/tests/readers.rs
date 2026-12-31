@@ -11,6 +11,7 @@ mod readers_tests {
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
+        landed::{How, Landed, Landing, Paths, Sure, Target},
         table::{StateTable, Step, StepKind, WaitingKind, WaitingRow},
         withheld_words::marks_in,
     };
@@ -391,6 +392,7 @@ mod readers_tests {
             state.settings.get_mut(app).expect("app").public_files = true;
             drop(state);
             let decision = format!("{}#9", names(kind).lib);
+            let open = format!("{app}#3");
             let row = |kind, reference: &str, holds: &[&str]| WaitingRow {
                 kind,
                 reference: reference.to_owned(),
@@ -402,6 +404,8 @@ mod readers_tests {
                 row(WaitingKind::Person, "s1", &["s2"]),
                 row(WaitingKind::Decision, &decision, &["s2"]),
                 row(WaitingKind::Question, "q2", &["s2", "s1"]),
+                // Its line in the log of the first step isn't written yet.
+                row(WaitingKind::Decision, &open, &["s2", "s1"]),
             ])
             .expect("rows");
             let time = "- 2026-12-14T10:04:00Z";
@@ -410,7 +414,8 @@ mod readers_tests {
                 format!(
                     "{time} note: open log\n{time} escalate: held for s1: hush\n\
                      {time} escalate: held for {decision}: hush\n{time} ask: q2 holds s2,s1: hush\n\
-                     {time} answer: q2 holds s2,s1: hush\n"
+                     {time} answer: q2 holds s2,s1: hush\n{time} note: q2 withdrawn: hush\n\
+                     {time} escalate: held for {open}: hush\n"
                 ),
             )
             .expect("log");
@@ -422,6 +427,72 @@ mod readers_tests {
                 shown.contains("ask: q2 holds s2,s1: words withheld"),
                 "{shown}"
             );
+        }
+    }
+
+    /// The branches of a project that not everyone can read, also where a step
+    /// only starts there, and their names again from the forge.
+    #[test]
+    fn a_withheld_branch_gets_its_name_from_the_forge() {
+        for kind in KINDS {
+            let world = world(kind, 3, Some(true));
+            let run = first(&world);
+            let app = names(kind).app;
+            let far = format!("{}-far", names(kind).lib);
+            let pr = format!("{far}{}7", names(kind).change);
+            world.forge.add_project(&far);
+            world.forge.add_change(&pr, "feature", &"b".repeat(40));
+            let mut state = world.forge.state();
+            state.settings.get_mut(app).expect("app").public_files = true;
+            let settings = state.settings.get_mut(&far).expect("far");
+            settings.public_files = false;
+            "hush-main".clone_into(&mut settings.default_branch);
+            "hush-next".clone_into(&mut state.changes.get_mut(&pr).expect("pr").base);
+            drop(state);
+            let target = |project: &str, branch: &str| Target {
+                project: project.to_owned(),
+                branch: branch.to_owned(),
+                start: "a".repeat(40),
+                by: "step s1".to_owned(),
+                seen: "a".repeat(40),
+            };
+            let mut landed = Landed {
+                targets: vec![target(&far, "hush-main"), target(app, "open-branch")],
+                ..Landed::default()
+            };
+            run.write("landed", &landed.render()).expect("landed");
+            write(&world, &run);
+            assert!(!epic(&world).contains("hush-main"), "{}", epic(&world));
+            landed.targets.push(target(&far, "hush-next"));
+            landed.landings.push(Landing {
+                pr,
+                step: "s1".to_owned(),
+                branch: "hush-next".to_owned(),
+                how: How::Unseen,
+                reviewed: None,
+                head: None,
+                before: None,
+                last: None,
+                sure: Sure::Unknown("unread".to_owned()),
+                within: None,
+                identity: None,
+                undo: None,
+                paths: Paths::default(),
+                text: None,
+                left: Vec::new(),
+            });
+            run.write("landed", &landed.render()).expect("landed");
+            write(&world, &run);
+            let shown = epic(&world);
+            for branch in ["hush-main", "hush-next"] {
+                assert!(!shown.contains(branch), "{shown}");
+            }
+            assert!(shown.contains("open-branch"), "{shown}");
+            let (away, said) = start(&world, "away", 2, 3);
+            assert!(!said.iter().any(|line| line.contains("a branch of")));
+            let kept = Landed::parse(&away.read("landed")).expect("landed");
+            assert_eq!(kept.targets, landed.targets, "{said:?}");
+            assert_eq!(kept.landings[0].branch, "hush-next");
         }
     }
 }

@@ -152,7 +152,7 @@ fn start_run_with(
         let body = parts::unfold(forge, &epic, &view.body).await?;
         // What this session reads; what it may write over is judged as it is.
         let read = readers::whole(Some(&args.scratch.join("implement-epic")), &body);
-        let loaded = blocks::read_state(&read, &super::bindings::runs())?;
+        let mut loaded = blocks::read_state(&read, &super::bindings::runs())?;
         progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
         let slug = run_slug(&epic);
@@ -189,6 +189,9 @@ fn start_run_with(
         revision::bind(&run, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
         let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
+        if let Some(landed) = loaded.as_mut().and_then(|state| state.landed.as_mut()) {
+            super::landed::name_branches(forge, landed).await;
+        }
         super::landed::begin(&run, loaded.as_ref(), earlier)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
@@ -955,8 +958,13 @@ async fn timeline(readers: &mut Readers<'_>, run: &Run, hidden: &Hidden) -> Resu
         return Ok(Err(fault));
     }
     let table = run.table()?;
-    // What holds a hidden step too, or is an item that not everyone can read.
-    let mut held = BTreeSet::new();
+    // What holds a hidden step too, or is an item that not everyone can read:
+    // by the waiting list, and by the logs, which have what it no longer lists.
+    let rows = run.waiting()?.into_iter();
+    let mut held: BTreeSet<String> = rows
+        .filter(|row| hidden.asks(&row.reference, &row.holds))
+        .map(|row| row.reference)
+        .collect();
     for (label, log) in &logs.parts {
         let refs = withheld_words::held_refs(log);
         held.extend(readers.closed(&refs).await);
@@ -1603,6 +1611,8 @@ async fn write_tries(
         // of the text the forge keeps.
         let composed = blocks::public_body(&composed)?;
         let plan = parts::plan_fold(&composed, forge.kind())?;
+        // Kept before anything of it is on the epic: a part holds state too.
+        readers::publishing(run, &unfolded, &composed, &whole)?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         let written = |body: String| Written {
@@ -1611,7 +1621,6 @@ async fn write_tries(
         };
         publishing(run, &settles, [&body, &composed])?;
         revision::writing(run, &composed)?;
-        readers::publishing(run, &unfolded, &composed, &whole)?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));

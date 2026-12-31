@@ -32,8 +32,6 @@ use std::{collections::BTreeSet, fmt::Write as _};
 
 /// What stands for free words where no session reads them back.
 pub const WITHHELD: &str = "words withheld";
-/// What each mark and each stand-in for a branch has in it.
-pub const HELD: &str = "withheld";
 /// The plan's What of such a step.
 pub const WHAT: &str = "withheld: not everyone who reads this epic can read the step's project";
 /// The characters of an id.
@@ -327,7 +325,7 @@ fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
     let withhold = |project: &str, branch: &mut String| {
         let plain = PLAIN_BRANCHES.contains(&branch.as_str())
             || matches!(branch.as_str(), "" | "-")
-            || branch.strip_prefix(BRANCH).is_some_and(is_id);
+            || is_branch(branch);
         if hidden.closed.contains(project) && !plain {
             *branch = format!("{BRANCH}{}", marks.id(branch));
         }
@@ -352,6 +350,24 @@ fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
 /// How the name begins that stands for a withheld branch.
 const BRANCH: &str = "withheld-";
 
+fn is_branch(name: &str) -> bool {
+    name.strip_prefix(BRANCH).is_some_and(is_id)
+}
+
+/// The project and the name of each branch whose own name `landed` lacks.
+#[must_use]
+pub fn branches(landed: &Landed) -> BTreeSet<(String, String)> {
+    let targets = landed.targets.iter().map(|it| (&*it.project, &it.branch));
+    let landings = landed.landings.iter().map(|it| (it.project(), &it.branch));
+    let later = landed.later.iter().map(|it| (&*it.project, &it.branch));
+    targets
+        .chain(landings)
+        .chain(later)
+        .filter(|(_, branch)| is_branch(branch))
+        .map(|(project, branch)| (project.to_owned(), branch.clone()))
+        .collect()
+}
+
 /// The steps, issues and PRs that the `held for <ref>` lines of `log` name.
 #[must_use]
 pub fn held_refs(log: &str) -> BTreeSet<String> {
@@ -362,10 +378,12 @@ pub fn held_refs(log: &str) -> BTreeSet<String> {
 }
 
 /// The log of a step whose words are shown. What it tells of a question or a
-/// hold that is also of a hidden step, or of one of `held`, is withheld.
+/// hold that is also of a hidden step, or of one of `held`, is withheld, and
+/// so is why such a question was taken back.
 #[must_use]
 pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String {
-    let withheld = |line: &str| {
+    let mut asked = BTreeSet::new();
+    let mut withheld = |line: &str| {
         let rest = line.strip_prefix("- ")?.split_once(' ')?.1;
         let (phase, said) = rest.split_once(": ")?;
         Some(match phase {
@@ -378,7 +396,15 @@ pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String 
                     .split(',')
                     .map(|step| step.trim().to_owned())
                     .collect();
-                hidden.asks(reference, &steps)
+                let is_hidden = hidden.asks(reference, &steps) || held.contains(reference);
+                if is_hidden {
+                    asked.insert(reference.to_owned());
+                }
+                is_hidden
+            }
+            "note" => {
+                let (reference, _) = said.split_once(" withdrawn: ")?;
+                asked.contains(reference) || held.contains(reference)
             }
             "escalate" => {
                 let (reference, _) = said.strip_prefix("held for ")?.split_once(": ")?;
@@ -938,6 +964,7 @@ mod tests {
                 "escalate: held for o/lib#9: secret",
                 "escalate: held for o/lib#9: words withheld",
             ),
+            ("note: q3 withdrawn: open", "note: q3 withdrawn: open"),
             (
                 "escalate: held for o/app#9: open",
                 "escalate: held for o/app#9: open",
@@ -948,6 +975,10 @@ mod tests {
                 format!("{time} {public}\n")
             );
         }
+        let ended =
+            |said: &str| format!("{time} answer: q2 holds s3,s1: {said}\n{time} note: {said}\n");
+        let own = ended("secret").replace("note: ", "note: q2 withdrawn: ");
+        assert_eq!(shown_log(&own, &hidden(), &held), ended(WITHHELD));
     }
 
     #[test]

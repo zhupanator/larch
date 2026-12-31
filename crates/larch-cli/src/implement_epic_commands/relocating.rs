@@ -20,7 +20,9 @@ use super::{
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     lifting, locks,
     migrating::write_body,
-    moving, posting, readers, real_path, recording, recovering, unfinished, write_atomic,
+    moving, posting, readers, real_path, recording, recovering,
+    round_files::write_durable,
+    unfinished, write_atomic,
 };
 use larch_adapters::{
     GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
@@ -390,7 +392,12 @@ impl Change {
         if now != text {
             self.lines.push(format!("file\t{}", path.display()));
             if self.write {
-                write_atomic(path, &now)?;
+                match path.parent().filter(|_| path.ends_with(readers::PUBLISHED)) {
+                    Some(dir) => {
+                        write_durable(dir, readers::PUBLISHED, now.as_bytes(), None)?;
+                    }
+                    None => write_atomic(path, &now)?,
+                }
                 wrote()?;
             }
         }

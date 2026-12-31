@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
     lift_carry::CarryGit as _,
     protocol,
     table::{StateTable, Step, StepKind, project_of},
+    withheld_words,
 };
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -68,6 +69,25 @@ pub(super) fn begin(
         }
     }
     run.write(LANDED, &landed.render())
+}
+
+/// Give the withheld branches of `landed` their names again, as the forge has
+/// them: a landing's is the one that its PR merged into, and one that nothing
+/// landed on is where a step starts, the project's default branch. One that
+/// can't be read now stays withheld.
+pub(super) async fn name_branches(forge: &dyn RunForge, landed: &mut Landed) {
+    for (project, withheld) in withheld_words::branches(landed) {
+        let mut own = landed.landings.iter();
+        let pr = own.find(|it| it.project() == project && it.branch == withheld);
+        let name = if let Some(landing) = pr {
+            (forge.read_change(&landing.pr).await).map(|change| change.base)
+        } else {
+            (forge.settings(&project).await).map(|settings| settings.default_branch)
+        };
+        if let Ok(name) = name {
+            landed.rename_branch(&project, &withheld, &name);
+        }
+    }
 }
 
 /// What the run's epic landed: `None` under protocol 2.

@@ -16,6 +16,7 @@ use crate::implement_epic::{
     rounds,
 };
 use crate::{
+    redact_issue_text_outbound,
     review_engine::{claims, subject::ClaimRef},
     triage_text_is_security_sensitive,
 };
@@ -480,17 +481,22 @@ pub fn to_file(
         issues.push(one);
     }
     issues.sort_by(|a, b| a[0].claims[0].cmp(&b[0].claims[0]));
-    Ok((issues.iter())
-        .filter_map(|issue| filing(inventory, issue))
-        .collect())
+    (issues.iter())
+        .filter_map(|issue| filing(inventory, issue).transpose())
+        .collect()
 }
 
 /// The one issue of `groups`.
-fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Filing> {
+fn filing(
+    inventory: &claims::Inventory,
+    groups: &[&claims::Group],
+) -> Result<Option<Filing>, String> {
     let ids = groups.iter().flat_map(|group| &group.claims);
     let all: Vec<&claims::Claim> = ids.filter_map(|id| inventory.claim(id)).collect();
-    let first = all.first()?;
-    let lines: Vec<String> = (groups.iter())
+    let Some(first) = all.first() else {
+        return Ok(None);
+    };
+    let mut lines: Vec<String> = (groups.iter())
         .filter_map(|group| match &group.outcome {
             claims::Outcome::Decided { decision, fact } => {
                 let (decision, reason) = decision.words();
@@ -518,19 +524,20 @@ fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Fi
     let private = triage_text_is_security_sensitive(&whole)
         || ATTACKS.iter().any(|word| lowered.contains(word))
         || (all.iter().flat_map(|claim| &claim.from)).any(|from| from.finder.as_str() == SECURITY);
-    let size: usize = texts.iter().map(String::len).sum();
-    if size > TEXTS {
-        let most = TEXTS / texts.len();
-        for text in texts.iter_mut().filter(|text| text.len() > most) {
-            text.truncate(text.floor_char_boundary(most));
-            text.push_str("\n\n(Cut here. The review's own record has the whole text.)");
-        }
+    // Redacted whole first: a cut could leave a piece of a secret that no
+    // pattern knows.
+    for text in texts.iter_mut().chain(&mut lines) {
+        *text = redact_issue_text_outbound(text).map_err(|error| error.to_string())?;
+    }
+    if fit(texts.iter_mut().chain(&mut lines).collect()) {
+        let note = "The reports are cut to fit an issue, where `…` stands at their end. The review's own record has them whole.";
+        texts.insert(0, note.to_owned());
     }
     if groups.len() > 1 {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
         texts.insert(0, note.to_owned());
     }
-    Some(Filing {
+    Ok(Some(Filing {
         older: Older {
             round: u32::from(inventory.place.round),
             claim: Claim {
@@ -542,12 +549,31 @@ fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Fi
             line: lines.join("\n"),
         },
         private,
-    })
+    }))
 }
 
-/// The most bytes of the reports in one issue, so that it fits both forges with
-/// all that stands around them.
-const TEXTS: usize = 45_000;
+/// The most bytes of the reports and the judge's lines in one issue, with what
+/// separates them. The rest of its text has room beside them on both forges.
+const TEXTS: usize = 60_000;
+/// The most bytes around one of them: its end, its marks of code and the lines
+/// between.
+const AROUND: usize = 8;
+
+/// Cut the longest of `parts` so that all fit one issue. Whether any was cut.
+fn fit(parts: Vec<&mut String>) -> bool {
+    let size: usize = parts.iter().map(|part| part.len() + AROUND).sum();
+    if size <= TEXTS {
+        return false;
+    }
+    let most = (TEXTS / parts.len()).saturating_sub(AROUND);
+    for part in parts {
+        if part.len() > most {
+            part.truncate(part.floor_char_boundary(most));
+            part.push('…');
+        }
+    }
+    true
+}
 
 /// What a report of a security matter says. One too many keeps an ordinary
 /// report in the review's record, and one too few publishes a hole.

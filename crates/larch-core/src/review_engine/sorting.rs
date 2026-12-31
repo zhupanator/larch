@@ -616,12 +616,7 @@ impl Judged {
             self.groups = rest;
             // The holder goes first where the outcomes are alike.
             set.sort_by_key(|(_, group)| {
-                let rank = match (&group.outcome, group.outcome.route()) {
-                    (Outcome::Unfiltered, _) => 1,
-                    (_, Route::Keep) => 0,
-                    _ => 2,
-                };
-                (rank, group.claims[0].as_str() != holder)
+                (group.outcome.rank(), group.claims[0].as_str() != holder)
             });
             let mut set = set.into_iter();
             let Some((part, mut lead)) = set.next() else {

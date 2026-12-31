@@ -444,25 +444,57 @@ mod review_engine_sorting_tests {
         inventory
     }
 
-    /// One issue of long reports fits the forge, and says that it is cut.
-    #[test]
-    fn a_filing_fits_an_issue() {
-        let long = "é".repeat(17_000);
-        let mut two = decided(
-            vec![
-                proposal("child-generic", 1, "src/a.rs:1", &long),
-                proposal("child-generic", 2, "src/b.rs:1", &long),
-            ],
-            &[Decision::FileOlder; 2],
-        );
-        let Sorting::Ended { maybe_same, .. } = &mut two.sorting else {
+    /// The one issue of `texts`, all to be filed, when the last call failed.
+    fn one_filing(texts: &[String], fact: &str) -> Vec<String> {
+        let places: Vec<String> = (0..texts.len())
+            .map(|it| format!("src/f{it}.rs:1"))
+            .collect();
+        let proposals = (1..).zip(places.iter().zip(texts));
+        let proposals = proposals.map(|(number, (at, text))| proposal("a", number, at, text));
+        let mut all = decided(proposals.collect(), &vec![Decision::FileOlder; texts.len()]);
+        let Sorting::Ended {
+            maybe_same, groups, ..
+        } = &mut all.sorting
+        else {
             panic!("not ended");
         };
-        maybe_same.push((id(1), id(2)));
-        let all = to_file(&two, None).expect("filings");
-        let text = all[0].older.claim.texts.join("\n\n");
-        assert_eq!((all.len(), text.matches("Cut here").count()), (1, 2));
-        assert!(text.len() < 50_000);
+        maybe_same.extend((2..=texts.len()).map(|other| (id(1), id(other))));
+        for group in groups {
+            group.outcome = Outcome::Decided {
+                decision: Decision::FileOlder,
+                fact: fact.to_owned(),
+            };
+        }
+        let mut filed = to_file(&all, None).expect("filings");
+        assert_eq!(filed.len(), 1);
+        let older = filed.remove(0).older;
+        let lines = older.line.lines().map(|line| format!("`{line}`"));
+        older.claim.texts.into_iter().chain(lines).collect()
+    }
+
+    /// One issue fits the forge with all its reports and lines, however many,
+    /// and says that they are cut.
+    #[test]
+    fn a_filing_fits_an_issue() {
+        for (count, text) in [(2, "é".repeat(17_000)), (100, "x".repeat(460))] {
+            let all = one_filing(&vec![text; count], &"y".repeat(150));
+            let body = all.join("\n\n");
+            assert!(body.len() < 62_000, "{count}: {}", body.len());
+            assert!(body.contains("are cut to fit"), "{count}");
+        }
+        let short = one_filing(&["one".to_owned(), "two".to_owned()], "x");
+        assert!(!short.concat().contains("are cut to fit"));
+    }
+
+    /// A secret that lies across the cut is redacted before it.
+    #[test]
+    fn a_secret_is_redacted_before_a_report_is_cut() {
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        for before in (14_960..15_010).step_by(5) {
+            let text = format!("{} {secret} {}", "x".repeat(before), "z ".repeat(9_000));
+            let body = one_filing(&[text.clone(), text], "x").concat();
+            assert!(!body.contains("ghp_"), "{before}");
+        }
     }
 
     /// Contract 26: what is about security goes to no forge.
@@ -531,6 +563,20 @@ mod review_engine_sorting_tests {
         );
         assert_eq!(mixed.known[0].from.number, 1);
         write(&mixed).expect("a whole record");
+        let mut undecided = first.clone();
+        let Sorting::Ended { groups, .. } = &mut undecided.sorting else {
+            panic!("not ended");
+        };
+        groups[0].outcome = Outcome::Unfiltered;
+        let of = (&check, &first.revisions[..]);
+        let also = Inventory::collect(
+            of,
+            vec![search.clone()],
+            Vec::new(),
+            vec![again()],
+            &[undecided],
+        );
+        assert_eq!(also.expect("claims").known[0].claim.claim, id(2));
 
         // Only what this review has decided is known.
         let refused = |other: Inventory| {

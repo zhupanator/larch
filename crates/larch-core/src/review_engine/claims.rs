@@ -174,6 +174,17 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// Which outcome stands for one defect that has several, the lowest first:
+    /// kept, then undecided, then any other.
+    #[must_use]
+    pub const fn rank(&self) -> u8 {
+        match (self, self.route()) {
+            (Self::Unfiltered, _) => 1,
+            (_, Route::Keep) => 0,
+            _ => 2,
+        }
+    }
+
     /// Where its claims go. What no judge could decide goes to the discussion.
     #[must_use]
     pub const fn route(&self) -> Route {
@@ -272,8 +283,7 @@ impl Inventory {
     ) -> Result<Self, String> {
         proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
         let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut earlier: BTreeMap<(String, String), ClaimRef> = BTreeMap::new();
-        let mut others: BTreeMap<(String, String), ClaimRef> = BTreeMap::new();
+        let mut earlier: BTreeMap<(String, String), (u8, ClaimRef)> = BTreeMap::new();
         for inventory in before.iter().filter(|it| it.place != *place) {
             if !inventory.place.of_one_review(place) {
                 return Err(format!(
@@ -281,33 +291,32 @@ impl Inventory {
                     inventory.place
                 ));
             }
-            let kept: BTreeSet<&ClaimId> = (inventory.routed()?.kept.iter())
-                .flat_map(|group| &group.claims)
-                .collect();
-            for claim in &inventory.claims {
-                let first = if kept.contains(&claim.id) {
-                    &mut earlier
-                } else {
-                    &mut others
-                };
-                for text in &claim.texts {
-                    let key = (even(&claim.at), failure(text));
-                    first.entry(key).or_insert_with(|| ClaimRef {
-                        place: inventory.place.clone(),
-                        claim: claim.id.clone(),
-                    });
+            inventory.routed()?;
+            let Sorting::Ended { groups, .. } = &inventory.sorting else {
+                continue;
+            };
+            for group in groups {
+                let rank = group.outcome.rank();
+                for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
+                    for text in &claim.texts {
+                        let key = (even(&claim.at), failure(text));
+                        if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
+                            let claim = ClaimRef {
+                                place: inventory.place.clone(),
+                                claim: claim.id.clone(),
+                            };
+                            earlier.insert(key, (rank, claim));
+                        }
+                    }
                 }
             }
-        }
-        for (key, claim) in others {
-            earlier.entry(key).or_insert(claim);
         }
         let mut claims: Vec<Claim> = Vec::new();
         let mut known = Vec::new();
         let mut seen: BTreeMap<(String, String, String), usize> = BTreeMap::new();
         for one in proposals {
             let (at, failure) = (even(one.at), failure(one.text));
-            if let Some(claim) = earlier.get(&(at.clone(), failure.clone())) {
+            if let Some((_, claim)) = earlier.get(&(at.clone(), failure.clone())) {
                 known.push(Known {
                     from: one.from,
                     claim: claim.clone(),

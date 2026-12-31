@@ -32,7 +32,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         checked_run::{CHECK_SCHEMA_VERSION, CheckEnd, Verdict as Failure},
         implement_epic::{
             advance::HEADINGS,
-            ci::{CheckState, Conclusion},
+            ci::{Check, CheckState, Conclusion},
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
             handback::short,
             identity::{ObjectSource, Target},
@@ -43,7 +43,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             call::{CallId, Duty},
             checked::{Checked, Verdict},
             claims::{Inventory, Sorting},
-            confirmed::{Confirmed, Demands, Opinion},
+            confirmed::{Confirmed, Demands, LeftToCi, Opinion},
             landing::{Accounted, Landing},
             left::{Cause, Change, Touched},
             record::{RecordRef, read, write},
@@ -1076,6 +1076,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let demands = Demands {
                 lists: vec![("demanded.json".to_owned(), Some("none".to_owned()))],
                 words: Vec::new(),
+                left: Vec::new(),
                 repaired: Vec::new(),
                 revisions: step.at('a'),
             };
@@ -1107,6 +1108,80 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             word.lists.holds = true;
             keep_confirmed(&step.dir(), &word).expect("kept");
             step.passes('a');
+            assert_eq!(step.land(), "merged s1");
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// #10524: what is left to CI lands only with that check green at the head that lands,
+    /// though a skipped one and one that nobody asks for hold back no other landing.
+    #[test]
+    fn a_check_left_to_ci_lands_only_with_its_check_green() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let demands = Demands {
+                lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+                words: Vec::new(),
+                left: vec![LeftToCi {
+                    of: step.pr.clone(),
+                    check: "`make test` at a".to_owned(),
+                    by: "tests".to_owned(),
+                    why: "the machine is busy".to_owned(),
+                }],
+                repaired: Vec::new(),
+                revisions: step.at('a'),
+            };
+            let word = Confirmed {
+                call: call(step.place(1), Duty::Confirm, "child-generic"),
+                demands: demands.digest().expect("digest"),
+                revisions: step.at('a'),
+                lists: Opinion {
+                    holds: true,
+                    why: "AGENTS.md:1".to_owned(),
+                },
+                words: Vec::new(),
+            };
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            TEST_DEMANDS.set(Some(Arc::new(move |_| Ok(demands.clone()))));
+            // The review may end while CI still runs.
+            step.passes('a');
+            step.state(StepState::Agreed);
+            let ci = |head, checks: Vec<Check>| {
+                let forge = &step.world.forge;
+                forge.script_checks(&step.project, &sha(head), vec![checks]);
+            };
+            let of = |name, end| Check {
+                required: false,
+                ..check(name, end)
+            };
+            // Green at an older head.
+            ci('0', vec![of("tests", Conclusion::Success)]);
+            for others in [
+                Vec::new(),
+                vec![of("tests", Conclusion::Skipped)],
+                vec![of("tests", Conclusion::Neutral)],
+                vec![
+                    of("tests", Conclusion::Success),
+                    of("tests", Conclusion::Skipped),
+                ],
+            ] {
+                let all = [vec![check(JOB, Conclusion::Success)], others].concat();
+                ci('a', all);
+                let line = step.land();
+                assert!(line.starts_with("blocked no review of "), "{line}");
+                assert!(line.contains("its check `tests` isn't green at"), "{line}");
+            }
+            for bad in [Conclusion::Failure, Conclusion::Cancelled] {
+                ci(
+                    'a',
+                    vec![check(JOB, Conclusion::Success), check("tests", bad)],
+                );
+                let line = step.land();
+                assert!(!line.starts_with("merged"), "{line}");
+            }
+            let green = [JOB, "tests"].map(|name| check(name, Conclusion::Success));
+            ci('a', green.into());
             assert_eq!(step.land(), "merged s1");
             TEST_DEMANDS.set(None);
         }

@@ -1820,3 +1820,102 @@ fn each_check_of_the_briefs_list_is_passed_by_its_own_run_alone() {
     assert_eq!((code, missing()), (Some(0), 0), "{answer}");
     assert_eq!(owner.owed().0, Some(7));
 }
+
+/// The long checks of a sandbox: one place, which `held` takes for another session.
+struct LongChecks {
+    sandbox: Sandbox,
+    held: fs::File,
+}
+
+impl LongChecks {
+    const WORDS: [&'static str; 2] = ["make", "test"];
+
+    fn new(rules: &str) -> Self {
+        let sandbox = Sandbox::committed("");
+        sandbox.commit("AGENTS.md", rules);
+        sandbox.git_ref();
+        sandbox.program("make", &format!("echo make >> {}\n", sandbox.path("ran").display()));
+        let places = sandbox.path("home/.cache/larch/long-checks");
+        fs::create_dir_all(&places).expect("places");
+        let held = fs::File::create(places.join("1")).expect("a place");
+        held.lock().expect("held");
+        Self { sandbox, held }
+    }
+
+    fn list(&self, ci: &serde_json::Value) -> String {
+        let check = serde_json::json!({"rule": "AGENTS.md:1", "words": Self::WORDS, "ci": ci});
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [check]});
+        let file = self.sandbox.path("demanded.json");
+        fs::write(&file, list.to_string()).expect("list");
+        file.display().to_string()
+    }
+
+    fn run(&self, more: &[&str]) -> (Option<i32>, String) {
+        self.other("run", &[more, &["--"], &Self::WORDS].concat())
+    }
+
+    fn other(&self, verb: &str, words: &[&str]) -> (Option<i32>, String) {
+        let mut words = self.sandbox.command(words);
+        verb.clone_into(&mut words[2]);
+        let mut command = self.sandbox.spawnable(&words);
+        command.env("HOME", self.sandbox.path("home")).env("LARCH_LONG_CHECKS", "1");
+        told(&command.output().expect("larch"))
+    }
+}
+
+impl Sandbox {
+    fn git_ref(&self) {
+        git(&self.path("repo"), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
+}
+
+/// #10524: without room a check that the repository leaves to CI is recorded as that, by
+/// the word of a line which the target branch has.
+#[test]
+fn a_long_check_without_room_is_left_to_ci_by_the_repositorys_word() {
+    let checks = LongChecks::new(
+        "Before a push run `make test`.\nOn a busy machine `make test` may be left to the CI check `tests`.\nOn a busy machine `make lint` may be left to the CI check `tests`.\nOn a busy machine `make test` may be left to CI.\n",
+    );
+    let ci = |line: u32| serde_json::json!({"rule": format!("AGENTS.md:{line}"), "check": "tests"});
+    let list = checks.list(&ci(2));
+    let long = ["--long", "--once", "--demanded", &list];
+    let (code, answer) = checks.run(&long);
+    assert_eq!(code, Some(88), "{answer}");
+    assert!(answer.starts_with("check left to CI: make test"), "{answer}");
+    assert!(answer.contains("the CI check `tests` judges it, since 1 long checks run already"), "{answer}");
+    let record = checks.sandbox.record();
+    assert_eq!((record.verdict, record.left_to.as_deref()), (Verdict::LeftToCi, Some("tests")));
+    assert_eq!(checks.sandbox.ran(), 0);
+    let (code, owed) = checks.other("owed", &["--demanded", &list]);
+    assert_eq!(code, Some(7), "{owed}");
+    assert!(owed.contains("left to CI make test"), "{owed}");
+
+    // A sentence for another command, one without the check, and one that only the change adds.
+    let only_here = "On a busy machine `make test` may be left to the CI check `tests`.";
+    let file = checks.sandbox.path("repo/AGENTS.md");
+    let more = format!("{}{only_here}\n", fs::read_to_string(&file).expect("rules"));
+    checks.sandbox.commit("AGENTS.md", &more);
+    for (line, why) in [
+        (3, "the words don't stand there"),
+        (4, "doesn't name the CI check `tests`"),
+        (5, "there is no such line"),
+    ] {
+        checks.list(&ci(line));
+        let (code, answer) = checks.run(&long);
+        assert_eq!(code, Some(2), "{answer}");
+        assert!(answer.contains(why), "{answer}");
+    }
+    assert_eq!(checks.sandbox.ran(), 0);
+
+    // Without the repository's word it waits, and then nothing was started or recorded.
+    checks.list(&serde_json::Value::Null);
+    let (code, answer) = checks.run(&["--long", "--wait-s", "1", "--demanded", &list]);
+    assert_eq!(code, Some(87), "{answer}");
+    assert!(answer.contains("waits up to 1 s for its turn: 1 long checks run already"), "{answer}");
+    assert!(answer.contains("no turn, nothing was started"), "{answer}");
+    assert!(!checks.sandbox.path("step/checks/2").exists());
+    // A short check starts without a look, whatever runs.
+    checks.run(&[]);
+    assert_eq!(checks.sandbox.ran(), 1);
+    drop(checks.held);
+}

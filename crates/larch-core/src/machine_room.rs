@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime};
 
 /// Processors that one run is taken to need while its load doesn't show yet.
 pub const PROCESSORS: u64 = 4;
-/// The load average up to which there is room, for each processor. macOS shares them fairly:
+/// The load average up to which there is room, for each processor.
+///
+/// macOS shares them fairly:
 /// Clippy took 28 s and the build 26 s at a load of 30 on 18 processors, with none idle, and
 /// 23 s and 21 s at a load of 17 (#10056).
 pub const LOAD: u64 = 2;
@@ -83,7 +85,9 @@ impl Machine {
 }
 
 /// A free one of the places `1` to `count` in `directory`, if there is one, and how many of
-/// the others are new, so that their load doesn't show yet. The place is held until the file
+/// the others are new, so that their load doesn't show yet.
+///
+/// The place is held until the file
 /// is closed, also by the end of the process. Hold a lock of your own around this and
 /// [`begin`], so that no two take the same room.
 ///
@@ -146,4 +150,52 @@ pub fn lock(path: &Path) -> Result<File, String> {
     file.lock()
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAC: &str = "1\n18\n{ 35.90 36.84 33.47 }\n";
+
+    fn load_of(load: u64) -> Machine {
+        Machine {
+            is_short_of_memory: false,
+            processors: 18,
+            load,
+        }
+    }
+
+    #[test]
+    fn both_systems_are_read() {
+        assert_eq!(Machine::of(MAC), Some(load_of(35)));
+        let linux = "2\n4\n0.52 0.58 0.59 1/389 12345\n";
+        let short = Machine {
+            is_short_of_memory: true,
+            processors: 4,
+            load: 0,
+        };
+        assert_eq!(Machine::of(linux), Some(short));
+        for unread in [
+            "",
+            "1\n18\n",
+            "1\n0\n1.0\n",
+            "1\n18\nno load\n",
+            "?\n18\n1.0\n",
+        ] {
+            assert_eq!(Machine::of(unread), None, "{unread:?}");
+        }
+    }
+
+    #[test]
+    fn room_ends_with_the_load_the_new_runs_and_the_memory() {
+        assert_eq!(load_of(35).room(LOAD, 0), Ok(35));
+        assert!(load_of(35).room(LOAD, 1).is_err(), "one more just began");
+        assert!(load_of(37).room(LOAD, 0).is_err());
+        let short = Machine {
+            is_short_of_memory: true,
+            ..load_of(1)
+        };
+        assert!(short.room(LOAD, 0).is_err_and(|why| why.contains("memory")));
+    }
 }

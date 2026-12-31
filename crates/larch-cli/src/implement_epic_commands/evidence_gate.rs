@@ -24,12 +24,11 @@ use crate::review_engine_commands::{
     driving::save,
 };
 use larch_adapters::runtime::LarchRuntime;
-#[cfg(test)]
-use larch_core::review_engine::confirmed::Demands;
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
+        ci::{Check, CheckState as CiState, Conclusion},
         forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
         identity::{ObjectSource, StackResult, Target, same_change, stack_change},
         inputs::{self, Inputs, PrInput},
@@ -42,6 +41,7 @@ use larch_core::{
         timeline::is_full_sha,
     },
     review_engine::{
+        confirmed::Demands,
         gate::{Agreed, Permitted},
         landing::Landing,
         left::{Cause, Touched},
@@ -214,22 +214,65 @@ pub(super) async fn judge(
 /// # Errors
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
+    match demands_of(run, step, agreed, repaired)? {
+        Some(demands) => {
+            confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)
+        }
+        None => Ok(()),
+    }
+}
+
+/// What the repository demands where the review left the PRs. Only a test has none.
+fn demands_of(
+    run: &Run,
+    step: &Step,
+    agreed: &Agreed,
+    repaired: &[String],
+) -> Result<Option<Demands>, String> {
     #[cfg(test)]
     let Some(found) = TEST_DEMANDS.with_borrow(std::clone::Clone::clone) else {
-        return Ok(());
+        return Ok(None);
     };
     #[cfg(not(test))]
     let found = confirming::demands;
     let dir = run.step_dir(&step.name)?;
     let (clones, unread) = clones_of(run, &step.name);
-    let demands = found(&Stands {
+    found(&Stands {
         step_dir: &dir,
         clones: &clones,
         unread: &unread,
         revisions: &agreed.left.revisions,
         repaired,
-    })?;
-    confirming::confirmed(&dir, agreed.place(), &demands)
+    })
+    .map(Some)
+}
+
+/// Why a check that is left to CI holds the landing back: its CI check isn't green at the
+/// head that would land. One that is missing, skipped or cancelled isn't.
+async fn not_green(
+    forge: &dyn RunForge,
+    now: &Now<'_>,
+    demands: &Demands,
+) -> Result<Option<String>, String> {
+    for it in &demands.left {
+        let at = now.prs.iter().position(|pr| *pr == it.of);
+        let head = at.and_then(|at| now.heads.get(at));
+        let head = head.ok_or_else(|| format!("{} isn't among the step's PRs", it.of))?;
+        let project = project_of(&it.of).unwrap_or_default();
+        let checks = forge.checks(project, head).await;
+        let checks = checks.map_err(|failure| failure.to_string())?;
+        let named: Vec<_> = (checks.iter())
+            .filter(|check| check.name == it.by || check.label() == it.by)
+            .collect();
+        let is_green = |check: &&Check| check.state == CiState::Done(Conclusion::Success);
+        if named.is_empty() || !named.iter().all(is_green) {
+            return Ok(Some(format!(
+                "{} was left to CI, and its check `{}` isn't green at {head}: run it here, or repair what CI names",
+                it.check, it.by
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// What the review of `step` ended with. The inner error is a review that didn't
@@ -292,7 +335,7 @@ async fn accounted(
 }
 
 /// Why a PR of `step` may bring in commits that nobody read, though its own head
-/// is as reviewed, and the heads. It is asked once more just before a merge.
+/// is as reviewed, or a check that was left to CI isn't green there, and the heads. It is asked once more just before a merge.
 ///
 /// # Errors
 /// As [`judge`].
@@ -304,7 +347,14 @@ pub(super) async fn target_lost(
     let heads = vec!["-".to_owned(); step.mr.len()];
     let now = Now::read(forge, &step.mr, &heads).await?;
     let why = match agreed(run, step)? {
-        Ok(agreed) => off_target(forge, &now, &agreed).await?,
+        Ok(agreed) => match off_target(forge, &now, &agreed).await? {
+            Some(why) => Some(why),
+            None => match demands_of(run, step, &agreed, &[]) {
+                Ok(Some(demands)) => not_green(forge, &now, &demands).await?,
+                Ok(None) => None,
+                Err(why) => Some(one_line(&why)),
+            },
+        },
         Err(why) => Some(why),
     };
     Ok(why.map(|why| (now.heads.join(","), why)))

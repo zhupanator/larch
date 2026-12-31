@@ -27,7 +27,7 @@ Add `--may-merge` only when the person who started this run gave it the right to
 1. Make a worktree of its own for the repair, and leave the checkout of your own work as it is:
    - With `RED_MAIN_CHANGE` in the answer, somebody has finished a repair. With `--may-merge`, check out `RED_MAIN_HEAD` of that pull request and go to step 4. Without it, tell the person that the pull request waits for a merge, and go on with your own work.
    - Otherwise start the branch `RED_MAIN_BRANCH` from the freshly fetched default branch.
-2. Read the log of run `RED_MAIN_RUN`, and repair the cause of every failure it names. Never remove, skip or weaken a check to make the run green. A test that fails only sometimes has a cause too.
+2. Read the log of run `RED_MAIN_RUN`, or, where the answer has `RED_MAIN_COMMIT` instead, the failed checks of that commit and their logs. Repair the cause of every failure it names. Never remove, skip or weaken a check to make the run green. A test that fails only sometimes has a cause too.
 3. Commit in the worktree. Run the checks that the repository asks for before a push. Where they wait in a queue, use its class for a repair of the default branch. Push, and open a pull request to the default branch. Name the issues in `RED_MAIN_ISSUES` without a word that closes them.
 4. In the worktree, run `red-main review --change <number>`:
    - `agree`: go to step 5.

@@ -2036,9 +2036,14 @@ impl<'a> GitHubRunForge<'a> {
             judged.discard(run);
         }
         for run in newest {
-            let group = self.run_checks(repository, run, default_branch).await?;
+            let mut group = self.run_checks(repository, run, default_branch).await?;
             judged.judge(&group);
             if default_branch {
+                // The run passed all the same, so the job may fail.
+                let passed = text(&group.run, "conclusion") == "success";
+                for check in group.checks.iter_mut().filter(|own| passed && own.failed()) {
+                    check.optional = Optional::Ordinary;
+                }
                 for check in &group.checks {
                     let entry = read.retries.entry(check.label()).or_insert(0);
                     *entry = (*entry).max(run_retries(&group.run));
@@ -3586,10 +3591,10 @@ impl GitHubRunForge<'_> {
         Ok(!required.checks.is_empty())
     }
 
-    async fn red_main(&self, project: &str) -> Result<Option<u64>, Failure> {
-        // The age of a run, which needs the time, doesn't matter here.
-        let main = red_main::GitHubRepair::new(self, project, 0);
-        larch_core::red_main::enter::red_run(&main).await
+    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
+        let now = jiff::Timestamp::now().as_second();
+        let main = red_main::GitHubRepair::new(self, project, now);
+        larch_core::red_main::enter::red_run(&main, now).await
     }
 
     async fn update_branch(

@@ -10,7 +10,7 @@ mod post_merge_v2_tests {
     };
     use larch_core::implement_epic::{
         ci::{ChangedFile, Check, CheckState, Conclusion, Optional, Unsettled},
-        forge::{DefaultCi, FailureKind, ForgeKind},
+        forge::{BranchCommit, DefaultCi, FailureKind, ForgeKind},
         settings::limits,
     };
     use std::collections::{BTreeMap, VecDeque};
@@ -409,6 +409,52 @@ mod post_merge_v2_tests {
         script(&world, &project, Vec::new());
         let outcome = wait(&world, &project).0.expect("post-merge");
         assert_eq!((outcome.code, outcome.lines.len()), (3, 0));
+    }
+
+    /// #10537: the required checks run on pull requests alone.
+    #[test]
+    fn a_branch_whose_last_commits_ran_nothing_is_waited_for_no_longer() {
+        let landed = |id: char, hours: i64| BranchCommit {
+            sha: id.to_string().repeat(40),
+            time: hours,
+            parents: Vec::new(),
+            message: String::new(),
+        };
+        // Which of the two older commits had a run, and how old both are.
+        for (ran, hours, ends) in [(None, 5, true), (Some('b'), 5, false), (None, 0, false)] {
+            let names = names(ForgeKind::GitHub);
+            let world = World::new(ForgeKind::GitHub, names.epic);
+            let project = names.lib.to_owned();
+            world.forge.add_project(&project);
+            script(&world, &project, Vec::new());
+            let at = world.pace.now() - hours * 3_600;
+            let mut commits = vec![landed('0', at), landed('b', at - 60), landed('c', at - 120)];
+            COMMIT.clone_into(&mut commits[0].sha);
+            commits[0].time = world.pace.now();
+            for at in 0..2 {
+                commits[at].parents = vec![commits[at + 1].sha.clone()];
+            }
+            let branch = world.forge.state().settings[&project]
+                .default_branch
+                .clone();
+            let mut state = world.forge.state();
+            state
+                .branch_commits
+                .insert(format!("{project}:{branch}"), commits);
+            if let Some(id) = ran {
+                let ci = read("success", vec![check("build", Conclusion::Success)], &[]);
+                let key = format!("{project}@{}", id.to_string().repeat(40));
+                state.default_ci.insert(key, [Some(ci)].into());
+            }
+            drop(state);
+            let outcome = wait(&world, &project).0.expect("post-merge");
+            let want = if ends {
+                (0, vec!["pipeline none no-push-ci -".to_owned()])
+            } else {
+                (3, Vec::new())
+            };
+            assert_eq!((outcome.code, outcome.lines), want, "{ran:?} {hours}");
+        }
     }
 
     #[test]

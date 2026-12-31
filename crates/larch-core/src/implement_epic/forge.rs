@@ -1518,9 +1518,9 @@ pub trait RunForge: Send + Sync {
     /// on GitLab its merge setting. What a PR's own target requires is in
     /// [`Self::gating_ci`].
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool>;
-    /// The run that says that `project`'s default branch is red, as
-    /// [`crate::red_main`] reads it; none on GitLab.
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>>;
+    /// The run or the commit by which `project`'s default branch is red and holds
+    /// a merge, as [`crate::red_main`] reads it; none on GitLab.
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits) and
     /// otherwise merges the base in.
@@ -1906,7 +1906,7 @@ macro_rules! impl_run_forge {
                 Box::pin(self.requires_checks(project))
             }
 
-            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<u64>> {
+            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.red_main(project))
             }
 

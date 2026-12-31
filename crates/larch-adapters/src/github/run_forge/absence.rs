@@ -3,7 +3,7 @@
 use super::{
     ACTIONS_APP, GitHubRunForge, Trees, blob_content, check_run_entry,
     ci_pages::started_run_entry,
-    failure, parts,
+    failure, merged_pull, parts,
     producers::{external, refused},
     route, run_file, source_project, status_entry, text,
 };
@@ -26,6 +26,8 @@ use std::collections::BTreeSet;
 const WORKFLOWS: &str = ".github/workflows";
 /// How many earlier heads are looked at.
 const EARLIER_HEADS: usize = 5;
+/// How many of the newest commits of the target are.
+const TARGET_COMMITS: usize = 3;
 
 /// `read`'s answer, or `None` where GitHub refuses the route.
 fn allowed<T>(read: Result<T, Failure>) -> Result<Option<T>, Failure> {
@@ -198,7 +200,57 @@ impl GitHubRunForge<'_> {
                 .await?),
         };
         evidence.expected = expected(&workflows, earlier.as_ref().map_err(Clone::clone));
+        if matches!(
+            evidence.expected,
+            Expected::Nothing | Expected::Unsure { .. }
+        ) {
+            let target = &evidence.target;
+            match allowed(self.on_target(&repository, target).await)? {
+                Some(None) => {}
+                Some(Some(name)) => {
+                    evidence.expected = Expected::shown(&format!("{target} has the check {name}"));
+                }
+                None => {
+                    evidence.expected = Expected::Unread(format!("the checks of {target}"));
+                }
+            }
+        }
         Ok(evidence)
+    }
+
+    /// A check of another provider that one of the newest commits of `target` has,
+    /// and that the head merged there had too. One that no head has comes for a
+    /// push to the target alone.
+    async fn on_target(
+        &self,
+        repository: &GitHubRepositoryRef,
+        target: &str,
+    ) -> Result<Option<String>, Failure> {
+        let sha = encode_path_segment(target);
+        let list = format!("commits?sha={sha}&per_page={TARGET_COMMITS}");
+        let commits = self.get(&route(repository, &list)).await?;
+        for commit in commits.as_array().into_iter().flatten() {
+            let sha = text(commit, "sha");
+            let on_target = self.ran(repository, &sha).await?.others;
+            if on_target.is_empty() {
+                continue;
+            }
+            let pulls = route(repository, &format!("commits/{sha}/pulls"));
+            let mut had = None;
+            for pull in self.pages(&pulls, None).await? {
+                if let Some((_, commits)) = merged_pull(&pull, target)
+                    && let Some(head) = commits.last()
+                {
+                    let had = had.get_or_insert_with(BTreeSet::new);
+                    had.extend(self.ran(repository, head).await?.others);
+                }
+            }
+            let shown = |name: &&String| had.as_ref().is_none_or(|had| had.contains(*name));
+            if let Some(name) = on_target.iter().find(shown) {
+                return Ok(Some(name.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// The workflow files at `tree`.

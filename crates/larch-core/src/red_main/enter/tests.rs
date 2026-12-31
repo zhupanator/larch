@@ -6,9 +6,13 @@ pub(in crate::red_main) mod enter_tests {
     };
     use crate::{
         WorkflowRun,
-        implement_epic::forge::{Failure, FailureKind, RunFuture},
+        implement_epic::{
+            ci::{Check, missing_check},
+            forge::{Failure, FailureKind, RunFuture},
+        },
         red_main::{
             SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
+            checks::{BranchState, Verdict},
             claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             issue,
         },
@@ -47,6 +51,9 @@ pub(in crate::red_main) mod enter_tests {
         /// Another session's record, written just before the next write.
         pub(in crate::red_main) rival: Option<Claim>,
         is_reader: bool,
+        pub(in crate::red_main) checks: BranchState,
+        /// Whether the checks can't be read.
+        no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
         comments: Vec<(u64, String)>,
         retries: Vec<Seen>,
@@ -180,6 +187,22 @@ pub(in crate::red_main) mod enter_tests {
 
         fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
             done(self.state(|state| state.scans.clone()))
+        }
+
+        fn checks<'a>(&'a self, _: Option<&'a str>) -> RunFuture<'a, BranchState> {
+            let failed = || Err(Failure::new(FailureKind::Denied, "no"));
+            let state = self.state(|own| {
+                if own.no_checks {
+                    failed()
+                } else {
+                    Ok(own.checks.clone())
+                }
+            });
+            Box::pin(std::future::ready(state))
+        }
+
+        fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
+            done((check.name == "job").then(|| "make: *** [unit] Error 2".to_owned()))
         }
 
         fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -654,7 +677,7 @@ pub(in crate::red_main) mod enter_tests {
     #[test]
     fn a_merge_sees_the_same_red_main_and_none_without_a_result() {
         let fake = Fake::default();
-        let red = || block_on(red_run(&fake));
+        let red = || block_on(red_run(&fake, 0));
         assert_eq!(red().expect("no runs"), None);
         fake.run(1, 2, "in_progress", None);
         assert!(red().is_err(), "the first try was cancelled");
@@ -667,7 +690,77 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(red().expect("green"), None);
         assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
         fake.red(4, "x::bin one");
-        assert_eq!(red().expect("red"), Some(4));
+        assert_eq!(red().expect("red"), Some("run 4".to_owned()));
+    }
+
+    /// The checks of commit `at`, which ended at `ended`.
+    fn checks(at: u64, ended: u64, failed: &[&str]) -> BranchState {
+        BranchState::Known(Verdict {
+            commit: commit(at),
+            ended,
+            failed: (failed.iter().map(|name| missing_check((*name).to_owned()))).collect(),
+        })
+    }
+
+    #[test]
+    fn without_larchs_workflows_the_checks_of_the_commits_decide() {
+        let (a, b) = (session("a"), session("b"));
+        let fake = Fake::default();
+        let now = |checks: BranchState| fake.state(|state| state.checks = checks);
+        let red = |at| block_on(red_run(&fake, at)).expect("an answer");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::NoRuns);
+        now(BranchState::Open);
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
+        fake.state(|state| state.no_checks = true);
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
+        assert_eq!(red(0), None);
+        fake.state(|state| state.no_checks = false);
+        // Red, and nobody at work on it: no merge waits.
+        now(checks(3, 100, &["buildkite/build"]));
+        assert_eq!(red(0), None);
+        let entered = fake.enter(&a.at(0));
+        assert_eq!(entered.entry, Entry::Mine);
+        assert_eq!((entered.run, entered.commit), (None, Some(commit(3))));
+        assert_eq!(fake.enter(&b.at(0)).entry, Entry::Claimed);
+        assert_eq!(red(60), Some(format!("commit {}", commit(3))));
+        assert_eq!(red(3600), None, "the owner is silent");
+        assert_eq!(fake.issues().len(), 1);
+        assert!(fake.issues()[0].0.contains("buildkite/build"));
+        // Its merge is proven by a green commit that has it, and by no other.
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+        for (state, entry) in [
+            (BranchState::Open, Entry::Unknown),
+            (checks(4, 150, &[]), Entry::Verifying),
+            (checks(5, 200, &[]), Entry::Green),
+        ] {
+            now(state);
+            assert_eq!(fake.enter(&a.at(60)).entry, entry);
+        }
+        let issues = fake.issues();
+        assert!(issues.len() == 1 && !issues[0].1.open, "{issues:?}");
+    }
+
+    #[test]
+    fn larchs_own_workflows_leave_the_checks_unread() {
+        let fake = Fake::default();
+        fake.state(|state| state.checks = checks(3, 100, &["deploy"]));
+        fake.green(3);
+        fake.run_at(BESIDE, 3, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
+        // With only a workflow of that name, the other checks count too.
+        let fake = Fake::default();
+        fake.state(|state| state.checks = checks(3, 100, &["job"]));
+        fake.green(3);
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Mine);
+        // The log names what failed in it.
+        assert!(fake.issues()[0].0.contains("job: unit"));
     }
 
     #[test]
@@ -1177,7 +1270,7 @@ pub(in crate::red_main) mod enter_tests {
             ["Code scanning on main: findings: new alert 485 (+1)"]
         );
         assert_eq!(fake.claim(), None);
-        assert_eq!(block_on(red_run(&fake)), Ok(None), "no merge waits");
+        assert_eq!(block_on(red_run(&fake, 0)), Ok(None), "no merge waits");
         // Also once a person closed the issue, and the next scan names it again.
         fake.state(|state| state.issues[0].1.open = false);
         scan(5, "failure", &[(SCAN_JOB, false, "485 486 487")]);

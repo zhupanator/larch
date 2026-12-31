@@ -3086,7 +3086,7 @@ impl GitLabRunForge<'_> {
 
     /// No reading of a pipeline as one of `larch red-main` yet.
     #[expect(clippy::unused_self, reason = "`RunForge` calls it on the forge")]
-    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<u64>, Failure>> {
+    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<String>, Failure>> {
         std::future::ready(Ok(None))
     }
 

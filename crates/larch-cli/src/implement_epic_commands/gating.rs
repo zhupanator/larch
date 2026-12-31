@@ -12,8 +12,8 @@ use larch_core::implement_epic::{
     ci::{self, Check, CheckState, CiVerdict, Decision, Optional},
     ci_absence::{Absence, Evidence, Unshown},
     forge::{
-        ChangeRequest, ChangeState, FailureKind, ForgeKind, Gate, Mergeability, RepoSettings,
-        RunForge, StartResult,
+        ChangeRequest, ChangeState, Failure, FailureKind, ForgeKind, Gate, Mergeability,
+        RepoSettings, RunForge, StartResult,
     },
     settings::limits,
     table::project_of,
@@ -29,6 +29,36 @@ pub(super) struct How {
     /// failure that decides it, or at the limit (#10044). It retries no job:
     /// the wait that gave the red spent the retries.
     pub ended: bool,
+}
+
+/// How many of the newest commits of a target are looked at for its CI.
+const TARGET_COMMITS: usize = 3;
+
+/// The pipeline that one of the newest commits of `target` has, and that the
+/// changes merged there had too, if larch finds one.
+async fn ci_on(
+    forge: &dyn RunForge,
+    project: &str,
+    target: &str,
+) -> Result<Option<String>, Failure> {
+    let mut next = Some(target.to_owned());
+    for _ in 0..TARGET_COMMITS {
+        let Some(at) = next else { break };
+        let commit = forge.commit(project, &at).await?;
+        let read = forge.default_ci(project, &commit.id, target, None).await?;
+        if read.is_some() {
+            let changes = forge.commit_changes(project, &commit.id).await?;
+            let mut has_ci = changes.is_empty();
+            for change in &changes {
+                has_ci |= !forge.ci_pipelines(change).await?.is_empty();
+            }
+            if has_ci {
+                return Ok(Some(format!("{target} has a pipeline at {}", commit.id)));
+            }
+        }
+        next = commit.parents.into_iter().next();
+    }
+    Ok(None)
 }
 
 /// One protocol-2 wait's state.
@@ -51,6 +81,8 @@ struct Waiter<'a> {
     retries: BTreeMap<String, u32>,
     rerun: Vec<Check>,
     configured: Option<bool>,
+    /// What of another provider's CI the target shows (GitLab), once read.
+    elsewhere: Option<Option<String>>,
     /// What showed no CI at a head before this wait (GitHub): at the same
     /// head and target it needs no second look.
     prior: Option<&'a Evidence>,
@@ -454,18 +486,45 @@ impl<'a> Waiter<'a> {
                 }
                 Ok(Some(self.no_ci(evidence)))
             }
-            Absence::Late(what) => {
-                self.say(format!(
-                    "{what}, but no check registered at {head} within {} s",
-                    limits::CI_REGISTER_SECONDS
-                ));
-                let why = format!("{CI_UNSTARTED} {pr}");
-                let mut stop = CiStop::new(CiStopKind::Unstarted, why);
-                stop.shown = format!("{head} {target} {what}");
-                Err(stop)
-            }
+            Absence::Late(what) => Err(self.never_came(target, &what)),
             Absence::Unread(what) => Err(CiStop::new(CiStopKind::Unread, format!("{what} {pr}"))),
         }
+    }
+
+    /// The end of a wait for checks that `what` made expected.
+    fn never_came(&mut self, target: &str, what: &str) -> CiStop {
+        let head = self.head;
+        self.say(format!(
+            "{what}, but no check registered at {head} within {} s",
+            limits::CI_REGISTER_SECONDS
+        ));
+        let why = format!("{CI_UNSTARTED} {}", self.pr);
+        let mut stop = CiStop::new(CiStopKind::Unstarted, why);
+        stop.shown = format!("{head} {target} {what}");
+        stop
+    }
+
+    /// No pipeline at the head of a project without a CI configuration
+    /// (GitLab): another provider's may still come where the target has one.
+    async fn unconfigured(&mut self, target: &str) -> Result<Option<CiResult>, CiStop> {
+        if self.elsewhere.is_none() {
+            let (forge, project) = (self.forge, self.project.clone());
+            let (what, target) = (format!("the CI of {target}"), target.to_owned());
+            let read = self
+                .read(&what, move || {
+                    let (project, target) = (project.clone(), target.clone());
+                    Box::pin(async move { ci_on(forge, &project, &target).await })
+                })
+                .await?;
+            self.elsewhere = Some(read);
+        }
+        let Some(what) = self.elsewhere.clone().flatten() else {
+            return Ok(Some(self.result(CiVerdict::None, vec![none_line()])));
+        };
+        if self.shown_for() < limits::CI_REGISTER_SECONDS {
+            return Ok(None);
+        }
+        Err(self.never_came(target, &what))
     }
 
     fn no_ci(&self, evidence: Evidence) -> CiResult {
@@ -519,7 +578,7 @@ impl<'a> Waiter<'a> {
             configured
         };
         if !configured {
-            return Ok(Some(self.result(CiVerdict::None, vec![none_line()])));
+            return self.unconfigured(&change.base).await;
         }
         if due {
             self.try_start().await?;
@@ -704,6 +763,7 @@ pub(super) async fn gated_wait_after(
         retries: BTreeMap::new(),
         rerun: Vec::new(),
         configured: None,
+        elsewhere: None,
         prior,
         evidence: None,
         absent_since: pace.now(),

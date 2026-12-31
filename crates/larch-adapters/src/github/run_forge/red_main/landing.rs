@@ -6,6 +6,7 @@ use larch_core::{
     implement_epic::{
         approvals::{LINEAR_HISTORY, Ruleset},
         ci::{Check, CheckState, Optional},
+        ci_absence::Expected,
         forge::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
             Mergeability, RunFuture,
@@ -28,11 +29,27 @@ impl GitHubRepair<'_> {
         let is_open = needs_checks && change.state == ChangeState::Open;
         let is_queued = is_open && change.queue && self.forge.queued(&name).await?;
         let checks = if is_open {
-            checks_of(self.forge.gating_ci(&name, &change.head).await?)
+            let gate = self.forge.gating_ci(&name, &change.head).await?;
+            // Without a check the evidence says whether some are to come.
+            if is_bare(&gate) && !self.owes_checks(&name).await? {
+                Checks::Passed
+            } else if is_bare(&gate) {
+                Checks::Waiting
+            } else {
+                checks_of(gate)
+            }
         } else {
             Checks::Waiting
         };
         look_of(change, self.project, &default_branch, is_queued, checks)
+    }
+
+    async fn owes_checks(&self, name: &str) -> Result<bool, Failure> {
+        let evidence = self.forge.evidence(name).await?;
+        Ok(!matches!(
+            evidence.expected,
+            Expected::Nothing | Expected::Unsure { .. }
+        ))
     }
 
     /// The pull request, and GitHub's own answer, if it still goes to `base` and
@@ -161,6 +178,13 @@ fn merge_of(answer: MergeResult) -> Merge {
             Merge::Refused("the merge method is not allowed".to_owned())
         }
         MergeResult::Moved { answer, .. } => merge_of(*answer),
+    }
+}
+
+fn is_bare(gate: &Gate) -> bool {
+    match gate {
+        Gate::Ours { checks, .. } => checks.is_empty(),
+        gate => matches!(gate, Gate::Absent(_)),
     }
 }
 

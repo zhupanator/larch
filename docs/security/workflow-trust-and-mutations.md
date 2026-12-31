@@ -1077,7 +1077,9 @@ there `after-merge` runs lint and dependency policy.
 
 `larch red-main enter` reads the push runs of the workflows `CI` and `Main from
 nothing` on the default branch. When the newest result of one is red, one session
-claims the repair. The claim
+claims the repair. In a repository where one of the two has no run, the checks of
+the newest commits decide too, whatever their names and whoever reports them
+(#10537), as described below. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
 wins. `/implement` and
@@ -1100,6 +1102,16 @@ land their steps, so they may merge a repair too.
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
+- Checks decide like this. Required checks do, and where the branch requires none,
+  every check does but one that its run passed without. Each counts by its newest
+  result in the 3 newest commits, or in up to 10 while all still run. One that is
+  missing, runs, waits for a person, was skipped or cancelled, or failed on the
+  forge's own machines says nothing, and neither do checks that can't be read. A
+  workflow `CI` that has runs is judged by them, as in larch's own repository, and
+  `CodeQL` counts only where it is required. The log of a failed job is read for
+  the names of tests; without one the name of the check is the failure. No job is
+  run again. Red checks hold a merge only while a session's claim is less than an
+  hour old, so nobody waits for a branch that nobody repairs.
 - A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
   new alerts, and an alert can be a false alarm that a person has to dismiss. The
   command files one ordinary issue with the numbers of the alerts, once `main` is

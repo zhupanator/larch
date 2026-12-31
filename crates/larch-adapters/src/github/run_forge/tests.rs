@@ -6603,6 +6603,7 @@ pub(super) mod github_run_forge_tests {
             ("GET", "/repos/o/r/pulls/5", 200, pull),
             not_protected("/repos/o/r/branches/rel/protection/required_status_checks"),
             ("GET", "/repos/o/r/rules/branches/rel", 200, json!([])),
+            ("GET", "/repos/o/r/commits", 200, json!([])),
             (
                 "GET",
                 "/repos/o/r/pulls/5/files",
@@ -6819,6 +6820,74 @@ pub(super) mod github_run_forge_tests {
         };
         let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
         runtime.block_on(read)
+    }
+
+    #[test]
+    fn another_providers_check_on_the_target_makes_ci_expected() {
+        let status = |sha: &str, names: &Value| {
+            let path: &'static str = format!("/repos/o/r/commits/{sha}/status").leak();
+            ("GET", path, 200, listed("statuses", names))
+        };
+        let checks = |sha: &str| {
+            let path: &'static str = format!("/repos/o/r/commits/{sha}/check-runs").leak();
+            ("GET", path, 200, listed("check_runs", &json!([])))
+        };
+        let (none, ext) = (
+            json!([]),
+            json!([{"id": 1, "context": "ext", "state": "success"}]),
+        );
+        let runs = |events: &[&str]| -> Answers {
+            let run = |event: &&str| json!({"id": 3, "event": event, "path": ".github/workflows/ci.yml", "head_branch": "rel", "status": "completed", "conclusion": "success", "workflow_id": 5, "run_number": 1, "head_sha": "t1"});
+            let rows: Vec<_> = events.iter().map(run).collect();
+            vec![(
+                "GET",
+                "/repos/o/r/actions/runs?head_sha=t1&per_page=100&page=1",
+                200,
+                listed("workflow_runs", &json!(rows)),
+            )]
+        };
+        let target = |names: &Value, pull: Option<&Value>, events: &[&str]| {
+            let pulls = pull.map_or_else(
+                || json!([]),
+                |_| json!([{"number": 4, "merged_at": "2026-01-01T09:00:00Z", "merge_commit_sha": "t1", "base": {"ref": "rel"}, "head": {"sha": "p4"}}]),
+            );
+            let mut answers = runs(events);
+            answers.extend([
+                (
+                    "GET",
+                    "/repos/o/r/actions/runs?head_sha=p4&per_page=100&page=1",
+                    200,
+                    listed("workflow_runs", &json!([])),
+                ),
+                ("GET", "/repos/o/r/commits", 200, json!([{"sha": "t1"}])),
+                checks("t1"),
+                status("t1", names),
+                ("GET", "/repos/o/r/commits/t1/pulls", 200, pulls),
+                checks("p4"),
+                status("p4", pull.unwrap_or(&json!([]))),
+            ]);
+            answers
+        };
+        let shown = Expected::Checks("rel has the check ext".to_owned());
+        for (answers, want) in [
+            (target(&ext, None, &[]), shown.clone()),
+            (target(&ext, Some(&ext), &[]), shown),
+            // It comes for a push to the target alone.
+            (target(&ext, Some(&none), &[]), Expected::Nothing),
+            (target(&none, None, &[]), Expected::Nothing),
+            // Its files say of GitHub's own whether it runs.
+            (target(&none, None, &["push"]), Expected::Nothing),
+        ] {
+            let read = expects(answers, "on: schedule\n");
+            assert_eq!(read.expect("evidence"), want);
+        }
+        // Without an answer about the target nothing says that there is no CI.
+        for (status, unread) in [(403, true), (500, false)] {
+            let denied = vec![("GET", "/repos/o/r/commits", status, json!({}))];
+            let read = expects(denied, "on: schedule\n").ok();
+            let want = unread.then(|| Expected::Unread("the checks of rel".to_owned()));
+            assert_eq!(read, want, "{status}");
+        }
     }
 
     /// What [`evidence_of`] expects.

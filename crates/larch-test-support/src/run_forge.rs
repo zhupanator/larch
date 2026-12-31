@@ -586,6 +586,8 @@ impl FakeRunForge {
         self.state()
             .requires_checks
             .insert(project.to_owned(), true);
+        // The head of the default branch, which a commit is read by too.
+        (self.state().parents).insert(format!("{project}@main"), Vec::new());
         self.state().settings.insert(
             project.to_owned(),
             RepoSettings {
@@ -2194,12 +2196,13 @@ impl RunForge for FakeRunForge {
         boxed(required.ok_or_else(|| not_found(project)))
     }
 
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>> {
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>> {
         let mut state = self.state();
         boxed(Ok(state
             .red_main
             .get_mut(project)
-            .and_then(VecDeque::pop_front)))
+            .and_then(VecDeque::pop_front)
+            .map(|run| format!("run {run}"))))
     }
 
     fn update_branch<'a>(

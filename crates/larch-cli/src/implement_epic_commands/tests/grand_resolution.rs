@@ -18,16 +18,19 @@ mod grand_resolution_tests {
             grand_tests::review_engine_grand_tests::{brought, frozen, judged, positions, runs_on},
             keeping::REVIEWS,
             keeping_tests::review_engine_keeping_tests::ledger as prices,
-            records::Records,
+            records::{OWING, Records},
         },
     };
     use larch_core::{
         implement_epic::{
+            advance::{HEADINGS, TRANSFER_FILE, Transfer},
             epic_snapshot::{Pinned, Snapshot},
             forge::{ChangeState, Failure, FailureKind, ForgeKind},
             going_on::{Harm, LateChecked, late_place},
+            grand_review::operation,
+            grants::{Grant, render_grants},
             landed::{How, Landed, Landing, Paths, Sure},
-            operator_answers::{Answered, render_answered},
+            operator_answers::{Answered, Bound, render_answered, render_bound},
             phases::Phase,
             repair_children::repaired_by,
             resolution::{Means, Outcome, Series, State, Write},
@@ -1056,7 +1059,10 @@ mod grand_resolution_tests {
     #[test]
     fn a_remedy_whose_approval_is_there_goes_on() {
         for kind in KINDS {
-            for way in ["approved", "lifted", "no answer", "unread"] {
+            let held = ["unread", "broken"];
+            let ends = ["no answer", "refused"];
+            let goes_on = ["approved", "lifted", "granted"];
+            for way in held.into_iter().chain(ends).chain(goes_on) {
                 let play = Play::new(kind, Script::new());
                 let n = play.names();
                 let play = play.harm("late-1-R1-B001", &[n.app], LOST);
@@ -1078,18 +1084,61 @@ mod grand_resolution_tests {
                     let refused = ("approval_owed".to_owned(), [why].into());
                     forge.state().refusals.extend([refused]);
                 }
+                if way == "broken" {
+                    fs::write(run.path("lifts"), [0xff, 0xfe]).expect("lifts");
+                }
+                if ["refused", "granted"].contains(&way) {
+                    asks(&play, (&pr, &step.name), way == "refused");
+                }
                 let lines = play.job().expect("grand-resolve").lines;
                 let is_held = lines.iter().any(|it| it.starts_with("held"));
-                assert_eq!(is_held, way == "unread", "{lines:?}");
-                let (step, pr) = if way == "no answer" {
+                assert_eq!(is_held, held.contains(&way), "{way}: {lines:?}");
+                let (step, pr) = if ends.contains(&way) {
                     (StepState::Dropped, ChangeState::Closed)
                 } else {
                     (StepState::Agreed, forge.state().changes[&pr].state)
                 };
                 assert_eq!(play.steps()[0].1.state, step, "{way}");
-                assert_eq!(pr == ChangeState::Closed, way == "no answer");
+                assert_eq!(pr == ChangeState::Closed, ends.contains(&way));
             }
         }
+    }
+
+    /// The run asks for a lift of `pr`, which a standing grant covers unless an earlier
+    /// lift `is_refused`.
+    fn asks(play: &Play, (pr, step): (&str, &str), is_refused: bool) {
+        lift(play, pr, false);
+        let run = &play.epic.world.run;
+        fs::remove_file(run.path("lifts")).expect("no lift");
+        let mut row = waits(pr, step);
+        (row.kind, row.reference) = (WaitingKind::Question, "q3".to_owned());
+        if is_refused {
+            row.why
+                .push_str("; not carried from an earlier head: it changed; carry: none");
+        }
+        let bound = Bound {
+            run: run.dir.display().to_string(),
+            reference: "q3".to_owned(),
+            pr: pr.to_owned(),
+            head: HEAD.to_owned(),
+            why: row.why.clone(),
+            used: "-".to_owned(),
+        };
+        run.save_waiting(&[row]).expect("rows");
+        let own = epic_snapshot::folder(run);
+        let dir = own.parent().expect("a folder");
+        fs::write(dir.join("bound.tsv"), render_bound(&[bound])).expect("bound");
+        let project = play.names().app.to_owned();
+        let grant = Grant {
+            grant: "g1".to_owned(),
+            loop_id: "L1".to_owned(),
+            words: format!("lift approvals for {project}"),
+            projects: project,
+            given: "20261217T000000Z".to_owned(),
+            ended: "-".to_owned(),
+            by: "-".to_owned(),
+        };
+        fs::write(dir.join("grants.tsv"), render_grants(&[grant])).expect("grants");
     }
 
     /// The run's lift of `pr`, with the operator's answer if it `is_there`.
@@ -1147,8 +1196,24 @@ mod grand_resolution_tests {
             let (number, step) = &steps[at];
             play.set(&step.name, StepState::Done, &[play.own_pr(*number, step)]);
         };
+        // One under review has landed nothing.
+        let (number, step) = &steps[0];
+        let pr = play.own_pr(*number, step);
+        play.epic.world.forge.add_change(&pr, "fix", HEAD);
+        play.set(&step.name, StepState::Agreed, std::slice::from_ref(&pr));
         done(1);
         play.job().expect("grand-resolve");
+        let owing = epic_snapshot::folder(&play.epic.world.run);
+        let owing = Records {
+            folder: &owing,
+            root: &owing.join(REVIEWS),
+            moves: &[],
+            epic: &play.epic.world.run.epic(),
+        }
+        .dir(&operation(&play.epic.world.run.epic(), 2))
+        .join(OWING);
+        let owing = fs::read_to_string(owing).expect("owing");
+        assert!(!owing.contains(&pr), "{owing}");
         done(0);
         play.job().expect("again");
         let began = |of: &str| play.calls().keys().any(|it| it.contains(of));
@@ -1209,6 +1274,7 @@ mod grand_resolution_tests {
                 }
                 let prs = if landed_first { own } else { &[] };
                 play.set(&first.name, StepState::Dropped, prs);
+                assert!(play.has_work());
                 play.job().expect("grand-resolve");
                 let table = play.epic.world.run.table().expect("table");
                 let now = table.get(&waiting.name).expect("a step").state;
@@ -1238,7 +1304,28 @@ mod grand_resolution_tests {
             let pr = play.pr(n.app, 101);
             let forge = &play.epic.world.forge;
             forge.add_change(&pr, "docs", HEAD);
-            play.set(&step.name, StepState::Agreed, std::slice::from_ref(&pr));
+            // Its owner opened the PR, and the state doesn't have it yet.
+            play.set(&step.name, StepState::Doing, &[]);
+            let headings = HEADINGS
+                .map(|it| {
+                    format!(
+                        "## {it}
+none
+"
+                    )
+                })
+                .concat();
+            let made = Transfer::new(
+                ("run", &step.name, "an owner"),
+                vec![(pr.clone(), HEAD.to_owned(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings,
+            );
+            let made = serde_json::to_string(&made.expect("transfer")).expect("text");
+            let dir = play.epic.world.run.step_dir(&step.name).expect("a folder");
+            fs::create_dir_all(&dir).expect("folder");
+            fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
             play.found("late-1-R1-B001", &[n.app], LOST);
             let folder = epic_snapshot::folder(&play.epic.world.run);
             let own = folder.join("@closing.late-2/outcome.json");

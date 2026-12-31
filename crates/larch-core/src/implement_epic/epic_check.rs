@@ -179,7 +179,7 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
         failure: format!("The review of the child {kind}:\n{}", one.what.facts().join("\n")),
         required: "The code as it is now has no serious defect there".to_owned(),
         cases: Vec::new(),
-        proof: "Look at it yourself. Answer `done` when nothing serious is wrong there, else `not done` with what goes wrong. When you can't tell, it is `not done`".to_owned(),
+        proof: "Look at it yourself. Answer `done` when nothing serious is wrong there, else `not done: shown:` with what goes wrong and how you saw it. When you can't tell, it is `not done` without the word `shown:`".to_owned(),
         evidence: Vec::new(),
     };
     Ok((
@@ -222,6 +222,15 @@ pub(super) fn note_left(left: &[Carried], text: &mut String) {
         let step = one.step.as_deref().unwrap_or("the epic");
         let _ = writeln!(text, "- `{LEFT}-{number}`: {}, of {step}", one.id);
     }
+}
+
+/// Whether a checker saw something of item `number` go wrong. That nobody could tell
+/// shows nothing, but the condition of a repair says itself what has to be shown.
+pub(super) fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, String> {
+    let told = told(verdicts, LEFT, number)?;
+    let mut lines = told.why.lines();
+    let is_repair = matches!(one.what, Handed::Repair(_));
+    Ok(!told.done && (is_repair || lines.any(|it| it.trim_start().starts_with("shown:"))))
 }
 
 /// What of `left` the `verdicts` don't clear.

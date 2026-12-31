@@ -479,6 +479,14 @@ pub(super) async fn is_unmet(
     if is_answered {
         return Ok(false);
     }
+    // As a settle on a grant goes by the binding.
+    let mut is_refused = if let Some(dir) = dir.as_deref().filter(|_| bound.is_some()) {
+        let bound = Evidence::<Bound>::read(dir)?;
+        let asked = bound.asked(&occurrence(dir, Some(&run.dir), row)?);
+        asked.is_some_and(|it| says_not_carried(&it.why))
+    } else {
+        false
+    };
     // A question for a lift is about an approval too.
     let pr = match &bound {
         Some((pr, _)) => pr,
@@ -504,7 +512,9 @@ pub(super) async fn is_unmet(
     }
     let carried = newest_carry(run, &step.name, pr)?;
     let stays = |it: &Carry| it.to != head || it.not_carried.is_none();
+    is_refused |= bound.as_ref().is_some_and(|(_, at)| *at != head);
     if let Some(dir) = &dir
+        && !is_refused
         && carried.is_none_or(|(it, _)| stays(&it))
         && let Some(id) = read_pairs(&run.dir.join(RUN_TSV)).get("loop_id")
         && let Some(project) = project_of(pr)

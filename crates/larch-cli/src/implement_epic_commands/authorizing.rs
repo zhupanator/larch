@@ -16,7 +16,7 @@ use super::{
     lifting::{loop_dir, newest_carry},
 };
 use larch_core::implement_epic::{
-    evidence::{Checked, Evidence, granted_holds},
+    evidence::{Checked, Evidence, EvidenceError, granted_holds},
     forge::{Authorization, LiftKind, RunForge},
     identity::same_change,
     operator_answers::Lift,
@@ -31,7 +31,7 @@ pub(super) enum Authorized {
     Yes(Authorization),
     /// Nothing authorizes it, and why.
     No(String),
-    /// Whether the operator's lift carries to the head could not be read.
+    /// A record of it, or whether it carries to the head, could not be read.
     Unread(String),
     /// The operator's lift was given at another head and `lift-carry` says
     /// it does not carry: the carry record, or why none was written.
@@ -70,14 +70,14 @@ async fn operator(
     head: &str,
 ) -> Result<Authorization, Refused> {
     let no = Refused::No;
-    let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| no(why.into()))?;
+    let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| Refused::Unread(why.into()))?;
     let lift = lifts.of(pr).map_err(no)?;
     // A comparison that could not be made shows nothing: `lift-carry` decides.
     if !matches!(same_change(forge, pr, &lift.head, head).await, Ok(true)) {
         carried(forge, run, step, pr, &lift.head, head).await?;
     }
     let dir = loop_dir(run).ok_or_else(|| Refused::No("the run has no loop".to_owned()))?;
-    valid(run, &dir, &lift).map_err(no)?;
+    valid(run, &dir, &lift)?;
     let (kind, reference) = lift.grant.as_ref().map_or_else(
         || (LiftKind::Answer, lift.question.clone()),
         |grant| (LiftKind::Grant, grant.clone()),
@@ -92,21 +92,24 @@ async fn operator(
 /// Whether the record behind `lift` still holds: the used answer with no
 /// hold after it, which needs neither grant ledger, or the open grant in the
 /// operator's explicit words and its `granted.tsv` entry.
-fn valid(run: &Run, dir: &Path, lift: &Checked<Lift>) -> Result<(), String> {
+fn valid(run: &Run, dir: &Path, lift: &Checked<Lift>) -> Result<(), Refused> {
+    let unread = |why: EvidenceError| Refused::Unread(why.into());
     if lift.grant.is_none() {
-        return Evidence::read(dir)?.holds(lift);
+        let answers = Evidence::read(dir).map_err(unread)?;
+        return answers.holds(lift).map_err(Refused::No);
     }
     let loop_id = read_pairs(&run.dir.join(RUN_TSV))
         .get("loop_id")
         .cloned()
         .unwrap_or_default();
     granted_holds(
-        &Evidence::read(dir)?,
-        &Evidence::read(dir)?,
+        &Evidence::read(dir).map_err(unread)?,
+        &Evidence::read(dir).map_err(unread)?,
         lift,
         &loop_id,
         &run.dir.display().to_string(),
     )
+    .map_err(Refused::No)
 }
 
 /// Whether the lift at `from` carries to `to`: the step's newest carry
@@ -121,7 +124,7 @@ async fn carried(
     to: &str,
 ) -> Result<(), Refused> {
     let recorded = newest_carry(run, &step.name, pr)
-        .map_err(Refused::No)?
+        .map_err(Refused::Unread)?
         .filter(|(carry, _)| carry.from == from && carry.to == to);
     let (carry, record) = match recorded {
         Some((carry, path)) => (carry, Some(path)),

@@ -5,8 +5,10 @@
 use super::{Event, Held, Operation, Series, State};
 use crate::{
     implement_epic::{
-        epic_check::{Confirmed, cause, landed_as, left_due, left_harms, note_left, told},
-        epic_snapshot::{self, Carried},
+        epic_check::{
+            Confirmed, cause, is_shown, landed_as, left_due, left_harms, note_left, told,
+        },
+        epic_snapshot::Carried,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
         sorting::record::is_private,
@@ -360,7 +362,7 @@ pub struct Owing {
     pub criteria: Vec<(String, String)>,
     /// What the reviews of its children left.
     pub left: Vec<Carried>,
-    /// The PRs of other operations, which can have landed meanwhile.
+    /// The PRs that other operations landed, each with its commits if they are known.
     pub beside: Vec<String>,
 }
 
@@ -519,15 +521,12 @@ impl Owing {
             harms.push((open, one.older));
         }
         for one in left_harms(&self.left, verdicts)? {
-            // Only a condition that somebody named and that fails is what the change
-            // did. That nobody knows something is no such evidence, so it is told of.
-            let own = self.left.iter().find(|it| it.id == one.defect);
-            let is_shown = own.is_some_and(|it| {
-                matches!(
-                    it.what,
-                    epic_snapshot::Handed::Repair(_) | epic_snapshot::Handed::Open(_)
-                )
-            });
+            // Only what somebody saw go wrong is a harm of the change. A doubt is told of.
+            let mut own = (1..).zip(&self.left);
+            let is_shown = match own.find(|(_, it)| it.id == one.defect) {
+                Some((number, it)) => is_shown(it, number, verdicts)?,
+                None => false,
+            };
             harms.push((found_late(&one, &self.prs, projects), !is_shown));
         }
         let (mut before, mut regressions, mut after) = (Vec::new(), Vec::new(), Vec::new());

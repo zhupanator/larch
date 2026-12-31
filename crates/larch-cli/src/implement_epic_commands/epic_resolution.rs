@@ -18,7 +18,7 @@ use super::{
     epic_snapshot,
     finding::marked_issue,
     landed::{self, in_git},
-    lifting, progress, relocating,
+    lifting, one_owner, progress, relocating,
     repair_children::{Reviewed, file_groups, still_late},
     steps::{settle_two, step_op},
     write_atomic,
@@ -141,6 +141,17 @@ fn wait_for_a_person(run: &Run, steps: &[Step]) -> Result<bool, String> {
     Ok(steps.iter().any(held))
 }
 
+/// Whether one of `steps` waits for one that was dropped, so that it never starts.
+fn is_stuck(steps: &[Step]) -> bool {
+    let gone = |name: &str| {
+        let mut all = steps.iter();
+        all.any(|it| it.name == name && it.state == StepState::Dropped)
+    };
+    let left = steps.iter().filter(|it| !it.state.is_finished());
+    left.flat_map(|it| &it.blocked_by)
+        .any(|on| gone(reference_step(on).0))
+}
+
 /// Whether `grand-resolve` has anything to do now, for who starts it. It has nothing
 /// while all that is left waits for children that land.
 ///
@@ -165,7 +176,7 @@ pub(super) fn has_work(run: &Run) -> Result<bool, String> {
             Choice::Document => operation.outcome.is_none(),
             _ => wait_for_a_person(run, &steps)?,
         };
-        if is_new || steps.iter().all(|it| it.state.is_finished()) {
+        if is_new || is_stuck(&steps) || steps.iter().all(|it| it.state.is_finished()) {
             return Ok(true);
         }
     }
@@ -346,6 +357,8 @@ impl AsRef<CallId> for Judged {
 /// What the forge's part of a turn came to.
 #[derive(Default)]
 struct Carried {
+    /// The waiting rows of what ended.
+    over: BTreeSet<String>,
     events: Vec<Event>,
     /// The operations whose changes are there and wait for their check.
     ready: Vec<(u16, Vec<String>)>,
@@ -426,8 +439,9 @@ impl Job<'_> {
             };
             let mut ready = carried.ready;
             ready.sort_by_key(|it| !is_begun(it));
-            if let Some((number, prs)) = ready.into_iter().next() {
-                let (owing, frozen) = self.owing(&state, number, prs)?;
+            if !ready.is_empty() {
+                let (number, prs) = ready.remove(0);
+                let (owing, frozen) = self.owing(&state, (number, prs), &ready)?;
                 tasks.push(Task::Check(number, owing, frozen));
             }
             let said = if tasks.is_empty() {
@@ -902,8 +916,8 @@ impl Job<'_> {
     fn owing(
         &self,
         state: &State,
-        number: u16,
-        prs: Vec<String>,
+        (number, prs): (u16, Vec<String>),
+        ready: &[(u16, Vec<String>)],
     ) -> Result<(Owing, Frozen), String> {
         let place = operation(&self.epic, number);
         let dir = self.dir(&place);
@@ -919,13 +933,15 @@ impl Job<'_> {
         let frozen = self.freeze_anew(&place, &own.read)?;
         let all = state.series.iter().flatten().flat_map(|it| &it.operations);
         let others = all.filter(|it| it.number != number && it.choice != Choice::Document);
-        let mut beside = Vec::new();
+        let mut beside = BTreeSet::new();
         for one in others {
-            let landed = self.prs_of(&steps_of(self.run, one.number)?)?;
-            beside.extend(one.prs.iter().cloned().chain(landed));
+            // What is under review has landed nothing yet.
+            let mut steps = steps_of(self.run, one.number)?;
+            steps.retain(|it| it.state.is_finished());
+            beside.extend(self.prs_of(&steps)?);
+            beside.extend(one.prs.iter().cloned());
         }
-        beside.sort_unstable();
-        beside.dedup();
+        beside.extend(ready.iter().flat_map(|(_, prs)| prs.iter().cloned()));
         let steps = steps_of(self.run, number)?;
         let works = steps.iter().flat_map(|step| {
             let own = step.mr.iter().filter(|it| prs.contains(it));
@@ -934,6 +950,14 @@ impl Job<'_> {
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let works: Vec<(&str, &str)> = works.collect();
         let left = epic_check::left(self.run, &self.run.table()?, &landed, &works)?;
+        let commits = |pr: String| {
+            let own = landed.landings.iter().find(|it| it.pr == pr);
+            match own.and_then(|it| it.range()) {
+                Some((before, last)) => format!("{pr} (`{before}..{last}`)"),
+                None => pr,
+            }
+        };
+        let beside = beside.into_iter().map(commits).collect();
         let owing = Owing {
             place,
             revisions: frozen.revisions.clone(),
@@ -1086,6 +1110,11 @@ impl Job<'_> {
             }
             Ok(())
         })?;
+        // A question's settle waits for the loop's ledger with a runtime of its own.
+        for row in &carried.over {
+            let why = "the resolution went on to its next choice";
+            settle_two(self.run, row, None, Some(why), self.pace)?;
+        }
         Ok(carried)
     }
 
@@ -1133,10 +1162,10 @@ impl Job<'_> {
         carried: &mut Carried,
     ) -> Result<(), String> {
         let place = grand_review::operation(&self.epic, operation.number);
-        if let Some(owing) = written::<Owing>(&self.dir(&place).join(OWING))? {
-            // Its check began, with all that it landed.
-            let owing = renamed(&owing, &self.moves)?;
-            carried.ready.push((operation.number, owing.prs));
+        if self.dir(&place).join(OWING).exists() {
+            // Its check began, and its record has all that it landed. If that can't be
+            // read, no other check begins either.
+            carried.ready.push((operation.number, Vec::new()));
             return Ok(());
         }
         let Some(steps) = self.children(forge, operation, carried).await? else {
@@ -1220,21 +1249,22 @@ impl Job<'_> {
                 continue;
             }
             // Nothing is closed when all of it is there already.
-            let mut merged = Vec::new();
-            for pr in &step.mr {
+            let mut merged: Vec<String> = Vec::new();
+            let prs = one_owner::known_prs(step, &self.run.step_dir(&step.name)?)?;
+            for pr in &prs {
                 let state = forge.read_change(pr).await;
                 let state = state.map_err(|why| format!("{pr}: {why}"))?.state;
                 if state == ChangeState::Merged {
                     merged.push(pr.clone());
                 }
             }
-            for pr in &step.mr {
+            for pr in &prs {
                 if !merged.contains(pr) && closed(forge, pr).await? == ChangeState::Merged {
                     merged.push(pr.clone());
                 }
             }
             if !is_dropped {
-                if !merged.is_empty() && merged.len() == step.mr.len() {
+                if !merged.is_empty() && merged.len() == prs.len() {
                     continue;
                 }
                 let done = step_op(forge, self.run, &step.name, &Op::Drop).await?;
@@ -1243,10 +1273,8 @@ impl Job<'_> {
             landed.extend(merged);
             gone.insert(&step.name);
             let only = |row: &&WaitingRow| row.holds.iter().all(|it| names.contains(&it));
-            for row in rows.iter().filter(only) {
-                let why = "the resolution went on to its next choice";
-                settle_two(self.run, &row.reference, None, Some(why), self.pace)?;
-            }
+            let over = rows.iter().filter(only).map(|it| it.reference.clone());
+            carried.over.extend(over);
         }
         Ok(landed)
     }

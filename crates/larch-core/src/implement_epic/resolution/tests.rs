@@ -969,6 +969,15 @@ mod resolution_tests {
             &[told("acme/web", "R")],
             (&run.state(), &projects),
         );
+        // What a checker saw go wrong is one, whatever the review left it as.
+        let mut seen = verdicts;
+        seen[1].why = "nobody can tell\nshown: the page is gone".to_owned();
+        let shown = owing.events(number, (&seen, &[], &[]), &[], (&run.state(), &projects));
+        let shown = shown.expect("events");
+        let [Event::Checked { regressions, .. }] = &shown[..] else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(regressions[0].key().0.as_str(), "s1.no-remainder");
         let events = events.expect("events");
         let [
             Event::Found { harm, change: None },

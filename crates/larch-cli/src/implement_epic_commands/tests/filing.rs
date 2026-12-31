@@ -8,7 +8,10 @@ mod filing_tests {
         finding::judged::{Due, Looked, file_judged},
     };
     use larch_core::{
-        implement_epic::forge::{Account, ForgeKind},
+        implement_epic::{
+            forge::{Account, ForgeKind},
+            sorting::record::Words,
+        },
         review_engine::{
             call::{CallId, Duty},
             claims::{Claim, Group, Inventory, Outcome, Sorting},
@@ -119,6 +122,15 @@ mod filing_tests {
         round(epic, Unit::Epic { cycle: 1 }, &trees, claims)
     }
 
+    /// An epic whose steps are all in the first project.
+    fn in_one_project(kind: ForgeKind) -> Epic {
+        let epic = Epic::new(kind);
+        let mut table = epic.world.run.table().expect("table");
+        table.steps[1].issue = Some(format!("{}#3", epic.names().app));
+        epic.world.run.save_table(&table).expect("table");
+        epic
+    }
+
     fn send(
         epic: &Epic,
         inventory: &Inventory,
@@ -135,7 +147,7 @@ mod filing_tests {
             inventory,
             positions: &none,
         };
-        let settled = settlement.map(|it| (it, &sources));
+        let settled = settlement.map(|it| (it, &sources, &[][..]));
         let (forge, run) = (epic.world.dyn_forge(), &epic.world.run);
         let due = Due::of(inventory, settled)?;
         block_on(file_judged(forge, run, &due, looked)).map(|it| it.lines)
@@ -157,6 +169,24 @@ mod filing_tests {
             claim: claim.to_owned(),
             at: at.iter().map(|it| (*it).clone()).collect(),
             same: same.cloned(),
+            words: None,
+        }
+    }
+
+    /// The session agent's own words for `claim`, whose proof lies in `at`.
+    fn worded(claim: &str, title: &str, at: &str) -> Looked {
+        let words = Words {
+            title: title.to_owned(),
+            failure: format!("{title} when a page is empty"),
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Code,
+                reference: at.to_owned(),
+                shows: "it returns early".to_owned(),
+            }],
+        };
+        Looked {
+            words: Some(words),
+            ..looked(claim, &[], None)
         }
     }
 
@@ -166,7 +196,7 @@ mod filing_tests {
     #[test]
     fn what_the_judge_sends_to_be_filed_is_filed_once() {
         for kind in KINDS {
-            let epic = Epic::new(kind);
+            let epic = in_one_project(kind);
             let claims = [
                 ("src/a.rs:1", "a kept one", Decision::KeepHarm),
                 ("src/a.rs:2", "an old stop", FILE),
@@ -276,8 +306,11 @@ mod filing_tests {
         for kind in KINDS {
             let epic = Epic::new(kind);
             let n = epic.names();
+            let at =
+                |project: &str, file: &str| format!("{}@main/{file}", project.replace('/', "~"));
             let one = child(&epic, "s1", &[("src/a.rs:2", "an old stop", FILE)]);
-            let issue = filed(&send(&epic, &one, None, &[]).expect("filed")[0]);
+            let words = [worded("B001", "an old stop", &at(n.app, "src/a.rs:2"))];
+            let issue = filed(&send(&epic, &one, None, &words).expect("filed")[0]);
             let count = issues(&epic);
 
             // Another step of the same project, in other words and another file.
@@ -288,7 +321,8 @@ mod filing_tests {
                 asked[0].starts_with("look 1 B001: not filed yet"),
                 "{asked:?}"
             );
-            assert_eq!(asked[1..], [format!("maybe 1 B001 {issue} an old stop")]);
+            assert_eq!(asked[1], format!("maybe 1 B001 {issue} an old stop"));
+            assert!(asked[2].starts_with("word 1 B001: "), "{asked:?}");
             let wrong = looked("B001", &[], Some(&"a/app#99".to_owned()));
             assert!(send(&epic, &two, None, &[wrong]).is_err());
             let same = [looked("B001", &[&issue], Some(&issue))];
@@ -304,8 +338,6 @@ mod filing_tests {
             if let Some(it) = epic.world.forge.state().issues.get_mut(&issue) {
                 it.open = false;
             }
-            let at =
-                |project: &str, file: &str| format!("{}@main/{file}", project.replace('/', "~"));
             let (a, b) = (at(n.app, "src/c.rs:1"), at(n.lib, "src/a.rs:2"));
             let claims = [
                 (a.as_str(), "a stop loses the tail", Decision::KeepHarm),
@@ -318,12 +350,14 @@ mod filing_tests {
                     severity: Some(Severity::Blocking),
                 };
             });
-            let all = send(&epic, &three, Some(&settlement), &[]).expect("asked");
+            let words = [worded("B002", "the lib waits", &b)];
+            let all = send(&epic, &three, Some(&settlement), &words).expect("asked");
             let other = filed(&all[0]);
             assert!(other.starts_with(n.lib), "its own project: {other}");
-            assert_eq!(all[2..], [format!("maybe 1 B001 {issue} an old stop")]);
+            assert_eq!(all[2], format!("maybe 1 C1-R1-B001 {issue} an old stop"));
+            let same = [looked("C1-R1-B001", &[&issue], Some(&issue))];
             let told = send(&epic, &three, Some(&settlement), &same).expect("same");
-            assert_eq!(told[1], format!("same 1 B001 {issue}"));
+            assert_eq!(told[1], format!("same 1 C1-R1-B001 {issue}"));
             assert_eq!(issues(&epic), count + 1, "only the lib's is new");
         }
     }
@@ -333,7 +367,7 @@ mod filing_tests {
     #[test]
     fn a_filing_waits_until_like_issues_were_looked_at() {
         for kind in KINDS {
-            let epic = Epic::new(kind);
+            let epic = in_one_project(kind);
             let (like, title, far) = ["50", "51", "52"]
                 .map(|number| format!("{}#{number}", epic.names().app))
                 .into();
@@ -368,6 +402,151 @@ mod filing_tests {
         }
     }
 
+    /// Somebody's issue that one review took for its defect is shown to the next,
+    /// also when it says it otherwise and is closed.
+    #[test]
+    fn an_issue_that_a_review_took_for_its_defect_is_shown_to_the_next() {
+        for kind in KINDS {
+            let epic = in_one_project(kind);
+            let theirs = format!("{}#50", epic.names().app);
+            epic.world.forge.add_issue(&theirs, "an old stop", "");
+            for issue in epic.world.forge.state().issues.values_mut() {
+                issue.author = Some(Account {
+                    id: "7".to_owned(),
+                    login: "mallory".to_owned(),
+                });
+            }
+            let one = child(&epic, "s1", &[("src/a.rs:2", "an old stop", FILE)]);
+            let same = [looked("B001", &[&theirs], Some(&theirs))];
+            assert!(send(&epic, &one, None, &same).is_ok());
+            if let Some(it) = epic.world.forge.state().issues.get_mut(&theirs) {
+                it.open = false;
+            }
+            let app = [format!("{}#9", epic.names().app)];
+            let next = [("src/b.rs:7", "the reader hangs", FILE)];
+            let step = Unit::Child {
+                step: "s2".to_owned(),
+            };
+            let asked = send(&epic, &round(&epic, step, &app, &next), None, &[]);
+            let asked = asked.expect("asked");
+            assert_eq!(asked[1], format!("maybe 1 B001 {theirs} an old stop"));
+        }
+    }
+
+    /// Contract 7: the checks after the searches file as well, each under its own
+    /// name, and one with nothing to file is done.
+    #[test]
+    fn every_check_files_its_older_defects() {
+        let epic = in_one_project(ForgeKind::GitHub);
+        let tree = ["a~app@main".to_owned()];
+        let check = "one".to_owned();
+        let units = [
+            Unit::Repairs {
+                cycle: 1,
+                check: check.clone(),
+            },
+            Unit::Resolution {
+                check: check.clone(),
+            },
+            Unit::Closing { check },
+        ];
+        let mut seen: Vec<String> = Vec::new();
+        for (number, unit) in (1..).zip(units) {
+            let title = format!("old stop {number}");
+            let at = format!("a~app@main/src/{number}.rs:1");
+            let claims = [(at.as_str(), title.as_str(), FILE)];
+            let inventory = round(&epic, unit.clone(), &tree, &claims);
+            let all: Vec<&String> = seen.iter().collect();
+            let told = send(&epic, &inventory, None, &[looked("B001", &all, None)]);
+            let issue = filed(&told.expect("filed")[0]);
+            let kept = Ok(vec![format!("kept 1 B001 {issue}")]);
+            assert_eq!(send(&epic, &inventory, None, &[]), kept);
+            assert!(!seen.contains(&issue));
+            seen.push(issue);
+            let small = [(at.as_str(), "small", Decision::DiscardMinor)];
+            let nothing = round(&epic, unit, &tree, &small);
+            assert_eq!(send(&epic, &nothing, None, &[]), Ok(Vec::new()));
+        }
+    }
+
+    /// One claim that the discussion split is an issue for each part, and each
+    /// says its own part alone.
+    #[test]
+    fn each_part_of_a_split_claim_is_an_issue_of_its_own() {
+        let epic = in_one_project(ForgeKind::GitHub);
+        let both = [("src/a.rs:2", "two old stops", Decision::KeepHarm)];
+        let inventory = child(&epic, "s1", &both);
+        let mut settlement = settled(&inventory, |item| {
+            item.outcome = Settled::File {
+                severity: Some(Severity::Blocking),
+            };
+        });
+        let whole = settlement.items.remove(0);
+        for part in ["R1-B001a", "R1-B001b"] {
+            let mut one = whole.clone();
+            one.id = ItemId::new(part).expect("item");
+            settlement.items.push(one);
+        }
+        let asked = send(&epic, &inventory, Some(&settlement), &[]).expect("asked");
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        for (line, part) in asked.iter().zip(["R1-B001a", "R1-B001b"]) {
+            assert!(line.starts_with(&format!("word 1 {part}: ")), "{line}");
+        }
+        let words = [
+            worded("R1-B001a", "the reader stops", "src/a.rs:2"),
+            worded("R1-B001b", "the writer stops", "src/a.rs:2"),
+        ];
+        let told = send(&epic, &inventory, Some(&settlement), &words).expect("filed");
+        let own: Vec<String> = told.iter().map(|line| filed(line)).collect();
+        assert_ne!(own[0], own[1]);
+        let all = epic.world.forge.state().issues.clone();
+        assert_eq!(all[&own[1]].title, "the writer stops");
+        assert!(!all[&own[1]].body.contains("two old stops"));
+        let kept = [("R1-B001a", &own[0]), ("R1-B001b", &own[1])];
+        let kept = kept.map(|(part, issue)| format!("kept 1 {part} {issue}"));
+        assert_eq!(
+            send(&epic, &inventory, Some(&settlement), &[]),
+            Ok(kept.to_vec())
+        );
+    }
+
+    /// Contract 26 of #10465: in an epic over several projects an issue has the
+    /// session agent's words alone, and these stay in its project.
+    #[test]
+    fn a_project_is_told_nothing_of_another() {
+        for kind in KINDS {
+            let epic = Epic::new(kind);
+            let n = epic.names();
+            let count = issues(&epic);
+            let secret = "the billing reader waits";
+            let one = child(&epic, "s1", &[("src/a.rs:2", secret, FILE)]);
+            let asked = send(&epic, &one, None, &[]).expect("asked");
+            assert!(asked[0].starts_with("word 1 B001: "), "{asked:?}");
+            let [own, foreign] = [n.app, n.lib].map(|it| it.replace('/', "~"));
+            let own = format!("{own}@main/src/a.rs:2");
+            for (title, at) in [
+                (format!("{} waits", n.lib), own.as_str()),
+                ("a wait".to_owned(), &format!("{foreign}@main/src/a.rs:2")),
+                ("a wait".to_owned(), "src/a.rs:2"),
+                (" ".to_owned(), &own),
+            ] {
+                let refused = send(&epic, &one, None, &[worded("B001", &title, at)]);
+                assert!(refused.is_err(), "{title} {at}: {refused:?}");
+            }
+            let hole = [worded("B001", "a credential is printed", &own)];
+            let told = send(&epic, &one, None, &hole);
+            let withheld = "private 1 B001: about security, so not filed";
+            assert_eq!(told, Ok(vec![withheld.to_owned()]));
+            assert_eq!(issues(&epic), count);
+            let words = [worded("B001", "a wait", &own)];
+            let issue = filed(&send(&epic, &one, None, &words).expect("filed")[0]);
+            let body = epic.world.forge.state().issues[&issue].body.clone();
+            assert!(body.contains("a wait when a page is empty"), "{body}");
+            assert!(body.contains("it returns early"), "{body}");
+            assert!(!body.contains(secret), "{body}");
+        }
+    }
+
     /// Contract 26: what is about security, and what isn't one project's alone,
     /// reaches no forge.
     #[test]
@@ -376,7 +555,7 @@ mod filing_tests {
         let count = issues(&epic);
         let claims = [
             ("a~app@main/src/a.rs:1", "a credential is printed", FILE),
-            ("a~app@main/src/a.rs:2", "a/lib reads too much", FILE),
+            ("a~web@main/src/a.rs:2", "it reads too much", FILE),
             ("the epic's goal", "nobody says when", FILE),
         ];
         let told = send(&epic, &grand(&epic, &claims), None, &[]).expect("told");

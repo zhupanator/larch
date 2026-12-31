@@ -154,30 +154,41 @@ impl Local {
     /// Refuse a word of another of the `projects`.
     fn stays_in(&self, projects: &[String]) -> Result<(), String> {
         let what = format!("{} in {}", self.item, self.project);
-        for other in projects.iter().filter(|it| **it != self.project) {
-            if self.texts().any(|text| names(text, other, &self.project)) {
-                return Err(format!(
-                    "{what} names another project of the epic: say it without that one's name, files and text"
-                ));
-            }
-        }
-        for one in &self.evidence {
-            let of = project_in(&one.reference);
-            let own = of.as_ref() == Some(&self.project);
-            if !own && (of.is_some() || one.kind == EvidenceKind::Code) {
-                return Err(format!(
-                    "{what}: evidence {} is not in this project's tree",
-                    quoted(&one.reference)
-                ));
-            }
-        }
-        Ok(())
+        let texts: Vec<&str> = self.texts().collect();
+        stays_in(&what, &self.project, (&texts, &self.evidence), projects)
     }
+}
+
+/// Refuse `texts` and `evidence` that are of another of the `projects` than
+/// `own`, whose people are told `what`.
+pub(crate) fn stays_in(
+    what: &str,
+    own: &str,
+    (texts, evidence): (&[&str], &[Evidence]),
+    projects: &[String],
+) -> Result<(), String> {
+    for other in projects.iter().filter(|it| *it != own) {
+        if texts.iter().any(|text| names(text, other, own)) {
+            return Err(format!(
+                "{what} names another project of the epic: say it without that one's name, files and text"
+            ));
+        }
+    }
+    for one in evidence {
+        let of = project_in(&one.reference);
+        if of.as_deref() != Some(own) && (of.is_some() || one.kind == EvidenceKind::Code) {
+            return Err(format!(
+                "{what}: evidence {} is not in this project's tree",
+                quoted(&one.reference)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `text` names the project `other`, by its path or by its tree. `own`,
 /// the project that is told, may begin with the other's name.
-pub(crate) fn names(text: &str, other: &str, own: &str) -> bool {
+fn names(text: &str, other: &str, own: &str) -> bool {
     let within = |last: char| last.is_ascii_alphanumeric() || matches!(last, '_' | '-');
     let text = text.to_lowercase();
     let forms = |project: &str| {

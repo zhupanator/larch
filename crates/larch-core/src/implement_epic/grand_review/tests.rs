@@ -172,6 +172,25 @@ mod told_tests {
             self.sources(|it| earlier(&[(&self.settlement, Sources { ..*it })], told))
         }
 
+        /// With the call that raised its claims.
+        fn searched(&mut self) {
+            self.inventory.answered.push(CallId {
+                place: self.inventory.place.clone(),
+                reviewer: party("epic-data"),
+                stands_for: None,
+                assignment: Assignment::whole(),
+                duty: Duty::Search,
+                part: 1,
+                attempt: 1,
+            });
+        }
+
+        /// Settle the claims as they are now.
+        fn bind(&mut self) {
+            let text = write(&self.inventory).expect("claims");
+            self.settlement.claims = RecordRef::of(&self.inventory, &text);
+        }
+
         fn projects(&self) -> Vec<String> {
             projects(&self.inventory.revisions).expect("projects")
         }
@@ -591,28 +610,22 @@ mod told_tests {
             claim.from[0].number = number;
             "acme~app@main/src/a.rs:3 and acme~app@main/b/c.py:7".clone_into(&mut claim.at);
         }
-        round.inventory.claims[3]
-            .texts
-            .push("acme/app-web waits".to_owned());
-        round.inventory.answered.push(CallId {
-            place: at,
-            reviewer: party("epic-data"),
-            stands_for: None,
-            assignment: Assignment::whole(),
-            duty: Duty::Search,
-            part: 1,
-            attempt: 1,
-        });
-        let older = |round: &Round| round.sources(|it| settled_to_file(&round.settlement, it));
+        "acme~app-web@main/a.py:1".clone_into(&mut round.inventory.claims[3].at);
+        round.searched();
+        let older = |round: &Round| round.sources(|it| settled_to_file(&round.settlement, it, &[]));
         let refused = older(&round).expect_err("not these claims");
         assert!(refused.contains("settles other claims"), "{refused}");
-        let text = write(&round.inventory).expect("claims");
-        round.settlement.claims = RecordRef::of(&round.inventory, &text);
+        round.bind();
         let all = older(&round).expect("filings");
         let told: Vec<_> = (all.iter())
             .map(|it| (it.private, it.project.as_deref()))
             .collect();
-        assert_eq!(told, [(false, Some(APP)), (true, Some(APP)), (false, None)]);
+        let own = [
+            (false, Some(APP)),
+            (true, Some(APP)),
+            (false, Some("acme/app-web")),
+        ];
+        assert_eq!(told, own);
         let files: Vec<&str> = all[0].files.iter().map(String::as_str).collect();
         assert_eq!(files, ["b/c.py", "src/a.rs"]);
         assert!(all[0].older.line.contains("settled as older and blocking"));
@@ -621,6 +634,31 @@ mod told_tests {
         said.shows = "a credential is printed".to_owned();
         round.settlement.items[0].evidence = vec![said];
         assert!(older(&round).expect("filings")[0].private);
+    }
+
+    /// Contract 26 of #10465: an older defect that is an earlier private one, in
+    /// words that don't tell it, is private too.
+    #[test]
+    fn an_older_defect_that_is_a_private_one_come_back_is_private() {
+        let (first, second) = (place(1, 1), place(1, 2));
+        let one = Round::new(&first, &[APP], &["any user may exploit it"]);
+        let known = one
+            .earlier(&one.findings(None).expect("findings"))
+            .expect("known");
+        let mut two = Round::new(&second, &[APP], &["it is slow"]);
+        two.settlement.items[0].outcome = Settled::File {
+            severity: Some(Severity::Blocking),
+        };
+        two.searched();
+        two.bind();
+        let older = |round: &Round, known: &[_]| {
+            round.sources(|it| settled_to_file(&round.settlement, it, known))
+        };
+        assert!(!older(&two, &known).expect("a new one")[0].private);
+        two.settlement.items[0].known = Some(id(&first, 1));
+        assert!(older(&two, &known).expect("filings")[0].private);
+        let refused = older(&two, &[]).expect_err("not shown");
+        assert!(refused.contains("wasn't shown"), "{refused}");
     }
 
     /// Items of two epics have the same names.

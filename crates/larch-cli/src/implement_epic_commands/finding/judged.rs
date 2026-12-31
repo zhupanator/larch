@@ -16,27 +16,38 @@ use larch_core::{
     implement_epic::{
         forge::{Issue, RunForge},
         found::{FoundKind, labels_for},
-        sorting::record::{Filing, Older, settled_to_file, to_file},
-        table::project_of,
+        sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
+        table::{StateTable, project_of},
     },
-    review_engine::{claims::Inventory, discussion::Sources, settled::Settlement, subject::Unit},
+    review_engine::{
+        claims::Inventory,
+        discussion::{Earlier, Sources},
+        settled::Settlement,
+        subject::Unit,
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
-/// What the session agent says of a filing that may be there already.
+/// Where a run keeps the rows of what the epic's own review sent to be filed: a
+/// file for each cycle and each check.
+const FILED: &str = "filed";
+
+/// What the session agent says of a filing that waits for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Looked {
-    /// The claim, as the command named it.
+    /// The claim or item, as the command named it.
     pub claim: String,
     /// The issues that it read.
     pub at: Vec<String>,
     /// The one of them that is this defect.
     pub same: Option<String>,
+    /// The issue in words of its own, where the review's can't be published.
+    pub words: Option<Words>,
 }
 
 /// Whose review it is, where its rows are kept and what an issue says of it.
@@ -48,10 +59,19 @@ struct Review {
 
 fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
     let place = &inventory.place;
+    place.check()?;
     let epic = run.epic();
     if place.subject != epic {
         return Err(format!("the claims are of {place}: nothing was filed"));
     }
+    // No step has such a name.
+    let of_epic = |name: &str, what: &str| Review {
+        name: format!("@{name}"),
+        rows: run.dir.join(FILED).join(format!("{name}.tsv")),
+        found: format!(
+            "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
+        ),
+    };
     match &place.unit {
         Unit::Child { step } => {
             named_step(&run.table()?, step)?;
@@ -66,17 +86,13 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
                 ),
             })
         }
-        // No step has such a name.
-        Unit::Epic { cycle } => Ok(Review {
-            name: format!("@cycle-{cycle}"),
-            rows: run.dir.join(format!("sorted-cycle-{cycle}.tsv")),
-            found: format!(
-                "Found in the final review of {epic}: older than that epic, so not repaired in it. The review says:"
-            ),
-        }),
-        Unit::Repairs { .. } | Unit::Resolution { .. } | Unit::Closing { .. } => {
-            Err(format!("nothing is filed for {place}"))
-        }
+        Unit::Epic { cycle } => Ok(of_epic(&format!("cycle-{cycle}"), "the final review")),
+        Unit::Repairs { cycle, check } => Ok(of_epic(
+            &format!("repairs-{cycle}-{check}"),
+            "a check of the repairs",
+        )),
+        Unit::Resolution { check } => Ok(of_epic(&format!("resolution-{check}"), "the resolution")),
+        Unit::Closing { check } => Ok(of_epic(&format!("closing-{check}"), "the last check")),
     }
 }
 
@@ -95,22 +111,24 @@ pub struct Due<'a> {
 )]
 impl<'a> Due<'a> {
     /// What the judge of `inventory` sent, and once it is `settled` also what the
-    /// settlement released or found.
+    /// settlement released or found. `known` are the earlier defects that its
+    /// discussion was shown.
     ///
     /// # Errors
-    /// Claims not sorted to the end, and a settlement of others.
+    /// Claims not sorted to the end, a settlement of others, and an item that is
+    /// an earlier defect which isn't among the known.
     pub fn of(
         inventory: &'a Inventory,
-        settled: Option<(&Settlement, &Sources<'_>)>,
+        settled: Option<(&Settlement, &Sources<'_>, &[Earlier])>,
     ) -> Result<Self, String> {
         let own = match settled {
-            Some((settlement, sources)) if sources.inventory == inventory => {
-                settled_to_file(settlement, sources)?
+            Some((settlement, sources, known)) if sources.inventory == inventory => {
+                settled_to_file(settlement, sources, known)?
             }
             Some(_) => return Err("the settlement is of other claims".to_owned()),
             None => Vec::new(),
         };
-        let released = settled.map(|(settlement, _)| settlement.released());
+        let released = settled.map(|(settlement, ..)| settlement.released());
         let mut filings = to_file(inventory, released.as_deref())?;
         filings.extend(own);
         Ok(Self { inventory, filings })
@@ -120,10 +138,11 @@ impl<'a> Due<'a> {
 /// File each older defect that is `due`, once.
 ///
 /// What is about security goes to no forge, and neither does what can't be told
-/// in one project alone: a line names it, and it stays in the review's own
+/// to lie in one project: a line names it, and it stays in the review's own
 /// record. Where an open issue may be the defect, nothing is filed and lines name
-/// what the session agent has to look at. It runs this again with what it
-/// `looked` at.
+/// what the session agent has to look at. Where the review's own words may tell
+/// what another project's people or another issue alone may read, a line asks the
+/// session agent for its own. It runs this again with what it `looked` at.
 ///
 /// # Errors
 /// Another review's claims, before anything is filed, and a forge error; what was
@@ -143,137 +162,177 @@ pub async fn file_judged(
 ) -> Verb {
     run.protocol()?;
     let review = review(run, due.inventory)?;
+    let projects = projects(&run.table()?, due.inventory);
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
-        let (round, id) = (one.older.round, &one.older.claim.id);
-        let Filing {
-            private: false,
-            project: Some(project),
-            older,
-            files,
-        } = one
-        else {
-            let why = if one.private {
-                "about security"
-            } else {
-                "not one project's alone"
-            };
-            lines.push(format!("private {round} {id}: {why}, so not filed"));
+        let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
+            lines.push(withheld(one));
             continue;
         };
         if !there.contains_key(project) {
-            there.insert(project.clone(), issues(forge, run, project).await?);
+            there.insert(project.clone(), there_in(forge, run, project).await?);
         }
-        let looked = looked.iter().find(|it| it.claim == *id);
-        lines.extend(
-            file_one(
-                forge,
-                run,
-                &review,
-                (older, files),
-                (project, &there[project]),
-                looked,
-            )
-            .await?,
-        );
+        let looked = looked.iter().find(|it| it.claim == one.older.claim.id);
+        let here = (project.as_str(), &there[project]);
+        lines.extend(file_one(forge, run, &review, (one, looked), here, &projects).await?);
     }
     Ok(Outcome::ok(lines))
 }
 
-/// The open issues of `project`, and the closed ones that this run filed or found
-/// there.
-async fn issues(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Vec<Issue>, String> {
-    let mut all = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
-    let mut rows = String::new();
-    for dir in [run.dir.clone(), run.dir.join("steps")] {
-        let names = match fs::read_dir(&dir) {
-            Ok(names) => names,
-            Err(why) if why.kind() == ErrorKind::NotFound => continue,
-            Err(why) => return Err(format!("{}: {why}", dir.display())),
-        };
-        for name in names {
-            let path = name.map_err(|why| why.to_string())?.path();
-            let cycle = (path.file_name().and_then(|it| it.to_str()))
-                .is_some_and(|it| it.starts_with("sorted-cycle-"));
-            let file = if cycle { path } else { path.join(ROWS_FILE) };
-            if file.is_file() {
-                rows.push_str(&read_optional_file(&file)?);
-                rows.push('\n');
-            }
-        }
-    }
-    let own = (rows.lines()).filter_map(|row| row.split('\t').nth(2));
-    for issue in own.filter(|it| project_of(it) == Some(project)) {
-        if !all.iter().any(|it| it.reference == issue) {
-            let closed = forge.read_issue(issue).await;
-            all.push(closed.map_err(|why| format!("{issue}: {why}"))?);
-        }
-    }
-    Ok(all)
+/// The line of a filing that goes to no forge.
+fn withheld(one: &Filing) -> String {
+    let why = if one.private {
+        "about security"
+    } else {
+        "not one project's alone"
+    };
+    let Older { round, claim, .. } = &one.older;
+    format!("private {round} {}: {why}, so not filed", claim.id)
 }
 
-/// File `older`, which lies in `files`, in `project`, where the issues `there`
-/// are, or tell the issue it has or may have.
+/// Every project that the epic's steps or the review's revisions are of.
+fn projects(table: &StateTable, inventory: &Inventory) -> Vec<String> {
+    let steps = (table.steps.iter()).flat_map(|step| step.issue.iter().chain(&step.mr));
+    let all: BTreeSet<String> = steps
+        .filter_map(|it| project_of(it).map(str::to_owned))
+        .chain(inventory.revisions.iter().filter_map(project_read))
+        .collect();
+    all.into_iter().collect()
+}
+
+/// The issues of a project among which a filing may be.
+struct There {
+    /// The open ones, and those that this run's reviews recorded.
+    issues: Vec<Issue>,
+    /// Those recorded, each with the file and the round of its row.
+    recorded: BTreeSet<(PathBuf, String, String)>,
+}
+
+async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<There, String> {
+    let mut issues = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
+    let mut recorded = BTreeSet::new();
+    let mut files = in_dir(&run.dir.join(FILED))?;
+    let steps = in_dir(&run.dir.join("steps"))?;
+    files.extend(steps.into_iter().map(|step| step.join(ROWS_FILE)));
+    for file in files.into_iter().filter(|it| it.is_file()) {
+        for row in read_optional_file(&file)?.lines() {
+            let mut parts = row.split('\t');
+            let (Some(round), Some(issue)) = (parts.next(), parts.nth(1)) else {
+                continue;
+            };
+            if project_of(issue) != Some(project) {
+                continue;
+            }
+            if !issues.iter().any(|it| it.reference == issue) {
+                let closed = forge.read_issue(issue).await;
+                issues.push(closed.map_err(|why| format!("{issue}: {why}"))?);
+            }
+            recorded.insert((file.clone(), round.to_owned(), issue.to_owned()));
+        }
+    }
+    Ok(There { issues, recorded })
+}
+
+/// What lies in `dir`, which may not be there.
+fn in_dir(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let fault = |why: std::io::Error| format!("{}: {why}", dir.display());
+    match fs::read_dir(dir) {
+        Ok(all) => all.map(|one| Ok(one.map_err(fault)?.path())).collect(),
+        Err(why) if why.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(why) => Err(fault(why)),
+    }
+}
+
+/// File `one` in `project`, where the issues `there` are, or tell the issue it
+/// has or may have, and whether it needs other words.
 async fn file_one(
     forge: &dyn RunForge,
     run: &Run,
     review: &Review,
-    (older, files): (&Older, &BTreeSet<String>),
-    (project, there): (&str, &[Issue]),
-    looked: Option<&Looked>,
+    (one, looked): (&Filing, Option<&Looked>),
+    (project, there): (&str, &There),
+    projects: &[String],
 ) -> Result<Vec<String>, String> {
     let mut rows = read_optional_file(&review.rows)?;
-    let (round, id) = (older.round, &older.claim.id);
-    if let Some(issue) = row(&rows, older) {
+    let (round, id) = (one.older.round, &one.older.claim.id);
+    if let Some(issue) = row(&rows, &one.older) {
         return Ok(vec![format!("kept {round} {id} {issue}")]);
     }
-    let marker = older.marker(&run.epic(), &review.name);
-    if let Some(issue) = marked_issue(forge, there, &marker).await? {
-        record_row(&review.rows, &mut rows, older, &issue)?;
+    let marker = one.older.marker(&run.epic(), &review.name);
+    if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {
+        record_row(&review.rows, &mut rows, &one.older, &issue)?;
         return Ok(vec![format!("kept {round} {id} {issue}")]);
     }
-    let (title, body) = issue(older, &review.found, &marker)?;
-    let candidates = candidates(forge, run, (older, files, &title, &marker), there).await?;
+    let words = looked.and_then(|it| it.words.as_ref());
+    let own = words.map_or_else(|| Ok(one.clone()), |it| one.worded(it, projects))?;
+    if own.private {
+        return Ok(vec![withheld(&own)]);
+    }
+    let (title, body) = issue(&own.older, &review.found, &marker)?;
+    let candidates = candidates(forge, run, review, (&own, &title, &marker), there).await?;
     let (seen, same) = looked.map_or((&[][..], None), |it| (it.at.as_slice(), it.same.as_ref()));
     if let Some(same) = same {
         if !candidates.iter().any(|it| it.reference == *same) {
             return Err(format!("{id}: {same} is none of the issues it may be"));
         }
-        record_row(&review.rows, &mut rows, older, same)?;
+        record_row(&review.rows, &mut rows, &one.older, same)?;
         return Ok(vec![format!("same {round} {id} {same}")]);
     }
+    let mut lines = Vec::new();
     if !candidates.iter().all(|it| seen.contains(&it.reference)) {
-        let mut lines = vec![format!(
+        lines.push(format!(
             "look {round} {id}: not filed yet, `{title}` may be one of these"
-        )];
+        ));
         lines.extend(candidates.iter().map(|it| {
             let title: Vec<&str> = it.title.split_whitespace().collect();
             format!("maybe {round} {id} {} {}", it.reference, title.join(" "))
         }));
+    }
+    if words.is_none() && (one.shared || projects.len() > 1) {
+        let why = if one.shared {
+            "its report holds more than this defect"
+        } else {
+            "the epic lands in several projects"
+        };
+        lines.push(format!(
+            "word {round} {id}: not filed yet, say it for {project} alone, since {why}"
+        ));
+    }
+    if !lines.is_empty() {
         return Ok(lines);
     }
     let labels = labels_for(FoundKind::Bug, &[]);
     let issue = (forge.create_issue(project, &title, &body, &labels).await)
         .map_err(|why| why.to_string())?;
-    record_row(&review.rows, &mut rows, older, &issue)?;
+    record_row(&review.rows, &mut rows, &one.older, &issue)?;
     let url = issue_url(forge, &issue).await;
     Ok(vec![format!("filed\t{issue}\t{url}")])
 }
 
 /// The issues `there` that may be the defect: those with its title, those that
-/// name a file it lies in, and every other that a review of this epic filed. The
-/// judge of its own round told that round's apart.
+/// name a file it lies in, and every other that a review of this epic filed or
+/// took for its defect. The judge of its own round told that round's apart.
 async fn candidates<'a>(
     forge: &dyn RunForge,
     run: &Run,
-    (older, files, title, marker): (&Older, &BTreeSet<String>, &str, &str),
-    there: &'a [Issue],
+    review: &Review,
+    (one, title, marker): (&Filing, &str, &str),
+    there: &'a There,
 ) -> Result<Vec<&'a Issue>, String> {
     let account = forge.current_user().await.map_err(|why| why.to_string())?;
-    let own_round = marker.strip_suffix(&format!(" {} in {} -->", older.claim.id, run.epic()));
+    let Older { round, claim, .. } = &one.older;
+    let own_round = marker.strip_suffix(&format!(" {} in {} -->", claim.id, run.epic()));
     let of_epic = format!(" in {} -->", run.epic());
+    let round = round.to_string();
+    let elsewhere: BTreeSet<&str> = (there.recorded.iter())
+        .filter(|(file, of, _)| (file, of) != (&review.rows, &round))
+        .map(|(.., issue)| issue.as_str())
+        .collect();
     let may_be = |issue: &&Issue| {
+        if elsewhere.contains(issue.reference.as_str()) {
+            return true;
+        }
         let mut marks = (issue.body.lines()).filter(|line| {
             line.starts_with("<!-- implement-epic:sorted:") && line.ends_with(&of_epic)
         });
@@ -283,9 +342,9 @@ async fn candidates<'a>(
             return !own_round.is_some_and(|own| mark.starts_with(&format!("{own} ")));
         }
         issue.title == title
-            || files
+            || (one.files)
                 .iter()
                 .any(|it| issue.body.contains(it) || issue.title.contains(it))
     };
-    Ok(there.iter().filter(may_be).collect())
+    Ok(there.issues.iter().filter(may_be).collect())
 }

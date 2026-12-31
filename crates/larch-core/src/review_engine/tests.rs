@@ -9,6 +9,7 @@ mod review_engine_tests {
             Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View,
             Wording,
         },
+        posted::{Answer as _, public},
         record::{Fault, Record, RecordRef, read, write},
         settled::{Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand},
         subject::{
@@ -861,5 +862,31 @@ mod review_engine_tests {
         unchanged.prs[0].lands = commit('b');
         unchanged.prs[0].since.clear();
         holds(&unchanged, &elsewhere());
+    }
+
+    /// B007 of #10523: positions grow by a call's part, never by items alone.
+    #[test]
+    fn more_items_need_another_call() {
+        let mut one = positions();
+        one.calls = vec![call("child-generic", Duty::Position)];
+        let mut more = one.clone();
+        more.items.push(Position {
+            item: item_id("2"),
+            ..one.items[0].clone()
+        });
+        assert!(!more.extends(&one));
+        more.calls.push(CallId {
+            part: 2,
+            ..call("child-generic", Duty::Position)
+        });
+        assert!(more.extends(&one) && !one.extends(&more));
+    }
+
+    /// B017 of #10523: an item is named by its step or check.
+    #[test]
+    fn an_items_name_is_no_secret() {
+        let mut one = positions();
+        one.items[0].item = item_id("flask-admin-dashboard-service-1");
+        assert_eq!(public(&one), Ok(one));
     }
 }

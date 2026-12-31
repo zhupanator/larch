@@ -248,6 +248,7 @@ mod review_engine_repair_check_tests {
                     runs_on: Ok(&runs_on(account)),
                     material: &material,
                     repairs: &round.named,
+                    holds: &|_| Ok(true),
                     lost,
                 },
                 &mut |launch, stage| {
@@ -825,17 +826,16 @@ mod review_engine_repair_check_tests {
             };
             let mine = keeper(here.dir.path());
             let file = checked.file();
-            let place = mine.root.join("7b").join(file.to_string());
-            fs::write(place, write(checked).expect("written")).expect("kept");
-            let early = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file));
+            mine.keep(checked).expect("kept");
+            let early = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
             assert!(early.expect_err("no repairs").contains("review-repairs-1-"));
             let named = runtime.block_on(mine.post_record(&forge, TARGET, &first.repairs));
             assert_eq!(named.as_ref(), Ok(&first.named));
-            let posted = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file));
+            let posted = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
             assert_eq!(posted.as_ref(), Ok(checked));
 
             let theirs = keeper(there.path());
-            let fetched = runtime.block_on(theirs.fetch(&forge, TARGET, &|id| Ok(id == THREAD)));
+            let fetched = runtime.block_on(theirs.fetch(&forge, TARGET));
             fetched.expect("fetched");
             assert_eq!(theirs.record(&first.named).as_ref(), Ok(&first.repairs));
             let there = Reviewer {

@@ -13,12 +13,13 @@ mod review_engine_discussing_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             claims::{Claim, Group, Inventory, Outcome, Sorting},
-            conversation::{Launch, Ran, RunsOn, Spent},
+            conversation::{Conversation, ConversationId, Launch, Ran, RunsOn, Spent},
             discussion::{Discussion, Seat},
             evidence::AnswerFile,
             panel::Setup,
-            position::Positions,
-            record::{RecordRef, write},
+            position::{Positions, PositionsId},
+            posted::Answer as _,
+            record::{RecordRef, read, write},
             settled::{Settled, Settlement},
             subject::{
                 Assignment, ClaimId, Commit, Digest, FindingRef, Party, Place, Revision, Severity,
@@ -208,6 +209,7 @@ mod review_engine_discussing_tests {
                         stand_in: Some(&other),
                         review: &review,
                         lost: None,
+                        holds: &|_| Ok(true),
                     },
                     &mut |call: &CallId, chosen: &Launch, stage: &Path| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
@@ -249,7 +251,7 @@ mod review_engine_discussing_tests {
                         stands_for: role.map(party),
                     };
                     let kept: Positions = keeper.kept(&file).expect("read").expect("kept");
-                    let posted = runtime.block_on(keeper.post(forge, TARGET, &file));
+                    let posted = runtime.block_on(keeper.post(forge, TARGET, &file, &|_| Ok(())));
                     assert_eq!(posted, Ok(kept));
                 }
             });
@@ -265,7 +267,7 @@ mod review_engine_discussing_tests {
             };
             let runtime = LarchRuntime::current_thread().expect("runtime");
             there.keeper(|keeper| {
-                let fetched = runtime.block_on(keeper.fetch(forge, TARGET, &|_| Ok(true)));
+                let fetched = runtime.block_on(keeper.fetch(forge, TARGET));
                 let lines = fetched.expect("fetched");
                 assert!(!lines.iter().any(|line| line.starts_with("skipped")));
             });
@@ -659,5 +661,75 @@ mod review_engine_discussing_tests {
         there.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
         let next = round.elsewhere(&forge);
         assert_eq!(next.asks(), (2, true, true));
+
+        // The first machine stayed behind, with a part that was replaced.
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        round.keeper(|keeper| {
+            let file = AnswerFile {
+                duty: Duty::Position,
+                round: 1,
+                part: 1,
+                reviewer: party(STAND_IN),
+                assignment: whole(),
+                stands_for: Some(party(ASTRA)),
+            };
+            let posted =
+                runtime.block_on(keeper.post::<Positions>(&forge, TARGET, &file, &|_| Ok(())));
+            assert!(posted.expect_err("behind").contains("fetch it first"));
+            let fetched = runtime.block_on(keeper.fetch(&forge, TARGET));
+            fetched.expect("fetched");
+        });
+        assert_eq!(round.asks(), (2, true, true));
+    }
+
+    /// B005 of #10523: a call's positions stand only while its conversation has
+    /// them.
+    #[test]
+    fn positions_of_a_replaced_call_are_asked_for_again() {
+        let round = split();
+        assert_eq!(round.asks(), (2, true, true));
+        let path = round
+            .folder
+            .path()
+            .join(CONVERSED)
+            .join("conversation.json");
+        let text = fs::read_to_string(&path).expect("a conversation");
+        let id = ConversationId::of(&call(ASTRA, Duty::Position));
+        let kept: Option<Conversation> = read("it", Some(&text), &id).expect("read");
+        let mut conversation = kept.expect("there");
+        conversation.lose_answers(|call| call.part == 2);
+        fs::write(path, write(&conversation).expect("written")).expect("changed");
+        assert_eq!(round.asks(), (1, false, true));
+    }
+
+    /// B003 of #10523: a negotiator's positions name their calls, or stay here.
+    #[test]
+    fn positions_without_a_call_are_not_sent() {
+        let round = split();
+        let path = round.dir().join(format!("positions-1-{ASTRA}.json"));
+        let text = fs::read_to_string(&path).expect("positions");
+        let id = PositionsId {
+            place: round.inventory.place.clone(),
+            exchange: 1,
+            by: party(ASTRA),
+        };
+        let kept: Option<Positions> = read("it", Some(&text), &id).expect("read");
+        let mut positions = kept.expect("there");
+        positions.calls.clear();
+        fs::write(path, write(&positions).expect("written")).expect("changed");
+        let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_issue(TARGET, "The change", "");
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        round.keeper(|keeper| {
+            let claims = keeper.post_record(&forge, TARGET, &round.inventory);
+            runtime.block_on(claims).expect("the claims");
+            let count = || forge.state().issues[TARGET].comments.len();
+            let before = count();
+            let file = positions.file();
+            let posted = keeper.post::<Positions>(&forge, TARGET, &file, &|_| Ok(()));
+            let why = runtime.block_on(posted).expect_err("no call");
+            assert!(why.contains("names no call"), "{why}");
+            assert_eq!(count(), before);
+        });
     }
 }

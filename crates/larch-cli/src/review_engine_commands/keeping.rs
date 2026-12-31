@@ -9,7 +9,8 @@
 use super::{
     discussing::positions_file,
     driving::{
-        Brought, CONVERSATION, Ended, Work, drive, is_bound, keep, load, restored_file, save, text,
+        Brought, CONVERSATION, Ended, Work, drive, is_bound, keep, load, replied, restored_file,
+        save, text,
     },
 };
 use crate::{
@@ -67,10 +68,10 @@ impl Keeper<'_> {
     /// directory of its own below it, by who answers.
     #[must_use]
     pub fn conversation(&self, role: &Party, assignment: &Assignment) -> PathBuf {
-        let review = review_of(&self.place(1));
-        [&unit_name(&review.unit), role.as_str(), assignment.as_str()]
-            .iter()
-            .fold(self.root.to_owned(), |path, part| path.join(part))
+        directory(
+            self.root,
+            &ConversationId::new(&self.place(1), role, assignment),
+        )
     }
 
     /// The directory of the discussion of `round`, for
@@ -112,6 +113,15 @@ impl Keeper<'_> {
             .transpose()
     }
 
+    /// [`Self::kept`], if it stands: the conversation here took each part of it.
+    fn standing<T: Answer>(&self, file: &AnswerFile) -> Result<Option<T>, String> {
+        let kept = self.kept::<T>(file)?;
+        Ok(match kept {
+            Some(answer) if untaken(self.root, answer.calls())?.is_none() => Some(answer),
+            _ => None,
+        })
+    }
+
     /// Have `work` answered as [`drive`] does it, and keep the answer. One that is
     /// kept already, restored ones included, is given again and calls nobody.
     /// `fits` refuses an answer to another question, such as one about other
@@ -131,11 +141,10 @@ impl Keeper<'_> {
         is_bound(work)?;
         // Whoever answered for the role, the conversation says.
         let conversation = self.conversed(&ConversationId::of(call))?;
-        let by = conversation.as_ref().and_then(|it| it.answered_by(call));
-        let file = by.or(Some(call)).and_then(answer_file);
-        let kept = file.map_or(Ok(None), |file| self.kept::<T>(&file))?;
-        if let Some(answer) = kept.filter(|it| by.is_none_or(|by| it.calls().contains(by)))
-            && !conversation.is_some_and(|it| is_superseded(&it, &answer))
+        if let Some(by) = conversation.as_ref().and_then(|it| it.answered_by(call))
+            && let Some(file) = answer_file(by)
+            && let Some(answer) = self.standing::<T>(&file)?
+            && answer.calls().contains(by)
         {
             fits(&answer)?;
             return Ok(Ended::Answered(answer));
@@ -143,7 +152,7 @@ impl Keeper<'_> {
         let ended = drive(work, launch)?;
         if let Ended::Answered(answer) = &ended {
             fits(answer)?;
-            self.keep(answer, false)?;
+            self.keep(answer)?;
         }
         Ok(ended)
     }
@@ -173,10 +182,19 @@ impl Keeper<'_> {
         }
     }
 
-    /// Keep `answer`, which is in its public form already. Only that of an
-    /// attempt that another one replaced, or one with fewer parts, gives way to
-    /// it, or any where this one `counts` on the forge.
-    fn keep<T: Answer>(&self, answer: &T, counts: bool) -> Result<(), String> {
+    /// Keep `answer`, one that [`Self::answer`] didn't bring, such as a check's.
+    ///
+    /// # Errors
+    /// It is of another review or not in its public form, or another one is kept.
+    pub fn keep<T: Answer>(&self, answer: &T) -> Result<(), String> {
+        self.owns(answer.id().as_ref())?;
+        self.put(answer, false)
+    }
+
+    /// Keep `answer`, which is in its public form already. Only one that doesn't
+    /// stand, or has fewer parts, gives way to it, or any where this one `counts`
+    /// on the forge.
+    fn put<T: Answer>(&self, answer: &T, counts: bool) -> Result<(), String> {
         let file = answer.file();
         if public(answer).map_err(|fault| fault.to_string())? != *answer {
             return Err(format!("{file} is not in its public form"));
@@ -184,48 +202,40 @@ impl Keeper<'_> {
         let (dir, name) = self.at(&file);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let _held = held_in_turn(&dir)?;
-        match self.kept::<T>(&file)? {
+        match self.standing::<T>(&file)? {
             Some(before) if before == *answer => Ok(()),
-            Some(before)
-                if !counts && !answer.extends(&before) && !self.is_replaced(&before)? =>
-            {
+            Some(before) if !counts && !answer.extends(&before) => {
                 Err(format!("{file} holds another answer already"))
             }
             _ => keep(&dir, &name, write(answer)?.as_bytes()),
         }
     }
 
-    fn is_replaced<T: Answer>(&self, answer: &T) -> Result<bool, String> {
-        let Some(call) = answer.calls().first() else {
-            return Ok(false);
-        };
-        let conversation = self.conversed(&ConversationId::of(call))?;
-        Ok(conversation.is_some_and(|it| is_superseded(&it, answer)))
-    }
-
     fn conversed(&self, id: &ConversationId) -> Result<Option<Conversation>, String> {
-        let dir = self.conversation(&id.reviewer, &id.assignment);
-        load(&dir, CONVERSATION, id)
+        load(&directory(self.root, id), CONVERSATION, id)
     }
 
     /// Post the answer that `file` holds here on `target`, the review's pull
     /// request or issue, and give the one that counts there: another machine may
     /// have posted first, and then that one is kept here too. Its conversation is
     /// there before it, which tells whose answer came too late, and so are the
-    /// records it refers to.
+    /// records it refers to. `fits` is asked as in [`Self::answer`].
     ///
     /// # Errors
-    /// The post isn't confirmed, and may be there: posting it again is safe. Or
-    /// the answer or its conversation isn't here, it refers to a record that
-    /// isn't there, or the one that counts is about other commits, records or
-    /// items.
+    /// What `fits` refuses. The post isn't confirmed, and may be there: posting it
+    /// again is safe. Or the answer or its conversation isn't here, it refers to a
+    /// record that isn't there, or the one that counts is about other commits,
+    /// records or items, or came after another machine went on with the
+    /// conversation: that is to be fetched first.
     pub async fn post<T: Answer>(
         &self,
         forge: &dyn RunForge,
         target: &str,
         file: &AnswerFile,
+        fits: &(dyn Fn(&T) -> Result<(), String> + Sync),
     ) -> Result<T, String> {
-        let answer: T = (self.kept(file)?).ok_or_else(|| format!("{file} is not here"))?;
+        let answer: T = (self.standing(file)?).ok_or_else(|| format!("{file} is not here"))?;
+        fits(&answer)?;
         let bodies = answer_comments(&answer)?;
         if let Some(call) = answer.calls().first() {
             let id = ConversationId::of(call);
@@ -240,6 +250,7 @@ impl Keeper<'_> {
         }
         let counts = |restored: &Restored| T::among(restored).get(file).cloned();
         if counts(&restored).is_none_or(|there| answer.extends(&there)) {
+            restored.counts(file, &answer)?;
             send(forge, target, &bodies).await?;
             restored = self.read(forge, target).await?;
         }
@@ -259,7 +270,19 @@ impl Keeper<'_> {
             {
                 return Err(format!("{file} on {target} is about something else"));
             }
-            self.keep(&there, true)?;
+            if let Some(call) = answer.calls().first() {
+                let here = self.conversed(&ConversationId::of(call))?;
+                let here = here.map_or(Ok(None), |it| shown(&it).map(Some));
+                let here = here.map_err(|fault| fault.to_string())?;
+                let mut conversations = restored.conversations.values();
+                if !conversations.any(|it| here.as_ref().is_some_and(|here| here.goes_on_from(it)))
+                {
+                    return Err(format!(
+                        "another machine went on with the conversation of {file}: fetch it first"
+                    ));
+                }
+            }
+            self.put(&there, true)?;
         }
         Ok(there)
     }
@@ -355,19 +378,12 @@ impl Keeper<'_> {
     /// count, and at the end what no comment holds.
     ///
     /// The work of a call whose answer was never posted is due again, and what
-    /// the conversation here didn't take isn't brought. A session, one that is
-    /// here already too, goes on only if `holds`, the private record of the
-    /// account that calls are made under, says that it is that account's.
+    /// the conversation here didn't take isn't brought. A conversation that goes
+    /// on from the one here takes its place.
     ///
     /// # Errors
-    /// The comments can't be read, a file can't be read or written, or `holds`
-    /// can't tell.
-    pub async fn fetch(
-        &self,
-        forge: &dyn RunForge,
-        target: &str,
-        holds: &(dyn Fn(&str) -> Result<bool, String> + Sync),
-    ) -> Result<Vec<String>, String> {
+    /// The comments can't be read, or a file can't be read or written.
+    pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
         let (comments, account) = posts(forge, target).await?;
         let of = |unit: &Unit| restore(self.subject, unit, &comments, &[&account]);
         let restored = of(self.unit);
@@ -386,21 +402,19 @@ impl Keeper<'_> {
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             let _held = held_in_turn(&dir)?;
             if let Some(here) = self.conversed(&conversation.id())? {
-                let mut now = here.clone();
-                now.disown(holds)?;
-                if now != here {
-                    save(&dir, CONVERSATION, &now)?;
+                let here = shown(&here).map_err(|fault| fault.to_string())?;
+                if here.goes_on_from(conversation) || !conversation.goes_on_from(&here) {
+                    lines.push(format!("kept {file}"));
+                    continue;
                 }
-                lines.push(format!("kept {file}"));
-                continue;
             }
             let mut conversation = conversation.clone();
-            conversation.disown(holds)?;
             let mut there = BTreeMap::new();
             for call in conversation.calls.iter().filter(|call| call.answered()) {
                 let answer = of(&call.id.place.unit).text(&call.id);
                 // A judge's decisions are in the round's claims.
-                if answer.is_some() || answer_file(&call.id).is_none() {
+                let is_here = answer.is_some() || replied(&dir, &call.launched())?;
+                if is_here || answer_file(&call.id).is_none() {
                     there.insert(call.id.clone(), answer);
                 }
             }
@@ -426,27 +440,16 @@ impl Keeper<'_> {
         lines: &mut Vec<String>,
     ) -> Result<(), String> {
         for (file, answer) in answers {
-            let taken = self.taken(answer)?;
-            if let Err(why) = taken {
+            if let Some(why) = untaken(self.root, answer.calls())? {
                 lines.push(format!("skipped {file}: {why}"));
-            } else if (self.kept::<T>(file)?).is_some_and(|here| !answer.extends(&here)) {
+            } else if (self.standing::<T>(file)?).is_some_and(|here| !answer.extends(&here)) {
                 lines.push(format!("kept {file}"));
             } else {
-                self.keep(answer, false)?;
+                self.keep(answer)?;
                 lines.push(format!("fetched {file}"));
             }
         }
         Ok(())
-    }
-
-    /// Whether the conversation here took `answer`, and why not.
-    fn taken<T: Answer>(&self, answer: &T) -> Result<Result<(), String>, String> {
-        let Some(call) = answer.calls().first() else {
-            return Ok(Ok(()));
-        };
-        let id = ConversationId::of(call);
-        let here = (self.conversed(&id)?).ok_or_else(|| format!("{id} is not here"))?;
-        Ok(answer.calls().iter().try_for_each(|call| here.takes(call)))
     }
 }
 
@@ -470,8 +473,29 @@ async fn send(forge: &dyn RunForge, target: &str, bodies: &[String]) -> Result<(
     Ok(())
 }
 
-fn is_superseded<T: Answer>(conversation: &Conversation, answer: &T) -> bool {
-    (answer.calls().iter()).any(|call| conversation.is_superseded(call))
+/// The directory of a conversation of the reviews in `root`.
+fn directory(root: &Path, id: &ConversationId) -> PathBuf {
+    root.join(unit_name(&id.as_ref().unit))
+        .join(id.reviewer.as_str())
+        .join(id.assignment.as_str())
+}
+
+/// Why an answer that `calls` gave doesn't stand, `None` where it does: the
+/// conversation of each, among the reviews in `root`, must have taken it. This
+/// is asked whenever an answer is read, so none that was replaced is ever used.
+///
+/// # Errors
+/// A conversation can't be read.
+pub(super) fn untaken(root: &Path, calls: &[CallId]) -> Result<Option<String>, String> {
+    for call in calls {
+        let id = ConversationId::of(call);
+        let taken = load::<Conversation>(&directory(root, &id), CONVERSATION, &id)?
+            .map_or_else(|| Err(format!("{id} is not here")), |it| it.takes(call));
+        if let Err(why) = taken {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
 }
 
 /// The answer of `call` that came back from a comment, by the conversation's

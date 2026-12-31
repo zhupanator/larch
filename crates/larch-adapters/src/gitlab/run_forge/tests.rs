@@ -1543,6 +1543,8 @@ pub(super) mod gitlab_run_forge_tests {
             "a trace GitLab no longer gives has no error line"
         );
         assert!(forge.checkout_error("g/p", "21").await.is_err());
+        assert_eq!(forge.job_log("g/p", "33").await.expect("gone"), None);
+        assert!(forge.job_log("g/p", "21").await.is_err());
         let requests = stub.finish().expect("stub");
         let lists = requests
             .iter()

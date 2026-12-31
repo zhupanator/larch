@@ -1435,6 +1435,10 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         job: &'a str,
     ) -> RunFuture<'a, Option<String>>;
+    /// The whole log of a job, as the forge has it: untrusted text that may
+    /// hold secrets. `None` when the forge refuses it (not found, gone, or
+    /// forbidden).
+    fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included, with its
     /// bridges and its own state; on
@@ -1788,6 +1792,10 @@ macro_rules! impl_run_forge {
 
             fn checkout_error<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.checkout_error(project, job))
+            }
+
+            fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.job_log(project, job))
             }
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {

@@ -2855,13 +2855,18 @@ impl GitLabRunForge<'_> {
         project_path: &str,
         job: &str,
     ) -> Result<Option<String>, Failure> {
+        let trace = self.job_log(project_path, job).await?;
+        Ok(trace.and_then(|trace| gitlab_checkout_error(&trace)))
+    }
+
+    async fn job_log(&self, project_path: &str, job: &str) -> Result<Option<String>, Failure> {
         let job = job.parse::<u64>().map_err(other)?;
         match self
             .client
             .job_trace(&project(project_path)?, job, self.cancellation)
             .await
         {
-            Ok(trace) => Ok(gitlab_checkout_error(&trace)),
+            Ok(trace) => Ok(Some(trace)),
             Err(error) if trace_refused(&error) => Ok(None),
             Err(error) => Err(failure(&error)),
         }

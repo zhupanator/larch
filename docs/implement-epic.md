@@ -2788,6 +2788,27 @@ larch.sh checks owed --repo-root <clone> --tmpdir <step dir> --demanded <file> [
 - **Never skipped**: a demanded check that ran no test, was killed, ran out of time, is still running or can't run is `missing`, with the reason. It is never told as passed.
 - **What it is no proof of**: the owner writes the list and the words of `vouch`. A gate that uses them needs someone else to confirm both, and CI on the head stays a condition of its own.
 
+##### A red run, repaired by one push
+
+The commands are there (#10500). They are protocol 3's and stay inactive until #9577: under protocol 2 a red round goes as [above](#after-agreement-one-check-and-red-rounds).
+
+```text
+larch.sh implement-epic checks red --dir <step dir> --round <n> --pr <PR> --head <commit>
+larch.sh implement-epic checks red --dir <step dir> --round <n> --project <project> --branch <branch> --head <commit>
+larch.sh implement-epic checks repair --dir <step dir> --round <n> --head <new commit> --answers <file>
+```
+
+`checks red` reads the run at the head itself, so a red after a push, one at landing and a red default branch that a step repairs all go the same way. The PR has to be at that head still. A red at another head takes a round of its own, and the list of the head before is history.
+
+- **Open or closed.** While a job of the run has yet to end, the round is open. The command says so, names the job, gives what is known so far and exits 3. It writes no findings then, and `checks repair` takes no push. The round is closed when every job has ended, or 7,200 s after the first look, with the jobs that have no result named. An external check that is shown to be optional holds a round open for 600 s only, as in the CI wait.
+- **Every fault.** The log of each failed job is read by `read_job_faults` in `crates/larch-core/src/ci_faults.rs`, which `larch ci` uses too: each failing test, lint, policy row, hook and compile error, once, with its job. A log that the forge refuses, or that isn't understood in full, is an entry of its own, with the reason, its last lines and its URL. It never counts as a job without a fault. Beside a fault that the reader knows it doesn't name a text whose form it doesn't know, so no list is told as complete: each failed job stands there with its URL and the count of the faults read, and the owner looks at each raw log before the push. A job that only says that other jobs failed is named, with nothing to repair in it.
+- **Not checked yet.** Skipped and cancelled jobs, jobs that failed for the infrastructure, required checks that never came, and what stands behind a job's compile errors are listed as not checked. A skipped job may also just not be due. When such a check fails in the next red round of the same PR, its faults say `first result`. A fault that the repair of an earlier round was to end says `the repair of round <k> failed`, and one that was left there says `left`. A test, harness or hook is known again by its name, anything else by its name, file and message.
+- **The files.** `red-<n>.json` is the record. A successor's call goes on from it, and reads no log twice. `red-<n>.md` has every fault that was read. `findings-<n>.md` is the owner's text: at most 20 groups, each with up to three faults and 200 characters of its message, and how many more stand where in that file. Findings that `land-record` wrote for the same round from the landing's output are replaced by it. A closed round never changes, and the same call prints the same again.
+- **Groups.** Faults with an equal message are one group, and so are faults at an equal place whose messages differ. A group is named `r<n>-g<k>`.
+- **The repair.** The answers file has `## job <group>. fixed in <commit>` or `## job <group>. left: <why>` for every group, those only in `red-<n>.md` too. Under a repaired group a line `left: <which, why>` names the faults of it that are left. `checks repair` refuses an open round, the red head itself, a group with no answer, and a second push for the same round. Until the PR has left the red head, another commit takes the place of the one given before.
+- **The infrastructure.** When every failed job failed for the infrastructure, the answer is `infra <URL>`, as under protocol 2, and there are no findings.
+- **A merge queue's red** is of a commit of the queue's own, so the PR's head shows no failed job, and `checks red` refuses it. The findings of `land-record` name the queue's run.
+
 #### Table rows in a conflict
 
 `larch implement-epic rows --clone <dir> [--run <run dir> --step <step>] <path>...` (#9194) resolves the one kind of merge conflict that needs no judgment: rows of one Markdown table changed on both sides. It runs in a clone where a merge is under way and refuses (exit 1) a directory that is not a git work tree, one with no `MERGE_HEAD`, an unknown `--step`, or an index it cannot read.

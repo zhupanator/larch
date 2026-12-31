@@ -3379,6 +3379,11 @@ impl GitHubRunForge<'_> {
     }
 
     async fn checkout_error(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let log = self.job_log(project, job).await?;
+        Ok(log.and_then(|log| github_checkout_error(&log)))
+    }
+
+    async fn job_log(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
         let id = job
             .parse::<u64>()
             .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
@@ -3387,7 +3392,7 @@ impl GitHubRunForge<'_> {
             .download_job_log(&repository(project)?, id, self.cancellation)
             .await
         {
-            Ok(log) => Ok(github_checkout_error(&log)),
+            Ok(log) => Ok(Some(log)),
             Err(error) if job_log_refused(&error) => Ok(None),
             Err(error) => {
                 let other = failure(FailureKind::Other, error.to_string());

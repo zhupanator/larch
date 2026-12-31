@@ -280,6 +280,8 @@ pub struct FakeState {
     pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
     /// A failed job's repository-fetch error, per `project#job`.
     pub checkout_errors: BTreeMap<String, String>,
+    /// A job's log, per `project#job`. The forge refuses that of any other.
+    pub job_logs: BTreeMap<String, String>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     /// The earlier heads the next reads of a change show in place of its own,
@@ -2039,6 +2041,13 @@ impl RunForge for FakeRunForge {
                 .checkout_errors
                 .get(&format!("{project}#{job}"))
                 .cloned()
+        }))
+    }
+
+    fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
+        boxed(self.check("job_log").map(|()| {
+            let logs = &self.state().job_logs;
+            logs.get(&format!("{project}#{job}")).cloned()
         }))
     }
 

@@ -11,7 +11,7 @@ use crate::{
         OlderArgs, Outcome, Run, Verb,
         binding::with_forge,
         finding::judged::{Due, Looked, file_judged},
-        read_file,
+        read_file, read_optional_file,
         round_files::write_durable,
     },
     review_engine_commands::child_rounds::Child,
@@ -20,6 +20,7 @@ use larch_core::{
     implement_epic::sorting::record::Words,
     review_engine::{discussion::Sources, repairs::piece},
 };
+use std::path::Path;
 
 /// What of it waits for the session's agent, in the step's directory.
 const OLDER: &str = "older.md";
@@ -46,21 +47,27 @@ pub fn file_older(args: &OlderArgs) -> Verb {
 pub fn filed(run: &Run, step: &str, looked: &[Looked]) -> Result<Vec<String>, String> {
     let round = Round::of(run, step)?;
     let child = Child::load(&round.dir, &round.place)?;
+    let all: Vec<_> = (child.rounds().iter())
+        .filter_map(|of| Some((of.claims.as_ref()?, of.settlement.as_ref())))
+        .map(|(inventory, settled)| {
+            let positions = |named: &_| child.given(named);
+            let sources = Sources {
+                inventory,
+                positions: &positions,
+            };
+            Due::of(inventory, settled.map(|it| (it, &sources, &[][..])))
+        })
+        .collect::<Result<_, _>>()?;
+    if let Some(one) = (looked.iter()).find(|it| !all.iter().any(|due| due.has(it))) {
+        return Err(format!(
+            "`## {} {}`: the review sends no such defect to be filed",
+            one.round, one.claim
+        ));
+    }
     let mut lines = Vec::new();
-    for of in child.rounds() {
-        let Some(inventory) = &of.claims else {
-            continue;
-        };
-        let sources = Sources {
-            inventory,
-            positions: &|named| child.given(named),
-        };
-        let due = {
-            let settled = of.settlement.as_ref();
-            Due::of(inventory, settled.map(|it| (it, &sources, &[][..])))?
-        };
+    for due in &all {
         let own = with_forge(&run.epic(), async |forge, _| {
-            file_judged(forge, run, &due, looked).await
+            file_judged(forge, run, due, looked).await
         })?;
         lines.extend(own.lines);
     }
@@ -78,22 +85,49 @@ pub fn filed(run: &Run, step: &str, looked: &[Looked]) -> Result<Vec<String>, St
     Ok(lines)
 }
 
-/// Read the agent's answer: under `## <claim>` the lines `at:` with the issues that it
+/// Keep for the session's agent why the filing of the ended review failed.
+///
+/// # Errors
+/// It can't be written.
+pub(super) fn unfiled(dir: &Path, why: &str) -> Result<(), String> {
+    write_durable(dir, OLDER, format!("failed {why}\n").as_bytes(), None)
+}
+
+/// What waits in the step's directory `dir` for the session's agent, a line each.
+///
+/// # Errors
+/// It can't be read.
+pub fn waiting(dir: &Path) -> Result<Vec<String>, String> {
+    let text = read_optional_file(&dir.join(OLDER))?;
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
+/// Read the agent's answer: under `## <round> <claim>` the lines `at:` with the issues that it
 /// read, `same:` with the one that is the defect, and, for other words, `title:`,
 /// `failure:` and one or more `evidence:`.
 fn parse(text: &str) -> Result<Vec<Looked>, String> {
     let mut all: Vec<Looked> = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        if let Some(claim) = line.strip_prefix("## ") {
+        if let Some(name) = line.strip_prefix("## ") {
+            let (round, claim) = (name.trim().split_once(' '))
+                .and_then(|(round, claim)| Some((round.parse().ok()?, claim.trim())))
+                .ok_or_else(|| format!("`{line}`: want `## <round> <claim>`"))?;
+            if all
+                .iter()
+                .any(|it| (it.round, it.claim.as_str()) == (round, claim))
+            {
+                return Err(format!("`{line}` is there twice"));
+            }
             all.push(Looked {
-                claim: claim.trim().to_owned(),
+                round,
+                claim: claim.to_owned(),
                 at: Vec::new(),
                 same: None,
                 words: None,
             });
             continue;
         }
-        let one = all.last_mut().ok_or("begin with `## <claim>`")?;
+        let one = all.last_mut().ok_or("begin with `## <round> <claim>`")?;
         let (key, value) = (line.split_once(':'))
             .map(|(key, value)| (key, value.trim()))
             .filter(|(_, value)| !value.is_empty())
@@ -135,12 +169,14 @@ mod older_tests {
 
     #[test]
     fn the_agents_answer_is_read_or_refused() {
-        let text = "## B002\nat: a/app#4, a/app#9\nsame: a/app#4\n\n## B003\nat: a/app#4\ntitle: The login is lost\nfailure: a second login drops the first\nevidence: code src/auth.rs:1: keep() takes one\n";
+        let text = "## 1 B002\nat: a/app#4, a/app#9\nsame: a/app#4\n\n## 2 B002\nat: a/app#4\ntitle: The login is lost\nfailure: a second login drops the first\nevidence: code src/auth.rs:1: keep() takes one\n";
         let all = parse(text).expect("read");
         assert_eq!(
             (all[0].at.len(), all[0].same.as_deref()),
             (2, Some("a/app#4"))
         );
+        let named: Vec<_> = all.iter().map(|it| (it.round, it.claim.as_str())).collect();
+        assert_eq!(named, [(1, "B002"), (2, "B002")]);
         let words = all[1].words.as_ref().expect("words");
         assert_eq!(
             (words.title.as_str(), words.evidence.len()),
@@ -148,9 +184,11 @@ mod older_tests {
         );
         for bad in [
             "at: a/app#4",
-            "## B1\nissue: 4",
-            "## B1\nat:",
-            "## B1\nevidence: x",
+            "## B1\nat: a/app#4",
+            "## 1 B1\nissue: 4",
+            "## 1 B1\nat:",
+            "## 1 B1\nevidence: x",
+            "## 1 B1\nat: a/app#4\n## 1 B1\nat: a/app#5",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

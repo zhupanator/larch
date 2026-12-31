@@ -208,9 +208,11 @@ comment is resumed only if the operator's private account record holds it. See
 [Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
 
 The records of a child's review go to its first PR, redacted. Where the project's
-files are public, a record that names security or a known kind of vulnerability
-stays on the machine. The comment names it, and the numbers of the claims in it,
-and says nothing of them. A machine that lacks such a record refuses to go on with
+files are public and a claim names security or a known kind of vulnerability,
+every record from that claim's round on stays on the machine, since each may tell
+of the claim in other words. The comment names the record and the numbers of such
+claims, and says nothing of them. What the review left then has grades and commits
+and no words. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
 the review, and names those claims. See
 [What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr-under-protocol-3).
 

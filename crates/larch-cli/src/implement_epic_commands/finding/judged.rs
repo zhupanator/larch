@@ -46,6 +46,8 @@ const SECURITY: &str = "about security";
 /// What the session agent says of a filing that waits for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Looked {
+    /// The round of the filing: each round has claims of its own.
+    pub round: u32,
     /// The claim or item, as the command named it.
     pub claim: String,
     /// The issues that it read.
@@ -115,7 +117,19 @@ pub struct Due<'a> {
     filings: Vec<Filing>,
 }
 
+impl Looked {
+    fn is_of(&self, one: &Filing) -> bool {
+        (self.round, &self.claim) == (one.older.round, &one.older.claim.id)
+    }
+}
+
 impl<'a> Due<'a> {
+    /// Whether `looked` is about one of these.
+    #[must_use]
+    pub fn has(&self, looked: &Looked) -> bool {
+        self.filings.iter().any(|one| looked.is_of(one))
+    }
+
     /// What the judge of `inventory` sent, and once it is `settled` also what the
     /// settlement released or found. `known` are the earlier defects that its
     /// discussion was shown.
@@ -177,7 +191,7 @@ pub async fn file_judged(
         if !there.contains_key(project) {
             there.insert(project.clone(), there_in(forge, run, project).await?);
         }
-        let looked = looked.iter().find(|it| it.claim == one.older.claim.id);
+        let looked = looked.iter().find(|it| it.is_of(one));
         let here = (project.as_str(), &there[project]);
         lines.extend(file_one(forge, run, &review, (one, looked), here, &projects).await?);
     }

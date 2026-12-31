@@ -129,6 +129,9 @@ pub struct Conversation {
     pub totals: Vec<ThreadTotal>,
     /// Who was out at which work, so that another took it or nobody did.
     pub missed: Vec<Missed>,
+    /// The work that waits for its reviewer's login, found missing before a launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaits: Vec<CallId>,
 }
 
 /// A reviewer that gave no answer to its work, and why.
@@ -390,6 +393,14 @@ impl Conversation {
             calls: Vec::new(),
             totals: Vec::new(),
             missed: Vec::new(),
+            awaits: Vec::new(),
+        }
+    }
+
+    /// Record that the reviewer of `id` had no login when it was to be called.
+    pub fn await_login(&mut self, id: &CallId) {
+        if !self.waits_for_login(id) {
+            self.awaits.push(id.clone());
         }
     }
 
@@ -414,12 +425,10 @@ impl Conversation {
     /// nobody else takes it, however the reviewer is out by now.
     #[must_use]
     pub fn waits_for_login(&self, id: &CallId) -> bool {
-        self.calls.iter().any(|call| {
-            call.signed_out
-                && call.state == State::Planned
-                && call.id.reviewer == id.reviewer
-                && same_work(&call.id, id)
-        })
+        let own = |it: &CallId| it.reviewer == id.reviewer && same_work(it, id);
+        self.awaits.iter().any(own)
+            || (self.calls.iter())
+                .any(|call| call.signed_out && call.state == State::Planned && own(&call.id))
     }
 
     /// Choose how `id` is called on `on`, or give the choice made before,
@@ -441,6 +450,8 @@ impl Conversation {
         if let Some(known) = self.known(id) {
             return Ok(known);
         }
+        // It can be called, so its login is there.
+        (self.awaits).retain(|it| it.reviewer != id.reviewer || !same_work(it, id));
         let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
@@ -875,6 +886,10 @@ impl Conversation {
             && earlier.totals.iter().all(totals)
             && (earlier.missed.iter())
                 .all(|then| self.missed.iter().any(|now| now.call == then.call))
+            && (earlier.awaits.iter()).all(|then| {
+                let own = |now: &CallId| now.reviewer == then.reviewer && same_work(now, then);
+                self.awaits.iter().any(own) || self.calls.iter().any(|call| own(&call.id))
+            })
     }
 
     /// Whether another attempt began before the end of `id` was known, so that
@@ -1015,6 +1030,12 @@ impl Record for Conversation {
             filled(&one.call.to_string(), "reason", &one.why)?;
             if ConversationId::of(&one.call) != self.id {
                 return Err(format!("{} is no call of it", one.call));
+            }
+        }
+        for call in &self.awaits {
+            call.check()?;
+            if ConversationId::of(call) != self.id {
+                return Err(format!("{call} is no call of it"));
             }
         }
         distinct("a thread's total", self.totals.iter().map(|it| &it.thread))

@@ -21,7 +21,10 @@ use super::{
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
     replying::{jobs_stopped, modified},
-    review_first::dispatch::{job_files, start_step_job},
+    review_first::{
+        dispatch::{job_files, start_step_job},
+        older_waiting,
+    },
     revision::SUPERSEDED,
     session_requests::{
         Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, dir_of, of_any, operation_of,
@@ -31,23 +34,26 @@ use super::{
     watching::{self, AgentEnd, mtime, price_now},
 };
 use clap::Parser;
-use larch_core::implement_epic::{
-    brief::Role,
-    grand_driver::cycle_of,
-    handback::{Verdict, recording::last_record, v2::parse_owner_v2},
-    is_token,
-    one_owner::{Mode, Owner, owner, still_counts, unanswered},
-    protocol,
-    requests::{
-        ACTION, Acknowledged, Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation,
-        Reason, Request, Seen, Stands, failed_starts,
+use larch_core::{
+    implement_epic::{
+        brief::Role,
+        grand_driver::cycle_of,
+        handback::{Verdict, recording::last_record, v2::parse_owner_v2},
+        is_token,
+        one_owner::{Mode, Owner, owner, still_counts, unanswered},
+        protocol,
+        requests::{
+            ACTION, Acknowledged, Back, Cause, Channel, Due, How, Launch, OPERATION_FILE,
+            Operation, Reason, Request, Seen, Stands, failed_starts,
+        },
+        scheduler,
+        settings::Settings,
+        table::{StateTable, Step, StepKind, StepState, WaitingRow, one_line},
+        timeline, utc_now,
+        waiting::person_holds,
+        watch::{Event, look},
     },
-    scheduler,
-    settings::Settings,
-    table::{StateTable, Step, StepKind, StepState, WaitingRow, one_line},
-    timeline, utc_now,
-    waiting::person_holds,
-    watch::{Event, look},
+    review_engine::subject::Digest,
 };
 use std::{
     cell::RefCell,
@@ -624,6 +630,10 @@ impl Driver<'_> {
             if !dir.is_dir() {
                 continue;
             }
+            let looked = self.older(&step.name, &dir, &mut view);
+            if let Err(why) = looked {
+                view.acts.push(Act::judge(&step.name, &why));
+            }
             let looked = self.outcome(step, &dir, &mut view).and_then(|refused| {
                 if refused {
                     // Nothing else of the step goes on before the session acted.
@@ -1124,6 +1134,26 @@ impl Driver<'_> {
         lines.extend(self.asked(request));
         lines.extend(self.answers(request));
         Act::new(Kind::Confirm, &request.name(), "-", lines)
+    }
+
+    /// Ask for what the older defects that the review of `step` sends to be filed wait
+    /// for. It holds up nothing of the step.
+    fn older(&self, step: &str, dir: &Path, view: &mut View) -> Result<(), String> {
+        let waits = older_waiting(dir)?;
+        if !waits.is_empty() {
+            let key = Digest::of(&waits.join("\n"));
+            let run = self.run_dir();
+            let mut lines = vec![
+                "why the review found older defects, and their filing waits for you".to_owned(),
+            ];
+            lines.extend(waits.iter().map(|line| format!("line {}", one_line(line))));
+            lines.push(format!(
+                "command file-older --run {run} --step {step} [--looked <file>]"
+            ));
+            let name = format!("{step}:older");
+            (view.acts).push(Act::new(Kind::Judge, &name, key.as_str(), lines));
+        }
+        Ok(())
     }
 
     /// What waits for the session in its inbox.

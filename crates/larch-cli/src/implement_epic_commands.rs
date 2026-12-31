@@ -1354,7 +1354,7 @@ pub struct OlderArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
-    /// What the agent says of the filings that wait: under `## <claim>` the lines
+    /// What the agent says of the filings that wait: under `## <round> <claim>` the lines
     /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
     /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
     #[arg(long)]

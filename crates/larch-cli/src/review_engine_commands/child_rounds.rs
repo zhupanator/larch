@@ -305,7 +305,7 @@ pub async fn keep_repairs(
     save(&own, &repairs_file(number), &push)
 }
 
-fn begin(dir: &Path) -> Result<PathBuf, String> {
+pub(super) fn begin(dir: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     Ok(dir.to_path_buf())
 }

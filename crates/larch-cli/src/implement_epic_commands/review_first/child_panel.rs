@@ -8,7 +8,7 @@
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
-    child_older::filed,
+    child_older::{filed, unfiled},
     child_requests::Request,
     child_review::{Books, Hands, Stand, repairs_before},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
@@ -42,6 +42,7 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     HeldFile, VendorProgram, account_vendor,
     implement_epic::{
+        brief::child_scope,
         cost::prices::Billing,
         forge::RunForge,
         settings::{cli_limits, probe_limits},
@@ -220,6 +221,7 @@ pub fn look(
     if let Some(request) = &stood.request {
         lines.extend(request.lines(args, &inputs));
     }
+    lines.extend(round.unposted(&stood.stand, &inputs));
     let code = match &stood.stand {
         // The next look tells whether somebody has to be called.
         Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) => {
@@ -409,6 +411,8 @@ impl<'a> Round<'a> {
         // The next call files what this one can't, and nothing waits for it.
         let mut lines = filed(self.run, self.step, &[]).unwrap_or_else(|why| {
             let why = one_line(&why);
+            // The session's agent has it made again.
+            unfiled(&self.dir, &why).ok();
             vec![format!("note not every older defect is filed: {why}")]
         });
         lines.push(format!("agreed round {number}"));
@@ -435,6 +439,17 @@ impl<'a> Round<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// Post what is here before `stand` waits for somebody, else say why not. A job does
+    /// so itself when it begins, and an agreement before it is given.
+    fn unposted(&self, stand: &Stand, inputs: &Inputs) -> Option<String> {
+        let by_others = matches!(
+            stand,
+            Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) | Stand::Agreed(_)
+        );
+        let why = (!by_others).then(|| self.posted(inputs).err()).flatten()?;
+        Some(format!("note {}", one_line(&why)))
     }
 
     /// Have on the review's first PR what of it isn't there yet, once each change has
@@ -507,6 +522,17 @@ impl<'a> Round<'a> {
         }
         let root = self.root();
         self.keeper(&root).read_anew(&by, &bound(revisions)?)
+    }
+
+    /// What the review covers, and where `files` says that it is written.
+    pub(super) fn scope(&self, files: &str) -> Result<String, String> {
+        let table = self.run.table()?;
+        let row = table.get(self.step);
+        let row = row.ok_or_else(|| format!("no step `{}`", self.step))?;
+        let issue =
+            (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", self.step))?;
+        let scope = child_scope(self.step, &self.run.epic(), issue);
+        Ok(format!("{}\n\n{files}", scope.trim()))
     }
 
     pub(super) fn root(&self) -> PathBuf {
@@ -587,6 +613,7 @@ impl<'a> Round<'a> {
 
     pub(super) fn search(&self, inputs: &Inputs, hands: &Hands<'_>) -> Result<Ends, String> {
         let [files, rules] = inputs.texts()?;
+        let scope = self.scope(FILES)?;
         let revisions = inputs.fixed.revisions();
         let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
         let demands = demands.flatten();
@@ -602,7 +629,7 @@ impl<'a> Round<'a> {
                 place: &self.place,
                 finders: &self.finders,
                 material: &Material {
-                    scope: SCOPE,
+                    scope: &scope,
                     files: &files,
                     rules: &rules,
                     rule_lists: "",
@@ -752,7 +779,7 @@ impl<'a> Round<'a> {
 }
 
 /// What a reviewer is told of the texts beside its brief.
-const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
+const FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {

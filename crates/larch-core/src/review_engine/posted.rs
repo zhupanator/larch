@@ -180,6 +180,12 @@ impl Answer for Confirmed {
         &self.revisions
     }
 
+    /// A call for it alone is made where the word given beside another call no longer
+    /// holds, so its answer takes that one's place.
+    fn extends(&self, earlier: &Self) -> bool {
+        self.call.duty == Duty::Confirm && earlier.call.duty != Duty::Confirm
+    }
+
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
         &restored.confirmed
     }
@@ -543,25 +549,62 @@ impl Posted {
         }
     }
 
-    /// This one, or, where what it says is about security or may be, only its name
-    /// with the numbers of the claims that are.
-    ///
-    /// # Errors
-    /// It is no JSON.
-    pub fn for_everyone(self) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(&self.text).map_err(|why| why.to_string())?;
-        let mut said = Vec::new();
-        said_in(&value, &mut said);
-        if !is_private(&said.join("\n"), []) {
-            return Ok(self);
+    /// The round that it is of, `None` for a conversation.
+    fn round(&self) -> Option<u8> {
+        match self.name.strip_prefix(AT) {
+            Some(path) => path
+                .strip_prefix("review-")?
+                .split_once('/')?
+                .0
+                .parse()
+                .ok(),
+            None => AnswerFile::parse(&self.name).map(|file| file.round),
         }
-        let mut claims = BTreeSet::new();
-        private_in(&value, &mut claims);
-        Ok(Self {
-            name: format!("{WITHHELD}{}", self.name),
-            text: serde_json::to_string(&claims).map_err(|why| why.to_string())? + "\n",
-        })
     }
+}
+
+/// `files` as everyone may read them.
+///
+/// From the first round on in which something said of
+/// a claim or an item is about security, or may be, each record is only named, with the
+/// numbers of these: another record can tell of it in other words. Those for which
+/// `silent` holds have no words of a claim.
+///
+/// # Errors
+/// One that is no JSON.
+pub fn for_everyone(
+    files: Vec<Posted>,
+    silent: &dyn Fn(&Posted) -> bool,
+) -> Result<Vec<Posted>, String> {
+    let mut found = Vec::new();
+    for file in &files {
+        let mut claims = BTreeSet::new();
+        if !silent(file) {
+            let value: Value =
+                serde_json::from_str(&file.text).map_err(|why| format!("{}: {why}", file.name))?;
+            private_in(&value, &mut claims);
+        }
+        found.push(claims);
+    }
+    let first = (files.iter().zip(&found))
+        .filter(|(_, claims)| !claims.is_empty())
+        .filter_map(|(file, _)| file.round())
+        .min();
+    let Some(first) = first else {
+        return Ok(files);
+    };
+    let all: BTreeSet<String> = found.iter().flatten().cloned().collect();
+    let shown = files.into_iter().zip(found).map(|(file, own)| {
+        if silent(&file) || file.round().is_none_or(|round| round < first) {
+            return Ok(file);
+        }
+        let claims = if own.is_empty() { &all } else { &own };
+        Ok(Posted {
+            name: format!("{WITHHELD}{}", file.name),
+            text: serde_json::to_string(claims).map_err(|why| why.to_string())? + "\n",
+        })
+    });
+    shown.collect()
 }
 
 /// Every text in `value`, but for the names of reviews and commits.
@@ -576,17 +619,51 @@ fn said_in(value: &Value, said: &mut Vec<String>) {
     }
 }
 
-/// The numbers of the claims and items in `value` that are about security.
+/// Whether what `record` says is about security, or may be.
+pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
+    // One that can't be read is told to nobody.
+    serde_json::to_value(record).map_or(true, |value| {
+        let mut said = Vec::new();
+        said_in(&value, &mut said);
+        is_private(&said.join("\n"), [])
+    })
+}
+
+/// Whether what `record` says of a claim, an item or a finding is about security, or
+/// may be.
+pub(super) fn tells_private(record: &impl serde::Serialize) -> bool {
+    let mut claims = BTreeSet::new();
+    serde_json::to_value(record).map_or(true, |value| {
+        private_in(&value, &mut claims);
+        !claims.is_empty()
+    })
+}
+
+/// What a record calls the claim, the item or the finding that `value` tells of.
+fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
+    let text = |name: &str| value.get(name).and_then(Value::as_str);
+    let item = (value.get("cause"))
+        .and_then(|cause| cause.get("item"))
+        .and_then(Value::as_str);
+    if let Some(name) = text("id").or_else(|| text("item")).or(item) {
+        return Some(name.to_owned());
+    }
+    text("title")?;
+    Some((value.get("number")).map_or_else(
+        || "a new claim".to_owned(),
+        |number| format!("finding {number}"),
+    ))
+}
+
+/// The claims, items and findings in `value` that are about security.
 fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
     match value {
         Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
         Value::Object(all) => {
-            if let Some(Value::String(id)) = all.get("id").or_else(|| all.get("item")) {
-                let mut said = Vec::new();
-                said_in(value, &mut said);
-                if is_private(&said.join("\n"), []) {
-                    claims.insert(id.clone());
-                }
+            if let Some(name) = told_of(all)
+                && is_sensitive(value)
+            {
+                claims.insert(name);
             }
             all.values().for_each(|it| private_in(it, claims));
         }

@@ -15,7 +15,7 @@ mod by_reviewer_tests {
             panel::{ROLES, Setup},
             posted::{
                 Answer, Posted, Restored, answer_comments, bundle_comments, conversation_comments,
-                marker, parse_marker, public, record_comments, restore,
+                for_everyone, marker, parse_marker, public, record_comments, restore,
             },
             record::{read, write},
             subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit, WHOLE},
@@ -435,9 +435,26 @@ mod by_reviewer_tests {
     fn what_tells_of_security_goes_by_name() {
         let claims = r#"{"claims": [{"id": "B001", "text": "it is slow"}, {"id": "B002", "text": "an attacker steals the credential"}]}"#;
         let file = Posted::at("review-1/sorted.json", claims.to_owned());
-        let shown = file.clone().for_everyone().expect("JSON");
+        let everyone = |files: &[&Posted]| {
+            for_everyone(files.iter().copied().cloned().collect(), &|_| false).expect("JSON")
+        };
+        let shown = everyone(&[&file]).remove(0);
         assert!(shown.name.ends_with(&file.name) && shown.name != file.name);
         assert_eq!(shown.text, "[\"B002\"]\n");
+        // What came before stays, and what follows tells of it in any words.
+        let at = |path: &str, text: &str| Posted::at(path, text.to_owned());
+        let later = at("review-2/repairs-1.json", r#"{"why": "the check is back"}"#);
+        let twice = Posted {
+            name: file.name.replace("review-1", "review-2"),
+            ..file.clone()
+        };
+        let before = at(
+            "review-1/gaps.json",
+            r#"{"read": ["SECURITY.md"], "why": "x"}"#,
+        );
+        let all = everyone(&[&before, &twice, &later]);
+        assert_eq!(all[0], before);
+        assert!(all[1..].iter().all(|it| it.text == shown.text), "{all:?}");
         let unit = Unit::Epic { cycle: 2 };
         let bodies = bundle_comments(&unit, std::slice::from_ref(&shown)).expect("one");
         let back = restore("a/app#1", &unit, &[comment(1, "me", &bodies[0])], &["me"]);
@@ -446,7 +463,7 @@ mod by_reviewer_tests {
             "review-1/sorted.json",
             claims.replace("an attacker steals the credential", "ok"),
         );
-        assert_eq!(quiet.clone().for_everyone(), Ok(quiet));
+        assert_eq!(everyone(&[&quiet]), [quiet]);
     }
 
     #[test]

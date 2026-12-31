@@ -12,7 +12,10 @@ pub mod child_review_tests {
         review_cli::sorting::UNCERTAIN_EXIT,
     };
     use larch_core::{
-        implement_epic::ci::{Check, CheckState, Conclusion},
+        implement_epic::{
+            ci::{Check, CheckState, Conclusion},
+            forge::ChangeState,
+        },
         review_engine::confirmed::{Demands, LeftToCi},
     };
     use larch_test_support::git;
@@ -145,6 +148,12 @@ pub mod child_review_tests {
             self.first_by(&args, &[])
         }
 
+        /// Anyone may read its project from now on.
+        fn public(&self) {
+            let mut state = self.looped.world.forge.state();
+            (state.settings.get_mut("a/app").expect("project")).public_files = true;
+        }
+
         pub fn says(&self, program: &str, body: &str) {
             self.machine.panel.script(program, &[Call::Says(body)]);
         }
@@ -162,7 +171,15 @@ pub mod child_review_tests {
             self.found();
             let job = self.job();
             assert_eq!(job.code, 0, "{:?}", job.lines);
-            assert_eq!(self.machine.panel.reads().len(), 3);
+            let reads = self.machine.panel.reads();
+            assert_eq!(reads.len(), 3);
+            for read in reads {
+                let stage = PathBuf::from(read.rsplit(' ').next().expect("a stage"));
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+                for told in ["step s1 of epic ", "the acceptance criteria of the issue"] {
+                    assert!(brief.contains(told), "{told}: {brief}");
+                }
+            }
             let asks = self.first();
             let first = request(&asks);
             (asks, first)
@@ -219,6 +236,9 @@ pub mod child_review_tests {
     #[test]
     fn a_disputed_review_ends_in_agreement() {
         let (mut child, pr) = Child::begun();
+        let mut table = child.run.table().expect("table");
+        "Keep the old form too.".clone_into(&mut table.get_mut("s1").expect("a step").note);
+        child.run.save_table(&table).expect("table");
         let (asks, first) = child.asked();
         // The owner and the negotiator are asked at the same time.
         assert!(has(&asks, "STARTED first-1-"), "{:?}", asks.lines);
@@ -257,6 +277,11 @@ pub mod child_review_tests {
         assert!(other.is_err_and(|why| why.contains("otherwise")));
 
         child.checked(&head, ITEM);
+        let reads = child.machine.panel.reads();
+        let stage = reads.last().and_then(|read| read.rsplit(' ').next());
+        let note = PathBuf::from(stage.expect("a stage")).join("note.md");
+        let note = fs::read_to_string(note).expect("the note");
+        assert!(note.contains("Keep the old form too."), "{note}");
         agreed(&child.first(), 2);
     }
 
@@ -466,6 +491,11 @@ pub mod child_review_tests {
         child.found();
         // The judge's, with both searches done.
         cut(3);
+        let names = posted(&child, &pr);
+        assert!(
+            names.iter().any(|it| it == "at:review-1/sorting.json"),
+            "{names:?}"
+        );
         assert_eq!(child.machine.panel.reads().len(), 2);
         assert_eq!(child.job().code, 0);
         let first = request(&child.first());
@@ -554,6 +584,106 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
+    /// A search that found nothing goes on elsewhere too, once a red CI was repaired.
+    #[test]
+    fn a_clean_search_goes_on_in_a_clean_directory() {
+        let (child, pr) = Child::begun();
+        child.public();
+        for program in ["codex", "sonnet"] {
+            let head = child.head();
+            let body = format!("heads: {head}\nresult: none\nread: SECURITY.md\nfindings: 0");
+            child.says(program, &body);
+        }
+        red(&child, 1, &child.head(), "build");
+        assert_eq!(child.job().code, 0);
+        let repair = request(&child.first());
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let answer = repaired("job build", &head);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.checked(&head, "job build");
+        moves_away(&child);
+        agreed(&child.first(), 2);
+        assert_eq!(child.machine.panel.reads().len(), 3);
+        let said = said(&child, &pr);
+        assert!(!said.contains("withheld:"), "{said}");
+    }
+
+    /// A repair is checked beside what goes before its push, and agreed once it is
+    /// pushed. What its owner says is taken as it can be posted.
+    #[test]
+    fn a_repair_is_checked_before_its_push() {
+        let (child, pr) = Child::begun();
+        let (_, first) = child.asked();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        child.says("codex", &item);
+        assert_eq!(child.job().code, 0);
+        // The answer that settles it is on the PR before the repair is there.
+        let after = child
+            .answers(&first.id, &ours(&first, &item))
+            .expect("taken");
+        let repair = request(&after);
+        moves_away(&child);
+        assert_eq!(request(&child.first()).id, repair.id);
+        write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+        commit(&child.own, "Repair it");
+        let head = child.head();
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let answer = repaired(ITEM, &head).replace("keeps both", &token);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.answers(&repair.id, &answer).expect("the same again");
+        child.checked(&head, ITEM);
+        let early = child.first();
+        assert!(
+            early
+                .lines
+                .iter()
+                .any(|it| it.starts_with("blocked ") && it.ends_with("push that")),
+            "{:?}",
+            early.lines
+        );
+        child.served();
+        child.stands(&child.own, &pr);
+        agreed(&child.first(), 2);
+        assert!(!said(&child, &pr).contains(&token));
+    }
+
+    /// One PR of the review was merged before it moved.
+    #[test]
+    fn a_merged_pr_holds_up_no_clean_directory() {
+        let (child, prs, there) = second();
+        let here = child.head();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &format!("{here},{there}"));
+        }
+        assert_eq!(child.job().code, 0);
+        let mut state = child.looped.world.forge.state();
+        state.changes.get_mut(&prs[1]).expect("pr").state = ChangeState::Merged;
+        drop(state);
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("a step").mr = prs.to_vec();
+        child.run.save_table(&table).expect("table");
+        moves_away(&child);
+        let args = ReviewFirstArgs {
+            prs: prs.to_vec(),
+            clone: vec![child.own.clone()],
+            ..child.args()
+        };
+        let lacks = child.first_by(&args, &[]);
+        assert!(lacks.is_err_and(|why| why.contains("fetch it there first")));
+        git(
+            &child.own,
+            &[
+                "fetch",
+                "-q",
+                "origin",
+                "+refs/heads/more:refs/remotes/origin/more",
+            ],
+        );
+        let after = child.first_by(&args, &[]).expect("goes on");
+        agreed(&after, 1);
+        assert_eq!(child.machine.panel.reads().len(), 2);
+    }
+
     /// Acceptance 7: a post that is refused, or whose answer is lost, ends the job with
     /// its paid work kept, and the next one puts each record there once.
     #[test]
@@ -597,14 +727,49 @@ pub mod child_review_tests {
         }
     }
 
+    /// What follows a claim about security stays off a public PR in any words, up to
+    /// what the review left, and the step lands all the same.
+    #[test]
+    fn what_follows_a_security_claim_stays_off_a_public_pr() {
+        let (child, pr) = Child::begun();
+        child.public();
+        let head = child.head();
+        let finding = FINDING.replace("keep() drops it", "an attacker steals the credential");
+        child.says("codex", &format!("heads: {head}\n{finding}"));
+        child.finds_nothing("sonnet", &head);
+        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 loses it");
+        assert_eq!(child.job().code, 0);
+        let first = request(&child.first());
+        let mut repair = child.settled(&first);
+        for round in 2..=4 {
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            let answer = repaired(ITEM, &head).replace("keeps both", "hides the door");
+            let taken = child.answers(&repair.id, &answer).expect("taken");
+            if round == 4 {
+                agreed(&taken, 3);
+                break;
+            }
+            child.says(
+                "codex",
+                &format!("heads: {head}\n## {ITEM}. not done: the door is still open\nnew: 0"),
+            );
+            assert_eq!(child.job().code, 0);
+            repair = request(&child.first());
+        }
+        agreed(&child.first(), 3);
+        let said = said(&child, &pr);
+        assert!(said.contains("Unchecked: "), "{said}");
+        for told in ["attacker", "the door", "login is", "logins"] {
+            assert!(!said.contains(told), "{told}: {said}");
+        }
+    }
+
     /// Acceptance 7: what the review says of security isn't on a PR that anyone reads,
     /// and a machine that lacks it names the claim and goes on with nothing.
     #[test]
     fn a_security_claim_stays_off_a_public_pr() {
         let (child, pr) = Child::begun();
-        let project = "a/app";
-        let forge = &child.looped.world.forge;
-        (forge.state().settings.get_mut(project).expect("project")).public_files = true;
+        child.public();
         let head = child.head();
         let finding = FINDING.replace("keep() drops it", "an attacker steals the credential");
         child.says("codex", &format!("heads: {head}\n{finding}"));
@@ -650,6 +815,48 @@ pub mod child_review_tests {
         child.job();
         agreed(&child.first(), 1);
         assert_eq!(child.machine.panel.reads().len(), 2);
+        TEST_DEMANDS.set(None);
+    }
+
+    /// A list that was wrong beside the search is corrected, and the reviewer's word on
+    /// the new one counts, on another machine too.
+    #[test]
+    fn a_corrected_list_is_confirmed_once() {
+        let (child, _) = Child::begun();
+        let head = child.head();
+        let revisions = child.fixed().revisions();
+        let lists = |digest: &str| {
+            let (digest, revisions) = (digest.to_owned(), revisions.clone());
+            TEST_DEMANDS.set(Some(Arc::new(move |_| {
+                Ok(Demands {
+                    lists: vec![("demanded.json".to_owned(), Some(digest.clone()))],
+                    words: Vec::new(),
+                    left: Vec::new(),
+                    repaired: Vec::new(),
+                    revisions: revisions.clone(),
+                })
+            })));
+        };
+        lists("one");
+        child.says(
+            "codex",
+            &format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0\n## lists. fails: AGENTS.md:1 asks for one more"),
+        );
+        child.finds_nothing("sonnet", &head);
+        child.job();
+        let wrong = child.first();
+        assert!(has(&wrong, "blocked "), "{:?}", wrong.lines);
+        lists("two");
+        assert!(has(&child.first(), "STARTED first-1-"));
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## lists. holds: AGENTS.md:1 asks for no other"),
+        );
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        moves_away(&child);
+        agreed(&child.first(), 1);
+        assert_eq!(child.machine.panel.reads().len(), 3);
         TEST_DEMANDS.set(None);
     }
 

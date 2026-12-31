@@ -7,7 +7,7 @@
 use super::{
     child_inputs::Inputs,
     child_panel::{Calls, Round, WHOLE},
-    child_requests::{Request, stands},
+    child_requests::{Commits, Request, stands},
 };
 use crate::{
     implement_epic_commands::{
@@ -32,7 +32,7 @@ use crate::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    implement_epic::{cost::prices::PriceTable, utc_now},
+    implement_epic::{cost::prices::PriceTable, forge::ChangeState, utc_now},
     review_engine::{
         call::{CallId, Duty},
         claims::Inventory,
@@ -180,7 +180,7 @@ impl Round<'_> {
                         stand: Stand::Asks,
                     });
                 }
-                Next::Agree { round } => Some(self.agreed(round, hands)?),
+                Next::Agree { round } => Some(self.agreed(&child, inputs, round, hands)?),
             };
             if let Some(stand) = went {
                 return Ok(stand.into());
@@ -318,22 +318,29 @@ impl Round<'_> {
         })
     }
 
-    /// The jobs that CI showed to be slow before the check of round `round`, as its
-    /// first call read them.
-    fn slow(&self, round: u8) -> Result<String, String> {
-        let name = format!("slow-{round}.md");
-        if let Some(slow) = text(&self.dir.join(&name))? {
-            return Ok(slow);
+    /// What the check of round `round` is told beside the PRs' descriptions, as its first
+    /// call had it: the step's note, and the jobs that CI showed to be slow.
+    fn told(&self, round: u8) -> Result<String, String> {
+        let name = format!("note-{round}.md");
+        if let Some(told) = text(&self.dir.join(&name))? {
+            return Ok(told);
         }
-        let mut slow = text(&self.dir.join(SLOW_FILE))?.unwrap_or_default();
+        let mut told = String::new();
+        let table = self.run.table()?;
+        let note = &named_step(&table, self.step)?.note;
+        if !note.trim().is_empty() {
+            told = format!("\n\nThe step's note in the epic's plan: {note}\n");
+        }
+        let slow = text(&self.dir.join(SLOW_FILE))?.unwrap_or_default();
         if !slow.is_empty() {
-            slow.insert_str(
-                0,
-                "\n\nWhat CI showed to be slow, with seconds now and before:\n",
-            );
+            told.push_str("\n\nWhat CI showed to be slow, with seconds now and before:\n");
+            told.push_str(&slow);
         }
-        keep(&self.dir, &name, slow.as_bytes())?;
-        Ok(slow)
+        if round > 2 {
+            told.push_str("\n\nA defect that was repaired and is back is raised again.\n");
+        }
+        keep(&self.dir, &name, told.as_bytes())?;
+        Ok(told)
     }
 
     fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
@@ -345,7 +352,7 @@ impl Round<'_> {
             .collect();
         let descriptions = (review.iter()).filter(|(name, _)| is_description(name));
         let mut note: String = descriptions.map(|(_, text)| text.as_str()).collect();
-        note.push_str(&self.slow(round)?);
+        note.push_str(&self.told(round)?);
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
         let dir = self
@@ -413,29 +420,33 @@ impl Round<'_> {
         let keeper = self.keeper(&root);
         let books = Books::of(self)?;
         let (_, _, launch) = hands.calls;
-        let sorted = sorting::sort(
-            &sorting::Asked {
-                dir: &folder(&self.dir, round),
-                conversation: &|assignment| keeper.conversation(&judge, assignment),
-                inventory: claims,
-                panel: &self.panel,
-                runs_on: hands.runs_on,
-                holds: &|id| books.account.holds(id),
-                ledger: books.ledger(hands.calls),
-                material: &SortMaterial {
-                    scope: SCOPE,
-                    files: &files,
-                    spec: &spec,
-                    known_as: &[],
-                },
-                lines: &|name| trees.lines(name),
-                limit: PART_TOKENS,
-                lost: hands.lost,
-                restored: None,
-                begin: None,
+        let asked = sorting::Asked {
+            dir: &folder(&self.dir, round),
+            conversation: &|assignment| keeper.conversation(&judge, assignment),
+            inventory: claims,
+            panel: &self.panel,
+            runs_on: hands.runs_on,
+            holds: &|id| books.account.holds(id),
+            ledger: books.ledger(hands.calls),
+            material: &SortMaterial {
+                scope: &self.scope(FILES)?,
+                files: &files,
+                spec: &spec,
+                known_as: &[],
             },
-            launch,
-        )?;
+            lines: &|name| trees.lines(name),
+            limit: PART_TOKENS,
+            lost: hands.lost,
+            restored: None,
+            begin: None,
+        };
+        if hands.works {
+            // The judge's call goes by the claims and the plan, so they are there first.
+            keep_claims(&self.dir, claims)?;
+            sorting::begin(&asked)?;
+            self.posted(inputs)?;
+        }
+        let sorted = sorting::sort(&asked, launch)?;
         Ok(Some(match sorted {
             Sorted::Done(_) => return Ok(None),
             Sorted::Stopped => Stand::Stopped,
@@ -573,7 +584,16 @@ impl Round<'_> {
 
     /// The review ended in round `round`: have the reviewer confirm the demanded
     /// checks, where that is still open.
-    fn agreed(&self, round: u8, hands: &Hands<'_>) -> Result<Stand, String> {
+    fn agreed(
+        &self,
+        child: &Child,
+        inputs: &Inputs,
+        round: u8,
+        hands: &Hands<'_>,
+    ) -> Result<Stand, String> {
+        if let Some(why) = self.unpushed(child, inputs)? {
+            return Ok(Stand::Blocked(why));
+        }
         let table = self.run.table()?;
         let step = named_step(&table, self.step)?;
         let open = with_forge(&self.run.epic(), async |forge, _| {
@@ -630,6 +650,26 @@ impl Round<'_> {
             Ok(confirmed) => self.confirmed(round, &demands, &confirmed),
             Err(stand) => Ok(stand),
         }
+    }
+
+    /// Which reviewed commit isn't on its PR yet: a repair is checked while its owner
+    /// still runs what goes before its push.
+    fn unpushed(&self, child: &Child, inputs: &Inputs) -> Result<Option<String>, String> {
+        let stand = child.history(|it| it.revisions().map(<[Revision]>::to_vec));
+        let commits = Commits::of(&inputs.commits)?;
+        with_forge(&self.run.epic(), async |forge, _| {
+            for it in stand.iter().flatten() {
+                let now = forge.read_change(&it.of).await;
+                let now = now.map_err(|error| format!("cannot read {}: {error}", it.of))?;
+                if now.state == ChangeState::Open && commits.goes_on(&now.head, it.head.as_str()) {
+                    return Ok(Some(format!(
+                        "{} is at {}, and the review ended at {}, which goes on from it: push that",
+                        it.of, now.head, it.head
+                    )));
+                }
+            }
+            Ok(None)
+        })
     }
 
     /// Keep the reviewer's word on the demanded checks, and what it leads to.
@@ -691,7 +731,7 @@ fn is_requirement(name: &str) -> bool {
 }
 
 /// What a judge is told of the texts beside its brief.
-const SCOPE: &str = "The change carries out the issue in `issue.md`, by the rules below `rules/`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, and what the repairs changed.";
+const FILES: &str = "The rules are below `rules/`. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, and what the repairs changed.";
 
 #[cfg(test)]
 mod requirement_tests {

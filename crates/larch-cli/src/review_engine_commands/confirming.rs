@@ -3,7 +3,7 @@
 
 use super::{
     checks::{list_in, vouched_on},
-    child_rounds::{folder, kept},
+    child_rounds::{begin, folder, kept},
     driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, save, text, wrote},
     keeping::restored,
 };
@@ -214,7 +214,7 @@ pub fn joined(dir: &Path, call: &CallId, demands: &Demands) -> Result<Option<Con
 /// # Errors
 /// It can't be written.
 pub fn keep_confirmed(step_dir: &Path, confirmed: &Confirmed) -> Result<(), String> {
-    let dir = folder(step_dir, confirmed.call.place.round);
+    let dir = begin(&folder(step_dir, confirmed.call.place.round))?;
     let _held = held_in_turn(&dir)?;
     save(&dir, CONFIRMED, confirmed)
 }

@@ -16,6 +16,7 @@ use super::{
         review_cli::{ReviewClone, context},
         round_files::write_durable,
     },
+    child_requests::Commits,
     dispatch::{Effects, LOCK, under_way},
 };
 use crate::review_engine_commands::{
@@ -336,11 +337,11 @@ async fn copied(copy: &Path, all: &[Own]) -> Result<Vec<Revision>, String> {
     Ok(revisions)
 }
 
-/// Where the owner's clones have the changes of `before` now, in its order, each
-/// pushed. Their commits are in the clone of `inputs` then.
+/// Where the owner's clones have the changes of `before` now, in its order. One may
+/// still wait for what goes before its push. Their commits are in the clone of `inputs` then.
 ///
 /// # Errors
-/// A change without a clone, a head that isn't on its PR yet, and what can't be read
+/// A change without a clone, a head that doesn't go on from its PR's, and what can't be read
 /// or copied.
 pub async fn heads_of(
     forge: &dyn RunForge,
@@ -370,9 +371,10 @@ pub async fn heads_of(
         let own =
             all.swap_remove(own.ok_or_else(|| format!("--clone names no clone of {}", old.of))?);
         let head = commit(&own.dir, "HEAD")?;
-        if own.pushed.as_deref() != Some(head.as_str()) {
+        let pushed = own.pushed.as_deref().unwrap_or_default();
+        if pushed != head.as_str() && !Commits::of(&own.dir)?.goes_on(pushed, head.as_str()) {
             return Err(format!(
-                "{}: the forge has {} and the clone {head}: push it first, or call again in a minute",
+                "{}: the forge has {}, and the clone {head}, which doesn't go on from it: bring them together, or call again in a minute",
                 old.of,
                 own.pushed.as_deref().unwrap_or("no head")
             ));
@@ -453,6 +455,38 @@ fn as_reviewed(all: &[Own], fixed: &Fixed, copy: &Path) -> Result<Vec<Revision>,
     Ok(revisions)
 }
 
+/// The changes of `fixed` that aren't among `all` since they were merged. The review
+/// has them on record, so none needs a clone of its own.
+async fn merged(forge: &dyn RunForge, fixed: &Fixed, all: &[Own]) -> Result<Vec<Own>, String> {
+    let mut found = Vec::new();
+    for change in &fixed.changes {
+        let Some(pr) = change.pr.as_ref() else {
+            continue;
+        };
+        if all.iter().any(|it| it.pr.as_ref() == Some(pr)) {
+            continue;
+        }
+        let now = forge.read_change(pr).await;
+        let now = now.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        if now.state != ChangeState::Merged {
+            continue;
+        }
+        found.push(Own {
+            dir: PathBuf::new(),
+            project: change.project.clone(),
+            source: change.source.clone(),
+            branch: change.branch.clone(),
+            target: change.target.clone(),
+            pr: Some(pr.clone()),
+            title: now.title,
+            description: now.description,
+            left: None,
+            pushed: None,
+        });
+    }
+    Ok(found)
+}
+
 /// The mark of inputs whose texts and commits are being made again.
 const AGAIN: &str = "inputs-again";
 
@@ -471,10 +505,8 @@ pub async fn fix(
 ) -> Result<Inputs, String> {
     let step_dir = run.step_dir(&args.step)?;
     let mut all = changes(forge, run, args, &known.map_or_else(Vec::new, Fixed::prs)).await?;
-    if let Some(known) = known {
-        let at = |own: &Own| known.changes.iter().position(|it| it.pr == own.pr);
-        all.sort_by_key(at);
-    }
+    let at = |own: &Own| known.and_then(|it| it.changes.iter().position(|it| it.pr == own.pr));
+    all.sort_by_key(at);
     let table = run.table()?;
     let row = (table.get(&args.step)).ok_or_else(|| format!("no step `{}`", args.step))?;
     let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;
@@ -495,6 +527,10 @@ pub async fn fix(
     }
     let commits = commits(&step_dir, place)?;
     let here = copied(&commits, &all).await?;
+    if let Some(known) = known {
+        all.extend(merged(forge, known, &all).await?);
+        all.sort_by_key(at);
+    }
     let revisions = known.map_or(Ok(here), |known| as_reviewed(&all, known, &commits))?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);

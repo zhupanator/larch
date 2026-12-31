@@ -47,7 +47,7 @@ use larch_core::{
         confirmed::{Demands, LeftToCi},
         gate::{Agreed, Permitted},
         landing::Landing,
-        left::{Cause, Touched},
+        left::{Cause, Left, Touched},
         record::Record as _,
         remainder::remainder,
         subject::{Commit, Digest, Place, Revision, Unit},
@@ -599,10 +599,17 @@ async fn unpublished(
     let Some(named) = remainder_record::of(step) else {
         return Ok(Some(file.to_owned()));
     };
-    let texts = remainder(&agreed.left)?;
-    let digests = texts.iter().map(|text| Digest::of(text).to_string());
-    if named.round != u32::from(agreed.place().round) || !digests.eq(named.digests.iter().cloned())
-    {
+    let mut known = named.round == u32::from(agreed.place().round);
+    if known {
+        // Who may read the project can have changed since.
+        let is_of = |left: &Left| -> Result<bool, String> {
+            let texts = remainder(left)?;
+            let digests = texts.iter().map(|text| Digest::of(text).to_string());
+            Ok(digests.eq(named.digests.iter().cloned()))
+        };
+        known = is_of(&agreed.left)? || is_of(&agreed.shown)?;
+    }
+    if !known {
         return Ok(Some(format!(
             "the step names another record of what the review left than its rounds give: {file}"
         )));
@@ -629,7 +636,15 @@ pub(super) async fn put_on_record(
         return Ok(());
     }
     let first = step.mr.first().unwrap_or(&prs[0]);
-    let put = remainders::publish(forge, run, (&step.name, first), &agreed.left).await;
+    let project = project_of(first).ok_or_else(|| format!("`{first}` is no PR reference"))?;
+    let settings = forge.settings(project).await;
+    let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
+    let left = if settings.public_files {
+        &agreed.shown
+    } else {
+        &agreed.left
+    };
+    let put = remainders::publish(forge, run, (&step.name, first), left).await;
     put.map(drop).map_err(|why| why.to_string())
 }
 

@@ -35,7 +35,7 @@ use std::{
 
 /// The undecided claims.
 pub(super) const CLAIMS: &str = "claims.json";
-const PLAN: &str = "sorting.json";
+pub(super) const PLAN: &str = "sorting.json";
 /// The sorted claims.
 pub(super) const SORTED: &str = "sorted.json";
 
@@ -135,13 +135,6 @@ pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, Strin
 ///
 /// # Errors
 /// As [`sort`].
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the posting of a child's records, #9738, is its first caller"
-    )
-)]
 pub fn begin(asked: &Asked<'_>) -> Result<Option<Plan>, String> {
     let _held = taken(asked)?;
     Ok(frozen(asked)?.map(|(_, plan)| plan))
@@ -357,9 +350,27 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
     );
     let here = load::<Plan>(dir, PLAN, &inventory.place)?;
     let there = asked.restored.map(|it| it.plan);
+    // Its parts may have been cut otherwise, but never more than one a claim.
+    let sorts = (1..).zip(&inventory.claims);
+    let mut calls: Vec<_> = sorts.map(|(number, _)| (Duty::Sort, number)).collect();
+    calls.push((Duty::Join, 1));
+    let mut begun = None;
+    for (duty, number) in calls {
+        let of = call(&inventory.place, &party, duty, number)?.assignment;
+        if (asked.conversation)(&of).join(CONVERSATION).exists() {
+            begun = Some(of);
+            break;
+        }
+    }
     if let Some(before) = here.as_ref().or(there) {
         now.parts.clone_from(&before.parts);
-        if *before != now || there.is_some_and(|there| *there != now) {
+        let same = *before == now && there.is_none_or(|there| *there == now);
+        if !same && there.is_none() && begun.is_none() && before.claims == now.claims {
+            // Nobody was asked by it here, so another larch or text takes its place.
+            save(dir, PLAN, &now)?;
+            return Ok(now);
+        }
+        if !same {
             return Err(format!(
                 "{}: the sorting was begun with another judge, brief or material",
                 dir.join(PLAN).display()
@@ -368,19 +379,10 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
         if here.is_some() {
             return Ok(now);
         }
-    } else {
-        // Its parts may have been cut otherwise, but never more than one a claim.
-        let sorts = (1..).zip(&inventory.claims);
-        let mut calls: Vec<_> = sorts.map(|(number, _)| (Duty::Sort, number)).collect();
-        calls.push((Duty::Join, 1));
-        for (duty, number) in calls {
-            let of = call(&inventory.place, &party, duty, number)?.assignment;
-            if (asked.conversation)(&of).join(CONVERSATION).exists() {
-                return Err(format!(
-                    "a judge was asked about {of}, and nothing here says about which claims"
-                ));
-            }
-        }
+    } else if let Some(of) = begun {
+        return Err(format!(
+            "a judge was asked about {of}, and nothing here says about which claims"
+        ));
     }
     save(dir, PLAN, &now)?;
     Ok(now)

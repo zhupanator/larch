@@ -4,7 +4,7 @@
 //! Every rule here is fixed. An owner chooses no retry and no stand-in, and
 //! can't turn a missing answer into one.
 
-use super::driving::{Ended, Out, miss, missed, waits_for_login};
+use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
     conversation::{Launched, Missed, RunsOn},
@@ -28,6 +28,10 @@ pub struct Cover<'a> {
     /// [`ATTEMPTS`](larch_core::review_engine::conversation::ATTEMPTS) each. Neither is called without one.
     pub attempts: [u32; 2],
 }
+
+/// Why a proposer's part is missing, for everyone. What its program said stays on this
+/// machine, with the call.
+const GAP: &str = "it gave no answer";
 
 /// Why one is out that may not be called again.
 const SPENT: &str = "it has no attempt left at this";
@@ -91,7 +95,7 @@ pub fn cover<T: AsRef<CallId>>(
                 reviewer: call.reviewer.clone(),
                 assignment: call.assignment.clone(),
                 what: None,
-                why: first.why,
+                why: GAP.to_owned(),
             })
         } else {
             Covered::NoReviewer(vec![first])
@@ -152,8 +156,6 @@ fn attempt<T: AsRef<CallId>>(
             })?;
             Tried::Done(Covered::Answered { answer, instead_of })
         }
-        // Its account is awaited, whatever a later probe says of it.
-        Ended::Out(Out::Unavailable(_)) if waits_for_login(with.dir, call)? => signed_out(),
         Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Tried::Missed(why),
         Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
         Ended::Stopped => Tried::Done(Covered::Stopped),

@@ -199,7 +199,7 @@ mod beside_ci_tests {
         ci(&child, &now, vec![vec![check("test", Conclusion::Success)]]);
         handed(&child, &pr, "round 1 check");
         let text = agrees(&child);
-        let kept = fs::read_to_string(child.step_dir().join("slow-2.md")).expect("slow");
+        let kept = fs::read_to_string(child.step_dir().join("note-2.md")).expect("slow");
         assert!(kept.contains(slow), "{kept}");
         let filled = "rounds: 2\nblocking: 1\nother: 0\n";
         assert!(text.contains(filled), "{text}");

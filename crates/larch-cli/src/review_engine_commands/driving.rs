@@ -194,6 +194,15 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
             }
             Err(out) => match kept.conversation.known(&id) {
                 Some(known) => known,
+                None if *out == Out::SignedOut => {
+                    kept.conversation.await_login(&id);
+                    kept.save()?;
+                    return Ok(Ended::Out(Out::SignedOut));
+                }
+                // Its account is awaited, whatever a later probe says of it.
+                None if kept.conversation.waits_for_login(&id) => {
+                    return Ok(Ended::Out(Out::SignedOut));
+                }
                 None => return Ok(Ended::Out(out.clone())),
             },
         };
@@ -301,16 +310,6 @@ pub(super) fn answered(dir: &Path, call: &CallId) -> Result<bool, String> {
     let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
     let known = kept.and_then(|kept| kept.known(call));
     Ok(matches!(known, Some(Next::Answered(_))))
-}
-
-/// Whether the reviewer of `call` is still to be called for that work once it has a
-/// login.
-///
-/// # Errors
-/// The record can't be read.
-pub(super) fn waits_for_login(dir: &Path, call: &CallId) -> Result<bool, String> {
-    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
-    Ok(kept.is_some_and(|kept| kept.waits_for_login(call)))
 }
 
 /// The call that answered the work of `call`, what it wrote, and the directory of the

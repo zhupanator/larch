@@ -26,6 +26,23 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
+## The older defects of a step's review
+
+`judge <step>:older` lists what the filing of older defects waits for. Nothing of the step waits for it. Read what its lines name, write your answer to a file, and run its `command` with it:
+
+```text
+## <round> <claim>
+at: <each issue that you read, comma-separated>
+same: <the one of them that is this defect>
+title: <the defect in one line>
+failure: <what goes wrong, and when>
+evidence: <test|contract|code|run> <where>: <what it shows>
+```
+
+- **`look <round> <claim>`**: one of the issues in its `maybe` lines may be this defect. Read them all, and name them after `at`. Leave `same` out when none is.
+- **`word <round> <claim>`**: the review's words can't go to that project. Write the last three lines, with nothing that its readers may not see.
+- **`failed`**: run the command again without `--looked`.
+
 ## The end of the epic
 
 `finish` takes the file with your words for the operator: what the epic delivered, in a few sentences. It adds the figures itself, so give none.

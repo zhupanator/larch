@@ -14,7 +14,7 @@ use super::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
         restored_file, save, text,
     },
-    sorting::SORTED,
+    sorting::{CLAIMS, PLAN, SORTED},
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
@@ -29,14 +29,15 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::Checked,
+        claims::{Inventory, Sorting},
         confirmed::Confirmed,
         conversation::{Conversation, ConversationId, review_of},
         evidence::{AnswerFile, Findings, unit_name},
         position::Positions,
         posted::{
             Answer, ConversationFile, Posted, Restored, answer_comments, answer_file,
-            bundle_comments, conversation_comments, public, read_answer, record_comments, restore,
-            shown,
+            bundle_comments, conversation_comments, for_everyone, public, read_answer,
+            record_comments, restore, shown,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -64,7 +65,7 @@ const POSTED: &str = "posted.json";
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 4] = [INPUTS, GAPS, SORTED, SETTLEMENT];
+const OF_ROUND: [&str; 6] = [INPUTS, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
 
 /// Where the evidence of one review is.
 pub struct Keeper<'a> {
@@ -503,6 +504,13 @@ impl Keeper<'_> {
             let pushes = there.iter().filter(|it| it.starts_with("repairs-"));
             for name in OF_ROUND.iter().copied().chain(pushes.map(String::as_str)) {
                 if let Some(text) = text(&dir.join(name))? {
+                    // Claims to be sorted follow from the answers.
+                    if name == CLAIMS {
+                        let claims: Inventory = take(name, &text).map_err(|why| why.to_string())?;
+                        if claims.sorting == Sorting::Pending {
+                            continue;
+                        }
+                    }
                     files.push(Posted::at(&format!("review-{round}/{name}"), text));
                 }
             }
@@ -572,18 +580,11 @@ impl Keeper<'_> {
         let settings =
             settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
         if settings.public_files {
-            files = (files.into_iter())
-                .map(|file| {
-                    // Neither says anything of a claim.
-                    let silent =
-                        file.name.ends_with(INPUTS) || file.name.starts_with("conversation-");
-                    if silent {
-                        Ok(file)
-                    } else {
-                        file.for_everyone()
-                    }
-                })
-                .collect::<Result<_, _>>()?;
+            let silent = |file: &Posted| {
+                let of_calls = file.name.starts_with("conversation-");
+                of_calls || [INPUTS, PLAN].iter().any(|name| file.name.ends_with(name))
+            };
+            files = for_everyone(files, &silent)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
             let mut left = Vec::new();

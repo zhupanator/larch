@@ -8,7 +8,6 @@ mod review_engine_confirmed_tests {
         panel::Setup,
         posted::Answer as _,
         record::{read, write},
-        rounds::Next,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
     use crate::{VendorProgram, implement_epic::cost::prices::Billing};
@@ -230,8 +229,6 @@ mod review_engine_confirmed_tests {
         assert!(demands.files(&launch, None)[4].1.contains("run by hand"));
 
         let call = call("child-generic");
-        assert_eq!(Next::Agree { round: 2 }.admit(&call), Ok(()));
-        assert!(Next::Check { round: 2 }.admit(&call).is_err());
         let confirmed = said("child-generic", HOLDS);
         let file = confirmed.file();
         assert_eq!(file.to_string(), "confirm-2-child-generic.md");

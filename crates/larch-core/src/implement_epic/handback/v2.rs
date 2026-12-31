@@ -288,7 +288,7 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
         risk,
         done_why,
         request: short.as_ref().map(|short| short.request.clone()),
-        unknown: short.map(|short| short.unknown).unwrap_or_default(),
+        unknown: short.map_or_default(|short| short.unknown),
         owner,
     };
     check(&handback)?;

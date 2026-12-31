@@ -18,7 +18,7 @@ use larch_core::implement_epic::{
     settings::limits::CONTINUATION_LINES,
     table::one_line,
 };
-use std::path::PathBuf;
+use std::{fmt::Write as _, path::PathBuf};
 
 /// The run's file with an end that isn't complete: its cause, why, and a line for
 /// each thing that isn't settled.
@@ -49,7 +49,7 @@ impl Ending {
     fn render(&self) -> String {
         let mut text = format!("{}\n{}\n", self.cause, one_line(&self.why));
         for line in &self.left {
-            text += &format!("{}\n", one_line(line));
+            let _ = writeln!(text, "{}", one_line(line));
         }
         text
     }
@@ -83,7 +83,10 @@ impl Ending {
 /// Whether `finish` completed the epic of `run`: it wrote the summary.
 fn finished(run: &Run) -> Result<bool, String> {
     let text = run.read_kept("summary.md")?;
-    let url = text.lines().next().and_then(|line| line.split(' ').last());
+    let url = text
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').next_back());
     Ok(url.is_some_and(|url| is_done_summary(&text, url)))
 }
 
@@ -91,12 +94,12 @@ fn finished(run: &Run) -> Result<bool, String> {
 fn render(parts: [Vec<String>; 3]) -> String {
     let mut text = String::new();
     for (heading, entries) in CONTINUATION_HEADINGS.iter().zip(parts) {
-        text += &format!("{heading}\n");
+        let _ = writeln!(text, "{heading}");
         if entries.is_empty() {
             text += "none.\n";
         }
         for entry in entries {
-            text += &format!("{entry}\n");
+            let _ = writeln!(text, "{entry}");
         }
     }
     text
@@ -279,7 +282,7 @@ impl Driver<'_> {
             ));
         }
         for line in report {
-            text += &format!("{}\n", one_line(&line));
+            let _ = writeln!(text, "{}", one_line(&line));
         }
         parse_session_for(&text, n, self.run.protocol()?)?;
         let dir = loop_of(self.run).unwrap_or_else(|| self.run.dir.clone());

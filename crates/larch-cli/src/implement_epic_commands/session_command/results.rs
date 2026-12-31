@@ -145,7 +145,9 @@ impl Driver<'_> {
             return Ok(false);
         }
         let saved = modified(&self.run.dir.join("checkpointed"));
-        view.unsaved |= modified(&dir.join(OUTCOME)) > saved;
+        if modified(&dir.join(OUTCOME)) > saved {
+            view.unsaved.push(step.name.clone());
+        }
         let Some(kept) = outcomes::read(dir)?.filter(|kept| !kept.lines.is_empty()) else {
             return Ok(false);
         };
@@ -168,22 +170,12 @@ impl Driver<'_> {
         Ok(refused)
     }
 
-    /// Say that the session acted on the result `name` of the step directory
-    /// `dir`.
-    ///
-    /// # Errors
-    /// Names a file that can't be read or written.
-    pub(super) fn acted_on(&self, dir: &Path, name: &str) -> Result<(), String> {
-        if outcomes::read(dir)?.is_some_and(|kept| kept.name == name && !kept.lines.is_empty()) {
-            outcomes::keep(dir, name, &[])?;
-        }
-        Ok(())
-    }
-
     /// Checkpoint what was recorded since the last one, once in a call: why it
     /// failed, if it did.
     pub(super) fn checkpoint(&self, view: &View) -> Option<String> {
-        if !view.unsaved || view.barred || !self.tried.borrow_mut().insert("checkpoint".to_owned())
+        if view.unsaved.is_empty()
+            || view.barred
+            || !self.tried.borrow_mut().insert("checkpoint".to_owned())
         {
             return None;
         }
@@ -191,6 +183,18 @@ impl Driver<'_> {
         done.err()
             .map(|why| format!("note checkpoint failed: {}", one_line(&why)))
     }
+}
+
+/// Say that the session acted on the result `name` of the step directory
+/// `dir`.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn acted_on(dir: &Path, name: &str) -> Result<(), String> {
+    if outcomes::read(dir)?.is_some_and(|kept| kept.name == name && !kept.lines.is_empty()) {
+        outcomes::keep(dir, name, &[])?;
+    }
+    Ok(())
 }
 
 /// The act for a run whose state another session has gone past: nothing but a new

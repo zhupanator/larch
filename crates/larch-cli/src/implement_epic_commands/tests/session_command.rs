@@ -32,6 +32,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use std::{
         cell::RefCell,
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
         rc::Rc,
@@ -327,13 +328,13 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 last.name()
             );
             if let Some((pr, head)) = pr {
-                text += &format!("mr: {pr}\nhead: {head}\n");
+                let _ = writeln!(text, "mr: {pr}\nhead: {head}");
             }
             if verdict == "already-done" {
                 text += "done_by: x\n";
             }
             if next != "-" {
-                text += &format!("next: {next}\n");
+                let _ = writeln!(text, "next: {next}");
             }
             text += "end: handback\n";
             let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));

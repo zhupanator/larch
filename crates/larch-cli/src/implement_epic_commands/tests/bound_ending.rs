@@ -52,7 +52,7 @@ mod bound_ending_tests {
         assert!(text.contains(&host.step_dir("a").display().to_string()));
         let kept = blocks::read_block(&body, "continuation").expect("continuation");
         assert!(kept.contains("#### Where the run stands"), "{kept}");
-        assert!(host.run.read("running").trim().trim_matches('-').is_empty());
+        assert_eq!(host.run.read("running").trim().trim_matches('-'), "");
     }
 
     /// Acceptance 2: whatever cuts the end off, the next call makes the same end,

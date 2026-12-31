@@ -359,10 +359,26 @@ fn parse_accounted(
     text: &str,
 ) -> Result<OwnerHandbackV2, String> {
     let given = parse_owner_v2(text, step)?;
+    answers(run, dir, text)?;
     if matches!(given.owner.verdict, Verdict::More | Verdict::Agreed) {
         super::one_owner::hold_to_account(run, dir)?;
     }
     Ok(given)
+}
+
+/// Whether a recording cut off had saved the state of `step`, so that each forge
+/// step before that was made: what it had read is put back into `handback`.
+fn saved_before(run: &Run, step: &str, handback: &mut OwnerHandbackV2) -> Result<bool, String> {
+    let mut saved = false;
+    if let Some(kept) = unfinished::own(run, step)?
+        && let Some(row) = run.table_on_disk()?.get(step)
+    {
+        saved = kept.saved(row);
+        if saved {
+            kept.restore(handback);
+        }
+    }
+    Ok(saved)
 }
 
 /// A hand-back that is no replay: checked, its moves made, and recorded.
@@ -381,7 +397,6 @@ fn record_anew(
     unfinished::adopt(run, step)?;
     let going_on = unfinished::resumed(run, step, dir, digest)?.is_some();
     let given = parse_accounted(run, step, dir, &text)?;
-    answers(run, dir, &text)?;
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
     let mut handback = prepare(&table, &given)?;
@@ -394,16 +409,7 @@ fn record_anew(
     ) {
         refuse_hiding(run, step, text.as_bytes())?;
     }
-    // Its state is saved, so each forge step before that was made.
-    let mut saved = false;
-    if let Some(kept) = unfinished::own(run, step)?
-        && let Some(row) = run.table_on_disk()?.get(step)
-    {
-        saved = kept.saved(row);
-        if saved {
-            kept.restore(&mut handback);
-        }
-    }
+    let saved = saved_before(run, step, &mut handback)?;
     let merged = given.owner.verdict == Verdict::Merged;
     let claimed = !merged && recording::merged_elsewhere(&handback).is_some();
     let shown = (merged || claimed) && !saved;

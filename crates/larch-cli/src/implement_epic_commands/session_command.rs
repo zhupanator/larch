@@ -178,8 +178,8 @@ struct View {
     barred: bool,
     /// A result was recorded, or refused: the look is made again.
     taken: bool,
-    /// A result was recorded since the last checkpoint.
-    unsaved: bool,
+    /// The steps with a result recorded since the last checkpoint.
+    unsaved: Vec<String>,
 }
 
 impl View {
@@ -434,7 +434,7 @@ impl Driver<'_> {
         let dir = self.dir(step);
         self.job_done(&dir, step, result)?;
         // Last: a session cut short before this acts on the lines again.
-        self.acted_on(&dir, name)
+        results::acted_on(&dir, name)
     }
 
     /// The session has judged the ended job `name` of `step`.
@@ -443,10 +443,10 @@ impl Driver<'_> {
             // Answered before.
             return Ok(());
         };
-        if job_state(&dir, &operation.job).is_some() {
+        if job_state(dir, &operation.job).is_some() {
             return Err(format!("{name} still runs: nothing was changed"));
         }
-        if operation.verb == "chore" && chore_done(&dir, &operation)? {
+        if operation.verb == "chore" && chore_done(dir, &operation)? {
             let table = self.run.table()?;
             let state = super::named_step(&table, step)?.state;
             let waiting = self.run.waiting()?;
@@ -528,7 +528,7 @@ impl Driver<'_> {
                 // What was recorded changes what every step is due.
                 continue;
             }
-            if view.unsaved {
+            if !view.unsaved.is_empty() {
                 notes.extend(self.checkpoint(&view));
                 if self.run.exists(SUPERSEDED) {
                     continue;

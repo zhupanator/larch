@@ -110,8 +110,9 @@ impl Line {
     }
 }
 
-/// `text`, of a run's file or a state block, with `change` made in it. Of the
-/// lines before a state table's header, a shared note's gets the digest of its
+/// `text`, of a run's file or a state block, with `change` made in it.
+///
+/// Of the lines before a state table's header, a shared note's gets the digest of its
 /// changed text, and a broken one stays as it is. A row named `shared` is a row.
 #[must_use]
 pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
@@ -297,7 +298,7 @@ impl StateTable {
     pub fn render_whole(&self) -> String {
         let mut whole = self.clone();
         whole.shared = SharedNotes::default();
-        whole.render()
+        whole.render_for(2)
     }
 
     /// Take over `shared`, the notes that the rows of a table written without

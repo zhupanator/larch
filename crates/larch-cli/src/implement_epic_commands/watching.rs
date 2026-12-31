@@ -1191,9 +1191,12 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
         gaps.extend(faults.into_iter().map(named));
     }
     if protocol::names_reviewers(run.protocol()?) {
-        let (launched, faults) = conversed(&run.dir.join(REVIEWS), &session);
-        rows.extend(launched);
-        gaps.extend((faults.iter()).map(|fault| format!("{}: {fault}", cli::CALLS_GAP)));
+        // The epic's own review is shared by the sessions of the loop.
+        for root in [run.dir.clone(), super::epic_snapshot::folder(run)] {
+            let (launched, faults) = conversed(&root.join(REVIEWS), &session);
+            rows.extend(launched);
+            gaps.extend((faults.iter()).map(|fault| format!("{}: {fault}", cli::CALLS_GAP)));
+        }
     }
     Ok(CliCosts {
         rows,

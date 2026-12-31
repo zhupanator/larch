@@ -6,6 +6,7 @@ use super::{
     Run,
     answering::{Answers, answers, is_of_another},
     binding::Pace,
+    epic_driver,
     ledger::{RUN_TSV, read_pairs},
     recovering,
     watching::{AgentEnd, SessionAgent, mtime},
@@ -14,6 +15,7 @@ use super::{
 use larch_core::{
     implement_epic::{
         brief::Role,
+        grand_driver::cycle_of,
         protocol,
         requests::{
             Back, Channel, How, OPERATION_FILE, Operation, Request, Seen, Turn, counts,
@@ -44,6 +46,18 @@ pub(super) const RED: &str = "@red-main";
 /// The directory of the requests that repair a red default branch.
 pub(super) fn red_dir(run: &Run) -> PathBuf {
     run.dir.join("red-main")
+}
+
+/// The directory of the requests of `step`, which may be [`RED`] or the key of an
+/// epic's driver.
+pub(super) fn dir_of(run: &Run, step: &str) -> PathBuf {
+    if step == RED {
+        red_dir(run)
+    } else if let Some(cycle) = cycle_of(step) {
+        epic_driver::dir(run, cycle)
+    } else {
+        run.dir.join("steps").join(step)
+    }
 }
 
 /// The project whose default branch `request` repairs, in small letters.

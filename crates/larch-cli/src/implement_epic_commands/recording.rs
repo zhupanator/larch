@@ -522,7 +522,7 @@ fn record_anew(
         text: &text,
         shown: shown && unread.is_none(),
     };
-    let moves = recording::moves(&handback);
+    let moves = recording::moves(&handback, table.protocol);
     // What the forge shows now may not be what a recording begun kept.
     if !going_on || shown {
         unfinished::begin(run, dir, &handback, &moves, &identity)?;

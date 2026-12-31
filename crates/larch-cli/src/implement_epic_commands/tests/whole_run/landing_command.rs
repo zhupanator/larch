@@ -23,9 +23,6 @@ use larch_core::implement_epic::{
 use larch_test_support::git;
 use std::fs;
 
-/// The step's one owner, as the host knows it.
-const OWNER: (&str, &str) = ("id-1", "s1 own");
-
 pub struct Command {
     whole: Whole,
     kind: ForgeKind,
@@ -40,6 +37,8 @@ pub struct Command {
     /// What the owner's next hand-back says is due.
     due: &'static str,
     conflict: bool,
+    /// The host can't wake the owner that the next conflict is for.
+    lost: bool,
     /// The review's request that the owner has.
     repair: String,
     /// The reference of the open question about the approval.
@@ -52,6 +51,15 @@ impl Command {
     /// A run whose one step has its owner at work and its PR open. The review
     /// will find nothing.
     pub fn start(kind: ForgeKind) -> Self {
+        let play = Self::unheld(kind);
+        // The epic holds that the step is under way.
+        let run = play.whole.host.dir();
+        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
+        play
+    }
+
+    /// [`Self::start`], where no checkpoint has told the epic of the owner's start.
+    pub fn unheld(kind: ForgeKind) -> Self {
         let whole = Whole::new(kind);
         owe_project(&whole.host.looped.world, kind, names(kind).app);
         let head = whole.child.head();
@@ -61,9 +69,6 @@ impl Command {
         whole.confirms();
         let pr = whole.begun();
         let asked = whole.host.run.clone();
-        // The epic holds that the step is under way.
-        let run = whole.host.dir();
-        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
         Self {
             whole,
             kind,
@@ -74,11 +79,24 @@ impl Command {
             asked,
             due: "first review",
             conflict: false,
+            lost: false,
             repair: String::new(),
             question: None,
             told: 0,
             word_for: None,
         }
+    }
+
+    /// The owner is gone when the next conflict is to be resolved.
+    pub const fn loses_its_owner(&mut self) {
+        self.lost = true;
+    }
+
+    /// How often the merge past the approval was made.
+    pub fn lifted(&self) -> usize {
+        let lifted = format!("lift {}", self.pr);
+        let state = self.whole.host.looped.world.forge.state();
+        state.calls.iter().filter(|call| **call == lifted).count()
     }
 
     /// Let `event` happen.
@@ -253,7 +271,19 @@ impl Command {
             assert!(left.contains(&dir), "{left}");
         } else {
             let name = lines[0].strip_prefix("action wake ").expect("a wake");
-            self.whole.host.woken(name, OWNER.0, OWNER.1);
+            if self.lost {
+                let host = &self.whole.host;
+                let failed = ["--failed", name, "--why", "no such agent"];
+                assert_eq!(host.after(&failed), "confirm host");
+                assert_eq!(host.after(&["--host", "wakes"]), "start s1.3");
+                let next = ("id-2", "s1 own 2");
+                assert_eq!(host.started("s1.3", next.0, next.1), "wait -");
+                self.whole.owner.set(next);
+                self.lost = false;
+            } else {
+                let (id, described) = self.whole.owner.get();
+                self.whole.host.woken(name, id, described);
+            }
             let turn = self.whole.turn();
             let id = turn
                 .iter()

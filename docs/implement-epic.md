@@ -312,7 +312,7 @@ Then it records the hand-back as [Recorded once, or not at all](#recorded-once-o
 
 - **One record at a time.** `record` holds the step's `<step dir>/record.lock` for the whole pass, waiting up to 120 s for another `record` of the step, so the watcher's path and the reply's path never record one hand-back at once. Every change to the run's state is made at the end, together: `record` reads `state.tsv`, the run's lists and `waiting.tsv` afresh, makes the moves, adds what adds to the state, and saves them under the run's `state.lock`, the approval row and the steps that hold a `left` first, so a `record` of another step made meanwhile is kept. It holds that lock until the record line is written, and every command that changes a run's `state.tsv` reads it afresh and saves it under the same lock, after its forge calls, so none puts back a row it read before.
 - **Replay.** Before any check of the state, `record` compares `handback.md` with the last line of `<step dir>/recorded.tsv`. With the same digest, and the file not written after that line's time, it changes nothing, keeps the deadline, prints `replay <step>: <file> was recorded whole at <when> (next <verdict>) and not written since: nothing changed, no line for the session again`, and exits 0. A successor's hand-back is written after the record, so it is recorded, even with its predecessor's text; a different text is told by its digest whatever its time.
-- **Order.** After every check of the hand-back, `record` makes these moves in order, each from the state as it is at that moment, skipping a move the state already has, those of the state tried first and saved together: the fields (never `red_after`); `doing` to `review` when a review ran; to `agreed` for `merged`, `review-required` and `agreed`; then to `merged` for `merged`, the approval row for `review-required`, or, for an `already-done`, its forge steps and then `already-done <PR>` or `done <why>`. Only once every move is made does it add `red_after` to the state's, then print the session's lines: `landed <project> <merge commit>` per PR for `merged`, `landing <line>` for an `agreed` that ended blocked, `approval <PR>` for a `review-required` (as `land-record` prints it, so an owner's landing gets its lift question too, #9398) unless its landing ends `lift withdrawn: <why>`, since a withdrawn lift keeps its approval row and asks no lift question, `escalate <kind> <text>` and `found <text>` per line, then `next <verdict>`, after the forge's `status` and `kept` lines. Last it appends the record line.
+- **Order.** After every check of the hand-back, `record` makes these moves in order, each from the state as it is at that moment, skipping a move the state already has, those of the state tried first and saved together: the fields (never `red_after`); under protocol 3, `todo` to `doing` for a `more` with a PR, since the session that started the owner may have broken off before a checkpoint held the start; `doing` to `review` when a review ran; to `agreed` for `merged`, `review-required` and `agreed`; then to `merged` for `merged`, the approval row for `review-required`, or, for an `already-done`, its forge steps and then `already-done <PR>` or `done <why>`. Only once every move is made does it add `red_after` to the state's, then print the session's lines: `landed <project> <merge commit>` per PR for `merged`, `landing <line>` for an `agreed` that ended blocked, `approval <PR>` for a `review-required` (as `land-record` prints it, so an owner's landing gets its lift question too, #9398) unless its landing ends `lift withdrawn: <why>`, since a withdrawn lift keeps its approval row and asks no lift question, `escalate <kind> <text>` and `found <text>` per line, then `next <verdict>`, after the forge's `status` and `kept` lines. Last it appends the record line.
 - **An unfinished recording** (#9790). Before it changes anything, `record` writes `<step dir>/recording.json`: the hand-back's digest, the step's newest owner, the moves, and the step's row at the start, after each move and at the end; `recording.md` beside it is the hand-back's text. The record line is the receipt, and `record` removes both files after it. What stopped `record` before that leaves the recording unfinished:
   - **The state reads as before it.** Every command reads the step's row as it was at the start, so an agreement or a merge saved without its receipt frees no dependent, lands nothing, closes nothing, and is in no checkpoint. A save by another command keeps what the recording saved.
   - **The step is held.** `next` prints `recording <step> <verdict>: <what is left>; run record --step <step>`, gives the step no other line, and doesn't end with `blocked`, `limit` or `done`, whether or not a waiting row holds the step already. `step` (but `give-up`), `brief`, `land`, `land-record`, `split-start`, `chore`, `skill-record`, the `reformat-*` commands and `clean` refuse the step, exit 1. `checkpoint` prints `unrecorded <step>`, and a continuation must name the step's directory.
@@ -3650,7 +3650,7 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 
 `whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are packages that the release's own generator (`release_plugin_runtime.rs`) makes, without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
 
-#### The inventory of outside writes
+#### Whole runs under protocol 3
 
 Whole runs under protocol 3 are in `tests/whole_epic.rs` (#9576). They run on the package that a release ships, without `skills/implement/`, in a project of another language with its own rules and CI:
 
@@ -3658,6 +3658,26 @@ Whole runs under protocol 3 are in `tests/whole_epic.rs` (#9576). They run on th
 - **The judgments** are played by a `Plot`: what the reviewers find and where, what the judge says of it, which checks fail, and which remedy is better. The owner and the driver answer the requests that they are shown.
 - **Jobs and Git** run in the test's own process. `test_data/git-answers/whole_epic.json` has [what Git said](rust-testing.md).
 - **At the end of each run** `whole_epic/accounts.rs` reads the run's own records. Every child was searched before it landed, its last repair was checked, and the epic's review read the merged result. Owners and drivers were woken for a judgment alone, and the counts in the summary are those of the run. Nothing was written to the forge twice.
+
+Each scenario runs from the first child to the closed epic on both fake forges:
+
+| Test | What happens |
+|---|---|
+| `a_clean_epic_closes_…` | one child with one PR, and nobody finds anything |
+| `a_finding_of_each_level_is_repaired_…` | a repair in the child's review, and one after the epic's |
+| `every_cycle_finds_something_…` | two projects, findings in all three cycles, failed repairs, and two harms with a remedy each |
+| `a_stand_in_and_a_successor_close_an_epic_…` | no call of Codex succeeds, an owner is lost and replaced, and a finding is private |
+| `a_host_that_waits_closes_an_epic_…` | the host can't wake an agent, one review is discarded whole, and one judge gives no usable answer |
+
+Where to test what comes next:
+
+- **A new scenario** is a `Plot` in `whole_epic.rs`. Take one only when parts have to meet, since each costs seconds of CI: a rule of one part belongs to that part's own tests. Record [what Git says to it](rust-testing.md#larchs-own-git-calls-in-a-unit-test), and give it a `github` line in [`test-sets.tsv`](validate.md) when it takes over 5 seconds.
+- **An interruption** of one write belongs to `outside_writes.tsv` ([below](#the-inventory-of-outside-writes)), and one of a child's review or landing to `whole_child.rs` or `landing_cases.rs`.
+- **A missing reviewer** is a name in the plot's `away`, whose every call fails.
+- **An upgrade** belongs to `scenario_k.rs` (above).
+- **Without `/implement`**: these runs never have it. A brief or a printed line that needs it fails them.
+
+#### The inventory of outside writes
 
 `outside_writes.tsv` beside `whole_run/` lists what a run writes to a forge (#9576), and `outside_writes.rs` compares it with the code. A new operation, request or call that writes fails there until the list has it:
 

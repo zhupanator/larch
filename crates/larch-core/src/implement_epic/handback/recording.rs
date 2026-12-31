@@ -10,7 +10,7 @@
 use super::super::{
     elsewhere::Elsewhere,
     ops::{Effect, Op, RunLists, apply, remove},
-    owed_check,
+    owed_check, protocol,
     table::{StateTable, Step, StepState, WaitingRow},
 };
 use super::{
@@ -59,6 +59,8 @@ fn with_unknown(row: &Step, handback: &OwnerHandbackV2) -> String {
 pub enum Move {
     /// `mr`, `head`, the counts and `decided_alone`; never `red_after`.
     Fields,
+    /// To `doing`, for one owner that keeps its step and has PRs to review.
+    Start,
     /// To `review`.
     Review,
     /// To `agreed`.
@@ -93,6 +95,7 @@ impl Move {
     pub fn describe(&self) -> String {
         match self {
             Self::Fields => "the fields".to_owned(),
+            Self::Start => "under way".to_owned(),
             Self::Review => "review".to_owned(),
             Self::Agreed => "agreed".to_owned(),
             Self::Merged => "merged".to_owned(),
@@ -107,11 +110,13 @@ impl Move {
     }
 }
 
-/// The moves of a prepared hand-back ([`super::v2::prepare`]), in order:
-/// the fields; to `review`; to `agreed`; to `merged`, or the approval row;
-/// or, for an `already-done`, its forge steps and then its move.
+/// The moves of a prepared hand-back ([`super::v2::prepare`]) under `protocol`, in order.
+///
+/// They are the fields; the start, for a `more` of an owner that keeps its step; to
+/// `review`; to `agreed`; to `merged`, or the approval row; or, for an
+/// `already-done`, its forge steps and then its move.
 #[must_use]
-pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
+pub fn moves(handback: &OwnerHandbackV2, protocol: u8) -> Vec<Move> {
     let owner = &handback.owner;
     let mut moves = vec![Move::Fields];
     match owner.verdict {
@@ -123,8 +128,14 @@ pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
                 _ => {}
             }
         }
-        Verdict::Escalate | Verdict::More if owner.blocking.is_some() => moves.push(Move::Review),
-        Verdict::Escalate | Verdict::More => {}
+        Verdict::Escalate | Verdict::More => {
+            if owner.verdict == Verdict::More && protocol::keeps_owner(protocol) {
+                moves.push(Move::Start);
+            }
+            if owner.blocking.is_some() {
+                moves.push(Move::Review);
+            }
+        }
         Verdict::AlreadyDone => match (&handback.done_why, &owner.done_by) {
             (Some(why), _) => moves.extend([
                 Move::LogWhy(why.clone()),
@@ -272,6 +283,8 @@ pub fn make(
             }
             op
         }
+        // A session that broke off before its checkpoint left the epic without the start.
+        Move::Start if step.state == StepState::Todo && !step.mr.is_empty() => Op::Start,
         Move::Review if step.state == StepState::Doing && !step.mr.is_empty() => Op::Review,
         Move::AlreadyDone(_) | Move::Done(_) if step.state == StepState::Done => return Ok(false),
         Move::AlreadyDone(pr) => Op::AlreadyDone(pr.clone()),

@@ -1,10 +1,18 @@
+# Half a minute of work each, in one thread. Beside fifteen others on 4 processors one
+# goes on long after them, so few run beside it. These lines stand first, since
+# nextest takes the first value that it finds for a test.
+[[profile.default.overrides]]
+filter = 'test(/::every_cycle_finds_something_on_/)'
+priority = 100
+threads-required = 13
+
 # In CI a shard has 4 processors and starts its tests by their names. A long one
 # that starts last keeps the job waiting while nothing else is left to run, so
 # those of about five seconds and more start first. The list changes the order
 # alone: a test that is missing here runs too.
 [[profile.default.overrides]]
 filter = '''test(/^(clean_install|implement_epic_installation|implement_epic_stop_jobs|release_driver_checkout|account_setup)::/)
-  | test(/::(whole_run::coverage::scenarios|scripted_owner_tests::first_job|operator_rules_tests)::/)
+  | test(/::(whole_run::coverage::scenarios|scripted_owner_tests::first_job|operator_rules_tests|whole_epic_tests|whole_child_tests|phase_order_tests)::/)
   | test(=bgjob::claims::a_job_whose_registry_is_gone_ends_with_its_daemon)
   | test(=plan_review_dispatch::plan_review_dispatch_contract)
   | test(=implement_epic_reviewers::a_probe_past_its_limit_is_killed_with_what_it_started)

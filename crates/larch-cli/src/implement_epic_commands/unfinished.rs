@@ -228,7 +228,9 @@ fn partial(run: &Run, row: &Step) -> Result<Option<Partial>, String> {
         owner: owner(&dir, &row.name),
         verdict: handback.owner.verdict.as_str().to_owned(),
         began: jiff::Timestamp::now(),
-        moves: moves(&handback).iter().map(Move::describe).collect(),
+        moves: (moves(&handback, run.protocol()?).iter())
+            .map(Move::describe)
+            .collect(),
         whole,
         rows: vec![*start, row.clone()],
         landing: None,
@@ -662,7 +664,12 @@ fn complete(
 ) -> Result<(), String> {
     *table.get_mut(&saved.name)? = kept.rows[0].clone();
     let handback = prepare(&table, handback)?;
-    let (mut next, whole) = rows(&table, &RunLists::default(), &handback, &moves(&handback));
+    let (mut next, whole) = rows(
+        &table,
+        &RunLists::default(),
+        &handback,
+        &moves(&handback, table.protocol),
+    );
     next.insert(1, saved.clone());
     kept.rows = next;
     kept.whole = whole;

@@ -85,7 +85,8 @@ const OOS_PROGRAM: &str = "cli.py implement step-8-oos-checkpoint";
 const OOS_USAGE: &str = "usage: cli.py implement step-8-oos-checkpoint [-h]";
 const OOS_HELP: &str = "usage: cli.py implement step-8-oos-checkpoint [-h]\n\noptions:\n  -h, --help  show this help message and exit";
 const SHIP_STEP: &str = "implement-step8-ship";
-const SHIP_BUDGET_SECONDS: u32 = 21_600;
+/// Several waits for CI of two hours, each with an hour for its logs, and one for the merge.
+const SHIP_BUDGET_SECONDS: u32 = 43_200;
 const SEED_OPTIONS: [&str; 10] = [
     "--merge",
     "--draft",

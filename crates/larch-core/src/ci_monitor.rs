@@ -52,6 +52,8 @@ pub struct CiStatus {
     pub failed_run_id: Option<String>,
     /// The names of the checks that show a failure while others go on: for watching only.
     pub failing: Vec<String>,
+    /// The names of the checks that go on.
+    pub going: Vec<String>,
     /// What the merge's read of the head names: the failed checks, those without a result,
     /// and those skipped or cancelled.
     pub failed: Vec<FailedCheck>,
@@ -72,6 +74,7 @@ impl CiStatus {
             behind_count: 0,
             failed_run_id: None,
             failing: Vec::new(),
+            going: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
@@ -89,6 +92,7 @@ impl CiStatus {
             behind_count: 0,
             failed_run_id: None,
             failing: Vec::new(),
+            going: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
@@ -175,18 +179,19 @@ pub struct FailedCheck {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckObservation {
     pub failing: Vec<String>,
-    pub goes_on: bool,
+    pub going: Vec<String>,
     pub empty: bool,
 }
 
 #[must_use]
 pub fn classify_checks(checks: &[CheckRun]) -> CheckObservation {
-    let of = |bucket| checks.iter().filter(move |check| check.bucket == bucket);
+    let of = |bucket| {
+        let of = checks.iter().filter(|check| check.bucket == bucket);
+        of.map(|check| check.name.clone()).collect::<Vec<_>>()
+    };
     CheckObservation {
-        failing: of(CheckBucket::Fail)
-            .map(|check| check.name.clone())
-            .collect(),
-        goes_on: of(CheckBucket::Pending).next().is_some(),
+        failing: of(CheckBucket::Fail),
+        going: of(CheckBucket::Pending),
         empty: checks.is_empty(),
     }
 }
@@ -254,7 +259,7 @@ mod tests {
     use super::*;
 
     #[rustfmt::skip]
-    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, failing: Vec::new(), failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
+    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, failing: Vec::new(), going: Vec::new(), failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
 
     #[test]
     #[rustfmt::skip]
@@ -311,8 +316,8 @@ mod tests {
         ];
         let checks = checks.map(|(name, bucket)| check(name, "", bucket));
         let seen = classify_checks(&checks);
-        assert!(seen.goes_on && !seen.empty && seen.failing == ["lint"]);
-        assert!(!classify_checks(&checks[..3]).goes_on);
+        assert!(seen.going == ["slow"] && !seen.empty && seen.failing == ["lint"]);
+        assert_eq!(classify_checks(&checks[..3]).going, [""; 0]);
         assert!(classify_checks(&[]).empty);
     }
 

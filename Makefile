@@ -187,7 +187,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-clean validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy quick
+.PHONY: validate validate-clean validate-watch-worker validate-wait validate-quick validate-tools validate-linters push-check heavy quick
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
@@ -234,6 +234,11 @@ validate-clean: $(VALIDATE_DRIVER)
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) quick $(VALIDATE_TESTS) $(VALIDATE_CLASS)
+
+# Before every push: the linters on the changed files, and larch's own rules with a larch
+# that is built already. It takes seconds and no turn.
+push-check: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) push-check
 
 # THE way to start a whole test binary, a suite or a loop of runs on a Mac
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to

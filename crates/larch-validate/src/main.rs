@@ -17,6 +17,7 @@ mod heavy;
 mod host;
 mod pins;
 mod publish;
+mod push;
 mod queue;
 mod quick;
 mod report;
@@ -76,12 +77,13 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall")?;
+        .ok_or("usage: larch-validate start|wait|quick|push-check|tools|check|recall")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
         "quick" => detached("quick-worker", rest, "the quick run has no pass, see above")?,
         "quick-worker" => quick_worker(&root, rest)?,
+        "push-check" => push::check(&machine, &root, &state()?)?,
         "shared" => detached(
             "shared-worker",
             rest,
@@ -320,15 +322,19 @@ fn tests_of(arguments: &[String]) -> Result<Tests, String> {
 }
 
 fn open_queue() -> Result<Queue, String> {
-    let root = std::env::var_os("LARCH_VALIDATE_STATE").map_or_else(
+    Queue::open(state()?)
+}
+
+/// Where the queue and the folders of the validations are.
+fn state() -> Result<PathBuf, String> {
+    std::env::var_os("LARCH_VALIDATE_STATE").map_or_else(
         || {
             std::env::var_os("HOME")
                 .map(|home| PathBuf::from(home).join(".cache/larch-validate"))
                 .ok_or_else(|| "HOME is not set".to_owned())
         },
         |path| Ok(PathBuf::from(path)),
-    )?;
-    Queue::open(root)
+    )
 }
 
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {

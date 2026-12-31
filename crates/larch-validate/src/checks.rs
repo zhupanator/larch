@@ -335,6 +335,9 @@ const FIRST_STARTS: &str = r#"set -f; IFS='
         done
     done"#;
 
+/// The larch that a validation keeps, below the root of its files.
+pub const KEPT: &str = "target/validate/built/larch";
+
 /// Everything that uses the one build of the tests, with that build.
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
@@ -344,7 +347,7 @@ const FIRST_STARTS: &str = r#"set -f; IFS='
 /// replaces it by a new file, since macOS ends a program whose file was written over.
 fn built(places: &Places) -> Vec<Step> {
     let root = places.root;
-    let larch = root.join("target/validate/built/larch");
+    let larch = root.join(KEPT);
     let larch = larch.display().to_string();
     // Cargo names the programs of this build in `$2`, for the first starts,
     // which look for the same end.
@@ -538,7 +541,7 @@ mod tests {
             let step = steps.find(|step| step.name == name).expect("a step");
             assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(0));
         };
-        let kept = root.join("target/validate/built/larch");
+        let kept = root.join(KEPT);
         // What the tests start: its text, and whether it is the kept file.
         let started = || {
             let file = |path: &Path| fs::metadata(path).expect("a larch").ino();

@@ -49,6 +49,10 @@ mod review_engine_searching_tests {
     }
 
     fn brief(call: &CallId, rules: &[(String, String)], scope: &str) -> String {
+        brief_on(setup(), call, rules, scope)
+    }
+
+    fn brief_on(setup: Setup, call: &CallId, rules: &[(String, String)], scope: &str) -> String {
         let files = [("issue.md".to_owned(), "the issue".to_owned())];
         let material = Material {
             scope,
@@ -59,7 +63,7 @@ mod review_engine_searching_tests {
         };
         let launch = Launch {
             runs_on: RunsOn {
-                setup: setup(),
+                setup,
                 account: "own".to_owned(),
             },
             resume: None,
@@ -177,11 +181,15 @@ mod review_engine_searching_tests {
     }
 
     fn read(call: &CallId, before: u32, body: &str) -> Result<Findings, String> {
+        read_on(&setup(), call, before, body)
+    }
+
+    fn read_on(setup: &Setup, call: &CallId, before: u32, body: &str) -> Result<Findings, String> {
         let head = "b".repeat(40);
         let answer = format!(
             "Done.\n<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{body}\nIMPLEMENT-EPIC-ANSWER>>>\n"
         );
-        read_answer((call, &setup(), "v"), &revisions(), before, &answer)
+        read_answer((call, setup, "v"), &revisions(), before, &answer)
             .map_err(|fault| fault.to_string())
     }
 
@@ -196,7 +204,31 @@ mod review_engine_searching_tests {
         format!("{all}read: src/a.rs, src/b.rs\nfindings: {count}")
     }
 
-    /// Acceptance 2: any number, from every finder, whatever model it runs on.
+    /// Acceptance 1 and 2: a role on any other model is asked the same, and the
+    /// same answer gives the judge the same claims.
+    #[test]
+    fn another_model_in_a_role_changes_nothing() {
+        let setups = Panel::shipped().expect("panel").setups();
+        assert!(setups.len() > 1);
+        for role in ROLES.iter().filter(|role| role.may(Right::Propose)) {
+            let call = call(role.id);
+            let results = setups.iter().map(|setup| {
+                let found = read_on(setup, &call, 0, &many(2)).expect(role.id);
+                assert_eq!(found.setup, *setup);
+                let round = (&call.place, &revisions()[..]);
+                let mut claims = collect(round, &[found], Vec::new(), &[]).expect("claims");
+                // They name the answer, which is of its setup.
+                for claim in &mut claims.claims {
+                    assert_eq!(std::mem::take(&mut claim.from).len(), 1);
+                }
+                (brief_on(setup.clone(), &call, &rules(), "x"), claims)
+            });
+            let results: Vec<_> = results.collect();
+            assert!(results.iter().all(|one| *one == results[0]), "{}", role.id);
+        }
+    }
+
+    /// Acceptance 2: any number, from every finder.
     #[test]
     fn every_finder_may_report_any_number() {
         for role in ROLES.iter().filter(|role| role.may(Right::Propose)) {

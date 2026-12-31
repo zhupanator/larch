@@ -100,7 +100,7 @@ impl Keeper<'_> {
                 self.discussion(file.round),
                 positions_file(2, &file.reviewer),
             ),
-            Duty::Search | Duty::Sort | Duty::Join | Duty::Check => {
+            Duty::Search | Duty::Sort | Duty::Join | Duty::Check | Duty::Confirm => {
                 (self.answers(), file.to_string())
             }
         }
@@ -459,6 +459,7 @@ impl Keeper<'_> {
         }
         self.bring(&restored.findings, &mut lines)?;
         self.bring(&restored.checks, &mut lines)?;
+        self.bring(&restored.confirmed, &mut lines)?;
         self.bring(&restored.positions, &mut lines)?;
         lines.push(ONLY_LOCAL.to_owned());
         Ok(lines)

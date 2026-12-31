@@ -237,6 +237,14 @@ pub(super) fn course(run: &Run) -> Result<Course, String> {
     Known::of(run)?.review().course()
 }
 
+/// [`course`] for a caller that has the forge: `gone` is what [`repair_children::moved_out`] gave it.
+///
+/// # Errors
+/// As [`course`].
+pub(super) fn course_with(run: &Run, gone: BTreeSet<Reference>) -> Result<Course, String> {
+    Known::with(run, gone)?.review().course()
+}
+
 /// What `grand-check` has to do for `run`, in the phases after a cycle's search.
 ///
 /// # Errors
@@ -271,15 +279,9 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     let known = Known::of(run)?;
     let snapshot = known.last.as_ref().filter(|it| it.cycle() == cycle);
     let snapshot = snapshot.ok_or_else(|| format!("cycle {cycle} is not the last one"))?;
-    let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
-    let records = Records {
-        folder: &folder,
-        root: &folder.join(REVIEWS),
-        moves: &moves,
-        epic: &run.epic(),
-    };
+    let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
     let (mut place, mut disagreements) = (None, Vec::new());
-    for one in past(&records.before(None)?)? {
+    for one in rounds {
         match &one.settlement.place.unit {
             Unit::Epic { cycle: of } if *of == cycle => {
                 place = Some(one.settlement.place.clone());
@@ -330,6 +332,18 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
 
 impl Known {
     fn of(run: &Run) -> Result<Self, String> {
+        let gone = if run.moved()?.is_empty() {
+            BTreeSet::new()
+        } else {
+            with_forge(&run.epic(), async |forge, _| {
+                repair_children::moved_out(forge, run).await
+            })?
+        };
+        Self::with(run, gone)
+    }
+
+    /// `gone` are the findings whose children were moved out of the epic.
+    fn with(run: &Run, gone: BTreeSet<Reference>) -> Result<Self, String> {
         let moves = relocating::moves(run)?;
         let mut seen = BTreeSet::new();
         let mut last = None;
@@ -342,13 +356,6 @@ impl Known {
             last = Some(snapshot);
         }
         let (table, landed) = (run.table()?, landings(run)?);
-        let gone = if run.moved()?.is_empty() {
-            BTreeSet::new()
-        } else {
-            with_forge(&run.epic(), async |forge, _| {
-                repair_children::moved_out(forge, run).await
-            })?
-        };
         let owed = unrecorded(&table, &landed).into_iter();
         let all = landed.landings.iter();
         let all = all.map(|it| (it.step.clone(), it.pr.clone())).chain(owed);
@@ -360,15 +367,8 @@ impl Known {
             all.filter(|(step, pr)| last.is_some() && !seen.contains(pr) && !is_remedy(step));
         let late = late.map(|(step, pr)| Late { pr, step }).collect();
         let at = progress::of_run(run)?.map(|it| it.position);
-        let folder = epic_snapshot::folder(run);
-        let records = Records {
-            folder: &folder,
-            root: &folder.join(REVIEWS),
-            moves: &moves,
-            epic: &run.epic(),
-        };
         Ok(Self {
-            read: records.read()?,
+            read: epic_snapshot::with_records(run, |records| records.read())?,
             last,
             moved: gone,
             late,

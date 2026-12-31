@@ -7121,6 +7121,15 @@ clean_install_test = "clean-install-implement-epic-found-sorted"
 
 [[commands]]
 domain = "implement-epic"
+verb = "file-older"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9574
+migration_issue = 9574
+clean_install_test = "clean-install-implement-epic-file-older"
+
+[[commands]]
+domain = "implement-epic"
 verb = "sort-findings"
 machine_stdout = false
 owner = "rust"

@@ -427,6 +427,13 @@ pub enum ImplementEpicCommand {
     /// for one filed before, `unread <why>` for a record that tells nothing.
     #[command(name = "found-sorted")]
     FoundSorted(StepOnlyArgs),
+    /// File the older defects that the epic's own review sent to be filed (#9574),
+    /// each once.
+    ///
+    /// Prints a line for each, after its review's name: `filed`, `kept`, `same`,
+    /// `private`, or `look`, `maybe` and `word`, which ask for an answer.
+    #[command(name = "file-older")]
+    FileOlder(FileOlderArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -817,6 +824,30 @@ pub struct GrandTurnArgs {
     /// The file with the answer.
     #[arg(long, requires = "answer")]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct FileOlderArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The review that the answer is for, such as `@cycle-1`.
+    #[arg(long, requires_all = ["round", "claim"])]
+    of: Option<String>,
+    #[arg(long, requires = "of")]
+    round: Option<u8>,
+    /// The claim that the answer is for.
+    #[arg(long, requires = "of")]
+    claim: Option<String>,
+    /// An issue that was read, and may be this defect.
+    #[arg(long, requires = "claim")]
+    at: Vec<String>,
+    /// The issue that is this defect.
+    #[arg(long, requires = "claim")]
+    same: Option<String>,
+    /// A file with other words for the issue: `title:`, `failure:` and `evidence:`
+    /// lines.
+    #[arg(long, requires = "claim")]
+    words: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2374,6 +2405,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
+        | C::FileOlder(FileOlderArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
@@ -2505,6 +2537,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::FoundSorted(args) => finding::sorted::found_sorted(&args),
+        C::FileOlder(args) => finding::judged::of_epic::file_older(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),

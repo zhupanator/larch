@@ -2482,7 +2482,7 @@ pub fn finish(args: &FileArgs) -> Verb {
     with_forge(&run.epic(), async |forge, _| {
         if phases {
             let said = blocks::summary_text(&summary)?;
-            return closing::finish(forge, &run, &said, || closing::reviewed(&run)).await;
+            return closing::finish(forge, &run, &said, |gone| closing::reviewed(&run, gone)).await;
         }
         finish_epic(forge, &run, &summary).await
     })

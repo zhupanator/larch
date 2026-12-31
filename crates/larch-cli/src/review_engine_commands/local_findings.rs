@@ -159,6 +159,24 @@ pub struct Before<'a> {
     pub moves: &'a [(String, String)],
 }
 
+impl Before<'_> {
+    /// Ask `then` something that needs its settlement, with the texts of its positions
+    /// and the earlier defects that its discussion was shown, all as written.
+    ///
+    /// # Errors
+    /// It isn't settled, a record can't be read, or what `then` refuses.
+    pub fn settled<T>(
+        &self,
+        then: impl FnOnce(&Settlement, &Sources<'_>, &[Earlier]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let held = Held::again(&self.dir, &self.claims)?;
+        let settlement = held.is_settled()?;
+        with(&held, &held.given()?, |sources| {
+            then(&settlement, sources, &held.discussion.earlier)
+        })
+    }
+}
+
 /// What such a round or check came to, by the names that the projects have now.
 pub struct Past {
     pub settlement: Settlement,

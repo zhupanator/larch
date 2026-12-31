@@ -66,6 +66,7 @@ mod closing_tests {
                     ),
                 ],
             },
+            unfiled: vec!["a password is printed (a security matter)".to_owned()],
             taken: BTreeSet::from([item("C1-R1-B001")]),
             resolution: Some(Account {
                 frozen: true,
@@ -265,6 +266,9 @@ Settled other than by a whole repair (1):
 
 Still there at the end:
 - R1 in acme/app, blocking, brought by a remedy: the page is slow; told in acme/app#9; exit criteria not met: it loads in a second
+
+Older defects that went to no tracker, for you alone:
+- a password is printed (a security matter)
 
 Time and dollars by phase, up to the closing:
 - the epic's own steps: 2 h 0 min, 10.00

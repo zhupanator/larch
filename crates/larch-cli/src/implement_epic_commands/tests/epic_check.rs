@@ -16,8 +16,11 @@ pub(super) mod epic_check_tests {
             progress,
         },
         review_engine_commands::{
+            driving::Brought,
             grand::{Calls, TO_JUDGE},
-            grand_tests::review_engine_grand_tests::{a_round, judged, positions, runs_on, wants},
+            grand_tests::review_engine_grand_tests::{
+                a_round, judged, kept, positions, runs_on, wants,
+            },
             keeping_tests::review_engine_keeping_tests::ledger,
             verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks, wanted},
         },
@@ -55,6 +58,8 @@ pub(super) mod epic_check_tests {
         pub holds: bool,
         /// The claim that they raise, or nothing.
         new: &'static str,
+        /// What the judge says of what a round finds.
+        pub judge: fn() -> Brought,
         /// The calls so far.
         launched: Mutex<Vec<String>>,
     }
@@ -85,6 +90,7 @@ pub(super) mod epic_check_tests {
                 epic,
                 holds: true,
                 new: "",
+                judge: kept,
                 launched: Mutex::default(),
             };
             made.lands("s1", 11, "one\ntwo\n");
@@ -130,7 +136,8 @@ pub(super) mod epic_check_tests {
             let done = review_at(
                 &self.args(),
                 &|review, begin, lost, tell| {
-                    a_round(review, (begin, lost), tell, (&self.launched, finds_one))
+                    let judge = finds_one.then_some(self.judge);
+                    a_round(review, (begin, lost), tell, (&self.launched, judge))
                 },
                 &Pace::fake(1_000_000),
                 &Settings::default(),

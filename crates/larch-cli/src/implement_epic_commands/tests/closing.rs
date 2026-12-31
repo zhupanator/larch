@@ -9,7 +9,11 @@ mod closing_tests {
         phases::phases_tests::{checkpoint, larch_runs, looped, session},
     };
     use crate::implement_epic_commands::{
-        Outcome, Run, closing::finish, progress::advance, urgent,
+        Outcome, Run,
+        closing::finish,
+        epic_resolution::{folder, private_lost},
+        progress::advance,
+        urgent,
     };
     use larch_core::{
         implement_epic::{
@@ -55,6 +59,21 @@ mod closing_tests {
             }),
             taken: BTreeSet::new(),
             open: Vec::new(),
+            unfiled: Vec::new(),
+        }
+    }
+
+    /// A defect that stays in `project`, and of which nobody is told.
+    fn left_in(project: &str) -> LeftHarm {
+        LeftHarm {
+            name: "R1".to_owned(),
+            project: project.to_owned(),
+            severity: Severity::Blocking,
+            private: false,
+            regression: false,
+            what: None,
+            told: Vec::new(),
+            unmet: Vec::new(),
         }
     }
 
@@ -98,7 +117,7 @@ mod closing_tests {
                 self.looped.world.dyn_forge(),
                 &self.run,
                 WORDS,
-                || review.clone(),
+                |_| review.clone(),
             ))
         }
 
@@ -361,14 +380,8 @@ mod closing_tests {
             let told = format!("{app}#77");
             review.resolution = Some(Account {
                 left: vec![LeftHarm {
-                    name: "R1".to_owned(),
-                    project: app.to_owned(),
-                    severity: Severity::Blocking,
-                    private: false,
-                    regression: false,
-                    what: None,
                     told: vec![told.clone(), "docs/limits.md".to_owned()],
-                    unmet: Vec::new(),
+                    ..left_in(app)
                 }],
                 frozen: true,
                 ..Account::default()
@@ -377,6 +390,23 @@ mod closing_tests {
             let want = format!("missing follow-up issue {told}: ");
             assert!(outcome.lines[0].starts_with(&want), "{:?}", outcome.lines);
             assert_eq!((outcome.code, outcome.lines.len()), (1, 1));
+
+            // The private text about it is gone, or is no such text.
+            let mut account = Account {
+                left: vec![left_in(app)],
+                ..Account::default()
+            };
+            account.left[0].told =
+                vec!["the file left-x1-app.md on the machine that ran the epic".to_owned()];
+            let gone = ["private record left-x1-app.md of R1"];
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            let dir = folder(&ended.run);
+            fs::create_dir_all(&dir).expect("folder");
+            fs::write(dir.join("left-x1-app.md"), "").expect("cut");
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            let text = format!("# Left in {app}\nIt leaks.\n");
+            fs::write(dir.join("left-x1-app.md"), text).expect("text");
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");

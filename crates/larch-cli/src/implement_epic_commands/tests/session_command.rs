@@ -14,7 +14,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
-        dispatch, epic_driver, outcomes,
+        dispatch, epic_driver, outcomes, progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -27,6 +27,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         grand_driver::key_in,
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
+        phases::Phase,
         requests::{How, owner_of},
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -91,8 +92,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
-        /// What the next checkpoint fails with.
-        no_checkpoint: RefCell<Option<&'static str>>,
+        /// What each next checkpoint fails with, if it does.
+        no_checkpoints: RefCell<Vec<Option<&'static str>>>,
     }
 
     /// A project on the fake forge, with the branch that a first start reads.
@@ -172,7 +173,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
-                no_checkpoint: RefCell::default(),
+                no_checkpoints: RefCell::default(),
             }
         }
 
@@ -240,8 +241,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 ImplementEpicCommand::Step(_) if self.no_move.borrow().is_some() => {
                     Err(self.no_move.take().unwrap_or_default().to_owned())
                 }
-                ImplementEpicCommand::Checkpoint(_) if self.no_checkpoint.borrow().is_some() => {
-                    Err(self.no_checkpoint.take().unwrap_or_default().to_owned())
+                ImplementEpicCommand::Checkpoint(_) => {
+                    let next = self.no_checkpoints.borrow_mut().pop().flatten();
+                    next.map_or_else(|| acted(verb), |why| Err(why.to_owned()))
                 }
                 verb => acted(verb),
             };
@@ -970,20 +972,46 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     /// Nothing of a phase begins before the epic says that it is there.
     #[test]
     fn a_move_that_the_epic_did_not_hear_of_is_told_again() {
-        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
-        host.finish("a");
-        let told = || {
-            let state = host.looped.world.forge.state();
-            state.issues[host.looped.epic]
-                .body
-                .contains("Phase: grand-review")
-        };
-        *host.no_checkpoint.borrow_mut() = Some("the forge is down");
-        assert_eq!(host.next(), "record checkpoint");
-        assert_eq!((host.jobs().len(), told()), (0, false));
-        // The next pass tells it.
-        assert_eq!(host.next(), "wait -");
-        assert_eq!((host.jobs().len(), told()), (1, true));
+        // The one before the move compares the children, and the other tells it.
+        for (fails, phase) in [
+            (vec![Some("the forge is down")], Phase::Children),
+            (vec![Some("the forge is down"), None], Phase::GrandReview),
+        ] {
+            let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+            host.finish("a");
+            let told = || {
+                let state = host.looped.world.forge.state();
+                let epic = &state.issues[host.looped.epic];
+                epic.body.contains("Phase: grand-review")
+            };
+            *host.no_checkpoints.borrow_mut() = fails;
+            assert_eq!(host.next(), "record checkpoint");
+            let now = progress::of_run(&host.run).expect("read").expect("one");
+            assert_eq!(now.position.phase, phase);
+            assert_eq!((host.jobs().len(), told()), (0, false));
+            // The next pass goes on.
+            assert_eq!(host.next(), "wait -");
+            assert_eq!((host.jobs().len(), told()), (1, true));
+        }
+    }
+
+    /// An open child that no step works holds the review until it has one.
+    #[test]
+    fn a_child_without_a_step_holds_the_review() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.finish("a");
+            let issue = format!("{}#9", names(kind).app);
+            host.looped.world.forge.add_issue(&issue, "b", "A leaf.\n");
+            let mut state = host.looped.world.forge.state();
+            state.issues.get_mut(&issue).expect("child").parent = Some(host.looped.epic.to_owned());
+            drop(state);
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge children");
+            assert!(lines[1].contains(&format!("nostep {issue}")), "{lines:?}");
+            assert_eq!(host.next(), "end operator");
+            assert_eq!(host.jobs(), Vec::<String>::new());
+        }
     }
 
     /// An epic of protocol 2 keeps the session it has.
@@ -1001,18 +1029,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert_eq!(host.next(), "wait -");
             assert_eq!(host.next(), "wait -");
             let job = |number| format!("a:post-merge-{}-{number}", &sha[..12]);
-            let own = || {
-                let jobs = host.jobs().into_iter();
-                jobs.filter(|it| it.starts_with("a:")).collect::<Vec<_>>()
-            };
-            assert_eq!(own(), [job(1)]);
+            // The final review waits for its result.
+            assert_eq!(host.jobs(), [job(1)]);
             let words = host.jobs.borrow().started[0].1.clone();
             assert_eq!(words[2], "post-merge");
             assert_eq!(words[5..], ["--project", app, "--commit", &sha]);
             // At its limit it is asked again; a failure is the session's.
             host.end_job(&job(1), 3);
             assert_eq!(host.next(), "wait -");
-            assert_eq!(own(), [job(1), job(2)]);
+            assert_eq!(host.jobs(), [job(1), job(2)]);
             host.end_job(&job(2), 1);
             assert_eq!(host.next(), "judge a");
             let forge = &host.looped.world.forge;
@@ -1022,9 +1047,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let run = host.dir();
             let words = ["post-merge", "--run", &run, "--project", app];
             verb(&[&words[..], &["--commit", &sha]].concat()).expect("post-merge");
-            // The final review goes on beside it.
             assert_eq!(host.next(), "wait -");
-            assert_eq!(own().len(), 2);
+            assert_eq!(host.jobs()[2..], ["@cycle-1:epic-snapshot-1"]);
         }
     }
 

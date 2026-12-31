@@ -21,6 +21,8 @@ use super::{
 use crate::review_engine_commands::{
     driving::written,
     grand::{MAP, TO_JUDGE, as_read, judged_map},
+    keeping::REVIEWS,
+    records::Records,
 };
 use clap::Args;
 use larch_core::{
@@ -96,6 +98,23 @@ const GROWN: &str = "grown.json";
 pub(super) fn folder(run: &Run) -> PathBuf {
     let shared = loop_dir(run).unwrap_or_else(|| run.dir.clone());
     shared.join("epic-review")
+}
+
+/// Let `act` have the records of the epic's review, by the names of today.
+///
+/// # Errors
+/// A record of moves that can't be read, and what `act` refuses.
+pub(super) fn with_records<T>(
+    run: &Run,
+    act: impl FnOnce(&Records<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (folder, moves) = (folder(run), relocating::moves(run)?);
+    act(&Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &run.epic(),
+    })
 }
 
 pub(super) fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {

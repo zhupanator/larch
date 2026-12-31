@@ -62,7 +62,7 @@ const LOCK: &str = ".session.lock";
 const REPLY: &str = "reply";
 mod ending;
 mod grand;
-mod phases;
+pub(super) mod phases;
 pub(super) mod results;
 use ending::Ending;
 use results::Of;
@@ -1161,6 +1161,8 @@ struct Pass {
     /// Nothing starts, and the session doesn't end, before the act in the view
     /// that says so is settled.
     barred: bool,
+    /// A landed commit's check has no good end yet.
+    owes: bool,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
 }
@@ -1182,6 +1184,10 @@ impl Driver<'_> {
         pass.began |= self.unissued(view)?;
         let mut lines = self.verb(&["next", "--run", &self.run_dir()])?.lines;
         pass.verdict = lines.pop().unwrap_or_default();
+        if pass.verdict == phases::REVIEW {
+            // The phase is asked below, once what this pass records is there.
+            "done".clone_into(&mut pass.verdict);
+        }
         let held = self.red_main(&lines, view)?;
         let table = self.run.table()?;
         // A project's repair comes before anything else of it starts or lands.
@@ -1194,7 +1200,7 @@ impl Driver<'_> {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
-                ["red-main", _, "mine", _] => {}
+                ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -1210,6 +1216,7 @@ impl Driver<'_> {
                 ["post-merge", step, project, commit, state] => {
                     let waits = self.post_merge(step, (project, commit), state, view)?;
                     pass.began |= waits.began;
+                    pass.owes = true;
                     // Its job runs beside everything else, so only an end that
                     // needs its result waits for it.
                     pass.waits |= waits.runs && pass.verdict == "done";

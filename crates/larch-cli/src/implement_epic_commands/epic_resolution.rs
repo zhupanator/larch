@@ -45,9 +45,9 @@ use larch_core::{
         phases::{Phase, Position},
         repair_children::repaired_by,
         resolution::{
-            Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series, State, Write,
-            built_on,
-            carrying::{Owing, found_late, repaired},
+            Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
+            State, Write, built_on,
+            carrying::{Owing, PRIVATE_TITLE, found_late, repaired},
             touches,
         },
         settings::Settings,
@@ -74,6 +74,9 @@ use std::{
 /// The name of the work among those of the driver.
 pub(super) const WORK: &str = RESOLUTION;
 /// The folder of the code that a check reads, in its own.
+/// What says of a private text where it is.
+const KEPT: &str = "the file ";
+const WHERE: &str = " on the machine that ran the epic";
 const FROZEN: &str = "frozen";
 const INPUTS: &str = "inputs.json";
 /// How many of the checks of late work the ledger has.
@@ -109,6 +112,26 @@ pub(super) fn ledger(run: &Run) -> Result<Resolution, String> {
     let path = folder(run).join(LEDGER);
     let none = || Ok(Resolution::new(&run.epic()));
     written::<Resolution>(&path)?.map_or_else(none, |it| renamed(&it, &relocating::moves(run)?))
+}
+
+/// The private texts that `account` names and that are gone, or tell of something
+/// else.
+///
+/// # Errors
+/// One that can't be read.
+pub(super) fn private_lost(run: &Run, account: &Account) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for harm in &account.left {
+        let names = harm.told.iter();
+        let names = names.filter_map(|it| it.strip_prefix(KEPT)?.strip_suffix(WHERE));
+        for name in names {
+            let text = read_optional_text(&folder(run).join(name))?;
+            if text.is_none_or(|text| !text.starts_with(PRIVATE_TITLE)) {
+                lines.push(format!("private record {name} of {}", harm.name));
+            }
+        }
+    }
+    Ok(lines)
 }
 
 pub(super) fn folder(run: &Run) -> PathBuf {
@@ -1224,7 +1247,7 @@ impl Job<'_> {
         if read_optional_text(&path)?.as_ref() != Some(&text) {
             write_atomic(&path, &text)?;
         }
-        Ok(format!("the file {name} on the machine that ran the epic"))
+        Ok(format!("{KEPT}{name}{WHERE}"))
     }
 
     /// The issue that tells `project` of the harm, made unless it is there, or why

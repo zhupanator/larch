@@ -11,9 +11,9 @@ use super::{
     binding::with_forge,
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
-    cost_table,
-    epic_check::{self, Work},
-    epic_resolution, landed, progress, recovering, revision, session_requests,
+    cost_table, epic_check, epic_resolution,
+    finding::judged::of_epic,
+    landed, progress, recovering, repair_children, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -23,7 +23,7 @@ use larch_core::{
         capped,
         closing::{self, DECISION, Figures, Review},
         forge::{EpicView, FailureKind, Issue, RunForge},
-        going_on::Action,
+        grand_review::Reference,
         handback::recording::digest,
         landed::owed,
         looping::Terminal,
@@ -37,7 +37,6 @@ use larch_core::{
         unreviewed, utc_now,
     },
     read_optional_text,
-    review_engine::subject::Place,
 };
 use std::{
     collections::BTreeSet,
@@ -138,22 +137,21 @@ pub(super) fn ended(
     }))
 }
 
-/// What the records of the final review of `run`'s epic say.
+/// What the records of the final review of `run`'s epic say. `gone` are the findings
+/// whose children were moved out of it.
 ///
 /// # Errors
 /// Records that can't be read, or don't follow from each other.
-pub(super) fn reviewed(run: &Run) -> Result<Review, String> {
-    let course = epic_check::course(run)?;
+pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, String> {
+    let course = epic_check::course_with(run, gone)?;
     let state = epic_resolution::ledger(run)?.state()?;
     let account = state.account();
-    let said = |place: &Place| course.due.contains(&Action::Repair(place.clone()));
-    let unfiled = epic_check::works(run)?.into_iter();
-    let open = unfiled.filter_map(|work| match work {
-        Work::File(place) if !said(&place) => Some(format!("children for what {place} found")),
-        _ => None,
-    });
+    let mut open = epic_resolution::private_lost(run, &account)?;
+    let due = of_epic::open(run)?.into_iter();
+    open.extend(due.map(|it| format!("filing of {it}: run `file-older`")));
     Ok(Review {
-        open: open.collect(),
+        open,
+        unfiled: of_epic::withheld(run)?,
         taken: state.known(),
         resolution: account.frozen.then_some(account),
         course,
@@ -171,7 +169,7 @@ pub(super) async fn finish(
     forge: &dyn RunForge,
     run: &Run,
     said: &str,
-    review: impl FnOnce() -> Result<Review, String> + Send,
+    review: impl FnOnce(BTreeSet<Reference>) -> Result<Review, String> + Send,
 ) -> Verb {
     let epic = run.epic();
     let dir = place(run);
@@ -190,7 +188,11 @@ pub(super) async fn finish(
     let progress = progress::of_run(run)?.ok_or("the run keeps no phase")?;
     // Work that nobody checked may be found here.
     let unrecorded = landed::record_owed(forge, run).await?;
-    let review = review();
+    // Here a forge is at hand, and a second one can't be opened beside it.
+    let review = match repair_children::moved_out(forge, run).await {
+        Ok(gone) => review(gone),
+        Err(why) => Err(why),
+    };
     let mut open = open(forge, run, (&view, &children), (&table, &progress), &review).await?;
     open.extend(unrecorded);
     let end = end_of(&table, &run.waiting()?, &progress);

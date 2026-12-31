@@ -7,6 +7,8 @@
 //! and others may have filed it before. So a filing that some open issue may be
 //! waits until the session agent has looked at that issue.
 
+pub(in crate::implement_epic_commands) mod of_epic;
+
 use super::{
     filed_by, issue_url, marked_issue,
     sorted::{ROWS_FILE, issue, record_row, row},
@@ -115,13 +117,6 @@ pub struct Due<'a> {
     filings: Vec<Filing>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 impl<'a> Due<'a> {
     /// What the judge of `inventory` sent, and once it is `settled` also what the
     /// settlement released or found. `known` are the earlier defects that its
@@ -160,13 +155,6 @@ impl<'a> Due<'a> {
 /// # Errors
 /// Another review's claims, before anything is filed, and a forge error; what was
 /// filed before stays recorded.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub async fn file_judged(
     forge: &dyn RunForge,
     run: &Run,
@@ -179,13 +167,10 @@ pub async fn file_judged(
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
-        let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
-            let why = if one.private {
-                SECURITY
-            } else {
-                "not one project's alone"
-            };
+        if let Some(why) = kept_back(one) {
             lines.push(withheld(&one.older, why));
+        }
+        let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
             continue;
         };
         if !there.contains_key(project) {
@@ -196,6 +181,14 @@ pub async fn file_judged(
         lines.extend(file_one(forge, run, &review, (one, looked), here, &projects).await?);
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Why `one` goes to no forge, if it doesn't.
+fn kept_back(one: &Filing) -> Option<&'static str> {
+    if one.private {
+        return Some(SECURITY);
+    }
+    one.project.is_none().then_some("not one project's alone")
 }
 
 /// The line of a filing that goes to no forge.

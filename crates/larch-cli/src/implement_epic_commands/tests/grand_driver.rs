@@ -22,7 +22,7 @@ mod grand_driver_tests {
             session_requests::{requests_of, save},
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
-            a_round, frozen, judged, positions, wants,
+            a_round, frozen, judged, kept, positions, wants,
         },
     };
     use larch_core::{
@@ -145,7 +145,8 @@ mod grand_driver_tests {
         let done = review_at(
             &args,
             &|review, begin, lost, tell| {
-                a_round(review, (begin, lost), tell, (&launched, finds_one))
+                let judge = finds_one.then_some(kept as fn() -> _);
+                a_round(review, (begin, lost), tell, (&launched, judge))
             },
             &Pace::fake(Host::now()),
             &host.settings,

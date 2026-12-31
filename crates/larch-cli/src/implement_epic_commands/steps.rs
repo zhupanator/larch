@@ -14,7 +14,9 @@ use super::{
     named_step, posting, read_file, read_optional_file, read_unchanged,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
-    round_names, step_log,
+    round_names,
+    session_command::phases,
+    step_log,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -811,9 +813,15 @@ pub fn next(run: &Run) -> Verb {
     }
     let said = lines.last().map_or("", String::as_str);
     let owed = super::owed_checks::lines(run, &table, said)?;
+    // Where the epic keeps phases, its steps are not all that it does.
+    let phase = phases::told(run, said, !owed.is_empty())?;
+    let (phase, word) = phase.map_or((None, "done"), |(line, word)| (Some(line), word));
+    if let Some(line) = lines.last_mut().filter(|line| *line == "done") {
+        word.clone_into(line);
+    }
     lines.splice(
         verdict..verdict,
-        held.into_iter().chain(unknown).chain(owed),
+        held.into_iter().chain(unknown).chain(owed).chain(phase),
     );
     Ok(Outcome::ok(lines))
 }

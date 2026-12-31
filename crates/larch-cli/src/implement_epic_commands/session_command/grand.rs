@@ -7,8 +7,9 @@
 
 use super::{Act, Driver, Kind, Pass, View, Way, job_file, job_state, next_job, phases::SNAPSHOT};
 use crate::implement_epic_commands::{
+    epic_check::CHECKS,
     epic_driver::{self, ANSWERS, standing},
-    epic_snapshot,
+    epic_resolution, epic_snapshot,
     handles::{self, Holder},
     read_file, read_optional_file, recovering,
     session_requests::{operation_of, requests_of, save},
@@ -18,11 +19,12 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{self, ASSIGNED, ROLE, Standing, cycle_of, description},
+    grand_driver::{self, ASSIGNED, ROLE, cycle_of, description},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
 };
+use larch_core::review_engine::subject::LIMIT;
 use std::{fs, path::Path};
 
 pub(super) const GRAND_REVIEW: &str = "grand-review";
@@ -252,7 +254,7 @@ impl Driver<'_> {
         let text = read_file(&Path::new(&references).join("grand-driver.md"))?;
         let body = text
             .split_once("\n## How you work\n")
-            .and_then(|(_, rest)| rest.split_once("\n## The findings of several projects\n"))
+            .and_then(|(_, rest)| rest.split_once("\n## The nearest specialist\n"))
             .map(|(own, _)| format!("## How you work\n{own}\n"))
             .ok_or("the driver's text lacks its sections")?;
         let body = body
@@ -294,8 +296,6 @@ impl Driver<'_> {
         let dir = epic_driver::dir(self.run, cycle);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let key = grand_driver::key(cycle);
-        let stand = standing(self.run, &dir, of)?.unwrap_or_default();
-        work_told(&key, &stand, view);
         self.work_job(cycle, (&key, &dir), (verb, of), pass, view)
     }
 
@@ -370,6 +370,16 @@ impl Driver<'_> {
     ) -> Act {
         let (run, name, verb) = (self.run_dir(), operation.name(), &operation.verb);
         let mut lines = vec![format!("why the review is held: {}", one_line(why))];
+        if operation.verb == SNAPSHOT {
+            let said = read_optional_file(&job_file(dir, operation, "stdout.log"));
+            let said = said.unwrap_or_default();
+            let missing = said.lines().filter(|it| it.starts_with("missing "));
+            lines.extend(missing.map(one_line));
+            let cycle = cycle_of(&operation.key).unwrap_or(1);
+            lines.push(format!(
+                "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>', for an issue that no longer exists or has nothing to do with the epic"
+            ));
+        }
         lines.extend(uncertain.iter().map(|one| {
             format!(
                 "command {verb} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
@@ -415,17 +425,19 @@ impl Driver<'_> {
         let cycle = cycle_of(&request.step).unwrap_or_default();
         epic_driver::log(self.run, cycle, &text)
     }
-}
 
-/// Tell the session the lines of a work, each once.
-fn work_told(key: &str, stand: &Standing, view: &mut View) {
-    for line in &stand.lines {
-        let act = Act::new(
-            Kind::Judge,
-            key,
-            line,
-            vec![format!("why {}", one_line(line))],
-        );
-        view.acts.push(act);
+    /// Tell the session the lines of each work of `cycle`, each once. The last ones
+    /// come as the work ends, when no job of it is due any more.
+    pub(super) fn works_told(&self, cycle: u8, view: &mut View) -> Result<(), String> {
+        let (dir, key) = (epic_driver::dir(self.run, cycle), grand_driver::key(cycle));
+        let rounds = (1..=LIMIT).map(epic_driver::round_work);
+        let rest = [SNAPSHOT, CHECKS, epic_resolution::WORK].map(str::to_owned);
+        for of in rounds.chain(rest) {
+            let stand = standing(self.run, &dir, &of)?.unwrap_or_default();
+            // The scheduler starts what was added.
+            let lines = stand.lines.iter().filter(|it| !it.starts_with("added "));
+            view.acts.extend(lines.map(|line| Act::judge(&key, line)));
+        }
+        Ok(())
     }
 }

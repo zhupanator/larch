@@ -37,6 +37,9 @@ pub struct Review {
     pub taken: BTreeSet<ItemId>,
     /// What else isn't finished, such as a finding that needs an issue.
     pub open: Vec<String>,
+    /// The older defects that go to no tracker, each with why. Only the operator may
+    /// read of them.
+    pub unfiled: Vec<String>,
 }
 
 /// Each piece of evidence that the review of an epic at `position` still lacks, a
@@ -205,6 +208,12 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
     text += &rounds(&review.course);
     if let Some(resolved) = &review.resolution {
         text += &ended(resolved, said.is_some());
+    }
+    if said.is_some() && !review.unfiled.is_empty() {
+        text += "\nOlder defects that went to no tracker, for you alone:\n";
+        for one in &review.unfiled {
+            let _ = writeln!(text, "- {one}");
+        }
     }
     text += &spent(figures);
     text.trim_end().to_owned()

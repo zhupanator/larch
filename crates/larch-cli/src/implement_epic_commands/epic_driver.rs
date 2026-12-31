@@ -36,7 +36,6 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS},
-        records::Records,
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -468,14 +467,8 @@ fn on_findings<T>(
         &[Findings],
     ) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
-    let records = Records {
-        folder: &folder,
-        root: &folder.join(REVIEWS),
-        moves: &moves,
-        epic: &run.epic(),
-    };
-    let all = records.read()?.findings;
+    let all = epic_snapshot::with_records(run, |records| records.read())?.findings;
+    let moves = relocating::moves(run)?;
     let mut projects = BTreeSet::new();
     for cycle in 1..=LIMIT {
         if let Some((snapshot, _)) = epic_snapshot::of_cycle(run, cycle)? {

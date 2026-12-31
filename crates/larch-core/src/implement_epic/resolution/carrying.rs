@@ -255,7 +255,7 @@ impl Operation {
     /// is what was tried.
     #[must_use]
     pub fn private_file(&self, project: &str, history: &str) -> String {
-        let mut text = format!("# Left in {project}\n");
+        let mut text = format!("{PRIVATE_TITLE}{project}\n");
         if let Some(note) = self.note(project) {
             let _ = write!(
                 text,
@@ -277,6 +277,9 @@ impl Operation {
         text
     }
 }
+
+/// How an [`Operation::private_file`] begins.
+pub const PRIVATE_TITLE: &str = "# Left in ";
 
 /// What the check of an operation reads, frozen before its first call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

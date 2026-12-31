@@ -7,22 +7,31 @@ mod phase_order_tests {
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, verb},
     };
+    use crate::implement_epic_commands::finding::judged::of_epic::withheld;
     use crate::implement_epic_commands::{
-        GrandTurnArgs, Run, binding::Pace, closing::reviewed, epic_driver::turn_at,
-        epic_resolution::folder, programs::set_test_programs, progress,
+        GrandTurnArgs, Run,
+        binding::Pace,
+        closing::reviewed,
+        epic_driver::{self, turn_at},
+        epic_resolution::folder,
+        programs::set_test_programs,
+        progress,
     };
-    use crate::review_engine_commands::records::LEDGER;
+    use crate::review_engine_commands::{
+        grand_tests::review_engine_grand_tests::sorted, records::LEDGER,
+    };
     use larch_core::implement_epic::{
         closing,
         forge::ForgeKind,
-        grand_driver::cycle_of,
+        grand_driver::{Standing, cycle_of},
         phases::Phase,
         requests::Request,
-        table::{Step, StepKind},
+        table::{MovedRow, Step, StepKind},
     };
     use larch_test_support::RecordedGit;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeSet,
         fs,
         rc::Rc,
         sync::Arc,
@@ -105,7 +114,10 @@ mod phase_order_tests {
             for _ in 0..80 {
                 let lines = given.take().unwrap_or_else(|| self.host.call(&[]));
                 let act = lines[0].strip_prefix("action ").expect("an action");
-                if act.starts_with("end ") || self.halts.get() == Some(self.phase()) {
+                let halts = self.halts.get() == Some(self.phase());
+                // The closing has no job that could halt.
+                let halts = halts && (act == "wait -" || self.phase() == Phase::Closing);
+                if halts || act.starts_with("end ") {
                     return lines;
                 }
                 let (kind, name) = act.split_once(' ').expect("a name");
@@ -118,6 +130,14 @@ mod phase_order_tests {
                         verb(&["checkpoint", "--run", &self.host.dir()]).expect("checkpoint");
                     }
                     "judge" if name.starts_with('@') => {}
+                    "judge" if name == "older" => {
+                        assert_eq!(lines[2], "why @cycle-1 maybe 1 B001 a/app#1 [EPIC] Ship it");
+                        let answer = "--of @cycle-1 --round 1 --claim B001 --at a/app#1";
+                        let answer = answer.split(' ');
+                        let dir = self.host.dir();
+                        let words = ["file-older", "--run", &dir].into_iter().chain(answer);
+                        verb(&words.collect::<Vec<_>>()).expect("filed");
+                    }
                     "wait" => {}
                     _ => panic!("{lines:?}"),
                 }
@@ -187,6 +207,14 @@ mod phase_order_tests {
             self.host.run.save_table(&table).expect("table");
         }
 
+        /// The last two lines of `next`.
+        fn told_next(&self) -> Vec<String> {
+            let lines = verb(&["next", "--run", &self.host.dir()])
+                .expect("next")
+                .lines;
+            lines[lines.len() - 2..].to_vec()
+        }
+
         fn jobs(&self) -> Vec<String> {
             let jobs = self.host.jobs().into_iter();
             jobs.filter_map(|it| Some(it.split_once(':')?.1.to_owned()))
@@ -247,6 +275,83 @@ mod phase_order_tests {
             *whole.acts.borrow(),
             ["record checkpoint", "start @cycle-1.1"]
         );
+        assert_eq!(
+            whole.told_next(),
+            ["phase closing cycle 1 round 1 can be closed", "done"]
+        );
+    }
+
+    /// An older defect that the judge sends to be filed gets its issue once, before the
+    /// epic can be closed.
+    #[test]
+    fn an_older_defect_gets_its_issue_before_the_end() {
+        let whole = Whole::new(1);
+        whole.review.borrow_mut().judge = || sorted("B001 | FILE | older | src/a.rs:1 has it");
+        whole.halts_in(Phase::Resolution);
+        let forge = &whole.host.looped.world.forge;
+        let filed = || {
+            let state = forge.state();
+            let marked = state.issues.values();
+            marked
+                .filter(|it| it.body.contains("implement-epic:sorted:"))
+                .count()
+        };
+        assert_eq!(filed(), 1);
+        assert_eq!(
+            missing(&whole),
+            ["missing resolution: nothing says that all was looked at"]
+        );
+        // The run forgets it: the epic can't be closed, and the marker finds it again.
+        let rows = whole.host.run.dir.join("filed");
+        fs::remove_dir_all(&rows).expect("rows");
+        assert_eq!(
+            missing(&whole)[1],
+            "missing filing of @cycle-1 1 B001: run `file-older`"
+        );
+        let job = whole.host.jobs().pop().expect("a job");
+        (whole.plays)(&whole.halted.take());
+        whole.host.end_job(&job, 0);
+        assert_eq!(whole.goes()[0], "action end phase-done");
+        assert_eq!(missing(&whole), Vec::<String>::new());
+        assert_eq!(filed(), 1);
+        // One that the session's words told to be about security has no issue to get.
+        assert_eq!(
+            withheld(&whole.host.run).expect("read"),
+            Vec::<String>::new()
+        );
+        let rows = fs::read_dir(&rows).expect("rows").next().expect("one");
+        fs::write(rows.expect("a file").path(), "1\tB001\tprivate\n").expect("row");
+        let told = withheld(&whole.host.run).expect("read");
+        assert_eq!(told, ["it is lost (about security)"]);
+        assert_eq!(missing(&whole), Vec::<String>::new());
+    }
+
+    /// `next` tells what the session does, though no step is left. The last words of a
+    /// round reach the session after its end.
+    #[test]
+    fn next_and_the_session_say_the_same() {
+        let whole = Whole::new(0);
+        whole.halts_in(Phase::GrandReview);
+        assert_eq!(
+            whole.told_next(),
+            [
+                "phase grand-review cycle 1 round 1 runs grand-review",
+                "review"
+            ]
+        );
+        let job = whole.host.jobs().pop().expect("a job");
+        (whole.plays)(&whole.halted.take());
+        whole.host.end_job(&job, 0);
+        whole.halts_in(Phase::Resolution);
+        let run = &whole.host.run;
+        let mut last = Standing::asking(Vec::new());
+        last.lines = vec!["untold C1-R1-F1".to_owned(), "added b1".to_owned()];
+        last.done = true;
+        let work = epic_driver::round_work(1);
+        epic_driver::keep(run, &epic_driver::dir(run, 1), &work, last).expect("kept");
+        let lines = whole.host.call(&[]);
+        assert_eq!(lines[..2], ["action judge @cycle-1", "why untold C1-R1-F1"]);
+        assert_eq!(whole.host.next(), "wait -");
     }
 
     /// Acceptance 1: one with findings goes through every phase.
@@ -276,6 +381,19 @@ mod phase_order_tests {
             ["missing resolution: nothing says that all was looked at"]
         );
         fs::write(&kept, text).expect("back");
+        // What was moved out is asked of the forge that `finish` has.
+        let moved = "a/app#91";
+        whole
+            .host
+            .looped
+            .world
+            .forge
+            .add_issue(moved, "Moved", "A leaf.\n");
+        run.save_moved(&[MovedRow {
+            issue: moved.to_owned(),
+            to: None,
+        }])
+        .expect("moved");
         let done = finish().expect("an answer");
         assert_eq!(done.code, 0, "{:?}", done.lines);
         let epic = whole.host.looped.epic;
@@ -299,12 +417,13 @@ mod phase_order_tests {
     fn missing(whole: &Whole) -> Vec<String> {
         let run = &whole.host.run;
         let at = progress::of_run(run).expect("read").expect("one").position;
-        closing::missing(at, Ok(&reviewed(run).expect("the evidence")))
+        let review = reviewed(run, BTreeSet::new()).expect("the evidence");
+        closing::missing(at, Ok(&review))
     }
 
     /// Acceptance 3: a child that is added in `phase` lands, and is reviewed before the
-    /// epic can be closed.
-    fn a_child_may_come_in(phase: Phase) {
+    /// epic can be closed. While the review's loop runs it brings another cycle.
+    fn a_child_may_come_in(phase: Phase, cycles: usize) {
         let whole = Whole::new(u8::from(phase == Phase::Repairs));
         let job = whole.halts_in(phase);
         whole.child("extra", 90);
@@ -315,28 +434,31 @@ mod phase_order_tests {
         let lines = whole.goes();
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         assert!(whole.acts.borrow().contains(&"start extra.1".to_owned()));
+        let jobs = whole.jobs();
+        let snapshots = jobs.iter().filter(|it| *it == "epic-snapshot-1");
+        assert_eq!(snapshots.count(), cycles, "{jobs:?}");
         assert_eq!(whole.phase(), Phase::Closing);
         assert_eq!(missing(&whole), Vec::<String>::new());
     }
 
     #[test]
     fn a_child_may_come_in_the_final_review() {
-        a_child_may_come_in(Phase::GrandReview);
+        a_child_may_come_in(Phase::GrandReview, 2);
     }
 
     #[test]
     fn a_child_may_come_among_the_repairs() {
-        a_child_may_come_in(Phase::Repairs);
+        a_child_may_come_in(Phase::Repairs, 2);
     }
 
     #[test]
     fn a_child_may_come_in_the_resolution() {
-        a_child_may_come_in(Phase::Resolution);
+        a_child_may_come_in(Phase::Resolution, 1);
     }
 
     #[test]
     fn a_child_may_come_in_the_closing() {
-        a_child_may_come_in(Phase::Closing);
+        a_child_may_come_in(Phase::Closing, 1);
     }
 
     /// Acceptance 5: a session that breaks off in `phase` leaves the rest to the next

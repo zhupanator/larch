@@ -196,6 +196,24 @@ impl<'a> Records<'a> {
         }
     }
 
+    /// Every settled round and check, the focused ones and those of the resolution
+    /// included.
+    ///
+    /// # Errors
+    /// As [`Self::before`].
+    pub fn every(&self) -> Result<Vec<Before<'a>>, String> {
+        // No remedy has this number, so each comes before it.
+        let mut all = self.before(Some(&operation(self.epic, u16::MAX)))?;
+        for number in 1.. {
+            let place = late_place(self.epic, number);
+            let Some(done) = written::<LateChecked>(&self.dir(&place).join(OUTCOME))? else {
+                break;
+            };
+            all.push(self.settled(&place, &done.place, None)?);
+        }
+        Ok(all)
+    }
+
     /// Everything, for [`going_on`](larch_core::implement_epic::going_on).
     ///
     /// # Errors

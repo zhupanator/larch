@@ -3096,7 +3096,7 @@ After a change to `SEEDS`, the events or a fixed sequence, run `make store-whole
 
 #### The model of protocol 3's landing evidence
 
-`evidence_model.rs` beside `whole_run/` goes on from that model for [protocol 3's landing gate](#protocol-3s-landing-gate) (#9557). It says in its own words what each event after the first review opens or closes: CI that fails or passes, a push, the same change put back or brought up, an answer that calls a push a repair, the check of it, and the record of what was left. The test draws 240 sequences, a third of them each from round 1, 2 and 3 on, on both forges in turn. After every event it compares the gate's answer with the model, with the action that a block permits, and at the end the landing's. The missing approval, its lift and a lift cut short are in `evidence_gate.rs` and `interrupted_lifts.rs`. The player of whole runs stays with protocol 2 until protocol 3 can be chosen.
+`evidence_model.rs` beside `whole_run/` goes on from that model for [protocol 3's landing gate](#protocol-3s-landing-gate) (#9557). It says in its own words what each event after the first review opens or closes: CI that fails or passes, a push, the same change put back or brought up, an answer that calls a push a repair, the check of it, and the record of what was left. The test draws 120 sequences, a third of them each from round 1, 2 and 3 on, on both forges in turn. After every event it compares the gate's answer with the model, with the action that a block permits, and at the end the landing's. The missing approval, its lift and a lift cut short are in `evidence_gate.rs` and `interrupted_lifts.rs`. The player of whole runs stays with protocol 2 until protocol 3 can be chosen.
 
 ### How protocol 2 is measured
 

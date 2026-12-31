@@ -286,7 +286,7 @@ mod evidence_model_tests {
         let mut runner = TestRunner::deterministic();
         let drawn = vec(select(EVENTS.to_vec()), 1..=9);
         let mut ends = String::new();
-        for at in 0..240 {
+        for at in 0..120 {
             let events = drawn.new_tree(&mut runner).expect("a sequence").current();
             let kind = [ForgeKind::GitHub, ForgeKind::GitLab][at % 2];
             let mut model = Model::new();

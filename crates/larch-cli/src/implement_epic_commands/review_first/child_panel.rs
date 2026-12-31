@@ -141,6 +141,16 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
 /// A record that can't be read.
 pub fn is_begun(run: &Run, step: &str) -> Result<bool, String> {
     let round = Round::of(run, step)?;
+    Ok(Inputs::of(&round.dir, &round.place)?.is_some())
+}
+
+/// Whether the review of `step` goes on without the owner's clones: a run before may
+/// have what this one lacks, and a review that came back from its PR needs them.
+///
+/// # Errors
+/// As [`is_begun`].
+pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
+    let round = Round::of(run, step)?;
     let inputs = Inputs::of(&round.dir, &round.place)?;
     Ok(inputs.is_some_and(|it| it.is_whole()))
 }

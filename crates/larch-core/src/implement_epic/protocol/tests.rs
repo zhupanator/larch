@@ -38,14 +38,12 @@ mod protocol_tests {
             ("lands_given_heads", lands_given_heads),
             ("logs_conflicts", logs_conflicts),
             ("prices_driver_apart", prices_driver_apart),
-            // Protocol 3's answers to these two belong to later leaves.
-            ("has_fixer", has_fixer),
-            ("replaces_owner_by_context", replaces_owner_by_context),
         ];
         for (name, question) in brought_by_two {
             assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
         }
-        let brought_by_three: [(&str, Question); 4] = [
+        let brought_by_three: [(&str, Question); 5] = [
+            ("keeps_owner", keeps_owner),
             ("drives_session", drives_session),
             ("keeps_phases", keeps_phases),
             ("needs_first_checkpoint", needs_first_checkpoint),
@@ -54,7 +52,10 @@ mod protocol_tests {
         for (name, question) in brought_by_three {
             assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");
         }
-        assert_eq!([1, 2, 3].map(has_vote), [false, true, false]);
+        let of_two_alone: [Question; 3] = [has_vote, has_fixer, replaces_by_context];
+        for question in of_two_alone {
+            assert_eq!([1, 2, 3].map(question), [false, true, false]);
+        }
         assert_eq!(check_vote(2), Ok(()));
         assert!(check_vote(3).is_err_and(|why| why.contains("no vote")));
         assert_eq!([1, 2, 3].map(runs), [false, true, false]);

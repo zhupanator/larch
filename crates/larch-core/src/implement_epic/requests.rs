@@ -105,6 +105,33 @@ impl Reason {
 pub struct Due {
     pub cause: Cause,
     pub evidence: Vec<String>,
+    /// Of a red, the head that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+impl Due {
+    #[must_use]
+    pub const fn new(cause: Cause, evidence: Vec<String>) -> Self {
+        Self {
+            cause,
+            evidence,
+            head: None,
+        }
+    }
+
+    /// `due <cause>[ at <head>][ <evidence>, …]`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let mut line = format!("due {}", self.cause.as_str());
+        if let Some(head) = &self.head {
+            let _ = write!(line, " at {head}");
+        }
+        if !self.evidence.is_empty() {
+            let _ = write!(line, " {}", self.evidence.join(", "));
+        }
+        line
+    }
 }
 
 /// The resolved arguments of the call that starts an agent, and its brief.
@@ -219,10 +246,7 @@ impl Request {
             attempt: 0,
             role: role.to_owned(),
             channel: Channel::Start,
-            due: vec![Due {
-                cause,
-                evidence: Vec::new(),
-            }],
+            due: vec![Due::new(cause, Vec::new())],
             launch: None,
             agent: None,
             expects: "handback.md".to_owned(),
@@ -232,6 +256,19 @@ impl Request {
             asked: None,
             over: None,
             ended: None,
+        }
+    }
+
+    /// It as a request to the agent `agent`, which already works on the step,
+    /// for all that is `due`.
+    #[must_use]
+    pub fn to(self, channel: Channel, agent: &str, attempt: u32, due: Vec<Due>) -> Self {
+        Self {
+            channel,
+            agent: Some(agent.to_owned()),
+            attempt,
+            due,
+            ..self
         }
     }
 

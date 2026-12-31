@@ -20,6 +20,7 @@ use super::{
     round_files::{self, Context},
     round_inputs,
     scripted::claim_script,
+    session_requests::requests_of,
     steps::{outlives, scripted_steps},
     watching::{newest_progress, owner_context},
     write_atomic,
@@ -39,7 +40,7 @@ use larch_core::implement_epic::{
         Verdict,
         recording::{RecordLine, digest, last_record},
     },
-    read_optional,
+    protocol, read_optional,
     rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
@@ -111,6 +112,11 @@ fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
     };
     let (owner, briefed) = newest_owner_of(file_names(dir), dir, &step.name)?;
     if last.when <= jiff::Timestamp::try_from(briefed).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    // One owner has no second brief: its next request takes that place.
+    let asked = requests_of(dir)?.last().and_then(|last| last.given);
+    if asked.is_some_and(|asked| last.when.as_second() < asked) {
         return Ok(None);
     }
     let of = transfer.is_of(&step.name, &owner, &step.mr, &step.head);
@@ -440,6 +446,17 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         &row.note,
         &text,
     )?;
+    if !protocol::replaces_by_context(run.protocol()?) {
+        // The same push handed over again is an operation of its own.
+        let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
+        if had.is_some_and(|had| had.end.is_some() && had.transfer == made) {
+            aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
+        }
+        write_record(dir, TRANSFER_FILE, &made)?;
+        return Ok(Outcome::ok(vec![
+            "transfer: hand back `more` with `next: first review`, and end your turn".to_owned(),
+        ]));
+    }
     // Unread or small, the owner goes on: that is the route that always works.
     let reading = match owner_context(&run, step, args.transcripts.as_deref()) {
         Ok(reading) => reading,

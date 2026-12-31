@@ -46,6 +46,7 @@ mod looping;
 mod merge_target;
 mod migrating;
 pub mod moving;
+mod one_owner;
 mod operator_answers;
 mod origins;
 mod outstanding;
@@ -143,6 +144,15 @@ pub enum ImplementEpicCommand {
     /// <value>` line each. Kinds: `start`, `stop`, `confirm`, `record`,
     /// `judge`, `wait` and `end`. Answer the last action with the next call.
     Session(SessionArgs),
+    /// Take or end a turn of a step's one owner (#9829). Protocol 3 alone has it.
+    ///
+    /// Without `--account` it prints the owner's open request, with everything
+    /// that became due since: run it when you are woken, and before each push.
+    /// With `--account <file>`, after the hand-back, it ends the turn. Where the
+    /// host can't wake an owner it then waits for the next request, for as long
+    /// as one call may, and says when to call again. The first line is
+    /// `request <name>`, `wait: …` or `end: …`.
+    OwnerTurn(OwnerTurnArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -677,6 +687,18 @@ pub struct SessionArgs {
     /// The job whose result is recorded.
     #[arg(long)]
     done: Option<String>,
+}
+
+#[derive(Args)]
+pub struct OwnerTurnArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// End the turn: the file with what the next one, or a successor, has to
+    /// know. It replaces the account of the turn before.
+    #[arg(long)]
+    account: Option<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -2101,6 +2123,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2212,6 +2235,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),

@@ -131,7 +131,8 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
         }),
     )?;
-    if args.asap {
+    let begun = lines.first().is_none_or(|line| line != "done");
+    if args.asap && begun {
         super::urgent::note(&lines)?;
     }
     Ok(Outcome::ok(lines))
@@ -346,6 +347,13 @@ pub fn start_loop(
     };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
+    if !open && let Some(lines) = super::closing::ended(site.epic, &view, &two_dir)? {
+        // What the epic came to is told, whatever becomes of its loop.
+        if let Err(why) = end_broken_off(site.epic, &two_dir, lookup, pace, stops) {
+            eprintln!("the loop of {} was not ended: {why}", site.epic);
+        }
+        return Ok(lines);
+    }
     let kept = installation::Start {
         epic: site.epic,
         root: site.root,
@@ -369,9 +377,6 @@ pub fn start_loop(
         pinned,
     } = located;
     if !open {
-        if let Some(lines) = super::closing::ended(site.epic, &view, &dir)? {
-            return Ok(lines);
-        }
         return Err(format!("{} is closed: there is no run to start", site.epic));
     }
     // Every reader of the state or plan block puts the parts back.
@@ -423,6 +428,41 @@ pub fn start_loop(
         lines.insert(at.map_or(lines.len(), |at| at + 1), taken);
     }
     Ok(lines)
+}
+
+/// End the loop in `dir` whose last session closed `epic` and broke off, and let go
+/// of its lock, unless another process has it.
+///
+/// # Errors
+/// Names that process, or a file error.
+fn end_broken_off(
+    epic: &str,
+    dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    stops: &dyn Stops,
+) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    check_loop_pin(dir)?;
+    let processes = SystemProcesses::new();
+    let own = loop_process(lookup, &processes)?;
+    let locks = epic_locks(epic, lookup)?;
+    take_loop(
+        pace,
+        &locks,
+        &LoopStart {
+            epic,
+            dir,
+            own,
+            processes: &processes,
+            stopped: &|| stops.stopped(),
+        },
+    )?;
+    let ended = ledger::end_closed(dir, pace);
+    release_loop(pace, &locks, epic, own)?;
+    ended
 }
 
 /// The comments of `epic`.

@@ -41,6 +41,7 @@ mod closing_tests {
             name: "R1".to_owned(),
             project: "acme/app".to_owned(),
             severity: Severity::Blocking,
+            private: false,
             regression: true,
             what: Some("the page is slow".to_owned()),
             told: vec!["acme/app#9".to_owned()],
@@ -140,6 +141,16 @@ mod closing_tests {
             &|review| review.open = vec!["issue for acme/app C1-R1-F2".to_owned()],
             &["missing issue for acme/app C1-R1-F2"],
         );
+        // The record ends before the round that the epic says was the last.
+        let round_two = Position { round: 2, ..END };
+        assert_eq!(
+            missing(round_two, Ok(&over())),
+            ["missing review cycle 1 round 2: it isn't the last on record"]
+        );
+        case(
+            &|review| review.course.decided.clear(),
+            &["missing review cycle 1 round 1: it isn't the last on record"],
+        );
         let early = Position {
             phase: Phase::Resolution,
             ..END
@@ -165,7 +176,7 @@ mod closing_tests {
             (3, at(Phase::Repairs, 1, 1)),
             (4, at(Phase::GrandReview, 2, 1)),
             (6, at(Phase::Resolution, 2, 1)),
-            // Told twice by a session that broke off.
+            // The session that told it broke off before a checkpoint kept it.
             (7, at(Phase::Resolution, 2, 1)),
             (9, at(Phase::Closing, 2, 1)),
         ];
@@ -180,10 +191,13 @@ mod closing_tests {
         let hour = 3600;
         assert_eq!(
             times(&log(0), now),
-            Some([hour, 4 * hour, hour, 3 * hour, hour / 2])
+            Some([hour, 5 * hour, hour, 2 * hour, hour / 2])
         );
         assert_eq!(times(&log(1), now), None, "the first move is not told");
         assert_eq!(times(&log(moves.len()), now), None);
+        let mut lacking = log(0);
+        lacking.retain(|entry| !entry.text.contains("resolution"));
+        assert_eq!(times(&lacking, now), None, "one between is not told");
     }
 
     #[test]
@@ -209,11 +223,13 @@ The final review: 1 cycle, 1 round.
 - cycle 1, round 1: C1 B0 = 12, enough
 - cycle 1: repairs 0, critical 0 = the last cycle
 
+The next lines are for you alone: they tell of findings, which other readers may not see.
+
 Settled other than by a whole repair (1):
 - the page of settings is behind a flag
 
-Still there at the end, with the exit criteria not met:
-- R1 in acme/app, blocking, brought by a remedy: the page is slow; told in acme/app#9; not met: it loads in a second
+Still there at the end:
+- R1 in acme/app, blocking, brought by a remedy: the page is slow; told in acme/app#9; exit criteria not met: it loads in a second
 
 Time and dollars by phase, up to the closing:
 - the epic's own steps: 2 h 0 min, 10.00
@@ -236,6 +252,29 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             assert!(!public.contains(private), "{public}");
         }
         assert!(public.contains("- R1 in acme/app, blocking"), "{public}");
+        let mut hidden = over();
+        let resolved = hidden.resolution.as_mut().expect("resolved");
+        resolved.left[0].private = true;
+        let public = summary(None, &hidden, figures);
+        assert!(!public.contains("R1 in"), "{public}");
+        assert!(public.contains("a private record tells of"), "{public}");
+        // Two projects of one last name, and a mean of 1.00495 that is rounded once.
+        let two = Spent {
+            issues: vec![
+                ("acme/app#2".to_owned(), Amount::Known(10_049)),
+                ("other/app#2".to_owned(), Amount::Known(10_050)),
+            ],
+            ..Spent::default()
+        };
+        let figures = Figures {
+            spent: Ok(&two),
+            ..figures
+        };
+        let text = summary(None, &over(), figures);
+        assert!(
+            text.contains("acme/app#2 1.00, other/app#2 1.01. On average 1.00,"),
+            "{text}"
+        );
         let unread = Figures {
             times: None,
             spent: Err("a comment is damaged"),

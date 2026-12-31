@@ -343,6 +343,15 @@ mod cost_table_tests {
             let name = &inputs.steps[at].name;
             assert_eq!(amount.show(dollars), shown(&inputs, name));
         }
+        let mut short = inputs.clone();
+        short
+            .sessions
+            .push(charged("L", Vec::new(), &["a costs comment"]));
+        short.sessions[0]
+            .rows
+            .retain(|row| !row.item.starts_with("@cycle"));
+        let sums = spent(&short, phase_of);
+        assert_eq!(sums.phases[Phase::GrandReview as usize], Amount::Unknown);
         // A step that is done and has no cost on record leaves a lower bound.
         inputs.steps.push(step("s2", None));
         assert_eq!(shown(&inputs, "s2"), "-");

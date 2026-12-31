@@ -11,8 +11,7 @@ use super::{
     binding::with_forge,
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
-    cost_table, landed, progress, recovering, session_requests,
-    steps::epic_and_children,
+    cost_table, landed, progress, recovering, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -22,14 +21,15 @@ use larch_core::{
         capped,
         closing::{self, DECISION, Figures, Resolved, Review},
         forge::{EpicView, FailureKind, Issue, RunForge},
+        handback::recording::digest,
         landed::owed,
         looping::Terminal,
         owed_check, parse_utc,
-        phases::Phase,
+        phases::{Phase, Progress},
         protocol,
         records::gather,
         repair_children::repaired_by,
-        table::{StateTable, project_of},
+        table::{StateTable, WaitingRow, project_of},
         timeline::Entry,
         unreviewed, utc_now,
     },
@@ -37,63 +37,77 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
+    fmt::Write as _,
     path::{Path, PathBuf},
 };
 
 /// The loop's copy of the decision, the summary with all that the operator is told.
 const FILE: &str = "closing.md";
 
-/// How the records of the final review are read.
-pub(super) type Evidence<'a> = &'a dyn Fn() -> Result<Review, String>;
-
 /// Where the decision of `run` lies: beside every session of its loop.
 fn place(run: &Run) -> PathBuf {
     recovering::loop_of(run).unwrap_or_else(|| run.dir.clone())
 }
 
-/// Whether the epic's description, `body`, holds the end: the phase, and every
-/// step and question done. A decision counts only with it, so that one kept
-/// before the epic was opened again closes nothing.
-async fn holds_the_end(forge: &dyn RunForge, epic: &str, body: &str) -> Result<bool, String> {
-    let body = parts::unfold(forge, epic, body).await?;
-    let Some(state) = blocks::read_state(&body, &runs())? else {
-        return Ok(false);
+/// The digest of the end that these records say: the phase, and each step with its
+/// PRs. `None` while anything is open. A decision counts for the end that it was
+/// taken at, and for no later one.
+fn end_of(table: &StateTable, waiting: &[WaitingRow], progress: &Progress) -> Option<String> {
+    let over = progress.position.phase == Phase::Closing
+        && progress.outstanding.is_empty()
+        && waiting.is_empty()
+        && table.steps.iter().all(|step| step.state.is_finished());
+    over.then(|| {
+        let mut text = progress.position.to_string();
+        for step in &table.steps {
+            let _ = write!(text, "\n{} {} {}", step.name, step.state, step.mr.join(" "));
+        }
+        digest(text.as_bytes())
+    })
+}
+
+/// [`end_of`] what the epic's description, `body`, holds.
+async fn end_on(forge: &dyn RunForge, epic: &str, body: &str) -> Result<Option<String>, String> {
+    let recorded = blocks::check_protocol(body, &runs())?;
+    let (Some(protocol), Some(content)) = (recorded, blocks::read_block(body, "state")) else {
+        return Ok(None);
     };
-    let closing =
-        |it: &larch_core::implement_epic::phases::Progress| it.position.phase == Phase::Closing;
-    Ok(state.progress.as_ref().is_some_and(closing)
-        && state.waiting.is_empty()
-        && state
-            .table
-            .steps
-            .iter()
-            .all(|step| step.state.is_finished()))
+    let unfolded = parts::unfold_block(forge, epic, "state", &content)
+        .await
+        .map_err(parts::UnfoldError::into_why)?;
+    let state = blocks::parse_state_for(&unfolded.unwrap_or(content), protocol)?;
+    let progress = state.progress.as_ref();
+    Ok(progress.and_then(|progress| end_of(&state.table, &state.waiting, progress)))
 }
 
 /// The summary of the epic at `view`, which is closed, as it was decided: from the
 /// loop's directory `dir`, else from the epic, whose copy lacks what is not for all.
 ///
 /// # Errors
-/// Fails on a forge or file error.
+/// Fails on a forge error.
 async fn decided(
     forge: &dyn RunForge,
     epic: &str,
     view: &EpicView,
     dir: &Path,
 ) -> Result<Option<String>, String> {
-    if !holds_the_end(forge, epic, &view.body).await? {
+    let Some(end) = end_on(forge, epic, &view.body).await? else {
         return Ok(None);
-    }
-    let own = |text: &String| is_done_summary(text, &view.url);
-    if let Some(text) = read_optional_text(&dir.join(FILE))?.filter(own) {
-        return Ok(Some(text));
+    };
+    let own = |text: String| {
+        let (of, summary) = text.split_once('\n')?;
+        (of == end && is_done_summary(summary, &view.url)).then(|| summary.to_owned())
+    };
+    // One that can't be read is as good as gone: the epic has the other.
+    let local = read_optional_text(&dir.join(FILE)).ok().flatten();
+    if let Some(summary) = local.and_then(own) {
+        return Ok(Some(summary));
     }
     let mut gathered = gather(&session_comments(forge, epic).await?);
     let newest_first = std::iter::from_fn(|| gathered.sessions.pop_last());
     Ok(newest_first
         .filter_map(|(_, mut blocks)| blocks.remove(DECISION))
-        .map(|kept| kept.text)
-        .find(own))
+        .find_map(|kept| own(kept.text)))
 }
 
 /// What `loop-start` prints for an epic of protocol 3 that is closed and whose
@@ -119,36 +133,53 @@ pub(super) fn ended(
     }))
 }
 
-/// `finish`: what `said` tells is the session's part of the summary.
+/// `finish`: what `said` tells is the session's part of the summary, and `review`
+/// reads what the records of the final review say, once every landing is on record.
 ///
 /// # Errors
-/// Fails on a forge or file error. An epic that a refused or lost close left open
-/// is decided anew by the next `finish`.
+/// Fails on a forge or file error, and refuses a run that another session's
+/// checkpoint left behind. An epic that a refused or lost close left open is
+/// decided anew by the next `finish`.
 pub(super) async fn finish(
     forge: &dyn RunForge,
     run: &Run,
     said: &str,
-    evidence: Evidence<'_>,
+    review: impl FnOnce() -> Result<Review, String> + Send,
 ) -> Verb {
     let epic = run.epic();
     let dir = place(run);
-    let (view, children) = epic_and_children(forge, &epic).await?;
+    let read = || async { forge.read_epic(&epic).await.map_err(|it| it.to_string()) };
+    let mut view = read().await?;
     if !view.open
         && let Some(text) = decided(forge, &epic, &view, &dir).await?
     {
         return wrote(run, &text, format!("already-closed {epic}"));
     }
+    view.body = parts::unfold(forge, &epic, &view.body).await?;
+    revision::check(run, &view.body)?;
+    let children = forge.epic_children(&epic).await;
+    let children = children.map_err(|error| error.to_string())?;
     let table = run.table()?;
-    let review = evidence();
-    let open = open(forge, run, (&view, &children), &table, &review).await?;
-    let review = match review {
-        Ok(review) if open.is_empty() => review,
-        _ => return Ok(Outcome::with_code(open, 1)),
+    let progress = progress::of_run(run)?.ok_or("the run keeps no phase")?;
+    // Work that nobody checked may be found here.
+    let unrecorded = landed::record_owed(forge, run).await?;
+    let review = review();
+    let mut open = open(forge, run, (&view, &children), (&table, &progress), &review).await?;
+    open.extend(unrecorded);
+    let end = end_of(&table, &run.waiting()?, &progress);
+    if open.is_empty() && end != end_on(forge, &epic, &view.body).await? {
+        open.push(
+            "missing checkpoint: the epic's description doesn't say yet that all is done"
+                .to_owned(),
+        );
+    }
+    let (Ok(review), Some(end), true) = (&review, end, open.is_empty()) else {
+        return Ok(Outcome::with_code(open, 1));
     };
 
     let affected = affected(forge, run, &view, &children).await?;
     let (sessions, whole) = timelines(forge, run).await?;
-    let spent = cost_table::spent(forge, run, &table, &phase_of).await;
+    let spent = cost_table::spent(forge, run, &table, phase_of).await;
     let now = parse_utc(&utc_now()).unwrap_or_default();
     let entries: Vec<Entry> = sessions.iter().flatten().cloned().collect();
     let figures = Figures {
@@ -156,22 +187,24 @@ pub(super) async fn finish(
         spent: spent.as_ref().map_err(String::as_str),
     };
     let of = |said: Option<&str>| {
-        let text = closing::summary(said, &review, figures);
+        let text = closing::summary(said, review, figures);
         let text = owed_check::reported(&table, &unreviewed::reported(&table, &text));
         let text = capped::reported(&sessions, whole, &session_requests::reported(run, text)?);
         Ok::<_, String>(affected.summary(&view, children.len(), &text))
     };
     let text = of(Some(said))?;
-    let line = if view.open {
-        // Both copies are there before the close is asked for.
-        write_atomic(&dir.join(FILE), &text)?;
-        write_comments(forge, &epic, DECISION, &run.session().1, &of(None)?).await?;
-        close(forge, &epic).await?;
-        format!("closed {epic}")
-    } else {
-        format!("already-closed {epic}")
-    };
-    wrote(run, &text, line)
+    // Both copies are there before the close is asked for.
+    write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;
+    let public = format!("{end}\n{}", of(None)?);
+    write_comments(forge, &epic, DECISION, &run.session().1, &public).await?;
+    if !view.open {
+        return wrote(run, &text, format!("already-closed {epic}"));
+    }
+    // Another session may have gone on meanwhile.
+    let now = read().await?;
+    revision::check(run, &parts::unfold(forge, &epic, &now.body).await?)?;
+    close(forge, &epic).await?;
+    wrote(run, &text, format!("closed {epic}"))
 }
 
 fn wrote(run: &Run, summary: &str, line: String) -> Verb {
@@ -185,8 +218,9 @@ fn wrote(run: &Run, summary: &str, line: String) -> Verb {
 
 /// Close `epic`. The epic, not the reply, says whether it was.
 async fn close(forge: &dyn RunForge, epic: &str) -> Result<(), String> {
-    let Err(why) = forge.close_epic(epic).await else {
-        return Ok(());
+    let why = match forge.close_epic(epic).await {
+        Ok(()) => "the forge took the close".to_owned(),
+        Err(error) => error.to_string(),
     };
     match forge.read_epic(epic).await {
         Ok(view) if !view.open => Ok(()),
@@ -214,7 +248,7 @@ async fn open(
     forge: &dyn RunForge,
     run: &Run,
     (view, children): (&EpicView, &[Issue]),
-    table: &StateTable,
+    (table, progress): (&StateTable, &Progress),
     review: &Result<Review, String>,
 ) -> Result<Vec<String>, String> {
     let epic = run.epic();
@@ -228,30 +262,20 @@ async fn open(
             format!("open epic {it}: larch closes no epic that holds another: move {it} out of {epic}, or close {epic} by hand and run `finish` again")
         }));
     }
-    let told = landed::record_owed(forge, run).await?;
     if let Some(landed) = landed::of_run(run)? {
-        for (step, pr) in owed(table, &landed) {
-            lines.push(format!("missing landing record of {pr} ({step})"));
-            lines.extend(told.iter().filter(|line| line.contains(&pr)).cloned());
-        }
+        let owed = owed(table, &landed).into_iter();
+        lines.extend(owed.map(|(step, pr)| format!("missing landing record of {pr} ({step})")));
     }
-    let position = progress::of_run(run)?
-        .ok_or("the run keeps no phase")?
-        .position;
+    let outstanding = progress.outstanding.iter();
+    lines.extend(outstanding.map(|it| format!("missing {it}: it is outstanding")));
     let as_text = review.as_ref().map_err(String::as_str);
-    lines.extend(closing::missing(position, as_text));
+    lines.extend(closing::missing(progress.position, as_text));
     if let Ok(Review {
         resolution: Some(resolved),
         ..
     }) = review
     {
         lines.extend(unread(forge, resolved).await?);
-    }
-    if lines.is_empty() && !holds_the_end(forge, &epic, &view.body).await? {
-        lines.push(
-            "missing checkpoint: the epic's description doesn't say yet that all is done"
-                .to_owned(),
-        );
     }
     Ok(lines)
 }

@@ -227,7 +227,7 @@ pub(super) async fn spent(
     forge: &dyn RunForge,
     run: &Run,
     table: &StateTable,
-    phase_of: &dyn Fn(&StateTable, &str) -> Phase,
+    phase_of: fn(&StateTable, &str) -> Phase,
 ) -> Result<Spent, String> {
     let inputs = inputs(forge, run, &Scope::All).await?;
     Ok(cost_table::spent(&inputs, |step| phase_of(table, step)))

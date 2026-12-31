@@ -6,7 +6,7 @@
 
 use super::{
     cost::Amount,
-    cost_table::{Spent, dollars, short_reference},
+    cost_table::{DOLLAR, Spent, dollars, ratio, short_reference},
     going_on::{Action, Course},
     phases::{Phase, Position},
     timeline::Entry,
@@ -52,6 +52,7 @@ pub struct Residual {
     pub name: String,
     pub project: String,
     pub severity: Severity,
+    pub private: bool,
     /// Whether a remedy brought it.
     pub regression: bool,
     /// Its title, unless it is private.
@@ -77,6 +78,16 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
             return lines;
         }
     };
+    let last = review.course.decided.iter().rev();
+    let last = last.map(|(place, _)| (&place.unit, place.round));
+    let last = last.filter(|(unit, _)| matches!(unit, Unit::Epic { .. }));
+    let Position { cycle, round, .. } = position;
+    if last.map(|(unit, round)| (unit.clone(), round)).next() != Some((Unit::Epic { cycle }, round))
+    {
+        lines.push(format!(
+            "missing review cycle {cycle} round {round}: it isn't the last on record"
+        ));
+    }
     let nothing = Resolved::default();
     let resolved = review.resolution.as_ref().unwrap_or(&nothing);
     for action in &review.course.due {
@@ -155,29 +166,31 @@ fn told(note: &str) -> Option<Position> {
 const MOVED: &str = "the epic is now at ";
 
 /// The seconds of each phase, in the order of [`Phase::ALL`], over the logs
-/// of all sessions up to `now`. `None` when the logs don't tell the first move.
+/// of all sessions up to `now`. `None` when the logs don't tell every move.
 #[must_use]
 pub fn times(entries: &[Entry], now: i64) -> Option<[i64; 5]> {
     let mut moves: Vec<(i64, Position)> = entries
         .iter()
-        .filter(|entry| entry.label == "run")
+        .filter(|entry| entry.label == "run" && entry.phase == "note")
         .filter_map(|entry| Some((entry.time, told(&entry.text)?)))
         .collect();
     moves.sort_by_key(|(time, _)| *time);
-    let (_, first) = moves.first()?;
-    Position::START.may_become(*first).ok()?;
-    let begun = entries.iter().map(|entry| entry.time).min()?;
+    // One that no checkpoint kept is told again once it is made again.
+    moves.reverse();
+    moves.dedup_by_key(|(_, to)| *to);
+    moves.reverse();
     let mut spent = [0; 5];
-    let mut at = (begun, Phase::Children);
-    for (time, to) in moves
-        .into_iter()
-        .map(|(time, to)| (time, to.phase))
-        .chain([(now, Phase::Closing)])
-    {
-        spent[at.1 as usize] += time - at.0;
-        at = (time, to);
+    let (mut since, mut at) = (
+        entries.iter().map(|entry| entry.time).min()?,
+        Position::START,
+    );
+    for (time, to) in moves {
+        at.may_become(to).ok()?;
+        spent[at.phase as usize] += time - since;
+        (since, at) = (time, to);
     }
-    Some(spent)
+    spent[at.phase as usize] += now - since;
+    (at.phase == Phase::Closing).then_some(spent)
 }
 
 /// The figures of an epic's end.
@@ -233,6 +246,9 @@ fn counted(count: usize, what: &str) -> String {
 /// `ours`, the operator.
 fn ended(resolved: &Resolved, ours: bool) -> String {
     let mut text = String::new();
+    if ours && !(resolved.settled.is_empty() && resolved.left.is_empty()) {
+        text += "\nThe next lines are for you alone: they tell of findings, which other readers may not see.\n";
+    }
     if !resolved.settled.is_empty() {
         let _ = writeln!(
             text,
@@ -245,12 +261,12 @@ fn ended(resolved: &Resolved, ours: bool) -> String {
         }
     }
     if !resolved.left.is_empty() {
-        let _ = writeln!(
-            text,
-            "\nStill there at the end, with the exit criteria not met:"
-        );
+        text += "\nStill there at the end:\n";
     }
-    for one in &resolved.left {
+    if !ours && resolved.left.iter().any(|it| it.private) {
+        text += "- what only a private record tells of\n";
+    }
+    for one in resolved.left.iter().filter(|it| ours || !it.private) {
         let severity = match one.severity {
             Severity::Critical => "critical",
             Severity::Blocking => "blocking",
@@ -265,7 +281,7 @@ fn ended(resolved: &Resolved, ours: bool) -> String {
         if ours {
             let _ = write!(text, "; told in {}", one.told.join(", "));
             if !one.unmet.is_empty() {
-                let _ = write!(text, "; not met: {}", one.unmet.join("; "));
+                let _ = write!(text, "; exit criteria not met: {}", one.unmet.join("; "));
             }
         }
         text.push('\n');
@@ -314,13 +330,19 @@ fn spent(Figures { times, spent }: Figures<'_>) -> String {
     if issues.is_empty() {
         return text;
     }
-    let count = issues.len() as u128;
-    let each = |sum: Amount| {
-        let mean = sum.map(|sum| (2 * sum + count) / (2 * count));
-        mean.show(dollars)
+    let count = issues.len() as u128 * DOLLAR;
+    let each = |sum: Amount| sum.show(|sum| ratio(sum, count, 2));
+    // Two projects can have one last name.
+    let short: BTreeSet<String> = issues.keys().map(|it| short_reference(it)).collect();
+    let name = |issue: &str| {
+        if short.len() < issues.len() {
+            issue.to_owned()
+        } else {
+            short_reference(issue)
+        }
     };
     let list: Vec<String> = (issues.iter())
-        .map(|(issue, sum)| format!("{} {}", short_reference(issue), sum.show(dollars)))
+        .map(|(issue, sum)| format!("{} {}", name(issue), sum.show(dollars)))
         .collect();
     let _ = writeln!(
         text,

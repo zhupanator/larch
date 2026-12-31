@@ -85,21 +85,21 @@ mod closing_tests {
             Self { looped, run }
         }
 
-        fn finish_with(&self, review: Result<Review, String>) -> Result<Outcome, String> {
+        fn finish_with(&self, review: &Result<Review, String>) -> Result<Outcome, String> {
             block_on(finish(
                 self.looped.world.dyn_forge(),
                 &self.run,
                 WORDS,
-                &|| review.clone(),
+                || review.clone(),
             ))
         }
 
         fn finish(&self) -> Result<Outcome, String> {
-            self.finish_with(Ok(quiet(self.looped.epic)))
+            self.finish_with(&Ok(quiet(self.looped.epic)))
         }
 
         /// `finish` is refused with these lines, and the epic stays open.
-        fn refused(&self, review: Result<Review, String>, want: &[&str]) {
+        fn refused(&self, review: &Result<Review, String>, want: &[&str]) {
             let outcome = self.finish_with(review).expect("an answer");
             assert_eq!((outcome.code, outcome.lines), (1, texts(want)));
             assert!(self.is_open());
@@ -111,17 +111,16 @@ mod closing_tests {
         }
 
         fn closes(&self) -> usize {
-            let state = self.looped.world.forge.state();
-            let closes = state.calls.iter();
-            closes.filter(|it| it.starts_with("close-epic")).count()
+            let calls = self.looped.world.forge.state().calls.clone();
+            let closes = calls.iter().filter(|it| it.starts_with("close-epic"));
+            closes.count()
         }
 
         /// The bodies of the epic's comments that keep a decision.
         fn kept(&self) -> Vec<String> {
-            let state = self.looped.world.forge.state();
-            let all = state.issues[self.looped.epic].comments.iter();
-            all.map(|it| it.body.clone())
-                .filter(|it| it.starts_with("<!-- implement-epic:closing:"))
+            let epic = self.looped.world.forge.state().issues[self.looped.epic].clone();
+            let all = epic.comments.into_iter().map(|it| it.body);
+            all.filter(|it| it.starts_with("<!-- implement-epic:closing:"))
                 .collect()
         }
     }
@@ -158,7 +157,7 @@ mod closing_tests {
 
             // Asked again it reads the decision, whatever the evidence says now.
             ended.run.write("summary.md", "").expect("lost");
-            let again = ended.finish_with(Err("unread".to_owned())).expect("again");
+            let again = ended.finish_with(&Err("unread".to_owned())).expect("again");
             assert_eq!(again.lines[0], format!("already-closed {epic}"));
             assert_eq!(ended.run.read("summary.md"), summary);
             assert_eq!(ended.closes(), 1);
@@ -173,7 +172,7 @@ mod closing_tests {
             let refusal = Failure::new(FailureKind::Timeout, "the close timed out");
             let refusals = [("close_epic".to_owned(), [refusal].into())];
             ended.looped.world.forge.state().refusals.extend(refusals);
-            let why = ended.finish().err().expect("it was not closed");
+            let why = ended.finish().expect_err("it was not closed");
             assert!(why.contains("was not closed: ") && why.contains("Run `finish` again"));
             assert!(ended.is_open() && !ended.run.exists("summary.md"));
             assert_eq!(ended.kept().len(), 1, "decided before the close");
@@ -198,6 +197,9 @@ mod closing_tests {
             let calls = looped.world.forge.state().calls.len();
             let lines = looped.start_in_scratch().expect("the end");
             assert_eq!(lines[0], "done");
+            let ledger = fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            assert!(ledger.trim_end().ends_with("broke off"), "{ledger}");
+            assert!(ledger.contains("\tdone\t"), "{ledger}");
             assert_eq!(
                 lines.last().expect("a last"),
                 "terminal\tlifecycle-finalize"
@@ -230,12 +232,36 @@ mod closing_tests {
             let ended = Ended::new(kind);
             let looped = &ended.looped;
             ended.finish().expect("finish");
-            let mut state = looped.world.forge.state();
-            let body = &mut state.issues.get_mut(looped.epic).expect("epic").body;
-            *body = body.replace("Phase: closing", "Phase: resolution");
-            drop(state);
+            let set = |open: bool| {
+                let mut state = looped.world.forge.state();
+                state.issues.get_mut(looped.epic).expect("epic").open = open;
+            };
+            // Opened again, it got one more step, and a person closed it.
+            set(true);
+            let mut table = ended.run.table().expect("table");
+            let mut step = Step::new("s2", StepKind::Skill, None);
+            step.state = StepState::Done;
+            table.steps.push(step);
+            ended.run.save_table(&table).expect("table");
+            checkpoint(looped, &ended.run).expect("checkpoint");
+            set(false);
             let why = looped.start_in_scratch().expect_err("not its end");
             assert!(why.contains("is closed: there is no run to start"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_was_overtaken_closes_nothing() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let (next, _) = session(&ended.looped, 2, 3);
+            let mut table = next.table().expect("table");
+            table.steps[0].note = "another session wrote this".to_owned();
+            next.save_table(&table).expect("table");
+            checkpoint(&ended.looped, &next).expect("checkpoint");
+            let why = ended.finish().expect_err("it is behind");
+            assert!(why.contains("a state that this run never loaded"), "{why}");
+            assert!(ended.is_open() && ended.kept().is_empty());
         }
     }
 
@@ -246,14 +272,14 @@ mod closing_tests {
             let (epic, app) = (ended.looped.epic, names(kind).app);
             let quiet = || quiet(epic);
             ended.refused(
-                Err("no round is on record".to_owned()),
+                &Err("no round is on record".to_owned()),
                 &["missing the final review's records: no round is on record"],
             );
             let mut review = quiet();
             review.course.due = vec![Action::Verify { cycle: 1 }];
             review.open = vec![format!("issue for {app} C1-R1-F1")];
             ended.refused(
-                Ok(review),
+                &Ok(review),
                 &[
                     "missing check of the repairs of cycle 1",
                     &format!("missing issue for {app} C1-R1-F1"),
@@ -268,6 +294,7 @@ mod closing_tests {
                     name: "R1".to_owned(),
                     project: app.to_owned(),
                     severity: Severity::Blocking,
+                    private: false,
                     regression: false,
                     what: None,
                     told: vec![told.clone(), "docs/limits.md".to_owned()],
@@ -275,7 +302,7 @@ mod closing_tests {
                 }],
                 ..Resolved::default()
             });
-            let outcome = ended.finish_with(Ok(review.clone())).expect("an answer");
+            let outcome = ended.finish_with(&Ok(review)).expect("an answer");
             let want = format!("missing follow-up issue {told}: ");
             assert!(outcome.lines[0].starts_with(&want), "{:?}", outcome.lines);
             assert_eq!((outcome.code, outcome.lines.len()), (1, 1));
@@ -290,11 +317,11 @@ mod closing_tests {
             table.steps.push(step);
             ended.run.save_table(&table).expect("table");
             checkpoint(&ended.looped, &ended.run).expect("checkpoint");
-            ended.refused(Ok(quiet()), &["open step s2 todo"]);
+            ended.refused(&Ok(quiet()), &["open step s2 todo"]);
             table.steps[1].state = StepState::Done;
             ended.run.save_table(&table).expect("table");
             ended.refused(
-                Ok(quiet()),
+                &Ok(quiet()),
                 &["missing checkpoint: the epic's description doesn't say yet that all is done"],
             );
             checkpoint(&ended.looped, &ended.run).expect("checkpoint");
@@ -312,6 +339,7 @@ mod closing_tests {
             let nested = state.issues.get_mut("g&3").expect("nested");
             nested.open = open;
             nested.parent = parent.map(str::to_owned);
+            drop(state);
         };
         for open in [true, false] {
             set(open, Some("g&1"));
@@ -325,5 +353,8 @@ mod closing_tests {
         let outcome = ended.finish().expect("finish");
         assert_eq!(outcome.lines[0], "already-closed g&1");
         assert!(ended.run.read("summary.md").contains(WORDS));
+        assert_eq!(ended.closes(), 0);
+        let lines = ended.looped.start_in_scratch().expect("the end");
+        assert!(lines[0] == "done" && lines.iter().any(|it| it.contains(WORDS)));
     }
 }

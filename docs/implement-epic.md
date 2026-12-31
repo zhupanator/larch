@@ -1723,33 +1723,34 @@ Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the
 | Line | What is missing |
 |---|---|
 | `open epic <ref>: …` | The epic holds another one, open or closed, and larch closes no such epic. Move it out, or close the epic by hand and run `finish` again |
-| `missing landing record of <PR> (<step>)` | How a merged PR landed. The reason follows on its own line |
+| `missing landing record of <PR> (<step>)` | How a merged PR landed. The reason has its own line, `landed <PR> unrecorded: <why>`. A line `grown unrecorded: <why>` says that the review's map lacks what the PR brought |
 | `missing phase closing: …` | The epic is at another phase |
 | `missing the final review's records: <why>` | They can't be read, or contradict each other |
-| `missing review cycle <n>: its snapshot`, `missing review cycle <n> round <m>` | A cycle or a round that is due |
+| `missing review cycle <n>: its snapshot`, `missing review cycle <n> round <m>` | A cycle or a round that is due, or the last round, which isn't on record |
 | `missing repairs of <place>: …`, `missing repair <step>` | A child for a finding, or a repair that hasn't landed |
 | `missing check of the repairs of cycle <n>`, `missing check of late <PR>` | The check of the merged result, or of work that landed after the last snapshot |
 | `missing resolution of <findings>` | A serious defect that is still there, and that nobody took up. That no remedy is left settles none |
 | `missing <part>` | What the resolution still has open, such as the outcome of a recovery, or a finding that needs an issue |
 | `missing disclosure of the defect <name> …`, `missing disclosure of the regression <name> …` | A defect stays, and no place tells people of it |
 | `missing follow-up issue <ref>: <why>` | That place is an issue that isn't there |
+| `missing <ref>: it is outstanding` | Work that the epic's `Outstanding:` line names |
 | `missing checkpoint: …` | The epic's description doesn't hold the end yet. Run `checkpoint` |
 
 This larch can't read the records of the final review yet, so `finish` refuses every epic of protocol 3 with that line.
 
-**The decision comes before the close.** With nothing missing, `finish` writes the whole summary to `closing.md` in the loop's directory, and a copy as the session's `closing` comment on the epic. Only then does it ask for the close. Others can read the epic, so the copy lacks the session's own words, the titles of findings, and what was done about them.
+**The decision comes before the close.** With nothing missing, `finish` writes the whole summary to `closing.md` in the loop's directory, and a copy as the session's `closing` comment on the epic. Only then does it ask for the close. Others can read the epic, so the copy lacks the session's own words, the titles of findings, and what was done about them. Of a private finding it says only that a private record exists.
 
-**A lost reply.** The epic, not the reply, says whether it was closed. While it is open, the next `finish` reads all the evidence again. Once it is closed, `finish` and `loop-start` of any session take the summary from the decision: from the loop's directory, else from a comment of an account that can write there. They read no other evidence, start no session and send no second close. `loop-start` then prints `done`, the summary and the `terminal` line. The decision counts only while the epic's description says that the phase is `closing` and that every step and question is done. A closed epic without one is refused, as under protocol 2.
+**A lost reply.** The epic, not the reply, says whether it was closed. So `finish` reads the epic after the close, whatever the reply was. While it is open, the next `finish` reads all the evidence again. Once it is closed, `finish` and `loop-start` of any session take the summary from the decision: from the loop's directory, else from a comment of an account that can write there. They read no other evidence, start no session and send no second close. `loop-start` then prints `done`, the summary and the `terminal` line. The decision begins with a digest of the end that it was taken at: the phase, and each step with its state and PRs. It counts only while the epic's description says the same. The loop whose session broke off is ended too: its ledger says `done`, its standing grants end, and its lock is let go, unless another process has it. A closed epic without one is refused, as under protocol 2.
 
 **The summary** has [protocol 2's form](#the-done-summary). After the session's own words come, from the records alone:
 
 - the cycles and rounds of the final review, each with its counts and what was decided;
-- what was settled other than by a whole repair, and what stays, with the exit criteria that aren't met;
+- what was settled other than by a whole repair, and what stays, with the exit criteria that aren't met. A line before it says that this part is for the operator alone;
 - time and dollars by phase: the epic's own steps, the rounds of the final review, its repairs, its resolution and the closing. What no phase owns is apart: the sessions, the loop driver and works outside steps;
 - the dollars of each finished issue, and their average without and with a share of everything else;
 - what the models were woken for, by reason.
 
-The dollars are sums of the figures of [the cost table](#the-per-step-cost-table), with its `≥` and `?`. The time comes from the log: each move of the phase writes a `note` line `the epic is now at <phase> C<cycle>-R<round>`. Without the first of these lines the time is `unknown`.
+The dollars are sums of the figures of [the cost table](#the-per-step-cost-table), with its `≥` and `?`. The time comes from the log: each move of the phase writes a `note` line `the epic is now at <phase> C<cycle>-R<round>`. Where one of these moves isn't told, the time is `unknown`. A phase whose cost may be lacking shows `≥` or `?`, never `0.00`.
 
 ### Cost accounting and the tripwire
 

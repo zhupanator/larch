@@ -515,6 +515,10 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
     };
     let names = names(inputs);
     let mut spent = Spent::default();
+    if lacks_some(inputs) || inputs.own_unpriced {
+        // What is lacking can be of any phase, also of one with no row.
+        spent.phases = spent.phases.map(Amount::lacking);
+    }
     for step in shown(inputs, &charged(inputs, &names)) {
         let (figures, state) = step_figures(inputs, &names, step);
         let amount = match state {

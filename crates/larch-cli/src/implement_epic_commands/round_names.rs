@@ -103,7 +103,7 @@ pub(super) fn step_of(command: &ImplementEpicCommand) -> Option<(PathBuf, String
         C::RoundFetch(args) | C::RoundReview(args) | C::RoundCount(args) => &args.step,
         C::RoundAdopt(args) => &args.step,
         C::ReviewFirst(args) => &args.step,
-        C::FileOlder(args) => &args.step,
+        C::FileOlder(args) => args.step.as_ref().filter(|it| !it.starts_with('@'))?,
         C::Round(args) => args.step.as_ref()?,
         C::ReviewCli(args) => args.step.as_ref()?,
         C::ReviewPanel(args) => &args.step,

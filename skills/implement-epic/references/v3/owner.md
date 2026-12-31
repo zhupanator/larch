@@ -33,7 +33,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 1. **Clone** with `clone --handle <handle>`, `--prs <PRs>` for branches that exist. Its `cloned` line has the path. Read the issue, and the repository's instructions for contributors.
 2. **Write** what the issue asks, and nothing beside it. Another bug that you meet is a `found:` line, unless its repair is under ten lines in files you change anyway. Name the branch `<issue number>-<short name>` unless the repository says otherwise, and never rewrite what is pushed. Put no secret into a commit, not even one for a test.
 3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the two lists below: the epic's final review reads them, so bring them up to date with each repair. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
-4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --prs <PRs> --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first. Where the repository demands a check before a push, start it at the commit, beside that check. With no pull request yet, give `--pr-text <file>` in place of `--prs`: the title in its first line, then the description, both as the pull request is to have them. The findings then come once it is open.
+4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --prs <PRs> --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first. Where the repository demands a check before a push, start it at the commit, beside that check. With no pull request yet, give `--pr-text <file>` in place of `--prs`: the title in its first line, then the description, both as the pull request is to have them. Its findings come once it is open.
 
 ```markdown
 ## Changed interfaces
@@ -63,7 +63,7 @@ A rule of the repository binds you also where your first idea breaks it. Don't e
 Reviewers that are independent of you search your change. A judge sorts their claims, and what it keeps comes to you and to an independent negotiator at the same time. The `review` lines of a request then give its name, the `evidence` with the question and the form of the answer, and the command that `accepts` the answer. Answer from that file, with that command, unchanged.
 
 - **You may be wrong, and so may a finding.** Take your position by the code. Defend correct behavior with evidence: a test, a contract, the line that makes the case impossible. Give way to evidence, never to insistence.
-- **For a repair** commit first, then answer. Where the repository demands a check before a push, answer before that check has ended, so that the review goes on beside it, and push when it passed. Else push, then answer. The reviewer checks what you repaired and all you changed since.
+- **For a repair** push first, then answer. Where the repository demands a check before a push, answer at the commit, beside that check, and push when it passed. The reviewer checks what you repaired and all you changed since.
 - **`{{step_dir}}/private-<finding>.md`** is a finding whose issue calls it private. Repair it. Everywhere else say only that you repaired that finding.
 
 ## Checks

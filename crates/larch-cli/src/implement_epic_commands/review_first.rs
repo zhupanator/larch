@@ -46,7 +46,7 @@ pub(super) mod clean;
 pub mod dispatch;
 mod finish;
 
-pub use child_older::{file_older, waiting as older_waiting};
+pub use child_older::{filed, waiting as older_waiting};
 use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
 /// Exit status of a step at the review cap, as `round-review` gives it.

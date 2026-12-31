@@ -45,11 +45,12 @@ use larch_core::{
         landed::Sure,
         ops::Op,
         phases::{Phase, Position},
+        relocation::rename_project,
         repair_children::repaired_by,
         resolution::{
-            Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series, State, Write,
-            built_on,
-            carrying::{Owing, found_late, repaired},
+            Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
+            State, Write, built_on,
+            carrying::{Owing, found_late, private_project, repaired},
             touches,
         },
         settings::Settings,
@@ -76,6 +77,9 @@ use std::{
 /// The name of the work among those of the driver.
 pub(super) const WORK: &str = RESOLUTION;
 /// The folder of the code that a check reads, in its own.
+/// What says of a private text where it is.
+const KEPT: &str = "the file ";
+const WHERE: &str = " on the machine that ran the epic";
 const FROZEN: &str = "frozen";
 const INPUTS: &str = "inputs.json";
 /// How many of the checks of late work the ledger has.
@@ -115,7 +119,37 @@ pub(super) fn ledger(run: &Run) -> Result<Resolution, String> {
     written::<Resolution>(&path)?.map_or_else(none, |it| renamed(&it, &relocating::moves(run)?))
 }
 
-fn folder(run: &Run) -> PathBuf {
+/// The private texts that `account` names and that are gone, or tell of something
+/// else.
+///
+/// # Errors
+/// One that can't be read.
+pub(super) fn private_lost(run: &Run, account: &Account) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let moves = relocating::moves(run)?;
+    // The file has the name that its project had when it was written.
+    let is_of = |text: &str, project: &str| {
+        let then = private_project(text).map(str::to_owned);
+        let now = then.map(|then| {
+            let renames = moves.iter();
+            renames.fold(then, |name, (from, to)| rename_project(&name, from, to))
+        });
+        now.is_some_and(|it| it == project)
+    };
+    for harm in &account.left {
+        let names = harm.told.iter();
+        let names = names.filter_map(|it| it.strip_prefix(KEPT)?.strip_suffix(WHERE));
+        for name in names {
+            let text = read_optional_text(&folder(run).join(name))?;
+            if text.is_none_or(|text| !is_of(&text, &harm.project)) {
+                lines.push(format!("private record {name} of {}", harm.name));
+            }
+        }
+    }
+    Ok(lines)
+}
+
+pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
@@ -131,10 +165,6 @@ fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
 }
 
 /// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the closing of #9574 is its first caller")
-)]
 fn wait_for_a_person(run: &Run, steps: &[Step]) -> Result<bool, String> {
     let waiting = run.waiting()?;
     let held = |step: &Step| waiting.iter().any(|row| row.holds.contains(&step.name));
@@ -157,10 +187,6 @@ fn is_stuck(steps: &[Step]) -> bool {
 ///
 /// # Errors
 /// Records that can't be read.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the closing of #9574 is its first caller")
-)]
 pub(super) fn has_work(run: &Run) -> Result<bool, String> {
     let state = ledger(run)?.state()?;
     if state.series.is_none() || late(run)?.len() > taken_late(run)? {
@@ -1366,7 +1392,7 @@ impl Job<'_> {
         if read_optional_text(&path)?.as_ref() != Some(&text) {
             write_atomic(&path, &text)?;
         }
-        Ok(format!("the file {name} on the machine that ran the epic"))
+        Ok(format!("{KEPT}{name}{WHERE}"))
     }
 
     /// The issue that tells `project` of the harm, made unless it is there, or why

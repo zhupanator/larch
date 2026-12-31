@@ -128,13 +128,19 @@ Only after `state none`. Write `state.tsv` for the epic's plan, and `<run>/block
 
 It runs under a step's limits by the question's reference: `brief --handle <handle> --work <q> --role <role> --template <file>`, each call of a reviewer whom the operator names with `review-cli --handle <handle> --work <q> --cli <cli> --role review --brief <file> --round <n> --attempt <1 or 2> --inputs <files>`, and after each round `work-round --handle <handle> --work <q> --round <n> --reviewers <clis> --rule <all, all-but-one or majority>`. After three rounds, what is open goes back to the operator with each position.
 
+## The run's state
+
+- **The first checkpoint** comes before any work. The command asks for it with `record checkpoint`: until then the epic doesn't hold its protocol, and nothing starts.
+- **The phase.** The command writes the continuation, with the line `Phase: <phase> cycle <c> round <r>`. If you ever write one yourself, take that line from the run's `progress` file. Another phase is refused.
+
 ## The findings of the final review
 
 The `session` command runs the review. It starts the review's one driver with the arguments that it prints, wakes it for each question, and runs the job that calls the reviewers. Its actions are those of a step: do the call, and answer with `--started` or `--failed`. The name `@cycle-<n>` stands where a step's would. You take no part in the review, and relay nothing between the driver and the reviewers.
 
-- **`judge @cycle-<n>:grand-review-<k>`**, or `grand-check` or `grand-resolve` in its place, says why the round, the check or the resolution is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **`judge @cycle-<n>:grand-review-<k>`**, or another of its jobs in its place, says why the review is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **`missing <name>` lines** below a held `epic-snapshot` name what can't be read. Have the operator give access to it, then the `then` line. An issue that no longer exists, or that has nothing to do with the epic, is left out by the printed `command`, with the reason. The snapshot is whole after that.
 - **A `--lost` line** names a launch whose end nobody knows. Run it only once you know that the launch doesn't run any more. It counts as a failed attempt then.
-- **The end of a round** gives its snapshot, coverage, counts and findings. The command made them of the records: repeat them as they are.
+- **The next round, cycle and phase** come by themselves, and so do the checks and the resolution. Start none of them by hand.
 
 The command turns the confirmed findings of a settled round into children of the epic. It asks the driver which findings one child repairs. File nothing by hand.
 
@@ -148,9 +154,7 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
-## The older defects of a step's review
-
-`judge <step>:older` lists what the filing of older defects waits for. Nothing of the step waits for it. Read what its lines name, write your answer to a file, and run its `command` with it:
+`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review, which hold up nothing. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
 
 ```text
 ## <round> <claim>
@@ -161,9 +165,11 @@ failure: <what goes wrong, and when>
 evidence: <test|contract|code|run> <where>: <what it shows>
 ```
 
-- **`look <round> <claim>`**: one of the issues in its `maybe` lines may be this defect. Read them all, and name them after `at`. Leave `same` out when none is.
-- **`word <round> <claim>`**: the review's words can't go to that project. A `words` line names the folder with the review's own: `sorted.json` has a claim by its id, and `settlement.json` and the `positions-*.json` have what an item, such as `R1-B001a`, was settled as. Write the last three lines, with nothing that its readers may not see.
-- **`failed`**: run the command again without `--looked`.
+- **`look`**: read the issues in its `maybe` lines. Name each one after `at`, and the one that is this defect after `same`. Leave `same` out when none is.
+- **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone.
+- **`failed`**: run the command without `--looked`.
+
+`judge children` names an open child that no step works, or a child whose status can't be set. Add it as a step, or ask the operator to move it out. The review waits for that.
 
 ## The end
 

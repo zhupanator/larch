@@ -301,10 +301,6 @@ pub enum ImplementEpicCommand {
     /// and gives each reviewer's outcome.
     #[command(name = "review-first")]
     ReviewFirst(ReviewFirstArgs),
-    /// Protocol 3: file the older defects that a step's ended review sends to be
-    /// filed, with what the session's agent says of those that wait for it.
-    #[command(name = "file-older")]
-    FileOlder(OlderArgs),
     /// Protocol 2: the owner records its completed push, so that the session
     /// can take the step on without it; `keep` when going on is cheaper.
     Transfer(TransferArgs),
@@ -433,6 +429,13 @@ pub enum ImplementEpicCommand {
     /// for one filed before, `unread <why>` for a record that tells nothing.
     #[command(name = "found-sorted")]
     FoundSorted(StepOnlyArgs),
+    /// File the older defects that the epic's own review (#9574) or a step's (#9738)
+    /// sent to be filed, each once.
+    ///
+    /// Prints a line for each, that of the epic's after its review's name: `filed`, `kept`, `same`,
+    /// `private`, or `look`, `maybe` and `word`, which ask for an answer.
+    #[command(name = "file-older")]
+    FileOlder(OlderArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -823,6 +826,20 @@ pub struct GrandTurnArgs {
     /// The file with the answer.
     #[arg(long, requires = "answer")]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct OlderArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The review that is meant: `@cycle-1` or a step. Without it all of the epic's own.
+    #[arg(long)]
+    step: Option<String>,
+    /// What the agent says of the filings that wait: under `## <round> <claim>` the lines
+    /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
+    /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
+    #[arg(long, requires = "step")]
+    looked: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1358,19 +1375,6 @@ pub struct ReviewFirstArgs {
     /// Run the panel here: what the job that `review-first` starts is given.
     #[arg(long, hide = true)]
     in_job: bool,
-}
-
-#[derive(Args)]
-pub struct OlderArgs {
-    #[arg(long)]
-    run: PathBuf,
-    #[arg(long)]
-    step: String,
-    /// What the agent says of the filings that wait: under `## <round> <claim>` the lines
-    /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
-    /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
-    #[arg(long)]
-    looked: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2370,7 +2374,6 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
-        | C::FileOlder(OlderArgs { run, .. })
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::GrandTurn(GrandTurnArgs { run, .. })
         | C::GrandReview(GrandReviewArgs { run, .. })
@@ -2396,6 +2399,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
+        | C::FileOlder(OlderArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
@@ -2492,7 +2496,6 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
-        C::FileOlder(args) => review_first::file_older(&args),
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::GrandTurn(args) => epic_driver::turn(&args),
         C::GrandReview(args) => epic_driver::review(&args),
@@ -2529,6 +2532,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::FoundSorted(args) => finding::sorted::found_sorted(&args),
+        C::FileOlder(args) => finding::judged::of_epic::file_older(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),

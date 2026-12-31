@@ -1613,11 +1613,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "view",
     ),
     CleanInstallCase::new(
-        "clean-install-implement-epic-file-older",
-        "implement-epic",
-        "file-older",
-    ),
-    CleanInstallCase::new(
         "clean-install-implement-epic-review-first",
         "implement-epic",
         "review-first",
@@ -1666,6 +1661,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-found-sorted",
         "implement-epic",
         "found-sorted",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-file-older",
+        "implement-epic",
+        "file-older",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-sort-findings",

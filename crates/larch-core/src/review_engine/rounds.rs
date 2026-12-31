@@ -343,14 +343,25 @@ impl History<'_> {
                 inventory,
                 positions: self.positions,
             };
-            for item in &settlement.items {
-                if let Some(apart) = &item.disagreement {
-                    all.push(carried(item, apart, &sources)?);
-                }
-            }
+            all.extend(disagreements(settlement, &sources)?);
         }
         Ok(all)
     }
+}
+
+/// Every disagreement that `settlement` leaves, its texts in full.
+///
+/// # Errors
+/// A text that `sources` lack.
+pub fn disagreements(
+    settlement: &Settlement,
+    sources: &Sources<'_>,
+) -> Result<Vec<Carried>, String> {
+    let apart = settlement.items.iter();
+    let apart = apart.filter_map(|it| Some((it, it.disagreement.as_ref()?)));
+    apart
+        .map(|(item, apart)| carried(item, apart, sources))
+        .collect()
 }
 
 /// What the round still lacks before its repairs, `None` when all is settled.

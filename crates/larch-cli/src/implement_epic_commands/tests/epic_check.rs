@@ -1,7 +1,7 @@
 //! `grand-check` and what is due in an epic's final review (#9567), over real
 //! repositories and a fake forge, with the review's calls played by the test.
 #[cfg(test)]
-mod epic_check_tests {
+pub(super) mod epic_check_tests {
     use super::super::{
         block_on, epic_snapshot::epic_snapshot_tests::Review as Landed, landed::landed_tests::Epic,
     };
@@ -16,8 +16,11 @@ mod epic_check_tests {
             progress,
         },
         review_engine_commands::{
+            driving::Brought,
             grand::{Calls, TO_JUDGE},
-            grand_tests::review_engine_grand_tests::{a_round, judged, positions, runs_on, wants},
+            grand_tests::review_engine_grand_tests::{
+                a_round, judged, kept, positions, runs_on, wants,
+            },
             keeping_tests::review_engine_keeping_tests::ledger,
             verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks, wanted},
         },
@@ -53,12 +56,14 @@ mod epic_check_tests {
     const APP: &str = "a/app";
 
     /// An epic whose one child landed, in its final review.
-    struct Reviewed {
-        epic: Epic,
+    pub(in super::super) struct Reviewed {
+        pub epic: Epic,
         /// Whether the checkers find the condition of each repair met.
-        holds: bool,
+        pub holds: bool,
         /// The claim that they raise, or nothing.
         new: &'static str,
+        /// What the judge says of what a round finds.
+        pub judge: fn() -> Brought,
         /// The calls so far.
         launched: Mutex<Vec<String>>,
     }
@@ -66,7 +71,18 @@ mod epic_check_tests {
     impl Reviewed {
         /// The first cycle's snapshot is frozen, and its round is due.
         fn new() -> Self {
-            let epic = Epic::new(ForgeKind::GitHub);
+            let made = Self::landed(ForgeKind::GitHub);
+            made.epic
+                .verb("epic-snapshot --cycle 1")
+                .expect("a snapshot");
+            made.epic.verb("checkpoint").expect("a first checkpoint");
+            made.moved(Phase::GrandReview, (1, 1));
+            made
+        }
+
+        /// Its one child is done, and its review hasn't begun.
+        pub fn landed(kind: ForgeKind) -> Self {
+            let epic = Epic::new(kind);
             set_test_programs(Arc::new(RecordedGit::new("epic_check")));
             let body = "What it is.\n\n## Acceptance\n\n1. All of it.\n";
             let mut state = epic.looped.world.forge.state();
@@ -78,20 +94,16 @@ mod epic_check_tests {
                 epic,
                 holds: true,
                 new: "",
+                judge: kept,
                 launched: Mutex::default(),
             };
             made.lands("s1", 11, "one\ntwo\n");
-            made.epic
-                .verb("epic-snapshot --cycle 1")
-                .expect("a snapshot");
-            made.epic.verb("checkpoint").expect("a first checkpoint");
-            made.moved(Phase::GrandReview, (1, 1));
             made
         }
 
         /// PR `number` of the step `name`, a new one unless it is there, lands `text`
         /// as `src/a.rs`. Nothing has recorded it yet.
-        fn lands(&self, name: &str, number: u32, text: &str) {
+        pub fn lands(&self, name: &str, number: u32, text: &str) {
             self.epic.squashed(APP, number, &[("src/a.rs", text)]);
             let mut row = self.epic.step(name, StepKind::Issue, &[number]);
             row.state = StepState::Done;
@@ -124,11 +136,12 @@ mod epic_check_tests {
         }
 
         /// `grand-review`, whose reviewer finds something if it `finds_one`.
-        fn review(&self, finds_one: bool) -> Vec<String> {
+        pub fn review(&self, finds_one: bool) -> Vec<String> {
             let done = review_at(
                 &self.args(),
                 &|review, begin, lost, tell| {
-                    a_round(review, (begin, lost), tell, (&self.launched, finds_one))
+                    let judge = finds_one.then_some(self.judge);
+                    a_round(review, (begin, lost), tell, (&self.launched, judge))
                 },
                 &Pace::fake(1_000_000),
                 &Settings::default(),
@@ -136,7 +149,7 @@ mod epic_check_tests {
             done.expect("grand-review").lines
         }
 
-        fn check(&self) -> Verb {
+        pub fn check(&self) -> Verb {
             // A test's epic is of one thread.
             let (holds, new) = (self.holds, self.new);
             let main = self.epic.repo(APP).join("src/a.rs");
@@ -175,6 +188,13 @@ mod epic_check_tests {
 
         /// The driver answers all that is open in `cycle`. The names of it.
         fn answers(&self, cycle: u8) -> Vec<String> {
+            self.answered(cycle, |name, answer| {
+                take(&self.epic.run, cycle, name, answer).expect("taken");
+            })
+        }
+
+        /// The same, where `give` takes each answer to its question.
+        pub fn answered(&self, cycle: u8, give: impl Fn(&str, &str)) -> Vec<String> {
             let run = &self.epic.run;
             let mut names = Vec::new();
             for due in open(run, &dir(run, cycle)).expect("read") {
@@ -188,7 +208,7 @@ mod epic_check_tests {
                         let (snapshot, id) = snapshot.expect("a snapshot");
                         let map = judged(&snapshot, &id, Status::Satisfied);
                         let mut map: Judged = serde_json::from_str(&map).expect("a map");
-                        if cycle > 1 {
+                        if cycle > 1 && snapshot.touches.is_empty() {
                             map.interfaces = Answer::None("it touches none".to_owned());
                         }
                         serde_json::to_string(&map).expect("text")
@@ -206,7 +226,7 @@ mod epic_check_tests {
                     _ => wanted(&request, "driver"),
                 };
                 let name = format!("{of}/{}", asked.name);
-                take(run, cycle, &name, &answer).expect("taken");
+                give(&name, &answer);
                 names.push(name);
             }
             names
@@ -255,7 +275,7 @@ mod epic_check_tests {
             course(&self.epic.run).expect("a course").due
         }
 
-        fn launched(&self) -> Vec<String> {
+        pub fn launched(&self) -> Vec<String> {
             let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
             all.sort();
             all

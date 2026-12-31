@@ -967,10 +967,10 @@ pub struct LiftReport {
     /// Whether anything was left lifted (GitLab). GitHub changes no setting.
     pub left_lifted: bool,
     /// Where the change is once the restore ended, when something was left
-    /// (GitLab): by the present path of its project, found by its recorded number,
-    /// or why that can't be read. The path the lift began with may be another
-    /// project's by then.
-    pub left_at: Option<Result<String, String>>,
+    /// (GitLab): its project's recorded number, and the change by the present
+    /// path of that project, or why that can't be read. The path the lift
+    /// began with may be another project's by then.
+    pub left_at: Option<Result<(u64, String), String>>,
     /// The merge call's failure once a lift had started (GitLab), when it
     /// says for certain that nothing merged: the report still carries the
     /// restore's lines, and `result` is `ReviewRequired` with that failure as
@@ -1585,6 +1585,16 @@ pub trait RunForge: Send + Sync {
         change: &'a str,
         settings: &'a super::lift::LiftSettings,
     ) -> RunFuture<'a, Recovery>;
+    /// File `body` as an issue titled `title` in the project with GitLab's
+    /// numeric id, or as a comment on an open one with that title: the
+    /// issue's URL. Every call goes by the number, so a project that has
+    /// the path by now gets nothing. GitHub's lift leaves nothing to file.
+    fn file_left_behind<'a>(
+        &'a self,
+        project: u64,
+        title: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, String>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1939,6 +1949,9 @@ macro_rules! impl_run_forge {
             }
             fn recover_approvals<'a>(&'a self, change: &'a str, settings: &'a $crate::implement_epic::lift::LiftSettings) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Recovery> {
                 Box::pin(self.recover_approvals(change, settings))
+            }
+            fn file_left_behind<'a>(&'a self, project: u64, title: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, String> {
+                Box::pin(self.file_left_behind(project, title, body))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

@@ -1,0 +1,10 @@
+2026-12-30T07:21:38.2469878Z ##[group]Run set -euo pipefail
+2026-12-30T07:21:38.2470224Z [36;1mset -euo pipefail[0m
+2026-12-30T07:21:38.2470666Z [36;1mexport LLVM_PROFILE_FILE="$GITHUB_WORKSPACE/target/llvm-cov-target/larch-%4m.profraw"[0m
+2026-12-30T07:21:38.2518864Z ##[endgroup]
+2026-12-30T07:21:38.2967454Z larch 61.3.0
+2026-12-30T07:21:57.7005374Z .github/workflows/after-merge.yaml:261: developer tooling spawns git; a Rust crate already provides this capability
+2026-12-30T07:21:57.7006275Z docs/git-operation-inventory.md:1: Git operation has no current typed owner: .github/workflows/after-merge.yaml
+2026-12-30T07:21:57.7007224Z docs/git-operation-inventory.md:1: production Git surface is missing from the matrix: .github/workflows/after-merge.yaml	later-domain	#7685	merge-base
+2026-12-30T07:21:58.0082616Z ##[error]Process completed with exit code 1.
+2026-12-30T07:22:02.7386932Z Cleaning up orphan processes

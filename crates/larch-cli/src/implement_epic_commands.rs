@@ -2164,10 +2164,9 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
             .as_deref()
             .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
-        C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
-            dir.parent().and_then(Path::parent)
-        }
-        C::Reports(ReportsArgs { step_dir, .. }) => step_dir.parent().and_then(Path::parent),
+        C::Settle(SettleArgs { dir, .. })
+        | C::Decide(DecideArgs { dir, .. })
+        | C::Reports(ReportsArgs { step_dir: dir, .. }) => dir.parent().and_then(Path::parent),
         C::Checks(args) => checks::run_of(args),
         // The loop verbs are `named_loop`'s; the rest name no run.
         // No catch-all: a new verb must be placed here.

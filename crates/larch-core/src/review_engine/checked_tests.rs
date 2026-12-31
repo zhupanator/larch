@@ -1,0 +1,347 @@
+#[cfg(test)]
+mod review_engine_checked_tests {
+    use super::super::{
+        call::{CallId, Duty},
+        checked::{Checked, form, read_answer},
+        claims::{Group, Outcome, Sorting},
+        conversation::{Began, Launch, RunsOn, Setup},
+        figures::{Checks, figures},
+        left::Cause,
+        material::{Material, Origin, PrChange, Push, files},
+        record::{RecordRef, read, write},
+        repairs::{Due, Repairs, answered},
+        subject::{Assignment, ClaimId, Commit, ItemId, Party, Place, Revision, Severity, Unit},
+    };
+    use crate::{VendorProgram, implement_epic::sorting::Decision};
+
+    fn commit(digit: char) -> Commit {
+        Commit::new(&digit.to_string().repeat(40)).expect("commit")
+    }
+
+    fn place(round: u8) -> Place {
+        Place {
+            subject: "acme/widgets#7".to_owned(),
+            unit: Unit::Child {
+                step: "7b".to_owned(),
+            },
+            round,
+        }
+    }
+
+    fn revisions() -> Vec<Revision> {
+        vec![Revision {
+            of: "acme/widgets#12".to_owned(),
+            base: commit('a'),
+            head: commit('c'),
+        }]
+    }
+
+    fn call() -> CallId {
+        CallId {
+            place: place(2),
+            reviewer: Party::new("child-generic").expect("party"),
+            stands_for: None,
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty: Duty::Check,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    fn due(cause: Cause) -> Due {
+        Due {
+            cause,
+            severity: Severity::Critical,
+            failure: "a cut file reads as empty".to_owned(),
+            required: "it is refused by name".to_owned(),
+            cases: Vec::new(),
+            proof: "cut the file after each byte".to_owned(),
+        }
+    }
+
+    /// Two items that are answered as repaired, and a job that is left.
+    fn repairs() -> (Repairs, RecordRef) {
+        let item = |id: &str| Cause::Item(ItemId::new(id).expect("item id"));
+        let due = [
+            due(item("7b-1")),
+            due(item("7b-2")),
+            due(Cause::Job("CI/test".to_owned())),
+        ];
+        let fixed = |id: &str| {
+            format!(
+                "## {id}. fixed in {}\nchange: it asks for the length\nfailed: run checks/1: it fails\ncase 1: test cut: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n",
+                commit('c')
+            )
+        };
+        let text = format!(
+            "{}{}## job CI/test. left: target: main has it too\n",
+            fixed("7b-1"),
+            fixed("7b-2")
+        );
+        let repairs = answered((&place(1), &revisions()), &due, &text, &|_| true).expect("answers");
+        let text = write(&repairs).expect("written");
+        let named = RecordRef::of(&repairs, &text);
+        (repairs, named)
+    }
+
+    fn answer(body: &str) -> String {
+        format!(
+            "I looked.\n<<<IMPLEMENT-EPIC-ANSWER\nheads: ccccccc\nread: src/a.rs\n{body}\nIMPLEMENT-EPIC-ANSWER>>>\n"
+        )
+    }
+
+    fn check(body: &str) -> Result<Checked, String> {
+        let (repairs, named) = repairs();
+        read_answer(&call(), (&repairs, &named), &revisions(), &answer(body))
+            .map_err(|fault| fault.to_string())
+    }
+
+    const SPLIT: &str = "\
+## 7b-2. done: refused at every byte
+## 7b-1. not done: an empty tail still passes
+  as src/a.rs:9 shows
+
+## new 1. the lock is never released
+at: src/a.rs:20
+older: main has the same lines
+
+After a refusal the lock stays.
+Assumption: none
+Repair: let it go on every way out
+new: 1";
+
+    /// An incomplete repair stays due under its own condition, and the
+    /// regression is a claim for the judge.
+    #[test]
+    fn an_incomplete_repair_and_a_new_claim_stay_apart() {
+        let (repairs, _) = repairs();
+        let checked = check(SPLIT).expect("read");
+        assert_eq!(checked.still_due(&repairs), repairs.due[..1]);
+        assert_eq!(
+            checked.verdicts[0].why,
+            "an empty tail still passes\n  as src/a.rs:9 shows"
+        );
+        let inventory = checked.inventory();
+        assert_eq!(inventory.sorting, Sorting::Pending);
+        assert_eq!(inventory.claims.len(), 1);
+        assert_eq!(inventory.claims[0].at, "src/a.rs:20");
+        assert_eq!(
+            inventory.claims[0].older.as_deref(),
+            Some("main has the same lines")
+        );
+        assert_eq!(
+            inventory.claims[0].texts,
+            [
+                "After a refusal the lock stays.\nAssumption: none\nRepair: let it go on every way out"
+            ]
+        );
+        assert_eq!(check(SPLIT).expect("again").inventory(), inventory);
+        write(&inventory).expect("an inventory its reader takes");
+        let text = write(&checked).expect("written");
+        assert_eq!(read("check", Some(&text), &call()), Ok(Some(checked)));
+    }
+
+    #[test]
+    fn a_check_with_nothing_new_leaves_nothing_due() {
+        let checked = check("## 7b-1. done: a\n## 7b-2. done: b\nnew: 0").expect("read");
+        assert_eq!(checked.still_due(&repairs().0), []);
+        assert_eq!(checked.inventory().claims, []);
+    }
+
+    #[test]
+    fn an_answer_that_misses_or_adds_something_is_refused() {
+        for (body, fault) in [
+            ("## 7b-1. done: a\nnew: 0", "not judged: 7b-2"),
+            (
+                "## 7b-1. done: a\n## 7b-1. done: a\nnew: 0",
+                "7b-1 is judged twice",
+            ),
+            ("## 7b-1. perhaps\nnew: 0", "neither `done: `"),
+            (
+                "## 7b-1. done: a\n## job CI/test. done: a\nnew: 0",
+                "is no repair checked",
+            ),
+            (
+                "## 7b-1. done: a\n## 7b-2. done: b\nnew: 1",
+                "differs from the 0 new claims",
+            ),
+            ("## 7b-1. done: a\n## 7b-2. done: b", "no `new: <count>`"),
+            ("## 7b-1. done:  \n## 7b-2. done: b\nnew: 0", "7b-1"),
+            (
+                "## 7b-1. done: a\n## 7b-2. done: b\n## new 2. x\nnew: 1",
+                "not numbered",
+            ),
+            (
+                "## 7b-1. done: a\n## 7b-2. done: b\n## new 1. x\ntext\nnew: 1",
+                "new claim 1",
+            ),
+            ("so\n## 7b-1. done: a\nnew: 0", "text before"),
+            ("unread: answers.md, it is empty", "you could not read"),
+            (
+                "## 7b-1. done: a\n## 7b-2. done: b\n## new 1. x\nat: a:1\ntext\nRepair: y\nnew: 1",
+                "new claim 1 has no `Assumption:` line",
+            ),
+            ("new: 0", "not judged: 7b-1, 7b-2"),
+        ] {
+            let why = check(body).expect_err(body);
+            assert!(why.contains(fault), "{body}: {why}");
+        }
+        let (repairs, named) = repairs();
+        let other = answer(SPLIT).replace("ccccccc", "ddddddd");
+        assert!(read_answer(&call(), (&repairs, &named), &revisions(), &other).is_err());
+        assert!(read_answer(&call(), (&repairs, &named), &revisions(), "I looked.").is_err());
+    }
+
+    #[test]
+    fn the_form_names_every_repair_and_no_job_that_was_left() {
+        let (repairs, _) = repairs();
+        let form = form(&repairs, &revisions());
+        assert!(form.contains(&format!("heads: {}\n", commit('c'))));
+        assert!(form.contains("## 7b-1. <done or not done>") && form.contains("## 7b-2. "));
+        assert!(!form.contains("CI/test"));
+        assert!(form.contains("\nAssumption: <") && form.contains("\nRepair: <"));
+    }
+
+    /// The files of a check whose session is resumed or begins as `began`.
+    fn staged(resume: bool, began: Began, refused: Option<&str>) -> Vec<(String, String)> {
+        let (repairs, _) = repairs();
+        let [now] = &revisions()[..] else {
+            panic!("one PR");
+        };
+        let change = PrChange {
+            reviewed: Revision {
+                head: commit('b'),
+                ..now.clone()
+            },
+            now: now.clone(),
+            goes_on: true,
+            pushes: vec![Push {
+                head: commit('c'),
+                commits: vec![
+                    (Origin::Target, commit('d'), "theirs".to_owned()),
+                    (Origin::Own, commit('c'), "the repair".to_owned()),
+                ],
+            }],
+            files: vec![
+                (Origin::Own, "src/a.rs".to_owned()),
+                (Origin::Target, "docs/x.md".to_owned()),
+            ],
+            own: "own".to_owned(),
+            target: "theirs".to_owned(),
+            resolutions: String::new(),
+        };
+        let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
+        let material = Material {
+            note: "the note",
+            repairs: &repairs,
+            changes: &[change],
+            review: &review,
+        };
+        let launch = Launch {
+            runs_on: RunsOn {
+                setup: Setup {
+                    program: VendorProgram::Codex,
+                    model: "m".to_owned(),
+                    effort: None,
+                },
+                account: "a".to_owned(),
+            },
+            resume: resume.then(|| "s1".to_owned()),
+            began,
+        };
+        files(&material, &launch, refused)
+    }
+
+    fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+        let found = files.iter().find(|(of, _)| of == name);
+        found.map_or_else(|| panic!("no {name}"), |(_, text)| text)
+    }
+
+    /// #9830's item 4.
+    #[test]
+    fn a_checker_gets_everything_whether_its_session_goes_on_or_begins() {
+        for (resume, began, says) in [
+            (true, Began::First, "in this conversation"),
+            (false, Began::Lost, "can't be continued"),
+            (false, Began::OtherAccount, "Another session"),
+            (false, Began::StandIn, "You stand in"),
+        ] {
+            let files = staged(resume, began, None);
+            let brief = file(&files, "brief.md");
+            assert!(brief.contains(says), "{brief}");
+            assert_eq!(brief.contains("as a new reviewer does"), !resume);
+            assert!(brief.contains("## 7b-1. <done or not done>"));
+            assert!(!brief.contains("could not be read"));
+            assert!(brief.contains("the most serious first") && brief.contains("`unread: <"));
+            assert!(file(&files, "settled.md").contains("required: it is refused by name"));
+            assert!(file(&files, "answers.md").contains("## 7b-2. fixed in"));
+            assert_eq!(file(&files, "review/diff-1.patch"), "the whole");
+            assert_eq!(file(&files, "target-1.patch"), "theirs");
+            let since = file(&files, "revisions.md");
+            for line in [
+                format!("reviewed: {}", commit('b')),
+                format!("now: {}", commit('c')),
+                format!("## Push 1: {}", commit('c')),
+                format!("- target {} theirs", commit('d')),
+                "- own src/a.rs".to_owned(),
+                "- target docs/x.md".to_owned(),
+            ] {
+                assert!(since.contains(&line), "{line}: {since}");
+            }
+        }
+        let again = staged(true, Began::First, Some("not judged: 7b-2"));
+        assert!(file(&again, "brief.md").contains("could not be read: not judged: 7b-2."));
+    }
+
+    /// #9830's figures, against a count by hand: in round 2 the first repair
+    /// falls short and two claims come up, one of them older. Round 3 finds
+    /// both repairs done.
+    #[test]
+    fn the_figures_agree_with_a_hand_count() {
+        let (first, named) = repairs();
+        let second = check(SPLIT).expect("round 2");
+        let mut judged = second.inventory();
+        judged.claims.push(judged.claims[0].clone());
+        judged.claims[1].id = ClaimId::new("B002").expect("claim id");
+        judged.claims[1].from[0].number = 2;
+        judged.claims[1].older = None;
+        let group = |at: usize| Group {
+            claims: vec![judged.claims[at].id.clone()],
+            outcome: Outcome::Decided {
+                decision: Decision::KeepHarm,
+                fact: "it does".to_owned(),
+            },
+        };
+        judged.sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups: vec![group(0), group(1)],
+            maybe_same: Vec::new(),
+        };
+        let mut third = second.clone();
+        third.call.place = place(3);
+        third.repairs = named;
+        third.raised.clear();
+        for verdict in &mut third.verdicts {
+            verdict.done = true;
+        }
+        let mut conflict = first.clone();
+        conflict.place = place(2);
+        conflict.due[0].cause = Cause::Conflict(commit('e'));
+        conflict.due.truncate(1);
+        conflict.answers.truncate(1);
+        let figures = figures(&[first, conflict], &[second, third], &[judged]);
+        // The job that main has too, and the conflict.
+        assert_eq!((figures.target, figures.infrastructure), (2, 0));
+        let role = Party::new("child-generic").expect("party");
+        assert_eq!(figures.roles.len(), 1);
+        assert_eq!(
+            figures.roles[&role],
+            Checks {
+                repaired: 2,
+                reopened: 1,
+                regressions: 1,
+                additional_rounds: 1,
+            }
+        );
+    }
+}

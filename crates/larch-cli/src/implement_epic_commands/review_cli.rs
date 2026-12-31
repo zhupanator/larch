@@ -3052,7 +3052,12 @@ impl<'a> ReviewClone<'a> {
     /// their parents, the oldest first, as `git log --remerge-diff` shows it,
     /// then each path git left in conflict against both parents: a fix patch
     /// hides a side that a resolution dropped (#9910).
-    async fn resolutions(&self, base: &str, before: &str, head: &str) -> Result<String, String> {
+    pub async fn resolutions(
+        &self,
+        base: &str,
+        before: &str,
+        head: &str,
+    ) -> Result<String, String> {
         let merges = {
             let repository = self.repository()?;
             let id = |name: &str| {

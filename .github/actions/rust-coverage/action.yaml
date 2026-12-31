@@ -1,6 +1,11 @@
 name: Rust coverage execution
 description: Run the shared coverage, validation, artifact, cache, and timing steps.
 
+outputs:
+  lints:
+    description: "`true` when the build only passed with lints as warnings"
+    value: ${{ steps.phases.outputs.lints }}
+
 runs:
   using: composite
   steps:
@@ -360,6 +365,7 @@ runs:
     # them under a lock. With %p every process leaves a file of its own, and the
     # report has to read them all.
     - name: Run Rust coverage phases
+      id: phases
       env:
         LLVM_PROFILE_FILE_NAME: larch-%4m.profraw
       shell: bash
@@ -554,6 +560,18 @@ runs:
           cargo clean --workspace --target-dir "$coverage_target_dir" &&
           rm -rf -- "$coverage_target_dir/debug/incremental"
         }
+        # A lint would keep all tests from running, and the run would not name those
+        # that fail. So a build that failed twice is made once more with lints as
+        # warnings. It stays red: rust-coverage refuses it by this output.
+        only_warn_of_lints() {
+          [ "${COVERAGE_LINTS_MAY_WARN:-false}" = true ] &&
+          printf '::warning::the build failed again; building with lints as warnings, so that the tests run\n' &&
+          printf 'lints=true\n' >> "$GITHUB_OUTPUT" &&
+          printf '#!/bin/bash\nRUSTC_BOOTSTRAP=1 exec "$@" -Zthreads=8 -Zallow-features= --cap-lints=warn\n' \
+            > "$RUNNER_TEMP/rustc-warns" &&
+          chmod +x "$RUNNER_TEMP/rustc-warns" &&
+          export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-warns"
+        }
         # Compile some of the test programs, for shards that compile nothing.
         # What `other` leaves out, `unit` and `integration` have to name, and
         # rust-test-programs refuses a set that lacks a target of the workspace.
@@ -583,7 +601,7 @@ runs:
             [ "$CARGO_INCREMENTAL${RUSTC_WORKSPACE_WRAPPER:-}" != 0 ] &&
             [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] &&
             start_from_nothing &&
-            compile
+            { compile || { only_warn_of_lints && compile; }; }
           }; } &&
           if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
             # Not Cargo's fingerprints: with them Cargo could take an old program
@@ -623,7 +641,7 @@ runs:
           unset CARGO_LLVM_COV_SHOW_ENV &&
           require_pooled_profile &&
           doctests() {
-            cargo test --doc --workspace --all-features --locked \
+            cargo test --doc --workspace --all-features --locked --no-fail-fast \
               --target-dir "$coverage_target_dir"
           } &&
           # The other roles have compiled the workspace already. `true` in the place
@@ -631,7 +649,8 @@ runs:
           # compilation is tried again, never a failed doctest.
           if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
             start_from_state &&
-            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; }; }
+            { RUSTDOC=true doctests || { start_from_nothing &&
+              { RUSTDOC=true doctests || { only_warn_of_lints && RUSTDOC=true doctests; }; }; }; }
           fi &&
           doctests
         )

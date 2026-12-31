@@ -598,6 +598,14 @@ neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
 `MetadataCommand::exec(&command)` for the other one.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
+### Debug information
+
+Builds and tests leave debug information out, by `[profile.dev]` in `Cargo.toml`. A panic
+still names its file and line, and a backtrace its functions. For a debugger, or for lines in
+a backtrace, set `CARGO_PROFILE_DEV_DEBUG=2`, and a `CARGO_TARGET_DIR` of its own that you
+remove afterwards: on a Mac each incremental build with debug information leaves its object
+files behind.
+
 ### Heavy unit tests
 
 A unit test of `larch-cli` runs on every Mac unless `crates/larch-validate/test-sets.tsv`
@@ -968,8 +976,8 @@ The builds share `.github/workflows/rust-coverage-build.yaml`. It sets
 `target/llvm-cov-target/debug/larch`, is the one that all later jobs use. Each
 shard runs `cargo nextest run --no-fail-fast` with 16 test threads, so a red
 cell still runs all its tests and names each one that fails. The doctests run as
-`cargo test --doc --workspace --all-features --locked` under the same
-environment; the stable toolchain runs them without cargo-llvm-cov's
+`cargo test --doc --workspace --all-features --locked --no-fail-fast` under the
+same environment; the stable toolchain runs them without cargo-llvm-cov's
 nightly-only doctest instrumentation. That job stays required even when the
 workspace has no doctests. The report retains the existing filename exclusions.
 Nextest's slow-test status and final status output remain visible in the job log.

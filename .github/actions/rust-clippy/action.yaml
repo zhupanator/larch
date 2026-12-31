@@ -72,5 +72,14 @@ runs:
           unset RUSTC_WRAPPER
           cargo clean --workspace
           rm -rf -- target/debug/incremental
-          "${checks[@]}"
+          if ! "${checks[@]}" 2>&1 | tee "$RUNNER_TEMP/clippy.log"; then
+            # What uses a library with a lint has not been checked. Show its lints
+            # too, so that one run names them all. This decides nothing: without the
+            # limit of the level an `allow` can't get past a `forbid`.
+            if grep -q 'could not compile .* (lib)' "$RUNNER_TEMP/clippy.log"; then
+              CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features \
+                --locked --keep-going -- --cap-lints warn || true
+            fi
+            exit 1
+          fi
         fi

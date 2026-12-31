@@ -39,6 +39,37 @@ The form of a list:
 ]}
 ```
 
+## Repairs
+
+What a round settled, what failed in CI and a conflict with the target branch reach you as one list. Each entry has a name, the concrete failure, the result required, its cases and the proof that tells a real repair from a superficial one. None of that is yours to change. A second repair costs a whole round, so make the first one complete:
+
+1. **Reproduce the failure** where that is possible, with the test that will show the repair. Keep the failing run: it is an ordinary check, without `--once`.
+2. **Repair the cause**, not the example. Read the condition again when you are done, and try to break your own repair.
+3. **Try every case** the entry names, the paths next to it, and the recovery it touches: a stop in the middle, a second run, a failure of what it calls.
+4. **Look for the same mistake** in the rest of your change, and repair it there too.
+
+Answer each entry once, in one file, after the commit that holds its repair:
+
+```text
+## 7b-1. fixed in <full commit id>
+change: <the cause, and what you changed>
+failed: run checks/3: <how it failed without the repair>
+case 1: test <its name>: <what it shows>
+case 2: test <its name>: <what it shows>
+nearby: code <file>:<line>: <why the path beside it holds>
+recovery: test <its name>: <what it shows>
+elsewhere: <where you looked, and what you found>
+
+## job <name>. left: infrastructure: <the line of the log that shows it>
+```
+
+- **Evidence** is `<test, contract, code or run> <where>: <what it shows>`. A label may come several times, once for each piece. A run names its record. An entry without cases has one, its failure.
+- **`failed`, `nearby` and `recovery`** may say `none: <why>` where they don't apply. "It writes nothing" is a reason, "not needed" is none.
+- **No focused test?** Name the contract or the code that shows each case, and add `no test: <why there is none>`.
+- **Only a job** may be left: `left: infrastructure: <why>`, `left: target: <why>` for a failure that the target branch has without your change, or `left: unrepaired: <why>`. Where you repaired a part of its faults, answer `fixed in` and add `left: <which, and why>`. A settled item or a conflict is never left.
+
+An answer that misses a part is refused with the entry's name, before anybody checks it. Whether a repair is right is for the reviewer that checks it. It reads your answers beside the condition, opens the tests you name, and gets every commit since its last review.
+
 ## A red CI run
 
 A red run is repaired whole, by one push: one after your push, one at landing, and a red default branch that your step repairs. Reserve the round `<n>`, then:

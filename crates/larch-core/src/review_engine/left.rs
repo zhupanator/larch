@@ -9,6 +9,7 @@ use super::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// What the review hands on. One with nothing in it says that nothing is left.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -42,6 +43,17 @@ pub enum Cause {
     Job(String),
     /// A conflict with the target's commit.
     Conflict(Commit),
+}
+
+/// The name an answer has it by: `7b-1`, `job CI/test`, `conflict <commit>`.
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Item(id) => write!(f, "{id}"),
+            Self::Job(name) => write!(f, "job {name}"),
+            Self::Conflict(commit) => write!(f, "conflict {commit}"),
+        }
+    }
 }
 
 /// What changed between two heads of a PR.

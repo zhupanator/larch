@@ -106,6 +106,12 @@ too_many_arguments = "deny"
 too_many_lines = "deny"
 type_complexity = "deny"
 
+# On a Mac debug information lies in the object files, so each incremental build would leave
+# all of its own behind: 40 GB in a clone within an hour. A panic names file and line without
+# it. For a debugger: CARGO_PROFILE_DEV_DEBUG=2 and a CARGO_TARGET_DIR of its own.
+[profile.dev]
+debug = 0
+
 # Libraries that the policy scan and the slowest tests spend their time in.
 # The test profile inherits these. Larch's own crates stay unoptimized.
 [profile.dev.package]

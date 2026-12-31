@@ -296,7 +296,8 @@ fn is_id(word: &str) -> bool {
 
 /// The two commits or trees that a `diff` with these `words` in `directory`
 /// compares, given by whole ids or `HEAD`; none for one of the index or the
-/// files. It is of all paths or of literal ones, and with no option that reads
+/// files. It is of all paths, of literal ones or of all but
+/// those, and with no option that reads
 /// something else.
 #[track_caller]
 fn compared<'a>(directory: &Path, words: &[&'a str]) -> Option<Vec<&'a str>> {
@@ -313,7 +314,9 @@ fn compared<'a>(directory: &Path, words: &[&'a str]) -> Option<Vec<&'a str>> {
         options[..],
         ["--no-ext-diff"] | ["--no-ext-diff", "--numstat", "-z", "-M50%"]
     );
-    let literal = |path: &&str| path.starts_with(":(top,literal)");
+    let literal = |path: &&str| {
+        path.starts_with(":(top,literal)") || path.starts_with(":(top,exclude,literal)")
+    };
     if !formed
         || named.len() != 2
         || !named.iter().all(|word| *word == "HEAD" || is_id(word))

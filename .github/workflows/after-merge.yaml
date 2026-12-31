@@ -208,18 +208,23 @@ jobs:
           test -f .gitleaks.toml && test ! -L .gitleaks.toml
           # When git fails, gitleaks logs an error and still exits 0.
           scan_history() {
-            run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-color --log-opts "$1" 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+            local red=0
+            run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-color --log-opts "$1" 2>&1 | tee "$RUNNER_TEMP/gitleaks.log" || red=1
             if grep -q ' ERR ' "$RUNNER_TEMP/gitleaks.log"; then
               echo "::error::gitleaks could not read the history"
-              return 1
+              red=1
             fi
+            return "$red"
           }
+          # The second scan runs also when the first one is red.
+          red=0
           # By default git shows no diff for a merge. This shows what a merge
           # adds to the one that git makes of its two parents.
-          scan_history "--remerge-diff HEAD"
+          scan_history "--remerge-diff HEAD" || red=1
           # Git can't do that for more than two parents.
-          scan_history "--diff-merges=first-parent --min-parents=3 HEAD"
+          scan_history "--diff-merges=first-parent --min-parents=3 HEAD" || red=1
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
+          exit "$red"
 
   # Each part scans the commits of `head` that `base` doesn't have, and git works that
   # out. The base of a part is the head of the one before, so together they scan every

@@ -400,7 +400,7 @@ mod work_outside_tests {
                 ),
                 (
                     setup.brief_args(Some("q6"), "q6", "review"),
-                    "refused with --step",
+                    "exclude each other",
                 ),
                 (setup.brief_args(Some("q6"), "", "own"), "a step's role"),
                 (

@@ -2188,6 +2188,15 @@ fn refused_terminal<T>(result: &Result<T, String>) -> Option<String> {
     result.is_err().then(|| failed.line())
 }
 
+/// The line that tells a refusal. It alone says `refused`: an error that names
+/// its verb begins `<verb>: `.
+fn refusal(error: &str) -> String {
+    format!(
+        "refused {}",
+        handles::shown(&error.replace(['\r', '\n'], " "))
+    )
+}
+
 /// Print a verb's lines on stdout and exit with its code, or print
 /// `refused <why>` on stderr and exit 1.
 pub fn emit(result: Verb) -> ExitCode {
@@ -2200,10 +2209,7 @@ pub fn emit(result: Verb) -> ExitCode {
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!(
-                "refused {}",
-                handles::shown(&error.replace(['\r', '\n'], " "))
-            );
+            eprintln!("{}", refusal(&error));
             ExitCode::from(1)
         }
     }

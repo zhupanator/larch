@@ -106,7 +106,7 @@ pub fn write_block(body: &str, name: &str, content: Option<&str>) -> Result<Stri
         body.to_owned()
     };
     check_shared_description_write(body, &updated, DescriptionWriter::ImplementEpic)
-        .map_err(|reason| format!("the body write is refused: {reason}"))?;
+        .map_err(|reason| format!("the body can't be written: {reason}"))?;
     Ok(updated)
 }
 

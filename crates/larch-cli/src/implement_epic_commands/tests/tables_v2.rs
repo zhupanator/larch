@@ -184,7 +184,7 @@ mod tables_v2_tests {
             let refused = author(world, &reference, "s4").map(|outcome| outcome.lines);
             assert_eq!(
                 refused,
-                Err("waiting-add refused: an author's ref is its PR".to_owned()),
+                Err("waiting-add: an author's ref is its PR".to_owned()),
                 "{reference}"
             );
         }

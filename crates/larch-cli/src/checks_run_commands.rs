@@ -24,8 +24,8 @@ use std::{
 use clap::Args;
 use larch_adapters::{GixRepository, ProcessSinks, runtime::LarchRuntime};
 use larch_core::{
-    ChildEnvironment, ExternalProgram, ObjectId, ProcessError, ProcessErrorKind, ProcessOutput,
-    ProcessRequest, RepositoryRead as _,
+    ChildEnvironment, ExternalProgram, GitPath, ObjectId, ProcessError, ProcessErrorKind,
+    ProcessOutput, ProcessRequest, RepositoryRead as _,
     checked_run::{
         CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState,
         EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading, Stream,
@@ -38,12 +38,14 @@ use larch_core::{
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
 use crate::{
+    changed_files::accepted_base,
     child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code},
     implement_epic_commands::urgent::step_urgency,
     programs::programs,
     review_engine_commands::checks::recorded,
 };
 
+mod demanding;
 mod find;
 mod subject;
 
@@ -52,8 +54,9 @@ pub use find::{find, last_of_each};
 /// What the owners of other commands on the same records take from here.
 pub mod records {
     pub use super::{
-        RESULT_FILE, asked_place, canonical_directory, check_directory, emit, find::launches,
-        open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
+        Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
+        find::launches, open_file, redact, reserve, result_of, start_of, state_of, told,
+        write_json,
     };
 }
 
@@ -114,8 +117,14 @@ pub struct RunArguments {
     /// commit, with the same tools, in the same private directory.
     #[arg(long)]
     once: bool,
+    /// The list of demanded checks, as `checks owed` takes it. A check of another
+    /// program runs only when it is in the list and the line that its rule names
+    /// holds its words where the default branch has accepted them.
+    #[arg(long)]
+    demanded: Option<PathBuf>,
     /// The check's words: cargo test, clippy, check, build or fmt --check,
-    /// pre-commit run, agent-lint or make <target>, with their arguments.
+    /// pre-commit run, agent-lint or make <target>, with their arguments, or
+    /// those of a check in the list of `--demanded`.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     check: Vec<String>,
 }
@@ -336,7 +345,8 @@ pub fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
 /// What the arguments ask for, held against the forms and places a check may
 /// have. Nothing is written yet.
 struct Asked {
-    command: CheckCommand,
+    /// Or why larch doesn't know the check, which `--demanded` then may name.
+    command: Result<CheckCommand, String>,
     start: CheckStart,
     place: Place,
 }
@@ -378,6 +388,21 @@ impl Place {
 
     fn head(&self) -> String {
         subject::head_of(&self.repository).map_or_else(|| "-".to_owned(), |head| head.to_hex())
+    }
+
+    /// The commit up to which the default branch of `origin` accepted what
+    /// `commit` holds.
+    pub fn accepted_base(&self, commit: &ObjectId) -> Result<ObjectId, String> {
+        accepted_base(&self.repository, commit)
+            .map_err(|why| format!("what the default branch accepted can't be told: {why}"))
+    }
+
+    /// The text of `file` at `commit`, if it has one.
+    pub fn text_at(&self, commit: &ObjectId, file: &str) -> Result<Option<String>, String> {
+        self.repository
+            .blob_at_commit(commit, &GitPath::new(file))
+            .map(|bytes| bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            .map_err(|_| format!("{file} at {} can't be read", commit.to_hex()))
     }
 
     pub fn at_top(&self) -> bool {
@@ -456,14 +481,22 @@ fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
         exit: EXIT_UNSUPPORTED,
         why,
     };
-    CheckCommand::parse(&arguments.check).map_err(unsupported)?;
+    let known = CheckCommand::parse(&arguments.check);
+    if let (Err(why), None) = (&known, &arguments.demanded) {
+        return Err(unsupported(format!(
+            "{why}; one that the repository demands needs --demanded with its list"
+        )));
+    }
     let place = asked_place(
         &arguments.repo_root,
         arguments.directory.as_deref(),
         &arguments.tmpdir,
     )?;
-    let command = CheckCommand::parse_in(&arguments.check, place.at_top()).map_err(unsupported)?;
-    let start = place.plain_start(command.words().to_vec(), arguments.launch.clone());
+    let command = match known {
+        Ok(_) => Ok(CheckCommand::parse_in(&arguments.check, place.at_top()).map_err(unsupported)?),
+        Err(why) => Err(why),
+    };
+    let start = place.plain_start(arguments.check.clone(), arguments.launch.clone());
     Ok(Asked {
         command,
         start,
@@ -477,6 +510,14 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
         start,
         place,
     } = asked(arguments)?;
+    let command = match (command, &arguments.demanded) {
+        (Err(_), Some(list)) => demanding::command(&place, &arguments.check, list),
+        (command, _) => command,
+    }
+    .map_err(|why| Refusal {
+        exit: EXIT_UNSUPPORTED,
+        why,
+    })?;
     let start = place.start(start.command, start.launch);
     let (directory, lock) = reserve(&place.checks, &start)?;
     Ok(Prepared {
@@ -915,7 +956,7 @@ impl Prepared {
             stderr: sink(STDERR_FILE, &written[1])?,
         };
         let mut request = ProcessRequest::new(
-            ExternalProgram::Check(self.command.program()),
+            ExternalProgram::Check(self.command.program().clone()),
             &self.command.words()[1..],
             self.place.working_directory.clone(),
             self.timeout,

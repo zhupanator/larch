@@ -2,7 +2,7 @@
 //! diagnostics are. A line no rule knows is counted as unknown, and an unknown
 //! line makes any proof of success impossible.
 
-use super::{CheckCommand, CheckKind, Verdict};
+use super::{CheckCommand, CheckKind, UNREAD, Verdict};
 use crate::env_file::{ParseOptions, parse_single_kv_row};
 use serde::{Deserialize, Serialize};
 
@@ -293,6 +293,7 @@ impl Reader {
             (CheckKind::PreCommit, _) => self.hook_line(line, at),
             (CheckKind::AgentLint, _) => self.agent_lint_line(line),
             (CheckKind::Make, _) => self.rust_check && self.rust_check_line(line, at),
+            (CheckKind::Demanded, _) => false,
         };
         if !known {
             self.reading.unknown.get_or_insert(first);
@@ -649,8 +650,8 @@ impl Reader {
         if self.key_open {
             return false;
         }
-        // Of any other target larch knows no line, so none of them counts.
-        if self.kind == CheckKind::Make && !self.rust_check {
+        // Of any other target or program larch knows no line, so none counts.
+        if self.kind == CheckKind::Demanded || (self.kind == CheckKind::Make && !self.rust_check) {
             return true;
         }
         // The failures of a suite count at its end, which this one never came to.
@@ -668,7 +669,9 @@ impl Reader {
                 "a private key that never ends hides the rest of its output".to_owned(),
             );
         }
-        if let Some(line) = self.reading.unknown {
+        if let Some(line) = self.reading.unknown
+            && self.kind != CheckKind::Demanded
+        {
             return (
                 Verdict::Unverified,
                 format!("larch doesn't know its output from line {line} on"),
@@ -759,6 +762,7 @@ impl Reader {
                 unverified("larch knows no complete result of this make target")
             }
             CheckKind::Make => self.rust_check_verdict(proven),
+            CheckKind::Demanded => (Verdict::Unread, UNREAD.to_owned()),
         }
     }
 

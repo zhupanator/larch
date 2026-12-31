@@ -1,23 +1,38 @@
-//! The closed list of checks and the argument forms each takes.
+//! The closed list of checks and the argument forms each takes, and beside it
+//! what the repository's own instructions demand.
+
+use super::demanded::{holds, startable};
+use std::path::Path;
 
 /// A program `checks run` may start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckProgram {
     Cargo,
     PreCommit,
     AgentLint,
     Make,
+    /// Another one, for a command that the accepted instructions of the
+    /// repository hold (#10535).
+    Demanded(DemandedProgram),
 }
 
+/// The program of a demanded check. Only [`CheckCommand::demanded`] makes one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DemandedProgram(String);
+
 impl CheckProgram {
-    /// The fixed executable name.
+    /// Those whose arguments larch knows.
+    pub(super) const KNOWN: [Self; 4] = [Self::Cargo, Self::PreCommit, Self::AgentLint, Self::Make];
+
+    /// The executable's fixed name, or the demanded one's name or absolute path.
     #[must_use]
-    pub const fn executable(self) -> &'static str {
+    pub fn executable(&self) -> &str {
         match self {
             Self::Cargo => "cargo",
             Self::PreCommit => "pre-commit",
             Self::AgentLint => "agent-lint",
             Self::Make => "make",
+            Self::Demanded(DemandedProgram(program)) => program,
         }
     }
 }
@@ -33,6 +48,8 @@ pub enum CheckKind {
     PreCommit,
     AgentLint,
     Make,
+    /// A command that larch doesn't know and the repository demands.
+    Demanded,
 }
 
 /// What an option's value may be.
@@ -125,7 +142,7 @@ impl CheckKind {
             Self::CargoFmt => (FMT, &[], FMT_BINARY),
             Self::PreCommit => (HOOKS, &[], &[]),
             Self::AgentLint => (AGENT_LINT, &[], &[]),
-            Self::Make => (&[], &[], &[]),
+            Self::Make | Self::Demanded => (&[], &[], &[]),
         }
     }
 }
@@ -134,6 +151,7 @@ impl CheckKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckCommand {
     kind: CheckKind,
+    program: CheckProgram,
     words: Vec<String>,
 }
 
@@ -149,7 +167,7 @@ fn plain(value: &str, more: &str) -> bool {
         })
 }
 
-fn inside(path: &str) -> bool {
+pub(super) fn inside(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with(['-', '/', '~'])
         && !path.chars().any(char::is_control)
@@ -231,7 +249,7 @@ impl CheckCommand {
     /// Why the check isn't supported there.
     pub fn parse_in(words: &[String], at_top: bool) -> Result<Self, String> {
         let command = Self::parse(words)?;
-        if command.program() == CheckProgram::Make && !at_top {
+        if command.kind == CheckKind::Make && !at_top {
             return Err(
                 "make: it runs in the checkout's top directory alone; another one has another makefile"
                     .to_owned(),
@@ -271,6 +289,40 @@ impl CheckCommand {
         read_arguments(kind, &words[skip..]).map_err(refuse)?;
         Ok(Self {
             kind,
+            program: match kind {
+                CheckKind::PreCommit => CheckProgram::PreCommit,
+                CheckKind::AgentLint => CheckProgram::AgentLint,
+                CheckKind::Make => CheckProgram::Make,
+                _ => CheckProgram::Cargo,
+            },
+            words: words.to_vec(),
+        })
+    }
+
+    /// The check of another program, demanded by `line` of the repository's
+    /// accepted instructions, to run in `directory` of the checkout at `root`. The caller
+    /// answers for where it read the line.
+    ///
+    /// # Errors
+    /// Why larch never starts these words, or that the line doesn't hold them.
+    pub fn demanded(
+        words: &[String],
+        line: &str,
+        root: &Path,
+        directory: &str,
+    ) -> Result<Self, String> {
+        startable(words)?;
+        holds(line, words, directory)?;
+        // A path goes from the check's directory, never from larch's own.
+        let program = if words[0].contains('/') {
+            let path = root.join(directory).join(&words[0]);
+            (path.to_str().ok_or("the directory's name isn't UTF-8")?).to_owned()
+        } else {
+            words[0].clone()
+        };
+        Ok(Self {
+            kind: CheckKind::Demanded,
+            program: CheckProgram::Demanded(DemandedProgram(program)),
             words: words.to_vec(),
         })
     }
@@ -287,17 +339,8 @@ impl CheckCommand {
     }
 
     #[must_use]
-    pub const fn program(&self) -> CheckProgram {
-        match self.kind {
-            CheckKind::CargoTest
-            | CheckKind::CargoClippy
-            | CheckKind::CargoCheck
-            | CheckKind::CargoBuild
-            | CheckKind::CargoFmt => CheckProgram::Cargo,
-            CheckKind::PreCommit => CheckProgram::PreCommit,
-            CheckKind::AgentLint => CheckProgram::AgentLint,
-            CheckKind::Make => CheckProgram::Make,
-        }
+    pub const fn program(&self) -> &CheckProgram {
+        &self.program
     }
 
     /// Whether this is the make target whose whole result larch knows.

@@ -1333,6 +1333,220 @@ fn no_secret_of_the_owner_is_kept_or_shown() {
     }
 }
 
+/// A repository whose accepted instructions demand checks of other programs, all
+/// played by `script`, and the list that its owner read out of them.
+struct Demanding(Sandbox);
+
+impl Demanding {
+    const RULES: &'static str = "# Checks\nBefore each push run `pytest`, then `npm test`.\n\n    go test ./...\n\nUse `bash test.sh` on Linux, or `CI=1 npm test`, and `cd api && pytest -x`.\n`./check.sh -q` looks at the rest.\n";
+
+    fn new(script: &str) -> Self {
+        let sandbox = Sandbox::committed("");
+        let script = format!("echo \"$0 $*\" >> {}\n{script}", sandbox.path("ran").display());
+        for name in ["pytest", "npm", "go"] {
+            sandbox.program(name, &script);
+        }
+        sandbox.commit("AGENTS.md", Self::RULES);
+        git(&sandbox.path("repo"), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let demanding = Self(sandbox);
+        demanding.list(&[("AGENTS.md:2", "pytest"), ("AGENTS.md:2", "npm test"), ("AGENTS.md:4", "go test ./...")]);
+        demanding
+    }
+
+    fn list(&self, checks: &[(&str, &str)]) {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(rule, words)| serde_json::json!({"rule": rule, "words": words.split(' ').collect::<Vec<_>>()}))
+            .collect();
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks});
+        fs::write(self.0.path("step/demanded.json"), list.to_string()).expect("list");
+    }
+
+    fn words(&self, options: &[&str], check: &str) -> Vec<String> {
+        let list = self.0.path("step/demanded.json").display().to_string();
+        let mut words = self.0.command(&["--demanded", &list]);
+        words.extend(options.iter().chain(&["--"]).map(|word| (*word).to_owned()));
+        words.extend(check.split(' ').map(str::to_owned));
+        words
+    }
+
+    fn run(&self, options: &[&str], check: &str) -> (Option<i32>, String) {
+        told(&self.0.spawnable(&self.words(options, check)).output().expect("larch"))
+    }
+
+    fn owed(&self) -> (Option<i32>, String) {
+        let list = self.0.path("step/demanded.json").display().to_string();
+        self.0.other("owed", &["--demanded", &list])
+    }
+}
+
+/// #10535: the checks of Python, Node and Go repositories run once for a tree,
+/// and what larch didn't read is never told as a pass.
+#[test]
+fn a_demanded_check_of_any_program_runs_once_and_is_told_as_unread() {
+    let demanding = Demanding::new("echo '3 failed, but who knows'");
+    let sandbox = &demanding.0;
+    for (at, check) in ["pytest", "npm test", "go test ./..."].into_iter().enumerate() {
+        let (code, answer) = demanding.run(&["--once"], check);
+        assert_eq!(code, Some(80), "{answer}");
+        let first = answer.lines().next().expect("a line");
+        assert!(first.starts_with(&format!("check ended with 0, unread: {check}: ")), "{answer}");
+        assert!(first.contains("larch didn't read its output"), "{answer}");
+        assert!(answer.contains("3 failed, but who knows"), "{answer}");
+        let (code, answer) = demanding.run(&["--once"], check);
+        assert_eq!(code, Some(80), "{answer}");
+        assert!(answer.contains("not run again, the same check ended with 0 on this tree, and larch didn't read"), "{answer}");
+        assert!(!answer.contains("passed"), "{answer}");
+        assert_eq!(sandbox.ran(), at + 1, "{check}");
+    }
+    let record = sandbox.record();
+    assert_eq!((record.end, record.verdict), (CheckEnd::Exited(0), Verdict::Unread));
+    assert_eq!(record.start.head, git(&sandbox.path("repo"), &["rev-parse", "HEAD"]));
+
+    let (code, answer) = demanding.owed();
+    assert_eq!(code, Some(8), "{answer}");
+    let unread = "missing pytest: its last run ended with 0, larch didn't read its output, and nobody vouched for it";
+    assert!(answer.contains(unread), "{answer}");
+    // The word given to a launch that ran nothing is one for the run behind it.
+    let larch = sandbox.command(&[])[0].clone();
+    for check in ["1", "4", "5"] {
+        let check = sandbox.path("step/checks").join(check).display().to_string();
+        let words = [&larch, "checks", "vouch", "--check", &check, "--text", "3 passed"].map(str::to_owned);
+        assert_eq!(sandbox.spawnable(&words).output().expect("vouch").status.code(), Some(0));
+    }
+    demanding.run(&["--once"], "npm test");
+    let (code, answer) = demanding.owed();
+    assert_eq!(code, Some(7), "{answer}");
+    for check in ["pytest", "npm test", "go test ./..."] {
+        let vouched = format!("vouched {check}: it ended with 0, larch didn't read its output, and its owner says: 3 passed");
+        assert!(answer.contains(&vouched), "{answer}");
+    }
+    assert_eq!(sandbox.ran(), 3);
+    sandbox.commit("a.rs", "two");
+    assert_eq!(demanding.owed().0, Some(8), "another tree");
+    demanding.run(&["--once"], "pytest");
+    assert_eq!(sandbox.ran(), 4);
+}
+
+/// #10535: permission to call `checks run` is none to start something else.
+#[test]
+fn only_what_the_accepted_instructions_spell_out_is_started() {
+    let demanding = Demanding::new("");
+    let sandbox = &demanding.0;
+    // The change's own rules, committed and not yet accepted.
+    let own = format!("{}`npm run evil`\n", Demanding::RULES);
+    sandbox.commit("AGENTS.md", &own);
+    sandbox.commit("own.md", "`npm run evil`");
+    fs::create_dir(sandbox.path("repo/api")).expect("api");
+    let refused = |options: &[&str], check: &str, why: &str| {
+        let (code, answer) = demanding.run(options, check);
+        assert_eq!(code, Some(EXIT_UNSUPPORTED.into()), "{check}: {answer}");
+        assert!(answer.contains("unsupported, nothing was started") && answer.contains(why), "{check}: {answer}");
+    };
+    for (rule, check, why) in [
+        ("AGENTS.md:8", "npm run evil", "no such line"),
+        ("own.md:1", "npm run evil", "no such file"),
+        ("AGENTS.md:4", "pytest", "don't stand there"),
+        ("AGENTS.md:2", "pytest -p evil", "don't stand there"),
+        ("AGENTS.md:2", "npm", "don't stand there"),
+        ("AGENTS.md:2", "push run", "don't stand there"),
+        ("AGENTS.md", "pytest", "is no place"),
+        ("AGENTS.md:6", "bash test.sh", "is a shell"),
+        ("AGENTS.md:6", "env CI=1 npm test -- -x", "don't stand there"),
+        ("AGENTS.md:6", "env CI=1 bash test.sh", "is a shell"),
+        ("AGENTS.md:6", "pytest -x", "`\"directory\": \"api\"`"),
+        ("AGENTS.md:6", "cd api && pytest -x", "`directory`"),
+        ("AGENTS.md:2", "/bin/sh -c pytest", "inside the checkout"),
+        ("AGENTS.md:2", "make -C /x", "make: "),
+    ] {
+        demanding.list(&[(rule, check)]);
+        refused(&[], check, why);
+    }
+    demanding.list(&[("AGENTS.md:2", "pytest")]);
+    refused(&[], "npm test", "names no such check");
+    refused(&["--directory", "api"], "pytest", "names no such check");
+    let (code, answer) = sandbox.run(&["pytest"]);
+    assert_eq!(code, Some(2), "{answer}");
+    assert!(answer.contains("needs --demanded"), "{answer}");
+    // A local branch is no one's word but the change's own.
+    git(&sandbox.path("repo"), &["update-ref", "-d", "refs/remotes/origin/main"]);
+    refused(&[], "pytest", "default branch");
+    assert_eq!(sandbox.ran(), 0);
+    assert!(!sandbox.path("step/checks").exists());
+}
+
+/// Its failure, its time limit, a script of the checkout and a job.
+#[test]
+fn a_demanded_check_ends_like_a_known_one() {
+    let demanding = Demanding::new("exit 1");
+    let (code, answer) = demanding.run(&[], "pytest");
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.starts_with("check failed: pytest: "), "{answer}");
+    assert!(demanding.owed().1.contains("missing pytest: its last run failed"));
+    // A script of the checkout, found from there.
+    write_program(&demanding.0.path("repo/check.sh"), "#!/bin/sh\nexit 1");
+    demanding.list(&[("AGENTS.md:7", "./check.sh -q")]);
+    let (code, answer) = demanding.run(&[], "./check.sh -q");
+    assert_eq!(code, Some(1), "{answer}");
+    // With its variable and in its directory, as the rule has them.
+    demanding.0.program("npm", "exit $CI");
+    demanding.list(&[("AGENTS.md:6", "env CI=3 npm test"), ("AGENTS.md:6", "env CI=1 npm test")]);
+    assert_eq!(demanding.run(&[], "env CI=3 npm test").0, Some(2));
+    assert_eq!(demanding.run(&[], "env CI=1 npm test").0, Some(1));
+    let entry = serde_json::json!({"rule": "AGENTS.md:6", "directory": "api", "words": ["pytest", "-x"]});
+    let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [entry]});
+    fs::write(demanding.0.path("step/demanded.json"), list.to_string()).expect("list");
+    fs::create_dir(demanding.0.path("repo/api")).expect("api");
+    demanding.0.program("pytest", "pwd; exit 4");
+    let (code, answer) = demanding.run(&["--directory", "api"], "pytest -x");
+    assert_eq!(code, Some(4), "{answer}");
+    assert!(answer.contains(&demanding.0.path("repo/api").display().to_string()), "{answer}");
+
+    let demanding = Demanding::new("sleep 300");
+    let (code, answer) = demanding.run(&["--timeout-s", "1"], "pytest");
+    assert_eq!(code, Some(83), "{answer}");
+    let (code, answer) = demanding.owed();
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("missing pytest: its last run timed out"), "{answer}");
+    assert_eq!(demanding.run(&["--once", "--timeout-s", "1"], "pytest").0, Some(83), "it counts for nothing");
+
+    // A slow one is a job of the same command.
+    let demanding = Demanding::new("echo fine");
+    let sandbox = &demanding.0;
+    let list = sandbox.path("step/demanded.json").display().to_string();
+    sandbox.start_job(&["--once", "--demanded", &list, "--timeout-s", "7200", "--", "pytest"]);
+    let ended = sandbox.bgjob("wait", &["--max-wait-s", "20", "--poll-interval-s", "0.1"].map(str::to_owned));
+    assert!(ended.contains("BGJOB_RC=80\n"), "{ended}");
+    assert_eq!(sandbox.record().verdict, Verdict::Unread);
+    assert!(sandbox.record().held, "it counts for the tree");
+}
+
+/// #10535: "there is nothing to read" holds only where that is so.
+#[test]
+fn a_repository_without_instructions_may_say_so() {
+    let sandbox = Sandbox::committed("");
+    let repo = sandbox.path("repo");
+    let list = sandbox.path("step/demanded.json").display().to_string();
+    fs::write(&list, r#"{"read": [], "checks": []}"#).expect("list");
+    let owed = || sandbox.other("owed", &["--demanded", &list]);
+    let (code, answer) = owed();
+    assert_eq!(code, Some(0), "{answer}");
+    assert!(answer.contains("by no instructions, since it has none: no local check"), "{answer}");
+    for name in ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"] {
+        sandbox.commit(name, "Run `pytest`.");
+        let (code, answer) = owed();
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(answer.contains(&format!("{name} is at the top")), "{answer}");
+        // The change can't take them away for itself.
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        fs::remove_file(repo.join(name)).expect(name);
+        git(&repo, &["commit", "-qam", "none"]);
+        assert_eq!(owed().0, Some(1), "{name}");
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(owed().0, Some(0), "{name}");
+    }
+}
+
 /// The calls of `## Checks` in the brief of protocol 3's owner, filled in.
 struct Brief {
     calls: Vec<Vec<String>>,

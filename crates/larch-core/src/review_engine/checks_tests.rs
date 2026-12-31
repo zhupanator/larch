@@ -190,6 +190,12 @@ mod standing_tests {
         );
         let (text, exit) = told("npm test", &[]);
         assert_eq!(exit, EXIT_MISSING);
+        assert!(
+            text.contains("no run of it on this tree is on record"),
+            "{text}"
+        );
+        let (text, exit) = told("bash test.sh", &[]);
+        assert_eq!(exit, EXIT_MISSING);
         assert!(text.contains("larch can't run it"), "{text}");
         let other = Some(subject(TREE, "", "older"));
         let other = done(ended("cargo test a", other, Verdict::Passed));
@@ -238,7 +244,11 @@ mod standing_tests {
         );
         for (list, why) in [
             (r#"{"checks": []}"#, "read"),
-            (r#"{"read": [], "checks": []}"#, "names no file"),
+            (
+                r#"{"read": [], "checks": [{"rule": "a:1", "words": ["make"]}]}"#,
+                "names no file",
+            ),
+            (r#"{"read": [" "], "checks": []}"#, "names no file"),
             (
                 r#"{"read": ["a"], "checks": [{"rule": " ", "words": ["make"]}]}"#,
                 "names no rule",

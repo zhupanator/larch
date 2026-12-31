@@ -3,15 +3,15 @@
 //! doesn't know. Neither runs a check.
 
 use crate::checks_run_commands::records::{
-    RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches, open_file,
-    redact, reserve, result_of, start_of, state_of, told, write_json,
+    Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches,
+    open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
 };
 use clap::Args;
 use larch_core::{
-    RepositoryRead as _, Revision,
+    ObjectId, RepositoryRead as _, Revision,
     checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
     redact_secrets,
-    review_engine::checks::{Demanded, Launch, may_be_vouched, owed as answer},
+    review_engine::checks::{Demanded, INSTRUCTIONS, Launch, may_be_vouched, owed as answer},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -102,10 +102,7 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
     let tree = place
         .tree_of(&commit)
         .ok_or_else(|| format!("the tree of {} can't be read", arguments.head))?;
-    let text = fs::read_to_string(&arguments.demanded)
-        .map_err(|error| format!("{}: {error}", arguments.demanded.display()))?;
-    let demanded =
-        Demanded::parse(&text).map_err(|why| format!("{}: {why}", arguments.demanded.display()))?;
+    let demanded = demanded_at(&place, &commit, &arguments.demanded)?;
     let subjects: Vec<Result<Subject, String>> = (demanded.checks.iter())
         .map(|demand| place.subject_on(&commit, Path::new(&demand.directory), &demand.words))
         .collect();
@@ -118,6 +115,49 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
         shown.push('\n');
     }
     Ok((redact_secrets(&shown).text().to_owned(), exit))
+}
+
+/// The list in `file`, as it is written.
+pub fn list_in(file: &Path) -> Result<Demanded, String> {
+    fs::read_to_string(file)
+        .map_err(|error| error.to_string())
+        .and_then(|text| Demanded::parse(&text))
+        .map_err(|why| format!("{}: {why}", file.display()))
+}
+
+/// Refuse words that a record may not hold: every agent of the step reads it.
+pub fn recordable(words: &[String]) -> Result<(), String> {
+    let line = words.join(" ");
+    if line.lines().count() != 1 || without_secret(&line)? != line {
+        return Err("the check's words hold a secret or more than one line".to_owned());
+    }
+    Ok(())
+}
+
+/// The list in `file` of what the repository demands for `commit`. Every reader of
+/// such a list for a gate takes it from here.
+///
+/// # Errors
+/// What is wrong with it. One that read no instructions is refused where `commit`
+/// or its accepted base has some: a change can't take them away for itself.
+pub fn demanded_at(place: &Place, commit: &ObjectId, file: &Path) -> Result<Demanded, String> {
+    let demanded = list_in(file)?;
+    if demanded.read.is_empty() {
+        // Without a default branch only the commit itself can tell.
+        let base = place.accepted_base(commit).ok();
+        for commit in [Some(commit), base.as_ref()].into_iter().flatten() {
+            for name in INSTRUCTIONS {
+                if place.text_at(commit, name)?.is_some() {
+                    return Err(format!(
+                        "{}: `read` names no file, and {name} is at the top of {}: read it, and name it there",
+                        file.display(),
+                        commit.to_hex()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(demanded)
 }
 
 /// `line` with every kind of secret redacted.
@@ -189,11 +229,7 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         return Err("--repo-root and --tmpdir are missing".to_owned());
     };
     let words = &arguments.words;
-    // Every agent of the step reads the words.
-    let line = words.join(" ");
-    if line.lines().count() != 1 || without_secret(&line)? != line {
-        return Err("the check's words hold a secret or more than one line".to_owned());
-    }
+    recordable(words)?;
     let place = asked_place(repo_root, arguments.directory.as_deref(), tmpdir)?;
     if CheckCommand::parse_in(words, place.at_top()).is_ok() {
         return Err("`checks run` supports this check: run it there".to_owned());

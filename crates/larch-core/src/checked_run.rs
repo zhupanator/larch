@@ -7,12 +7,14 @@
 
 mod answer;
 mod command;
+mod demanded;
 mod reading;
 #[cfg(test)]
 mod tests;
 
 pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, several};
-pub use command::{CheckCommand, CheckKind, CheckProgram};
+pub use command::{CheckCommand, CheckKind, CheckProgram, DemandedProgram};
+pub use demanded::{rule_place, startable};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
 pub(crate) use answer::{NAME_CHARS, WHY_CHARS};
@@ -84,6 +86,8 @@ pub enum Verdict {
     NothingRan,
     /// Exit 0 with output that is not the kind's known complete output.
     Unverified,
+    /// Exit 0 of a check whose output larch doesn't read at all, whatever it says.
+    Unread,
     /// Exit 0 with output that contradicts it, or itself.
     Contradictory,
     /// Exit 0 with a log or a redacted view that is not whole.
@@ -105,6 +109,7 @@ impl Verdict {
             Self::Failed
             | Self::NothingRan
             | Self::Unverified
+            | Self::Unread
             | Self::Contradictory
             | Self::Incomplete
             | Self::NotStarted
@@ -125,6 +130,7 @@ impl Verdict {
             Self::Failed => "failed",
             Self::NothingRan => "ran nothing",
             Self::Unverified => "unverified",
+            Self::Unread => "ended with 0, unread",
             Self::Contradictory => "contradictory",
             Self::Incomplete => "incompletely recorded",
             Self::NotStarted => "not started",
@@ -135,6 +141,9 @@ impl Verdict {
         }
     }
 }
+
+/// What is told of [`Verdict::Unread`] wherever it is shown.
+pub(crate) const UNREAD: &str = "larch didn't read its output";
 
 /// The version of [`CheckStart`] and [`CheckRecord`].
 pub const CHECK_SCHEMA_VERSION: u32 = 1;

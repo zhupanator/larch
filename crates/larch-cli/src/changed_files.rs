@@ -247,6 +247,22 @@ pub fn default_merge_base(
         .map_err(|_| ChangedFilesError::NoMergeBase(name))
 }
 
+/// The last commit of `commit`'s history that the default branch of `origin`
+/// accepted. A local branch is no word of anybody but its author.
+///
+/// # Errors
+/// Returns why it can't be established.
+pub fn accepted_base(
+    repository: &GixRepository,
+    commit: &ObjectId,
+) -> Result<ObjectId, ChangedFilesError> {
+    let (name, _) = resolve_base(repository, None)?;
+    if name == LOCAL_MAIN {
+        return Err(ChangedFilesError::DefaultBranchUnknown);
+    }
+    default_merge_base(repository, commit)
+}
+
 fn commit_tree(
     repository: &GixRepository,
     commit: &ObjectId,

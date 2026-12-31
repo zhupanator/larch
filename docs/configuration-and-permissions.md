@@ -104,8 +104,12 @@ The step owners and fixers of `/implement-epic` run their local checks through
 `scripts/larch.sh`. It starts `cargo`, `pre-commit`, `agent-lint` and `make`
 itself, so an entry or a denial for those programs does not apply to a check it
 runs. The arguments it takes are a closed list and no setting widens it: it
-refuses shell strings, other programs, configuration overrides and `make`
-flags or assignments. A check it refuses needs the permission it always needed.
+refuses shell strings, configuration overrides and `make` flags or assignments.
+Another program, such as `pytest`, `npm` or `go`, it starts only with
+`--demanded`, for a command that the repository's instructions spell out on the
+default branch. An entry or a denial for that program doesn't apply to it
+either. [What stays possible](security/artifacts-redaction-and-publication.md#checks-of-other-programs)
+says how far that goes. A check it refuses needs the permission it always needed.
 See [Local checks through larch](implement-epic.md#local-checks-through-larch).
 
 ## `claude -p` permission propagation

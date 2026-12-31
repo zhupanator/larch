@@ -34,6 +34,8 @@ use std::{collections::BTreeSet, fmt::Write as _};
 pub const WITHHELD: &str = "words withheld";
 /// The plan's What of such a step.
 pub const WHAT: &str = "withheld: not everyone who reads this epic can read the step's project";
+/// What the issue of an anomaly says in place of its words.
+pub const ANOMALY: &str = "Not everyone who reads this repository can read each project of the run. The words are in the run's own `anomalies.md`.";
 /// The characters of an id.
 const ID: usize = 16;
 /// What larch acts on in a step's free words, so it stays readable in a mark.

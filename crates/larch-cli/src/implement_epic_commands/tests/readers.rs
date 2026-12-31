@@ -5,17 +5,25 @@
 mod readers_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        Run, StartRunArgs,
+        ImplementEpicCommand, Run, StartRunArgs,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::{checkpoint, start_run},
+        steps,
     };
+    use clap::Parser;
     use larch_core::implement_epic::{
         forge::ForgeKind,
         landed::{How, Landed, Landing, Paths, Sure, Target},
-        table::{StateTable, Step, StepKind, WaitingKind, WaitingRow},
+        table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of},
         withheld_words::marks_in,
     };
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
+
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     /// Every free text of the private step and of the session has this word.
@@ -493,6 +501,56 @@ mod readers_tests {
             let kept = Landed::parse(&away.read("landed")).expect("landed");
             assert_eq!(kept.targets, landed.targets, "{said:?}");
             assert_eq!(kept.landings[0].branch, "hush-next");
+        }
+    }
+
+    /// A filed anomaly has its words only where the readers of its repository
+    /// can read each project of the run. The run's own file always has them.
+    #[test]
+    fn a_filed_anomaly_is_told_to_who_can_read_the_run() {
+        for (kind, lib) in KINDS
+            .into_iter()
+            .flat_map(|kind| [Some(true), Some(false), None].map(|lib| (kind, lib)))
+        {
+            let world = world(kind, 3, lib);
+            let run = first(&world);
+            let bugs = format!("{}-bugs", names(kind).lib);
+            world.forge.add_project(&bugs);
+            set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", &bugs);
+            let file = |what: &str| {
+                let dir = run.dir.display().to_string();
+                let words = [
+                    "implement-epic",
+                    "anomaly",
+                    "--run",
+                    &dir,
+                    "--what",
+                    what,
+                    "--where",
+                    "hush place",
+                    "--instead",
+                    "hush way",
+                ];
+                let line = Line::try_parse_from(words).expect("parses");
+                let ImplementEpicCommand::Anomaly(args) = line.verb else {
+                    panic!("no anomaly");
+                };
+                let told = lines(steps::anomaly(&args)).remove(0);
+                told.rsplit_once(' ').expect("issue").1.to_owned()
+            };
+            let one = file("hush one");
+            assert_eq!(file("hush one"), one, "the same one is filed once");
+            assert_ne!(file("hush two"), one);
+            let filed = world.forge.state().issues[&one].clone();
+            let issue = format!("{}\n{}", filed.title, filed.body);
+            // A group's epic names no project whose readers could be told.
+            let told = lib == Some(true) && project_of(names(kind).epic).is_some();
+            assert_eq!(issue.contains(PRIVATE), told, "{issue}");
+            assert_eq!(issue.contains("words withheld"), !told, "{issue}");
+            let kept = run.read("anomalies.md");
+            for words in ["hush one", "hush two", "hush place", "hush way"] {
+                assert!(kept.contains(words), "{kept}");
+            }
         }
     }
 }

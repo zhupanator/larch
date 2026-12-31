@@ -7,7 +7,7 @@ use super::Run;
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::{ForgeKind, RunForge},
-    table::{WaitingKind, is_issue_ref, project_of},
+    table::{Step, WaitingKind, is_issue_ref, project_of},
     withheld_words::{self, Hidden, Marks},
 };
 use std::{
@@ -144,6 +144,38 @@ pub(super) fn named(run: &Run) -> Result<DurableState, String> {
         landed: super::landed::of_run(run)?,
         ..DurableState::default()
     })
+}
+
+/// The mark that stands for `words` of `run` in an issue of the project
+/// `repo`, unless all its readers can read each project that the run names.
+/// What names no project can't be told, so it isn't one that they can.
+///
+/// # Errors
+/// Names a record or a key that can't be read.
+pub(super) async fn mark_outside(
+    run: &Run,
+    forge: &dyn RunForge,
+    repo: &str,
+    words: &str,
+) -> Result<Option<String>, String> {
+    let state = named(run)?;
+    let mut readers = Readers::new(forge, format!("{repo}#0"));
+    let mut others = vec![run.epic()];
+    others.extend(run.found()?.into_iter().map(|row| row.issue));
+    for row in run.moved()? {
+        others.push(row.issue);
+        others.extend(row.to);
+    }
+    let own = |step: &Step| step.mr.is_empty() && step.issue.is_none();
+    let told = others.iter().all(|it| project_of(it).is_some())
+        && !state.table.steps.iter().any(own)
+        && readers.closed(&others).await.is_empty()
+        && !readers.hidden(&state).await.any();
+    if told {
+        return Ok(None);
+    }
+    let all = Hidden::of([("", Some(false))], BTreeSet::new());
+    Ok(Some(marks(run, &all)?.words(words)))
 }
 
 /// The projects of `references`.

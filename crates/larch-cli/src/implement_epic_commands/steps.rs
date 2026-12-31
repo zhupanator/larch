@@ -39,7 +39,7 @@ use larch_core::implement_epic::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
         project_of, reference_parts, reference_step, render_list,
     },
-    timeline, unreviewed, utc_now, waiting, watch,
+    timeline, unreviewed, utc_now, waiting, watch, withheld_words,
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
@@ -2597,8 +2597,12 @@ pub fn anomaly(args: &AnomalyArgs) -> Verb {
         return Ok(Outcome::ok(vec![format!("anomaly A{number} -")]));
     };
     with_forge(&run.epic(), async |forge, _| {
-        let title = format!("/implement-epic: {}", one_line(what));
-        let body = format!("What: {what}\nWhere: {place}\nInstead: {instead}\n");
+        let mut title = format!("/implement-epic: {}", one_line(what));
+        let mut body = format!("What: {what}\nWhere: {place}\nInstead: {instead}\n");
+        if let Some(mark) = super::readers::mark_outside(&run, forge, &repo, &body).await? {
+            title = format!("/implement-epic: an anomaly {mark}");
+            body = format!("{mark}\n\n{}\n", withheld_words::ANOMALY);
+        }
         // An earlier call may have filed it, whose answer was lost.
         let there = match forge.find_open_issue(&repo, &title).await {
             Ok(Some(issue)) => (forge.read_issue(&issue).await)

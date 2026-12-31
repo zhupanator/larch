@@ -1481,7 +1481,7 @@ found --run <run> --kind bug|work|person --step <found in | -> --project <projec
   - a workaround.
 
   Log each one in `anomalies.md` as `A<n>.`, saying what, where and what was done instead. Its last line is `Filed as: <issue>`, or `Filed as: -` with the reason (a trade-off is told, not filed).
-- **Where skill bugs go**: to the repo named by the `SKILL_BUGS_REPO` setting. Unset (the default), they are logged only, as `Filed as: -`, and named in the session's hand-back. Filing them in the public larch tracker by default would publish a user's repos, PRs and failure output with no person reading them first.
+- **Where skill bugs go**: to the repo named by the `SKILL_BUGS_REPO` setting. Unset (the default), they are logged only, as `Filed as: -`, and named in the session's hand-back. Filing them in the public larch tracker by default would publish a user's repos, PRs and failure output with no person reading them first. The issue has the words only when all readers of that repo can read the epic and each project that the run names, by the same test as [a step not everyone can read](#a-step-not-everyone-can-read); a step or an epic that names no project can't be told. Otherwise its title and body are a mark and a fixed sentence, and the run's `anomalies.md` has the words.
 - **Under `/run-and-debug`** the debugger files and repairs them, whatever `SKILL_BUGS_REPO` says: see [Bugs of larch under /run-and-debug](#bugs-of-larch-under-run-and-debug).
 
 #### Bugs of larch under /run-and-debug

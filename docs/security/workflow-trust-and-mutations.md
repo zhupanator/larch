@@ -1460,18 +1460,37 @@ operator-supplied test-seam trust inputs.
 Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
 On macOS the fixed root `/tmp` is a link to `private/tmp` beside it. That one
-link is followed, and only for the fixed root. A temporary root that is skipped
-is named. An entry of a temporary root is looked through at every depth, and one
-with more than 10,000 entries stays. There, an entry of another user, one with a git
-repository or a symbolic link in it, one in which a process works, and one with
-a registered background job stay whatever their age, and are named.
-The sweep collects session directories named by live environment state and
-current pointers before it considers deletion, then re-reads that pointer
-authority under the activity lease immediately before recursive removal; those
-live directories remain protected regardless of age. An unreadable current
-pointer or unavailable lease makes age-based cleanup fail closed. Retention is
-not a lock for an unknown or unreferenced stale session. Stale private session
-state can be deleted permanently when it passes those gates.
+link is followed, and only for the fixed root.
+
+One place decides whether an entry may go (`Cleaning::stays` in
+`crates/larch-cli/src/cleanup_commands.rs`). It is asked before an entry is taken
+up, and again as the last thing before the removal: under the activity lease, so
+that no session can publish a pointer, and with the registry of jobs locked, so
+that no job can start. Where processes work is read anew each time.
+
+What goes: an entry of the user's with nothing newer than the retention in it,
+which in a temporary root also needs a name of larch's; and at any age and by any
+name the directory of a session setup whose owner is proven gone. These stay, and
+are named with the reason:
+
+- a directory that a session's pointer or the environment names, or that has such
+  a one in it, also behind a link;
+- one in which a process works, or when that can't be told;
+- one with a registered background job;
+- a session setup that isn't finished and whose owner isn't proven gone;
+- one that can't be read, or has a symbolic link in it;
+- a lock (`*.lock`): one that is held isn't written to, so its age tells nothing;
+- in a temporary root, and for an abandoned setup in any, one with a git
+  repository in it, bare or not, or with more than 10,000 entries. There it is
+  looked through at every depth, elsewhere five levels deep.
+
+Entries of other users stay too. Only their number is told, since anybody can
+write a name into `/tmp`. A pointer that can't be read, or an unavailable lease,
+keeps everything. Retention is no lock for a stale session that nothing names.
+What goes is deleted for good. Of each root, stderr names the first 20 entries
+that went and the first 20 that stayed, then how many more there are, and a root
+that is skipped or vanishes meanwhile. A cleanup started at a session's start
+writes that into its log (`scripts/cleanup-sessionstart.md`).
 
 `/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
 `larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no

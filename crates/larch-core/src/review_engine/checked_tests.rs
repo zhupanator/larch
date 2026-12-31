@@ -4,7 +4,7 @@ mod review_engine_checked_tests {
         call::{CallId, Duty},
         checked::{Checked, form, read_answer},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        conversation::{Began, Conversation, End, Launch, Launched, RunsOn},
+        conversation::{Began, Conversation, End, Launch, Launched, RunsOn, Terms},
         evidence::Texts,
         figures::{Checks, figures},
         left::Cause,
@@ -20,7 +20,11 @@ mod review_engine_checked_tests {
     };
     use crate::{
         VendorProgram,
-        implement_epic::{rounds::IdComment, sorting::Decision},
+        implement_epic::{
+            cost::prices::{Billing, Rate},
+            rounds::IdComment,
+            sorting::Decision,
+        },
     };
     use std::slice::from_ref;
 
@@ -180,10 +184,24 @@ new: 1";
                 effort: None,
             },
             account: "own".to_owned(),
+            billing: Billing::Metered,
         };
         conversation.plan(&checked.call, &on).expect("planned");
-        conversation.start(&checked.call).expect("started");
-        (conversation.end(&checked.call, End::Answered, None, None)).expect("ended");
+        let terms = Terms {
+            session: "s-1",
+            run: "run-1",
+            at: "2026-01-01T00:00:00Z",
+            rate: Rate {
+                input: 1,
+                output: 1,
+                cache_read: 1,
+                write_5m: 1,
+                write_1h: 1,
+                long: None,
+            },
+        };
+        conversation.start(&checked.call, terms).expect("started");
+        (conversation.end(&checked.call, End::Answered, None)).expect("ended");
         let conversation = conversation_comments(&conversation).expect("a conversation");
         let comments = [body, conversation.concat()].map(|body| IdComment {
             id: "1".to_owned(),
@@ -333,6 +351,7 @@ new: 1";
                     effort: None,
                 },
                 account: "a".to_owned(),
+                billing: Billing::Metered,
             },
             resume: resume.then(|| "s1".to_owned()),
             began,

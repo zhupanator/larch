@@ -85,14 +85,16 @@ pub struct Position {
     /// What refutes the claimed failure, or a higher severity (contract 10):
     /// several where one item holds several failures.
     pub refutations: Vec<Refutation>,
-    /// In exchange 2, what the other's refutations leave open: one for each that
+    /// In exchange 2, what the others' refutations leave open: one for each that
     /// it answers.
-    pub against: Vec<Evidence>,
+    pub against: Vec<Answer>,
     /// In exchange 2, the evidence that changed this negotiator's mind.
     pub changed: Option<Evidence>,
     /// Whether each claim that is to be filed, and was marked as perhaps the
     /// same, is this defect.
     pub same: Vec<Same>,
+    /// The defect of an earlier round of an epic's review that this one is.
+    pub known: Option<ItemId>,
 }
 
 /// Evidence that refutes: its `shows` is the failure it refutes.
@@ -100,8 +102,33 @@ pub struct Position {
 #[serde(deny_unknown_fields)]
 pub struct Refutation {
     pub evidence: Evidence,
+    /// It refutes only how grave the defect is said to be.
+    pub grade: bool,
     /// The negotiator's judgment: why that rules the failure out.
     pub judgment: String,
+}
+
+impl Refutation {
+    /// How an answer names it: `test a.rs::cut`, and `grade test a.rs::cut` where
+    /// it refutes only the grade. Its judgment may be worded in any way.
+    #[must_use]
+    pub fn named(&self) -> String {
+        let grade = if self.grade { "grade " } else { "" };
+        format!(
+            "{grade}{} {}",
+            self.evidence.kind.word(),
+            self.evidence.reference
+        )
+    }
+}
+
+/// Evidence of the case that a refutation leaves open.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    /// The refutation it answers, as [`Refutation::named`] has it.
+    pub to: String,
+    pub evidence: Evidence,
 }
 
 /// Whether a claim marked as perhaps the same is one defect with the item.
@@ -249,12 +276,20 @@ impl Position {
                 ));
             }
         }
-        if self.against.iter().any(|it| it.kind == EvidenceKind::Run) {
+        if self
+            .against
+            .iter()
+            .any(|it| it.evidence.kind == EvidenceKind::Run)
+        {
             return Err(format!(
                 "{what}: a run answers no refutation; `against` takes a test, a contract's text or code"
             ));
         }
-        for one in self.against.iter().chain(&self.changed) {
+        for one in &self.against {
+            filled(&what, "answered refutation", &one.to)?;
+        }
+        let against = self.against.iter().map(|it| &it.evidence);
+        for one in against.chain(&self.changed) {
             check_evidence(&what, std::slice::from_ref(one), true)?;
         }
         check_evidence(&what, &self.evidence, self.refutations.is_empty())
@@ -263,7 +298,7 @@ impl Position {
 
 impl Record for Positions {
     const KIND: &'static str = "review-positions";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = PositionsId;
 
     fn id(&self) -> PositionsId {

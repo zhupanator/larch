@@ -4,7 +4,7 @@
 //! review all read an item from here.
 
 use super::{
-    position::{Refutation, Same, View, Wording},
+    position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
@@ -22,7 +22,61 @@ pub struct Settlement {
     pub claims: RecordRef,
     /// The [`super::position::Positions`] it was made of.
     pub positions: Vec<RecordRef>,
+    /// The lead's [`Choices`], where no repair had two supporters.
+    pub choices: Option<RecordRef>,
     pub items: Vec<Item>,
+}
+
+/// What the lead decided where no repair had two supporters (contract 18). It
+/// is no exchange: everyone's last position is given.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choices {
+    pub place: Place,
+    pub claims: RecordRef,
+    /// All positions of the discussion.
+    pub positions: Vec<RecordRef>,
+    pub by: Party,
+    pub items: Vec<Chose>,
+}
+
+/// The lead's choice for one item.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chose {
+    pub item: ItemId,
+    pub chosen: Chosen,
+}
+
+impl Record for Choices {
+    const KIND: &'static str = "review-choices";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
+        if !self.claims.is_of::<super::claims::Inventory>(&self.place)
+            || !self.positions.iter().all(own)
+        {
+            return Err("the choices name a record of another round".to_owned());
+        }
+        distinct("a chosen item", self.items.iter().map(|it| &it.item))?;
+        self.items.iter().try_for_each(|one| {
+            let what = format!("item {}", one.item);
+            match &one.chosen {
+                Chosen::Supported { .. } => {
+                    Err(format!("{what}: nobody chooses a repair that two support"))
+                }
+                Chosen::ByDriver { .. } => Ok(()),
+                Chosen::Written { repair } => filled(&what, "repair", repair),
+                Chosen::Infeasible { why } => filled(&what, "reason", why),
+            }
+        })
+    }
 }
 
 /// One settled item.
@@ -42,6 +96,9 @@ pub struct Item {
     pub beside: Vec<Same>,
     /// Set when the negotiators ended apart.
     pub disagreement: Option<Disagreement>,
+    /// The defect of an earlier round that two negotiators take it for. It is
+    /// that one come back, and no new defect.
+    pub known: Option<ItemId>,
 }
 
 /// What becomes of an item.
@@ -95,9 +152,45 @@ pub enum Chosen {
     ByDriver { candidate: usize },
     /// None was adequate: the driver wrote this one.
     Written { repair: String },
+    /// None was adequate, and none is possible: the defect stays open.
+    Infeasible { why: String },
 }
 
 impl Choice {
+    /// The candidate that two negotiators or more want.
+    pub(super) fn wanted(candidates: &[Candidate]) -> Option<usize> {
+        let most = (candidates.iter().map(|it| it.supported_by.len())).max()?;
+        let first = || {
+            candidates
+                .iter()
+                .position(|it| it.supported_by.len() == most)
+        };
+        (most >= 2).then(first).flatten()
+    }
+
+    /// Whether `chosen` is one that these candidates leave.
+    pub(super) fn leaves(candidates: &[Candidate], chosen: &Chosen) -> bool {
+        let wanted = Self::wanted(candidates);
+        match chosen {
+            Chosen::Supported { candidate } => wanted == Some(*candidate),
+            Chosen::ByDriver { candidate } => wanted.is_none() && *candidate < candidates.len(),
+            // Each candidate is one that somebody calls adequate.
+            Chosen::Written { .. } | Chosen::Infeasible { .. } => candidates.is_empty(),
+        }
+    }
+
+    /// The text of the chosen repair, `None` where none is possible.
+    #[must_use]
+    pub fn repair(&self) -> Option<&str> {
+        match &self.chosen {
+            Chosen::Supported { candidate } | Chosen::ByDriver { candidate } => {
+                self.candidates.get(*candidate).map(|it| it.repair.as_str())
+            }
+            Chosen::Written { repair } => Some(repair),
+            Chosen::Infeasible { .. } => None,
+        }
+    }
+
     fn check(&self, what: &str) -> Result<(), String> {
         let all = &self.candidates;
         distinct(
@@ -110,24 +203,20 @@ impl Choice {
                 &format!("a negotiator for a repair of {what}"),
                 one.supported_by.iter().chain(&one.adequate_to),
             )?;
+            if one.supported_by.is_empty() && one.adequate_to.is_empty() {
+                return Err(format!("{what}: a repair is adequate to nobody"));
+            }
         }
         distinct(
             &format!("a supporter among the repairs of {what}"),
             all.iter().flat_map(|it| &it.supported_by),
         )?;
-        let wanted = |it: &Candidate| it.supported_by.len() >= 2;
-        let adequate = |it: &Candidate| !it.supported_by.is_empty() || !it.adequate_to.is_empty();
-        let holds = match &self.chosen {
-            Chosen::Supported { candidate } => all.get(*candidate).is_some_and(wanted),
-            Chosen::ByDriver { candidate } => {
-                !all.iter().any(wanted) && all.get(*candidate).is_some_and(adequate)
-            }
-            Chosen::Written { repair } => {
-                filled(what, "driver's repair", repair)?;
-                !all.iter().any(adequate)
-            }
-        };
-        if holds {
+        match &self.chosen {
+            Chosen::Written { repair } => filled(what, "driver's repair", repair)?,
+            Chosen::Infeasible { why } => filled(what, "reason without a repair", why)?,
+            Chosen::Supported { .. } | Chosen::ByDriver { .. } => {}
+        }
+        if Self::leaves(all, &self.chosen) {
             Ok(())
         } else {
             Err(format!("{what}: its repair wasn't chosen as it says"))
@@ -156,8 +245,8 @@ pub struct Stand {
     pub evidence: Vec<Evidence>,
     /// What it refuted in either exchange, with its judgment.
     pub refutations: Vec<Refutation>,
-    /// What it holds against the other's refutations.
-    pub against: Vec<Evidence>,
+    /// What it holds against the others' refutations.
+    pub against: Vec<Answer>,
     /// What changed its mind.
     pub changed: Option<Evidence>,
     /// Whether it takes each claim beside the item for the same defect.
@@ -205,7 +294,7 @@ impl Item {
 
 impl Record for Settlement {
     const KIND: &'static str = "review-settlement";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -219,6 +308,9 @@ impl Record for Settlement {
         let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
         if !self.positions.iter().all(own) {
             return Err("the settlement names a position of another round".to_owned());
+        }
+        if (self.choices.as_ref()).is_some_and(|it| !it.is_of::<Choices>(&self.place)) {
+            return Err("the settlement names another round's choices".to_owned());
         }
         if self.positions.is_empty() && !self.items.is_empty() {
             return Err("items are settled without a position".to_owned());

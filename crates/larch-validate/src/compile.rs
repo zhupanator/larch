@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::checks::{COMPILER_STATE_MIB, old_compiler_state};
-use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::push::Parts;
 use crate::queue::{lock, try_lock};
@@ -16,9 +15,10 @@ use crate::run::tell;
 use crate::sets::{Tests, left_out};
 use crate::suite::failed_tests;
 
-/// How long the part may take, and how long in a clone without any state of the compiler:
-/// stopped at the first, that one would never have it.
-const LIMIT_S: u64 = 120;
+/// How long all of it may take, and how long in a clone without any state of the compiler:
+/// stopped at the first, that one would never have it. CI ends about then, and what comes
+/// after it is of no use.
+const LIMIT_S: u64 = 200;
 const FIRST_LIMIT_S: u64 = 300;
 /// How long the tests may take that run because there is time.
 const MORE_S: u64 = 20;
@@ -54,8 +54,6 @@ pub struct Plan {
     own: BTreeSet<String>,
     /// What the test programs get, or nothing if there is room for Clippy alone.
     with: Option<Vec<String>>,
-    /// What the look at the Mac has found.
-    pub seen: String,
     _place: File,
 }
 
@@ -68,28 +66,16 @@ impl Plan {
 /// larch, for its own rules. The code has been judged already, so a failure is no fault.
 pub fn larch<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
     let of = BTreeSet::from(["larch-cli".to_owned()]);
-    let step = cargo(
-        parts.root,
-        "larch-build",
-        &["build", "--bin", "larch"],
-        &of,
-        &[],
-    );
-    // The dependencies can be missing yet. What is done by then stays for the next push.
-    let end = Instant::now() + Duration::from_secs(FIRST_LIMIT_S);
-    parts.run(&step, end, |_, _| false);
+    let step = cargo(parts, "larch-build", &["build", "--bin", "larch"], &of, &[]);
+    // What is done by the end stays for the next push.
+    parts.run(&step, parts.end, |_, _| false);
 }
 
-/// Look what there is to do, and if the Mac has room for it. This is before the other parts
-/// begin, since they keep the processors busy too.
-pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String> {
-    let changed = Git::new(host, root).changed()?;
-    let affected = affected(&changed, &packages(root)?);
-    if affected.is_empty() {
-        return Err("no crate has changed".to_owned());
-    }
+/// What there is to do for the files that have changed in `tree`, with this room.
+pub fn plan(tree: &Path, changed: &[String], room: Room) -> Result<Plan, String> {
+    let affected = affected(changed, &packages(tree)?);
     let marks = left_out(Tests::Mac)?;
-    let (place, load, threads) = room(host, root, state)?;
+    let Room { place, threads, .. } = room;
     let with = threads.map(|threads| {
         let mut with = vec!["--", "--test-threads", threads];
         for mark in marks {
@@ -104,40 +90,40 @@ pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String>
         }
         with.into_iter().map(ToOwned::to_owned).collect()
     });
-    let alone = if with.is_none() { ", Clippy alone" } else { "" };
     Ok(Plan {
         affected,
-        own: own_filters(&changed),
+        own: own_filters(changed),
         with,
-        seen: format!("load {load}{alone}"),
         _place: place,
     })
 }
 
-/// Everything wrong with the code, each told once with its output.
+/// What is wrong with the code. Clippy and the tests go beside each other, and after a fault
+/// nothing more begins: the repair waits for all that CI names.
 pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     parts: &Parts<'_, H, W>,
     plan: &Plan,
 ) -> Vec<String> {
-    let root = parts.root;
     std::thread::scope(|scope| {
         let clippy = scope.spawn(|| {
             let command = ["clippy", "--keep-going", "--all-targets"];
-            let step = cargo(root, "clippy", &command, &plan.affected, &[]);
-            let ended = parts.run(&step, end_of(root, CLIPPY_BUILD), is_lint);
+            let step = cargo(parts, "clippy", &command, &plan.affected, &[]);
+            let ended = parts.run(&step, parts.end, is_lint);
             if ended.passed {
-                has_built(root, CLIPPY_BUILD);
+                has_built(parts.clone, CLIPPY_BUILD);
             }
-            ended.faults
+            parts.told(ended.faults)
         });
         let mut faults = Vec::new();
         if let Some(with) = &plan.with {
-            let end = end_of(root, TEST_BUILD);
-            let passed = build(parts, &plan.affected, end, &mut faults);
-            if !passed.is_empty() {
-                has_built(root, TEST_BUILD);
+            let command = unit_tests(parts.root, &plan.affected);
+            let step = cargo(parts, "test-build", &command, &plan.affected, &["--no-run"]);
+            let built = parts.run(&step, parts.end, is_compile_fault);
+            faults.extend(parts.told(built.faults));
+            if built.passed {
+                has_built(parts.clone, TEST_BUILD);
                 let with: Vec<&str> = with.iter().map(String::as_str).collect();
-                test(parts, &passed, &plan.own, &with, end, &mut faults);
+                test(parts, plan, &with, &mut faults);
             }
         } else {
             tell("the tests are left out: the Mac has room for Clippy alone. CI runs them");
@@ -152,7 +138,7 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
 /// in the `target/debug` of the developer, and there the oldest of larch's own programs and
 /// libraries too, which are most of it. Nobody else removes them.
 pub fn tidy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
-    let root = parts.root;
+    let root = parts.clone;
     let state = |build| {
         (
             "incremental",
@@ -212,18 +198,11 @@ fn old_programs(root: &Path, mebibytes: u64) -> Step {
     Step::new("old-programs", root, &argv)
 }
 
-/// When what builds in this folder has to end.
-fn end_of(root: &Path, folder: &str) -> Instant {
-    let limit_s = if root.join(folder).join("built").exists() {
-        LIMIT_S
-    } else {
-        let what = folder.rsplit('/').next().unwrap_or(folder);
-        tell(&format!(
-            "the first build for {what} in this clone takes minutes, {FIRST_LIMIT_S} s at most"
-        ));
-        FIRST_LIMIT_S
-    };
-    Instant::now() + Duration::from_secs(limit_s)
+/// How long all of it may take in this clone.
+pub fn limit(clone: &Path) -> Duration {
+    let has_built = |folder: &&str| clone.join(folder).join("built").exists();
+    let is_first = ![CLIPPY_BUILD, TEST_BUILD].iter().all(has_built);
+    Duration::from_secs(if is_first { FIRST_LIMIT_S } else { LIMIT_S })
 }
 
 fn has_built(root: &Path, folder: &str) {
@@ -232,11 +211,17 @@ fn has_built(root: &Path, folder: &str) {
 }
 
 /// The call of Cargo for these packages.
-fn cargo(root: &Path, name: &str, command: &[&str], of: &BTreeSet<String>, more: &[&str]) -> Step {
+fn cargo<H, W>(
+    parts: &Parts<'_, H, W>,
+    name: &str,
+    command: &[&str],
+    of: &BTreeSet<String>,
+    more: &[&str],
+) -> Step {
     let mut words = [&["cargo"], command, &["--locked"]].concat();
     words.extend(of.iter().flat_map(|one| ["--package", one]));
     words.extend(more);
-    Step::new(name, root, &words).with_env(&settings(root, name))
+    Step::new(name, parts.root, &words).with_env(&settings(parts.clone, name))
 }
 
 /// `cargo test` for the unit tests, which programs can have too. Cargo refuses `--lib` if
@@ -254,72 +239,32 @@ fn unit_tests(root: &Path, of: &BTreeSet<String>) -> Vec<&'static str> {
     command
 }
 
-/// Build the unit tests. The packages that it built.
-fn build<H: Host, W: Fn() -> bool>(
-    parts: &Parts<'_, H, W>,
-    affected: &BTreeSet<String>,
-    end: Instant,
-    faults: &mut Vec<String>,
-) -> BTreeSet<String> {
-    let attempt = |name: &str, of: &BTreeSet<String>| {
-        let command = unit_tests(parts.root, of);
-        let step = cargo(parts.root, name, &command, of, &["--no-run"]);
-        parts.run(&step, end, is_compile_fault)
-    };
-    let whole = attempt("test-build", affected);
-    if whole.passed {
-        return affected.clone();
-    }
-    let found = whole.faults.join("");
-    faults.extend(whole.faults);
-    if found.is_empty() || affected.len() == 1 {
-        return BTreeSet::new();
-    }
-    // The tests of the others run all the same. The last first, since larch-cli takes the
-    // longest.
-    let mut built = BTreeSet::new();
-    for one in affected.iter().rev() {
-        let name = format!("test-build-of-{one}");
-        let one = BTreeSet::from([one.clone()]);
-        let alone = attempt(&name, &one);
-        if alone.passed {
-            built.extend(one);
-        }
-        // Most are told already.
-        let is_new = |fault: &String| {
-            fault
-                .lines()
-                .any(|line| is_place(line) && !found.contains(line))
-        };
-        faults.extend(alone.faults.into_iter().filter(is_new));
-    }
-    built
-}
-
 /// Run the tests of the changed files, and then others while there is time.
 fn test<H: Host, W: Fn() -> bool>(
     parts: &Parts<'_, H, W>,
-    of: &BTreeSet<String>,
-    own: &BTreeSet<String>,
+    plan: &Plan,
     with: &[&str],
-    end: Instant,
     faults: &mut Vec<String>,
 ) {
-    let own: Vec<&str> = own.iter().map(String::as_str).collect();
+    let of = &plan.affected;
+    let own: Vec<&str> = plan.own.iter().map(String::as_str).collect();
     let command = unit_tests(parts.root, of);
-    let step = |name, more: &[&str]| cargo(parts.root, name, &command, of, &[with, more].concat());
-    if !own.is_empty() {
+    let step = |name, more: &[&str]| cargo(parts, name, &command, of, &[with, more].concat());
+    if !own.is_empty() && !parts.has_fault() {
         let step = step("tests-of-the-change", &own);
-        faults.extend(parts.run(&step, end, is_test_fault).faults);
+        faults.extend(parts.told(parts.run(&step, parts.end, is_test_fault).faults));
+    }
+    if parts.has_fault() {
+        return;
     }
     let others: Vec<&str> = own
         .iter()
         .chain([&LONG])
         .flat_map(|one| ["--skip", one])
         .collect();
-    let end = end.min(Instant::now() + Duration::from_secs(MORE_S));
+    let end = parts.end.min(Instant::now() + Duration::from_secs(MORE_S));
     let step = step("more-tests", &others);
-    faults.extend(parts.run(&step, end, is_test_fault).faults);
+    faults.extend(parts.told(parts.run(&step, end, is_test_fault).faults));
 }
 
 /// What Cargo and the compiler say when it isn't the code that made them fail.
@@ -365,9 +310,9 @@ fn is_test_fault(code: Option<i32>, log: &str) -> bool {
 const CLIPPY_BUILD: &str = "target/push/clippy";
 pub const TEST_BUILD: &str = "target/push/test";
 
-fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
+fn settings(clone: &Path, name: &str) -> Vec<(String, String)> {
     let is_clippy = name == "clippy";
-    let build = root.join(if is_clippy { CLIPPY_BUILD } else { TEST_BUILD });
+    let build = clone.join(if is_clippy { CLIPPY_BUILD } else { TEST_BUILD });
     [
         ("CARGO_INCREMENTAL", "1".to_owned()),
         ("CARGO_PROFILE_DEV_DEBUG", "0".to_owned()),
@@ -381,6 +326,13 @@ fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .into()
+}
+
+const WORKSPACE: [&str; 3] = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
+
+/// Whether a change of this file asks for a build.
+pub fn is_code(path: &str) -> bool {
+    path.starts_with("crates/") || WORKSPACE.contains(&path)
 }
 
 /// The packages that have a changed file, and larch-cli if it is built on one of them. A
@@ -398,11 +350,10 @@ fn affected(changed: &[String], packages: &[(String, Vec<String>)]) -> BTreeSet<
         .collect();
     let of_cli = packages.iter().find(|(name, _)| name == CLI);
     let below = of_cli.is_some_and(|(_, below)| below.iter().any(|name| affected.contains(name)));
-    let workspace = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
     if below
         || changed
             .iter()
-            .any(|path| workspace.contains(&path.as_str()))
+            .any(|path| WORKSPACE.contains(&path.as_str()))
     {
         affected.insert(CLI.to_owned());
     }
@@ -426,10 +377,29 @@ fn own_filters(changed: &[String]) -> BTreeSet<String> {
     changed.iter().filter_map(module).collect()
 }
 
-/// A place among the runs of all clones, until the file is closed, and how many test
-/// threads there is room for. Who looks at the Mac holds a lock, so that no two take the
+/// A place among the runs of all clones, until the file is closed, the load, and how many
+/// test threads there is room for.
+pub struct Room {
+    place: File,
+    load: u64,
+    threads: Threads,
+}
+
+impl Room {
+    /// What the look at the Mac has found.
+    pub fn seen(&self) -> String {
+        let alone = if self.threads.is_none() {
+            ", Clippy alone"
+        } else {
+            ""
+        };
+        format!("load {}{alone}", self.load)
+    }
+}
+
+/// Look whether the Mac has room. Who looks at the Mac holds a lock, so that no two take the
 /// same room.
-fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u64, Threads), String> {
+pub fn room(host: &impl Host, root: &Path, state: &Path) -> Result<Room, String> {
     let places = state.join("push");
     fs::create_dir_all(&places).map_err(|error| error.to_string())?;
     let _looks = lock(&places.join("look"))?;
@@ -457,7 +427,11 @@ fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u64, Threa
     let threads = free.threads(new)?;
     mine.set_modified(SystemTime::now())
         .map_err(|error| error.to_string())?;
-    Ok((mine, free.load, threads))
+    Ok(Room {
+        place: mine,
+        load: free.load,
+        threads,
+    })
 }
 
 /// How many threads the tests get, or none if there is room for Clippy alone.

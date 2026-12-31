@@ -17,6 +17,7 @@ use super::cost::{
 use super::records::CostRow;
 use super::sorting::measure::{self, Measured};
 use super::table::StepState;
+use crate::review_engine::costs;
 use std::collections::BTreeSet;
 
 /// The table's columns, in order.
@@ -262,7 +263,7 @@ pub(super) fn ratio(num: u128, den: u128, decimals: u32) -> String {
     )
 }
 
-pub(super) fn dollars(amount: u128) -> String {
+pub(crate) fn dollars(amount: u128) -> String {
     ratio(amount, DOLLAR, 2)
 }
 
@@ -544,7 +545,30 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
     )];
     lines.extend(fenced(&table));
     lines.extend(finding_lines(inputs, &steps));
+    lines.extend(reviewer_lines(inputs));
     lines
+}
+
+/// What each reviewer's calls came to under protocol 3 (#9551): a line, then the
+/// figures in a code fence. None without such a call.
+fn reviewer_lines(inputs: &Inputs) -> Vec<String> {
+    let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+    let table = costs::table(rows);
+    if table.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![
+        "The reviewers' calls, each launch once (a retry: a second attempt; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
+            .to_owned(),
+    ];
+    lines.extend(fenced(&table));
+    lines
+}
+
+/// Whether `item` is no step's: a work outside steps, or a review of the whole
+/// epic under protocol 3.
+fn is_apart(item: &str) -> bool {
+    super::work::is_key(item) || costs::is_apart(item)
 }
 
 /// What each reviewer's new findings came to over the steps shown: a line,
@@ -656,14 +680,14 @@ fn lacks_some(inputs: &Inputs) -> bool {
 }
 
 /// A row for each work outside steps a session charged (#9184), its item
-/// `@<qref>` and kind `work`, after the steps: no step's, and in no mean,
+/// `@<qref>` and kind `work`, and for each review of the whole epic, after the steps: no step's, and in no mean,
 /// median or shared row.
 fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
     let items: BTreeSet<&str> = inputs
         .sessions
         .iter()
         .flat_map(|session| &session.rows)
-        .filter(|row| !is_loop(row) && super::work::is_key(&row.item))
+        .filter(|row| !is_loop(row) && is_apart(&row.item))
         .map(|row| row.item.as_str())
         .collect();
     for item in items {
@@ -684,7 +708,12 @@ fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
             state: StepState::Doing,
             issue: None,
             prs: Vec::new(),
-            kind: "work".to_owned(),
+            kind: if super::work::is_key(item) {
+                "work"
+            } else {
+                "review"
+            }
+            .to_owned(),
             lines: None,
             counts: [None; 5],
         };
@@ -762,7 +791,7 @@ fn shared_rows(
             continue;
         } else if is_session(row) {
             0
-        } else if super::work::is_key(&row.item) {
+        } else if is_apart(&row.item) {
             continue;
         } else if row.item == "-" || !names.contains(row.item.as_str()) {
             2

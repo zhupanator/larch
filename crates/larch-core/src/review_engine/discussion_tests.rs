@@ -4,11 +4,11 @@ mod review_engine_discussion_tests {
         asking::LABELS,
         call::{CallId, Duty},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        discussion::{Discussion, Given, Seat, Sources, Table},
-        position::{Positions, StandsFor, Wording},
+        discussion::{Discussion, Earlier, Given, Seat, Sources, Table},
+        position::{Positions, Refutation, StandsFor, Wording},
         record::{RecordRef, write},
         repairs::Due,
-        settled::{Item, Settled, Settlement},
+        settled::{Choice, Chosen, Item, Settled, Settlement},
         subject::{
             Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, ItemId, Party,
             Place, Revision, Severity, Unit,
@@ -19,6 +19,8 @@ mod review_engine_discussion_tests {
 
     const ASTRA: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
+    const GRAND: &str = "epic-generic";
+    const PEER: &str = "epic-peer";
     const TEST: &str = "refuted: test tests/a.rs::cut: the loss\njudgment: it cuts at every byte";
 
     fn place() -> Place {
@@ -138,6 +140,66 @@ mod review_engine_discussion_tests {
                 inventory,
                 given: Vec::new(),
             }
+        }
+
+        /// One kept claim of an epic's review, with a finder's repair.
+        fn grand() -> Self {
+            Self::grand_of(1)
+        }
+
+        fn grand_of(count: u32) -> Self {
+            let numbers: Vec<[u32; 1]> = (1..=count).map(|number| [number]).collect();
+            let groups: Vec<_> = numbers.iter().map(|it| (it.as_slice(), KEEP)).collect();
+            let mut inventory = sorted(&groups, &[]);
+            let place = Place {
+                unit: Unit::Epic { cycle: 1 },
+                ..place()
+            };
+            for call in &mut inventory.answered {
+                call.place = place.clone();
+            }
+            if let Sorting::Ended { calls, .. } = &mut inventory.sorting {
+                calls[0].place = place.clone();
+            }
+            for claim in &mut inventory.claims {
+                claim.from[0].place = place.clone();
+                claim.texts =
+                    vec!["it is lost\nAssumption: none\nRepair: write it\n  first".to_owned()];
+            }
+            inventory.place = place;
+            let claims = RecordRef::of(&inventory, &write(&inventory).expect("inventory"));
+            let seat = |role: &str| Seat {
+                role: party(role),
+                stand_in: None,
+            };
+            let others = vec![seat(GRAND), seat(PEER)];
+            Self {
+                discussion: Discussion::new(claims, party("driver"), others).expect("discussion"),
+                inventory,
+                given: Vec::new(),
+            }
+        }
+
+        /// Everyone's answers in `exchange`, the driver's first.
+        fn all_say(&mut self, exchange: u8, says: [&str; 3]) {
+            for (role, says) in ["driver", GRAND, PEER].into_iter().zip(says) {
+                self.say(role, exchange, says);
+            }
+        }
+
+        /// The settlement with the driver's `verdict` on its one item.
+        fn chosen(&self, verdict: &str) -> Result<Settlement, String> {
+            let table = self.table();
+            let request = table.choice_request()?.ok_or("nothing is left")?;
+            let binding = request.text.lines().next().expect("binding");
+            let answer = format!(
+                "<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n## {verdict}\nIMPLEMENT-EPIC-ANSWER>>>"
+            );
+            let choices = (table.take_choices(&request, &answer)).map_err(|it| it.to_string())?;
+            let record = RecordRef::of(&choices, &write(&choices)?);
+            let settled = table.with_choices(record, &choices)?.settle()?;
+            write(&settled)?;
+            Ok(settled)
         }
 
         fn kept(count: u32) -> Self {
@@ -470,7 +532,7 @@ mod review_engine_discussion_tests {
         let late_code = TEST.replace("test tests", "code src");
         let first = format!("## {ONE}. no defect\n{TEST}\n");
         let plain = simple(ONE, "no defect");
-        let against = "against: code src/a.rs:9: the cut inside a character is not tried\n";
+        let against = "against: code src/a.rs:9: the cut inside a character is not tried\nanswers: test tests/a.rs::cut\n";
         let cases = [
             (&first, &first, "", None),
             (&first, &first, against, Some(Blocking)),
@@ -522,7 +584,7 @@ mod review_engine_discussion_tests {
             "{first}{}\n",
             TEST.replace("test tests/a.rs::cut", "contract docs/a.md:7")
         );
-        let other = "against: code src/b.rs:4: the text is of another format\n";
+        let other = "against: code src/b.rs:4: the text is of another format\nanswers: contract docs/a.md:7\n";
         let both = format!("{against}{other}");
         for (answer, end) in [(against, None), (both.as_str(), Some(Blocking))] {
             let mut talk = Talk::kept(1);
@@ -555,7 +617,9 @@ mod review_engine_discussion_tests {
         talk.say("owner", 1, &first);
         let holds = repair(ONE, "blocking", "refuse it");
         talk.say(ASTRA, 1, &holds);
-        let run = format!("{holds}against: run build.log: it may still happen\n");
+        let run = format!(
+            "{holds}against: run build.log: it may still happen\nanswers: test tests/a.rs::cut\n"
+        );
         talk.refused(ASTRA, 2, &run, "a run answers no refutation");
     }
 
@@ -639,7 +703,7 @@ mod review_engine_discussion_tests {
         for (answer, end) in [
             ("", None),
             (
-                "against: code src/a.rs:9: it misses a case\n",
+                "against: code src/a.rs:9: it misses a case\nanswers: test tests/a.rs::cut\n",
                 Some(Blocking),
             ),
         ] {
@@ -715,7 +779,7 @@ mod review_engine_discussion_tests {
                 "needs a `judgment:`",
             ),
             (
-                simple(ONE, "no defect") + "against: code a: b\n",
+                simple(ONE, "no defect") + "against: code a: b\nanswers: test c\n",
                 "takes no",
             ),
             (simple(ONE, "no defect") + "claims: B005\n", "takes no"),
@@ -1057,5 +1121,441 @@ mod review_engine_discussion_tests {
         };
         let gone = sources.condition(condition).expect_err("no such proposal");
         assert!(gone.contains("claim B001 has no text 1"), "{gone}");
+    }
+
+    const DEFECT: &str = "C1-R1-B001";
+
+    fn wants(severity: &str, repairs: &str) -> String {
+        repair(DEFECT, severity, "refuse it") + repairs
+    }
+
+    fn choice(settled: &Settlement) -> &Choice {
+        match &settled.items[0].outcome {
+            Settled::Repair {
+                choice: Some(choice),
+                ..
+            } => choice,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Acceptance 2 of #9565: the repair that two want is chosen, and the third
+    /// view stays on record.
+    #[test]
+    fn two_supporters_choose_the_repair() {
+        let mut talk = Talk::grand();
+        assert!(talk.asked(PEER, 1).contains("- `adequate: <"));
+        assert!(!Talk::kept(1).asked(ASTRA, 1).contains("adequate: <"));
+        let large = wants(
+            "blocking",
+            "repair: rewrite the store\nadequate: as B001.1\n",
+        );
+        let small = wants("blocking", "repair: as B001.1\n");
+        talk.all_say(1, [&large, &small, &small]);
+        assert_eq!(talk.table().owed(&party("driver"), 2), Ok(Vec::new()));
+        assert_eq!(talk.table().choice_request(), Ok(None));
+        let settled = talk.settle();
+        let choice = choice(&settled);
+        assert_eq!(choice.repair(), Some("write it\n  first"));
+        assert_eq!(choice.chosen, Chosen::Supported { candidate: 1 });
+        assert_eq!(choice.candidates[0].supported_by, [party("driver")]);
+        assert_eq!(choice.candidates[1].adequate_to, [party("driver")]);
+
+        let mut child = Talk::kept(1);
+        let named = repair(ONE, "blocking", "refuse it") + "repair: rewrite it\n";
+        child.refused("owner", 1, &named, "takes no `repair:` line");
+    }
+
+    /// Acceptance 1 of #9565: two of one model dismiss nothing by their number.
+    #[test]
+    fn two_against_one_need_evidence() {
+        let plain = simple(DEFECT, "no defect");
+        let tested = format!("## {DEFECT}. no defect\n{TEST}\n");
+        for (against, end) in [(&plain, Some(Critical)), (&tested, None)] {
+            let mut talk = Talk::grand();
+            let grave = wants("critical", "repair: write it first\n");
+            for exchange in [1, 2] {
+                talk.all_say(exchange, [against, &grave, against]);
+            }
+            let settled = if end.is_some() {
+                assert!(talk.table().settle().is_err(), "one supporter");
+                talk.chosen(&format!("{DEFECT}. as 1")).expect("chosen")
+            } else {
+                talk.settle()
+            };
+            assert_eq!(severity(&settled.items[0].outcome), end);
+        }
+    }
+
+    /// What anybody brought first can be answered, whoever brings it again, and
+    /// each piece takes an answer of its own.
+    #[test]
+    fn evidence_is_answered_once_for_all_who_bring_it() {
+        let plain = simple(DEFECT, "no defect");
+        let tested = format!("## {DEFECT}. no defect\n{TEST}\n");
+        let contract = TEST.replace("test tests/a.rs::cut", "contract docs/a.md:7");
+        let ruled = format!("## {DEFECT}. no defect\n{contract}\n");
+        let both = format!("{tested}{contract}\n");
+        let one =
+            "against: code src/b.rs:3: a shorter one gets through\nanswers: test tests/a.rs::cut\n";
+        let two = format!(
+            "{one}against: code src/b.rs:4: the text is of another format\nanswers: contract docs/a.md:7\n"
+        );
+        for (peer, answer, end) in [
+            // The peer repeats what the driver brought and Astra answered.
+            ([&plain, &tested], one, Some(Critical)),
+            ([&plain, &plain], one, Some(Critical)),
+            // Two brought one piece each.
+            ([&ruled, &ruled], one, None),
+            ([&ruled, &ruled], two.as_str(), Some(Critical)),
+            // The answered one isn't what decides, though the driver repeats it.
+            ([&both, &both], one, None),
+            // What nobody had seen can't be answered.
+            ([&plain, &ruled], one, None),
+        ] {
+            let mut talk = Talk::grand();
+            let grave = wants("critical", "repair: write it first\n");
+            talk.all_say(1, [&tested, &grave, peer[0]]);
+            talk.all_say(2, [&tested, &format!("{grave}{answer}"), peer[1]]);
+            let asks = |it: &Settlement| severity(&it.items[0].outcome);
+            let settled = talk.chosen(&format!("{DEFECT}. as 1"));
+            let settled = settled.unwrap_or_else(|_| talk.settle());
+            assert_eq!(asks(&settled), end, "{peer:?} {answer}");
+            let apart = settled.items[0].disagreement.as_ref().expect("on record");
+            let test = |it: &Refutation| it.evidence.kind == EvidenceKind::Test;
+            assert!(!apart.refuted_by.iter().any(test), "it was answered");
+        }
+        let mut talk = Talk::grand();
+        let grave = wants("critical", "repair: write it first\n");
+        talk.all_say(1, [&tested, &grave, &plain]);
+        for (answer, why) in [
+            (two.as_str(), "an `answers:` line names no evidence"),
+            (
+                "against: code src/b.rs:3: a shorter one\n",
+                "needs an `answers:` line",
+            ),
+            (
+                "answers: test tests/a.rs::cut\n",
+                "no `against:` line before it",
+            ),
+        ] {
+            talk.refused(GRAND, 2, &format!("{grave}{answer}"), why);
+        }
+
+        // The retry reads the fault alone, and nothing that the answer says.
+        let table = talk.table();
+        let request = &table.requests(&party(GRAND), 2).expect("asked")[0];
+        let binding = request.text.lines().next().expect("binding");
+        let faulty = format!(
+            "<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{grave}against: code a: b\nanswers: a secret\nIMPLEMENT-EPIC-ANSWER>>>"
+        );
+        let told = table.take(request, (&party(GRAND), None), &faulty);
+        let told = told.expect_err("faulty").correction();
+        assert!(told.contains("names no evidence") && !told.contains("secret"));
+        drop(table);
+
+        // On a joined item each piece is answered apart too.
+        for (answer, end) in [(one, None), (two.as_str(), Some(Blocking))] {
+            let mut talk = Talk::grand_of(2);
+            let other = DEFECT.replace("B001", "B002");
+            let joined = repair(&format!("{DEFECT} + {other}"), "blocking", "both");
+            let of_both = |says: &str| says.to_owned() + &says.replace(DEFECT, &other);
+            talk.say(
+                "driver",
+                1,
+                &format!("{joined}joined: one cause\nrepair: way a\n"),
+            );
+            talk.say(GRAND, 1, &of_both(&tested));
+            talk.say(PEER, 1, &of_both(&ruled));
+            let holds = wants("blocking", "repair: way a\n");
+            talk.say("driver", 2, &format!("{holds}{answer}"));
+            talk.say(GRAND, 2, &tested);
+            talk.say(PEER, 2, &ruled);
+            let settled = talk.chosen(&format!("{DEFECT}. as 1"));
+            let settled = settled.unwrap_or_else(|_| talk.settle());
+            assert_eq!(severity(&settled.items[0].outcome), end);
+        }
+    }
+
+    /// Two proofs of a defect's age lower no grade.
+    #[test]
+    fn proofs_of_age_say_nothing_of_the_grade() {
+        let old = |name: &str| {
+            format!(
+                "{}refuted: test tests/a.rs::{name}: it came with this change\njudgment: the base has it\n",
+                simple(DEFECT, "older blocking")
+            )
+        };
+        let grave = wants("critical", "repair: way a\n");
+        let mut talk = Talk::grand();
+        for exchange in [1, 2] {
+            talk.all_say(exchange, [&old("one"), &grave, &old("two")]);
+        }
+        let filed = |severity| Settled::File {
+            severity: Some(severity),
+        };
+        assert_eq!(talk.settle().items[0].outcome, filed(Critical));
+
+        // What refutes the grade says so, and lowers it for whoever brings it.
+        let mild =
+            "refuted grade: contract docs/a.md:9: a backup is kept\njudgment: nothing is lost\n";
+        for says in [
+            [old("one") + mild, old("two")],
+            [old("one"), old("two") + mild],
+        ] {
+            let mut talk = Talk::grand();
+            for exchange in [1, 2] {
+                talk.all_say(exchange, [&says[0], &grave, &says[1]]);
+            }
+            assert_eq!(talk.settle().items[0].outcome, filed(Blocking));
+        }
+        // Also where all call it older.
+        let mut talk = Talk::grand();
+        let older = simple(DEFECT, "older critical");
+        for exchange in [1, 2] {
+            talk.all_say(exchange, [&old("one"), &older, &old("two")]);
+        }
+        assert_eq!(talk.settle().items[0].outcome, filed(Critical));
+        // An answer about the grade leaves the proof of age as it was.
+        let mut talk = Talk::grand();
+        let says = old("one") + mild;
+        talk.all_say(1, [&says, &grave, &says]);
+        let answer =
+            "against: code src/b.rs:3: there is no backup\nanswers: grade contract docs/a.md:9\n";
+        talk.all_say(2, [&says, &format!("{grave}{answer}"), &says]);
+        assert_eq!(talk.settle().items[0].outcome, filed(Critical));
+        // Nor where one test was brought for both.
+        let both = old("one")
+            + "refuted grade: test tests/a.rs::one: a backup is kept\njudgment: nothing is lost\n";
+        for (named, end) in [
+            ("grade test tests/a.rs::one", filed(Critical)),
+            ("test tests/a.rs::one", filed(Blocking)),
+        ] {
+            let mut talk = Talk::grand();
+            talk.all_say(1, [&both, &simple(DEFECT, "older critical"), &both]);
+            let answer =
+                format!("against: code src/b.rs:3: there is no backup\nanswers: {named}\n");
+            let holds = simple(DEFECT, "older critical") + &answer;
+            talk.all_say(2, [&both, &holds, &both]);
+            assert_eq!(talk.settle().items[0].outcome, end, "{named}");
+        }
+        // Who calls it older and minor has to refute the harm too.
+        let minor = old("one").replace("older blocking", "older minor");
+        let (harmless, not_needed) = (minor.clone() + mild, Settled::NotNeeded { severity: None });
+        for holds in [&grave, &simple(DEFECT, "older critical")] {
+            for (says, end) in [(&minor, filed(Critical)), (&harmless, not_needed.clone())] {
+                let mut talk = Talk::grand();
+                for exchange in [1, 2] {
+                    talk.all_say(exchange, [says, holds, says]);
+                }
+                assert_eq!(talk.settle().items[0].outcome, end, "{holds} {says}");
+            }
+        }
+        let mut talk = Talk::grand();
+        let only = simple(DEFECT, "older blocking") + mild;
+        for exchange in [1, 2] {
+            talk.all_say(exchange, [&only, &grave, &only]);
+        }
+        let settled = talk.chosen(&format!("{DEFECT}. as 1")).expect("a repair");
+        assert_eq!(severity(&settled.items[0].outcome), Some(Blocking));
+    }
+
+    /// What a repair must achieve is settled before the way, by contract 18.
+    #[test]
+    fn a_repair_is_chosen_for_all_that_it_must_achieve() {
+        let of = |required: &str, name: &str| {
+            repair(DEFECT, "blocking", required) + &format!("repair: way {name}\n")
+        };
+        let (cut, sum) = (of("refuse a cut file", "a"), of("check the sum too", "b"));
+        let mut talk = Talk::grand();
+        talk.all_say(1, [&cut, &sum, &cut]);
+        assert_eq!(talk.disputed(), 1, "two want way a, for a part alone");
+        // Now each knew both demands, so their word on the way counts.
+        talk.all_say(2, [&cut, &sum, &cut]);
+        let settled = talk.settle();
+        assert_eq!(choice(&settled).repair(), Some("way a"));
+        assert!(talk.required(&settled.items[0]).contains("check the sum"));
+
+        // The order of the cases demands nothing new.
+        let cases =
+            |of: &str, name: &str| cut.replace("case: a cut file", of).replace("way a", name);
+        let (order, turned) = ("case: one\ncase: two", "case: two\ncase: one");
+        let mut talk = Talk::grand();
+        let first = [
+            cases(order, "way a"),
+            cases(order, "way b"),
+            cases(order, "way c"),
+        ];
+        talk.all_say(1, [&first[0], &first[1], &first[2]]);
+        talk.all_say(2, [&first[0], &first[0], &cases(turned, "way c")]);
+        assert_eq!(choice(&talk.settle()).repair(), Some("way a"));
+
+        // A failure is the case to cover where none is named.
+        let bare = cut.replace("case: a cut file\n", "");
+        let mut talk = Talk::grand();
+        talk.all_say(1, [&bare, &bare.replace("a loss", "a bad sum"), &bare]);
+        assert_eq!(talk.disputed(), 1);
+
+        // What one demands last was judged by nobody else.
+        let late = of("restore the store", "c");
+        let named = |all: [&str; 3]| {
+            let mut talk = Talk::grand();
+            talk.all_say(1, [&cut, &sum, &cut]);
+            talk.all_say(2, all);
+            assert!(talk.table().settle().is_err());
+            talk
+        };
+        let talk = named([&cut, &late, &cut]);
+        let settled = talk.chosen(&format!("{DEFECT}. as 1")).expect("chosen");
+        assert_eq!(choice(&settled).repair(), Some("way c"));
+        assert_eq!(choice(&settled).candidates.len(), 1);
+        let without = repair(DEFECT, "blocking", "restore the store");
+        let talk = named([&cut, &without, &cut]);
+        let settled = talk.chosen(&format!("{DEFECT}. written\nrepair: way d"));
+        assert_eq!(choice(&settled.expect("written")).repair(), Some("way d"));
+    }
+
+    #[test]
+    fn a_reference_to_no_repair_is_refused() {
+        let mut talk = Talk::grand();
+        for bad in [
+            "as 0",
+            "as 2.",
+            "as 2, plus a test",
+            "as B001.1 (the finder's)",
+            "as B9",
+            "as b001.1",
+            "as 2\n  since it is small",
+        ] {
+            for label in ["repair", "adequate"] {
+                let says = wants("blocking", &format!("{label}: {bad}\n"));
+                talk.refused(PEER, 1, &says, "no repair shown");
+            }
+        }
+        let none = wants("blocking", "");
+        for exchange in [1, 2] {
+            talk.all_say(exchange, [&none; 3]);
+        }
+        let refused = talk.chosen(&format!("{DEFECT}. written\nrepair: as B001.1"));
+        assert!(
+            refused
+                .expect_err("a reference")
+                .contains("write the repair out")
+        );
+    }
+
+    /// Acceptance 8 of #9565.
+    #[test]
+    fn the_driver_chooses_among_three_repairs_with_one_supporter_each() {
+        let mut talk = Talk::grand();
+        let of = |severity: &str, name: &str| wants(severity, &format!("repair: way {name}\n"));
+        let all = [
+            of("critical", "a"),
+            of("blocking", "b"),
+            of("critical", "c"),
+        ];
+        let says = [all[0].as_str(), all[1].as_str(), all[2].as_str()];
+        talk.all_say(1, says);
+        let second = talk.asked("driver", 2);
+        assert!(
+            second.contains("Repair 2, wanted by epic-generic, adequate to nobody:\n\n> way b")
+        );
+        talk.refused(
+            PEER,
+            2,
+            &wants("critical", "repair: as 4\n"),
+            "no repair shown",
+        );
+        talk.say(
+            "driver",
+            2,
+            &wants("critical", "repair: as 1\nadequate: as 2\n"),
+        );
+        talk.say(GRAND, 2, says[1]);
+        talk.say(PEER, 2, says[2]);
+        let missing = talk.table().settle().expect_err("no choice");
+        assert!(missing.contains("driver has not chosen"), "{missing}");
+        for (verdict, why) in [
+            ("as 4", "somebody calls adequate"),
+            ("as 0", "none of"),
+            ("infeasible: no way", "somebody calls adequate"),
+            ("written\nrepair: way d", "somebody calls adequate"),
+            ("as 1\nrepair: way d", "takes no `repair:`"),
+        ] {
+            let refused = talk.chosen(&format!("{DEFECT}. {verdict}")).expect_err(why);
+            assert!(refused.contains(why), "{refused}");
+        }
+        let other = talk.chosen("C1-R1-B002. as 1").expect_err("not asked");
+        assert!(other.contains("needs one heading"), "{other}");
+        let settled = talk.chosen(&format!("{DEFECT}. as 2")).expect("chosen");
+        assert_eq!(severity(&settled.items[0].outcome), Some(Critical));
+        let choice = choice(&settled);
+        assert_eq!(choice.chosen, Chosen::ByDriver { candidate: 1 });
+        assert_eq!(
+            (choice.candidates.len(), choice.repair()),
+            (3, Some("way b"))
+        );
+        assert!(settled.choices.is_some());
+    }
+
+    /// Acceptance 10 of #9565.
+    #[test]
+    fn without_an_adequate_repair_the_driver_writes_one_or_says_why_not() {
+        let mut talk = Talk::grand();
+        let none = wants("blocking", "");
+        talk.all_say(1, [&none; 3]);
+        talk.all_say(2, [&none; 3]);
+        assert!(talk.chosen(&format!("{DEFECT}. as 1")).is_err());
+        let written = talk.chosen(&format!("{DEFECT}. written\nrepair: way d"));
+        assert_eq!(choice(&written.expect("written")).repair(), Some("way d"));
+        let open = talk.chosen(&format!("{DEFECT}. infeasible: the format is fixed"));
+        let open = open.expect("open");
+        assert_eq!(severity(&open.items[0].outcome), Some(Blocking));
+        let why = "the format is fixed".to_owned();
+        assert_eq!(choice(&open).chosen, Chosen::Infeasible { why });
+    }
+
+    /// Acceptance 5 of #9565: whether an item is an earlier defect takes two.
+    #[test]
+    fn two_negotiators_tell_an_earlier_defect() {
+        let earlier = |id: &str| Earlier {
+            id: ItemId::new(id).expect("id"),
+            title: "The tail is dropped".to_owned(),
+            failure: "a cut file is taken as whole".to_owned(),
+            required: "it is refused".to_owned(),
+        };
+        let all = vec![earlier("C1-R0-B001"), earlier("C1-R0-B002")];
+        let mut talk = Talk::grand();
+        assert!(!talk.asked(GRAND, 1).contains("earlier defects"));
+        talk.discussion = talk.discussion.knowing(all.clone()).expect("known");
+        let asked = talk.asked(GRAND, 1);
+        assert!(asked.contains("`C1-R0-B002`. The tail is dropped\n\n> a cut file"));
+        let as_known = |id: &str| wants("blocking", &format!("repair: way a\nknown: {id}\n"));
+        let (one, two) = (as_known("C1-R0-B001"), as_known("C1-R0-B002"));
+        let new = wants("blocking", "repair: way a\n");
+        talk.refused(PEER, 1, &as_known("C1-R0-B003"), "no earlier defect");
+        for (says, known) in [
+            ([&one, &two, &one], Some("C1-R0-B001")),
+            ([&one, &two, &new], None),
+        ] {
+            talk.given.clear();
+            talk.all_say(1, says.map(String::as_str));
+            let settled = talk.settle();
+            assert_eq!(settled.items[0].known.as_ref().map(ItemId::as_str), known);
+        }
+        // In the second exchange each sees it, and nobody drops it in silence.
+        talk.given.clear();
+        let other = as_known("C1-R0-B001").replace("way a", "way b");
+        talk.all_say(1, [&one, &other, &new.replace("way a", "way c")]);
+        assert!(talk.asked(PEER, 2).contains("> known: C1-R0-B001\n"));
+        for changed in [&new, &two] {
+            talk.refused("driver", 2, changed, "names no evidence");
+        }
+        let changed = format!("{new}changed by: code src/a.rs:9: another cause\n");
+        talk.all_say(2, [&changed, &one, &new]);
+        assert_eq!(talk.settle().items[0].known, None);
+        let twice = vec![all[0].clone(), all[0].clone()];
+        assert!(talk.discussion.clone().knowing(twice).is_err());
+        assert!(Talk::kept(1).discussion.knowing(all).is_err());
     }
 }

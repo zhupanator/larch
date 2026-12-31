@@ -2,6 +2,7 @@
 //! reads.
 
 use crate::implement_epic::{cost::TripLine, records::Costs, work};
+use crate::review_engine::costs::is_apart;
 
 /// How a session ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,7 +121,13 @@ fn is_average(which: &str) -> bool {
 }
 
 fn own_cost(which: &str, figure: &str) -> String {
-    let what = if work::is_key(which) { "work" } else { "step" };
+    let what = if work::is_key(which) {
+        "work"
+    } else if is_apart(which) {
+        "review"
+    } else {
+        "step"
+    };
     format!("{what} {which} cost {figure} USD")
 }
 

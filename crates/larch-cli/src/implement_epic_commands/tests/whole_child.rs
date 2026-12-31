@@ -640,13 +640,15 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
     }
 
-    /// How often the operator was told that the review waits.
+    /// How often the operator was told in this session that the review waits.
     fn told(whole: &Whole) -> usize {
         let text = whole.host.run.read_kept("anomalies.md").expect("read");
         let place = "Where: the review of step s1, reviewers out since ";
         let log = whole.host.run.read_kept("steps/s1/log.md").expect("read");
         let told = text.matches(place).count();
-        assert_eq!(log.matches(" waits since ").count(), told, "{log}");
+        let carried = whole.host.run.read_kept("carried-log-s1.md").expect("read");
+        let notes = |log: &str| log.matches(" waits since ").count();
+        assert_eq!(notes(&log) - notes(&carried), told, "{log}");
         told
     }
 
@@ -749,5 +751,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         assert_eq!(whole.child.machine.panel.reads().len(), 8 + 3);
         assert_eq!(whole.turns(), ["start s1.1"]);
         assert_eq!(told(&whole), 1);
+        let log = whole.host.run.read_kept("steps/s1/log.md").expect("read");
+        assert_eq!(
+            log.matches(" waits since ").count(),
+            2,
+            "one a session: {log}"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! How a job of an epic waits while its reviewers are out (#10608): by
 //! [`Waits`], with the run's clock and end, and one word to the operator.
 
-use super::{Run, binding::Pace, epic_driver::stops, steps::log_anomaly};
+use super::{Run, binding::Pace, carrying::carried_log, epic_driver::stops, steps::log_anomaly};
 use crate::review_engine_commands::outages::Waits;
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
@@ -63,7 +63,9 @@ impl Waiting<'_> {
         }
         let waits = format!("waits since {since} for a reviewer: ");
         let log = self.run.read_kept(&format!("steps/{}/log.md", self.key))?;
-        if log.contains(&waits) {
+        // Those of an earlier session that came with the log are not this one's.
+        let carried = self.run.read_kept(&carried_log(self.key))?;
+        if log.matches(&waits).count() > carried.matches(&waits).count() {
             return Ok(());
         }
         let line = timeline::line(&utc_now(), "note", &format!("{waits}{who}"));

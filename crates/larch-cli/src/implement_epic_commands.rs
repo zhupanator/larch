@@ -2079,9 +2079,23 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
     if ends && let Some(line) = refused_terminal(&result) {
         println!("{line}");
     }
-    let beside = result.as_ref().err().map(|_| call_forms::beside());
-    let code = emit(result.map_err(|why| call_forms::hide_values(&why)));
-    for line in beside.into_iter().flatten() {
+    // Some verbs refuse with a result of their own.
+    let refused = result.as_ref().map_or(true, |outcome| outcome.code == 1);
+    let result = result.map_err(|why| call_forms::hide_values(&why));
+    let code = emit(result.map(|mut outcome| {
+        if refused {
+            for line in &mut outcome.lines {
+                *line = call_forms::hide_values(line);
+            }
+        }
+        outcome
+    }));
+    let beside = if refused {
+        call_forms::beside()
+    } else {
+        Vec::new()
+    };
+    for line in beside {
         eprintln!("{}", handles::shown(&line));
     }
     code

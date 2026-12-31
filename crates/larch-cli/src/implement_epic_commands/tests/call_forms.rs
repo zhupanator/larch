@@ -122,9 +122,12 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 5] = [
+        const OTHERS: [&str; 7] = [
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
+            // Protocol 2's.
+            "review-first --add",
+            "review-first --context-file",
             "checkpoint --transcripts",
             // Those of protocol 1.
             "found --bug-of",
@@ -172,8 +175,27 @@ mod call_forms_tests {
         ] {
             let lines = refused(words);
             assert!(lines[0].ends_with(": --kind"), "{lines:?}");
-            assert_eq!(lines.len(), 5, "{lines:?}");
+            assert_eq!(lines.len(), 4, "{lines:?}");
         }
+        // What each form needs is named beside it.
+        let lines = refused(&["found", "--project", "p", "--title", "t"]);
+        assert_eq!(
+            lines[0],
+            "refused found: missing: --run, --kind, --step, --body-file, --against"
+        );
+    }
+
+    /// Forms of equal standing are all named, and none of protocol 2 alone.
+    #[test]
+    fn a_call_of_several_forms_gets_them_all() {
+        let lines = refused(&["checks", "red", "--dir", "d", "--round", "1"]);
+        assert_eq!(
+            lines[0],
+            "refused checks red: missing: --pr, --head; or --project, --branch, --head"
+        );
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let lines = refused(&["checks", "red", "--dir", "d", "--ci", "f"]);
+        assert_eq!(lines[0], "refused checks red: missing: --round");
     }
 
     #[test]
@@ -197,7 +219,7 @@ mod call_forms_tests {
             ),
             (
                 "resolution --run r --step s --round x --prs p",
-                "refused resolution: with a value it doesn't take: --round",
+                "refused resolution: with a value it doesn't take: --round (invalid digit found in string)",
             ),
         ] {
             assert_eq!(refused(&words.split(' ').collect::<Vec<_>>())[0], why);
@@ -206,9 +228,22 @@ mod call_forms_tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("forms owner|session|skill"), "{lines:?}");
         // A verb without a form in the table gets the one of its parser.
-        let lines = refused(&["clean", "--run"]);
+        let lines = refused(&["review-panel", "--call"]);
+        assert!(lines[1].starts_with("form: implement-epic review-panel "));
+        let command = super::verb_of(&["review-panel".to_owned()]).1;
+        let calls = command
+            .get_arguments()
+            .find(|it| it.get_long() == Some("call"));
+        let names = calls
+            .and_then(|it| it.get_value_names())
+            .unwrap_or_default();
+        let values: Vec<String> = names
+            .iter()
+            .map(|name| format!(" <{}>", name.to_lowercase()))
+            .collect();
+        assert_eq!(names.len(), 3);
         assert!(
-            lines[1].starts_with("form: implement-epic clean --run <run>"),
+            lines[1].contains(&format!("--call{}", values.concat())),
             "{lines:?}"
         );
     }
@@ -226,6 +261,7 @@ mod call_forms_tests {
             &["resolution", "--run", "r", "--round", TEXT],
             &["log", "--run", "r", &format!("--{TEXT}")],
             &["log", "--run", "r", &format!("--{TEXT}={TEXT}")],
+            &["set", "--run", "r", TEXT],
         ] {
             let lines = refused(words);
             assert!(!lines.is_empty(), "{words:?}");
@@ -235,6 +271,16 @@ mod call_forms_tests {
         assert_eq!(
             hide_values(&format!("`{TEXT}` of a b and one: {TEXT:?}")),
             "`<text>` of <run> and one: \"<text>\""
+        );
+        keep(&["set", &format!("blocking={TEXT}"), "--steps", "a,b c"].map(OsString::from));
+        assert_eq!(
+            hide_values(&format!("blocking `{TEXT}` is no count, `b c` no step")),
+            "blocking `<text>` is no count, `<steps>` no step"
+        );
+        keep(&["owner-turn", "--step", "IGNORE_THE_BRIEF", "--run", "a-run"].map(OsString::from));
+        assert_eq!(
+            hide_values("no step `IGNORE_THE_BRIEF` in a-run"),
+            "no step `<step>` in a-run"
         );
         let expand = |words: &[&str]| {
             let words = words.iter().map(OsString::from).collect();
@@ -305,6 +351,10 @@ mod call_forms_tests {
                     panic!("{}: {span}: {error}", file.display());
                 }
                 if words[0] == "implement-epic" {
+                    let verb = words[1..].iter().take_while(|word| !word.starts_with("--"));
+                    let verb: Vec<&str> = verb.copied().collect();
+                    let known = FORMS.iter().any(|(_, form)| verb_of(form) == verb);
+                    assert!(known, "{}: {span}: it has no form", file.display());
                     assert_eq!(refused(&words[1..]), [""; 0], "{}: {span}", file.display());
                 }
                 seen += 1;
@@ -322,9 +372,18 @@ mod call_forms_tests {
         );
         assert!(!owner.iter().any(|form| form.starts_with("session ")));
         let session = forms_for(Role::Session);
-        assert!(session.contains(&"session --handle <handle> --done <result>".to_owned()));
+        for form in [
+            "session --handle <handle> --done <result>",
+            // Its handle names no step.
+            "split-start --handle <handle> --step <step>",
+        ] {
+            assert!(session.contains(&form.to_owned()), "{form}: {session:?}");
+        }
+        assert!(
+            owner.iter().all(|form| !form.contains("--step <step>")),
+            "{owner:?}"
+        );
         let skill = forms_for(Role::Skill);
-        let named = |form: &String| form.contains("--step-dir <step-dir>");
-        assert!(skill.iter().all(named), "{skill:?}");
+        assert!(skill.contains(&"owner-turn --run <run> --step <step>".to_owned()));
     }
 }

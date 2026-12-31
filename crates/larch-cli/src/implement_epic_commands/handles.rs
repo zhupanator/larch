@@ -608,9 +608,10 @@ pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
     Ok(line)
 }
 
-/// Whether the call under way was made by a handle.
-pub(super) fn is_given() -> bool {
-    BY_HANDLE.with_borrow(Option::is_some)
+/// Whether the handle of the call under way names a step; `None` for a call
+/// without one.
+pub(super) fn given_step() -> Option<bool> {
+    BY_HANDLE.with_borrow(|given| given.as_ref().map(|given| given.step != NO_STEP))
 }
 
 /// `line` with each `long`, a whole run of arguments, as `short`.

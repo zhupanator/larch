@@ -1,13 +1,14 @@
-//! `review-first` under protocol 3 (#9552): the first round of a child's review,
-//! by the two generic reviewers that `panel.tsv` names.
+//! `review-first` under protocol 3 (#9552, #9738): a child's whole review, by the
+//! reviewers that `panel.tsv` names.
 //!
-//! The command fixes the round's inputs, starts one job and says how to wait for
-//! it. Called again it goes on from the records. Nobody names a reviewer, a
-//! stand-in or a round.
+//! The command fixes the inputs, starts one job at a time and says how to wait for
+//! it, or what the owner is asked. Called again it goes on from the records
+//! ([`super::child_review`]). Nobody names a reviewer, a stand-in or a round.
 
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
+    child_review::{Books, Hands, Stand, repairs_before},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
 use crate::{
@@ -18,6 +19,8 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
+        evidence_gate::put_on_record,
+        named_step,
         review_cli::{
             call_environment,
             launching::{Launching, stoppable},
@@ -26,10 +29,10 @@ use crate::{
         reviewers::setups_bound,
     },
     review_engine_commands::{
-        child_rounds::keep_gaps,
-        driving::{Admit, Ledger, Out, missed},
+        child_rounds::Child,
+        driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS},
-        searching::{Asked, Ends, Searched, bound, first_call, lines as ended, search, together},
+        searching::{Asked, Ends, bound, first_call, lines as ended, search},
         sorting::Launcher,
     },
 };
@@ -37,22 +40,22 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     HeldFile, VendorProgram, account_vendor,
     implement_epic::{
-        cost::prices::{Billing, PriceTable},
+        cost::prices::Billing,
         settings::{cli_limits, probe_limits},
-        utc_now,
+        table::one_line,
     },
     review_engine::{
-        call::CallId,
-        conversation::{Launched, RunsOn},
-        left::Gaps,
+        call::{CallId, Duty},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         panel::{Level, Panel, Reviewer, SetupProbe},
-        searching::Material,
+        searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
 };
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 /// Exit status when not every reviewer answered or is accounted for.
@@ -63,24 +66,26 @@ const REFUSED_EXIT: u8 = 1;
 /// that this ends is made again.
 const BUDGET_SECONDS: u32 = 24 * 3600;
 
-const WHOLE: &str = "whole";
+pub(super) const WHOLE: &str = "whole";
 
 /// How a call begins, ends and is made: [`Ledger::admit`], [`Ledger::leave`]
 /// and the launch.
-type Calls<'a> = (
+pub(super) type Calls<'a> = (
     &'a Admit<'a>,
     &'a (dyn Fn(&CallId) + Sync),
     &'a Launcher<'a>,
 );
 
-/// One child's first round.
-struct Round<'a> {
-    run: &'a Run,
-    step: &'a str,
-    dir: PathBuf,
-    place: Place,
-    panel: Panel,
-    finders: Vec<(Party, Assignment)>,
+/// One child's review.
+pub(super) struct Round<'a> {
+    pub run: &'a Run,
+    pub step: &'a str,
+    /// The step's directory.
+    pub dir: PathBuf,
+    /// The first round.
+    pub place: Place,
+    pub panel: Panel,
+    pub finders: Vec<(Party, Assignment)>,
 }
 
 /// Go on with the step's first round, in its job or before it.
@@ -99,12 +104,19 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     if args.in_job {
         return round.conduct();
     }
+    let (known, mut lines) = round.taken(args, effects)?;
     let waits = under_way(run, &args.step, &round.dir, effects)?;
     if !waits.is_empty() {
-        return Ok(Outcome::ok(round.held_up(waits)?));
+        lines.extend(round.held_up(waits)?);
+        if let Some(inputs) = &known
+            && let Some(request) = round.asks_meanwhile()?
+        {
+            lines.extend(request.lines(args, inputs));
+        }
+        return Ok(Outcome::ok(lines));
     }
-    let (inputs, told, stands) = round.inputs(args, effects)?;
-    let mut lines = round.panel_lines();
+    let (inputs, told, counts) = round.inputs(args, effects)?;
+    lines.extend(round.panel_lines());
     lines.extend(told);
     for change in &inputs.fixed.changes {
         let revision = &change.revision;
@@ -114,48 +126,71 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
         ));
     }
     let lost = round.lost(&inputs, args)?;
-    let ends = round.on_record(&inputs, &lost)?;
-    let said = ended(&round.finders, &ends);
-    let Ok(found) = together(ends) else {
-        // The line of its reviewer has the reason.
-        lines.extend(said);
-        return Ok(Outcome::with_code(lines, UNANSWERED_EXIT));
-    };
-    match found {
+    let mut said = Vec::new();
+    let child = Child::load(&round.dir, &round.place)?;
+    let begun = child.rounds().first().is_some_and(|it| it.claims.is_some());
+    if begun && !counts {
+        // What was reviewed isn't what is there, so nothing more is paid for.
+        return Ok(Outcome::with_code(lines, REFUSED_EXIT));
+    }
+    if begun && child.rounds().len() == 1 {
+        said = ended(
+            &round.finders,
+            &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
+        );
+    }
+    let stood = round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
+    lines.extend(said);
+    if let Some(request) = &stood.request {
+        lines.extend(request.lines(args, &inputs));
+    }
+    let code = match stood.stand {
         // The next look tells whether somebody has to be called.
-        Searched::NotLaunched(_) | Searched::Stopped | Searched::SignedOut(_) => {
-            round.start(args, root, effects, lines)
+        Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) => {
+            return round.start(args, root, effects, lines);
         }
-        Searched::Uncertain(open) => {
+        Stand::Uncertain(open) => {
             lines.extend(open.iter().map(|it| {
                 format!(
                     "uncertain {}: nobody knows whether {it} ran. Count it as a failed attempt with `--spent {}`",
                     it.call.reviewer, it.call.reviewer
                 )
             }));
-            Ok(Outcome::with_code(lines, UNCERTAIN_EXIT))
+            UNCERTAIN_EXIT
         }
-        Searched::NoReviewer(_) => {
-            lines.extend(said);
-            lines.push("no review: no independent reviewer answered".to_owned());
-            Ok(Outcome::with_code(lines, UNANSWERED_EXIT))
+        Stand::NoReviewer(why) => {
+            lines.push(format!("no review: {}", one_line(&why)));
+            UNANSWERED_EXIT
         }
-        Searched::Done { gaps, .. } => {
-            if !gaps.is_empty() {
-                let place = round.place.clone();
-                keep_gaps(&round.dir, &Gaps { place, gaps })?;
-            }
-            lines.extend(said);
+        Stand::Unopened => {
             for change in inputs.fixed.changes.iter().filter(|it| it.pr.is_none()) {
                 lines.push(format!(
                     "unopened {}: the answers count once its PR is open",
                     change.revision.of
                 ));
             }
-            let code = if stands { 0 } else { REFUSED_EXIT };
-            Ok(Outcome::with_code(lines, code))
+            if counts { 0 } else { REFUSED_EXIT }
         }
-    }
+        Stand::Asks => 0,
+        Stand::Blocked(why) => {
+            lines.push(format!("blocked {}", one_line(&why)));
+            REFUSED_EXIT
+        }
+        Stand::Agreed(round) => {
+            let table = run.table()?;
+            let step = named_step(&table, &args.step)?;
+            // The review stands, and the same call posts it again.
+            if let Err(why) = with_forge(&run.epic(), async |forge, _| {
+                put_on_record(forge, run, step).await
+            }) {
+                lines.push(format!("blocked {}", one_line(&why)));
+                return Ok(Outcome::with_code(lines, REFUSED_EXIT));
+            }
+            lines.push(format!("agreed round {round}"));
+            0
+        }
+    };
+    Ok(Outcome::with_code(lines, code))
 }
 
 impl<'a> Round<'a> {
@@ -198,6 +233,39 @@ impl<'a> Round<'a> {
         lines
     }
 
+    /// Take over what an earlier run has of the review, unless it is here.
+    fn adopted(&self, effects: &Effects<'_>) -> Result<(), String> {
+        if let Some((from, to)) = adopt(self.run, self.step, &self.place, effects)? {
+            removed(&to)?;
+            let runtime = larch_adapters::runtime::LarchRuntime::current_thread();
+            let runtime = runtime.map_err(|error| error.to_string())?;
+            runtime.block_on(cloned(&from, &to, self.step))?;
+        }
+        Ok(())
+    }
+
+    /// Take the answer that `args` has, and give the inputs that the round has before
+    /// this call fixes any.
+    fn taken(
+        &self,
+        args: &ReviewFirstArgs,
+        effects: &Effects<'_>,
+    ) -> Result<(Option<Inputs>, Vec<String>), String> {
+        let mut known = Inputs::of(&self.dir, &self.place)?;
+        let (Some(id), Some(answer)) = (&args.request, &args.answer) else {
+            return Ok((known, Vec::new()));
+        };
+        if known.as_ref().is_none_or(|it| !it.commits.is_dir()) {
+            // It may be the first call of a run, to what the one before it asked.
+            let _held = self.held()?;
+            self.adopted(effects)?;
+            known = Inputs::of(&self.dir, &self.place)?;
+        }
+        let inputs = known.as_ref().ok_or("the review has asked nothing yet")?;
+        self.accept(args, inputs, (id, answer))?;
+        Ok((known, vec![format!("accepted {id}")]))
+    }
+
     /// The round's inputs, fixed now if they weren't, a line for each PR that
     /// isn't as it was reviewed, and whether the answers count for all of them.
     fn inputs(
@@ -206,19 +274,13 @@ impl<'a> Round<'a> {
         effects: &Effects<'_>,
     ) -> Result<(Inputs, Vec<String>, bool), String> {
         let _held = self.held()?;
+        self.adopted(effects)?;
         with_forge(&self.run.epic(), async |forge, _| {
-            if let Some((from, to)) = adopt(self.run, self.step, &self.place, effects)? {
-                removed(&to)?;
-                cloned(&from, &to, self.step).await?;
-            }
             let Some(mut inputs) = Inputs::of(&self.dir, &self.place)? else {
                 let fixed = fix(forge, self.run, args, &self.place).await?;
                 return Ok((fixed, Vec::new(), true));
             };
-            let known: Vec<_> = (inputs.fixed.changes.iter())
-                .filter_map(|it| it.pr.clone())
-                .collect();
-            let now = opened(forge, self.run, args, &known).await?;
+            let now = opened(forge, self.run, args, &inputs.fixed.prs()).await?;
             let now: Vec<_> = now.into_iter().map(|(opened, _)| opened).collect();
             // Its owner may write there what the review changed.
             let mut told = inputs.fixed.described_anew(&now);
@@ -284,11 +346,11 @@ impl<'a> Round<'a> {
         self.keeper(&root).read_anew(&by, &bound(revisions)?)
     }
 
-    fn root(&self) -> PathBuf {
+    pub(super) fn root(&self) -> PathBuf {
         self.run.dir.join(REVIEWS)
     }
 
-    const fn keeper<'b>(&'b self, root: &'b Path) -> Keeper<'b> {
+    pub(super) const fn keeper<'b>(&'b self, root: &'b Path) -> Keeper<'b> {
         Keeper {
             root,
             subject: self.place.subject.as_str(),
@@ -302,8 +364,9 @@ impl<'a> Round<'a> {
         if args.spent.is_empty() {
             return Ok(Vec::new());
         }
-        let open = match together(self.on_record(inputs, &[])?)? {
-            Searched::Uncertain(open) => open,
+        let stood = self.on_record(|hands| self.go(inputs, hands, &mut Vec::new()), (&[], true))?;
+        let open = match stood.stand {
+            Stand::Uncertain(open) => open,
             _ => Vec::new(),
         };
         let mut lost = Vec::new();
@@ -319,9 +382,13 @@ impl<'a> Round<'a> {
         Ok(lost)
     }
 
-    /// How each search stands by the records alone. One that needs a call is
-    /// `NotLaunched`.
-    fn on_record(&self, inputs: &Inputs, lost: &[Launched]) -> Result<Ends, String> {
+    /// Have `ask` go by the records alone, with the launches of `lost` counted. A
+    /// call that it needs is `NotLaunched`.
+    fn on_record<T>(
+        &self,
+        ask: impl FnOnce(&Hands<'_>) -> Result<T, String>,
+        (lost, counts): (&[Launched], bool),
+    ) -> Result<T, String> {
         let nobody = "it is to be called".to_owned();
         let root = self.root();
         let keeper = self.keeper(&root);
@@ -344,36 +411,27 @@ impl<'a> Round<'a> {
                 },
             )
         };
-        self.search(
-            inputs,
-            lost,
-            &anyone,
-            (&|_, _| Err(nobody.clone()), &|_| (), &|_, _, _| {
+        ask(&Hands {
+            runs_on: &anyone,
+            calls: (&|_, _| Err(nobody.clone()), &|_| (), &|_, _, _| {
                 Err(nobody.clone())
             }),
-        )
+            lost,
+            counts,
+            works: false,
+        })
     }
 
-    fn search(
-        &self,
-        inputs: &Inputs,
-        lost: &[Launched],
-        runs_on: &(dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
-        (admit, leave, launch): Calls<'_>,
-    ) -> Result<Ends, String> {
+    pub(super) fn search(&self, inputs: &Inputs, hands: &Hands<'_>) -> Result<Ends, String> {
         let [files, rules] = inputs.texts()?;
         let revisions = inputs.fixed.revisions();
-        let account = EpicAccount::of(self.run)?;
+        let books = Books::of(self)?;
         let root = self.root();
-        let (_, key) = self.run.session();
-        let name = self
-            .run
-            .dir
-            .file_name()
-            .map(|it| it.to_string_lossy().into_owned());
-        let prices = PriceTable::shipped_panel()?;
+        let (_, _, launch) = hands.calls;
         Ok(search(
             &Asked {
+                attempts: [ATTEMPTS; 2],
+                begin: None,
                 keeper: &self.keeper(&root),
                 place: &self.place,
                 finders: &self.finders,
@@ -383,20 +441,15 @@ impl<'a> Round<'a> {
                     rules: &rules,
                     rule_lists: "",
                     revisions: &revisions,
+                    holds: A_CLONE,
+                    owes: &[],
                 },
                 panel: &self.panel,
-                runs_on,
+                runs_on: hands.runs_on,
                 takes_part: &[],
-                holds: &|id| account.holds(id),
-                ledger: Ledger {
-                    session: &key,
-                    run: name.as_deref().unwrap_or_default(),
-                    prices: &prices,
-                    now: &utc_now,
-                    admit,
-                    leave,
-                },
-                lost,
+                holds: &|id| books.account.holds(id),
+                ledger: books.ledger(hands.calls),
+                lost: hands.lost,
             },
             launch,
         ))
@@ -415,6 +468,8 @@ impl<'a> Round<'a> {
         if args.spent.is_empty()
             && let Some(number) = newest
             && let Some(told) = tell(&self.dir, &format!("first-{round}-{number}"))?
+            // One that did its part ends well, and another does the next.
+            && told.lines.first().is_none_or(|line| !line.ends_with(" 0"))
         {
             lines.extend(told.lines);
             lines.push("again: run the same review-first once what the lines above say is put right: it calls only who still owes an answer".to_owned());
@@ -446,61 +501,82 @@ impl<'a> Round<'a> {
             .ok_or("the round has no inputs: run review-first outside of its job")?;
         let account = EpicAccount::of(self.run)?;
         let mut setups = Vec::new();
-        for (finder, _) in &self.finders {
-            let both = [
-                Some(self.panel.reviewer(finder)?),
-                self.panel.substitute(finder),
-            ];
-            for one in both.into_iter().flatten() {
-                if !setups.contains(&one.setup) {
-                    setups.push(one.setup.clone());
-                }
+        for one in self.panel.reviewers() {
+            if one.role.level == Level::Child && !setups.contains(&one.setup) {
+                setups.push(one.setup.clone());
             }
         }
         let limits = probe_limits(bindings::env)?;
         let (probes, admission) = setups_bound(Some(&account), &setups, &limits)?;
         let limits = cli_limits(bindings::env)?;
         let given = call_environment();
-        let commits = &inputs.commits;
-        let head = (inputs.fixed.changes.last()).ok_or("nothing is to be reviewed")?;
-        let head = head.revision.head.as_str();
-        let clone = |call: &CallId| self.clone(call, commits, head);
-        let ends = stoppable(|stop| {
+        let one_by_one = Mutex::new(());
+        let clone = |call: &CallId| {
+            let _held = one_by_one.lock().unwrap_or_else(PoisonError::into_inner);
+            self.clone(call, &inputs)
+        };
+        let mut said = Vec::new();
+        let stood = stoppable(|stop| {
             let with = (&limits, &given);
             let launching = Launching::new((self.run, self.step), &clone, with, stop);
-            self.search(
+            self.go(
                 &inputs,
-                &[],
-                &|one| called_as(one, &probes, &admission.signed_out),
-                (
-                    &|call, launch| launching.admit(call, launch),
-                    &|call| launching.leave(call),
-                    &|call, launch, stage| launching.launch(call, launch, stage),
-                ),
+                &Hands {
+                    runs_on: &|one| called_as(one, &probes, &admission.signed_out),
+                    calls: (
+                        &|call, launch| launching.admit(call, launch),
+                        &|call| launching.leave(call),
+                        &|call, launch, stage| launching.launch(call, launch, stage),
+                    ),
+                    lost: &[],
+                    counts: true,
+                    works: true,
+                },
+                &mut said,
             )
         })??;
-        let lines = ended(&self.finders, &ends);
-        let code = match together(ends) {
-            Ok(Searched::Done { .. }) => 0,
-            Ok(Searched::Uncertain(_)) => UNCERTAIN_EXIT,
-            _ => UNANSWERED_EXIT,
+        let code = match stood.stand {
+            Stand::Unopened | Stand::Asks | Stand::Blocked(_) | Stand::Agreed(_) => 0,
+            Stand::Uncertain(_) => UNCERTAIN_EXIT,
+            Stand::Due(why) | Stand::NoReviewer(why) => {
+                said.push(format!("uncalled {}", one_line(&why)));
+                UNANSWERED_EXIT
+            }
+            Stand::Stopped => UNANSWERED_EXIT,
+            Stand::SignedOut(who) => {
+                said.push(format!("signed out {who}"));
+                UNANSWERED_EXIT
+            }
         };
-        Ok(Outcome::with_code(lines, code))
+        Ok(Outcome::with_code(said, code))
     }
 
-    /// The clone that the reviewer of `call` reads, at `head`, made of the
-    /// round's own copy. The step's cleaning removes it: until then its session
-    /// may go on in it.
-    fn clone(&self, call: &CallId, commits: &Path, head: &str) -> Result<PathBuf, String> {
+    /// The clone that the reviewer of `call` reads, at the head that its round is
+    /// about, made of the review's own copy. The step's cleaning removes it: until
+    /// then its session may go on in it.
+    fn clone(&self, call: &CallId, inputs: &Inputs) -> Result<PathBuf, String> {
+        let child = Child::load(&self.dir, &self.place)?;
+        let read = if call.duty == Duty::Confirm {
+            child.history(|it| it.revisions().map(<[Revision]>::to_vec))
+        } else if call.place.round > 1 {
+            Some(repairs_before(&child, call.place.round)?.revisions.clone())
+        } else {
+            None
+        };
+        let read = read.unwrap_or_else(|| inputs.fixed.revisions());
+        let head = &read.last().ok_or("nothing is to be reviewed")?.head;
         let clones = clones_dir(&self.dir)?;
         let name = format!("review-{}", call.reviewer);
         let path = clones.join(&name);
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         runtime.block_on(async {
+            let git = Git::new(&path);
             if !path.is_dir() {
-                cloned(commits, &path, &name).await?;
+                cloned(&inputs.commits, &path, &name).await?;
+            } else if call.place.round > 1 || call.duty == Duty::Confirm {
+                git.bring_all().await?;
             }
-            Git::new(&path).detach(head).await
+            git.detach(head.as_str()).await
         })?;
         Ok(path)
     }

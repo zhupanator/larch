@@ -12,6 +12,18 @@
 
 You settle each finding with the generic reviewer and its peer, by `skills/shared/review/discuss.md` and `choose.md`, whose sections stand in the requests. You take your position before you see theirs. You give no tally, no number of a round and no name of a finding: the command computes what the positions settle, chooses the repair that two of you want, and asks you alone only where no repair has two supporters.
 
+## The nearest specialist
+
+Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and one specialist each. Say which specialist is nearest to each, by what can go wrong there:
+
+- `requirements`: wrong results on valid input, or behavior that contradicts the texts.
+- `data`: interfaces, inputs, formats, records and environments.
+- `state`: failures, recovery, order, and operations that overlap.
+- `security`: untrusted input, rights and private text.
+- `tests`: tests that can't fail, and implementations that diverge.
+
+Answer with one line for each item and nothing else: `<item>: <focus>`.
+
 ## The findings of several projects
 
 This epic lands in more than one project, and each may be private to its own readers. What is posted in one project may hold nothing of another: no name, path, code or text of it. The defects below are settled. For each, say which projects have to change to remove it, and word the finding for each of them alone.

@@ -3,9 +3,9 @@
 
 use super::{
     covering::{Cover, Covered, cover},
-    driving::{Ledger, Out, Work, counting},
+    driving::{Ended, Ledger, Out, Work, answered, counting},
     keeping::{Keeper, restored},
-    sorting::{Launcher, at_once},
+    sorting::{Begin, Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_adapters::{EntryKind, GixRepository};
@@ -47,6 +47,10 @@ pub struct Asked<'a> {
     pub ledger: Ledger<'a>,
     /// The launches to count as lost, as in [`Work::lost`].
     pub lost: &'a [Launched],
+    /// As in [`Cover::attempts`].
+    pub attempts: [u32; 2],
+    /// Asked when a stand-in takes over. The caller asks for the first batch.
+    pub begin: Option<&'a Begin<'a>>,
 }
 
 /// How a round's searches ended. Only the first goes on to the judge. After the
@@ -177,7 +181,11 @@ pub fn bound(revisions: &[Revision]) -> Result<String, String> {
     serde_json::to_string_pretty(revisions).map_err(|error| error.to_string())
 }
 
-fn one(
+/// Have one finder search.
+///
+/// # Errors
+/// What [`cover`] or [`Keeper::answer`] refuses.
+pub fn one(
     asked: &Asked<'_>,
     (finder, assignment): &(Party, Assignment),
     launch: &Launcher<'_>,
@@ -195,9 +203,19 @@ fn one(
         panel: asked.panel,
         runs_on: asked.runs_on,
         takes_part: asked.takes_part,
+        attempts: asked.attempts,
     };
     cover(&call, &with, &mut |call, runs_on| {
         let setup = &asked.panel.reviewer(&call.reviewer)?.setup;
+        let takes_over = call.stands_for.is_some();
+        if takes_over
+            && asked.attempts[0] > 0
+            && let Some(begin) = asked.begin
+            && !answered(&dir, call)?
+            && let Some(why) = begin(std::slice::from_ref(call))?
+        {
+            return Ok(Ended::NotLaunched(why));
+        }
         let fits = |answer: &Findings| {
             if answer.revisions == revisions {
                 Ok(())
@@ -214,11 +232,12 @@ fn one(
                 files: &|chosen, refused| texts.files(asked.material, chosen, refused),
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
-                    read_answer(of, revisions, before, &reply.answer)
+                    read_answer(of, (revisions, asked.material.owes), before, &reply.answer)
                 },
                 lost,
                 holds: asked.holds,
                 ledger: asked.ledger,
+                most: asked.attempts[usize::from(takes_over)],
                 restored: &|of| {
                     let answer = restored::<Findings>(&dir, &of.call)?;
                     answer.as_ref().map_or(Ok(()), fits)?;

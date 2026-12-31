@@ -20,6 +20,8 @@
 //!   settle (#9554).
 //! * [`evidence`]: what one reviewer found, and the names of its files and
 //!   findings (#9550).
+//! * [`examined`]: what a finder of an epic says of each thing that it was
+//!   assigned (#9564).
 //! * [`figures`]: what the repairs of a review cost (#9830).
 //! * [`gate`]: whether a child's review ended in agreement, and what came after
 //!   it (#9557).
@@ -67,6 +69,7 @@ mod discussion_tests;
 pub mod evidence;
 #[cfg(test)]
 mod evidence_tests;
+pub mod examined;
 pub mod figures;
 pub mod fixed;
 pub mod gate;

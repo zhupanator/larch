@@ -8,7 +8,7 @@
 
 use super::{
     super::{
-        ReviewFirstArgs, Run,
+        ReviewFirstArgs, Run, all_file_names,
         cleaning::clones_dir,
         clone::Git,
         read_file,
@@ -34,6 +34,7 @@ use larch_core::{
     },
     review_engine::{
         fixed::{Fixed, FixedChange, FixedText, Opened},
+        rounds::ROUNDS,
         subject::{Commit, Digest, Place, Revision},
     },
 };
@@ -171,6 +172,8 @@ struct Own {
     description: String,
     /// Where the forge has it leave its target, and the head it says that for.
     left: Option<(String, String)>,
+    /// The PR's head on the forge.
+    pushed: Option<String>,
 }
 
 /// The project whose clone is at `dir`, by its `origin`, and the branch there.
@@ -209,16 +212,18 @@ fn prepared(text: &str) -> (String, String) {
     (title.to_owned(), description.trim().to_owned())
 }
 
-/// The changes in the owner's clones that `args` names.
+/// The changes in the owner's clones that `args` names, whose PRs it, the state or
+/// `known` names.
 async fn changes(
     forge: &dyn RunForge,
     run: &Run,
     args: &ReviewFirstArgs,
+    known: &[String],
 ) -> Result<Vec<Own>, String> {
     if args.clone.is_empty() {
         return Err("the review has no inputs yet: name the owner's clone with --clone".to_owned());
     }
-    let prs = opened(forge, run, args, &[]).await?;
+    let prs = opened(forge, run, args, known).await?;
     let table = run.table()?;
     let mut projects: BTreeSet<String> = (table.steps.iter())
         .filter_map(|step| step.issue.as_deref().and_then(project_of))
@@ -245,6 +250,7 @@ async fn changes(
                     .merge_base
                     .clone()
                     .zip(change.merge_base_head.clone()),
+                pushed: Some(change.head.clone()),
             });
         } else {
             let file = texts.next().ok_or_else(|| {
@@ -266,6 +272,7 @@ async fn changes(
                 title,
                 description,
                 left: None,
+                pushed: None,
             });
         }
     }
@@ -325,6 +332,56 @@ async fn copied(copy: &Path, all: &[Own]) -> Result<Vec<Revision>, String> {
     Ok(revisions)
 }
 
+/// Where the owner's clones have the changes of `before` now, in its order, each
+/// pushed. Their commits are in the clone of `inputs` then.
+///
+/// # Errors
+/// A change without a clone, a head that isn't on its PR yet, and what can't be read
+/// or copied.
+pub async fn heads_of(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &ReviewFirstArgs,
+    inputs: &Inputs,
+    before: &[Revision],
+) -> Result<Vec<Revision>, String> {
+    if args.clone.is_empty() {
+        return Err(
+            "name the clone that has the repairs with --clone, one for each change".to_owned(),
+        );
+    }
+    let mut all = changes(forge, run, args, &inputs.fixed.prs()).await?;
+    let git = Git::new(&inputs.commits);
+    let mut now = Vec::new();
+    for old in before {
+        let own = all.iter().position(|it| it.pr.as_ref() == Some(&old.of));
+        let own =
+            all.swap_remove(own.ok_or_else(|| format!("--clone names no clone of {}", old.of))?);
+        let head = commit(&own.dir, "HEAD")?;
+        if own.pushed.as_deref() != Some(head.as_str()) {
+            return Err(format!(
+                "{}: the forge has {} and the clone {head}: push it first, or call again in a minute",
+                old.of,
+                own.pushed.as_deref().unwrap_or("no head")
+            ));
+        }
+        if head == old.head {
+            now.push(old.clone());
+            continue;
+        }
+        let base = left_at(&own, &head)?;
+        // By its commit, so that a call that was cut off brings it again.
+        git.bring_as(&own.dir, &own.branch, &format!("pushed-{head}"))
+            .await?;
+        now.push(Revision {
+            of: old.of.clone(),
+            base,
+            head,
+        });
+    }
+    Ok(now)
+}
+
 fn commit(dir: &Path, name: &str) -> Result<Commit, String> {
     let failed = |error: &dyn std::fmt::Display| format!("{}: {name}: {error}", dir.display());
     let repository = GixRepository::open(dir).map_err(|error| failed(&error))?;
@@ -373,7 +430,7 @@ pub async fn fix(
     place: &Place,
 ) -> Result<Inputs, String> {
     let step_dir = run.step_dir(&args.step)?;
-    let all = changes(forge, run, args).await?;
+    let all = changes(forge, run, args, &[]).await?;
     let table = run.table()?;
     let row = (table.get(&args.step)).ok_or_else(|| format!("no step `{}`", args.step))?;
     let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;
@@ -519,9 +576,29 @@ pub fn adopt(
         fs::rename(&new, &into).map_err(|error| format!("{}: {error}", into.display()))?;
     }
     let ours = folder(&step_dir, place.round);
+    for round in place.round..=ROUNDS {
+        let from = folder(&dir, round);
+        if from.is_dir() {
+            records(&from, &folder(&step_dir, round))?;
+        }
+    }
     copy_files(&theirs.dir.join(TEXTS), &ours.join(TEXTS))?;
     save(&ours, INPUTS, &theirs.fixed)?;
     Ok(has_them.map(|from| (from, to)))
+}
+
+/// Copy the records of a round in `from` that `to` lacks: one that is there never
+/// changes. The round is there with its inputs alone, which the caller writes last.
+fn records(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    for name in all_file_names(from).map_err(|error| format!("{}: {error}", from.display()))? {
+        let path = from.join(&name);
+        if name != INPUTS && path.is_file() && !to.join(&name).exists() {
+            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            write_durable(to, &name, &bytes, None)?;
+        }
+    }
+    Ok(())
 }
 
 /// Hold the first review of the step in `dir`, of an earlier run, so that none

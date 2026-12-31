@@ -19,7 +19,7 @@ use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{Launched, Ran, RunsOn},
+    conversation::{ATTEMPTS, Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 const DISCUSSION: &str = "discussion.json";
 const CHOICES: &str = "choices.json";
 const CHOICE_REQUEST: &str = "request-choice-lead.md";
-pub(super) const SETTLEMENT: &str = "settlement.json";
+pub const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
 pub struct Held<'a> {
@@ -258,6 +258,12 @@ impl<'a> Held<'a> {
         })
     }
 
+    /// Where the lead's request in `exchange` is, or that for its choice.
+    #[must_use]
+    pub fn request(&self, exchange: Option<u8>) -> PathBuf {
+        (self.dir).join(exchange.map_or_else(|| CHOICE_REQUEST.to_owned(), request_file))
+    }
+
     /// Write `request` to the lead as `name`, unless it is there.
     pub(super) fn requested(&self, name: &str, request: &Request) -> Result<PathBuf, String> {
         let file = self.dir.join(name);
@@ -364,9 +370,8 @@ impl<'a> Held<'a> {
         };
         let mut why = text(&self.dir.join(&left))?;
         let mut out = (why.is_some() || stood_in(&shown, &seat.role)).then(taken_over);
-        let mut taken: Vec<Positions> = Vec::new();
         let requests = table.requests(with.role, exchange)?;
-        let mut replaced = false;
+        let (mut replaced, mut taken) = (false, Vec::<Positions>::new());
         for (at, request) in requests.iter().enumerate() {
             loop {
                 let (by, runs_on) = match (&out, stand_in) {
@@ -404,6 +409,7 @@ impl<'a> Held<'a> {
                     lost: with.lost,
                     holds: with.holds,
                     ledger: with.ledger,
+                    most: ATTEMPTS,
                     restored: &|of| self.part(with.conversation, &of.call, (request, &shown)),
                 };
                 let ended = drive(&work, &mut |call, chosen, stage| {

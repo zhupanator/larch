@@ -65,6 +65,8 @@ pub struct Work<'a, T> {
     /// private record. No other is resumed: a new one begins.
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     pub ledger: Ledger<'a>,
+    /// The most attempts at it, where fewer than [`attempts`] are left.
+    pub most: u32,
     /// The answer of this launch when it came back from a comment, without the
     /// reply it was read from. It must be to the same question.
     pub restored: &'a dyn Fn(&Launched) -> Result<Option<T>, String>,
@@ -223,7 +225,7 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                 };
                 return Ok(Ended::Answered(answer));
             }
-            Next::Ended(_) if id.attempt < attempts(&id) => id.attempt += 1,
+            Next::Ended(_) if id.attempt < attempts(&id).min(work.most) => id.attempt += 1,
             Next::Ended(end) => {
                 return Ok(Ended::Failed(match end {
                     End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
@@ -459,6 +461,13 @@ fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
 ///
 /// # Errors
 /// It can't be read.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the posting of a child's records, #9738, is its first caller"
+    )
+)]
 pub(super) fn replied(dir: &Path, of: &Launched) -> Result<bool, String> {
     Ok(reply(dir, of)?.is_some())
 }
@@ -548,6 +557,6 @@ pub fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String>
     keep(dir, name, write(record)?.as_bytes())
 }
 
-pub(super) fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     write_durable(dir, name, bytes, None)
 }

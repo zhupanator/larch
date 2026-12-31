@@ -1,23 +1,9 @@
 //! The commands of the review engine (#10465). They make no use of an epic.
 
 pub mod checks;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod child_rounds;
 #[cfg(test)]
 mod child_rounds_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod confirming;
 #[cfg(test)]
 mod confirming_tests;
@@ -26,21 +12,14 @@ pub mod covering;
 mod covering_tests;
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
 )]
+pub mod discovering;
+#[cfg(test)]
+mod discovering_tests;
 pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod driving;
 #[cfg_attr(
     not(test),
@@ -53,7 +32,7 @@ mod grand_tests;
     not(test),
     expect(
         dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
+        reason = "the posting of a child's records, #9738, is the first caller of the rest"
     )
 )]
 pub mod keeping;
@@ -65,37 +44,16 @@ mod launching_tests;
     not(test),
     expect(
         dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
+        reason = "the epic's final review, #9563, is its first caller"
     )
 )]
 pub mod local_findings;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod repair_check;
 #[cfg(test)]
 mod repair_check_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod searching;
 #[cfg(test)]
 mod searching_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;

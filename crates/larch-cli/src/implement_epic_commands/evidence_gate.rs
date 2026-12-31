@@ -34,7 +34,9 @@ use larch_core::{
         identity::{ObjectSource, StackResult, Target, same_change, stack_change},
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
-        last_line, read_optional, remainder_record,
+        last_line, read_optional,
+        red_round::End,
+        remainder_record,
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
@@ -216,15 +218,17 @@ pub(super) async fn judge(
 /// # Errors
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
-    match demands_of(run, step, agreed, repaired)? {
-        Some(demands) => {
-            confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)
-        }
-        None => Ok(()),
-    }
+    let dir = run.step_dir(&step.name)?;
+    demands_of(run, step, agreed, repaired)?.map_or(Ok(()), |demands| {
+        confirming::confirmed(&dir, agreed.place(), &demands)
+    })
 }
 
-/// What the repository demands where the review left the PRs. Only a test has none.
+/// The demanded checks of `step` where its review left it; `None` in a test that
+/// has none.
+///
+/// # Errors
+/// As [`confirming::demands`].
 fn demands_of(
     run: &Run,
     step: &Step,
@@ -237,16 +241,49 @@ fn demands_of(
     };
     #[cfg(not(test))]
     let found = confirming::demands;
-    let dir = run.step_dir(&step.name)?;
     let (clones, unread) = clones_of(run, &step.name);
     found(&Stands {
-        step_dir: &dir,
+        step_dir: &run.step_dir(&step.name)?,
         clones: &clones,
         unread: &unread,
         revisions: &agreed.left.revisions,
         repaired,
     })
     .map(Some)
+}
+
+/// What the reviewer has still to confirm of `step`, whose review ended; `None` once
+/// it did. The inner error is what holds the landing before that.
+///
+/// # Errors
+/// As [`judge`].
+pub(super) async fn unconfirmed(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Result<Option<Demands>, String>, String> {
+    let dir = run.step_dir(&step.name)?;
+    let agreed = match agreed(run, step)? {
+        Ok(agreed) => agreed,
+        Err(why) => return Ok(Err(why)),
+    };
+    // Where the PRs are now: a push since the review is to be accounted for.
+    let left = agreed.left.revisions.iter();
+    let prs: Vec<String> = left.map(|it| it.of.clone()).collect();
+    let now = Now::read(forge, &prs, &vec!["-".to_owned(); prs.len()]).await?;
+    let repaired = match accounted(forge, &dir, &agreed, &now).await? {
+        Ok((_, repaired)) => repaired,
+        Err(why) => return Ok(Err(why)),
+    };
+    let demands = match demands_of(run, step, &agreed, &repaired) {
+        Ok(Some(demands)) => demands,
+        none => return Ok(none),
+    };
+    if let Some(why) = not_green(forge, &now, &demands.left, When::Agreed).await? {
+        return Ok(Err(why));
+    }
+    let open = confirming::confirmed(&dir, agreed.place(), &demands).is_err();
+    Ok(Ok(open.then_some(demands)))
 }
 
 /// When the CI checks are asked for that judge what was left to them.
@@ -320,10 +357,13 @@ async fn not_green(
         if matches!(when, When::Merges(pr) if pr != of) && change.is_some_and(is_open) {
             continue;
         }
+        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
         let gate = forge.gating_ci(of, head).await;
         let checks = match gate.map_err(|failure| failure.to_string())? {
             Gate::Ours { checks, .. } => checks,
             Gate::Absent(_) => Vec::new(),
+            // As one that runs: the review can end soon after a push.
+            Gate::NotYet if may_run => continue,
             Gate::NotYet | Gate::NoHead => return Err(format!("{of} shows no CI of {head} yet")),
         };
         // One that is required and that nobody gave yet isn't there.
@@ -348,7 +388,6 @@ async fn not_green(
             )));
         }
         let is_green = !named.is_empty() && named.iter().all(ended);
-        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
         if !is_green && !may_run {
             return Err(format!("the CI check `{by}` has yet to end at {head}"));
         }
@@ -563,6 +602,26 @@ async fn unpublished(
     let pr = pr.ok_or("the step has no PR")?;
     let shown = remainders::read_named(forge, run, (&step.name, pr), &named).await?;
     Ok(shown.err())
+}
+
+/// Put what the ended review of `step` left on its PR, unless it is there.
+///
+/// # Errors
+/// As [`remainders::publish`].
+pub(super) async fn put_on_record(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<(), String> {
+    let agreed = agreed(run, step)??;
+    let left = agreed.left.revisions.iter();
+    let prs: Vec<String> = left.map(|it| it.of.clone()).collect();
+    if (unpublished(forge, run, step, &prs, &agreed).await?).is_none() {
+        return Ok(());
+    }
+    let first = step.mr.first().unwrap_or(&prs[0]);
+    let put = remainders::publish(forge, run, (&step.name, first), &agreed.left).await;
+    put.map(drop).map_err(|why| why.to_string())
 }
 
 /// The PRs whose heads aren't where the review left them. The inner error is a
@@ -837,16 +896,6 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
 /// Names a record that can't be read.
 fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let rounds = |start: &str| {
-        let mut rounds: Vec<u32> = (names.iter())
-            .filter_map(|name| {
-                let round = name.strip_prefix(start)?.strip_suffix(".json")?;
-                round.parse().ok()
-            })
-            .collect();
-        rounds.sort_unstable_by(|one, other| other.cmp(one));
-        rounds
-    };
     let red = |of: String, head: String, names: Vec<String>| Failed {
         of: Some(of),
         head,
@@ -854,7 +903,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         names,
     };
     let mut failed = Vec::new();
-    for round in rounds("red-") {
+    for round in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, round)? else {
             continue;
         };
@@ -864,15 +913,122 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         let jobs = own.chain(others).collect();
         failed.push(red(round.subject, round.head, jobs));
     }
-    for round in rounds(LANDING_RED) {
-        let file = format!("{LANDING_RED}{round}.json");
-        let text = read_optional(&dir.join(&file))?.unwrap_or_default();
-        let it: LandingRed =
-            serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+    for round in rounds_in(&names, LANDING_RED) {
+        let it = landing_red(dir, round)?;
         failed.push(red(it.pr, it.head, it.jobs));
     }
     failed.extend(failed_checks(dir)?);
     Ok(failed)
+}
+
+/// A job or a check that failed at a head of the step, for its owner to repair.
+pub(super) struct Fault {
+    pub name: String,
+    pub head: String,
+    /// Where more of it is told, in words.
+    pub told: String,
+    /// Its page on the forge, or nothing.
+    pub url: String,
+}
+
+/// What larch saw fail at one of `heads`, each of its records: the jobs of a red CI
+/// that has ended, and the demanded checks by their newest run. An infrastructure
+/// failure is none, and neither is a check that passed there since.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String> {
+    let mut found: Vec<Fault> = Vec::new();
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for number in rounds_in(&names, "red-") {
+        let Some(round) = red_round::read(dir, number)? else {
+            continue;
+        };
+        if round.end == End::Open || round.is_infra() || !heads.contains(&round.head.as_str()) {
+            continue;
+        }
+        for job in round.jobs {
+            found.push(Fault {
+                name: job.name,
+                head: round.head.clone(),
+                told: format!(
+                    "its faults are in `findings-{number}.md`, and all that was read of its log in `red-{number}.md`"
+                ),
+                url: job.url,
+            });
+        }
+    }
+    for number in rounds_in(&names, LANDING_RED) {
+        let red = landing_red(dir, number)?;
+        for name in red
+            .jobs
+            .iter()
+            .filter(|_| heads.contains(&red.head.as_str()))
+        {
+            found.push(Fault {
+                name: name.clone(),
+                head: red.head.clone(),
+                told: format!("a landing met it, and `findings-{number}.md` tells of it"),
+                url: String::new(),
+            });
+        }
+    }
+    let demanded = confirming::listed(dir)?;
+    let mut seen = BTreeSet::new();
+    for launch in recorded(&dir.join(CHECKS))?.into_iter().rev() {
+        let CheckState::Ended(record) = launch.state else {
+            continue;
+        };
+        let Some(subject) = &record.start.subject else {
+            continue;
+        };
+        let ran = (&record.start.command, &subject.directory);
+        let own = (ran.0.clone(), ran.1.clone(), record.start.head.clone());
+        if !heads.contains(&record.start.head.as_str())
+            || !demanded.iter().any(|it| (&it.words, &it.directory) == ran)
+            || !seen.insert(own)
+        {
+            continue;
+        }
+        if matches!(
+            record.verdict,
+            CheckVerdict::Failed | CheckVerdict::Contradictory
+        ) {
+            let run = Path::new(&launch.directory).file_name().unwrap_or_default();
+            let run = run.to_string_lossy();
+            let directory = match subject.directory.as_str() {
+                "" => "at the top".to_owned(),
+                below => format!("in `{below}`"),
+            };
+            found.push(Fault {
+                name: record.start.command.join(" "),
+                head: record.start.head.clone(),
+                told: format!(
+                    "it is a check that the repository demands, run {directory}, and its record is `checks/{run}`"
+                ),
+                url: String::new(),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The numbers of the files `<start><number>.json` among `names`, the newest first.
+fn rounds_in(names: &[String], start: &str) -> Vec<u32> {
+    let mut rounds: Vec<u32> = (names.iter())
+        .filter_map(|name| {
+            let round = name.strip_prefix(start)?.strip_suffix(".json")?;
+            round.parse().ok()
+        })
+        .collect();
+    rounds.sort_unstable_by(|one, other| other.cmp(one));
+    rounds
+}
+
+fn landing_red(dir: &Path, number: u32) -> Result<LandingRed, String> {
+    let file = format!("{LANDING_RED}{number}.json");
+    let text = read_optional(&dir.join(&file))?.unwrap_or_default();
+    serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))
 }
 
 /// All of `seen` that failed at the revision `last`, whose PR has `commits`: with

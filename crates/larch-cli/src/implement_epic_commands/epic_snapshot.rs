@@ -233,10 +233,11 @@ fn child(table: &StateTable, name: &str) -> Child {
     }
 }
 
+/// The issue `reference`. On GitHub it may be an epic, with larch's blocks in it.
 fn source(role: Role, reference: &str, issue: &Issue) -> Source {
     // The status that larch writes before it is no change of the text.
     let title = bare_title(&issue.title);
-    let body = issue.body.clone();
+    let body = without_blocks(&issue.body);
     Source::new(role, reference, &issue.url, title, body)
 }
 

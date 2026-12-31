@@ -43,6 +43,7 @@ use crate::{
     implement_preflight_commands::{GovernanceGateOutcome, parse_governance_gate_output},
     implement_scope_disposition_commands::{ship_pr_disposition, validate_ship_disposition},
     migration_governance_commands::lower_sha1,
+    push_guard::{own_tip, theirs},
     ship_checks::{
         Beside, Hold, QUICK, check_is_owed, demanded_checks, demanded_merge_checks,
         has_demanded_list,
@@ -113,6 +114,8 @@ pub const CHECK_REASON: &str = "step6-check";
 pub const DEMANDED_LIST_REASON: &str = "demanded-list";
 /// `needs_user_reason` when a check that is demanded before a push failed.
 pub const DEMANDED_FAILED_REASON: &str = "demanded-check-failed";
+/// `needs_user_reason` when a push would drop commits that others pushed.
+const REMOTE_MOVED_REASON: &str = "remote-branch-moved";
 /// The result of a Step 6 that may have run no check.
 const STEP6_RESULT: &str = "bgjob/implement-step6-checks.result.env";
 /// Ship-state keys carrying the last governance-gate evidence for route-exit.
@@ -1934,25 +1937,30 @@ fn held(context: &ShipPrContext, hold: Hold) -> DriverFailure {
     }
 }
 
-/// Push the commits that a repair left on top of what was pushed.
+/// Push the commits that a repair left, on top of what was pushed or in place of
+/// an older state of this checkout's own.
 fn push_repairs(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
     let failed = |error: String| DriverFailure::Result(stalled(error));
     let runtime = GitCommandRuntime::for_repository(repo_root).map_err(failed)?;
     let Some(pushed) = remote_head(context, &runtime)? else {
         return Ok(());
     };
+    let pushed = theirs(repo_root, "origin", &context.branch, &pushed).map_err(failed)?;
     let repository = GixRepository::open(repo_root).map_err(|error| failed(error.to_string()))?;
     let head = repository
         .resolve_revision(&Revision::new(b"HEAD"))
         .map_err(|error| failed(error.to_string()))?;
-    // A commit that isn't here came from elsewhere, and nothing goes on top of it.
-    let is_ahead = pushed != head.to_hex()
-        && repository
-            .resolve_revision(&Revision::new(pushed.as_bytes()))
-            .and_then(|pushed| repository.is_ancestor(&pushed, &head))
-            .unwrap_or(false);
-    if !is_ahead {
+    let contains = |newer, older| {
+        repository
+            .is_ancestor(older, newer)
+            .map_err(|error| failed(error.to_string()))
+    };
+    // Others' commits on top of the own ones: there is nothing to push.
+    if contains(&pushed, &head)? {
         return Ok(());
+    }
+    if !contains(&head, &pushed)? {
+        return push_branch(context, repo_root);
     }
     demanded_before_push(context, repo_root)?;
     // Not by force: a commit that came from elsewhere stays.
@@ -2014,6 +2022,10 @@ fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFa
     let reference = GitRef::new(format!("refs/heads/{}", context.branch))
         .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
     let oid = remote_head(context, &runtime)?;
+    if let Some(tip) = &oid {
+        own_tip(repo_root, "origin", &context.branch, tip)
+            .map_err(|why| needs_user(context, REMOTE_MOVED_REASON, &safe_detail(&why), ""))?;
+    }
     let force_with_lease = match oid {
         Some(oid) => Some(ForceWithLease::Expecting {
             reference,
@@ -2696,7 +2708,17 @@ mod tests {
         push(0).expect("pushed");
         let first = on_origin().expect("the branch");
 
-        // A repair goes on top, after the same check, and not by force.
+        // A repair that breaks it stays at home too. One that passes goes on top.
+        commit(&repo, "broken\n");
+        install_larch(|arguments, _| {
+            assert_eq!(arguments[0], "checks");
+            ran(&value(arguments, "--tmpdir"), 2);
+            Ok(output(2, "1 failed\n"))
+        });
+        let broken = result(push_repairs(&context, &repo).expect_err("the check failed"));
+        assert_eq!(broken.needs_user_reason, DEMANDED_FAILED_REASON);
+        assert_eq!(on_origin().as_ref(), Some(&first));
+        git(&repo, &["reset", "--quiet", "--hard", &first]);
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&asked);
         install_larch(move |arguments, _| {
@@ -2733,6 +2755,52 @@ mod tests {
         fs::remove_file(context.tmpdir.join("demanded.json")).expect("no list");
         patch_state(&context, &[("PR_NUMBER", "12".to_owned())]).expect("state");
         demanded_before_push(&context, &repo).expect("as before");
+        clear_hooks();
+    }
+
+    #[test]
+    fn a_push_replaces_nothing_that_others_pushed() {
+        let (root, context) = fixture();
+        let repo = made_up(root.path(), None);
+        let on_origin = || {
+            let runtime = GitCommandRuntime::for_repository(&repo).expect("runtime");
+            remote_head(&context, &runtime).expect("remote")
+        };
+        let head = || Some(git(&repo, &["rev-parse", "HEAD"]));
+        let rebased = |code: &str| {
+            git(&repo, &["reset", "--quiet", "--hard", "main"]);
+            commit(&repo, code);
+        };
+        install_larch(|arguments, _| panic!("nothing is demanded: {arguments:?}"));
+        push_branch(&context, &repo).expect("the first push");
+        // A run that ended between its rebase and its push.
+        rebased("rebased\n");
+        push_repairs(&context, &repo).expect("its own commits");
+        assert_eq!(on_origin(), head());
+
+        git(&repo, &["checkout", "--quiet", "-b", "others"]);
+        commit(&repo, "theirs\n");
+        git(&repo, &["push", "--quiet", "origin", "others:feature/ship"]);
+        let theirs = head();
+        git(&repo, &["checkout", "--quiet", "feature/ship"]);
+        push_repairs(&context, &repo).expect("nothing to push");
+        commit(&repo, "a repair\n");
+        for push in [push_repairs, push_branch] {
+            // The second time is that of a resumed run.
+            for _ in 0..2 {
+                let end = result(push(&context, &repo).expect_err("others' commit"));
+                assert_eq!(end.needs_user_reason, REMOTE_MOVED_REASON);
+                let named = &theirs.as_deref().expect("a commit")[..12];
+                assert!(end.detail.contains(named), "{}", end.detail);
+                assert_eq!(on_origin(), theirs);
+            }
+            rebased("rebased again\n");
+        }
+        // Once taken in, it may be rebased with the rest.
+        git(&repo, &["reset", "--quiet", "--hard", "others"]);
+        rebased("theirs too\n");
+        push_branch(&context, &repo).expect("pushed");
+        assert_eq!(on_origin(), head());
         clear_hooks();
     }
 

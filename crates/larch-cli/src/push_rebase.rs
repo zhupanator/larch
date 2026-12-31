@@ -7,7 +7,7 @@ use std::{
     env,
     fmt::Write as _,
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     thread,
     time::Duration,
@@ -25,6 +25,7 @@ use larch_core::{
 use crate::git_command_runtime::is_git_ref_label;
 use crate::git_commands::is_transient_net;
 use crate::programs::{Programs, programs};
+use crate::push_guard::own_tip;
 use crate::push_network::current_branch;
 
 const DEFAULT_REMOTE: &str = "origin";
@@ -352,6 +353,15 @@ fn rebase_push(git: &Git, options: &RebaseOptions) -> RebasePushResult {
         {
             first.clone_into(&mut expected_oid);
         }
+    }
+    if !expected_oid.is_empty()
+        && let Err(push_error) = own_tip(Path::new("."), &push_remote, &branch, &expected_oid)
+    {
+        return RebasePushResult {
+            exit_code: 2,
+            push_error,
+            ..RebasePushResult::default()
+        };
     }
     let (pushed, push_error) =
         rebase_push_force_with_lease(git, &push_remote, &branch, &expected_oid);

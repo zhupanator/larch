@@ -296,6 +296,55 @@ fn rebase_updates_an_existing_remote_branch_after_main_advances() {
     assert_fsck_clean(&repo);
 }
 
+/// Somebody pushes to the branch while a rebase of it isn't pushed yet. Each command
+/// is a process of its own, as in a run that was held back or resumed.
+#[test]
+fn what_others_push_during_a_rebase_stays() {
+    let (root, repo) = setup(&Setup::Topic);
+    git(&repo, &["push", "origin", "topic"]);
+    let bare = root.path().join("origin.git");
+    let there = || installed_git(&bare, &["rev-parse", "topic"]);
+    let push = |arguments: &[&str]| {
+        let output = larch()
+            .env("LARCH_TEST_PUSH_WITHOUT_PAUSE", "1")
+            .arg("push")
+            .args(arguments)
+            .current_dir(&repo)
+            .output()
+            .expect("push");
+        let said = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(said).expect("UTF-8"))
+    };
+    advance_main(&repo);
+    installed_git(root.path(), &["clone", "-q", "-b", "topic", "origin.git", "theirs"]);
+    let theirs = root.path().join("theirs");
+    commit(&theirs, "theirs.txt", "theirs\n", "their work");
+    installed_git(&theirs, &["push", "-q", "origin", "topic"]);
+    let their = there();
+
+    let held = push(&["rebase", "--no-push"]);
+    assert_eq!(held, (Some(0), String::new()));
+    for (arguments, code) in [
+        (&["force"][..], 1),
+        (&["rebase"], 2),
+        (&["force", "--expected-remote-oid", &their], 1),
+    ] {
+        let (ended, said) = push(arguments);
+        assert_eq!(ended, Some(code), "{said}");
+        assert!(said.contains(&their[..12]), "{said}");
+        assert!(said.contains("git pull --rebase origin topic"), "{said}");
+        assert_eq!(there(), their);
+    }
+
+    installed_git(&repo, &["pull", "-q", "--rebase", "origin", "topic"]);
+    let (ended, said) = push(&["rebase"]);
+    assert_eq!(ended, Some(0), "{said}");
+    assert_eq!(there(), installed_git(&repo, &["rev-parse", "HEAD"]));
+    let subjects = installed_git(&bare, &["log", "--format=%s", "topic"]);
+    assert_eq!(subjects, "their work\ntopic work\nmain work\ninit");
+    assert_fsck_clean(&repo);
+}
+
 #[test]
 fn rebase_continue_requires_an_active_rebase() {
     let (_root, repo) = setup(&Setup::Main);

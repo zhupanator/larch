@@ -438,7 +438,16 @@ pub mod tests {
                 }
                 // The tests move no `main`.
                 ["fetch", ..] => ProcessOutputBuilder::success().build(),
-                ["push", .., remote, refspec] => asked.git(&["push", "--quiet", remote, refspec]),
+                ["push", options @ .., remote, refspec] => {
+                    let lease = options
+                        .iter()
+                        .find(|option| option.starts_with("--force"))?;
+                    let (_, expected) = lease.rsplit_once(':')?;
+                    let (_, branch) = refspec.split_once(':')?;
+                    let there = git_try(&origin, &["rev-parse", branch]).unwrap_or_default();
+                    assert_eq!(there, expected, "the lease");
+                    asked.git(&["push", "--quiet", "--force", remote, refspec])
+                }
                 _ => asked.git(arguments),
             })
         })));

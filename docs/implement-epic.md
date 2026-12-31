@@ -2769,7 +2769,7 @@ A sequence for which git's answers are not stored counts neither as passed nor a
 To play more seeds, name the first and the last. The run needs git's answers for sequences that nobody played before, so let it ask the installed git:
 
 ```bash
-make heavy NAME=landing RUN='env LARCH_LANDING_SEEDS=0-99 LARCH_COLLECT_GIT=/tmp/landing-git.txt cargo test -p larch-cli --lib landing_cases::generated'
+make heavy NAME=landing RUN='env LARCH_LANDING_SEEDS=0-99 LARCH_COLLECT_GIT=/tmp/landing-git.txt cargo test -p larch-cli --lib landing_tests::generated'
 ```
 
 After a change to `SEEDS`, the events or a fixed sequence, run `make store-whole-run-git` ([stored answers](rust-testing.md#stored-answers-of-git-in-a-whole-run)).

@@ -14,16 +14,17 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
-        dispatch, outcomes,
+        dispatch, epic_driver, outcomes,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
-        session_requests::{operation_of, reported, requests_of, save},
+        session_requests::{dir_of, operation_of, reported, requests_of, save},
         steps,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
         forge::{Branch, ForgeKind},
+        grand_driver::key_in,
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
         requests::{How, owner_of},
@@ -201,7 +202,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         pub fn step_dir(&self, step: &str) -> PathBuf {
-            self.run.dir.join("steps").join(step)
+            dir_of(&self.run, step)
         }
 
         pub fn call_at(&self, pace: &Pace, words: &[&str]) -> Verb {
@@ -229,7 +230,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 }
                 let registry = self.looped.scratch().join("registry");
                 let mut jobs = self.jobs.borrow_mut();
-                let name = format!("{}:{job}", dir.file_name().expect("step").display());
+                let own = epic_driver::dirs(&self.run).into_iter();
+                let own = own.filter(|(_, own)| own == dir).map(|(key, _)| key).next();
+                let step = || dir.file_name().expect("step").display().to_string();
+                let name = format!("{}:{job}", own.unwrap_or_else(step));
                 jobs.live.push((name.clone(), leave(dir, &registry, job)));
                 jobs.started.push((name, words.to_vec()));
                 Ok("BGJOB_STATUS=STARTED".to_owned())
@@ -288,8 +292,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let session = had.unwrap_or_else(|| format!("s{}", self.run.session().0));
             agent(&self.looped, id, description, Some(&session), says);
             let step = description.split(' ').next().expect("a step");
+            let step = key_in(description).unwrap_or_else(|| step.to_owned());
             if matches!(says, Says::Ended) {
-                self.after_given(step, &meta);
+                self.after_given(&step, &meta);
             }
         }
 
@@ -394,7 +399,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// The job ends with `code`, its output written.
-        fn end_job(&self, name: &str, code: i32) {
+        pub fn end_job(&self, name: &str, code: i32) {
             self.lose_job(name);
             let (step, job) = name.split_once(':').expect("a job");
             let dir = self.step_dir(step).join("bgjob");
@@ -405,11 +410,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// The job is gone, and left nothing.
-        fn lose_job(&self, name: &str) {
+        pub fn lose_job(&self, name: &str) {
             self.jobs.borrow_mut().live.retain(|(job, _)| job != name);
         }
 
-        fn jobs(&self) -> Vec<String> {
+        pub fn jobs(&self) -> Vec<String> {
             let jobs = self.jobs.borrow();
             jobs.started.iter().map(|(name, _)| name.clone()).collect()
         }
@@ -622,6 +627,47 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     #[test]
     fn a_failed_and_an_unanswered_launch_are_told_apart_on_gitlab() {
         launches(ForgeKind::GitLab);
+    }
+
+    /// #9558: a skill step's agent gets protocol 3's brief, and its short
+    /// hand-back is recorded.
+    #[test]
+    fn a_skill_steps_agent_answers_in_the_short_form() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            let dir = host.step_dir("k");
+            let text = fs::read_to_string(dir.join("brief-skill.md")).expect("brief");
+            assert!(text.contains("handback: 3\n"), "{text}");
+            assert_eq!(
+                larch_core::implement_epic::brief::lint_filled(&text),
+                [""; 0]
+            );
+            host.started("k.1", "id-k", "k skill");
+            fs::write(dir.join("called"), "k skill\n").expect("called");
+            // What its brief has it ask for its request.
+            let asked = verb(&["owner-turn", "--run", &host.dir(), "--step", "k"]);
+            let asked = asked.expect("owner-turn").lines;
+            assert_eq!(asked[0], "request k.1");
+            let file = dir.join("handback.md");
+            assert!(
+                asked.contains(&format!("expects {}", file.display())),
+                "{asked:?}"
+            );
+            let text =
+                "handback: 3\nrequest: k.1\nstep: k\nfinished: yes\nstopped: o/x\nend: handback\n";
+            fs::write(&file, text).expect("hand-back");
+            host.agent("id-k", "k skill", Says::Ended);
+            host.next();
+            assert_eq!(host.how("k"), [Some(How::Result)]);
+        }
     }
 
     /// The host that can start no agent ends the session, and nothing loops.

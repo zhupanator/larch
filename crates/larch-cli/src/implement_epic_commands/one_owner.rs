@@ -30,6 +30,7 @@ use larch_core::{
         advance::{TRANSFER_FILE, Transfer, evidence},
         brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
+        grand_driver::cycle_of,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
@@ -334,7 +335,6 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
         ));
     }
     let dir = run.step_dir(&args.step)?;
-    let most = i64::try_from(settings.await_seconds).unwrap_or(150);
     let began = pace.now();
     let mut ended = args.account.is_none();
     loop {
@@ -359,33 +359,65 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             ended = true;
         }
         if let Some(open) = open.filter(|_| !answered) {
-            remove_file_if_present(&dir.join(WAITS))?;
+            acts(&dir)?;
             return shown(&run, &dir, &args.step, &requests, open);
         }
-        if mode(&run)? != Some(Mode::Waits) {
-            return Ok(Outcome::ok(vec![
-                "end: nothing is due. End your turn: you are woken for the next request".to_owned(),
-            ]));
+        let over = || over(&run, &args.step, &requests);
+        let of = (&run, dir.as_path(), args.step.clone());
+        if let Some(said) = idle(of, &requests, over, (began, pace, settings))? {
+            return Ok(said);
         }
-        if let Some(why) = over(&run, &args.step, &requests)? {
-            remove_file_if_present(&dir.join(WAITS))?;
-            return Ok(Outcome::ok(vec![format!("end: {why}. End your turn")]));
-        }
-        if let (Some((_, agent)), Some(last)) = (owner_of(&requests), requests.last()) {
-            let line = format!("{agent}\t{}\t{}\n", last.number, run.dir.display());
-            write_atomic(&dir.join(WAITS), &line)?;
-        }
-        if pace.now() - began >= most {
-            count(&run, pace, (WAIT_OF, Reason::Wait.as_str(), &args.step))?;
-            return Ok(Outcome::ok(vec![
-                "wait: nothing is due yet. Run `owner-turn` again, without --account, and do nothing else"
-                    .to_owned(),
-            ]));
-        }
-        larch_adapters::runtime::LarchRuntime::new()
-            .map_err(|error| error.to_string())?
-            .block_on(pace.sleep(settings.await_poll));
     }
+}
+
+/// The agent of the directory `dir` goes on with something due: it waits no more.
+pub(super) fn acts(dir: &Path) -> Result<(), String> {
+    remove_file_if_present(&dir.join(WAITS))
+}
+
+/// What an agent does for which nothing is due: the agent of the `requests` of
+/// `dir`, counted by the given name. It ends its turn, or waits in it where the
+/// host can't wake it, no longer than one call may since `began`. `None` after a
+/// short wait: look again.
+///
+/// # Errors
+/// Names a record that can't be read or written, and what `over` refuses.
+pub(super) fn idle(
+    (run, dir, name): (&Run, &Path, String),
+    requests: &[Request],
+    over: impl FnOnce() -> Result<Option<String>, String>,
+    (began, pace, settings): (i64, &Pace, &Settings),
+) -> Result<Option<Outcome>, String> {
+    let say = |line: String| Ok(Some(Outcome::ok(vec![line])));
+    if mode(run)? != Some(Mode::Waits) {
+        return say(
+            "end: nothing is due. End your turn: you are woken for the next request".to_owned(),
+        );
+    }
+    if let Some(why) = over()? {
+        acts(dir)?;
+        return say(format!("end: {why}. End your turn"));
+    }
+    if let (Some((_, agent)), Some(last)) = (owner_of(requests), requests.last()) {
+        let line = format!("{agent}\t{}\t{}\n", last.number, run.dir.display());
+        write_atomic(&dir.join(WAITS), &line)?;
+    }
+    let most = i64::try_from(settings.await_seconds).unwrap_or(150);
+    if pace.now() - began >= most {
+        count(run, pace, (WAIT_OF, Reason::Wait.as_str(), &name))?;
+        let verb = if cycle_of(&name).is_some() {
+            "`grand-turn` again, without --answer"
+        } else {
+            "`owner-turn` again, without --account"
+        };
+        return say(format!(
+            "wait: nothing is due yet. Run {verb}, and do nothing else"
+        ));
+    }
+    larch_adapters::runtime::LarchRuntime::new()
+        .map_err(|error| error.to_string())?
+        .block_on(pace.sleep(settings.await_poll));
+    Ok(None)
 }
 
 /// Whether the owner of `request` has done all that its turn asks for, its
@@ -446,6 +478,18 @@ fn over(run: &Run, step: &str, requests: &[Request]) -> Result<Option<String>, S
     }
     if let Owner::Lost(why) = owner(requests) {
         return Ok(Some(format!("the step has another owner: {why}")));
+    }
+    session_over(run, requests)
+}
+
+/// Why an agent that waits in its turn is asked nothing more: its session's end,
+/// or a successor.
+///
+/// # Errors
+/// Names a ledger that can't be read.
+pub(super) fn session_over(run: &Run, requests: &[Request]) -> Result<Option<String>, String> {
+    if let Owner::Lost(why) = owner(requests) {
+        return Ok(Some(format!("another agent took over: {why}")));
     }
     if run.exists("tripped") || run.exists("draining") {
         return Ok(Some("the session ends".to_owned()));

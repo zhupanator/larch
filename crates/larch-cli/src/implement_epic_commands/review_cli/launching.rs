@@ -49,6 +49,8 @@ pub struct Launching<'a> {
     pub given: &'a CallEnvironment,
     /// Turns true when the command is to stop, as [`stoppable`] has it.
     pub stop: watch::Receiver<bool>,
+    /// Why no other call may start, looked at while one waits, too.
+    pub over: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
     ready: Mutex<BTreeMap<CallId, Ready>>,
 }
 
@@ -72,8 +74,18 @@ impl<'a> Launching<'a> {
             limits,
             given,
             stop,
+            over: None,
             ready: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn goes_on(&self) -> bool {
+        !*self.stop.borrow() && self.over.is_none_or(|over| over().is_none())
+    }
+
+    fn stopped(&self, call: &CallId) -> String {
+        (self.over.and_then(|over| over()))
+            .unwrap_or_else(|| format!("the command was stopped before {call} started"))
     }
 
     /// Wait for the place of `call`, then make its clone. It is
@@ -82,8 +94,8 @@ impl<'a> Launching<'a> {
     /// # Errors
     /// Why the call can't start. It has no place then.
     pub fn admit(&self, call: &CallId, launch: &Launch) -> Result<(), String> {
-        let goes_on = || !*self.stop.borrow();
-        let stopped = || format!("the command was stopped before {call} started");
+        let goes_on = || self.goes_on();
+        let stopped = || self.stopped(call);
         let places = Places::of(&self.run.epic(), launch.runs_on.setup.cli)?;
         let place = match places {
             None => None,
@@ -113,6 +125,9 @@ impl<'a> Launching<'a> {
     pub fn launch(&self, call: &CallId, launch: &Launch, stage: &Path) -> Result<Brought, String> {
         let ready = self.ready().remove(call);
         let ready = ready.ok_or_else(|| format!("{call} has no place"))?;
+        if !self.goes_on() {
+            return Err(self.stopped(call));
+        }
         let setup = &launch.runs_on.setup;
         let cli = Cli::from(setup.cli);
         let session = (launch.resume.as_deref())
@@ -140,6 +155,10 @@ impl<'a> Launching<'a> {
         };
         if let Some(place) = &ready.place {
             place.starting()?;
+        }
+        // The files and the place took their time.
+        if !self.goes_on() {
+            return Err(self.stopped(call));
         }
         let runner = programs_watched(ready.place.as_ref().map(Place::watch));
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;

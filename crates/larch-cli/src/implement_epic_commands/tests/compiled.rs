@@ -195,7 +195,7 @@ pub(super) mod compiled_tests {
         const COMPILED: &str = "--kind compiled --dir <step dir> --round <n>";
         const FINDINGS: &str = "--kind findings --file <file> --counts <blocking>,<not blocking>";
         const TRIAGE: &str = "`settle --dir <step dir> --round <n>` checks it";
-        const UNKNOWN: &str = "no kind `votes`: check-worker takes `--kind findings";
+        const UNKNOWN: &str = "no such --kind: check-worker takes `--kind findings";
         let world = world("2\n");
         let dir = world.run.dir.join("steps").join("s1");
         let of_dir = ["--dir", dir.to_str().expect("path"), "--round", "1"];

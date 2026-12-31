@@ -14,10 +14,11 @@ use super::cost::{
     driver::ROLE as LOOP_ROLE,
     once::{Seen, count_once},
 };
+use super::phases::Phase;
 use super::records::CostRow;
 use super::sorting::measure::{self, Measured};
 use super::table::StepState;
-use crate::review_engine::costs;
+use crate::review_engine::{costs, evidence::parse_unit, subject::Unit};
 use std::collections::BTreeSet;
 
 /// The table's columns, in order.
@@ -443,6 +444,117 @@ fn counted_once(sessions: &[Charged]) -> Vec<Charged> {
         .collect()
 }
 
+fn names(inputs: &Inputs) -> BTreeSet<&str> {
+    inputs.steps.iter().map(|step| step.name.as_str()).collect()
+}
+
+/// Whether `row` is charged to a step.
+fn is_step_row(row: &CostRow, names: &BTreeSet<&str>) -> bool {
+    !is_loop(row) && !is_session(row) && names.contains(row.item.as_str())
+}
+
+/// The steps that a session charged.
+fn charged<'a>(inputs: &'a Inputs, names: &BTreeSet<&str>) -> BTreeSet<&'a str> {
+    let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+    rows.filter(|row| is_step_row(row, names))
+        .map(|row| row.item.as_str())
+        .collect()
+}
+
+/// Whether the run's own session, which can't be priced, started `step`.
+fn is_unpriced(inputs: &Inputs, step: &StepInput) -> bool {
+    inputs.own_unpriced && inputs.started.contains(&step.name)
+}
+
+/// What `step` came to.
+fn step_figures(inputs: &Inputs, names: &BTreeSet<&str>, step: &StepInput) -> (Figures, Dollars) {
+    let mut figures = Figures::default();
+    for session in &inputs.sessions {
+        for row in &session.rows {
+            if row.item == step.name && is_step_row(row, names) {
+                figures.add(row, session.is_short());
+            }
+        }
+    }
+    // A session that charged it nothing may still lack some of its cost.
+    if lacks_some(inputs) {
+        figures.lack();
+    }
+    let state = if is_unpriced(inputs, step) || figures.rows == 0 {
+        Dollars::Unknown
+    } else {
+        figures.state()
+    };
+    (figures, state)
+}
+
+/// What an epic came to by phase (#9574): the table's own figures, summed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Spent {
+    /// In the order of [`Phase::ALL`].
+    pub phases: [Amount; 5],
+    /// The sessions, the loop driver, works outside steps, and what no step owns.
+    pub shared: Amount,
+    /// The issue of each step that is done, with what the step came to.
+    pub issues: Vec<(String, Amount)>,
+}
+
+impl Spent {
+    #[must_use]
+    pub fn total(&self) -> Amount {
+        self.phases.into_iter().sum::<Amount>().plus(self.shared)
+    }
+}
+
+/// Sum the figures of [`render`]'s rows by phase; `phase_of` gives that of a step.
+#[must_use]
+pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
+    let inputs = &Inputs {
+        sessions: counted_once(&inputs.sessions),
+        ..inputs.clone()
+    };
+    let names = names(inputs);
+    let mut spent = Spent::default();
+    if lacks_some(inputs) || inputs.own_unpriced {
+        // What is lacking can be of any phase, also of one with no row.
+        spent.phases = spent.phases.map(Amount::lacking);
+    }
+    for step in shown(inputs, &charged(inputs, &names)) {
+        let (figures, state) = step_figures(inputs, &names, step);
+        let amount = match state {
+            Dollars::Unknown => Amount::Unknown,
+            Dollars::Known | Dollars::Floor => figures.dollars[0],
+        };
+        let phase = &mut spent.phases[phase_of(&step.name) as usize];
+        *phase = phase.plus(amount);
+        if let Some(issue) = step
+            .issue
+            .as_ref()
+            .filter(|_| step.state == StepState::Done)
+        {
+            spent.issues.push((issue.clone(), amount));
+        }
+    }
+    for item in apart(inputs) {
+        let amount = apart_figures(inputs, item).dollars[0];
+        let place = match parse_unit(item) {
+            Some(Unit::Epic { .. }) => Phase::GrandReview,
+            Some(Unit::Repairs { .. }) => Phase::Repairs,
+            Some(Unit::Resolution { .. }) => Phase::Resolution,
+            Some(Unit::Closing { .. }) => Phase::Closing,
+            Some(Unit::Child { .. }) | None => {
+                spent.shared = spent.shared.plus(amount);
+                continue;
+            }
+        };
+        let phase = &mut spent.phases[place as usize];
+        *phase = phase.plus(amount);
+    }
+    let shared = shared_sums(inputs, &names, loop_spend(inputs).0);
+    spent.shared = spent.shared.plus(shared.into_iter().sum());
+    spent
+}
+
 /// Render the table: its first line, then the table in a code fence.
 #[must_use]
 pub fn render(inputs: &Inputs) -> Vec<String> {
@@ -450,15 +562,9 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         sessions: counted_once(&inputs.sessions),
         ..inputs.clone()
     };
-    let names: BTreeSet<&str> = inputs.steps.iter().map(|step| step.name.as_str()).collect();
-    let step_rows =
-        |row: &&CostRow| !is_loop(row) && !is_session(row) && names.contains(row.item.as_str());
-    let charged: BTreeSet<&str> = inputs
-        .sessions
-        .iter()
-        .flat_map(|session| session.rows.iter().filter(step_rows))
-        .map(|row| row.item.as_str())
-        .collect();
+    let names = names(inputs);
+    let step_rows = |row: &&CostRow| is_step_row(row, &names);
+    let charged = charged(inputs, &names);
     let steps = shown(inputs, &charged);
     let mut clauses = Vec::new();
     if inputs.own_unpriced {
@@ -471,24 +577,8 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
     let mut figures_by_step = Vec::new();
     let mut no_cost = Vec::new();
     for &step in &steps {
-        let mut figures = Figures::default();
-        for session in &inputs.sessions {
-            for row in session.rows.iter().filter(step_rows) {
-                if row.item == step.name {
-                    figures.add(row, session.is_short());
-                }
-            }
-        }
-        let unpriced = inputs.own_unpriced && inputs.started.contains(&step.name);
-        // A session that charged it nothing may still lack some of its cost.
-        if lacks_some(inputs) {
-            figures.lack();
-        }
-        let state = if unpriced || figures.rows == 0 {
-            Dollars::Unknown
-        } else {
-            figures.state()
-        };
+        let (figures, state) = step_figures(inputs, &names, step);
+        let unpriced = is_unpriced(inputs, step);
         if figures.rows == 0 && !unpriced {
             no_cost.push(format!(
                 "no cost recorded for step {} (its dollars -)",
@@ -683,25 +773,8 @@ fn lacks_some(inputs: &Inputs) -> bool {
 /// `@<qref>` and kind `work`, and for each review of the whole epic, after the steps: no step's, and in no mean,
 /// median or shared row.
 fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
-    let items: BTreeSet<&str> = inputs
-        .sessions
-        .iter()
-        .flat_map(|session| &session.rows)
-        .filter(|row| !is_loop(row) && is_apart(&row.item))
-        .map(|row| row.item.as_str())
-        .collect();
-    for item in items {
-        let mut figures = Figures::default();
-        for session in &inputs.sessions {
-            for row in session.rows.iter().filter(|row| !is_loop(row)) {
-                if row.item == item {
-                    figures.add(row, session.is_short());
-                }
-            }
-        }
-        if lacks_some(inputs) || inputs.own_unpriced {
-            figures.lack();
-        }
+    for item in apart(inputs) {
+        let figures = apart_figures(inputs, item);
         let state = figures.state();
         let work = StepInput {
             name: item.to_owned(),
@@ -719,6 +792,30 @@ fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
         };
         table.push(step_cells(&work, &figures, state));
     }
+}
+
+/// The items that are no step's.
+fn apart(inputs: &Inputs) -> BTreeSet<&str> {
+    let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+    rows.filter(|row| !is_loop(row) && is_apart(&row.item))
+        .map(|row| row.item.as_str())
+        .collect()
+}
+
+/// What `item`, which is no step's, came to.
+fn apart_figures(inputs: &Inputs, item: &str) -> Figures {
+    let mut figures = Figures::default();
+    for session in &inputs.sessions {
+        for row in session.rows.iter().filter(|row| !is_loop(row)) {
+            if row.item == item {
+                figures.add(row, session.is_short());
+            }
+        }
+    }
+    if lacks_some(inputs) || inputs.own_unpriced {
+        figures.lack();
+    }
+    figures
 }
 
 /// The loop driver's spend: the sum of the loop rows that price their own
@@ -776,15 +873,8 @@ fn same_transcript(one: &CostRow, other: &CostRow) -> bool {
         && (ids.contains(&"-") || ids[0] == ids[1])
 }
 
-/// The shared rows, the loop driver's spend given; gives `shared, a step`
-/// as a fraction of a dollar, if any.
-fn shared_rows(
-    inputs: &Inputs,
-    names: &BTreeSet<&str>,
-    steps: usize,
-    loop_spend: Amount,
-    table: &mut Vec<Vec<String>>,
-) -> Option<Share> {
+/// What the session agents, the loop driver and what is charged to no step came to.
+fn shared_sums(inputs: &Inputs, names: &BTreeSet<&str>, loop_spend: Amount) -> [Amount; 3] {
     let mut sums = [Amount::ZERO, loop_spend, Amount::ZERO];
     for row in inputs.sessions.iter().flat_map(|session| &session.rows) {
         let slot = if is_loop(row) {
@@ -803,6 +893,19 @@ fn shared_rows(
     if inputs.own_unpriced || inputs.sessions.iter().any(Charged::is_short) {
         sums = sums.map(Amount::lacking);
     }
+    sums
+}
+
+/// The shared rows, the loop driver's spend given; gives `shared, a step`
+/// as a fraction of a dollar, if any.
+fn shared_rows(
+    inputs: &Inputs,
+    names: &BTreeSet<&str>,
+    steps: usize,
+    loop_spend: Amount,
+    table: &mut Vec<Vec<String>>,
+) -> Option<Share> {
+    let sums = shared_sums(inputs, names, loop_spend);
     let total: Amount = sums.into_iter().sum();
     for (label, amount) in [
         ("shared: the session agents", sums[0]),

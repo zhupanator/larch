@@ -28,7 +28,7 @@ pub mod bindings;
 mod carrying;
 mod checkpoint;
 mod checks;
-mod cleaning;
+pub mod cleaning;
 pub mod clone;
 mod cost_table;
 mod debugging;

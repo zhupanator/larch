@@ -51,6 +51,9 @@ pub mod checks;
 #[cfg(test)]
 mod checks_tests;
 pub mod claims;
+pub mod confirmed;
+#[cfg(test)]
+mod confirmed_tests;
 pub mod conversation;
 #[cfg(test)]
 mod conversation_tests;

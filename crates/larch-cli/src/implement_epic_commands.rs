@@ -34,6 +34,7 @@ mod cost_table;
 mod debugging;
 mod deciding;
 mod epic_snapshot;
+pub mod evidence_gate;
 mod finding;
 mod fixing;
 mod gating;

@@ -2481,8 +2481,8 @@ pub fn finish(args: &FileArgs) -> Verb {
     blocks::summary_text(&summary)?;
     with_forge(&run.epic(), async |forge, _| {
         if phases {
-            let unread = || Err("this larch can't read them yet (#9574)".to_owned());
-            return closing::finish(forge, &run, &blocks::summary_text(&summary)?, unread).await;
+            let said = blocks::summary_text(&summary)?;
+            return closing::finish(forge, &run, &said, |gone| closing::reviewed(&run, gone)).await;
         }
         finish_epic(forge, &run, &summary).await
     })

@@ -11,7 +11,11 @@ use super::{
     binding::with_forge,
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
-    cost_table, landed, progress, recovering, revision, session_requests,
+    cost_table, epic_check, epic_resolution,
+    finding::judged::{in_dir, of_epic},
+    issuing, landed,
+    lifting::loop_dir,
+    progress, recovering, repair_children, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -21,6 +25,7 @@ use larch_core::{
         capped,
         closing::{self, DECISION, Figures, Review},
         forge::{EpicView, FailureKind, Issue, RunForge},
+        grand_review::Reference,
         handback::recording::digest,
         landed::owed,
         looping::Terminal,
@@ -36,7 +41,7 @@ use larch_core::{
     read_optional_text,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -134,6 +139,56 @@ pub(super) fn ended(
     }))
 }
 
+/// What the records of the final review of `run`'s epic say. `gone` are the findings
+/// whose children were moved out of it.
+///
+/// # Errors
+/// Records that can't be read, or don't follow from each other.
+pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, String> {
+    let course = epic_check::course_with(run, gone)?;
+    let state = epic_resolution::ledger(run)?.state()?;
+    let account = state.account();
+    let mut open = epic_resolution::private_lost(run, &account)?;
+    let due = of_epic::open(run)?.into_iter();
+    open.extend(due.map(|it| format!("filing of {it}: run `file-older`")));
+    Ok(Review {
+        open,
+        unfiled: of_epic::withheld(run)?,
+        private: kept_private(run)?,
+        taken: state.known(),
+        resolution: account.frozen.then_some(account),
+        course,
+    })
+}
+
+/// The files that keep the private findings: those of the repairs, in every run of the
+/// loop, and of what stays. A step's file that a later run has too is told once.
+pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
+    let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
+    runs.push(run.dir.clone());
+    let mut own = BTreeMap::new();
+    for run in runs {
+        let steps = in_dir(&run.join("steps"))?;
+        for step in steps.into_iter().filter(|it| it.is_dir()) {
+            for file in in_dir(&step)? {
+                let name = file.file_name().unwrap_or_default().to_owned();
+                if name.to_string_lossy().starts_with("private-") {
+                    let step = step.file_name().unwrap_or_default().to_owned();
+                    own.insert((step, name), file);
+                }
+            }
+        }
+    }
+    let mut left = in_dir(&epic_resolution::folder(run))?;
+    left.retain(|it| {
+        let name = it.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("left-x")
+    });
+    left.sort();
+    let all = own.into_values().chain(left);
+    Ok(all.map(|it| it.display().to_string()).collect())
+}
+
 /// `finish`: what `said` tells is the session's part of the summary, and `review`
 /// reads what the records of the final review say, once every landing is on record.
 ///
@@ -145,7 +200,7 @@ pub(super) async fn finish(
     forge: &dyn RunForge,
     run: &Run,
     said: &str,
-    review: impl FnOnce() -> Result<Review, String> + Send,
+    review: impl FnOnce(BTreeSet<Reference>) -> Result<Review, String> + Send,
 ) -> Verb {
     let epic = run.epic();
     let dir = place(run);
@@ -164,7 +219,11 @@ pub(super) async fn finish(
     let progress = progress::of_run(run)?.ok_or("the run keeps no phase")?;
     // Work that nobody checked may be found here.
     let unrecorded = landed::record_owed(forge, run).await?;
-    let review = review();
+    // Here a forge is at hand, and a second one can't be opened beside it.
+    let review = match repair_children::moved_out(forge, run).await {
+        Ok(gone) => review(gone),
+        Err(why) => Err(why),
+    };
     let mut open = open(forge, run, (&view, &children), (&table, &progress), &review).await?;
     open.extend(unrecorded);
     let end = end_of(&table, &run.waiting()?, &progress);

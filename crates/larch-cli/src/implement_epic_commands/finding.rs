@@ -12,9 +12,10 @@ use super::{
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, Issue, RunForge},
     found::{
-        FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row, held_blocker,
-        labels_for, new_step, step_name,
+        AGAINST_NONE, FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row,
+        held_blocker, labels_for, new_step, step_name,
     },
+    landed::digest,
     ops::add_step,
     sync::NotChild,
     table::{ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, list, project_of},
@@ -23,6 +24,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::is_public_comment_of;
 
+use larch_core::redact_issue_text_outbound;
 use std::collections::BTreeMap;
 
 /// What the checks before filing settled.
@@ -48,6 +50,9 @@ pub async fn file_found(
     body: &str,
 ) -> Verb {
     let table = run.table()?;
+    if args.outside {
+        return file_outside(forge, run, &table, args, kind, body).await;
+    }
     // One that can't be read refuses before the issue is filed.
     run.found()?;
     let checked = check(forge, &table, args, kind).await?;
@@ -97,6 +102,56 @@ pub async fn file_found(
     drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
+}
+
+/// File work that no step of the epic does, as an issue that isn't the epic's
+/// (#9558). Its marker keeps a second call from filing it again.
+async fn file_outside(
+    forge: &dyn RunForge,
+    run: &Run,
+    table: &StateTable,
+    args: &FoundArgs,
+    kind: FoundKind,
+    body: &str,
+) -> Verb {
+    if kind != FoundKind::Work || args.against.as_deref() != Some(AGAINST_NONE) {
+        return Err("`--outside` goes with `--kind work --against none`".to_owned());
+    }
+    // What a repository's owner wrote about it goes to no other project.
+    let step = table.get(&args.step);
+    let own = step.and_then(|step| project_of(step.issue.as_deref()?));
+    if own != Some(args.project.as_str()) {
+        return Err("`--outside` files in the project of `--step` alone".to_owned());
+    }
+    let marker = format!(
+        "<!-- implement-epic:outside {} of {} {} -->",
+        args.step,
+        run.epic(),
+        digest(body)
+    );
+    let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
+    let own = FoundArgs {
+        run: run.dir.clone(),
+        kind: args.kind.clone(),
+        step: args.step.clone(),
+        project: args.project.clone(),
+        title: redacted(&args.title)?.trim().to_owned(),
+        against: args.against.clone(),
+        labels: args.labels.clone(),
+        issue: args.issue,
+        marker: Some(marker.clone()),
+        ..FoundArgs::default()
+    };
+    let checked = check(forge, table, &own, kind).await?;
+    let text = format!(
+        "{}\n\nFound by step {} of {}, and outside that epic.\n\n{marker}\n",
+        body.trim(),
+        args.step,
+        run.epic()
+    );
+    let target = checked.target.as_deref();
+    let (line, _) = file(forge, (run, &own), kind, &redacted(&text)?, target).await?;
+    Ok(Outcome::ok(vec![line]))
 }
 
 /// Check that the description has room for the step before its issue is filed;

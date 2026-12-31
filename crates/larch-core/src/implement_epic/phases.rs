@@ -102,6 +102,18 @@ impl Position {
         all.into_iter().filter(|next| next.exists()).collect()
     }
 
+    /// The next legal move on the way to `goal`, one that skips a phase with nothing
+    /// to do before one that doesn't. `None` there, and where no way leads.
+    #[must_use]
+    pub fn towards(self, goal: Self) -> Option<Self> {
+        let ways = self.next().into_iter().filter(|it| it.leads_to(goal));
+        ways.max_by_key(|it| (it.cycle, it.phase as u8, it.round))
+    }
+
+    fn leads_to(self, goal: Self) -> bool {
+        self == goal || self.next().into_iter().any(|it| it.leads_to(goal))
+    }
+
     /// Move to `to`.
     ///
     /// # Errors
@@ -172,6 +184,14 @@ pub struct Progress {
 pub const PHASE: &str = "Phase: ";
 const OUTSTANDING: &str = "Outstanding: ";
 const RUN: &str = "Run: ";
+
+/// Whether `line` begins as one that [`Progress::render`] writes.
+#[must_use]
+pub fn is_progress_line(line: &str) -> bool {
+    [PHASE, OUTSTANDING, RUN]
+        .iter()
+        .any(|key| line.starts_with(key))
+}
 
 /// Whether `text` is one word that a list on one line can hold.
 fn is_reference(text: &str) -> bool {

@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod agent_transcript_tests {
-    use super::super::{LOOP_ROW, NEW, OLD, body, costs, old_costs, state_text};
+    use super::super::{LOOP_ROW, NEW, NEXT, OLD, body, costs, old_costs, state_text};
     use super::super::{
         World,
         drivers::driver_transcript_tests::{
@@ -12,7 +12,11 @@ mod agent_transcript_tests {
         },
         on_each_forge,
     };
-    use larch_core::implement_epic::{bindings::Binding, forge::ForgeKind};
+    use larch_core::implement_epic::{
+        bindings::Binding,
+        cost::{AgentFile, Pricing, prices::PriceTable, read_agents_in},
+        forge::ForgeKind,
+    };
     use serde_json::{Value, json};
     use std::{fmt::Write as _, fs, path::PathBuf};
 
@@ -22,6 +26,12 @@ mod agent_transcript_tests {
         "skill-handoffs.tsv",
         "notices.tsv",
     ];
+    const WORK_TABLES: [&str; 4] = [
+        "agent-work.tsv",
+        "agent-operations.tsv",
+        "agent-moments.tsv",
+        "agent-reads.tsv",
+    ];
     /// Each agent's id, item and role.
     const AGENTS: [(&str, &str, &str); 3] = [
         ("own1", "s1", "own"),
@@ -29,17 +39,20 @@ mod agent_transcript_tests {
         ("skill1", "s3", "skill"),
     ];
 
-    /// The costs of `NEW` with a row for each of `agents`.
-    fn costs_with(agents: &[(&str, &str, &str)]) -> String {
-        let costs = costs(NEW, 1, LOOP_ROW);
+    /// The costs of the session `key`, the `n`th, with a row for each of `agents`.
+    fn costs_with(key: &str, n: u32, agents: &[(&str, &str, &str)]) -> String {
+        let costs = costs(key, n, LOOP_ROW);
         let session = costs
             .lines()
-            .find(|line| line.contains("\taaaa\t1\tsession\t"))
+            .find(|line| line.contains(&format!("\taaaa\t{n}\tsession\t")))
             .expect("the session's row");
         let mut rows = session.to_owned();
         for (id, item, role) in agents {
             let row = session
-                .replace("\taaaa\t1\tsession\t", &format!("\t{id}\t{item}\t{role}\t"))
+                .replace(
+                    &format!("\taaaa\t{n}\tsession\t"),
+                    &format!("\t{id}\t{item}\t{role}\t"),
+                )
                 .replace("the session", &format!("{item} {role}"));
             write!(rows, "\n{row}").expect("write to a string");
         }
@@ -50,14 +63,23 @@ mod agent_transcript_tests {
         /// Post `NEW`'s costs with a row for each of `agents`, bind them, and
         /// lay the loop driver's transcript.
         fn bind_agents(&self, agents: &[(&str, &str, &str)]) {
-            self.post("11", &format!("costs:{NEW}"), &costs_with(agents));
+            self.bind_agents_of(NEW, 1, agents);
+            keep(&self.loop_transcript(), &plain_loop());
+        }
+
+        /// The costs and the binding of the session `key`, the `n`th.
+        fn bind_agents_of(&self, key: &str, n: u32, agents: &[(&str, &str, &str)]) {
+            let costs = costs_with(key, n, agents);
+            self.post(&format!("{n}1"), &format!("costs:{key}"), &costs);
             let ids = agents.iter().map(|(id, ..)| (*id).to_owned());
             let binding = Binding {
+                session: key.to_owned(),
+                number: n,
+                loop_id: Some(key.to_owned()),
                 agents: ids.collect(),
                 ..self.binding()
             };
-            self.bind(NEW, &binding);
-            keep(&self.loop_transcript(), &plain_loop());
+            self.bind(key, &binding);
         }
 
         fn agent_file(&self, agent: &str) -> PathBuf {
@@ -329,6 +351,136 @@ mod agent_transcript_tests {
                 assert_eq!(world.cells(name, ""), Vec::<String>::new());
                 assert!(world.file(name).starts_with("session\tagent\t"), "{name}");
             }
+        });
+    }
+
+    /// The message by which the agent `from`, a session's, wakes one.
+    fn woke(time: &str, from: &str) -> Value {
+        said(time, &json!({"kind": "peer", "from": from}), PRIVATE)
+    }
+
+    /// The ids of the rows that the costs give the agent `own1`, which the
+    /// session's agent `aaaa` started.
+    fn row_ids(transcript: &str) -> Vec<String> {
+        let file = |id: &str, description: &str, parent: &str| AgentFile {
+            id: id.to_owned(),
+            description: description.to_owned(),
+            parent: Some(parent.to_owned()),
+            ..AgentFile::default()
+        };
+        let files = [
+            file("aaaa", "session 1", "loop"),
+            file("bbbb", "session 2", "loop"),
+            AgentFile {
+                transcript: transcript.to_owned(),
+                ..file("own1", "s1 own", "aaaa")
+            },
+        ];
+        let prices = Pricing::Table(PriceTable::shipped().expect("prices"));
+        let rows = read_agents_in(&files, &prices, &[]);
+        let ids = rows.into_iter().map(|row| row.id);
+        ids.filter(|id| id.starts_with("own1")).collect()
+    }
+
+    /// The rows of each table of the agents, once `lay` laid the epic on `kind`.
+    fn read_as(kind: ForgeKind, lay: impl Fn(&World)) -> Vec<String> {
+        let world = World::new(kind, &body(&state_text()));
+        lay(&world);
+        world.read();
+        let tables = TABLES.iter().chain(&WORK_TABLES);
+        tables.map(|table| world.file(table)).collect()
+    }
+
+    /// An agent that a later session woke has a row in each, and each row has
+    /// its own part of the one transcript: as if each part were an agent's own.
+    #[test]
+    fn a_woken_agents_transcript_is_split_among_its_sessions() {
+        for (kind, role, first) in
+            [ForgeKind::GitHub, ForgeKind::GitLab]
+                .into_iter()
+                .flat_map(|kind| {
+                    [
+                        (kind, "own", first_owner as fn() -> Vec<Value>),
+                        (kind, "fix", working_owner),
+                        (kind, "skill", skill_agent),
+                    ]
+                })
+        {
+            let first = first();
+            let second = [vec![woke("04:00:00", "bbbb")], second_owner()].concat();
+            let third = vec![
+                woke("05:00:00", "aaaa"),
+                handback("05:01:00", "done"),
+                pushed(),
+            ];
+            let woken = format!("own1.{}", first.len());
+            let again = format!("own1.{}", first.len() + second.len());
+            let bind = |world: &World, [one, two, three]: [&str; 3]| {
+                world.bind_agents(&[(one, "s1", role), (three, "s1", role)]);
+                world.bind_agents_of(NEXT, 2, &[(two, "s1", role)]);
+            };
+            let whole = read_as(kind, |world| {
+                bind(world, ["own1", &woken, &again]);
+                let lines = [first.clone(), second.clone(), third.clone()].concat();
+                world.lay_whole("own1", &lines);
+                // A blank line counts for none.
+                let path = world.agent_file("own1");
+                let text = fs::read_to_string(&path).expect("a transcript");
+                let text = text.replacen('\n', "\n\n", 1);
+                assert_eq!(row_ids(&text), ["own1", &woken, &again]);
+                fs::write(&path, text).expect("a transcript");
+            });
+            let apart = read_as(kind, |world| {
+                bind(world, ["own1", "part2", "part3"]);
+                for (agent, lines) in [("own1", &first), ("part2", &second), ("part3", &third)] {
+                    world.lay_whole(agent, lines);
+                }
+            });
+            let apart: Vec<String> = apart
+                .iter()
+                .map(|table| table.replace("part2", &woken).replace("part3", &again))
+                .collect();
+            assert_eq!(whole, apart, "{role}");
+            assert!(whole.concat().contains(&format!("{NEXT}\t{woken}\ts1\t")));
+        }
+    }
+
+    /// What a later session's part did isn't the first one's, also where no
+    /// binding lists it. One that begins past the end is of another copy.
+    #[test]
+    fn a_part_that_is_not_found_is_no_other_rows() {
+        on_each_forge(&body(&state_text()), |world| {
+            let first = first_owner();
+            let woken = format!("own1.{}", first.len());
+            let past = "own1.900";
+            world.bind_agents(&[("own1", "s1", "own")]);
+            world.bind_agents_of(NEXT, 2, &[(&woken, "s1", "own"), (past, "s1", "own")]);
+            let bound = Binding {
+                session: NEXT.to_owned(),
+                number: 2,
+                loop_id: Some(NEXT.to_owned()),
+                agents: vec![past.to_owned()],
+                ..world.binding()
+            };
+            world.bind(NEXT, &bound);
+            let lines = [
+                first.clone(),
+                vec![woke("04:00:00", "bbbb")],
+                second_owner(),
+            ]
+            .concat();
+            world.lay_whole("own1", &lines);
+            assert_eq!(world.counted()[0], "owners 1 of 3");
+            let of_first = world.cells("owner-contexts.tsv", "own1 ");
+            for id in [woken.as_str(), past] {
+                assert_eq!(
+                    world.cells("owner-contexts.tsv", &format!("{id} ")),
+                    [format!("{id} s1 s1 own no - - - - -")]
+                );
+            }
+            world.lay_whole("own1", &first);
+            world.read();
+            assert_eq!(world.cells("owner-contexts.tsv", "own1 "), of_first);
         });
     }
 

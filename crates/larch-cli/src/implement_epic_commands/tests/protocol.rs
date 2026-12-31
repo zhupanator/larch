@@ -361,7 +361,7 @@ mod protocol_tests {
             // A placeholder is one word.
             .map(|line| line.replace(" commit>", "-commit>"))
             .collect();
-        assert!(calls.iter().any(|call| call.contains(" ci-wait ")));
+        assert!(calls.iter().any(|call| call.contains(" owner-turn ")));
         for call in calls {
             Line::try_parse_from(call.split(' ')).unwrap_or_else(|error| panic!("{call}: {error}"));
         }

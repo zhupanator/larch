@@ -66,6 +66,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Owner],
         "log --run <run> --step <step> --phase <phase> --text <text>",
     ),
+    (&[Owner], "wait --run <run> --step <step> --job <job>"),
     (&[Owner], "view --run <run> --step <step>"),
     (
         &[Owner, Session],
@@ -188,6 +189,14 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "waiting-show --run <run>"),
     (
         &[Session],
+        "round-post --run <run> --step <step> --file <file> --pr <PR> --answered <q> [--comment <id>]",
+    ),
+    (
+        &[Session],
+        "round-post --run <run> --step <step> --file <file> --pr <PR> --answered <q> --again",
+    ),
+    (
+        &[Session],
         "waiting-settle --run <run> --reference <reference> [--lift <PR>]",
     ),
     (
@@ -209,9 +218,38 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Session],
+        "found --run <run> --kind work --outside --step <step> --project <project> --title <title> --body-file <file> --against none [--issue <n>] [--labels <labels>]",
+    ),
+    (
+        &[Session],
         "found --run <run> --kind person --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--holds <steps>] [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>]",
     ),
+    (
+        &[Session],
+        "brief --run <run> --work <q> --role <role> --template <file> [--number <n>] [--context-file <file>] [--set <key=value>]",
+    ),
+    (
+        &[],
+        "brief --run <run> --step <step> --role <role> --template <file> [--why <why>] [--number <n>] [--context-file <file>] [--findings-file <file>] [--set <key=value>] [--size <size>] [--reviewer <cli>]",
+    ),
+    (
+        &[Session],
+        "review-cli --run <run> --work <q> --cli <cli> --role review --brief <file> --round <n> --attempt <n> --inputs <files>",
+    ),
+    (
+        &[],
+        "review-cli --run <run> --step <step> --cli <cli> --role <role> --brief <file> --clone <clone> --round <round> --attempt <n> --prs <PRs> [--findings <file>] [--answers <file>] [--before <commits>] [--only <numbers>] [--for <cli>] [--thread <file>] [--paths <paths>] [--post <PR>]",
+    ),
+    (
+        &[Session],
+        "work-round --run <run> --work <q> --round <n> --reviewers <clis> [--rule <all-or-all-but-one-or-majority>] [--cap-rule]",
+    ),
     (&[Session], "found-sorted --run <run> --step <step>"),
+    (&[Session], "file-older --run <run>"),
+    (
+        &[Session],
+        "file-older --run <run> --step <step> [--looked <file>]",
+    ),
     (&[Session], "move --run <run> --step <step> [--to <epic>]"),
     (&[Session], "reopen --run <run> --person <step>"),
     (

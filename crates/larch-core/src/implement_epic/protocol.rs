@@ -388,8 +388,8 @@ pub const fn replaces_by_context(protocol: u8) -> bool {
 
 /// The directory of the briefs that apply, below the skill's `references/`.
 #[must_use]
-pub const fn briefs(_protocol: u8) -> &'static str {
-    "v2"
+pub const fn briefs(protocol: u8) -> &'static str {
+    if since_three(protocol) { "v3" } else { "v2" }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub(super) mod landed_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, git};
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{fs, path::PathBuf, rc::Rc, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -33,7 +33,7 @@ pub(super) mod landed_tests {
 
     /// An epic of protocol 3 with a run, over two projects with repositories.
     pub(in super::super) struct Epic {
-        pub(in super::super) looped: Loop,
+        pub(in super::super) looped: Rc<Loop>,
         pub(in super::super) run: Run,
         pub(in super::super) kind: ForgeKind,
     }
@@ -41,7 +41,7 @@ pub(super) mod landed_tests {
     impl Epic {
         pub(in super::super) fn new(kind: ForgeKind) -> Self {
             set_test_programs(Arc::new(RecordedGit::new("landed")));
-            let looped = phases_tests::looped(kind);
+            let looped = Rc::new(phases_tests::looped(kind));
             phases_tests::larch_runs(3);
             let (run, _) = phases_tests::session(&looped, 1, 3);
             let epic = Self { looped, run, kind };

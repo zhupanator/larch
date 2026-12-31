@@ -14,6 +14,7 @@ mod advancing;
 mod allowance;
 mod answering;
 mod approvals;
+mod assignments;
 mod attempts;
 mod authorizing;
 pub mod binding;
@@ -102,6 +103,7 @@ mod round_inputs;
 mod round_names;
 mod rows;
 mod rule;
+mod rule_change;
 mod same;
 mod scripted;
 mod session_command;
@@ -420,13 +422,20 @@ pub enum ImplementEpicCommand {
     /// The session agent's watcher wait (section 3, Waiting without turns).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 3, What a run finds).
-    Found(FoundArgs),
+    Found(Box<FoundArgs>),
     /// File the older defects a step's sorted rounds found, each once (#9990).
     ///
     /// Prints `found`'s lines for each filed now, `kept <round> <id> <issue>`
     /// for one filed before, `unread <why>` for a record that tells nothing.
     #[command(name = "found-sorted")]
     FoundSorted(StepOnlyArgs),
+    /// File the older defects that the epic's own review sent to be filed (#9574),
+    /// each once.
+    ///
+    /// Prints a line for each, after its review's name: `filed`, `kept`, `same`,
+    /// `private`, or `look`, `maybe` and `word`, which ask for an answer.
+    #[command(name = "file-older")]
+    FileOlder(OlderArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -817,6 +826,20 @@ pub struct GrandTurnArgs {
     /// The file with the answer.
     #[arg(long, requires = "answer")]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct OlderArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The review that is meant, such as `@cycle-1`. Without it all of the epic's own.
+    #[arg(long)]
+    step: Option<String>,
+    /// What the agent says of the filings that wait: under `## <round> <claim>` the lines
+    /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
+    /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
+    #[arg(long, requires = "step")]
+    looked: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1741,6 +1764,9 @@ pub struct FoundArgs {
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
+    /// File it outside the epic: no step, and no child of the epic.
+    #[arg(long, conflicts_with_all = ["name", "blocked_by", "merge_after", "holds", "commit"])]
+    outside: bool,
 }
 
 #[derive(Args)]
@@ -2372,8 +2398,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SkillRecord(StepOnlyArgs { run, .. })
         | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
-        | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
+        | C::FileOlder(OlderArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
@@ -2398,6 +2424,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
+        C::Found(args) => Some(&args.run),
         C::Round(RoundArgs { run, .. })
         | C::ReviewCli(ReviewCliArgs { run, .. })
         | C::Price(PriceArgs { run, .. })
@@ -2505,6 +2532,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::FoundSorted(args) => finding::sorted::found_sorted(&args),
+        C::FileOlder(args) => finding::judged::of_epic::file_older(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),

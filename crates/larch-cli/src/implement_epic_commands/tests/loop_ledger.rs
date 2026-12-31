@@ -94,7 +94,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 references.join("v2/session.md"),
                 "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
             )
-            .expect("v2");
+            .expect("a session brief");
             let transcript = world.claude_session(ID);
             Self {
                 world,
@@ -985,12 +985,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         looped.set_body(&body);
 
         // Refused after they moved: a brief that does not fill.
-        let brief = looped
-            .root
-            .path()
-            .join("skills/implement-epic/references/v2/session.md");
-        let template = fs::read_to_string(&brief).expect("template");
-        fs::write(&brief, "Session {{session}} {{nope}}.\n").expect("template");
+        let brief = looped.root.path().join("skills/implement-epic/references");
+        let briefs = [brief.join("v2/session.md")];
+        let template = fs::read_to_string(&briefs[0]).expect("template");
+        for brief in &briefs {
+            fs::write(brief, "Session {{session}} {{nope}}.\n").expect("template");
+        }
         // The loop keeps the brief it started with (#9735): pin this one.
         let pins = [looped.dir(), run].map(|dir| dir.join("installation.tsv"));
         let sha = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
@@ -1005,7 +1005,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
         assert_eq!(listing(&looped.dir()), before);
         assert_eq!(listing(&bindings), bound);
-        fs::write(&brief, template).expect("template");
+        for brief in &briefs {
+            fs::write(brief, &template).expect("template");
+        }
 
         let printed = start().expect("start");
         assert_eq!(value(&printed, "session"), "2");

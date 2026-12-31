@@ -167,6 +167,7 @@ mod filing_tests {
 
     fn looked(claim: &str, at: &[&String], same: Option<&String>) -> Looked {
         Looked {
+            round: 1,
             claim: claim.to_owned(),
             at: at.iter().map(|it| (*it).clone()).collect(),
             same: same.cloned(),

@@ -484,9 +484,11 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-child-owner.md",
   "agents/epic-driver.md",
   "agents/epic-fixer.md",
   "agents/epic-owner.md",
+  "agents/epic-session.md",
   "agents/code-reviewer.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
@@ -534,9 +536,11 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-child-owner.md",
   "agents/epic-driver.md",
   "agents/epic-fixer.md",
   "agents/epic-owner.md",
+  "agents/epic-session.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
   "agents/issue-dedup.md",
@@ -861,11 +865,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 366
-root-max-tokens = 7323
-root-max-content-tokens = 7294
+root-max-tokens = 7346
+root-max-content-tokens = 7317
 closure-max-lines = 366
-closure-max-tokens = 7323
-closure-max-content-tokens = 7294
+closure-max-tokens = 7346
+closure-max-content-tokens = 7317
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -936,6 +940,32 @@ conditional-max-tokens = 449
 conditional-max-content-tokens = 447
 
 # Protocol 3's (#9558), whose agent gets the same bug-report part.
+[[lint.prompt-source-budgets]]
+name = "epic-session-3"
+roots = [
+  "agents/epic-session.md",
+  "skills/implement-epic/references/v3/session.md",
+]
+root-max-lines = 196
+root-max-tokens = 4749
+root-max-content-tokens = 4734
+closure-max-lines = 196
+closure-max-tokens = 4749
+closure-max-content-tokens = 4734
+
+[[lint.prompt-source-budgets]]
+name = "epic-owner-3"
+roots = [
+  "agents/epic-child-owner.md",
+  "skills/implement-epic/references/v3/owner.md",
+]
+root-max-lines = 181
+root-max-tokens = 3871
+root-max-content-tokens = 3859
+closure-max-lines = 181
+closure-max-tokens = 3871
+closure-max-content-tokens = 3859
+
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"
 roots = ["skills/implement-epic/references/v3/skill-step.md"]

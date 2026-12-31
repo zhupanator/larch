@@ -12,9 +12,46 @@ use super::super::{
     ops::{Effect, Op, RunLists, apply, remove},
     table::{StateTable, Step, StepState, WaitingRow},
 };
-use super::{Verdict, approval_row, record_lines, set_kept_fields, v2::OwnerHandbackV2};
+use super::{
+    Verdict, approval_row, record_lines, set_kept_fields, short::COUNTS, v2::OwnerHandbackV2,
+};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
+
+/// How a step's note begins to name the counts that a hand-back couldn't tell,
+/// one space between them.
+const COUNTS_UNKNOWN: &str = "counts unknown: ";
+
+/// Whether nobody could tell `count` of `step`, by its row.
+#[must_use]
+pub fn is_count_unknown(step: &Step, count: &str) -> bool {
+    super::super::lift::note_parts(&step.note)
+        .filter_map(|part| part.strip_prefix(COUNTS_UNKNOWN))
+        .any(|counts| counts.split(' ').any(|name| name == count))
+}
+
+/// `count` of `step`, named `name`, as far as anybody knows it: a zero that a
+/// hand-back couldn't tell is no count.
+#[must_use]
+pub fn known_count(step: &Step, name: &str, count: u32) -> Option<u32> {
+    (count > 0 || !is_count_unknown(step, name)).then_some(count)
+}
+
+/// The note of `row` with the counts that `handback` couldn't tell, beside those
+/// of earlier ones: the row has no other cell for them. No later hand-back shows
+/// what an earlier one didn't know.
+fn with_unknown(row: &Step, handback: &OwnerHandbackV2) -> String {
+    let own = |part: &str| {
+        let counts = part.strip_prefix(COUNTS_UNKNOWN);
+        counts.is_some_and(|counts| counts.split(' ').all(|name| COUNTS.contains(&name)))
+    };
+    let unknown: Vec<&str> = COUNTS
+        .into_iter()
+        .filter(|count| handback.is_unknown(count) || is_count_unknown(row, count))
+        .collect();
+    let note = super::super::lift::note_without(&row.note, own);
+    super::super::lift::with_note(&note, &format!("{COUNTS_UNKNOWN}{}", unknown.join(" ")))
+}
 
 /// One move of a recording, in the order the plan makes them.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +232,13 @@ pub fn make(
             if handback.decided_alone > row.decided_alone.unwrap_or(0) {
                 row.decided_alone = Some(handback.decided_alone);
             }
+            // What the row knows stands, but the zero it began with is no count.
+            if handback.is_unknown("decided_alone") && row.decided_alone == Some(0) {
+                row.decided_alone = None;
+            }
+            if !handback.unknown.is_empty() {
+                row.note = with_unknown(row, handback);
+            }
             // A lift that bypassed the review rules says so in the note
             // (#9199), and one that was restored too (#9200).
             for added in handback.approvals.iter().filter_map(|line| {
@@ -292,6 +336,14 @@ pub fn finish(
     let step = table.get_mut(&owner.step)?;
     step.red_after = step.red_after.saturating_add(owner.red_after);
     remove(&mut lists.running, &owner.step);
+    Ok(session_lines(handback))
+}
+
+/// The lines for the session of the hand-back that [`finish`] ends, which it
+/// gives once: from the hand-back alone, so that they can be made again.
+#[must_use]
+pub fn session_lines(handback: &OwnerHandbackV2) -> Vec<String> {
+    let owner = &handback.owner;
     let mut lines = record_lines(owner);
     if let (Verdict::Agreed, Some(landing)) = (owner.verdict, &owner.landing)
         && landing.starts_with("blocked")
@@ -304,7 +356,7 @@ pub fn finish(
             lines.insert(0, line);
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// One line of a step's `recorded.tsv`: a hand-back recorded whole.

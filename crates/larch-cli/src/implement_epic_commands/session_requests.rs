@@ -4,6 +4,7 @@
 
 use super::{
     Run,
+    answering::{Answers, answers, is_of_another},
     binding::Pace,
     ledger::{RUN_TSV, read_pairs},
     recovering,
@@ -248,9 +249,23 @@ pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, Str
     if !own {
         return Ok(Back::Nothing);
     }
+    // Written meanwhile by an agent that this request replaced, or changed
+    // after it was recorded.
+    let text = read_optional_text(&dir.join(&request.expects))?.unwrap_or_default();
+    if is_of_another(run, request, &text)? {
+        return Ok(Back::Nothing);
+    }
+    match answers(run, dir, &text) {
+        Ok(Answers::Late(_)) => return Ok(Back::Nothing),
+        Ok(Answers::Again | Answers::Changed(_)) => return Ok(Back::Read),
+        Ok(Answers::Open) | Err(_) => {}
+    }
+    // A receipt alone doesn't settle the request: a record made again does, and
+    // gives the lines that the session may not have seen.
+    let settles = protocol::names_requests(run.protocol()?);
     Ok(if super::carrying::was_refused(run, &request.step)? {
         Back::Refused
-    } else if super::carrying::was_read(run, &request.step)? {
+    } else if !settles && super::carrying::was_read(run, &request.step)? {
         Back::Read
     } else {
         Back::Unrecorded

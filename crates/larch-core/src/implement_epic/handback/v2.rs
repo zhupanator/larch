@@ -9,7 +9,8 @@ use super::super::{
     table::{StateTable, Step, StepState, is_change_ref},
     timeline::{Form as _, Risk, is_full_sha},
 };
-use super::{OwnerHandback, Verdict, check_landing, refs, split_keys, step_verdict};
+use super::{OwnerHandback, Verdict, check_landing, refs, short, split_keys, step_verdict};
+use std::collections::BTreeSet;
 
 /// The escalation kinds a protocol-2 owner may raise: no review item leaves
 /// the step, so `disputed` is not one of them.
@@ -72,6 +73,10 @@ pub struct OwnerHandbackV2 {
     pub decided_alone: u32,
     pub next: Option<NextPhase>,
     pub left: Option<String>,
+    /// The request that a short hand-back answers (#9740).
+    pub request: Option<String>,
+    /// The counts that a short hand-back calls unknown.
+    pub unknown: BTreeSet<String>,
 }
 
 /// A bare whole number: digits alone.
@@ -225,11 +230,16 @@ fn optional_text(key: &str, value: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Parse and validate a protocol-2 owner hand-back for `step`.
+/// Parse and validate an owner hand-back for `step`: protocol 2's, or the short
+/// one of protocol 3.
 ///
 /// # Errors
 /// Names the first fault; the hand-back must then be rejected whole.
 pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String> {
+    let short = short::is_short(text)
+        .then(|| short::long(text, &SINGLE_KEYS))
+        .transpose()?;
+    let text = short.as_ref().map_or(text, |short| &short.text);
     let (single, mut repeated) = split_keys(text, &SINGLE_KEYS, &REPEATED_KEYS)?;
     let get = |key: &str| single.get(key).map_or("", String::as_str);
     let verdict = step_verdict(get("step"), get("verdict"), step)?;
@@ -277,6 +287,8 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
         approvals: repeated.remove("approvals").unwrap_or_default(),
         risk,
         done_why,
+        request: short.as_ref().map(|short| short.request.clone()),
+        unknown: short.map_or_default(|short| short.unknown),
         owner,
     };
     check(&handback)?;

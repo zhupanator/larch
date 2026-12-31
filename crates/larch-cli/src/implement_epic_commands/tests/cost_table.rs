@@ -9,6 +9,7 @@ mod cost_table_tests {
     };
     use crate::implement_epic_commands::{
         FileArgs, Run, TableArgs,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::{finish, web_host},
         cost_table::{done_lines, table_lines, table_verb},
     };
@@ -451,6 +452,26 @@ per 1,000 lines, the shared in                                         283.50";
             assert!(!printed[0].contains("the loop driver of"), "{}", printed[0]);
             // Session 0's 0.80 and session 1's 1.00, plus 1.50 and 0.50.
             assert_eq!(cells(&printed, "shared: the loop driver")[1], "3.80");
+        }
+    }
+
+    /// A count that a short hand-back couldn't tell is no zero (#9740). Under
+    /// protocol 2 the same words are only a note.
+    #[test]
+    fn an_unknown_count_is_a_dash_under_protocol_three_alone() {
+        for kind in KINDS {
+            for (protocol, want) in [(2, ["1", "0", "0", "0"]), (3, ["1", "-", "0", "-"])] {
+                let world = fixture(kind, true, false, false);
+                let mut table = world.run.table().expect("table");
+                let row = table.get_mut("s4").expect("s4");
+                row.note = "counts unknown: rounds blocking capped".to_owned();
+                world.run.save_table(&table).expect("state");
+                set_test_var(TEST_NEWEST_PROTOCOL, "3");
+                let protocol = format!("{protocol}\n");
+                world.run.write("protocol", &protocol).expect("protocol");
+                let printed = table_lines(&world.run, true).expect("table");
+                assert_eq!(cells(&printed, "s4")[11..15], want, "{protocol}");
+            }
         }
     }
 

@@ -745,7 +745,8 @@ fn skill_recorded(of: &Run, step: &str, digest: &str, written: jiff::Timestamp) 
 }
 
 /// Whether the hand-back `run` has for `step` was read and needs no second
-/// record: it was recorded, moved aside, or refused.
+/// record: it was recorded, moved aside, or refused, or it answers no request
+/// that waits.
 ///
 /// # Errors
 /// Names a hand-back that can't be read.
@@ -754,7 +755,9 @@ pub fn was_read(run: &Run, step: &str) -> Result<bool, String> {
     let own = dir.join("handback.md");
     let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
     let (digest, written) = (digest(&bytes), stamp(&own)?);
-    Ok(is_refused(&dir, &digest, written) || accounted(run, step, &digest, written, false))
+    Ok(is_refused(&dir, &digest, written)
+        || accounted(run, step, &digest, written, false)
+        || super::answering::is_spent(run, &dir, &bytes)?)
 }
 
 /// Whether the hand-back `run` has for `step` was refused and not recorded

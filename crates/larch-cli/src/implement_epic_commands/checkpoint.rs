@@ -14,7 +14,7 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
-    progress,
+    progress, revision,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -176,6 +176,7 @@ fn start_run_with(
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, &transcript, &body)?;
+        revision::bind(&run, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
         let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
         super::landed::begin(&run, loaded.as_ref(), earlier)?;
@@ -1270,7 +1271,7 @@ async fn guard(
     body: &str,
     key: &str,
     started: &str,
-) -> Result<(), String> {
+) -> Result<Result<(), String>, String> {
     let writer =
         blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
     let keys: Vec<String> = session_comments(forge, epic)
@@ -1285,12 +1286,12 @@ async fn guard(
                 .map(|(key, _)| key)
         })
         .collect();
-    match blocks::later_session(key, started, writer, &keys) {
+    Ok(match blocks::later_session(key, started, writer, &keys) {
         Some((later, time)) => Err(format!(
             "later session {later} started {time}: this session's state is behind it, so the epic is left as it is; end this session"
         )),
         None => Ok(()),
-    }
+    })
 }
 
 /// The refusal after 5 tries of which at least one found the body changed.
@@ -1469,9 +1470,14 @@ async fn write_tries(
     let mut moved = false;
     let mut failed = String::new();
     for _ in 0..limits::EPIC_WRITE_TRIES {
-        guard(forge, epic, &before, key, started).await?;
+        guard(forge, epic, &before, key, started)
+            .await?
+            .map_err(|why| revision::supersede(run, why))?;
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
+        // What this larch doesn't run at all is said first.
+        blocks::read_state(&unfolded, &super::bindings::runs())?;
+        revision::check(run, &unfolded)?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
@@ -1486,6 +1492,7 @@ async fn write_tries(
             fold: plan.fold,
         };
         publishing(run, &settles, [&body, &composed])?;
+        revision::writing(run, &composed)?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
@@ -1531,6 +1538,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
         run.write("epic.md", body)?;
     }
     run.note_saved(body)?;
+    revision::bind(run, body)?;
     run.write(
         "checkpointed",
         &format!("{}\n", larch_core::implement_epic::utc_now()),

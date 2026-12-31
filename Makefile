@@ -244,8 +244,8 @@ validate-clean: $(VALIDATE_DRIVER)
 validate-quick: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) quick $(VALIDATE_TESTS) $(VALIDATE_CLASS)
 
-# Before every push: the linters on the changed files, and larch's own rules with a larch
-# that is built already, and Clippy and fast tests while the Mac has room. It takes no turn.
+# After every push, in the background: on the pushed commit the linters and larch's own rules,
+# and Clippy and fast tests while the Mac has room. It takes no turn.
 push-check: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) push-check
 

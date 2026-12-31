@@ -3136,10 +3136,16 @@ impl<'a> ReviewClone<'a> {
             }
             let mut text = format!("merge {merge} of {second} into {first}\n");
             text.push_str(&String::from_utf8_lossy(&diff));
-            // Git's tree can hold the very side the resolution kept.
+            // Git's tree can hold the very side the resolution kept. No path
+            // here would be every path.
+            let sides = if conflicts.is_empty() {
+                &[][..]
+            } else {
+                &[&first, &second]
+            };
             let listed = path_list(&conflicts);
             let conflicts = literal(&conflicts);
-            for parent in [&first, &second] {
+            for parent in sides {
                 let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
                 let side = self.diff(parent, &merge, &conflicts, false).await?;
                 text.push_str(&String::from_utf8_lossy(&side));

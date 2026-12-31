@@ -4120,6 +4120,53 @@ pub(super) mod review_cli_tests {
         }
     }
 
+    /// A merge that git makes with no conflict and somebody edited before the
+    /// commit: the check gets the edit, and neither parent's whole difference.
+    #[test]
+    fn a_check_stages_an_edited_clean_merge_without_its_parents_changes() {
+        for kind in GITHUB {
+            let setup = setup(kind);
+            let source = &setup.source;
+            let agreed = setup.heads_line();
+            source.write("later.txt", b"unrelated\n").expect("write");
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "target"]);
+            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
+            let target = setup.head("main");
+            git(source.root(), &["checkout", "--quiet", "low"]);
+            git(
+                source.root(),
+                &["merge", "--quiet", "--no-ff", "--no-edit", "main"],
+            );
+            source.write("low.txt", b"edited\n").expect("write");
+            git(
+                source.root(),
+                &["commit", "--quiet", "-a", "--amend", "--no-edit"],
+            );
+            git(source.root(), &["checkout", "--quiet", "main"]);
+            setup.push(0, "low");
+            setup.change(0, |change| change.merge_base = Some(target.clone()));
+            setup.serve("main", &target);
+            setup.serve("low", &setup.head("low"));
+            setup.step_file("findings-1-codex.md", &format!("{agreed}\nresult: none\n"));
+            let clone = setup.clone();
+            let mut check = setup.args(&clone, "check", "2");
+            check.findings = Some(findings_at(
+                &setup.run,
+                &agreed,
+                "## 1. blocking: a conflict with main\n",
+            ));
+            setup.call(&check).expect("check");
+            let dir = stage(&clone, "review-check-2-codex-1");
+            let resolved = read(&dir, "resolution-1.patch");
+            assert!(resolved.contains("+edited"), "{resolved}");
+            assert!(
+                !resolved.contains("conflict in") && !resolved.contains("later.txt"),
+                "{resolved}"
+            );
+        }
+    }
+
     /// #9910: git's own tree keeps the modified side of a modify/delete
     /// conflict, so a resolution that keeps it too differs from that in
     /// nothing, and the check still shows the deletion it rejected.

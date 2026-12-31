@@ -180,7 +180,7 @@ mod evidence_model_tests {
         strategy::{Strategy as _, ValueTree as _},
         test_runner::TestRunner,
     };
-    use std::fmt::Write as _;
+    use std::{fmt::Write as _, iter};
 
     /// The events played on larch: the PR's heads are letters, each with the
     /// change of the model's number.
@@ -291,7 +291,10 @@ mod evidence_model_tests {
             let mut model = Model::new();
             let mut play = Play::new(kind);
             let mut played = Vec::new();
-            for event in round.repeat(at % 3).into_iter().chain(events) {
+            let start = round.repeat(at % 3).into_iter();
+            // Half of them go on from an agreement that is on record.
+            let agreed = iter::repeat_n(Event::Publish, at / 6 % 2);
+            for event in start.chain(agreed).chain(events) {
                 if model.allows(event) {
                     model.apply(event);
                     played.push(event);

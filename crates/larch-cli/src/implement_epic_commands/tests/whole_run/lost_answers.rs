@@ -3,34 +3,37 @@
 //! the run ends as it does when no answer is lost, with nothing written twice.
 use super::harness::Harness;
 use larch_core::implement_epic::forge::ForgeKind;
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::fmt::Write as _;
 
-/// What a run of a scenario writes on each forge, with how often. The run that
-/// loses no answer, [`super::coverage`], and the run that loses them have to
-/// write the same.
+/// The scenarios that also run with answers lost.
+pub const INTERRUPTED: [&str; 4] = [
+    "a. plan to done",
+    "b. every review round",
+    "child issues",
+    "e. a split",
+];
+
+/// What the runs of [`INTERRUPTED`] write on each forge, in order, with how
+/// often in a row. The run that loses no answer, in [`super::coverage`], and the
+/// run that loses them have to write the same.
 const WRITTEN: &str = include_str!("fixtures/writes.tsv");
 
-/// Hold what the run of the scenario `name` wrote to be what [`WRITTEN`] lists,
-/// if it lists the scenario. Edits of a comment aren't counted: one more
+/// Hold what the run of the scenario `name` wrote to be what [`WRITTEN`] lists.
+/// Edits of a comment aren't counted: one more
 /// changes nothing, and their number depends on the minute.
 pub fn writes_as_listed(name: &str, kind: ForgeKind, harness: &Harness) {
     let prefix = format!("{name}\t{kind:?}\t");
     let listed: String = (WRITTEN.split_inclusive('\n'))
         .filter(|line| line.starts_with(&prefix))
         .collect();
-    if listed.is_empty() {
-        return;
-    }
     let ignored = ["default-ci ", "recheck ", "edit-comment "];
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for call in &harness.world.forge.state().calls {
-        if !ignored.iter().any(|name| call.starts_with(name)) {
-            *counts.entry(call.clone()).or_default() += 1;
-        }
-    }
+    let calls = harness.world.forge.state().calls.clone();
+    let counted: Vec<&String> = (calls.iter())
+        .filter(|call| !ignored.iter().any(|name| call.starts_with(name)))
+        .collect();
     let mut written = String::new();
-    for (call, times) in counts {
-        writeln!(written, "{prefix}{times}\t{call}").expect("a string");
+    for same in counted.chunk_by(|one, next| one == next) {
+        writeln!(written, "{prefix}{}\t{}", same.len(), same[0]).expect("a string");
     }
     assert!(
         written == listed,

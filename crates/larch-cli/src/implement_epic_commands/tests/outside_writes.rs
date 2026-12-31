@@ -66,6 +66,10 @@ mod outside_writes_tests {
     const MARKS: &str = r#"(?x) Method::(?:Post|Put|Patch|Delete|POST|PUT|PATCH|DELETE)\b
         | "mutation\( | Idempotency::Write | \.write_json\( | PushRequest\s\{"#;
 
+    /// What pushes with git: the request, or a call that is waited for, as no
+    /// push to a list is.
+    const PUSHES: &str = r"PushRequest\s\{|\.push\([^()]*\)\s*\.await";
+
     /// What only carries the requests of others.
     const TRANSPORTS: [&str; 2] = ["answer", "graphql"];
 
@@ -249,8 +253,8 @@ mod outside_writes_tests {
     fn every_write_of_a_run_is_interrupted_by_a_test() {
         let written = written().into_iter().map(str::to_owned).collect();
         let called = callers_of(&written);
-        // What pushes with git, itself or through the clone's function for it.
-        let pushes = Regex::new(r"PushRequest\s\{|\bclone\s*\.push\(").expect("a pattern");
+        let pushes = Regex::new(PUSHES).expect("a pattern");
+        assert!(pushes.is_match("repo.push(branch).await?") && !pushes.is_match("all.push(one);"));
         let mut there = BTreeSet::new();
         // The forges' own file hands each operation on to its adapter.
         let callers = CALLERS.into_iter().flat_map(files);

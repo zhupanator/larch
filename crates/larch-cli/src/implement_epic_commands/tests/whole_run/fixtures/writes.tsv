@@ -1,198 +1,324 @@
-a. plan to done	GitHub	1	close-change a/app#60
-a. plan to done	GitHub	1	close-epic a/app#1
-a. plan to done	GitHub	5	comment a/app#1
-a. plan to done	GitHub	4	comment a/app#12
-a. plan to done	GitHub	12	comment a/app#25
-a. plan to done	GitHub	12	comment a/app#27
-a. plan to done	GitHub	12	comment a/app#28
-a. plan to done	GitHub	12	comment a/app#30
-a. plan to done	GitHub	1	comment a/app#60
-a. plan to done	GitHub	12	comment a/lib#26
-a. plan to done	GitHub	12	comment a/lib#29
-a. plan to done	GitHub	1	create-change a/app#140 Reformat: Leaf 11
-a. plan to done	GitHub	1	delete-branch a/app old-work
-a. plan to done	GitHub	1	merge a/app#140 e14334b155efcd45775e351aeea054a5f10fb2c7 squash
-a. plan to done	GitHub	1	merge a/app#25 3a817f6e049d5e90f5127104b97d6c8e5b66d7a6 squash
-a. plan to done	GitHub	1	merge a/app#27 880ed5d6c5d73f8a3ce465c88927fa2421066936 squash
-a. plan to done	GitHub	1	merge a/app#28 de03372801159d3b747f1933e3cd661145ef1518 squash
-a. plan to done	GitHub	1	merge a/app#30 381c41c161ab7e4d1f5ff7fe9feba55b0ebe2035 squash
-a. plan to done	GitHub	1	merge a/lib#26 bb1ee7eb8d6739390600ab1e78be00d713421bf9 squash
-a. plan to done	GitHub	1	merge a/lib#29 21c6c26ea4626fd8aae3a2851da2a6b0d5536028 squash
-a. plan to done	GitHub	1	ready a/app#140
-a. plan to done	GitHub	1	status a/app#10 done
-a. plan to done	GitHub	1	status a/app#10 in-progress
-a. plan to done	GitHub	1	status a/app#11 done
-a. plan to done	GitHub	1	status a/app#11 in-progress
-a. plan to done	GitHub	1	status a/app#12 done
-a. plan to done	GitHub	1	status a/app#12 in-progress
-a. plan to done	GitHub	1	status a/app#5 done
 a. plan to done	GitHub	1	status a/app#5 in-progress
-a. plan to done	GitHub	1	status a/app#7 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	3	comment a/app#1
+a. plan to done	GitHub	12	comment a/app#25
+a. plan to done	GitHub	1	merge a/app#25 3a817f6e049d5e90f5127104b97d6c8e5b66d7a6 squash
+a. plan to done	GitHub	1	write-body a/app#1
 a. plan to done	GitHub	1	status a/app#7 in-progress
-a. plan to done	GitHub	1	status a/app#8 done
-a. plan to done	GitHub	1	status a/app#8 in-progress
-a. plan to done	GitHub	1	status a/lib#6 done
-a. plan to done	GitHub	1	status a/lib#6 in-progress
-a. plan to done	GitHub	1	status a/lib#9 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	12	comment a/app#27
+a. plan to done	GitHub	1	write-body a/app#1
 a. plan to done	GitHub	1	status a/lib#9 in-progress
-a. plan to done	GitHub	31	write-body a/app#1
-a. plan to done	GitLab	1	close-change g/app!60
-a. plan to done	GitLab	1	close-epic g&1
-a. plan to done	GitLab	5	comment g&1
-a. plan to done	GitLab	12	comment g/app!25
-a. plan to done	GitLab	12	comment g/app!27
-a. plan to done	GitLab	12	comment g/app!28
-a. plan to done	GitLab	12	comment g/app!30
-a. plan to done	GitLab	1	comment g/app!60
-a. plan to done	GitLab	4	comment g/app#12
-a. plan to done	GitLab	12	comment g/lib!26
-a. plan to done	GitLab	12	comment g/lib!29
-a. plan to done	GitLab	1	create-change g/app!140 Reformat: Leaf 11
-a. plan to done	GitLab	1	delete-branch g/app old-work
-a. plan to done	GitLab	1	merge g/app!140 e14334b155efcd45775e351aeea054a5f10fb2c7 merge
-a. plan to done	GitLab	1	merge g/app!25 3a817f6e049d5e90f5127104b97d6c8e5b66d7a6 merge
-a. plan to done	GitLab	1	merge g/app!27 880ed5d6c5d73f8a3ce465c88927fa2421066936 merge
-a. plan to done	GitLab	1	merge g/app!28 de03372801159d3b747f1933e3cd661145ef1518 merge
-a. plan to done	GitLab	1	merge g/app!30 381c41c161ab7e4d1f5ff7fe9feba55b0ebe2035 merge
-a. plan to done	GitLab	1	merge g/lib!26 bb1ee7eb8d6739390600ab1e78be00d713421bf9 merge
-a. plan to done	GitLab	1	merge g/lib!29 21c6c26ea4626fd8aae3a2851da2a6b0d5536028 merge
-a. plan to done	GitLab	1	ready g/app!140
-a. plan to done	GitLab	1	status g/app#10 done
-a. plan to done	GitLab	1	status g/app#10 in-progress
-a. plan to done	GitLab	1	status g/app#11 done
-a. plan to done	GitLab	1	status g/app#11 in-progress
-a. plan to done	GitLab	1	status g/app#12 done
-a. plan to done	GitLab	1	status g/app#12 in-progress
-a. plan to done	GitLab	1	status g/app#5 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	12	comment a/lib#29
+a. plan to done	GitHub	1	merge a/lib#29 21c6c26ea4626fd8aae3a2851da2a6b0d5536028 squash
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	create-change a/app#140 Reformat: Leaf 11
+a. plan to done	GitHub	1	status a/app#11 in-progress
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	ready a/app#140
+a. plan to done	GitHub	1	merge a/app#140 e14334b155efcd45775e351aeea054a5f10fb2c7 squash
+a. plan to done	GitHub	2	write-body a/app#1
+a. plan to done	GitHub	1	comment a/app#12
+a. plan to done	GitHub	1	comment a/app#60
+a. plan to done	GitHub	1	close-change a/app#60
+a. plan to done	GitHub	2	comment a/app#12
+a. plan to done	GitHub	1	delete-branch a/app old-work
+a. plan to done	GitHub	1	comment a/app#12
+a. plan to done	GitHub	1	status a/app#12 in-progress
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#12 done
+a. plan to done	GitHub	4	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#5 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/lib#9 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#11 done
+a. plan to done	GitHub	2	write-body a/app#1
+a. plan to done	GitHub	1	status a/lib#6 in-progress
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	2	comment a/app#1
+a. plan to done	GitHub	12	comment a/lib#26
+a. plan to done	GitHub	1	merge a/lib#26 bb1ee7eb8d6739390600ab1e78be00d713421bf9 squash
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#8 in-progress
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	12	comment a/app#28
+a. plan to done	GitHub	1	merge a/app#28 de03372801159d3b747f1933e3cd661145ef1518 squash
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#10 in-progress
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	12	comment a/app#30
+a. plan to done	GitHub	1	merge a/app#30 381c41c161ab7e4d1f5ff7fe9feba55b0ebe2035 squash
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/lib#6 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	merge a/app#27 880ed5d6c5d73f8a3ce465c88927fa2421066936 squash
+a. plan to done	GitHub	2	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#8 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#10 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	status a/app#7 done
+a. plan to done	GitHub	1	write-body a/app#1
+a. plan to done	GitHub	1	close-epic a/app#1
+a. plan to done	GitHub	1	write-body a/app#1
 a. plan to done	GitLab	1	status g/app#5 in-progress
-a. plan to done	GitLab	1	status g/app#7 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	3	comment g&1
+a. plan to done	GitLab	12	comment g/app!25
+a. plan to done	GitLab	1	merge g/app!25 3a817f6e049d5e90f5127104b97d6c8e5b66d7a6 merge
+a. plan to done	GitLab	1	write-body g&1
 a. plan to done	GitLab	1	status g/app#7 in-progress
-a. plan to done	GitLab	1	status g/app#8 done
-a. plan to done	GitLab	1	status g/app#8 in-progress
-a. plan to done	GitLab	1	status g/lib#6 done
-a. plan to done	GitLab	1	status g/lib#6 in-progress
-a. plan to done	GitLab	1	status g/lib#9 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	12	comment g/app!27
+a. plan to done	GitLab	1	write-body g&1
 a. plan to done	GitLab	1	status g/lib#9 in-progress
-a. plan to done	GitLab	31	write-body g&1
-b. every review round	GitHub	1	close-epic a/app#1
-b. every review round	GitHub	3	comment a/app#1
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	12	comment g/lib!29
+a. plan to done	GitLab	1	merge g/lib!29 21c6c26ea4626fd8aae3a2851da2a6b0d5536028 merge
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	create-change g/app!140 Reformat: Leaf 11
+a. plan to done	GitLab	1	status g/app#11 in-progress
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	ready g/app!140
+a. plan to done	GitLab	1	merge g/app!140 e14334b155efcd45775e351aeea054a5f10fb2c7 merge
+a. plan to done	GitLab	2	write-body g&1
+a. plan to done	GitLab	1	comment g/app#12
+a. plan to done	GitLab	1	comment g/app!60
+a. plan to done	GitLab	1	close-change g/app!60
+a. plan to done	GitLab	2	comment g/app#12
+a. plan to done	GitLab	1	delete-branch g/app old-work
+a. plan to done	GitLab	1	comment g/app#12
+a. plan to done	GitLab	1	status g/app#12 in-progress
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#12 done
+a. plan to done	GitLab	4	write-body g&1
+a. plan to done	GitLab	1	status g/app#5 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/lib#9 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#11 done
+a. plan to done	GitLab	2	write-body g&1
+a. plan to done	GitLab	1	status g/lib#6 in-progress
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	2	comment g&1
+a. plan to done	GitLab	12	comment g/lib!26
+a. plan to done	GitLab	1	merge g/lib!26 bb1ee7eb8d6739390600ab1e78be00d713421bf9 merge
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#8 in-progress
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	12	comment g/app!28
+a. plan to done	GitLab	1	merge g/app!28 de03372801159d3b747f1933e3cd661145ef1518 merge
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#10 in-progress
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	12	comment g/app!30
+a. plan to done	GitLab	1	merge g/app!30 381c41c161ab7e4d1f5ff7fe9feba55b0ebe2035 merge
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/lib#6 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	merge g/app!27 880ed5d6c5d73f8a3ce465c88927fa2421066936 merge
+a. plan to done	GitLab	2	write-body g&1
+a. plan to done	GitLab	1	status g/app#8 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#10 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	status g/app#7 done
+a. plan to done	GitLab	1	write-body g&1
+a. plan to done	GitLab	1	close-epic g&1
+a. plan to done	GitLab	1	write-body g&1
+b. every review round	GitHub	1	status a/app#8 in-progress
+b. every review round	GitHub	1	write-body a/app#1
+b. every review round	GitHub	2	comment a/app#1
 b. every review round	GitHub	66	comment a/app#28
 b. every review round	GitHub	1	merge a/app#28 8afab029bf6537dd1bf0ecbf25f98e0f16fa93d8 squash
+b. every review round	GitHub	1	write-body a/app#1
+b. every review round	GitHub	1	comment a/app#1
 b. every review round	GitHub	1	status a/app#8 done
-b. every review round	GitHub	1	status a/app#8 in-progress
-b. every review round	GitHub	3	write-body a/app#1
-b. every review round	GitLab	1	close-epic g&1
-b. every review round	GitLab	3	comment g&1
+b. every review round	GitHub	1	write-body a/app#1
+b. every review round	GitHub	1	close-epic a/app#1
+b. every review round	GitLab	1	status g/app#8 in-progress
+b. every review round	GitLab	1	write-body g&1
+b. every review round	GitLab	2	comment g&1
 b. every review round	GitLab	66	comment g/app!28
 b. every review round	GitLab	1	merge g/app!28 8afab029bf6537dd1bf0ecbf25f98e0f16fa93d8 merge
+b. every review round	GitLab	1	write-body g&1
+b. every review round	GitLab	1	comment g&1
 b. every review round	GitLab	1	status g/app#8 done
-b. every review round	GitLab	1	status g/app#8 in-progress
-b. every review round	GitLab	3	write-body g&1
-child issues	GitHub	1	add-child a/app#1 a/app#118
-child issues	GitHub	1	add-child a/app#1 a/lib#101
-child issues	GitHub	1	close-epic a/app#1
-child issues	GitHub	4	comment a/app#1
-child issues	GitHub	12	comment a/app#138
-child issues	GitHub	12	comment a/app#25
-child issues	GitHub	12	comment a/app#26
-child issues	GitHub	12	comment a/app#28
-child issues	GitHub	1	comment a/app#6
-child issues	GitHub	12	comment a/lib#121
-child issues	GitHub	1	create-issue a/app#118 Docs: the new limit
+b. every review round	GitLab	1	write-body g&1
+b. every review round	GitLab	1	close-epic g&1
 child issues	GitHub	1	create-issue a/lib#101 The library's part
-child issues	GitHub	1	merge a/app#138 a38a0825695a2f4e83fab2c95d42c4c147794c8f squash
-child issues	GitHub	1	merge a/app#25 af245566f0b6db73e0e76aff2b2bd2765c41069d squash
-child issues	GitHub	1	merge a/app#26 ef3cb985b4c9b708f4c5b75ad27d6bf4cf2523a4 squash
-child issues	GitHub	1	merge a/app#28 c3d0c23bb2b1a5350c26f76e7f864aaa65e4b6b2 squash
-child issues	GitHub	1	merge a/lib#121 a06ff25f343a08fff81416ddc1e0d8e599084d1f squash
+child issues	GitHub	1	add-child a/app#1 a/lib#101
 child issues	GitHub	1	remove-child a/app#1 a/app#7
-child issues	GitHub	1	status a/app#118 done
-child issues	GitHub	1	status a/app#118 in-progress
-child issues	GitHub	1	status a/app#5 done
-child issues	GitHub	1	status a/app#5 in-progress
-child issues	GitHub	1	status a/app#6 done
-child issues	GitHub	1	status a/app#6 in-progress
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	2	comment a/app#1
+child issues	GitHub	1	comment a/app#6
 child issues	GitHub	1	status a/app#6 todo
-child issues	GitHub	1	status a/app#8 done
-child issues	GitHub	1	status a/app#8 in-progress
-child issues	GitHub	1	status a/lib#101 done
+child issues	GitHub	1	comment a/app#1
+child issues	GitHub	1	status a/app#5 in-progress
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	12	comment a/app#25
+child issues	GitHub	1	merge a/app#25 af245566f0b6db73e0e76aff2b2bd2765c41069d squash
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	create-issue a/app#118 Docs: the new limit
+child issues	GitHub	1	add-child a/app#1 a/app#118
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	comment a/app#1
+child issues	GitHub	1	status a/app#118 in-progress
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	12	comment a/app#138
+child issues	GitHub	1	merge a/app#138 a38a0825695a2f4e83fab2c95d42c4c147794c8f squash
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#5 done
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#6 in-progress
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	12	comment a/app#26
+child issues	GitHub	1	merge a/app#26 ef3cb985b4c9b708f4c5b75ad27d6bf4cf2523a4 squash
+child issues	GitHub	1	write-body a/app#1
 child issues	GitHub	1	status a/lib#101 in-progress
-child issues	GitHub	17	write-body a/app#1
-child issues	GitLab	1	add-child g&1 g/app#118
-child issues	GitLab	1	add-child g&1 g/lib#101
-child issues	GitLab	1	close-epic g&1
-child issues	GitLab	4	comment g&1
-child issues	GitLab	12	comment g/app!138
-child issues	GitLab	12	comment g/app!25
-child issues	GitLab	12	comment g/app!26
-child issues	GitLab	12	comment g/app!28
-child issues	GitLab	1	comment g/app#6
-child issues	GitLab	12	comment g/lib!121
-child issues	GitLab	1	create-issue g/app#118 Docs: the new limit
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	12	comment a/lib#121
+child issues	GitHub	1	merge a/lib#121 a06ff25f343a08fff81416ddc1e0d8e599084d1f squash
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#8 in-progress
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	12	comment a/app#28
+child issues	GitHub	1	merge a/app#28 c3d0c23bb2b1a5350c26f76e7f864aaa65e4b6b2 squash
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#118 done
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#6 done
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/lib#101 done
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	status a/app#8 done
+child issues	GitHub	1	write-body a/app#1
+child issues	GitHub	1	close-epic a/app#1
 child issues	GitLab	1	create-issue g/lib#101 The library's part
-child issues	GitLab	1	merge g/app!138 a38a0825695a2f4e83fab2c95d42c4c147794c8f merge
-child issues	GitLab	1	merge g/app!25 af245566f0b6db73e0e76aff2b2bd2765c41069d merge
-child issues	GitLab	1	merge g/app!26 ef3cb985b4c9b708f4c5b75ad27d6bf4cf2523a4 merge
-child issues	GitLab	1	merge g/app!28 c3d0c23bb2b1a5350c26f76e7f864aaa65e4b6b2 merge
-child issues	GitLab	1	merge g/lib!121 a06ff25f343a08fff81416ddc1e0d8e599084d1f merge
+child issues	GitLab	1	add-child g&1 g/lib#101
 child issues	GitLab	1	remove-child g&1 g/app#7
-child issues	GitLab	1	status g/app#118 done
-child issues	GitLab	1	status g/app#118 in-progress
-child issues	GitLab	1	status g/app#5 done
-child issues	GitLab	1	status g/app#5 in-progress
-child issues	GitLab	1	status g/app#6 done
-child issues	GitLab	1	status g/app#6 in-progress
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	2	comment g&1
+child issues	GitLab	1	comment g/app#6
 child issues	GitLab	1	status g/app#6 todo
-child issues	GitLab	1	status g/app#8 done
-child issues	GitLab	1	status g/app#8 in-progress
-child issues	GitLab	1	status g/lib#101 done
+child issues	GitLab	1	comment g&1
+child issues	GitLab	1	status g/app#5 in-progress
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	12	comment g/app!25
+child issues	GitLab	1	merge g/app!25 af245566f0b6db73e0e76aff2b2bd2765c41069d merge
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	create-issue g/app#118 Docs: the new limit
+child issues	GitLab	1	add-child g&1 g/app#118
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	comment g&1
+child issues	GitLab	1	status g/app#118 in-progress
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	12	comment g/app!138
+child issues	GitLab	1	merge g/app!138 a38a0825695a2f4e83fab2c95d42c4c147794c8f merge
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#5 done
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#6 in-progress
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	12	comment g/app!26
+child issues	GitLab	1	merge g/app!26 ef3cb985b4c9b708f4c5b75ad27d6bf4cf2523a4 merge
+child issues	GitLab	1	write-body g&1
 child issues	GitLab	1	status g/lib#101 in-progress
-child issues	GitLab	17	write-body g&1
-e. a split	GitHub	1	add-child a/app#1 a/app#104
-e. a split	GitHub	1	add-child a/app#1 a/app#105
-e. a split	GitHub	1	close-epic a/app#1
-e. a split	GitHub	4	comment a/app#1
-e. a split	GitHub	12	comment a/app#124
-e. a split	GitHub	12	comment a/app#125
-e. a split	GitHub	12	comment a/app#25
-e. a split	GitHub	12	comment a/app#26
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	12	comment g/lib!121
+child issues	GitLab	1	merge g/lib!121 a06ff25f343a08fff81416ddc1e0d8e599084d1f merge
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#8 in-progress
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	12	comment g/app!28
+child issues	GitLab	1	merge g/app!28 c3d0c23bb2b1a5350c26f76e7f864aaa65e4b6b2 merge
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#118 done
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#6 done
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/lib#101 done
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	status g/app#8 done
+child issues	GitLab	1	write-body g&1
+child issues	GitLab	1	close-epic g&1
+e. a split	GitHub	1	status a/app#5 in-progress
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	2	comment a/app#1
 e. a split	GitHub	1	comment a/app#5
 e. a split	GitHub	1	create-issue a/app#104 The verb
+e. a split	GitHub	1	add-child a/app#1 a/app#104
 e. a split	GitHub	1	create-issue a/app#105 The docs
-e. a split	GitHub	1	merge a/app#124 4402377930b079936991e79eec9ef7881fe77d73 squash
-e. a split	GitHub	1	merge a/app#125 24ce2cc100dd94e787a2a9599fba2c077a3999f2 squash
+e. a split	GitHub	1	add-child a/app#1 a/app#105
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	1	comment a/app#1
+e. a split	GitHub	1	status a/app#5 in-progress
+e. a split	GitHub	1	comment a/app#1
+e. a split	GitHub	12	comment a/app#25
 e. a split	GitHub	1	merge a/app#25 3dce1aeade4440668b1ac66fd90861616b496515 squash
-e. a split	GitHub	1	merge a/app#26 4ca21b4a95a6cb8becf0ba6e17d219f859a636e5 squash
-e. a split	GitHub	1	status a/app#104 done
+e. a split	GitHub	1	write-body a/app#1
 e. a split	GitHub	1	status a/app#104 in-progress
-e. a split	GitHub	1	status a/app#105 done
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	12	comment a/app#124
+e. a split	GitHub	1	merge a/app#124 4402377930b079936991e79eec9ef7881fe77d73 squash
+e. a split	GitHub	1	write-body a/app#1
 e. a split	GitHub	1	status a/app#105 in-progress
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	12	comment a/app#125
+e. a split	GitHub	1	merge a/app#125 24ce2cc100dd94e787a2a9599fba2c077a3999f2 squash
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	1	status a/app#104 done
+e. a split	GitHub	1	write-body a/app#1
 e. a split	GitHub	1	status a/app#5 done
-e. a split	GitHub	2	status a/app#5 in-progress
-e. a split	GitHub	1	status a/app#6 done
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	1	status a/app#105 done
+e. a split	GitHub	1	write-body a/app#1
 e. a split	GitHub	1	status a/app#6 in-progress
-e. a split	GitHub	13	write-body a/app#1
-e. a split	GitLab	1	add-child g&1 g/app#104
-e. a split	GitLab	1	add-child g&1 g/app#105
-e. a split	GitLab	1	close-epic g&1
-e. a split	GitLab	4	comment g&1
-e. a split	GitLab	12	comment g/app!124
-e. a split	GitLab	12	comment g/app!125
-e. a split	GitLab	12	comment g/app!25
-e. a split	GitLab	12	comment g/app!26
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	12	comment a/app#26
+e. a split	GitHub	1	merge a/app#26 4ca21b4a95a6cb8becf0ba6e17d219f859a636e5 squash
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	1	status a/app#6 done
+e. a split	GitHub	1	write-body a/app#1
+e. a split	GitHub	1	close-epic a/app#1
+e. a split	GitLab	1	status g/app#5 in-progress
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	2	comment g&1
 e. a split	GitLab	1	comment g/app#5
 e. a split	GitLab	1	create-issue g/app#104 The verb
+e. a split	GitLab	1	add-child g&1 g/app#104
 e. a split	GitLab	1	create-issue g/app#105 The docs
-e. a split	GitLab	1	merge g/app!124 4402377930b079936991e79eec9ef7881fe77d73 merge
-e. a split	GitLab	1	merge g/app!125 24ce2cc100dd94e787a2a9599fba2c077a3999f2 merge
+e. a split	GitLab	1	add-child g&1 g/app#105
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	1	comment g&1
+e. a split	GitLab	1	status g/app#5 in-progress
+e. a split	GitLab	1	comment g&1
+e. a split	GitLab	12	comment g/app!25
 e. a split	GitLab	1	merge g/app!25 3dce1aeade4440668b1ac66fd90861616b496515 merge
-e. a split	GitLab	1	merge g/app!26 4ca21b4a95a6cb8becf0ba6e17d219f859a636e5 merge
-e. a split	GitLab	1	status g/app#104 done
+e. a split	GitLab	1	write-body g&1
 e. a split	GitLab	1	status g/app#104 in-progress
-e. a split	GitLab	1	status g/app#105 done
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	12	comment g/app!124
+e. a split	GitLab	1	merge g/app!124 4402377930b079936991e79eec9ef7881fe77d73 merge
+e. a split	GitLab	1	write-body g&1
 e. a split	GitLab	1	status g/app#105 in-progress
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	12	comment g/app!125
+e. a split	GitLab	1	merge g/app!125 24ce2cc100dd94e787a2a9599fba2c077a3999f2 merge
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	1	status g/app#104 done
+e. a split	GitLab	1	write-body g&1
 e. a split	GitLab	1	status g/app#5 done
-e. a split	GitLab	2	status g/app#5 in-progress
-e. a split	GitLab	1	status g/app#6 done
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	1	status g/app#105 done
+e. a split	GitLab	1	write-body g&1
 e. a split	GitLab	1	status g/app#6 in-progress
-e. a split	GitLab	13	write-body g&1
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	12	comment g/app!26
+e. a split	GitLab	1	merge g/app!26 4ca21b4a95a6cb8becf0ba6e17d219f859a636e5 merge
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	1	status g/app#6 done
+e. a split	GitLab	1	write-body g&1
+e. a split	GitLab	1	close-epic g&1

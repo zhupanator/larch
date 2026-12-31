@@ -6,7 +6,7 @@ use super::{
     body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
-    lost_answers::writes_as_listed,
+    lost_answers::{INTERRUPTED, writes_as_listed},
     merged_by_hand::merged_by_hand,
     migrated::resumed,
     plan_to_done::plan_to_done,
@@ -196,7 +196,9 @@ fn passes(name: &str) {
             .map(|kind| {
                 spawn_in_test(scope, move || {
                     let harness = scenario(kind);
-                    writes_as_listed(name, kind, &harness);
+                    if INTERRUPTED.contains(&name) {
+                        writes_as_listed(name, kind, &harness);
+                    }
                     line(name, &harness)
                 })
             })

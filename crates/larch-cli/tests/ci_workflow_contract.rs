@@ -2536,7 +2536,8 @@ fn a_push_to_main_runs_all_tests() {
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
-    // nextest's own configuration could leave tests out too. It orders them alone.
+    // nextest's own configuration could leave tests out too. It says alone which start
+    // first, and how many run beside a long one.
     let nextest: toml::Table = read(".config/nextest.toml").parse().expect("nextest.toml");
     let [(name, profiles)] = &nextest.iter().collect::<Vec<_>>()[..] else {
         panic!("only profiles: {nextest:?}");
@@ -2547,9 +2548,14 @@ fn a_push_to_main_runs_all_tests() {
         assert_eq!(profile.keys().collect::<Vec<_>>(), ["overrides"], "{name}");
         for row in profile["overrides"].as_array().expect("overrides") {
             let keys = row.as_table().expect("override").keys().collect::<Vec<_>>();
-            assert_eq!(keys, ["filter", "priority"]);
+            assert_eq!(keys[..2], ["filter", "priority"]);
+            assert!(keys.len() == 2 || keys[2..] == ["threads-required"], "{keys:?}");
         }
     }
+    // The first value that fits a test counts, so the higher priority stands first.
+    let rows = profiles["default"]["overrides"].as_array().expect("overrides");
+    let order = rows.iter().map(|row| row["priority"].as_integer());
+    assert!(order.is_sorted_by(|one, next| one >= next));
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));

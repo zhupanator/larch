@@ -597,6 +597,10 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_host_that_waits_closes_an_epic_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_host_that_waits_closes_an_epic_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_stand_in_and_a_successor_close_an_epic_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_stand_in_and_a_successor_close_an_epic_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::every_cycle_finds_something_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::every_cycle_finds_something_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_clean_first_review_makes_the_listed_calls_on_both_forges	github	1.25 s of processor time
@@ -635,6 +639,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::la
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_that_is_gone_before_the_landing_is_asked_for_again	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_part_a_restart_and_the_rest_close_the_issue_once	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_question_ends_with_the_approval	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_start_that_no_checkpoint_holds_is_gone_on_with	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_answered_approval_outlives_its_owner_on_github	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_answered_approval_outlives_its_owner_on_gitlab	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_approval_that_the_owner_found_missing_can_be_lifted	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_owner_resolves_the_conflict_of_its_own_landing	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::generated_sequences_land_as_the_model_says	github	a whole run or more on each forge

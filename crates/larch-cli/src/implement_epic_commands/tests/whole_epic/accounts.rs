@@ -138,7 +138,9 @@ mod accounts_tests {
                     ("session", "record") if name == "checkpoint" => {}
                     (ACTION, "confirm" | "start" | "wake" | "stop")
                     | ("session", "host" | "judgment" | "wait")
-                    | ("owner" | "driver", "repair" | "position" | "judgment") => {}
+                    | ("owner" | "driver", "repair" | "position" | "judgment")
+                    // A look of an agent that nobody can wake.
+                    | ("owner's wait", "wait") => {}
                     _ => panic!("woken for {line}"),
                 }
             }

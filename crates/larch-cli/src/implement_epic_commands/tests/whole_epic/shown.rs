@@ -88,6 +88,20 @@ pub(in super::super) mod shown_tests {
         whole
     }
 
+    /// What the `or` line of an action has the session answer when the call failed. The
+    /// host's words are one argument.
+    pub fn failed<'a>(
+        run: &str,
+        lines: &'a [String],
+        given: &[(&str, &'a str)],
+    ) -> Result<Vec<&'a str>, String> {
+        let line = one(lines, "or ")?;
+        let rest = line.strip_prefix(&format!("session --run {run} "));
+        let (rest, why) = rest.and_then(|it| it.split_once(" --why ")).ok_or(line)?;
+        let why = given.iter().find(|it| it.0 == why).ok_or(line)?.1;
+        Ok(rest.split(' ').chain(["--why", why]).collect())
+    }
+
     /// The owner's one command in `told` that ends a line with `rest`, as words.
     fn command(root: &str, told: &str, rest: &str) -> Result<Vec<String>, String> {
         let launcher = format!("\"{root}/scripts/larch.sh\" implement-epic ");

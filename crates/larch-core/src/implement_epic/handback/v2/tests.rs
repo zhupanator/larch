@@ -104,7 +104,7 @@ mod handback_v2_tests {
     ) -> Result<Vec<String>, String> {
         let prepared = prepare(table, parsed)?;
         let (mut copy, mut copy_lists) = (table.clone(), lists.clone());
-        for next in recording::moves(&prepared) {
+        for next in recording::moves(&prepared, table.protocol) {
             recording::make(&mut copy, &mut copy_lists, &prepared, &next)?;
         }
         let lines = recording::finish(&mut copy, &mut copy_lists, &prepared)?;
@@ -404,7 +404,7 @@ mod handback_v2_tests {
         .expect("valid");
         let why = "nothing to change".to_owned();
         assert_eq!(
-            recording::moves(&parsed),
+            recording::moves(&parsed, 2),
             [
                 Move::Fields,
                 Move::LogWhy(why.clone()),

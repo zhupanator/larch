@@ -59,7 +59,7 @@ mod unfinished_tests {
     fn begun(state: StepState, handback: &OwnerHandbackV2) -> Unfinished {
         let table = table(state, 2);
         let prepared = prepare(&table, handback).expect("prepared");
-        let moves = moves(&prepared);
+        let moves = moves(&prepared, table.protocol);
         let (rows, whole) = rows(&table, &RunLists::default(), &prepared, &moves);
         Unfinished {
             run: "/runs/r1".to_owned(),

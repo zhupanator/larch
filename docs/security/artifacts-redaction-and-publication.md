@@ -1038,6 +1038,14 @@ shell. It refuses a shell, `sudo` and its kind by their names as the program, al
 that hold a secret, and a program named by a path that leaves the checkout. `env` is taken only with the variables that the line sets. The forms are in [What a check counts
 for](../implement-epic.md#what-a-check-counts-for).
 
+A check may be left to CI (#10524) only by a line read from the same place, so a
+change can't excuse its own checks. The line has to name the command and the CI
+check. That is no pass: the landing asks the forge for each CI check of that name
+at the head that lands. Whether the line means what its two names suggest is the
+reviewer's to say. Its places and its line of waiting checks are locked files in
+the home directory, which hold no text. Whoever can write there can hold a check
+up, or let more run at once, and nothing else.
+
 What stays possible, and is accepted:
 
 - The caller picks the line. A command that accepted text spells out for another

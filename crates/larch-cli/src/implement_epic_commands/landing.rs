@@ -5,6 +5,7 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
+    evidence_gate::{self, When},
     gating::{How, gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
@@ -1012,7 +1013,7 @@ async fn target_stands(
         return Ok(None);
     }
     Ok(
-        match super::evidence_gate::target_lost(forge, run, step).await {
+        match evidence_gate::target_lost(forge, run, step, pr).await {
             Ok(lost) => lost.map(|(head, why)| {
                 Next::Done(Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}"))))
             }),
@@ -2769,11 +2770,12 @@ pub(super) async fn proven_landed(
         return Ok(None);
     }
     Ok(match reviewed_gate(forge, run, step).await {
-        Some(Landing::Blocked(why)) => {
-            Some(format!("it merged, and what landed isn't proven: {why}"))
-        }
-        _ => None,
-    })
+        Some(Landing::Blocked(why)) => Some(why),
+        _ => evidence_gate::left_lost(forge, run, step, When::Merged)
+            .await
+            .unwrap_or_else(Some),
+    }
+    .map(|why| format!("it merged, and what landed isn't proven: {why}")))
 }
 
 #[allow(clippy::too_many_arguments)] // the landing's context and its request
@@ -3225,7 +3227,7 @@ pub async fn record_landing_checked(
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
         if protocol::keeps_owner(protocol) {
-            super::evidence_gate::keep_red(&run.step_dir(name)?, round, output, &text)?;
+            evidence_gate::keep_red(&run.step_dir(name)?, round, output, &text)?;
             owe_repair(run, name, round, &landing, tested)?;
         }
     }

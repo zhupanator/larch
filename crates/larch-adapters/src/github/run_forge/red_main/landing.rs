@@ -9,7 +9,7 @@ use larch_core::{
         ci_absence::{Absence, Evidence, Unshown},
         forge::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
-            Mergeability, RunFuture,
+            Mergeability, RunForge, RunFuture,
         },
         landing::{MergeCall, settle_merge},
         timeline::is_full_sha,
@@ -83,7 +83,7 @@ impl GitHubRepair<'_> {
                 };
                 answer = self.forge.enqueue_read(&value, head, false).await;
             }
-            return self.settled(&name, head, MergeCall::Queue, answer).await;
+            return settled(self.forge, &name, head, MergeCall::Queue, answer).await;
         }
         let Ok(methods) = self.allowed_methods(settings.methods, base).await else {
             let why = format!("the rules of {base} can't be read");
@@ -102,7 +102,7 @@ impl GitHubRepair<'_> {
         for method in methods {
             let answer = self.forge.merge(&name, head, method, None).await;
             if answer != Ok(MergeResult::MethodNotAllowed) {
-                return self.settled(&name, head, MergeCall::Merge, answer).await;
+                return settled(self.forge, &name, head, MergeCall::Merge, answer).await;
             }
         }
         Ok(Merge::Refused("no merge method is allowed".to_owned()))
@@ -138,20 +138,21 @@ impl GitHubRepair<'_> {
         });
         Ok(methods)
     }
+}
 
-    async fn settled(
-        &self,
-        name: &str,
-        head: &str,
-        call: MergeCall,
-        answer: Result<MergeResult, Failure>,
-    ) -> Result<Merge, Failure> {
-        match settle_merge(self.forge, name, head, call, answer).await {
-            Ok(answer) => Ok(merge_of(answer)),
-            // This login may not merge here; another one can.
-            Err(error) if error.kind == FailureKind::Denied => Ok(Merge::Refused(error.detail)),
-            Err(error) => Err(error),
-        }
+/// What `answer` to a merge comes to.
+pub async fn settled(
+    forge: &dyn RunForge,
+    name: &str,
+    head: &str,
+    call: MergeCall,
+    answer: Result<MergeResult, Failure>,
+) -> Result<Merge, Failure> {
+    match settle_merge(forge, name, head, call, answer).await {
+        Ok(answer) => Ok(merge_of(answer)),
+        // This login may not merge here; another one can.
+        Err(error) if error.kind == FailureKind::Denied => Ok(Merge::Refused(error.detail)),
+        Err(error) => Err(error),
     }
 }
 
@@ -189,7 +190,7 @@ fn absent(
 }
 
 /// What the gate of a head without a check couldn't show.
-fn bare(gate: &Gate) -> Option<&Unshown> {
+pub fn bare(gate: &Gate) -> Option<&Unshown> {
     match gate {
         Gate::Ours {
             checks, unshown, ..
@@ -201,7 +202,7 @@ fn bare(gate: &Gate) -> Option<&Unshown> {
 
 /// The checks of a head. One that nobody has to wait for still counts once it
 /// has failed.
-fn checks_of(gate: Gate) -> Checks {
+pub fn checks_of(gate: Gate) -> Checks {
     let Gate::Ours { checks, .. } = gate else {
         return Checks::Waiting;
     };
@@ -222,7 +223,8 @@ fn checks_of(gate: Gate) -> Checks {
     }
 }
 
-fn look_of(
+/// What the merge of `change` needs to know of it.
+pub fn look_of(
     change: ChangeRequest,
     project: &str,
     default_branch: &str,

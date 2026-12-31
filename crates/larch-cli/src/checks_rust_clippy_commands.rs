@@ -603,7 +603,8 @@ fn bounded_cargo_command(program: &str, repo_root: &Path) -> Command {
     let mut command = without_credentials(Command::new(program), Needs::Cargo); // lint-subprocess-via-runner: ok cargo/clippy is a true external build product whose uncapped streamed output the bounded runner cannot carry, mirroring the retired Python runner
     command
         .current_dir(repo_root)
-        .env("CARGO_INCREMENTAL", "0")
+        // The same clone checks a small change again and again.
+        .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .env("CARGO_PROFILE_TEST_DEBUG", "0");
     command

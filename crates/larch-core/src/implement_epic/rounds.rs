@@ -577,6 +577,10 @@ pub fn describe(name: &str, called: impl Fn(u32) -> String) -> String {
         }
         ["sort", n] => format!("What became of the new findings of {}", called(n)),
         ["sort", n, by, attempt] => format!("Sorting call {attempt} of {by} in {}", called(n)),
+        ["review", "remainder", n] => format!("What the review left after round {n}"),
+        ["review", "remainder", n, part] => {
+            format!("What the review left after round {n}, part {part}")
+        }
         ["session", rest @ ..] => format!("Reviewer session {}", rest.join("-")),
         ["usage", ..] => "A Codex thread's total".to_owned(),
         _ => format!("Round file {name}"),
@@ -843,11 +847,13 @@ fn choose_vote(
     }
 }
 
-/// Whether the latest comment of the round file `name` counts: a thread, and
-/// a round's decisions (#9189), grow.
+/// Whether the latest comment of the round file `name` counts: a thread,
+/// a round's decisions (#9189) and what a review left (#9556) grow.
 #[must_use]
 pub fn latest_counts(name: &str) -> bool {
-    name.starts_with("discuss-") || name.starts_with("decided-")
+    ["discuss-", "decided-", "review-remainder-"]
+        .iter()
+        .any(|kind| name.starts_with(kind))
 }
 
 /// Whether `account` already posted a comment of `step` with the file name

@@ -13,6 +13,7 @@ use super::{
     handback::recording::is_count_unknown,
     lift_carry::CarryGit,
     reformat::fenced_blocks,
+    remainder_record,
     table::{
         Column, Review, StateTable, Step, StepKind, cell, declare, is_change_ref, list, list_cell,
         one_line, optional, parse_rows_by_name, project_of, reference_step, render_rows,
@@ -1419,6 +1420,8 @@ pub fn check_start(
 /// findings stayed open past the cap (`capped:<n>`), were settled by the owner
 /// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). A count
 /// that the last hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
+/// Under protocol 3 it is also the file that says all this, with its digest
+/// (`remainder:<file>:<digest>[+<digest>...]`), one that says `none` too.
 #[must_use]
 pub fn left(step: &Step) -> Vec<String> {
     let mut left: Vec<String> = unreviewed::of(step)
@@ -1438,6 +1441,9 @@ pub fn left(step: &Step) -> Vec<String> {
         if is_count_unknown(step, name) {
             left.push(format!("{kind}:unknown"));
         }
+    }
+    if let Some(named) = remainder_record::of(step) {
+        left.push(format!("remainder:{}", named.reference()));
     }
     left
 }
@@ -1514,6 +1520,34 @@ mod tests {
         step.capped = 2;
         step.decided_alone = Some(1);
         assert_eq!(left(&step), ["disputed:review", "capped:2", "alone:1"]);
+        let digest = "ab".repeat(32);
+        let named = remainder_record::Named {
+            round: 3,
+            digests: vec![digest.clone()],
+        };
+        let mut agreed = Step::new("s1", StepKind::Issue, Some("a/app#2"));
+        agreed.note = remainder_record::noted("a note; of two parts", &named);
+        assert_eq!(
+            left(&agreed),
+            [format!("remainder:review-remainder-3.md:{digest}")]
+        );
+        // A file in parts is one entry of the table's list.
+        agreed.capped = 2;
+        agreed.note = remainder_record::noted(
+            "",
+            &remainder_record::Named {
+                round: 3,
+                digests: vec![digest; 3],
+            },
+        );
+        let mut landed = Landed::default();
+        landed.landings.push(Landing {
+            left: left(&agreed),
+            ..landing()
+        });
+        let read = Landed::parse(&landed.render()).expect("a record");
+        assert_eq!(read.landings[0].left, left(&agreed));
+        assert_eq!(read.landings[0].left.len(), 2);
     }
 
     /// Commits in memory: each has its files, and who wrote and made it.

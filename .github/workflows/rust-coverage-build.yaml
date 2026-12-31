@@ -27,7 +27,7 @@ on:
         type: boolean
     outputs:
       lints:
-        description: `true` when the build only passed with lints as warnings
+        description: "`true` when the build only passed with lints as warnings"
         value: ${{ jobs.build.outputs.lints }}
 
 permissions:

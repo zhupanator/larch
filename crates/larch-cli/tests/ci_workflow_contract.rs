@@ -827,7 +827,8 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert!(function("run_doctests() (").ends_with(concat!(
         "          if [ \"$RUST_COVERAGE_EXECUTION_ROLE\" = doctests ]; then\n",
         "            start_from_state &&\n",
-        "            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; }; }\n",
+        "            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; } ||\n",
+        "              { only_warn_of_lints && RUSTDOC=true doctests; }; }\n",
         "          fi &&\n",
         "          doctests",
     )));
@@ -888,11 +889,13 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
     let path = ".github/actions/rust-coverage/action.yaml";
     let action = read(path);
     let start = section(&action, "\n        start_from_state() {");
+    // The build after two red ones ships nothing either, and uses no state.
+    let start = start.split("only_warn_of_lints() {").next().expect("start");
     assert_contains_all(
-        &start,
+        start,
         &[
             "          front_end_threads=8 &&\n",
-            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features --cap-lints=warn -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
+            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
             "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='set -o pipefail; id=",
         ],
@@ -909,7 +912,7 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         "-Zthreads",
         " -Zallow-features= -Fstable-features ",
     ] {
-        assert_eq!(action.matches(word).count(), 1);
+        assert_eq!(start.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }
     // The larch that runs /release stays on the operator's Mac.

@@ -34,11 +34,14 @@ impl Needs {
     }
 }
 
+/// The names of the caller's variables, without what any of them holds.
+pub fn caller_names() -> impl Iterator<Item = String> {
+    env::vars_os().filter_map(|(name, _)| name.into_string().ok())
+}
+
 /// The names of the caller's credentials that such a program doesn't get.
 pub fn withheld(needs: Needs) -> impl Iterator<Item = String> {
-    env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .filter(move |name| is_credential(name) && !needs.keeps(name))
+    caller_names().filter(move |name| is_credential(name) && !needs.keeps(name))
 }
 
 /// Keep the caller's credentials from a program, but for what it needs. What the

@@ -3,6 +3,7 @@
 
 use super::{
     MAX_FAILURE_KEYS, MainState, SCAN_JOB, alert_keys,
+    checks::CHECKS,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
     enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
@@ -187,7 +188,7 @@ async fn end(
     }
     let mut more = missing_lines(&own, incident);
     if !issue::runs(&own.body).contains(&incident.seen) {
-        more.push_str(&issue::run_line(incident.seen, forge.repository()));
+        more.push_str(&issue::seen_line(incident, forge.repository()));
     }
     let Some(green) = proof else {
         let opening = issue::opening(Kind::Unrepaired);
@@ -210,7 +211,12 @@ async fn end(
         format!("Repaired by {}", incident.merge_commits.join(", "))
     };
     let repository = forge.repository();
-    let comment = format!("{how}. Green: https://github.com/{repository}/actions/runs/{green}");
+    let green = if incident.workflows.contains_key(CHECKS.name) {
+        CHECKS.name.to_owned()
+    } else {
+        format!("https://github.com/{repository}/actions/runs/{green}")
+    };
+    let comment = format!("{how}. Green: {green}");
     forge.close_issue(own.number, true, &comment).await
 }
 

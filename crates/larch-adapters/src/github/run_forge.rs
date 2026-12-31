@@ -1974,9 +1974,28 @@ impl<'a> GitHubRunForge<'a> {
             (true, true) => Optional::Ordinary,
             (true, false) => Optional::No,
         };
-        mark_required(&mut read.checks, &required.checks);
+        let named = self.name_producers(&repository, sha, &mut read.checks, &required.checks);
+        match named.await {
+            // It stays unnamed for a login that may not ask.
+            Err(error) if !matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => {
+                return Err(error);
+            }
+            _ => mark_required(&mut read.checks, &required.checks),
+        }
         for check in unnamed(&mut read.checks, &required.checks) {
             check.optional = shown;
+        }
+        let needs = !required.checks.is_empty() || !required.workflows.is_empty();
+        read.requires = required.outlined.then_some(needs);
+        for check in &mut read.checks {
+            if check.required {
+                read.undecided.remove(&check.job);
+            }
+            // A required workflow counts by its run, which can pass without a job.
+            let run = read.runs.get(&check.job);
+            let file = run.and_then(|run| read.workflows.get(run));
+            check.required |=
+                check.optional == Optional::No && file.is_some_and(|file| required.runs(file));
         }
         Ok(read)
     }
@@ -2027,7 +2046,9 @@ impl<'a> GitHubRunForge<'a> {
         }
         self.name_pulls(repository, &mut runs).await;
         let mut read = DefaultCi {
-            workflows: runs.iter().map(run_file).collect(),
+            workflows: (runs.iter())
+                .filter_map(|run| Some((run_id(run)?, run_file(run))))
+                .collect(),
             ..DefaultCi::default()
         };
         let mut groups = Vec::new();
@@ -2037,9 +2058,18 @@ impl<'a> GitHubRunForge<'a> {
             judged.discard(run);
         }
         for run in newest {
-            let group = self.run_checks(repository, run, default_branch).await?;
+            let mut group = self.run_checks(repository, run, default_branch).await?;
             judged.judge(&group);
             if default_branch {
+                // The run passed all the same, so the job may fail.
+                let passed = text(&group.run, "conclusion") == "success";
+                for check in group.checks.iter_mut().filter(|own| own.failed()) {
+                    if passed {
+                        check.optional = Optional::Ordinary;
+                    } else if text(&group.run, "status") != "completed" {
+                        read.undecided.insert(check.job.clone());
+                    }
+                }
                 for check in &group.checks {
                     let entry = read.retries.entry(check.label()).or_insert(0);
                     *entry = (*entry).max(run_retries(&group.run));
@@ -3512,7 +3542,8 @@ impl GitHubRunForge<'_> {
             .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no base branch")))?;
         let required = self.required_checks(&repository, base).await?;
         let read = self.observed(&repository, head, None).await?;
-        let (mut checks, ran) = (read.checks, read.workflows);
+        let mut checks = read.checks;
+        let ran = read.workflows.into_values().collect();
         self.name_producers(&repository, head, &mut checks, &required.checks)
             .await?;
         let notes = self
@@ -3627,10 +3658,24 @@ impl GitHubRunForge<'_> {
         Ok(!required.checks.is_empty())
     }
 
-    async fn red_main(&self, project: &str) -> Result<Option<u64>, Failure> {
-        // The age of a run, which needs the time, doesn't matter here.
-        let main = red_main::GitHubRepair::new(self, project, 0);
-        larch_core::red_main::enter::red_run(&main).await
+    async fn ran_on_push(&self, project: &str, branch: &str, since: i64) -> Result<bool, Failure> {
+        let day = jiff::Timestamp::from_second(since).unwrap_or_default();
+        let day = day.strftime("%Y-%m-%d");
+        let branch = encode_path_segment(branch);
+        let list =
+            format!("actions/runs?branch={branch}&event=push&created=%3E%3D{day}&per_page=1");
+        let list = route(&repository(project)?, &list);
+        let runs = self.get(&list).await?;
+        let count = runs.get("total_count").and_then(Value::as_u64);
+        count
+            .map(|count| count > 0)
+            .ok_or_else(|| failure(FailureKind::Other, format!("{list} is no list of runs")))
+    }
+
+    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
+        let now = jiff::Timestamp::now().as_second();
+        let main = red_main::GitHubRepair::new(self, project, now);
+        larch_core::red_main::enter::red_run(&main, now).await
     }
 
     async fn update_branch(

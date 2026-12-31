@@ -2,7 +2,8 @@
 //! its repair when it is red and nobody else has.
 
 use super::{
-    FailureKey, MainState, RedRun, WORKFLOWS,
+    FailureKey, MainState, RedRun, WORKFLOWS, Workflow,
+    checks::{BranchState, CHECKS, NAMED, Passed, Verdict, name_of},
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
         Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
@@ -11,7 +12,10 @@ use super::{
 };
 use crate::{
     WorkflowRun,
-    implement_epic::forge::{Failure, FailureKind, RunFuture},
+    implement_epic::{
+        ci::Check,
+        forge::{Failure, FailureKind, RunFuture},
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,6 +73,11 @@ pub trait RepairForge: Send + Sync {
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>>;
     /// The push runs of [`SCAN`](super::SCAN), newest first.
     fn scans(&self) -> RunFuture<'_, Vec<PushRun>>;
+    /// The default branch by the checks of its newest commits, without those of
+    /// the workflow `beside`.
+    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState>;
+    /// The log of one check, `None` when it has none that can be read.
+    fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>>;
     /// The jobs that failed in one attempt of a run.
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>>;
     /// The log of `jobs` as [`failure_keys`] reads it, `None` when it is gone.
@@ -110,7 +119,7 @@ pub trait RepairForge: Send + Sync {
 pub enum Entry {
     /// Main is green, or nothing is known against it.
     Green,
-    /// The repository has no push run of the workflows.
+    /// The default branch has neither a push run of the workflows nor a check.
     NoRuns,
     /// This session repairs, before anything else.
     Mine,
@@ -148,6 +157,8 @@ pub struct Entered {
     pub entry: Entry,
     /// The run that decided it.
     pub run: Option<u64>,
+    /// The commit whose checks decided it, where no run did.
+    pub commit: Option<String>,
     /// The record as it is now, `None` when there is none.
     pub claim: Option<Claim>,
     /// Why an issue isn't up to date. The answer holds all the same, and the
@@ -156,10 +167,13 @@ pub struct Entered {
 }
 
 impl Entered {
-    const fn new(entry: Entry, run: Option<u64>, claim: Option<Claim>) -> Self {
+    fn new(entry: Entry, run: Option<&WorkflowRun>, claim: Option<Claim>) -> Self {
+        let is_checks = |run: &&WorkflowRun| run.workflow_name == CHECKS.name;
+        let commit = run.filter(is_checks).map(|run| run.head_sha.clone());
         Self {
             entry,
-            run,
+            run: run.filter(|run| !is_checks(run)).map(|run| run.database_id),
+            commit,
             claim,
             problem: None,
         }
@@ -259,10 +273,10 @@ async fn enter_once(
         Read::Green(green) => (&green.run, false),
         Read::Red(reds) => (&reds[0].red.run, reds[0].keys.is_none()),
     };
-    let id = Some(run.database_id);
+    let by = Some(run);
     let claim = settle(forge, before.clone().unwrap_or_default(), me).await?;
     if waits && claim.incidents.is_empty() {
-        return Ok(Some(Entered::new(Entry::Retrying, id, before)));
+        return Ok(Some(Entered::new(Entry::Retrying, by, before)));
     }
     let Decision {
         answer,
@@ -290,7 +304,7 @@ async fn enter_once(
                     Read::Red(_) => Entry::Refused,
                     _ => Entry::Green,
                 };
-                return Ok(Some(Entered::new(entry, id, before)));
+                return Ok(Some(Entered::new(entry, by, before)));
             }
         }
     }
@@ -300,7 +314,7 @@ async fn enter_once(
         Answer::Verifying => Entry::Verifying,
         Answer::Claimed => Entry::Claimed,
     };
-    let mut entered = Entered::new(entry, id, next);
+    let mut entered = Entered::new(entry, by, next);
     // From here on the answer stands. An error leaves the rest to the next call.
     if let Some(claim) = &entered.claim {
         match filing::update(forge, claim, me.token, &run.head_sha).await {
@@ -552,9 +566,8 @@ pub(super) async fn keys_of(
         .filter(|job| all || !job.is_infra)
         .map(|job| job.name.clone())
         .collect();
-    // What a job about secrets writes isn't even read.
     let mut readable = names.clone();
-    readable.retain(|name| !name.to_ascii_lowercase().contains("secret"));
+    readable.retain(|name| is_readable(name));
     let log = if readable.is_empty() {
         None
     } else {
@@ -588,6 +601,22 @@ async fn read_main(
             Some(Read::Red(red)) => reds.extend(red),
         }
     }
+    if let Some(state) = checks_beside(forge, runs).await {
+        let is_named = named.contains(CHECKS.name);
+        match state {
+            BranchState::Known(verdict) if !verdict.failed.is_empty() => {
+                reds.push(red_checks(forge, &verdict).await?);
+            }
+            BranchState::Known(Verdict { passed, .. }) | BranchState::Open(passed) if is_named => {
+                let proof = claim.and_then(|claim| proof(claim, &passed));
+                is_unknown |= proof.is_none();
+                greens.extend(proof.as_ref().map(green_checks));
+            }
+            BranchState::Known(verdict) => greens.push(green_checks(&verdict)),
+            BranchState::Open(_) => is_unknown |= greens.is_empty(),
+            BranchState::Nothing => is_unknown |= is_named,
+        }
+    }
     if !reds.is_empty() {
         reds.sort_by_key(|red| red.keys.is_none());
         return Ok(Some(Read::Red(reds)));
@@ -600,24 +629,140 @@ async fn read_main(
     ))
 }
 
-/// The run by which main is red, for a merge that waits. It changes nothing.
+/// What the checks say where one of [`WORKFLOWS`] has no run, `None` elsewhere.
+/// Checks that can't be read say nothing, and nobody's work waits for them.
+async fn checks_beside(forge: &dyn RepairForge, runs: &[PushRun]) -> Option<BranchState> {
+    let has_runs = |workflow: &&Workflow| {
+        let mut runs = runs.iter();
+        runs.any(|own| own.run.workflow_name == workflow.name)
+    };
+    let own: Vec<_> = WORKFLOWS.iter().filter(has_runs).collect();
+    if own.len() == WORKFLOWS.len() {
+        return None;
+    }
+    let beside = own.first().map(|workflow| workflow.name);
+    Some({
+        let unread = BranchState::Open(Vec::new());
+        forge.checks(beside).await.unwrap_or(unread)
+    })
+}
+
+/// The checks of a commit as the one run that a claim keeps of a workflow.
+fn checks_run(verdict: &Verdict) -> WorkflowRun {
+    let conclusion = if verdict.failed.is_empty() {
+        "success"
+    } else {
+        "failure"
+    };
+    WorkflowRun {
+        database_id: verdict.ended,
+        status: "completed".to_owned(),
+        conclusion: Some(conclusion.to_owned()),
+        head_sha: verdict.commit.clone(),
+        event: "push".to_owned(),
+        workflow_name: CHECKS.name.to_owned(),
+        attempt: 1,
+    }
+}
+
+/// The newer good results of the checks that `claim` names, `None` while one of
+/// them has none. What other checks say proves nothing about these.
+fn proof(claim: &Claim, passed: &[Passed]) -> Option<Verdict> {
+    let mut all: Vec<&Passed> = Vec::new();
+    let incidents = claim.incidents.iter();
+    for incident in incidents.filter(|one| one.workflows.contains_key(CHECKS.name)) {
+        // One that is of a named workflow too has that workflow's own proof.
+        for failure in incident.failures.iter().filter(|own| own.is_named(NAMED)) {
+            let own: Vec<_> = (passed.iter())
+                .filter(|own| failure.is_of(&own.name))
+                .collect();
+            if own.is_empty() {
+                return None;
+            }
+            all.extend(own);
+        }
+    }
+    // The newest commit's come first, and the others are its ancestors.
+    let place = |own: &&Passed| passed.iter().position(|one| one.commit == own.commit);
+    Some(Verdict {
+        commit: all.iter().copied().max_by_key(place)?.commit.clone(),
+        ended: all.iter().map(|own| own.ended).min()?,
+        failed: Vec::new(),
+        passed: Vec::new(),
+    })
+}
+
+fn green_checks(verdict: &Verdict) -> Green {
+    Green {
+        run: checks_run(verdict),
+        retried: false,
+        beside: Vec::new(),
+        failed_before: Vec::new(),
+    }
+}
+
+async fn red_checks(forge: &dyn RepairForge, verdict: &Verdict) -> Result<Red, Failure> {
+    let mut log = String::new();
+    for check in &verdict.failed {
+        if is_readable(&check.name) {
+            let text = forge.check_log(check).await?.unwrap_or_default();
+            log.extend(
+                text.lines()
+                    .map(|line| format!("{}\t-\t{line}\n", name_of(check))),
+            );
+        }
+    }
+    let names: Vec<_> = verdict.failed.iter().map(name_of).collect();
+    Ok(Red {
+        red: RedRun {
+            run: checks_run(verdict),
+            first_red: verdict.commit.clone(),
+            last_green: None,
+        },
+        keys: Some(failure_keys(&names, &log)),
+    })
+}
+
+/// What a job about secrets writes isn't even read.
+fn is_readable(job: &str) -> bool {
+    !job.to_ascii_lowercase().contains("secret")
+}
+
+/// Whether somebody repairs the default branch now. Once the repair is merged the
+/// next commits may be what shows that it works.
+async fn is_repaired(forge: &dyn RepairForge, now: i64) -> Result<bool, Failure> {
+    let claim = parsed(forge.read_claim().await?.as_ref())?;
+    let claim = claim.filter(|claim| !matches!(claim.repair, Repair::Verifying { .. }));
+    let owner = claim.and_then(|claim| claim.owner);
+    Ok(owner.is_some_and(|own| now.abs_diff(own.seen) < CLAIM_STALE_AFTER_MINUTES * 60))
+}
+
+/// By what main is red, for a merge that waits: `run <id>` or `commit <sha>`. It
+/// changes nothing. Red checks of a repository without larch's workflows hold a
+/// merge only while a session repairs them.
 ///
 /// # Errors
 /// GitHub gives no answer, or no run of the first workflow has a result yet.
-pub async fn red_run(forge: &dyn RepairForge) -> Result<Option<u64>, Failure> {
+pub async fn red_run(forge: &dyn RepairForge, now: i64) -> Result<Option<String>, Failure> {
     let runs = forge.runs().await?;
     let mut is_unknown = false;
     for (index, workflow) in WORKFLOWS.iter().enumerate() {
         let own = runs.iter().map(|own| &own.run);
         let own = own.filter(|run| run.workflow_name == workflow.name);
         match settled(forge, own.cloned().collect()).await? {
-            Settled::Red(red, ..) => return Ok(Some(red.run.database_id)),
+            Settled::Red(red, ..) => return Ok(Some(format!("run {}", red.run.database_id))),
             Settled::Other(state) => is_unknown |= index == 0 && state == MainState::Unknown,
         }
     }
     if is_unknown {
         let why = "no run of the default branch has a result yet";
         return Err(Failure::new(FailureKind::Other, why));
+    }
+    if let Some(BranchState::Known(verdict)) = checks_beside(forge, &runs).await
+        && !verdict.failed.is_empty()
+        && is_repaired(forge, now).await.unwrap_or(false)
+    {
+        return Ok(Some(format!("commit {}", verdict.commit)));
     }
     Ok(None)
 }

@@ -10,7 +10,7 @@
 //!    one that is not one of the PR's own commits is a merge whose second
 //!    parent is in the target's history;
 //! 3. each such merge's tree equals `git merge-tree --write-tree` of its two
-//!    parents in every path but the ones that merge reported conflicted;
+//!    parents in every file but the ones that merge reported conflicted;
 //! 4. the round's check ended with no blocking finding.
 //!
 //! Everything here is pure: the `git` work comes in through [`CarryGit`].
@@ -71,7 +71,8 @@ pub trait CarryGit {
     /// Says why it failed.
     fn merge_tree(&self, first: &str, second: &str) -> Result<(String, Vec<String>), String>;
 
-    /// The paths that differ between two trees (each side of a rename).
+    /// The files that differ between two trees (each side of a rename), without the
+    /// folders above them: none of those is ever in conflict.
     ///
     /// # Errors
     /// Says why they can't be compared.

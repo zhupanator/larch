@@ -608,6 +608,10 @@ mod settling_merged_tests {
             lines(fixture.settle());
             assert_eq!(fixture.run.waiting().expect("waiting"), other);
         }
+        // So the person's row, the last of them, can be taken back.
+        let withdrawn = steps::settle_two(&fixture.run, "q1", None, Some("done"), &Pace::fake(0));
+        lines(withdrawn);
+        assert_eq!(fixture.run.waiting().expect("waiting"), []);
     }
 
     /// The first draft, given again before a checkpoint, would put the old

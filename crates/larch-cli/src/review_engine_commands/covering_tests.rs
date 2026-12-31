@@ -1,18 +1,18 @@
 #[cfg(test)]
 mod review_engine_covering_tests {
     use super::super::{
-        covering::{Cover, Covered, Out, cover},
-        driving::{Brought, CONVERSATION, Ended, Work, drive},
+        covering::{Cover, Covered, cover},
+        driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
     };
     use larch_core::{
         implement_epic::panel_answer::Fault,
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Setup, Spent,
+                Began, Conversation, ConversationId, Launch, Ran, RunsOn, Setup, Spent, State,
             },
             panel::{Panel, Reviewer, SHIPPED},
-            record::read,
+            record::{read, write},
             subject::{Assignment, Party, Place, Unit},
         },
     };
@@ -145,7 +145,7 @@ mod review_engine_covering_tests {
         fn drive(
             &self,
             id: &CallId,
-            runs_on: &RunsOn,
+            runs_on: Result<&RunsOn, &Out>,
             launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
         ) -> Result<Ended<Read>, String> {
             let work = Work {
@@ -213,8 +213,12 @@ mod review_engine_covering_tests {
         }
 
         fn conversation(&self) -> Conversation {
+            self.conversation_of(&call(ROLE, 1, Duty::Search))
+        }
+
+        fn conversation_of(&self, call: &CallId) -> Conversation {
             let text = fs::read_to_string(self.dir.path().join(CONVERSATION)).expect("read");
-            let id = ConversationId::of(&call(ROLE, 1, Duty::Search));
+            let id = ConversationId::of(call);
             read(CONVERSATION, Some(&text), &id)
                 .expect("a record")
                 .expect("one")
@@ -367,6 +371,55 @@ mod review_engine_covering_tests {
         // The reviewer is back, and waits for no login of its stand-in.
         child.is_out(ROLE, None);
         assert_eq!(by(&child.cover(&work, &[Answers])), (ROLE, None));
+    }
+
+    /// What is on record is taken first, whatever the probe says now: an
+    /// answer, a reply that a stop kept from being read, and spent attempts.
+    #[test]
+    fn a_probe_undoes_nothing_on_record() {
+        use Does::{Answers, Fails, Stops};
+        let everyone = [ROLE, STAND_IN, "child-proposer"];
+        let outs = [Out::SignedOut, Out::Unavailable("gone".to_owned())];
+        for (role, does, who) in [
+            (ROLE, vec![Answers], ROLE),
+            (ROLE, vec![Fails, Fails, Answers], STAND_IN),
+            ("child-proposer", vec![Answers], "child-proposer"),
+        ] {
+            let work = call(role, 1, Duty::Search);
+            let child = Child::new();
+            let covered = child.cover(&work, &does);
+            assert_eq!(by(&covered).0, who);
+            let kept = child.conversation_of(&work);
+            // As at a stop between the reply and its reading.
+            let mut stopped = kept.clone();
+            let last = stopped.calls.last_mut().expect("a call");
+            last.state = State::Started;
+            for out in &outs {
+                for one in everyone {
+                    child.is_out(one, Some(out.clone()));
+                }
+                for before in [&kept, &stopped] {
+                    let text = write(before).expect("written");
+                    fs::write(child.dir.path().join(CONVERSATION), text).expect("kept");
+                    let again = child.cover_beside(&work, &[], &[party(STAND_IN)]);
+                    assert_eq!(again, covered);
+                    assert_eq!(child.conversation_of(&work), kept);
+                }
+            }
+        }
+        // Spent attempts need no login: the stand-in goes on.
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        assert_eq!(
+            child.cover(&work, &[Fails, Fails, Stops]),
+            Ok(Covered::Stopped)
+        );
+        child.is_out(ROLE, Some(Out::SignedOut));
+        let covered = child.cover(&work, &[Answers]);
+        assert_eq!(
+            by(&covered),
+            (STAND_IN, Some((ROLE, "the launcher failed")))
+        );
     }
 
     /// One answer is never two judgments.

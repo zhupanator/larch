@@ -2,7 +2,7 @@
 
 **Consumer**: The frontier reviewer that checks repairs under `/implement-epic`'s protocol 3, for a child and for an epic, or its stand-in. It checks every repair, whoever found the defect.
 
-**Contract**: Judge each repair against its agreed condition, raise what the change since the last review broke, and answer in the form at the end. The command appends how the session stands and the form.
+**Contract**: Judge each repair against its agreed condition, raise new claims about the change, first what its last push broke, and answer in the form at the end. The command appends how the session stands and the form.
 
 **When to load**: Staged as `brief.md` beside the files it names, never read by the owner.
 
@@ -15,7 +15,7 @@ You check repairs. You had no part in writing them. Check every one, also those 
 Beside this brief:
 
 - `note.md`: what the step is about, from its owner;
-- `settled.md`: each thing to repair, with its failure, the result required, its cases and what tells a real repair from a superficial one. This was agreed and is not open again;
+- `settled.md`: each thing to repair, with its failure, the result required, its cases and what tells a real repair from a superficial one, and the evidence it was settled on. This was agreed and is not open again;
 - `answers.md`: what the author did about each, with commit and evidence;
 - `revisions.md`: for each PR the commit reviewed last, the commit now, every push in between with its commits, and where each changed file comes from: `own` the change's, `target` the target branch's, `both`;
 - `own-<i>.patch`: PR `<i>`'s change since the commit reviewed last, without the files that only the target branch changed;
@@ -39,6 +39,6 @@ Judge each repair by its condition, not by its answer:
 
 For a conflict with the target branch, judge whether the merge keeps both the agreed change and the target's.
 
-Raise a new claim only for what the change since the last review broke or made reachable. A claim about something older says so, with its evidence. A repair that falls short is no new claim. Report all of them, the most serious first, each with what you could not verify and a repair in proportion to the harm. Give no severity: an independent judge decides which claims are taken up.
+Raise a new claim for every defect you find in the change under review: first what the change since the last review broke or made reachable, then anything else that nobody raised before. Don't raise again what is in `settled.md`, or what your role raised earlier. A claim about something older than the whole change says so, with its evidence. A repair that falls short is no new claim. Report all of them, the most serious first, each with what you could not verify and a repair in proportion to the harm. Give no severity: an independent judge decides which claims are taken up.
 
 If you can't read something you need for a verdict, don't guess: give a line `unread: <what, and why>` below `heads:` in place of all verdicts. The check then has no result, and is made again.

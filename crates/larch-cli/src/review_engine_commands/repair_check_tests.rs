@@ -22,7 +22,10 @@ mod review_engine_repair_check_tests {
             panel::Panel,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
-            subject::{Assignment, Commit, ItemId, Party, Place, Revision, Severity, Unit},
+            subject::{
+                Assignment, Commit, Evidence, EvidenceKind, ItemId, Party, Place, Revision,
+                Severity, Unit,
+            },
         },
         reviewer_panel::PanelUsage,
     };
@@ -108,6 +111,11 @@ mod review_engine_repair_check_tests {
             required: "every cut file is refused by name".to_owned(),
             cases: vec!["cut to nothing".to_owned(), "cut in a line".to_owned()],
             proof: "cut it after each byte".to_owned(),
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Run,
+                reference: "crash_run".to_owned(),
+                shows: "the tail is gone".to_owned(),
+            }],
         }
     }
 
@@ -228,7 +236,7 @@ mod review_engine_repair_check_tests {
                 &Asked {
                     dir: self.path(),
                     call: id,
-                    runs_on: &runs_on(account),
+                    runs_on: Ok(&runs_on(account)),
                     material: &material,
                     repairs: &round.named,
                     lost,
@@ -681,6 +689,8 @@ mod review_engine_repair_check_tests {
                     read("earlier/search-1-1-child-generic.md"),
                     "the lock stays"
                 );
+                let settled = read("settled.md");
+                assert!(settled.contains("settled on: run crash_run: the tail is gone"));
                 let brief = read("brief.md");
                 assert!(brief.contains("the repository's rules in full"), "{brief}");
                 Ok(brought("s2", says('c', DONE), 40))

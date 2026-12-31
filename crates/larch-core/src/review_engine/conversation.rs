@@ -344,6 +344,23 @@ impl Conversation {
         }
     }
 
+    /// What the record says of the work of `id`, `None` when a launch is due.
+    #[must_use]
+    pub fn known(&self, id: &CallId) -> Option<Next> {
+        let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
+        if let Some(call) = work().find(|call| call.answered()) {
+            return Some(Next::Answered(call.launched()));
+        }
+        if let Some(call) = work().find(|call| call.state == State::Started) {
+            return Some(Next::Uncertain(call.launched()));
+        }
+        let own = work().find(|call| call.id == *id)?;
+        match &own.state {
+            State::Ended { end, .. } => Some(Next::Ended(end.clone())),
+            State::Planned | State::Started => None,
+        }
+    }
+
     /// Choose how `id` is called on `on`, or give the choice made before,
     /// whatever `on` is now.
     ///
@@ -360,13 +377,10 @@ impl Conversation {
         if ConversationId::of(id) != self.id {
             return Err(format!("{id} is no call of {}", self.id));
         }
+        if let Some(known) = self.known(id) {
+            return Ok(known);
+        }
         let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
-        if let Some(call) = work().find(|call| call.answered()) {
-            return Ok(Next::Answered(call.launched()));
-        }
-        if let Some(call) = work().find(|call| call.state == State::Started) {
-            return Ok(Next::Uncertain(call.launched()));
-        }
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
             .collect();
@@ -386,11 +400,7 @@ impl Conversation {
                 )
             });
         if let Some(call) = own.iter().find(|call| call.id == *id) {
-            return match (&call.state, barred) {
-                (State::Ended { end, .. }, _) => Ok(Next::Ended(end.clone())),
-                (State::Planned | State::Started, Some(why)) => Err(why),
-                (State::Planned | State::Started, None) => Ok(Next::Launch(self.launch(call))),
-            };
+            return barred.map_or_else(|| Ok(Next::Launch(self.launch(call))), Err);
         }
         if id.attempt > ATTEMPTS {
             return Err(format!("{id} is past the {ATTEMPTS} attempts"));

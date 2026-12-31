@@ -57,6 +57,7 @@ mod review_engine_checked_tests {
             required: "it is refused by name".to_owned(),
             cases: Vec::new(),
             proof: "cut the file after each byte".to_owned(),
+            evidence: Vec::new(),
         }
     }
 

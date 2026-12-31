@@ -4,7 +4,7 @@
 //! Every rule here is fixed. An owner chooses no retry and no stand-in, and
 //! can't turn a missing answer into one.
 
-use super::driving::{Ended, miss, missed};
+use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
     conversation::{Launched, Missed, RunsOn},
@@ -13,16 +13,6 @@ use larch_core::review_engine::{
     subject::Party,
 };
 use std::path::Path;
-
-/// Why a reviewer can't be called, as the session's probe found it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Out {
-    /// It has no login. Its calls wait for the same account, and nobody takes
-    /// them (contract 13).
-    SignedOut,
-    /// Anything else, such as a program that isn't installed.
-    Unavailable(String),
-}
 
 /// Whom a role's work may go to.
 pub struct Cover<'a> {
@@ -59,13 +49,14 @@ pub enum Covered<T> {
 
 /// Makes the attempts of the reviewer that a call names, as
 /// [`super::driving::drive`] does.
-pub type Drive<'a, T> = dyn FnMut(&CallId, &RunsOn) -> Result<Ended<T>, String> + 'a;
+pub type Drive<'a, T> = dyn FnMut(&CallId, Result<&RunsOn, &Out>) -> Result<Ended<T>, String> + 'a;
 
 /// Have the work of `call` answered: by its reviewer in two attempts, else by
 /// its stand-in in two. `drive` makes the attempts of one reviewer.
 ///
 /// All of it is one round, whoever answers. Asked for again it goes on from the
-/// conversation's record, so a finished call isn't made again.
+/// conversation's record before it looks at who can be called, so a finished
+/// call isn't made again and its answer never becomes a gap.
 ///
 /// # Errors
 /// A reviewer without the right to the duty, a judge's duty, which has rules of
@@ -135,12 +126,7 @@ fn attempt<T: AsRef<CallId>>(
     drive: &mut Drive<'_, T>,
 ) -> Result<Tried<T>, String> {
     let signed_out = || Tried::Done(Covered::SignedOut(call.reviewer.clone()));
-    let runs_on = match (with.runs_on)(reviewer) {
-        Ok(runs_on) => runs_on,
-        Err(Out::SignedOut) => return Ok(signed_out()),
-        Err(Out::Unavailable(why)) => return Ok(Tried::Missed(why)),
-    };
-    Ok(match drive(call, &runs_on)? {
+    Ok(match drive(call, (with.runs_on)(reviewer).as_ref())? {
         // It may be a stand-in's from before, when the reviewer is back.
         Ended::Answered(answer) => {
             let role = answer.as_ref().stands_for.clone();
@@ -154,8 +140,8 @@ fn attempt<T: AsRef<CallId>>(
             })?;
             Tried::Done(Covered::Answered { answer, instead_of })
         }
-        Ended::Failed(why) => Tried::Missed(why),
-        Ended::SignedOut => signed_out(),
+        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Tried::Missed(why),
+        Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
         Ended::Stopped => Tried::Done(Covered::Stopped),
         Ended::NotLaunched(why) => Tried::Done(Covered::NotLaunched(why)),
         Ended::Uncertain(open) => Tried::Done(Covered::Uncertain(open)),

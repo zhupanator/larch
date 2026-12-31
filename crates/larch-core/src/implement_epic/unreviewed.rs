@@ -178,7 +178,7 @@ impl Accepted {
         )
     }
 
-    fn parse(part: &str) -> Option<Self> {
+    pub(super) fn parse(part: &str) -> Option<Self> {
         let words: Vec<&str> = part.strip_prefix(ENTRY)?.split(' ').collect();
         let [
             pr,

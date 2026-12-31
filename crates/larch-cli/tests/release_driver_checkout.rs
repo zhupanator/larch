@@ -28,6 +28,7 @@ const DRIVER: &str = "make --silent release-driver-source";
 const CUT: &str = "release cut ";
 const OPEN_PR: &str = "release open-pr ";
 const MERGE: &str = "release merge-candidate ";
+const MAC_TESTS: &str = "release mac-tests --commit ";
 const STAGE: &str = "release stage-candidate ";
 const ASSETS: &str = "release start-assets ";
 const FINISH: &str = "release finish";
@@ -149,6 +150,25 @@ case "$*" in
   --version) echo "larch $version" ;;
   "bootstrap self-check") printf '%s\n' "$check" ;;
   *) exec -a larch-under-test "$larch" "$@" ;;
+esac
+"#;
+/// `make`, whose validation passes unless `VALIDATION` is `fail`. When that is `busy`, it
+/// first waits once. It records each start of one with the commit that it is for.
+const MAKE_STUB: &str = r#"#!/usr/bin/env bash
+case "$*" in
+  "--silent validate TESTS=all ASAP=1")
+    mkdir -p target
+    git rev-parse HEAD > target/asked
+    printf 'validate %s\n' "$(cat target/asked)" >> "$CALLS.validations"
+    printf 'started\nnow run `make validate-wait TESTS=all` until it says PASS or FAIL\n'
+    ;;
+  "--silent validate-wait TESTS=all")
+    if [ "$VALIDATION" = busy ] && [ ! -e target/waited ]; then touch target/waited; echo "WAIT waiting for its turn"
+    elif [ "$VALIDATION" = fail ]; then echo "FAIL tests failed: one::two"; exit 2
+    else printf 'PASS in 1 s\njudged %s\n' "$(cat target/asked)"; fi
+    ;;
+  *validate*) exit 1 ;;
+  *) exec "$(PATH="$REAL_PATH" command -v make)" "$@" ;;
 esac
 "#;
 /// An installed pre-commit hook, reduced to its one compiling check.
@@ -438,6 +458,8 @@ impl Fixture {
         write(&release.record("-notes.redacted.md"), "notes\n", 0o644);
         write(&release.record("-prs.tsv"), "1\tone\n", 0o644);
         write(&release.record(".env"), &source, 0o644);
+        let tree = git(&release.checkout, &["rev-parse", &format!("{branch}^{{tree}}")]);
+        write(&release.passes().join(tree), "PASS\n", 0o644);
         release
     }
 
@@ -463,6 +485,7 @@ impl Fixture {
         write(&checkout.join("target/release/larch"), stale, 0o755);
         fs::create_dir(root.join("bin")).expect("bin");
         write_program(&root.join("bin/cargo"), CARGO_STUB);
+        write_program(&root.join("bin/make"), MAKE_STUB);
         install_script(&root.join("driver"), DRIVER_STUB);
         write(&root.join("notes/notes.redacted.md"), "notes\n", 0o644);
         write(&root.join("notes/prs.tsv"), "1\tone\n", 0o644);
@@ -503,6 +526,7 @@ impl Fixture {
             .env("REAL_PATH", env::var_os("PATH").expect("PATH"))
             .env("BASELINE_TAG", "v1.0.0")
             .env("CI_ACTION", "merge")
+            .env("VALIDATION", "pass")
             .env("ADDED", "0")
             .env("FAILING", "none")
             .env("BROKEN", "none")
@@ -587,6 +611,18 @@ impl Fixture {
             .join(format!("cache/larch/release-notes/v{NEW}{suffix}"))
     }
 
+    /// Where a pass of the tests on this Mac is recorded, by the tree.
+    fn passes(&self) -> PathBuf {
+        self.root.join("cache/larch/release-mac-tests")
+    }
+
+    /// The commits for which the tests were started on this Mac.
+    fn validations(&self) -> Vec<String> {
+        let started = fs::read_to_string(self.root.join("calls.validations"));
+        let started = started.unwrap_or_default();
+        started.lines().map(|line| line.replace("validate ", "")).collect()
+    }
+
     /// Commit the candidate with the driver that is there. Returns that commit.
     fn cut(&self) -> String {
         self.succeed(CUT);
@@ -615,10 +651,11 @@ fn the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver() {
     );
     // The one build is at the release's source, before the driver runs.
     let calls = release.calls();
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 4, "{calls:?}");
     release.assert_built_at(&calls[0], &release.release_sha);
     assert!(calls[1].starts_with("larch release ensure-policy "));
-    assert!(calls[2].contains(&format!("release prebuild --commit {commit} ")));
+    assert!(calls[2].contains(&format!("release mac-tests --commit {commit} ")));
+    assert!(calls[3].contains(&format!("release prebuild --commit {commit} ")));
 
     // Opening the PR can be repeated without another early build.
     let worktree = format!("in={}", release.worktree.display());
@@ -631,6 +668,75 @@ fn the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver() {
     let calls = release.calls();
     assert!(calls[0].starts_with("larch ci wait "), "{calls:?}");
     assert!(calls[1].starts_with("larch merge pr ") && calls[1].ends_with(&worktree));
+}
+
+/// Only a Mac runs them, so elsewhere the merge waits for nothing.
+#[test]
+fn a_candidate_that_did_not_pass_on_the_mac_is_not_merged() {
+    let release = Fixture::with_driver();
+    let output = release.run_with(&fence(CUT), "", &[("VALIDATION", "fail")]);
+    assert!(output.status.success(), "{output:?}");
+    let commit = git(&release.worktree, &["rev-parse", "HEAD"]);
+    release.calls();
+    let job = |validation: &str| {
+        let extra = [("MAC_TESTS_COMMIT", commit.as_str()), ("VALIDATION", validation)];
+        let output = release.run_with(&fence(MAC_TESTS), "", &extra);
+        assert!(output.status.success(), "{output:?}");
+        let wait = release.succeed("bgjob wait \\\n  --step release-mac-tests ");
+        let read = |name: &str| {
+            let path = release.root.join("notes/bgjob").join(name);
+            fs::read_to_string(path).expect("job file")
+        };
+        let said = read("release-mac-tests.stdout.log") + &read("release-mac-tests.stderr.log");
+        (wait.contains("BGJOB_RC=0\n"), said)
+    };
+    if !cfg!(target_os = "macos") {
+        assert!(job("fail").1.contains("MAC_TESTS=none"));
+        assert_eq!(release.validations(), Vec::<String>::new());
+        release.succeed(MERGE);
+        return;
+    }
+
+    let output = release.run(&fence(MERGE), "");
+    assert!(!output.status.success(), "{output:?}");
+    let told = String::from_utf8_lossy(&output.stderr);
+    assert!(told.contains(&format!("MAC_TESTS_COMMIT={commit}")), "{told}");
+    let (passed, said) = job("fail");
+    assert!(!passed && said.contains("one::two"), "{said}");
+    // Neither the CI wait nor the merge was reached.
+    let reached = |release: &Fixture| {
+        let calls = release.calls();
+        calls.iter().filter(|call| !call.contains("bgjob start")).count()
+    };
+    assert_eq!(reached(&release), 0);
+    assert_eq!(release.validations(), [commit.as_str(); 2]);
+
+    // The same candidate goes on after a pass, for which it waited its turn.
+    let (passed, said) = job("busy");
+    assert!(passed && said.contains("waiting for its turn"), "{said}");
+    assert_eq!(release.validations().len(), 3);
+    release.succeed(MERGE);
+    assert_eq!(reached(&release), 2);
+
+    // The pass counts for a second start too, and another commit gets its own.
+    let (passed, said) = job("fail");
+    assert!(passed && said.contains("passed before"), "{said}");
+    assert_eq!(release.validations().len(), 3);
+    let source = release.release_sha.clone();
+    let extra = [("MAC_TESTS_COMMIT", source.as_str())];
+    let output = release.run_with(&fence(MAC_TESTS), "", &extra);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(release.validations().last(), Some(&source));
+    assert_eq!(fs::read_dir(release.passes()).expect("passes").count(), 2);
+
+    // One worktree served them all, and what somebody left there is not overwritten.
+    let worktree = release.checkout.join("target/mac-tests");
+    assert!(worktree.join("target/waited").exists());
+    write(&worktree.join("mine"), "work\n", 0o644);
+    fs::remove_dir_all(release.passes()).expect("passes");
+    let (passed, said) = job("pass");
+    assert!(!passed && said.contains("can't be used"), "{said}");
+    assert!(worktree.join("mine").exists());
 }
 
 #[test]

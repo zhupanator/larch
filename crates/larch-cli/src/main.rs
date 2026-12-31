@@ -159,6 +159,7 @@ mod rejected_analysis_commands;
 mod release_assets;
 mod release_build;
 mod release_common;
+mod release_mac_tests;
 mod release_plugin_runtime;
 mod release_prepare;
 mod release_publish;
@@ -195,6 +196,7 @@ mod review_commands;
 mod review_compose_commands;
 mod review_core_commands;
 mod review_dispatch_panel;
+mod review_engine_commands;
 mod review_findings_commands;
 mod review_loop_identity_commands;
 mod review_tally_commands;
@@ -1400,6 +1402,12 @@ enum ChecksCommand {
     /// Print further lines of a check's redacted output, running nothing.
     #[command(name = "show")]
     Show(checks_run_commands::ShowArguments),
+    /// Say what the output of an unverified check shows, by its owner's word.
+    #[command(name = "vouch")]
+    Vouch(review_engine_commands::checks::VouchArguments),
+    /// Tell how the checks that a repository demands stand for a commit's tree.
+    #[command(name = "owed")]
+    Owed(review_engine_commands::checks::OwedArguments),
     /// Assert that pinned `contains` literals are present in their targets.
     #[command(name = "contains-pins", disable_help_flag = true)]
     ContainsPins(RawCompatibilityArguments),
@@ -2558,6 +2566,8 @@ enum ReleaseStepCommand {
     DriverSource(DriverSourceArguments),
     /// Refresh the local install and record whether it needs a restart.
     InstallLocal(InstallLocalArguments),
+    /// Run all tests of a release commit on this Mac, unless its files passed before.
+    MacTests(PrebuildArguments),
     /// Wait for the candidate's CI, then merge it.
     MergeCandidate(CandidatePrArguments),
     /// Open the candidate's pull request.
@@ -3379,6 +3389,12 @@ fn run(
         }
         Domain::Checks(Later(ChecksCommand::Show(arguments))) => {
             Ok(checks_run_commands::show(&arguments))
+        }
+        Domain::Checks(Later(ChecksCommand::Vouch(arguments))) => {
+            Ok(review_engine_commands::checks::vouch(&arguments))
+        }
+        Domain::Checks(Later(ChecksCommand::Owed(arguments))) => {
+            Ok(review_engine_commands::checks::owed(&arguments))
         }
         Domain::Checks(Later(ChecksCommand::FixerEvidence(arguments))) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),
@@ -4388,6 +4404,9 @@ fn run_release_step(command: ReleaseStepCommand) -> ExitCode {
                 &arguments.current_version,
                 arguments.pr_list.as_deref(),
             ))
+        }
+        ReleaseStepCommand::MacTests(arguments) => {
+            release_steps::exit(release_mac_tests::run(&arguments.commit))
         }
         ReleaseStepCommand::MergeCandidate(arguments) => release_steps::exit(
             release_steps::merge_candidate(&arguments.candidate.candidate(), &arguments.pr),

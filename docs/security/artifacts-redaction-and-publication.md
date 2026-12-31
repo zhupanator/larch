@@ -889,6 +889,21 @@ such. Of a line past 8 MiB the rest stays in the raw log alone, and the view
 says so. When redaction fails, no redacted file is kept, no output is shown, and a
 check that exited 0 is not reported as a pass. The raw log stays.
 
+The same directory holds the owner's word for a run (`vouched.json`, by `checks
+vouch`, #10467) and the records of checks that the owner ran by hand. They are
+as private as the logs and are kept as long. The word goes through the shared
+redactor before it is written. The words of a check run by hand are refused when
+the redactor would change them, since every agent of the step reads them.
+`checks owed` redacts each line that it prints, for the list of demanded checks
+is the owner's text too.
+
+Such a word is testimony and no proof. It is told apart from a pass and is
+refused for a run that failed, ran nothing, or hides a part of its output behind
+an open private key. A record counts again only for the same tree, files, tools
+and settings ([What a check counts
+for](../implement-epic.md#what-a-check-counts-for)). None of it stops an agent
+that writes these files itself, so no gate may rest on them alone.
+
 The check is one of a closed list of programs and argument forms, started
 without a shell. It runs the checkout's own code, as the same check by hand
 does, so `checks run` is no sandbox.

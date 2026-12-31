@@ -15,6 +15,7 @@ pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, severa
 pub use command::{CheckCommand, CheckKind, CheckProgram};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
+pub(crate) use answer::{NAME_CHARS, WHY_CHARS};
 use serde::{Deserialize, Serialize};
 
 /// The status of `checks run` when the check itself exited 0 and that is no
@@ -138,6 +139,20 @@ impl Verdict {
 /// The version of [`CheckStart`] and [`CheckRecord`].
 pub const CHECK_SCHEMA_VERSION: u32 = 1;
 
+/// What a check looks at, beside its own words (#10467).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Subject {
+    /// The tree of the commit checked out, without any change beside it.
+    pub tree: String,
+    /// Where in the checkout the check runs, empty for its top.
+    pub directory: String,
+    /// The digest of the tools and settings it runs with.
+    pub tools: String,
+    /// The commits by which it chooses its files, for a check that does so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
 /// What a check was started as, recorded before it starts.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CheckStart {
@@ -155,6 +170,9 @@ pub struct CheckStart {
     /// private directory has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
+    /// What the check looks at, when it is a commit without any change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
 }
 
 impl CheckStart {
@@ -188,6 +206,15 @@ pub struct CheckRecord {
     #[serde(default)]
     pub hooks: Option<HookCounts>,
     pub warnings: u64,
+    /// Whether the start's subject was still the same when the check had ended.
+    #[serde(default)]
+    pub held: bool,
+    /// Whether its owner may say what an output that larch doesn't know shows.
+    #[serde(default)]
+    pub vouchable: bool,
+    /// The record of the run that this launch counts on, having run nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeats: Option<String>,
 }
 
 /// What a check's private files tell of it.

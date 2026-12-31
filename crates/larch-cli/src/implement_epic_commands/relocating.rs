@@ -36,6 +36,7 @@ use larch_core::{
         lift::{disk, lift_settings},
         read_optional,
         relocation::{RELOCATIONS, Relocation, rename_project},
+        shared_notes,
         table::{Step, project_of},
     },
 };
@@ -355,9 +356,11 @@ struct Change {
 
 impl Change {
     fn renamed(&self, text: &str) -> String {
-        // The directory first: its name spells the project another way.
-        let text = text.replace(&self.one.dir, &self.dir.display().to_string());
-        rename_project(&text, &self.one.from, &self.one.to)
+        shared_notes::rewritten(text, |text| {
+            // The directory first: its name spells the project another way.
+            let text = text.replace(&self.one.dir, &self.dir.display().to_string());
+            rename_project(&text, &self.one.from, &self.one.to)
+        })
     }
 
     /// Put `change` of the file at `path` in its place, when it differs. A file

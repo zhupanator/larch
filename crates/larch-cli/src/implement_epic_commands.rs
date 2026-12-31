@@ -68,6 +68,7 @@ pub mod review_cli;
 pub mod review_first;
 pub mod reviewers;
 mod reviewing;
+mod room;
 mod round_files;
 mod round_inputs;
 mod round_names;
@@ -76,6 +77,7 @@ mod rule;
 mod same;
 mod scripted;
 mod settling_merged;
+mod shared_note;
 mod splitting;
 mod step_log;
 mod steps;
@@ -129,6 +131,20 @@ pub enum ImplementEpicCommand {
     /// an empty line, then the state block. Exits 1 with `show: the steps
     /// wait for each other in a cycle` on stderr when they do.
     Show(RunArgs),
+    /// Keep a note that several steps share once in the state table (#10051).
+    ///
+    /// `--name <name> --file <file>` stores its text, or changes it: the steps
+    /// that name it and aren't finished get the new text, a finished one keeps
+    /// the text it ran with. `--steps <steps>` or `--open` names it in those
+    /// steps, in place of its text where a note has it, else after the note;
+    /// with `--off` it is taken out of them. `--gather` moves the passages that
+    /// notes repeat into shared notes, with every step's whole note unchanged.
+    /// `set` and `add` name one as `|<name>|` in the note they write.
+    /// Prints `stored <name> <steps it reached>`, `named |<name>| <steps>`,
+    /// `left |<name>| <steps>`, or a `gathered <name> <characters> <steps>`
+    /// line each and `state table <before> -> <after> characters`.
+    #[command(name = "shared-note")]
+    SharedNote(SharedNoteArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 3, Plan drafting).
     Split(SplitArgs),
     /// Protocol 2: record an owner's split of its step at the start (#9165).
@@ -628,6 +644,30 @@ pub struct RunArgs {
     /// The session's run directory.
     #[arg(long)]
     run: PathBuf,
+}
+
+#[derive(Args, Default)]
+pub struct SharedNoteArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The shared note's name: letters, digits, `.`, `_`, `-`.
+    #[arg(long, required_unless_present = "gather")]
+    name: Option<String>,
+    /// A file with its text, which is kept on one line.
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// The steps to name it in, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    steps: Vec<String>,
+    /// Every step that isn't finished.
+    #[arg(long, conflicts_with = "steps")]
+    open: bool,
+    /// Take it out of the steps instead.
+    #[arg(long, conflicts_with = "file")]
+    off: bool,
+    /// Move the passages that several notes repeat into shared notes.
+    #[arg(long, conflicts_with_all = ["name", "file", "steps", "open", "off"])]
+    gather: bool,
 }
 
 #[derive(Args)]
@@ -1982,6 +2022,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
         C::Draft(DraftArgs { run, .. })
+        | C::SharedNote(SharedNoteArgs { run, .. })
         | C::Split(SplitArgs { run, .. })
         | C::SplitStart(StepOnlyArgs { run, .. })
         | C::Step(StepArgs { run, .. })
@@ -2088,6 +2129,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
+        C::SharedNote(args) => shared_note::shared_note(&args),
         C::Split(args) => steps::split(&args),
         C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
@@ -2574,9 +2616,12 @@ pub fn all_file_names(dir: &Path) -> std::io::Result<Vec<String>> {
 /// The step `name` of `table`.
 ///
 /// # Errors
-/// Refuses a name the table has no step for.
+/// Refuses a name the table has no step for, and a step held because its note
+/// can't be made whole (#10051): nobody reads a note without its shared part.
 pub fn named_step<'a>(table: &'a StateTable, name: &str) -> Result<&'a Step, String> {
-    table.get(name).ok_or_else(|| format!("no step `{name}`"))
+    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
+    larch_core::implement_epic::shared_notes::whole(step)?;
+    Ok(step)
 }
 
 /// Read a file a caller named.

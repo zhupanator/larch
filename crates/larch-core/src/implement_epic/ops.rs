@@ -9,6 +9,7 @@
 use super::elsewhere;
 use super::protocol;
 use super::scheduler::note_waits;
+use super::shared_notes;
 use super::table::{Review, StateTable, Step, StepKind, StepState, is_sha, list};
 use super::unreviewed::{self, Accepted};
 
@@ -305,6 +306,9 @@ pub fn apply(
         }
     }
     let step = copy.get_mut(name)?;
+    if !matches!(op, Op::GiveUp | Op::Drop) {
+        shared_notes::whole(step)?;
+    }
     if protocol::gives_up_in_place(protocol) && *op == Op::GiveUp {
         // An early end gives up every step left on the running list (#9208).
         // The step keeps its state, PR, branch and round and only leaves the
@@ -453,6 +457,7 @@ pub fn set_field(
 ) -> Result<(), String> {
     let protocol = table.protocol;
     let mut copy = table.clone();
+    let shared = copy.shared.clone();
     let step = copy.get_mut(name)?;
     let frozen = matches!(
         step.state,
@@ -493,8 +498,15 @@ pub fn set_field(
         "review" => step.review = Review::parse(value).ok_or("unknown review")?,
         "note" => {
             let text = if value == "-" { "" } else { value };
-            let text = unreviewed::kept(Some(step), text);
+            let (text, names) = if protocol::has_named_records(protocol) {
+                shared_notes::restate(&shared, step, text)?
+            } else {
+                (text.to_owned(), Vec::new())
+            };
+            let text = unreviewed::kept(Some(step), &text);
             step.note = elsewhere::rewritten(&step.note, &text);
+            step.shared = names;
+            step.note_fault = None;
         }
         "blocking" | "other" => {
             let number = number()?;

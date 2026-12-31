@@ -5,23 +5,23 @@ use super::{
     Outcome, Run, Verb, all_file_names,
     binding::{Pace, with_forge},
     checks::{protocol_two, read_optional, whole},
-    landing::patient,
+    landing::{fetch_changed, patient},
     read_file, write_atomic,
 };
 use clap::Args;
 use larch_core::{
     implement_epic::{
-        ci::{self, Check},
+        ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
         conflict_round::Record,
         forge::{ChangeState, Gate, RunForge},
         protocol,
-        red_round::{Answers, End, Log, Look, RedRound, wanted},
+        red_round::{Answers, End, Found, Log, Look, RedRound, wanted},
         table::project_of,
     },
     read_job_faults,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -58,7 +58,8 @@ pub(super) struct RepairArgs {
     #[arg(long)]
     head: String,
     /// The answer to each group: `## job <group>. fixed in <commit>`, or
-    /// `## job <group>. left: <why>`.
+    /// `## job <group>. left: <why>`. Under the first, `left: f<k>, f<l>: <why>`
+    /// names the faults that are left.
     #[arg(long)]
     answers: PathBuf,
 }
@@ -72,6 +73,16 @@ enum Target<'a> {
 pub(super) struct Red<'a> {
     target: Target<'a>,
     head: &'a str,
+}
+
+impl<'a> Red<'a> {
+    /// The run of the change `pr` at `head`.
+    pub(super) const fn of_change(pr: &'a str, head: &'a str) -> Self {
+        Self {
+            target: Target::Change(pr),
+            head,
+        }
+    }
 }
 
 impl TargetArgs {
@@ -93,6 +104,67 @@ struct Pipeline {
     checks: Vec<Check>,
     project: String,
     url: String,
+    /// The jobs whose log isn't to be asked for, each with the reason.
+    without_log: BTreeMap<String, String>,
+    fetch_changed: bool,
+}
+
+impl Pipeline {
+    const fn new(checks: Vec<Check>, project: String, url: String) -> Self {
+        Self {
+            checks,
+            project,
+            url,
+            without_log: BTreeMap::new(),
+            fetch_changed: false,
+        }
+    }
+
+    /// Add the jobs of the pipelines below the run's own. The bridge to one of them
+    /// only tells of their failure.
+    async fn below(&mut self, forge: &dyn RunForge, pace: &Pace, end: i64) {
+        let what = "the pipelines below the run's own";
+        let ask = || forge.checks_below(&self.project, &self.url);
+        let found = match patient(pace, end, what, &mut Vec::new(), ask).await {
+            Ok(found) => found,
+            Err(why) => {
+                let id = "below".to_owned();
+                self.checks.push(Check {
+                    job: id.clone(),
+                    workflow: String::new(),
+                    name: "child-pipelines".to_owned(),
+                    state: CheckState::Done(Conclusion::Failure),
+                    required: true,
+                    started: None,
+                    completed: None,
+                    url: self.url.clone(),
+                    infra: None,
+                    cause: None,
+                    producer: Producer::Unknown,
+                    optional: ci::Optional::No,
+                });
+                self.without_log.insert(id, why);
+                return;
+            }
+        };
+        let mut told = BTreeSet::new();
+        for below in found {
+            if let Some(checks) = below.checks {
+                if checks.iter().any(Check::failed) {
+                    told.insert(below.bridge);
+                }
+                self.checks.extend(checks);
+            } else {
+                let why = "its pipeline is another project's, and the logs of that one stay there";
+                self.without_log.insert(below.bridge, why.to_owned());
+            }
+        }
+        for check in &mut self.checks {
+            if check.failed() && told.contains(&check.job) {
+                check.infra = Some(NEEDS_FAILED.to_owned());
+            }
+        }
+    }
 }
 
 impl Red<'_> {
@@ -105,8 +177,9 @@ impl Red<'_> {
 
     async fn look(&self, forge: &dyn RunForge, pace: &Pace, end: i64) -> Result<Pipeline, String> {
         let (notes, head) = (&mut Vec::new(), self.head);
+        let mut fetches = false;
         let none = || format!("the forge shows no CI of {} at {head}", self.subject());
-        let read = match self.target {
+        let mut read = match self.target {
             Target::Change(pr) => {
                 let change = patient(pace, end, pr, notes, || forge.read_change(pr)).await?;
                 if change.state == ChangeState::Open {
@@ -120,55 +193,62 @@ impl Red<'_> {
                         url,
                         project,
                         ..
-                    } => Pipeline {
-                        checks,
-                        project: project
-                            .unwrap_or_else(|| project_of(pr).unwrap_or_default().to_owned()),
-                        url: url.unwrap_or(change.url),
-                    },
+                    } => {
+                        let own = project_of(pr).unwrap_or_default();
+                        fetches = fetch_changed(forge, own, &change.base, head, &checks).await;
+                        let project = project.unwrap_or_else(|| own.to_owned());
+                        Pipeline::new(checks, project, url.unwrap_or(change.url))
+                    }
                     Gate::NotYet | Gate::NoHead | Gate::Absent(_) => return Err(none()),
                 }
             }
             Target::Branch(project, branch) => {
-                let ask = || forge.default_ci(project, head, branch, None);
+                let ask = || forge.red_default_ci(project, head, branch);
                 let found = patient(pace, end, "default-branch CI", notes, ask).await?;
                 let mut found = found.ok_or_else(none)?;
                 found.checks.extend(found.superseded);
-                Pipeline {
-                    checks: found.checks,
-                    project: project.to_owned(),
-                    url: found.url,
-                }
+                Pipeline::new(found.checks, project.to_owned(), found.url)
             }
         };
+        read.fetch_changed = fetches;
+        read.below(forge, pace, end).await;
         Ok(read)
     }
 }
 
-/// Read the logs of the failed jobs that `last` hasn't read.
+/// Read the logs of the failed jobs that `last` hasn't read, each with the job's steps.
 async fn logs(
     forge: &dyn RunForge,
     pace: &Pace,
     end: i64,
     run: &Pipeline,
     last: Option<&RedRound>,
-) -> BTreeMap<String, Log> {
+) -> BTreeMap<String, Found> {
     let mut logs = BTreeMap::new();
     for check in wanted(last, &run.checks) {
-        // The status of another service has no log here.
-        let log = if check.job.parse::<u64>().is_err() {
-            Log::Refused("it is no job of the forge's".to_owned())
+        let (project, job) = (run.project.as_str(), check.job.as_str());
+        let none = |why: &str| Found {
+            log: Log::Refused(why.to_owned()),
+            steps: Vec::new(),
+        };
+        let found = if let Some(why) = run.without_log.get(job) {
+            none(why)
+        } else if job.parse::<u64>().is_err() {
+            // The status of another service has no log here.
+            none("it is no job of the forge's")
         } else {
-            let (project, job) = (run.project.as_str(), check.job.as_str());
             let what = format!("the log of job {job}");
             let ask = || forge.job_log(project, job);
-            match patient(pace, end, &what, &mut Vec::new(), ask).await {
+            let log = match patient(pace, end, &what, &mut Vec::new(), ask).await {
                 Ok(Some(log)) => Log::Read(read_job_faults(&log)),
                 Ok(None) => Log::Refused("the forge refuses it".to_owned()),
                 Err(why) => Log::Refused(why),
-            }
+            };
+            // Without them the round says that it doesn't know what never ran.
+            let steps = forge.job_steps(project, job).await.unwrap_or_default();
+            Found { log, steps }
         };
-        logs.insert(check.job.clone(), log);
+        logs.insert(check.job.clone(), found);
     }
     logs
 }
@@ -187,8 +267,8 @@ fn save(dir: &Path, round: &RedRound) -> Result<(), String> {
     write_atomic(&dir.join(record(round.round)), &round.write()?)
 }
 
-/// The red rounds of `subject` before `round`, the oldest first.
-fn earlier(dir: &Path, round: u32, subject: &str) -> Result<Vec<RedRound>, String> {
+/// The red rounds before `round` that tell of `subject` at `head`, the oldest first.
+fn earlier(dir: &Path, round: u32, subject: &str, head: &str) -> Result<Vec<RedRound>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut rounds: Vec<u32> = names
         .iter()
@@ -203,9 +283,9 @@ fn earlier(dir: &Path, round: u32, subject: &str) -> Result<Vec<RedRound>, Strin
     rounds.sort_unstable();
     let mut found = Vec::new();
     for other in rounds {
-        found.extend(read(dir, other)?.filter(|red| red.subject == subject));
+        found.extend(read(dir, other)?);
     }
-    Ok(found)
+    Ok(RedRound::history(found, subject, head))
 }
 
 /// Write the round's findings, in place of the ones that a landing's record made of
@@ -257,9 +337,10 @@ pub(super) async fn red(
                 head: red.head,
                 url: &run.url,
                 checks: &run.checks,
+                fetch_changed: run.fetch_changed,
                 now: pace.now(),
             };
-            let earlier = earlier(dir, round, &subject)?;
+            let earlier = earlier(dir, round, &subject, red.head)?;
             let now = RedRound::read(&look, &logs, last.as_ref(), &earlier)?;
             save(dir, &now)?;
             now
@@ -294,6 +375,12 @@ pub(super) async fn red(
         lines.push(format!("limit: {} without a result", now.running.len()));
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Whether the findings of `round` in `dir` are the ones that [`red`] wrote for `red`.
+pub(super) fn wrote(dir: &Path, round: u32, red: &Red<'_>) -> Result<bool, String> {
+    let there = read(dir, round)?;
+    Ok(there.is_some_and(|there| there.is_of(&red.subject(), red.head).is_ok()))
 }
 
 /// `checks repair`: take a commit as the one push that repairs a red round, or say

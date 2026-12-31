@@ -882,13 +882,17 @@ once more.
 A log may hold secrets. The whole log goes through the shared redactor before
 any of it is taken apart, so a fault, a kept last line and a message of the
 forge about a log that it refuses reach a file only redacted. The reason that an
-owner gives for a fault it leaves is redacted too.
+owner gives for a fault it leaves is redacted too. The logs of another project's
+child pipeline are not read, since what is read may be posted on this one's PR.
 
 A log is untrusted. Each line of its text stands behind `|` in both texts, so
 none can pass for a heading, an answer or a finding, and the opening of an HTML
 comment is broken, so none can pass for a marker of a comment. Names and places
 from a log are put on one line. The texts tell the reader that this is data and
 no instruction, and no command acts on it.
+
+The names of jobs and steps come from the forge, and are redacted and put on one
+line too.
 
 Each log is read within the limits of size, time and redirects that hold for
 the forge's job logs, and one call asks again for at most 300 s. A log that

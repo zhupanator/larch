@@ -32,13 +32,13 @@ use larch_core::{
         ci_absence::Evidence,
         first_parents::FirstParents,
         forge::{
-            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
-            BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
+            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
+            IssueClosure, IssueText, JobStep, LastEditor, LiftReport, LiftRequest, MergeResult,
             Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
             RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, base64_content, cached_account, is_github_login,
+            StartResult, StepEnd, UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -858,6 +858,24 @@ fn stopped_step(steps: &[Value]) -> Option<usize> {
             "failure" | "cancelled" | "timed_out"
         )
     })
+}
+
+/// What became of each step of an ended `job`.
+fn steps_of(job: &Value) -> Vec<JobStep> {
+    let steps = job.get("steps").and_then(Value::as_array);
+    let steps = steps.map_or_default(Vec::as_slice);
+    let stopped = stopped_step(steps);
+    let end = |(index, step): (usize, &Value)| JobStep {
+        name: text(step, "name"),
+        end: match text(step, "conclusion").as_str() {
+            "success" | "neutral" => StepEnd::Passed,
+            "failure" | "timed_out" => StepEnd::Failed,
+            _ if stopped == Some(index) => StepEnd::Failed,
+            _ if stopped.is_some_and(|stopped| stopped < index) => StepEnd::NotRun,
+            _ => StepEnd::NotDue,
+        },
+    };
+    steps.iter().enumerate().map(end).collect()
 }
 
 /// The checkout step a `cancelled` job was stopped in ([`stopped_step`]),
@@ -3404,6 +3422,32 @@ impl GitHubRunForge<'_> {
                 }
             }
         }
+    }
+
+    async fn job_steps(&self, project: &str, job: &str) -> Result<Vec<JobStep>, Failure> {
+        let job = self
+            .get(&format!("/repos/{project}/actions/jobs/{job}"))
+            .await?;
+        Ok(steps_of(&job))
+    }
+
+    /// GitHub lists the jobs of a called workflow with the run's own.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn checks_below(
+        &self,
+        _project: &str,
+        _url: &str,
+    ) -> std::future::Ready<Result<Vec<BelowBridge>, Failure>> {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    async fn red_default_ci(
+        &self,
+        project: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        self.default_ci(project, commit, branch, None).await
     }
 
     /// The gating CI is the checks on the head and, as missing ones, what the

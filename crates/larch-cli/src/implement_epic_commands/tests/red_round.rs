@@ -3,17 +3,20 @@
 mod red_round_tests {
     use super::super::{World, block_on, check, names};
     use crate::implement_epic_commands::{
-        Outcome, Verb,
+        Outcome, RoundPostArgs, Verb,
         binding::set_test_forge,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checks::{self, ChecksArgs},
         red_round,
+        round_files::round_post,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
-        forge::{DefaultCi, ForgeKind},
+        forge::{BelowBridge, DefaultCi, ForgeKind, JobStep, StepEnd},
+        landing::{Change, FileChange},
         red_round::{Before, End, RedRound},
+        table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::FakePipeline;
     use std::{fmt::Write as _, fs, path::PathBuf};
@@ -152,6 +155,16 @@ mod red_round_tests {
             self.world.forge.state().job_logs.insert(key, text);
         }
 
+        fn steps(&self, id: u32, steps: &[(&str, StepEnd)]) {
+            let steps = steps.iter().map(|(name, end)| JobStep {
+                name: (*name).to_owned(),
+                end: *end,
+            });
+            let key = format!("{}#{id}", self.project);
+            let mut state = self.world.forge.state();
+            state.job_steps.insert(key, steps.collect());
+        }
+
         fn read(&self, round: u32, words: &[&str]) -> Verb {
             let words = std::iter::once("red").chain(words.iter().copied());
             let named = Named::try_parse_from(words).expect("parses");
@@ -238,6 +251,14 @@ mod red_round_tests {
             .map(|n| (format!("many::t{n}"), "the same message".to_owned()))
             .collect();
         red.log(11, &tests(&many));
+        red.steps(
+            11,
+            &[
+                ("test", StepEnd::Failed),
+                ("lint", StepEnd::NotRun),
+                ("publish", StepEnd::NotRun),
+            ],
+        );
         red.log(12, COMPILE);
         red.log(13, &one("slow::late", "came late"));
     }
@@ -275,7 +296,7 @@ mod red_round_tests {
             );
             let full = red.text("red-4.md");
             for test in 0..40 {
-                let line = format!("- ci/unit: many::t{test} at ");
+                let line = format!(" ci/unit: many::t{test} at ");
                 assert_eq!(full.matches(&line).count(), 1, "{line}: {full}");
             }
             let short = red.text("findings-4.md");
@@ -286,16 +307,17 @@ mod red_round_tests {
                     "E0425 at src/b.rs:9:5",
                     "slow::late at src/slow::late.rs:1:5",
                     "| came late",
-                    "the log of ci/lost isn't read in full: no log",
+                    "the log of ci/lost isn't read in full\n| no log: the forge refuses it\n",
                     "https://ci/lost",
                     "Look at the raw log of each failed job before the push",
                     "- ci/unit: 40 faults read, https://ci/unit",
                     "- ci/build: 1 fault read, https://ci/build",
                     "- ci/lost: 0 faults read, https://ci/lost",
-                    "Not checked yet (2):",
+                    "Not checked yet (3):",
                     "- ci/build: behind its compile errors, so its tests too, https://ci/build",
                     "- ci/deploy: skipped, https://ci/deploy",
-                    "The steps of a failed job behind its first failed one were not checked yet",
+                    "- ci/unit: behind its failed test: lint, publish, https://ci/unit",
+                    "What stands behind the first failure of these was not checked yet either: ci/build, ci/slow, ci/lost",
                 ] {
                     assert!(text.contains(part), "{part}: {text}");
                 }
@@ -303,7 +325,7 @@ mod red_round_tests {
                 assert!(!text.contains("ci/fine"), "{text}");
             }
             assert!(
-                short.contains("- 37 more in red-4.md, under r4-g2"),
+                short.contains("- 37 more in red-4.md, under r4-g2\n"),
                 "{short}"
             );
             // One push takes them all, and only one.
@@ -358,7 +380,7 @@ mod red_round_tests {
                 assert!(full.contains(&format!("| {message}\n")), "{message}");
             }
             assert!(short.len() < 10_000, "{}", short.len());
-            let left = "## 21. blocking: 80 groups more with 240 faults, r2-g21 to r2-g100, only in red-2.md";
+            let left = "## 21. blocking: the red group r2-g21 to r2-g100: 80 groups more with 240 faults, only in red-2.md";
             assert!(short.contains(left), "{short}");
             let missing = red.repair(2, NEXT, "## job r2-g1. fixed in x\n");
             let missing = missing.expect_err("99 groups have no answer");
@@ -375,7 +397,7 @@ mod red_round_tests {
             red.repair(
                 4,
                 NEXT,
-                "## job r4-g1. left: the forge has no log\n## job r4-g2. fixed in x\nleft: many::t7, needs #12\n## job r4-g3. fixed in x\n## job r4-g4. fixed in x\n",
+                "## job r4-g1. left: the forge has no log\n## job r4-g2. fixed in x\nleft: f8: needs #12\n## job r4-g3. fixed in x\n## job r4-g4. fixed in x\n",
             )
             .expect("repair");
             red.at(
@@ -445,7 +467,9 @@ mod red_round_tests {
             fs::write(red.dir.join("findings-4.md"), landed).expect("findings");
             assert_eq!(red.red(4, RED).lines[0], "wrote findings-4.md");
             let text = red.text("findings-4.md");
-            assert!(text.starts_with(&format!("heads: {RED}\n## 1. blocking: r4-g1: ")));
+            assert!(text.starts_with(&format!(
+                "heads: {RED}\n## 1. blocking: the red group r4-g1: "
+            )));
             assert!(text.contains("40 test faults"), "{text}");
             // Between the reading and the push the forge need not answer.
             red.world.forge.state().checks.clear();
@@ -481,6 +505,136 @@ mod red_round_tests {
             let text = red.text("findings-1.md");
             assert!(text.contains("main::broken"), "{text}");
             assert!(text.contains("- ci/other: cancelled"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_does_not_repair_a_red_main_is_told_so() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            red.log(11, &one("main::broken", "boom"));
+            let ci = DefaultCi {
+                checks: vec![failed(11, "unit")],
+                ..DefaultCi::default()
+            };
+            let key = format!("{}@{RED}", red.project);
+            let mut state = red.world.forge.state();
+            state.default_ci.insert(key, [Some(ci)].into());
+            drop(state);
+            let words = ["--project", &red.project, "--branch", "main", "--head", RED];
+            red.read(1, &words).expect("red");
+            red.repaired(1, NEXT);
+            red.at(NEXT, vec![failed(21, "unit")]);
+            red.log(21, &one("main::broken", "boom"));
+            red.red(2, NEXT);
+            assert_eq!(red.before(2, "main::broken"), Some(Before::RepairFailed(1)));
+        }
+    }
+
+    #[test]
+    fn the_jobs_below_a_bridge_are_jobs_of_the_run() {
+        let red = Red::new(ForgeKind::GitLab);
+        let bridge = |id, name| job(id, name, CheckState::Done(Conclusion::Failure));
+        let page = format!("https://forge.test/{}/-/pipelines/90", red.project);
+        let own = BelowBridge {
+            bridge: "11".to_owned(),
+            checks: Some(vec![
+                failed(31, "child-unit"),
+                failed(32, "child-lint"),
+                job(33, "child-late", CheckState::Running),
+            ]),
+        };
+        let other = BelowBridge {
+            bridge: "12".to_owned(),
+            checks: None,
+        };
+        let below = vec![own, other];
+        red.world.forge.state().checks_below.insert(page, below);
+        red.log(31, &one("child::a", "boom"));
+        red.log(32, &one("child::b", "bang"));
+        let checks = vec![bridge(11, "own"), bridge(12, "other")];
+        red.at(RED, checks);
+        assert_eq!(red.red(1, RED).code, 3, "a job of the child still runs");
+        let record = red.record(1);
+        let names: Vec<&str> = record.jobs.iter().map(|job| &*job.name).collect();
+        assert_eq!(names, ["ci/other", "ci/child-unit", "ci/child-lint"]);
+        assert_eq!(record.repeats[0].name, "ci/own");
+        let full = red.text("red-1.md");
+        for part in ["child::a", "child::b", "is another project's"] {
+            assert!(full.contains(part), "{part}: {full}");
+        }
+    }
+
+    #[test]
+    fn child_pipelines_that_cannot_be_read_are_named() {
+        let red = Red::new(ForgeKind::GitLab);
+        red.at(RED, vec![failed(11, "unit")]);
+        red.log(11, &one("t::x", "boom"));
+        let below = "checks_below".to_owned();
+        red.world.forge.state().failing.insert(below);
+        assert_eq!(red.red(1, RED).code, 0);
+        let text = red.text("findings-1.md");
+        for part in ["the log of child-pipelines isn't read", "t::x"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_how_sources_are_fetched_owns_a_failed_fetch() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let lost = Check {
+                infra: Some("source-fetch".to_owned()),
+                ..failed(11, "unit")
+            };
+            red.at(RED, vec![lost]);
+            let mut change = Change::default();
+            change.insert(".gitmodules".to_owned(), FileChange::default());
+            red.world.forge.state().diffs.insert(RED.to_owned(), change);
+            assert_eq!(red.red(3, RED).lines[0], "wrote findings-3.md");
+            assert!(red.text("findings-3.md").contains("the log of ci/unit"));
+        }
+    }
+
+    #[test]
+    fn the_findings_of_a_red_run_are_posted_redacted() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", red.project)));
+            step.state = StepState::Review;
+            step.mr = vec![red.pr.clone()];
+            step.head = vec![RED.to_owned()];
+            let table = StateTable::new(vec![step]);
+            red.world.run.save_table(&table).expect("table");
+            let secret = format!("ghp_{}", "a1B2".repeat(9));
+            red.at(RED, vec![failed(11, "unit"), failed(12, "odd")]);
+            let all: Vec<_> = (0..30)
+                .map(|n| (format!("many::t{n}"), format!("token {n} {secret}")))
+                .collect();
+            red.log(11, &tests(&all));
+            red.log(12, &format!("odd\ntoken {secret}\n"));
+            red.red(3, RED);
+            set_test_forge(Some(red.world.forge.clone()));
+            let posted = round_post(&RoundPostArgs {
+                run: red.world.run.dir.clone(),
+                step: "s1".to_owned(),
+                file: "findings-3.md".to_owned(),
+                what: Some("the red run".to_owned()),
+                pr: Some(red.pr.clone()),
+                answered: None,
+                comment: None,
+                again: false,
+            });
+            set_test_forge(None);
+            let posted = posted.expect("posted");
+            assert_eq!(posted.code, 0, "{:?}", posted.lines);
+            let body = red.world.forge.state().changes[&red.pr].comments[0]
+                .body
+                .clone();
+            for part in ["the red group r3-g1: ", "the red group r3-g21 to r3-g31: "] {
+                assert!(body.contains(part), "{part}: {body}");
+            }
+            assert!(!body.contains(&secret), "{body}");
         }
     }
 

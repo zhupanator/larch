@@ -43,13 +43,13 @@ use larch_core::{
         },
         ci_absence::{Evidence, Unshown},
         forge::{
-            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
-            BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
+            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, base64_content, cached_account,
+            IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest,
+            MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait,
+            Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
+            SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -1201,11 +1201,12 @@ impl<'a> GitLabRunForge<'a> {
     ///
     /// # Errors
     /// A failed read of the jobs, a failed job's trace (one GitLab refuses
-    /// counts as none), or the bridges.
+    /// counts as none, and with `lenient` any), or the bridges.
     pub async fn default_branch_checks(
         &self,
         project: &GitLabProjectPath,
         pipeline: u64,
+        lenient: bool,
     ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
         let origin = self.origin();
         let listed = self
@@ -1233,7 +1234,7 @@ impl<'a> GitLabRunForge<'a> {
                     .await
                 {
                     Ok(trace) => Some(trace),
-                    Err(error) if trace_refused(&error) => None,
+                    Err(error) if lenient || trace_refused(&error) => None,
                     Err(error) => return Err(failure(&error)),
                 };
                 check.infra = default_job_infra(job, trace.as_deref());
@@ -2777,6 +2778,26 @@ impl GitLabRunForge<'_> {
         branch: &str,
         pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
+        self.default_run((project_path, commit, branch), pipeline, false)
+            .await
+    }
+
+    async fn red_default_ci(
+        &self,
+        project_path: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        self.default_run((project_path, commit, branch), None, true)
+            .await
+    }
+
+    async fn default_run(
+        &self,
+        (project_path, commit, branch): (&str, &str, &str),
+        pipeline: Option<&str>,
+        lenient: bool,
+    ) -> Result<Option<DefaultCi>, Failure> {
         let project = project(project_path)?;
         let chosen = match pipeline {
             Some(id) => Some(
@@ -2797,7 +2818,9 @@ impl GitLabRunForge<'_> {
         let Some(pipeline) = chosen else {
             return Ok(None);
         };
-        let (checks, retries) = self.default_branch_checks(&project, pipeline.id).await?;
+        let (checks, retries) = self
+            .default_branch_checks(&project, pipeline.id, lenient)
+            .await?;
         Ok(Some(DefaultCi {
             pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
@@ -2870,6 +2893,72 @@ impl GitLabRunForge<'_> {
             Err(error) if trace_refused(&error) => Ok(None),
             Err(error) => Err(failure(&error)),
         }
+    }
+
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn job_steps(
+        &self,
+        _project: &str,
+        _job: &str,
+    ) -> std::future::Ready<Result<Vec<JobStep>, Failure>> {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// A bridge that doesn't wait succeeds once its pipeline is made, and one that
+    /// may fail holds nothing back: what stands below either isn't the run's.
+    async fn checks_below(
+        &self,
+        project_path: &str,
+        url: &str,
+    ) -> Result<Vec<BelowBridge>, Failure> {
+        let home = project(project_path)?;
+        let top = url.rsplit_once("/-/pipelines/");
+        let Some(top) = top.and_then(|(_, id)| id.parse::<u64>().ok()) else {
+            return Ok(Vec::new());
+        };
+        let own = self.client.pipeline(&home, top, self.cancellation).await;
+        let own = own.map_err(|error| failure(&error))?;
+        let mut below = Vec::new();
+        let mut seen = BTreeSet::from([top]);
+        let mut next = vec![(top, String::new())];
+        while let Some((pipeline, path)) = next.pop() {
+            let bridges = self
+                .client
+                .pipeline_bridges(&home, pipeline, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            for bridge in &bridges {
+                let check = bridge_check(bridge, &self.origin(), home.as_str());
+                let Some(child) = &bridge.downstream_pipeline else {
+                    continue;
+                };
+                if bridge.allow_failure || !(check.failed() || check.running()) {
+                    continue;
+                }
+                if child.project_id.is_none() || child.project_id != own.project_id {
+                    below.push(BelowBridge {
+                        bridge: check.job,
+                        checks: None,
+                    });
+                    continue;
+                }
+                if !seen.insert(child.id) {
+                    continue;
+                }
+                let name = format!("{path}{}", check.label());
+                let (mut checks, _) = self.job_checks(&home, child.id).await?;
+                for check in &mut checks {
+                    check.workflow = format!("{name}/{}", check.workflow);
+                    check.state = gating_state(check.state, check.required);
+                }
+                below.push(BelowBridge {
+                    bridge: check.job,
+                    checks: Some(checks),
+                });
+                next.push((child.id, format!("{name}/")));
+            }
+        }
+        Ok(below)
     }
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {

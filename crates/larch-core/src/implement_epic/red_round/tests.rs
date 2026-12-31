@@ -35,12 +35,13 @@ mod red_round_tests {
         }
     }
 
-    fn logs(jobs: &[(&str, &[ci_faults::Fault])]) -> BTreeMap<String, Log> {
-        let read = |faults: &[ci_faults::Fault]| {
-            Log::Read(JobFaults {
+    fn logs(jobs: &[(&str, &[ci_faults::Fault])]) -> BTreeMap<String, Found> {
+        let read = |faults: &[ci_faults::Fault]| Found {
+            log: Log::Read(JobFaults {
                 faults: faults.to_vec(),
                 unread: Vec::new(),
-            })
+            }),
+            steps: Vec::new(),
         };
         let jobs = jobs.iter();
         jobs.map(|(id, faults)| ((*id).to_owned(), read(faults)))
@@ -50,7 +51,7 @@ mod red_round_tests {
     fn round(
         (round, head): (u32, &str),
         checks: &[Check],
-        logs: &BTreeMap<String, Log>,
+        logs: &BTreeMap<String, Found>,
         earlier: &[RedRound],
     ) -> RedRound {
         let look = Look {
@@ -59,6 +60,7 @@ mod red_round_tests {
             head,
             url: "",
             checks,
+            fetch_changed: false,
             now: 0,
         };
         RedRound::read(&look, logs, None, earlier).expect("a red")
@@ -83,38 +85,254 @@ mod red_round_tests {
         let red = round((1, HEAD), &checks[1..2], &logs(&[("2", &gate)]), &[]);
         let groups = red.groups();
         assert_eq!(groups.len(), 1, "a red without a group would be lost");
-        assert!(groups[0].what.contains("names no fault of its own"));
+        assert!(groups[0].text.contains("names no fault of its own"));
+    }
+
+    /// The steps of a job, each a name and what became of it.
+    fn steps(steps: &[(&str, StepEnd)]) -> Vec<JobStep> {
+        let steps = steps.iter();
+        steps
+            .map(|(name, end)| JobStep {
+                name: (*name).to_owned(),
+                end: *end,
+            })
+            .collect()
+    }
+
+    fn all_before(red: &RedRound) -> Vec<Option<Before>> {
+        let faults = red.jobs.iter().flat_map(|job| &job.faults);
+        faults.map(|fault| fault.before).collect()
     }
 
     #[test]
-    fn what_stood_behind_a_failed_step_or_in_a_cancelled_job_is_a_first_result() {
-        let cancelled = CheckState::Done(Conclusion::Cancelled);
-        let checks = [check("1", FAILED), check("2", cancelled)];
-        let first = logs(&[
-            ("1", &[fault(FaultKind::Lint, "fmt", "l", "old")]),
-            ("2", &[fault(FaultKind::Test, "test", "a", "old")]),
-        ]);
-        let old = round((1, HEAD), &checks, &first, &[]);
-        assert_eq!(old.unchecked.len(), 1, "the cancelled job");
-        let later = logs(&[
-            (
-                "1",
-                &[
-                    fault(FaultKind::Lint, "clippy", "m", "new"),
-                    fault(FaultKind::Lint, "fmt", "n", "new"),
-                ],
-            ),
-            ("2", &[fault(FaultKind::Test, "test", "b", "new")]),
-        ]);
-        let checks = [check("1", FAILED), check("2", FAILED)];
-        let new = round((2, NEXT), &checks, &later, &[old]);
-        let before: Vec<Option<Before>> = new
-            .jobs
-            .iter()
-            .flat_map(|job| job.faults.iter().map(|fault| fault.before))
-            .collect();
+    fn only_a_step_that_never_ran_gives_a_first_result() {
+        use StepEnd::{Failed, NotDue, NotRun, Passed};
+        let checks = [check("1", FAILED)];
+        let read = |kind, name: &str, list: &[(&str, StepEnd)]| {
+            let mut logs = logs(&[("1", &[fault(kind, "", name, name)])]);
+            logs.get_mut("1").expect("job").steps = steps(list);
+            logs
+        };
+        let lint = [
+            ("build", Passed),
+            ("windows", NotDue),
+            ("lint", Failed),
+            ("test", NotRun),
+            ("test", NotRun),
+            ("clean", Passed),
+        ];
+        let compile = [("build", Passed), ("test", Failed), ("clean", Passed)];
         let hidden = Some(Before::FirstResult(1));
-        assert_eq!(before, [hidden, None, hidden]);
+        for (kind, old, new, before) in [
+            (FaultKind::Lint, &lint[..], [("test", Failed)], hidden),
+            (FaultKind::Lint, &lint, [("build", Failed)], None),
+            (FaultKind::Lint, &lint, [("clean", Failed)], None),
+            (FaultKind::Lint, &lint, [("lint", Failed)], None),
+            (FaultKind::Compile, &compile, [("test", Failed)], hidden),
+            (FaultKind::Compile, &compile, [("build", Failed)], None),
+            // Without the steps only a compile error tells.
+            (FaultKind::Lint, &[], [("test", Failed)], None),
+            (FaultKind::Compile, &[], [("test", Failed)], hidden),
+        ] {
+            let old = round((1, HEAD), &checks, &read(kind, "old", old), &[]);
+            let later = read(FaultKind::Test, "new", &new);
+            let now = round((2, NEXT), &checks, &later, &[old]);
+            assert_eq!(all_before(&now), [before], "{kind:?} {new:?}");
+        }
+        let logs = read(FaultKind::Lint, "old", &lint);
+        let first = round((1, HEAD), &checks, &logs, &[]);
+        let named = "- job-1: behind its failed lint: test, test (2), https://ci/1";
+        for text in [first.full(), first.short("red-1.md")] {
+            assert!(text.contains(named), "{text}");
+            assert!(!text.contains("doesn't say which parts"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_job_and_a_skipped_twin_of_a_failed_one_give_first_results() {
+        let done = |conclusion| CheckState::Done(conclusion);
+        let checks = [
+            check("1", FAILED),
+            check("2", done(Conclusion::Cancelled)),
+            check("3", done(Conclusion::Skipped)),
+        ];
+        let same = [fault(FaultKind::Test, "", "a", "old")];
+        let cancelled = [fault(FaultKind::Test, "", "b", "old")];
+        let first = logs(&[("1", &same), ("2", &cancelled)]);
+        let mut old = round((1, HEAD), &checks, &first, &[]);
+        let answers = "## job r1-g1. fixed in x\n";
+        old.take_repair(NEXT, &Answers::parse(answers).expect("answers"), false)
+            .expect("repair");
+        let checks = [check("1", FAILED), check("2", FAILED), check("3", FAILED)];
+        let later = [fault(FaultKind::Test, "", "c", "new")];
+        let logs = logs(&[("1", &same), ("2", &later), ("3", &same)]);
+        let new = round((2, NEXT), &checks, &logs, std::slice::from_ref(&old));
+        let hidden = Some(Before::FirstResult(1));
+        let failed = Some(Before::RepairFailed(1));
+        assert_eq!(all_before(&new), [failed, hidden, hidden]);
+
+        // What the last round didn't check goes before what an older one says.
+        let skipped = [check("1", done(Conclusion::Skipped)), check("4", FAILED)];
+        let between = round((2, NEXT), &skipped, &BTreeMap::new(), &[old.clone()]);
+        let new = round((3, HEAD), &checks[..1], &logs, &[old, between]);
+        assert_eq!(all_before(&new), [Some(Before::FirstResult(2))]);
+    }
+
+    #[test]
+    fn the_change_that_repairs_a_default_branch_has_its_history() {
+        let checks = [check("1", FAILED)];
+        let own = [fault(FaultKind::Test, "", "t", "boom")];
+        let of = |round, subject: &str, head: &str, repair: Option<&str>| {
+            let look = Look {
+                round,
+                subject,
+                head,
+                url: "",
+                checks: &checks,
+                fetch_changed: false,
+                now: 0,
+            };
+            let mut red = RedRound::read(&look, &logs(&[("1", &own)]), None, &[]).expect("a red");
+            if let Some(repair) = repair {
+                let answers = format!("## job r{round}-g1. fixed in x\n");
+                let answers = Answers::parse(&answers).expect("answers");
+                red.take_repair(repair, &answers, false).expect("repair");
+            }
+            red
+        };
+        let main = of(1, "a/b@main", HEAD, Some(NEXT));
+        let rounds = |all: &[RedRound], subject, head| -> Vec<u32> {
+            let found = RedRound::history(all.to_vec(), subject, head);
+            found.iter().map(|round| round.round).collect()
+        };
+        let third = "2222222222222222222222222222222222222222";
+        let all = [main.clone(), of(2, "a/b#1", NEXT, Some(third))];
+        assert_eq!(rounds(&all[..1], "a/b#1", NEXT), [1]);
+        assert_eq!(rounds(&all, "a/b#1", third), [1, 2], "at a later head too");
+        assert!(
+            rounds(&all, "a/b#9", HEAD).is_empty(),
+            "an unrelated change"
+        );
+        assert_eq!(rounds(&all, "a/b@main", third), [1, 2]);
+        let red = round((2, NEXT), &checks, &logs(&[("1", &own)]), &[main]);
+        assert_eq!(all_before(&red), [Some(Before::RepairFailed(1))]);
+    }
+
+    #[test]
+    fn the_infrastructure_is_no_excuse_for_a_change_of_how_sources_are_fetched() {
+        let lost = Check {
+            infra: Some("source-fetch".to_owned()),
+            ..check("1", FAILED)
+        };
+        let checks = [lost];
+        for fetch_changed in [false, true] {
+            let look = Look {
+                round: 1,
+                subject: "a/b#1",
+                head: HEAD,
+                url: "",
+                checks: &checks,
+                fetch_changed,
+                now: 0,
+            };
+            let red = RedRound::read(&look, &BTreeMap::new(), None, &[]).expect("a red");
+            assert_eq!(red.is_infra(), !fetch_changed);
+            assert_eq!(red.groups().len(), usize::from(fetch_changed));
+        }
+    }
+
+    #[test]
+    fn a_part_is_left_by_the_numbers_of_its_faults() {
+        let checks = [check("1", FAILED)];
+        let faults = |names: &[&str]| -> Vec<ci_faults::Fault> {
+            let of = |name: &&str| fault(FaultKind::Test, "", name, "same");
+            names.iter().map(of).collect()
+        };
+        let names = ["many::t1", "many::t10", "many::t2"];
+        let own = faults(&names);
+        let logs = logs(&[("1", &own)]);
+        let mut red = round((1, HEAD), &checks, &logs, &[]);
+        for (left, why) in [
+            ("many::t10: later", "is no `left: f<k>"),
+            ("f2", "is no `left: f<k>"),
+            ("f0: later", "is no `left: f<k>"),
+            ("f4: later", "r1-g1 has no fault f4"),
+        ] {
+            let text = format!("## job r1-g1. fixed in x\nleft: {left}\n");
+            let refused = Answers::parse(&text)
+                .and_then(|answers| red.take_repair(NEXT, &answers, false))
+                .expect_err(left);
+            assert!(refused.contains(why), "{refused}");
+        }
+        let text = "## job r1-g1. fixed in x\nleft: f2: many::t1 needs #12\nleft: f3: so too\n";
+        let answers = Answers::parse(text).expect("answers");
+        red.take_repair(NEXT, &answers, false).expect("repair");
+        let new = round((2, NEXT), &checks, &logs, &[red]);
+        let left = Some(Before::Left(1));
+        assert_eq!(
+            all_before(&new),
+            [Some(Before::RepairFailed(1)), left, left]
+        );
+    }
+
+    #[test]
+    fn the_short_text_is_bounded_and_says_what_it_leaves_out() {
+        let long = "\u{e9}".repeat(3_000);
+        let state = |id| match id / 60 {
+            0 => FAILED,
+            1 => CheckState::Done(Conclusion::Skipped),
+            _ => CheckState::Running,
+        };
+        let checks: Vec<Check> = (0..180)
+            .map(|id| Check {
+                name: format!("{id}-{long}"),
+                url: format!("https://ci/{id}/{long}"),
+                ..check(&id.to_string(), state(id))
+            })
+            .collect();
+        let part = |id: usize| ci_faults::UnreadStep {
+            step: long.clone(),
+            why: format!("{id} {long}"),
+            end: vec![long.clone(); 30],
+        };
+        let found = |id: usize| Found {
+            log: Log::Read(JobFaults {
+                faults: vec![fault(
+                    FaultKind::Test,
+                    &long,
+                    &long,
+                    &format!("{id} {long}"),
+                )],
+                unread: vec![part(id)],
+            }),
+            steps: Vec::new(),
+        };
+        let logs = (0..60).map(|id| (id.to_string(), found(id))).collect();
+        let short = round((1, HEAD), &checks, &logs, &[]).short("red-1.md");
+        assert!(short.chars().count() < 60_000, "{}", short.chars().count());
+
+        let faults = [
+            fault(FaultKind::Test, "", "a", "left: 1"),
+            fault(FaultKind::Test, "", "b", "left: 2"),
+        ];
+        let logs = self::logs(&[("1", &faults)]);
+        let short = round((1, HEAD), &[check("1", FAILED)], &logs, &[]).short("red-1.md");
+        let said = "| left: 1\n- f1 job-1: a at src/a.rs:4:2\n- f2 job-1: b at src/a.rs:4:2\n- 1 other message in red-1.md, under r1-g1\n";
+        assert!(short.contains(said), "{short}");
+        let headings = short.lines().filter_map(|line| line.strip_prefix("## "));
+        for heading in headings {
+            let (_, rest) = heading.split_once(". ").expect("numbered");
+            assert!(is_heading(rest), "{rest}");
+        }
+        for other in [
+            "blocking: the red group",
+            "blocking: the red group r1: x",
+            "blocking: the red group r1-g1: ",
+            "blocking: the red group r1-gx: x",
+            "blocking: the red group r1-g1 to nine: x",
+        ] {
+            assert!(!is_heading(other), "{other}");
+        }
     }
 
     #[test]
@@ -157,6 +375,7 @@ mod red_round_tests {
                 head: HEAD,
                 url: "",
                 checks: &checks,
+                fetch_changed: false,
                 now,
             };
             let later = RedRound::read(&look, &BTreeMap::new(), Some(&first), &[]).expect("a red");
@@ -197,15 +416,19 @@ mod red_round_tests {
     #[test]
     fn answers_and_records_are_read_whole_or_refused() {
         let answers = Answers::parse(
-            "## job r1-g1. fixed in abc\nhow\nleft: t, later\n## job r1-g2. left: no log\n",
+            "## job r1-g1. fixed in abc\nhow\nleft: f2, f1: later\n## job r1-g2. left: no log\n",
         )
         .expect("answers");
-        let left = |whole, why: &str| Left {
+        let left = |whole, faults: &[usize], why: &str| Left {
             whole,
+            faults: faults.iter().copied().collect(),
             why: why.to_owned(),
         };
-        assert_eq!(answers.0["r1-g1"], Some(left(false, "t, later")));
-        assert_eq!(answers.0["r1-g2"], Some(left(true, "no log")));
+        assert_eq!(
+            answers.0["r1-g1"],
+            Some(left(false, &[1, 2], "f2, f1: later"))
+        );
+        assert_eq!(answers.0["r1-g2"], Some(left(true, &[], "no log")));
         for bad in [
             "## 1. fixed in abc",
             "## job r1-g1. done",

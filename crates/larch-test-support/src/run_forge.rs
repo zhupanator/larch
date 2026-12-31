@@ -24,12 +24,13 @@ use larch_core::implement_epic::{
     ci_absence::{Evidence, Expected, Unshown},
     first_parents::FirstParents,
     forge::{
-        AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
-        ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
-        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved, OpenChanges, Parent,
-        Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
-        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge, Branch,
+        BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead,
+        DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText,
+        JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved,
+        OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings,
+        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
+        UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, LiftMr, Review, ReviewKind},
     holder,
@@ -282,6 +283,10 @@ pub struct FakeState {
     pub checkout_errors: BTreeMap<String, String>,
     /// A job's log, per `project#job`. The forge refuses that of any other.
     pub job_logs: BTreeMap<String, String>,
+    /// The steps of a job by `<project>#<id>`; none are the forge's that has none.
+    pub job_steps: BTreeMap<String, Vec<JobStep>>,
+    /// The checks below the bridges of the pipeline at a URL.
+    pub checks_below: BTreeMap<String, Vec<BelowBridge>>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     /// The earlier heads the next reads of a change show in place of its own,
@@ -2049,6 +2054,36 @@ impl RunForge for FakeRunForge {
             let logs = &self.state().job_logs;
             logs.get(&format!("{project}#{job}")).cloned()
         }))
+    }
+
+    fn job_steps<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Vec<JobStep>> {
+        boxed(self.check("job_steps").map(|()| {
+            let steps = &self.state().job_steps;
+            steps
+                .get(&format!("{project}#{job}"))
+                .cloned()
+                .unwrap_or_default()
+        }))
+    }
+
+    fn checks_below<'a>(
+        &'a self,
+        _project: &'a str,
+        url: &'a str,
+    ) -> RunFuture<'a, Vec<BelowBridge>> {
+        boxed(self.check("checks_below").map(|()| {
+            let below = &self.state().checks_below;
+            below.get(url).cloned().unwrap_or_default()
+        }))
+    }
+
+    fn red_default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<DefaultCi>> {
+        self.default_ci(project, commit, branch, None)
     }
 
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {

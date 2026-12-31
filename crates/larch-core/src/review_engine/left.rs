@@ -24,7 +24,9 @@ pub struct Left {
     pub revisions: Vec<Revision>,
     pub repairs: Vec<LastRepair>,
     pub disagreements: Vec<Carried>,
-    /// Serious items whose condition is not met.
+    /// Serious items whose condition is not met. A child's review leaves none, since
+    /// such an item blocks its landing. The field stays for the records that are
+    /// posted, and [`super::remainder`] tells of what one holds.
     pub open: Vec<Open>,
     pub gaps: Vec<Gap>,
 }

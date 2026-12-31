@@ -145,13 +145,14 @@ pub(super) fn ended(
 /// # Errors
 /// Records that can't be read, or don't follow from each other.
 pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, String> {
-    let course = epic_check::course_with(run, gone)?;
+    let (course, findings) = epic_check::course_with(run, gone)?;
     let state = epic_resolution::ledger(run)?.state()?;
     let account = state.account();
     let mut open = epic_resolution::private_lost(run, &account)?;
     let due = of_epic::open(run)?.into_iter();
     open.extend(due.map(|it| format!("filing of {it}: run `file-older`")));
     Ok(Review {
+        findings,
         open,
         unfiled: of_epic::withheld(run)?,
         private: kept_private(run)?,

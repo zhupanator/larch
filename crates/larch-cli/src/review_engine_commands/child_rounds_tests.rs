@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod review_engine_child_rounds_tests {
+pub mod review_engine_child_rounds_tests {
     use super::super::{
         child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps, keep_repairs},
         driving::save,
@@ -56,6 +56,15 @@ mod review_engine_child_rounds_tests {
     struct Review {
         folder: RunFolder,
         base: Commit,
+    }
+
+    /// What `child`'s review leaves, once it has ended.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method alone is not general over the lifetime of the history"
+    )]
+    pub fn what_is_left(child: &Child) -> Result<Left, String> {
+        child.history(|history| history.left())
     }
 
     impl Review {
@@ -145,7 +154,7 @@ mod review_engine_child_rounds_tests {
         }
 
         fn left(&self) -> Result<Left, String> {
-            Child::load(&self.dir(), &place(1))?.left()
+            what_is_left(&Child::load(&self.dir(), &place(1))?)
         }
     }
 
@@ -568,7 +577,7 @@ mod review_engine_child_rounds_tests {
             .sum();
         assert!(text < 400, "{keys:?}");
 
-        let left = child.left().expect("left");
+        let left = what_is_left(&child).expect("left");
         assert_eq!((left.disagreements.len(), left.repairs.len()), (APART, 1));
         let files = remainder(&left).expect("its text");
         assert_eq!(files.len(), 1, "one file has it all");

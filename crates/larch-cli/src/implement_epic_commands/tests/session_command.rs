@@ -30,6 +30,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         phases::Phase,
         requests::{How, owner_of},
         settings::Settings,
+        split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
     use std::{
@@ -694,6 +695,84 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 .count(),
             2
         );
+    }
+
+    /// The plan's size reaches the owner of its step, and none of a step without one or
+    /// of a part of a split.
+    #[test]
+    fn a_plans_size_reaches_the_owner_of_its_step() {
+        let size = "size: 400 changed lines";
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", ""), ("b", ""), ("c", "")]);
+            host.row("a", |row| row.note = format!("read #3 first ; {size}"));
+            host.row("c", |row| {
+                row.note = split_note(size, "a/app#4", &["c-p2".to_owned()]);
+            });
+            let host = host.begun();
+            let mut next = host.next();
+            for step in ["a", "b", "c"] {
+                assert_eq!(next, format!("start {step}.1"));
+                next = host.started(
+                    &format!("{step}.1"),
+                    &format!("id-{step}"),
+                    &format!("{step} own"),
+                );
+                let brief = fs::read_to_string(host.step_dir(step).join("brief-own.md"));
+                assert_eq!(brief.expect("a brief").contains(size), step == "a");
+            }
+        }
+    }
+
+    /// Point 8 of #10605: an owner that follows its brief gives a split that the command
+    /// takes, and no part is told a size again.
+    #[test]
+    fn a_split_in_the_form_of_the_brief_is_taken() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]);
+            host.row("a", |row| row.note = "size: 400 changed lines".to_owned());
+            let host = host.begun();
+            assert_eq!(host.next(), "start a.1");
+            host.started("a.1", "id-a", "a own");
+            let dir = host.step_dir("a");
+            let brief = fs::read_to_string(dir.join("brief-own.md")).expect("a brief");
+            let form = brief.split('`').find(|it| it.starts_with("Part <i> of #"));
+            let form = form.expect("the form");
+            let first = (form.replace("<i>", "2").replace("<issue number>", "2"))
+                .replace("<estimate>", "900 lines")
+                .replace("<size>", "400 changed lines");
+            let split =
+                "## 1. The parser\nneeds: -\n- it parses\n\n## 2. The verb\nneeds: 1\n- it files\n";
+            fs::write(dir.join("split.md"), split).expect("split");
+            let take = |first: &str| {
+                let text = format!("{first}\n\nThe verb files.\n\n## Done when\n\n- it files\n");
+                fs::write(dir.join("part-2.md"), text).expect("part");
+                verb(&["split-start", "--run", &host.dir(), "--step", "a"]).expect("an answer")
+            };
+            for wrong in [
+                "The verb".to_owned(),
+                first.replace(" against 400 changed lines", ""),
+            ] {
+                let refused = take(&wrong);
+                assert_eq!(refused.code, 1);
+                assert!(
+                    refused.lines[0].contains("first line is not"),
+                    "{:?}",
+                    refused.lines
+                );
+            }
+            let taken = take(&first);
+            assert_eq!(taken.code, 0, "{:?}", taken.lines);
+            host.row("a", |row| row.state = StepState::Done);
+            let table = host.run.table().expect("table");
+            assert!(
+                table.steps.iter().all(|it| !it.note.contains("size:")),
+                "{table:?}"
+            );
+            assert_eq!(host.next(), "start a-p2.1");
+            let brief = fs::read_to_string(host.step_dir("a-p2").join("brief-own.md"));
+            let brief = brief.expect("the part's brief");
+            assert!(!brief.contains("400 changed lines"), "{brief}");
+        }
     }
 
     /// Acceptance 2: a failed launch and a lost acknowledgement.

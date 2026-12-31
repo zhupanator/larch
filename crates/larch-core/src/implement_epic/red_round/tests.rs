@@ -1,7 +1,14 @@
 #[cfg(test)]
 mod red_round_tests {
     use super::super::*;
-    use crate::{ci_faults, implement_epic::ci::Producer};
+    use crate::{
+        ci_faults,
+        implement_epic::ci::Producer,
+        review_engine::{
+            repairs::{Because, Fix, Shown},
+            subject::Commit,
+        },
+    };
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const NEXT: &str = "1111111111111111111111111111111111111111";
@@ -21,6 +28,30 @@ mod red_round_tests {
             producer: Producer::Unknown,
             optional: Optional::No,
         }
+    }
+
+    /// A job's repair, of which `left` is left.
+    fn fixed(left: Option<&str>) -> Answer {
+        let none = || Shown::Not {
+            why: "none".to_owned(),
+        };
+        Answer::Fixed(Box::new(Fix {
+            commit: Commit::new(NEXT).expect("a commit"),
+            change: "the cause".to_owned(),
+            failed: none(),
+            cases: Vec::new(),
+            nearby: none(),
+            recovery: none(),
+            elsewhere: "nowhere".to_owned(),
+            no_test: None,
+            left: left.map(str::to_owned),
+        }))
+    }
+
+    /// Take `answer` to the job `name` of `red`, whose repair is at `NEXT`.
+    fn answer(red: &mut RedRound, name: &str, answer: &Answer) -> Result<(), String> {
+        red.repair_at(NEXT);
+        RedRound::answer(&mut [red], &Cause::job(name), answer)
     }
 
     const FAILED: CheckState = CheckState::Done(Conclusion::Failure);
@@ -171,9 +202,7 @@ mod red_round_tests {
         let cancelled = [fault(FaultKind::Test, "", "b", "old")];
         let first = logs(&[("1", &same), ("2", &cancelled)]);
         let mut old = round((1, HEAD), &checks, &first, &[]);
-        let answers = "## job r1-g1. fixed in x\n";
-        old.take_repair(NEXT, &Answers::parse(answers).expect("answers"), false)
-            .expect("repair");
+        assert!(old.went_on(NEXT) && !old.went_on(HEAD), "it has one repair");
         let checks = [check("1", FAILED), check("2", FAILED), check("3", FAILED)];
         let later = [fault(FaultKind::Test, "", "c", "new")];
         let logs = logs(&[("1", &same), ("2", &later), ("3", &same)]);
@@ -206,9 +235,7 @@ mod red_round_tests {
             };
             let mut red = RedRound::read(&look, &logs(&[("1", &own)]), None, &[]).expect("a red");
             if let Some(repair) = repair {
-                let answers = format!("## job r{round}-g1. fixed in x\n");
-                let answers = Answers::parse(&answers).expect("answers");
-                red.take_repair(repair, &answers, false).expect("repair");
+                red.repair_at(repair);
             }
             red
         };
@@ -270,20 +297,22 @@ mod red_round_tests {
         let logs = logs(&[("1", &own)]);
         let mut red = round((1, HEAD), &checks, &logs, &[]);
         for (left, why) in [
-            ("many::t10: later", "is no `left: f<k>"),
-            ("f2", "is no `left: f<k>"),
-            ("f0: later", "is no `left: f<k>"),
-            ("f4: later", "r1-g1 has no fault f4"),
+            ("many::t10: later", "is no `left: r<n>-g<k> f<l>"),
+            ("f2: later", "is no `left: r<n>-g<k> f<l>"),
+            ("r1-g1 f2", "is no `left: r<n>-g<k> f<l>"),
+            ("r1-g1 f0: later", "no fault `r1-g1 f0`"),
+            ("r1-g1 f4: later", "no fault `r1-g1 f4`"),
+            ("r2-g1 f1: later", "no fault `r2-g1 f1`"),
         ] {
-            let text = format!("## job r1-g1. fixed in x\nleft: {left}\n");
-            let refused = Answers::parse(&text)
-                .and_then(|answers| red.take_repair(NEXT, &answers, false))
-                .expect_err(left);
+            let refused = answer(&mut red.clone(), "job-1", &fixed(Some(left)));
+            let refused = refused.expect_err(left);
             assert!(refused.contains(why), "{refused}");
         }
-        let text = "## job r1-g1. fixed in x\nleft: f2: many::t1 needs #12\nleft: f3: so too\n";
-        let answers = Answers::parse(text).expect("answers");
-        red.take_repair(NEXT, &answers, false).expect("repair");
+        let left = "r1-g1 f2, r1-g1 f3: many::t1 needs #12";
+        answer(&mut red, "job-1", &fixed(Some(left))).expect("answered");
+        let kept = red.clone();
+        answer(&mut red, "job-1", &fixed(Some(left))).expect("again");
+        assert_eq!(red, kept);
         let new = round((2, NEXT), &checks, &logs, &[red]);
         let left = Some(Before::Left(1));
         assert_eq!(
@@ -304,9 +333,7 @@ mod red_round_tests {
             logs(&[("1", &faults)])
         };
         let mut old = round((1, HEAD), &checks, &read(&["10", "40"]), &[]);
-        let text = "## job r1-g1. fixed in x\nleft: f2: needs #12\n";
-        let answers = Answers::parse(text).expect("answers");
-        old.take_repair(NEXT, &answers, false).expect("repair");
+        answer(&mut old, "job-1", &fixed(Some("r1-g1 f2: needs #12"))).expect("answered");
         let (failed, left) = (Some(Before::RepairFailed(1)), Some(Before::Left(1)));
         for (lines, decided) in [
             (&["10", "40"][..], &[failed, left][..]),
@@ -554,32 +581,50 @@ mod red_round_tests {
         assert!(red.full().contains("| left: 2"), "each message is there");
     }
 
+    /// Two jobs share a fault, and each is answered by itself.
     #[test]
-    fn answers_and_records_are_read_whole_or_refused() {
-        let answers = Answers::parse(
-            "## job r1-g1. fixed in abc\nhow\nleft: f2, f1: later\n## job r1-g2. left: no log\n",
-        )
-        .expect("answers");
-        let left = |whole, faults: &[usize], why: &str| Left {
-            whole,
-            faults: faults.iter().copied().collect(),
-            why: why.to_owned(),
+    fn a_job_is_left_without_the_faults_of_another() {
+        let checks = [check("1", FAILED), check("2", FAILED)];
+        let same = [fault(FaultKind::Test, "", "t", "same")];
+        let logs = logs(&[("1", &same), ("2", &same)]);
+        let mut old = round((1, HEAD), &checks, &logs, &[]);
+        assert_eq!(old.groups().len(), 1, "one group has both");
+        let strange = answer(&mut old.clone(), "job-1", &fixed(Some("r1-g1 f2: later")));
+        assert!(strange.is_err(), "f2 is the other job's");
+        let left = Answer::Left {
+            because: Because::Target,
+            why: "main has it".to_owned(),
         };
-        assert_eq!(
-            answers.0["r1-g1"],
-            Some(left(false, &[1, 2], "f2, f1: later"))
-        );
-        assert_eq!(answers.0["r1-g2"], Some(left(true, &[], "no log")));
-        for bad in [
-            "## 1. fixed in abc",
-            "## job r1-g1. done",
-            "## job r1-g1. left:",
-            "## job r1-g1. fixed in abc\nleft: ",
-            "## job r1-g1. fixed in abc\n## job r1-g1. fixed in abc",
-        ] {
-            assert!(Answers::parse(bad).is_err(), "{bad}");
-        }
+        answer(&mut old, "job-1", &fixed(None)).expect("answered");
+        answer(&mut old, "job-2", &left).expect("answered");
+        let new = round((2, NEXT), &checks, &logs, &[old]);
+        let own = [Some(Before::RepairFailed(1)), Some(Before::Left(1))];
+        assert_eq!(all_before(&new), own);
+    }
 
+    #[test]
+    fn an_open_round_and_the_same_head_are_no_repair() {
+        let logs = logs(&[("1", &[fault(FaultKind::Test, "", "t", "same")])]);
+        let checks = [check("1", FAILED), check("2", CheckState::Running)];
+        let mut open = round((1, HEAD), &checks, &logs, &[]);
+        assert_eq!(
+            (open.end, open.still_to_end()),
+            (End::Open, "job-2".to_owned())
+        );
+        assert!(!open.went_on(NEXT));
+        // A wait that reached its limit shows no end of the run.
+        assert!(open.is_waited(0) && !open.is_waited(i64::MAX));
+        open.early.insert("job-2".to_owned());
+        open.end = End::Limit;
+        let told = open.told_early().expect("a note");
+        let end = "saw job-2 end: the wait for it is over, job-2 without a result";
+        assert!(told.ends_with(end), "{told}");
+        let mut ended = round((1, HEAD), &checks[..1], &logs, &[]);
+        assert!(!ended.went_on(HEAD) && ended.repair.is_none());
+    }
+
+    #[test]
+    fn records_are_read_whole_or_refused() {
         let checks = [check("1", FAILED)];
         let red = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
         let text = red.write().expect("text");

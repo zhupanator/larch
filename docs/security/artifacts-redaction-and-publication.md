@@ -863,7 +863,7 @@ clone is judged and saved is in [Clones](../implement-epic.md#clones).
 
 ## The snapshot of an epic
 
-`epic-snapshot` and `epic-map` keep what a review of a whole epic reads in the
+`epic-snapshot` and the driver's map keep what a review of a whole epic reads in the
 folder `epic-review` of the loop, under the run's scratch root (#9562): clones of
 each project, patches, and the texts of the epic, its children and the issues that
 they name. A private project's code and text are there beside those of a project

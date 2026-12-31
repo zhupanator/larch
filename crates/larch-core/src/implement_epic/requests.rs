@@ -39,8 +39,6 @@ pub enum Cause {
     Stale,
     Stuck,
     Answered,
-    /// An earlier session broke off.
-    Session,
     Other,
 }
 
@@ -58,7 +56,6 @@ impl Cause {
             Self::Stale => "stale",
             Self::Stuck => "stuck",
             Self::Answered => "answered",
-            Self::Session => "session",
             Self::Other => "other",
         }
     }

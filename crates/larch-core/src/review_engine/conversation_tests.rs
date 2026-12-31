@@ -143,6 +143,24 @@ mod review_engine_conversation_tests {
         last.expect("a launch").charge
     }
 
+    /// What all its launches used, and how many of them have used more, or an
+    /// unknown amount.
+    fn used(conversation: &Conversation) -> (PanelUsage, usize) {
+        let mut used = PanelUsage::default();
+        let mut open = 0;
+        for one in conversation.calls.iter().flat_map(|call| &call.executions) {
+            match one.charge {
+                Charge::Known(usage) => used.add(usage),
+                Charge::AtLeast(usage) => {
+                    used.add(usage);
+                    open += 1;
+                }
+                Charge::Unknown => open += 1,
+            }
+        }
+        (used, open)
+    }
+
     #[test]
     fn a_check_goes_on_in_the_conversation_of_the_search() {
         let mut conversation = searched();
@@ -234,7 +252,7 @@ mod review_engine_conversation_tests {
                 .expect("counted once");
         }
         assert_eq!(charge(&conversation, &check), Charge::Known(usage(30)));
-        assert_eq!(conversation.used(), (usage(130), 0));
+        assert_eq!(used(&conversation), (usage(130), 0));
         for id in [&check, &call(2, Duty::Check, 2), &stand_in(&check)] {
             let next = conversation.plan(id, &on("a", "m"));
             assert_eq!(next, Ok(Next::Answered(launched.clone())));
@@ -279,7 +297,7 @@ mod review_engine_conversation_tests {
             .expect("counted as lost");
         launch(&mut conversation, &next, &on("a", "m"));
         assert_eq!(charge(&conversation, &late), Charge::Unknown);
-        assert_eq!(conversation.used(), (usage(100), 1));
+        assert_eq!(used(&conversation), (usage(100), 1));
         let total = spent("s1", 120, true);
         conversation
             .end(
@@ -293,7 +311,7 @@ mod review_engine_conversation_tests {
             conversation.plan(&late, &on("a", "m")),
             Ok(Next::Ended(End::Superseded))
         );
-        assert!(!conversation.is_answered(&late));
+        assert!(conversation.answered_by(&late).is_none());
     }
 
     /// #9794: what a cut report hides is counted once, by the next whole one.
@@ -306,7 +324,7 @@ mod review_engine_conversation_tests {
         };
         let first = call(2, Duty::Check, 1);
         made(&mut conversation, &first, failed(), "s1", &cut);
-        assert_eq!(conversation.used(), (usage(100), 1));
+        assert_eq!(used(&conversation), (usage(100), 1));
         let second = call(2, Duty::Check, 2);
         made(
             &mut conversation,
@@ -333,7 +351,7 @@ mod review_engine_conversation_tests {
             "s1",
             &spent("s1", 200, true),
         );
-        assert_eq!(conversation.used(), (usage(200), 2));
+        assert_eq!(used(&conversation), (usage(200), 2));
     }
 
     #[test]
@@ -393,13 +411,13 @@ mod review_engine_conversation_tests {
                 .expect("no attempt");
             assert_eq!(launch(&mut conversation, &check, &on("b", "m")), chosen);
         }
-        assert_eq!(conversation.used(), (usage(125), 0));
+        assert_eq!(used(&conversation), (usage(125), 0));
         assert_eq!(conversation.calls.len(), 2);
         conversation.start(&check, TERMS).expect("started");
         conversation
             .again(&reply(&check, None, &Spent::default()))
             .expect("cut");
-        assert_eq!(conversation.used(), (usage(125), 1));
+        assert_eq!(used(&conversation), (usage(125), 1));
         write(&conversation).expect("a record");
     }
 
@@ -412,7 +430,7 @@ mod review_engine_conversation_tests {
         conversation.lose_answers(|_| true);
         assert_eq!(conversation, posted);
         conversation.lose_answers(|_| false);
-        assert!(conversation.is_superseded(&search) && !conversation.is_answered(&search));
+        assert!(conversation.is_superseded(&search) && conversation.answered_by(&search).is_none());
         assert_eq!(charge(&conversation, &search), Charge::Known(usage(100)));
         launch(&mut conversation, &call(1, Duty::Search, 2), &on("a", "m"));
         // The machine that had it doesn't bring it back.

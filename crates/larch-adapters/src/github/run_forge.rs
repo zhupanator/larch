@@ -3527,6 +3527,11 @@ impl GitHubRunForge<'_> {
         self.default_ci(project, commit, branch, None).await
     }
 
+    /// The checks of a commit stay readable once it isn't the head any more.
+    async fn earlier_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        self.gating_ci(change, head).await
+    }
+
     /// The gating CI is the checks on the head and, as missing ones, what the
     /// PR's own base branch requires and nobody gave; GitHub never answers
     /// `NotYet`.

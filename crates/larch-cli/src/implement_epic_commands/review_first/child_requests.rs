@@ -15,6 +15,7 @@ use crate::{
         evidence_gate::{Fault, conflicts, failures},
         programs::programs,
         read_file,
+        red_round::{answered as answered_reds, ended, save},
         review_cli::ReviewClone,
     },
     review_engine_commands::{
@@ -25,7 +26,9 @@ use crate::{
 };
 use larch_adapters::GixRepository;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision, redact_issue_text_outbound,
+    RepositoryRead as _, Revision as GitRevision,
+    implement_epic::red_round::RedRound,
+    redact_issue_text_outbound,
     review_engine::{
         claims::Inventory,
         discussion::{Discussion, Seat},
@@ -276,7 +279,7 @@ impl Round<'_> {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
             }
             asks.push_str("\n# The form of the answer\n\n");
-            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
+            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -300,7 +303,7 @@ impl Round<'_> {
         args: &ReviewFirstArgs,
         inputs: &Inputs,
         (id, file): (&str, &Path),
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         // It is posted, so it is taken in its public form.
         let answer = redact_issue_text_outbound(&read_file(file)?).map_err(|_| {
             format!(
@@ -311,7 +314,8 @@ impl Round<'_> {
         let child = Child::load(&self.dir, &self.place)?;
         match named(id) {
             Some(Named::Discussion(round, exchange, digest)) => {
-                self.answer_discussion(&child, id, (round, exchange, digest), &answer)
+                self.answer_discussion(&child, id, (round, exchange, digest), &answer)?;
+                Ok(Vec::new())
             }
             Some(Named::Repair(round)) => {
                 self.answer_repair(&child, (args, inputs), (id, round), &answer)
@@ -352,7 +356,7 @@ impl Round<'_> {
         (args, inputs): (&ReviewFirstArgs, &Inputs),
         (id, round): (&str, u8),
         answer: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let unknown =
             || format!("nothing on record asked `{id}`: call without --request for what is open");
         let record = text(&folder(&self.dir, round).join(wanted_file(id)))?.ok_or_else(unknown)?;
@@ -374,30 +378,42 @@ impl Round<'_> {
                     &|_| true,
                 );
                 return if again.as_ref() == Ok(known) {
-                    Ok(())
+                    // The first call may have been cut off before it.
+                    self.settle_reds(&answered_reds(&self.dir, &wanted.revisions, known)?)?;
+                    Ok(Vec::new())
                 } else {
                     Err(format!("{id} has already been answered otherwise"))
                 };
             }
         }
-        let outside = self.outside(child)?;
-        let next = child.history(|it| it.next(&outside))?;
-        let open = match &next {
-            Next::Repair { round: now, due } if *now == round => due.clone(),
-            _ => Vec::new(),
+        let open = || {
+            let outside = self.outside(child)?;
+            Ok::<_, String>(match child.history(|it| it.next(&outside))? {
+                Next::Repair { round: now, due } if now == round => due,
+                _ => Vec::new(),
+            })
         };
-        if open.is_empty() || stood(records.repairs.len()) != Some(&wanted.revisions) {
+        if open()?.is_empty() || stood(records.repairs.len()) != Some(&wanted.revisions) {
             return Err(format!(
                 "{id} isn't open any more: call without --request for what is"
             ));
         }
-        let revisions = with_forge(&self.run.epic(), async |forge, _| {
-            heads_of(forge, self.run, args, inputs, &wanted.revisions).await
+        let (revisions, early) = with_forge(&self.run.epic(), async |forge, pace| {
+            let now = heads_of(forge, self.run, args, inputs, &wanted.revisions).await?;
+            // A push before the run has ended costs what it would still show.
+            let mut early = Vec::new();
+            for (before, now) in wanted.revisions.iter().zip(&now) {
+                if before.head != now.head {
+                    let of = (before.of.as_str(), before.head.as_str());
+                    early.extend(ended((forge, pace), (self.run, self.step), of).await?);
+                }
+            }
+            Ok((now, early))
         })?;
-        // What failed at a head that was pushed over is evidence of that head alone.
-        let still: Vec<&str> = (wanted.revisions.iter().zip(&revisions))
-            .filter(|(before, now)| before.head == now.head)
-            .map(|(before, _)| before.head.as_str())
+        let open = open()?;
+        // Also where the PR was pushed since: its new head may show it late, or never.
+        let still: Vec<&str> = (wanted.revisions.iter())
+            .map(|before| before.head.as_str())
             .collect();
         // One that the check of its repair met again is due as it was asked before.
         let told = |all: &[Due], one: &Fault| all.iter().any(|due| tells(due, one));
@@ -408,7 +424,7 @@ impl Round<'_> {
         if !more.is_empty() {
             let request = self.wanted(child, round, open)?;
             return Err(format!(
-                "since then {} failed, at a head that is still there: answer {} instead, in {}",
+                "since then {} failed, at a head that was reviewed: answer {} instead, in {}",
                 more.into_iter().collect::<Vec<_>>().join(", "),
                 request.id,
                 request.evidence.display()
@@ -419,11 +435,19 @@ impl Round<'_> {
         let place = (&wanted.place, revisions.as_slice());
         let repairs: Repairs =
             answered(place, &wanted.due, answer, &pushed).map_err(|faults| refusal(&faults))?;
+        let reds = answered_reds(&self.dir, &wanted.revisions, &repairs)?;
         let runtime = larch_adapters::runtime::LarchRuntime::current_thread()
             .map_err(|error| error.to_string())?;
         let runner = programs();
         let clone = ReviewClone::new(&inputs.commits, &runner);
-        runtime.block_on(keep_repairs(&self.dir, &clone, &repairs))
+        runtime.block_on(keep_repairs(&self.dir, &clone, &repairs))?;
+        self.settle_reds(&reds)?;
+        Ok(early)
+    }
+
+    /// Keep the red rounds `reds` with their answers.
+    fn settle_reds(&self, reds: &[RedRound]) -> Result<(), String> {
+        reds.iter().try_for_each(|red| save(&self.dir, red))
     }
 }
 

@@ -7,8 +7,10 @@
 
 use super::{
     forge::Issue,
+    going_on::Verified,
     grand_review::{Finding, Findings, Reference, Repair, repaired_in},
     lift::{note_parts, with_note},
+    resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
     table::{StateTable, Step, StepState, project_of},
 };
@@ -16,9 +18,8 @@ use crate::{
     redact_issue_text_outbound,
     review_engine::{
         asking::{cited, severity, shown},
-        checked::Verdict,
         grouping::{Child, Group, Lines},
-        left::Cause,
+        remedies::{Choice, Open},
         subject::{Digest, ItemId, Place, Unit},
     },
 };
@@ -539,43 +540,135 @@ fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, Str
     Some((format!("private-{}.md", reference.name()), text))
 }
 
-/// What became of one finding.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Traced<'a> {
-    pub finding: Reference,
-    /// The step that repairs it, with its issue, PRs and state.
-    pub step: Option<&'a Step>,
-    /// The last verdict on its repair.
-    pub verdict: Option<&'a Verdict>,
+/// The step with its issue, PRs and state.
+fn told_step(step: &Step) -> String {
+    let mut text = step.name.clone();
+    for one in step.issue.iter().chain(&step.mr) {
+        let _ = write!(text, ", {one}");
+    }
+    let _ = write!(text, ", {}", step.state);
+    text
 }
 
-/// Each finding of `all` with its repair in `table` and the last of the `verdicts`
-/// on it. They stand from first to last, each with the step whose repair it judged.
-#[must_use]
-pub fn traced<'a>(
-    all: &[Findings],
-    table: &'a StateTable,
-    verdicts: &'a [(String, Verdict)],
-) -> Vec<Traced<'a>> {
-    let mut found = Vec::new();
-    for record in all {
-        for finding in &record.findings {
-            let reference = record.reference(finding.number);
-            let holds = |step: &&Step| repaired_by(step).contains(&reference);
-            let step = table.steps.iter().find(holds);
-            // A check of what an earlier round saw says nothing of this one.
-            let cause = Cause::Item(finding.defect.clone());
-            let last = verdicts.iter().rfind(|(of, verdict)| {
-                step.is_some_and(|it| it.name == *of) && verdict.cause == cause
-            });
-            found.push(Traced {
-                step,
-                verdict: last.map(|(_, verdict)| verdict),
-                finding: reference,
-            });
+/// What a check said, without its words where they are `private`.
+fn verdict(done: bool, why: &str, private: bool) -> String {
+    if done {
+        return "; checked: it holds".to_owned();
+    }
+    if private {
+        return "; checked: it doesn't hold".to_owned();
+    }
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("; checked: it doesn't hold: {why}")
+}
+
+/// The last operation that was to take `defect` away in `project`, with its steps in
+/// `table` and what its check said. Empty where there is none.
+fn remedied(
+    (defect, project): (&ItemId, &str),
+    private: bool,
+    (resolution, state): (&Resolution, &State),
+    table: &StateTable,
+) -> String {
+    let is_of = |it: &&Open| it.key() == (defect, project);
+    let all = state.series.iter().flatten().flat_map(|it| &it.operations);
+    let own =
+        all.filter(|it| it.choice != Choice::Document && it.targets.iter().any(|it| is_of(&it)));
+    let Some(last) = own.max_by_key(|it| it.number) else {
+        return String::new();
+    };
+    let private = private
+        || last
+            .targets
+            .iter()
+            .filter(is_of)
+            .any(|it| it.finding.private);
+    let mut text = format!("; then `{}` in the resolution", last.choice);
+    for step in &table.steps {
+        let names = repaired_by(step);
+        if names
+            .iter()
+            .any(|it| it.is_remedied() && it.round == last.number && it.project == project)
+        {
+            let _ = write!(text, ": {}", told_step(step));
         }
     }
-    found
+    let held = resolution
+        .events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Checked {
+                number, conditions, ..
+            } if *number == last.number => conditions
+                .iter()
+                .find(|it| (&it.defect, it.project.as_str()) == (defect, project)),
+            _ => None,
+        });
+    text += &match (held, &last.outcome) {
+        (Some(it), _) => verdict(it.done, &it.why, private),
+        (None, Some(Outcome::Unlanded(_))) => "; it changed nothing".to_owned(),
+        (None, _) => "; not checked".to_owned(),
+    };
+    text
+}
+
+/// What became of each finding of `all`, a line each.
+///
+/// A line has the step that repairs it in `table`, with its issue, PRs and state, and what
+/// the last of the `checks` on it said. A private one is named without its words and the
+/// checker's, so its line tells no more than its number. What `resolution` did about it
+/// afterwards stands behind that.
+///
+/// # Errors
+/// A resolution whose events don't follow from each other.
+pub fn traced(
+    all: &[Findings],
+    table: &StateTable,
+    checks: &[Verified],
+    resolution: &Resolution,
+) -> Result<Vec<String>, String> {
+    let state = resolution.state()?;
+    let left = state.account().left;
+    let mut lines = Vec::new();
+    for record in all {
+        for finding in &record.findings {
+            let name = record.reference(finding.number);
+            let told = finding.told.as_ref().filter(|_| !finding.private);
+            let mut line = name.to_string();
+            if finding.private {
+                line += " (private)";
+            }
+            if let Some(told) = told {
+                let _ = write!(line, " \"{}\"", told.title);
+            }
+            let step = table
+                .steps
+                .iter()
+                .find(|it| repaired_by(it).contains(&name));
+            let of = (finding.known_as(), name.project.as_str());
+            let mut after = remedied(of, finding.private, (resolution, &state), table);
+            if left
+                .iter()
+                .any(|it| (it.name.as_str(), it.project.as_str()) == (of.0.as_str(), of.1))
+            {
+                after += "; it stays, as told below";
+            }
+            let Some(step) = step else {
+                let where_to = if after.is_empty() { "" } else { " in a cycle" };
+                lines.push(format!("{line}: no repair{where_to}{after}"));
+                continue;
+            };
+            let _ = write!(line, ": {}", told_step(step));
+            let mut conditions = checks.iter().flat_map(|it| &it.conditions);
+            match conditions.rfind(|it| it.finding == name) {
+                None => line += "; not checked",
+                Some(it) => line += &verdict(it.done, &it.why, finding.private),
+            }
+            lines.push(line + &after);
+        }
+    }
+    Ok(lines)
 }
 
 #[cfg(test)]

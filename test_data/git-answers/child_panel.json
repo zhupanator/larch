@@ -34,6 +34,32 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "59c9e29e2eb161256c5e8046b126052bfcc0d44b"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "70539c6404fdaf9ec4540769cb8f369ef70f5707"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "a4072073159be02ff9d658ec8b3216d07df02fdc"
       ],
       "code": 0,
@@ -163,8 +189,34 @@
         "--numstat",
         "-z",
         "-M50%",
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
+        "59c9e29e2eb161256c5e8046b126052bfcc0d44b"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "d717442d370bc65e3eef42e326bdb3d04f8e39a1",
         "ef267486795c3912b0e81b24ae6b793a0d4919d3"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "70539c6404fdaf9ec4540769cb8f369ef70f5707"
       ],
       "code": 0,
       "stdout": "1\t1\tsrc/auth.rs\u0000"
@@ -306,6 +358,18 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
+        "59c9e29e2eb161256c5e8046b126052bfcc0d44b",
+        "--",
+        ":(top,literal)src/auth.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 48e6105..8917fcb 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_both() }\n+fn login() { keep_all() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "d717442d370bc65e3eef42e326bdb3d04f8e39a1",
         "ef267486795c3912b0e81b24ae6b793a0d4919d3",
         "--",
@@ -313,6 +377,18 @@
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 8a9524d..8ec8b2d 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep(2) }\n+fn login() { keep(3) }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "70539c6404fdaf9ec4540769cb8f369ef70f5707",
+        "--",
+        ":(top,literal)src/auth.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..90df26d 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_two() }\n"
     },
     {
       "arguments": [
@@ -429,6 +505,30 @@
       "files": {
         "AGENTS.md": "100644 1a17bfe3c873ca8a091adbc2821a60e2096baa39",
         "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
+      }
+    },
+    "59c9e29e2eb161256c5e8046b126052bfcc0d44b": {
+      "parents": [
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 8917fcbac2bab8a40940845720dd3aa76660c2dc"
+      }
+    },
+    "70539c6404fdaf9ec4540769cb8f369ef70f5707": {
+      "parents": [
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 90df26d2ab7534ff915124cd12c9b7feeb690d8d"
       }
     },
     "9368c2ee740e2f481a91e4071fb46adb65f1a9dc": {
@@ -578,8 +678,10 @@
     "3b455335fa03fa8fa83e1944973c37d42e24af03": "fn login() { back() }\n",
     "48e610524cff74d3a7d8975e3d739c0b78d5a9c8": "fn login() { keep_both() }\n",
     "75b0016f7f097d622ba1bfccdae73f6c480c1023": "Lose what you like.\n",
+    "8917fcbac2bab8a40940845720dd3aa76660c2dc": "fn login() { keep_all() }\n",
     "8a9524da23b65d524941d7bc50ee28b4493ef829": "fn login() { keep(2) }\n",
     "8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e": "fn login() { keep(3) }\n",
+    "90df26d2ab7534ff915124cd12c9b7feeb690d8d": "fn login() { keep_two() }\n",
     "a91569fb2e595e4af9ddbd85209e4a6ce92f2e78": "fn login() {}\n",
     "aecc66611782b21c3252074157b37779de149eb4": "Say who logs in.\n",
     "c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa": "fn more() {}\n",

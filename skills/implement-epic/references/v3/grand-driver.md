@@ -12,6 +12,10 @@
 
 You settle each finding with the generic reviewer and its peer, by `skills/shared/review/discuss.md` and `choose.md`, whose sections stand in the requests. You take your position before you see theirs. You give no tally, no number of a round and no name of a finding: the command computes what the positions settle, chooses the repair that two of you want, and asks you alone only where no repair has two supporters.
 
+## What a check of the repairs brings
+
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
+
 ## The nearest specialist
 
 Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and one specialist each. Say which specialist is nearest to each, by what can go wrong there:
@@ -95,5 +99,90 @@ why: <why this is one repair>
 lines: 300
 changes: src/pages.rs:40-90
 changes: tests/pages.rs
+{{close}}
+```
+
+## The harms that are left
+
+The last cycle of the review is over, and the defects below are still serious and open. There is no other cycle. For each harm the team now chooses a remedy. First say which defects belong together, because one remedy would have to deal with all of them, and where each group lies. Two groups that share a path, an interface or a PR that one builds on are dealt with one after the other, all others at the same time.
+
+Give one heading to each group: `## 1`, `## 2`. Every defect is in exactly one. Below it write:
+
+- `harm`: a defect's name, one line for each.
+- `path`: a file where the harm lies or a remedy would change something, by its tree, one line for each: `acme~app@main/src/pages.rs`. Name the ones that you have read. Write `path: unknown` when you can't tell, or when there may be more. The group then waits for every other.
+
+End with your answer between the two marker lines. Copy the request's first line:
+
+```text
+{{open}}
+request: <as in the request's first line>
+## 1
+harm: C3-R1-B001
+path: acme~app@main/src/pages.rs
+{{close}}
+```
+
+## What is done about a harm that is left
+
+Three negotiators answer this at the same time, and none sees another's answer. The review is over, and no person decides. Judge each choice that is listed below under "What you judge now", against leaving the harm as it is:
+
+- `repair`: the whole repair.
+- `smaller`: a smaller repair that takes away the material harm.
+- `off`: the part is switched off, and the rest stays.
+- `revert`: the responsible change is reverted, with what can't stand without it. When the request names the PR that brought the harm, that one is taken back.
+- `undo`: the last remedy did serious harm, and is taken back.
+- `disable`: the last remedy stays, and what of it does the harm is switched off.
+- `document`: the harm is left, and people are told.
+
+The program takes the first choice in this order that two of you call better, and never comes back to one that was passed over. So judge each by itself, and read the code before you do. Take the present code as it is, with what earlier attempts left in it.
+
+Give one heading to each choice, such as `## repair`. Below it write:
+
+- `judgment`: one of these words, a colon and the reason, with what you read. `better`: it can be done and does less harm than leaving the harm. `worse`: it does as much harm or more. `ineffective`: it doesn't take the harm away. `unavailable`: a rule of the repository, privacy, or an approval that nobody has given bars it.
+- `breaks`: what it would break, with each exit criterion that it would leave unmet, or `nothing`.
+- `stands`, for `revert` alone: a PR that was built on a reverted one and can stand without it, and why, one line for each: `acme/app#12: it only uses the older call`.
+
+A choice that you call better has a further heading for each project that changes: `## repair in acme/app`. Below it write, in words that a reader who knows only that project understands, and with no name, path or text of another one:
+
+- `title`: one line, what is changed.
+- `do`: what is changed, and what must stay as it is. For `off` and `disable`, how it is switched off and what a user sees then.
+- `changes`: a file that is changed, with the lines where you know them, one line for each.
+- `reverts`, for `revert` alone: a PR that is taken back, one line for each, the dependents too.
+
+When `document` is listed, always answer it, also when another choice is better. Below `## document` write:
+
+- `remains`: the state that remains, and why it does the least harm of those that can be had without another change.
+- `unmet`: the id of an exit criterion that stays unmet, one line for each. Leave it out when there is none.
+
+Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project:
+
+- `title`: one line, the harm that is left.
+- `effect`: what goes wrong, when, and for whom.
+- `mitigation`: what a user can do about it.
+- `changes`: the documentation file where a user would look for it.
+
+End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
+
+```text
+{{open}}
+request: <as in the request's first line>
+## repair
+judgment: ineffective: <why, and what you read>
+breaks: nothing
+## smaller
+judgment: better: <why, and what you read>
+breaks: <what it would break>
+## smaller in acme/app
+title: Refuse a list that has more than one page
+do: <what is changed, and what stays>
+changes: src/pages.rs:40-90
+## document
+remains: <the state that remains, and why>
+unmet: <id>
+## document in acme/app
+title: A list with several pages is cut
+effect: <what goes wrong, when, for whom>
+mitigation: <what a user can do>
+changes: docs/lists.md
 {{close}}
 ```

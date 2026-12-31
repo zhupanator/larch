@@ -48,6 +48,11 @@ mod launching_tests;
     )
 )]
 pub mod local_findings;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod records;
 pub mod repair_check;
 #[cfg(test)]
 mod repair_check_tests;
@@ -57,3 +62,10 @@ mod searching_tests;
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod verifying;
+#[cfg(test)]
+mod verifying_tests;

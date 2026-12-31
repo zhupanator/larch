@@ -71,7 +71,7 @@ pub(super) mod review_engine_grand_tests {
     }
 
     /// The answer to a request of the discussion.
-    fn positions(request: &str, items: &str) -> String {
+    pub(in super::super) fn positions(request: &str, items: &str) -> String {
         let binding = request.lines().next().expect("binding");
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
@@ -82,7 +82,7 @@ pub(super) mod review_engine_grand_tests {
         )
     }
 
-    type Says<'a> = dyn Fn(&CallId, &Path) -> Brought + Sync + 'a;
+    pub(in super::super) type Says<'a> = dyn Fn(&CallId, &Path) -> Brought + Sync + 'a;
 
     /// An epic with one child landed, frozen in a folder, and no session.
     pub(in super::super) struct Epic {
@@ -97,7 +97,7 @@ pub(super) mod review_engine_grand_tests {
         batches: Mutex<Vec<usize>>,
         told: Mutex<Vec<Question>>,
         /// The epic's changes of name.
-        moves: Vec<(String, String)>,
+        pub(in super::super) moves: Vec<(String, String)>,
     }
 
     impl Epic {
@@ -131,7 +131,7 @@ pub(super) mod review_engine_grand_tests {
         }
 
         /// The next cycle, once the project got the name `b/app`.
-        fn moved(mut self) -> Self {
+        pub(in super::super) fn moved(mut self) -> Self {
             self.moves = vec![("a/app".to_owned(), "b/app".to_owned())];
             let mut next = renamed(&self.snapshot, &self.moves).expect("renamed");
             next.place.unit = Unit::Epic { cycle: 2 };
@@ -152,7 +152,7 @@ pub(super) mod review_engine_grand_tests {
             self
         }
 
-        fn with<T>(&self, act: impl FnOnce(&Review<'_>) -> T) -> T {
+        pub(in super::super) fn with<T>(&self, act: impl FnOnce(&Review<'_>) -> T) -> T {
             let root = self.folder.path().join("reviews");
             act(&Review {
                 folder: self.folder.path(),
@@ -218,14 +218,14 @@ pub(super) mod review_engine_grand_tests {
             serde_json::to_string(&judged).expect("judged")
         }
 
-        fn mapped() -> Self {
+        pub(in super::super) fn mapped() -> Self {
             let epic = Self::new();
             let judged = epic.judged(Status::Satisfied);
             epic.answer("map", &judged).expect("the map");
             epic
         }
 
-        fn answer(&self, name: &str, answer: &str) -> Result<(), String> {
+        pub(in super::super) fn answer(&self, name: &str, answer: &str) -> Result<(), String> {
             self.with(|review| review.answer(name, answer))
         }
 
@@ -234,7 +234,7 @@ pub(super) mod review_engine_grand_tests {
         }
 
         /// Go on with `says` for each call, by a ledger that `admits` them.
-        fn goes(
+        pub(in super::super) fn goes(
             &self,
             (lost, ledger): (&[Launched], Ledger<'_>),
             discover: &dyn Fn(&Discovering<'_>) -> Result<Discovered, String>,
@@ -262,7 +262,7 @@ pub(super) mod review_engine_grand_tests {
             self.with(|review| review.go_on(&calls, discover, &tell))
         }
 
-        fn launched(&self) -> Vec<String> {
+        pub(in super::super) fn launched(&self) -> Vec<String> {
             let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
             all.sort();
             all
@@ -419,7 +419,7 @@ pub(super) mod review_engine_grand_tests {
     }
 
     /// The answer of a finder, with one finding or none.
-    fn finds(stage: &Path, one: bool) -> Brought {
+    pub(in super::super) fn finds(stage: &Path, one: bool) -> Brought {
         let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
         let heads = brief
             .lines()
@@ -437,7 +437,7 @@ pub(super) mod review_engine_grand_tests {
         brought(Ran::Answered, answer)
     }
 
-    fn nobody(call: &CallId, _: &Path) -> Brought {
+    pub(in super::super) fn nobody(call: &CallId, _: &Path) -> Brought {
         panic!("{call}")
     }
 
@@ -667,7 +667,7 @@ pub(super) mod review_engine_grand_tests {
     }
 
     /// What the generic reviewer alone finds, and says it of everything.
-    fn alone(given: &Discovering<'_>) -> Result<Discovered, String> {
+    pub(in super::super) fn alone(given: &Discovering<'_>) -> Result<Discovered, String> {
         let finders = [(party("epic-generic"), assignment("whole"))];
         searches(given, &finders, &|_| true)
     }

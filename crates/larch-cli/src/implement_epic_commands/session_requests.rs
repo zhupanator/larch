@@ -104,13 +104,20 @@ pub(super) fn requests_of(dir: &Path) -> Result<Vec<Request>, String> {
         .collect()
 }
 
+/// The names in `dir`, none where it doesn't exist.
+///
+/// # Errors
+/// Names a directory that can't be read.
+pub(super) fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    match super::all_file_names(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        names => names.map_err(|error| unread(dir, &error)),
+    }
+}
+
 /// The numbers of the requests of the step directory `dir`, in order.
 fn numbers_of(dir: &Path) -> Result<Vec<u32>, String> {
-    let names = match super::all_file_names(dir) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unread(dir, &error)),
-    };
+    let names = names_in(dir)?;
     let mut numbers: Vec<u32> = names
         .iter()
         .filter_map(|name| Request::number_of(name))

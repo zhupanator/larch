@@ -1426,14 +1426,8 @@ impl Driver<'_> {
                 view.acts.push(act);
                 continue;
             }
-            let (session, own) = self.run.session();
-            let number = requests.last().map_or(1, |last| last.number + 1);
-            let mut request = Request::start(
-                (&self.run_dir(), session, &own),
-                (RED, number, "red-main agent"),
-                Cause::Red,
-                self.pace.now(),
-            );
+            let of = (RED, "red-main agent");
+            let mut request = self.next_request(of, &requests, Cause::Red);
             request.due = vec![Due {
                 cause: Cause::Red,
                 evidence: vec![project.to_owned(), issues.to_owned()],
@@ -1446,6 +1440,24 @@ impl Driver<'_> {
             requests.push(request);
         }
         Ok(held)
+    }
+
+    /// The request after `requests`, those of `key`: a start of its `role`, due
+    /// for `cause`.
+    fn next_request(
+        &self,
+        (key, role): (&str, &str),
+        requests: &[Request],
+        cause: Cause,
+    ) -> Request {
+        let (session, id) = self.run.session();
+        let number = requests.last().map_or(1, |last| last.number + 1);
+        Request::start(
+            (&self.run_dir(), session, &id),
+            (key, number, role),
+            cause,
+            self.pace.now(),
+        )
     }
 
     fn checkpoint_act(&self, why: &str) -> Act {

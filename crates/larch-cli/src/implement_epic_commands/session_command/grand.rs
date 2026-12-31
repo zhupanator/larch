@@ -7,7 +7,7 @@
 
 use super::{Act, Driver, Kind, Pass, View, Way, job_file, job_state, next_job};
 use crate::implement_epic_commands::{
-    epic_driver::{self, ANSWERED, standing},
+    epic_driver::{self, ANSWERS, standing},
     epic_snapshot,
     handles::{self, Holder},
     read_file, read_optional_file, recovering,
@@ -102,7 +102,7 @@ impl Driver<'_> {
             step: key.to_owned(),
             deadline,
             handback: None,
-            newest: worked().max(mtime(&dir.join(ANSWERED))),
+            newest: worked().max(mtime(&dir.join(ANSWERS))),
             last_log: "-".to_owned(),
         };
         let now = self.pace.now();
@@ -230,15 +230,8 @@ impl Driver<'_> {
 
     /// The next request of the driver `key`, a start until it is made another.
     fn of_driver(&self, key: &str, requests: &[Request]) -> Request {
-        let (session, id) = self.run.session();
-        let number = requests.last().map_or(1, |last| last.number + 1);
-        let mut request = Request::start(
-            (&self.run_dir(), session, &id),
-            (key, number, ROLE),
-            Cause::Other,
-            self.pace.now(),
-        );
-        ANSWERED.clone_into(&mut request.expects);
+        let mut request = self.next_request((key, ROLE), requests, Cause::Other);
+        ANSWERS.clone_into(&mut request.expects);
         request
     }
 

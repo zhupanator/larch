@@ -12,7 +12,7 @@ use crate::review_engine::{
     evidence::{parse_unit, unit_name},
     subject::{Digest, Unit},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const VERSION: u32 = 1;
 
@@ -128,24 +128,38 @@ impl Standing {
     pub fn telling(self, lines: Vec<String>) -> Self {
         Self { lines, ..self }
     }
+}
+
+/// A record of this module, as its file holds it.
+pub trait Kept: Serialize + DeserializeOwned {
+    /// The form that it was written in.
+    fn version(&self) -> u32;
 
     /// # Errors
     /// Says what of the record is damaged.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        of_version(text, |read: &Self| read.version, VERSION)
+    fn parse(text: &str) -> Result<Self, String> {
+        of_version(text, Self::version, VERSION)
     }
 
     /// # Errors
     /// As the serializer.
-    pub fn render(&self) -> Result<String, String> {
-        rendered(self)
+    fn render(&self) -> Result<String, String> {
+        let text = serde_json::to_string_pretty(self);
+        text.map(|text| text + "\n")
+            .map_err(|error| error.to_string())
     }
 }
 
-fn rendered(record: &impl Serialize) -> Result<String, String> {
-    serde_json::to_string_pretty(record)
-        .map(|text| text + "\n")
-        .map_err(|error| error.to_string())
+impl Kept for Standing {
+    fn version(&self) -> u32 {
+        self.version
+    }
+}
+
+impl Kept for Handback {
+    fn version(&self) -> u32 {
+        self.version
+    }
 }
 
 /// What is due to the driver for the question `asked` of the work `of`.
@@ -202,18 +216,6 @@ impl Handback {
             result,
             driver,
         }
-    }
-
-    /// # Errors
-    /// Says what of the record is damaged.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        of_version(text, |read: &Self| read.version, VERSION)
-    }
-
-    /// # Errors
-    /// As the serializer.
-    pub fn render(&self) -> Result<String, String> {
-        rendered(self)
     }
 
     /// It in one line.

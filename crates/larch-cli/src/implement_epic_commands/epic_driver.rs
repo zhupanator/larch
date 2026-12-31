@@ -11,7 +11,6 @@ use super::{
     GrandReviewArgs, GrandTurnArgs, Outcome, Run, Verb,
     account::EpicAccount,
     admission::Places,
-    all_file_names,
     binding::{Pace, with_forge},
     bindings,
     clone::Git,
@@ -24,7 +23,7 @@ use super::{
     },
     review_first::child_panel::called_as,
     reviewers::setups_bound,
-    session_requests::requests_of,
+    session_requests::{names_in, requests_of},
     step_log,
     watching::price_now,
     write_atomic,
@@ -42,7 +41,9 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     implement_epic::{
         cost::prices::PriceTable,
-        grand_driver::{Asked, Assignment, Handback, Standing, answered_line, asked_in, due, key},
+        grand_driver::{
+            Asked, Assignment, Handback, Kept, Standing, answered_line, asked_in, due, key,
+        },
         grand_review::Findings,
         phases::{Phase, Position},
         records::parse_costs,
@@ -68,7 +69,7 @@ use std::{
 };
 
 /// The file that answers a request: a line for each question that was answered.
-pub(super) const ANSWERED: &str = "answered.tsv";
+pub(super) const ANSWERS: &str = "driver-answers.tsv";
 const STAND: &str = "stand-";
 const JSON: &str = ".json";
 /// The question which findings one child repairs.
@@ -158,7 +159,7 @@ fn questions(all: &[Question]) -> Result<Vec<Asked>, String> {
 }
 
 fn answered(dir: &Path) -> Result<BTreeSet<String>, String> {
-    let text = read_optional_file(&dir.join(ANSWERED))?;
+    let text = read_optional_file(&dir.join(ANSWERS))?;
     Ok(text.lines().map(str::to_owned).collect())
 }
 
@@ -167,11 +168,7 @@ fn answered(dir: &Path) -> Result<BTreeSet<String>, String> {
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn open(dir: &Path) -> Result<Vec<Due>, String> {
-    let names = match all_file_names(dir) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unread(dir, &error)),
-    };
+    let names = names_in(dir)?;
     let of = |name: &String| Some(name.strip_prefix(STAND)?.strip_suffix(JSON)?.to_owned());
     let mut works: Vec<String> = names.iter().filter_map(of).collect();
     works.sort();
@@ -312,7 +309,7 @@ fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(), String> {
     let mut done = answered(&dir)?;
     done.insert(answered_line(of, &asked));
     let text = done.into_iter().collect::<Vec<_>>().join("\n");
-    write_atomic(&dir.join(ANSWERED), &(text + "\n"))?;
+    write_atomic(&dir.join(ANSWERS), &(text + "\n"))?;
     log(&dir, &format!("answered {name}"))
 }
 

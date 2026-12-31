@@ -44,7 +44,7 @@ pub(super) mod review_cli_tests {
                 cli::{parse_usage, total_file_name, total_line},
                 prices::PriceTable,
             },
-            forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
+            forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind, Issue},
             inputs,
             panel_pins::{Cli, PanelPins, ReviewerProbe, Role, report_lines},
             reformat::{self, Recheck},
@@ -630,6 +630,49 @@ pub(super) mod review_cli_tests {
             // A later round reads them as they are then.
             assert!(of(&request(2), "epic.md").contains("Other rules."));
             assert!(of(&request(2), "issue-1.md").contains("Check C."));
+        }
+    }
+
+    /// #10615: the epic, and another epic that the issue names, are staged without what
+    /// `/epic` records in them, and a damaged record stays.
+    #[test]
+    fn an_epic_is_staged_without_the_record_of_epic() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (app, epic) = (names(kind).app, setup.run.epic());
+            let forge = &setup.world.forge;
+            let other = format!("{app}#7");
+            let record = "<!-- larch:epic-proposal:start -->\n{\"leaves\":[]}\n<!-- larch:epic-proposal:end -->\n";
+            let staged = |record: &str, round| {
+                let body = format!("Before.\n{record}After.\n");
+                forge.add_issue(&epic, "All of it", &body);
+                forge.add_issue(&other, "[EPIC] Another", &body);
+                let forge = setup.world.dyn_forge();
+                let issue = Issue {
+                    reference: format!("{app}#5"),
+                    body: "See #7.".to_owned(),
+                    ..Issue::default()
+                };
+                let files = block_on(of_round(forge, &setup.run, ("s1", round), (&issue, &[])));
+                let files = files.expect("context");
+                ["epic.md", "issue-1.md"].map(|name| {
+                    let found = files.iter().find(|(held, _)| held == name);
+                    found.expect("staged").1.clone()
+                })
+            };
+            for text in staged(record, 1) {
+                assert!(text.ends_with("\n\nBefore.\nAfter.\n"), "{text}");
+            }
+            let open = record
+                .split_once("<!-- larch:epic-proposal:end")
+                .expect("an end")
+                .0;
+            for text in staged(open, 2) {
+                assert!(
+                    text.ends_with(&format!("\n\nBefore.\n{open}After.\n")),
+                    "{text}"
+                );
+            }
         }
     }
 

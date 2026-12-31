@@ -52,6 +52,7 @@
 //! * [`limit`]: a limited run's forms, its state line, and the room the
 //!   scheduler keeps (#9161).
 //! * [`migrate`]: what an epic migrated from protocol 1 still needs (#9141).
+//! * [`owed_check`]: the CI check of the default branch that each landed commit is owed (#9792).
 //! * [`operator_answers`]: protocol 2's questions and answers ledger (#9159).
 //! * [`waiting`]: the waiting list and questions (section 3, The waiting list).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
@@ -118,6 +119,7 @@ pub mod one_owner;
 pub mod operator_answers;
 pub mod ops;
 pub mod origins;
+pub mod owed_check;
 pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;

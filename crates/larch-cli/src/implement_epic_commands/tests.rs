@@ -34,11 +34,12 @@ mod epic_locks;
 mod epic_snapshot;
 mod evidence_gate;
 mod evidence_model;
+mod filing;
 mod fixer_limit;
 mod forge_rules;
 mod found_v2;
 mod gating;
-mod grand_findings;
+pub mod grand_findings;
 mod grants;
 mod handback_v2;
 mod handles;
@@ -67,6 +68,7 @@ mod old_epics;
 mod one_owner;
 mod operator_rules;
 mod overflow_parts;
+mod owed_checks;
 mod own_closes;
 mod owner_brief_v2;
 mod owner_lift;
@@ -415,6 +417,12 @@ pub fn reviewed_for(dir: &Path, text: &str) {
     if let Some(heads) = head.filter(|heads| *heads != "-") {
         reviewed_at(dir, heads);
     }
+}
+
+/// `note` without the default-branch checks its step owes (#9792).
+pub fn unowed(note: &str) -> String {
+    use larch_core::implement_epic::{lift::note_without, owed_check::is_entry};
+    note_without(note, is_entry)
 }
 
 /// The lines of a successful outcome.

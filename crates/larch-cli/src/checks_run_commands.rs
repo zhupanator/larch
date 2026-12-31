@@ -52,6 +52,7 @@ use crate::{
 
 mod demanding;
 mod find;
+pub mod lasting;
 mod subject;
 mod turn;
 
@@ -288,6 +289,7 @@ fn turn_of(arguments: &RunArguments, room: &Room) -> Result<Next, Refusal> {
         None => None,
     };
     let left_to = left_to.filter(|_| may_be_left(&start, &launches));
+    let _noted = lasting::note(&place, &arguments.tmpdir);
     let within = Duration::from_secs(arguments.wait_s);
     let tell = |why: &str| {
         eprintln!(

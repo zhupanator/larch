@@ -31,7 +31,7 @@ use super::{
     locks::{started, try_lock, unlock},
     named_step,
     recovering::refuse_hiding,
-    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs, succeeded},
+    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs, stop_turn_jobs, succeeded},
     reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
     unfinished::{self, Identity},
@@ -351,7 +351,16 @@ fn unowned(why: &str) -> String {
 /// # Errors
 /// As [`stop_step_jobs`], with what to do next; a mark that can't be removed.
 fn stop_left(run: &Run, dir: &Path, dirs: &[(String, PathBuf)]) -> Result<Vec<String>, String> {
-    let lines = stop_step_jobs(run, dirs, HANDBACK_STOP_REASON).map_err(|why| unstopped(&why))?;
+    let ended = |(step, _): &(String, PathBuf)| {
+        let table = run.table().ok();
+        table.is_some_and(|table| table.get(step).is_some_and(|row| row.state.is_finished()))
+    };
+    let stop = if dirs.iter().any(ended) {
+        stop_step_jobs
+    } else {
+        stop_turn_jobs
+    };
+    let lines = stop(run, dirs, HANDBACK_STOP_REASON).map_err(|why| unstopped(&why))?;
     larch_adapters::remove_file_if_present(&dir.join(UNSTOPPED))?;
     Ok(lines)
 }

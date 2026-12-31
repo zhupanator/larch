@@ -26,7 +26,7 @@ use super::{
     watching::{newest_progress, owner_context},
     write_atomic,
 };
-use crate::{bgjob_commands::entries_left_under, checks_run_commands::last_of_each};
+use crate::{bgjob_commands::entries_left_under, checks_run_commands::{last_of_each, lasting::goes_on}};
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     advance::{
@@ -379,6 +379,12 @@ pub(super) fn ownable<'a>(run: &Run, step: &'a Step, role: Role) -> Result<&'a S
 pub(super) fn live_jobs(dir: &Path) -> (Vec<String>, Option<String>) {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
     (jobs.into_iter().map(|job| job.step).collect(), unread)
+}
+
+/// The long check that an ended turn left to go on in the step directory `dir`.
+pub(super) fn long_check(dir: &Path) -> Option<String> {
+    let (jobs, _) = entries_left_under(dir, &bindings::bgjob_registry_root());
+    jobs.into_iter().find(goes_on).map(|job| job.step)
 }
 
 /// `transfer`: the owner's record of its completed push, or `keep` where its

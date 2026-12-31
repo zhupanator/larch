@@ -11,7 +11,7 @@
 
 use super::{
     COUNTED_FILE, HostMode, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, SessionArgs, Verb,
-    advancing::{left_by, live_jobs},
+    advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
     dispatch,
@@ -20,7 +20,7 @@ use super::{
     outcomes, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
-    replying::{jobs_stopped, modified},
+    replying::{jobs_stopped, modified, stop_for_successor},
     review_first::dispatch::{job_files, start_step_job},
     revision::SUPERSEDED,
     session_requests::{
@@ -1495,6 +1495,13 @@ impl Driver<'_> {
                     return Ok(false);
                 }
                 Way::To(channel, agent) => {
+                    // Until its check has ended the owner has nothing more to do.
+                    if let Some(job) = long_check(&dir)
+                        && !one_owner::has_news(&dir)?
+                    {
+                        view.hold(step, &format!("long check {job}"));
+                        return Ok(false);
+                    }
                     let to = (channel, agent.as_str());
                     return self.ask_again(row, &dir, &requests, to, review, view);
                 }
@@ -1602,10 +1609,9 @@ impl Driver<'_> {
         if !left.is_empty() {
             return Ok(Way::Hold(format!("uncertain: {}", left.join("; "))));
         }
-        let run = self.run_dir();
-        let stopped = self.verb(&["stop-jobs", "--run", &run, "--step", step])?;
+        let stopped = stop_for_successor(self.run, step)?;
         let unanswered = |line: &&String| line.starts_with("unanswered ");
-        let left = stopped.lines.iter().find(unanswered);
+        let left = stopped.iter().find(unanswered);
         Ok(left.map_or(Way::Start(Some(why)), |line| {
             Way::Hold(format!("uncertain: {line}"))
         }))

@@ -2840,6 +2840,8 @@ pub fn entries_left_under(
 /// process runs in is left alone.
 /// The entries are read under `registry_root`.
 ///
+/// A job that `spared` tells of goes on, and is named nowhere.
+///
 /// The jobs are stopped side by side, so the whole stop waits at most
 /// `grace` plus the group-absence check, however many jobs there are. Where a
 /// process probe fails, as under heavy load, a job's stop and its check are
@@ -2853,12 +2855,12 @@ pub fn stop_jobs_under(
     tmpdir: &Path,
     registry_root: &Path,
     grace: Option<Duration>,
-    caller: &str,
-    reason: &str,
+    (caller, reason): (&str, &str),
+    spared: impl Fn(&RegistryEntry) -> bool,
 ) -> Vec<(String, JobStop)> {
     let found = left_under(tmpdir, registry_root);
     let mut running = found.jobs;
-    running.retain(|(_, entry)| !is_own_job(entry));
+    running.retain(|(_, entry)| !is_own_job(entry) && !spared(entry));
     let mut stopped: Vec<_> = thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()

@@ -49,7 +49,7 @@ pub fn end_session_jobs(tmpdir: &Path) -> SessionJobsEnd {
     match registry_root() {
         Err(error) => end.notes.push(error.to_string()),
         Ok(registry) => {
-            for (step, stop) in stop_jobs_under(tmpdir, &registry, None, STOP_CALLER, STOP_REASON) {
+            for (step, stop) in stop_jobs_under(tmpdir, &registry, None, (STOP_CALLER, STOP_REASON), |_| false) {
                 match stop {
                     JobStop::Stopped => end.stopped = true,
                     JobStop::Unanswered(group) => end.notes.push(format!(

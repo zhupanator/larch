@@ -20,8 +20,10 @@ use super::{
 };
 use crate::{
     bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under},
+    checks_run_commands::lasting::goes_on,
     programs::{handed_on, joined},
 };
+use larch_core::RegistryEntry;
 use larch_core::implement_epic::{
     brief::{Role, description},
     handback::reply,
@@ -42,6 +44,8 @@ use std::{
 pub(super) const HANDBACK_STOP_REASON: &str = "left running at the hand-back";
 /// Why the end-of-session sweep (`stop-jobs` with no step) stops a job.
 const SWEEP_STOP_REASON: &str = "left running when the session ended";
+/// Why the jobs of a lost owner are stopped before its successor starts.
+const LOST_STOP_REASON: &str = "left running by an owner whose conversation is lost";
 /// Why `stop-jobs --step`, run when the session gives up on an owner, stops
 /// a job.
 const GIVE_UP_STOP_REASON: &str = "left running by an owner the session gave up on";
@@ -217,7 +221,7 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         lines.extend(fixers);
         return Ok(Outcome::ok(lines));
     }
-    let stopped = stop_step_jobs(
+    let stopped = stop_turn_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
         NO_HANDBACK_STOP_REASON,
@@ -258,6 +262,14 @@ pub(super) fn jobs_stopped(
         format!("successor {step} why=stale")
     });
     Ok(lines)
+}
+
+/// Stop what a lost owner of `step` left running before a successor starts.
+///
+/// # Errors
+/// As [`stop_step_jobs`].
+pub(super) fn stop_for_successor(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    stop_turn_jobs(run, &step_dirs(run, step)?, LOST_STOP_REASON)
 }
 
 /// `stop-jobs`: the jobs left running in one step's directories, an earlier
@@ -352,6 +364,33 @@ pub(super) fn stop_step_jobs(
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
+    stop_jobs_but(run, steps, reason, |_| false)
+}
+
+/// [`stop_step_jobs`] at the end of an owner's turn, not of its step. Where one
+/// owner keeps the step, its long check goes on, whose place in the line of the
+/// machine would be lost (#9558).
+///
+/// # Errors
+/// As [`stop_step_jobs`], and an unknown protocol.
+pub(super) fn stop_turn_jobs(
+    run: &Run,
+    steps: &[(String, PathBuf)],
+    reason: &str,
+) -> Result<Vec<String>, String> {
+    if protocol::keeps_owner(run.protocol()?) {
+        stop_jobs_but(run, steps, reason, goes_on)
+    } else {
+        stop_step_jobs(run, steps, reason)
+    }
+}
+
+fn stop_jobs_but(
+    run: &Run,
+    steps: &[(String, PathBuf)],
+    reason: &str,
+    spared: impl Fn(&RegistryEntry) -> bool + Sync,
+) -> Result<Vec<String>, String> {
     let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
@@ -359,8 +398,8 @@ pub(super) fn stop_step_jobs(
             dir,
             &registry,
             Some(grace),
-            "implement-epic",
-            reason,
+            ("implement-epic", reason),
+            &spared,
         ))
     })
 }

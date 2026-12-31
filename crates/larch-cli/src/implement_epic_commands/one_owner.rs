@@ -163,6 +163,14 @@ pub(super) fn take(dir: &Path, number: u32, heads: &[String]) -> Result<Vec<Due>
     taken(dir, number)
 }
 
+/// Whether something became due that no request took yet.
+///
+/// # Errors
+/// Names a directory that can't be read.
+pub(super) fn has_news(dir: &Path) -> Result<bool, String> {
+    Ok(owed(dir)?.iter().any(|(_, by, _)| by.is_none()))
+}
+
 /// Everything that request `number` took, before it was given or since.
 ///
 /// # Errors

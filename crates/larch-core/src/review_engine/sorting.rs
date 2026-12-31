@@ -227,7 +227,7 @@ pub(crate) fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {
 }
 
 /// What a claim is about: the files it lies in, or its requirement.
-pub(super) fn own(claim: &Claim) -> BTreeSet<&str> {
+fn own(claim: &Claim) -> BTreeSet<&str> {
     let files: BTreeSet<&str> = places(&claim.at).map(|(path, _)| path).collect();
     if files.is_empty() {
         BTreeSet::from([claim.at.trim()])

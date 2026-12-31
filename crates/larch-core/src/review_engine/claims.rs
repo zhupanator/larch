@@ -9,7 +9,6 @@ use super::{
     call::{CallId, Duty},
     decision::{Decision, Route},
     record::Record,
-    sorting::own,
     subject::{
         Assignment, ClaimId, ClaimRef, Evidence, FindingRef, ItemId, Obligation, Party, Place,
         Revision, check_evidence, distinct, filled,
@@ -121,13 +120,13 @@ impl Sorting {
             let judged: Vec<(ClaimId, BTreeSet<&str>)> = (groups.iter())
                 .filter(|it| it.outcome.route() != Route::Discard)
                 .filter_map(|it| {
-                    let files = it.claims.iter().filter_map(named).flat_map(own);
-                    Some((it.claims.first()?.clone(), files.collect()))
+                    let own = it.claims.iter().filter_map(named).flat_map(files);
+                    Some((it.claims.first()?.clone(), own.collect()))
                 })
                 .collect();
             for (at, one) in carried.iter().enumerate() {
-                let files = own(one);
-                let near = judged.iter().filter(|(_, it)| !it.is_disjoint(&files));
+                let own = files(one);
+                let near = judged.iter().filter(|(_, it)| !it.is_disjoint(&own));
                 maybe_same.extend(near.map(|(it, _)| (one.id.clone(), it.clone())));
                 groups.push(Group {
                     claims: vec![one.id.clone()],
@@ -209,6 +208,18 @@ pub(super) fn failure(text: &str) -> String {
     let own = |line: &&str| !BEHIND.iter().any(|label| line.starts_with(label));
     let words = text.lines().take_while(own).flat_map(str::split_whitespace);
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// The files that `claim` lies in, whole and without their lines, or its
+/// requirement.
+fn files(claim: &Claim) -> BTreeSet<&str> {
+    fn file(at: &str) -> &str {
+        let at = at.trim().trim_matches('`');
+        let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
+        let parts = at.rsplit_once(':').filter(|(_, line)| is_line(line));
+        parts.map_or(at, |(file, _)| file)
+    }
+    claim.at.split(", ").map(file).collect()
 }
 
 /// Claims of one defect.
@@ -411,6 +422,18 @@ impl Inventory {
         let place = &self.place;
         proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
         let earlier = decided(place, before)?;
+        // Whoever says the same of the same place says it of the same item. So each
+        // finder stays with the claim.
+        let mut failing: BTreeMap<(String, String), BTreeSet<ItemId>> = BTreeMap::new();
+        for one in proposals.iter().filter(|it| !it.carried.is_empty()) {
+            let own = failing.entry((even(one.at), failure(one.text)));
+            own.or_default().extend(one.carried.iter().cloned());
+        }
+        for one in &mut proposals {
+            if let Some(items) = failing.get(&(even(one.at), failure(one.text))) {
+                one.carried.clone_from(items);
+            }
+        }
         let (mut claims, mut known) = (self.claims, self.known);
         let mut seen: BTreeMap<(String, String, String), usize> = (claims.iter().enumerate())
             .flat_map(|(at, claim)| claim.texts.iter().map(move |text| (at, claim, text)))
@@ -763,7 +786,16 @@ mod carried_tests {
             ("x/a.rs:9", "a loss", false),
         ];
         let far = [near[0], ("x/b.rs:9", "a loss", false)];
-        for (proposals, held) in [(near, 1), (far, 0)] {
+        // A shared end of two names is no common file, and a space ends none.
+        let alike = [
+            ("x/old model.rs:1", "it still fails", true),
+            ("y/new model.rs:9", "a loss", false),
+        ];
+        let odd = [
+            ("x/$id/a b.rs:40", "it still fails", true),
+            ("x/$id/a b.rs:50-60", "a loss", false),
+        ];
+        for (proposals, held) in [(near, 1), (far, 0), (alike, 0), (odd, 1)] {
             let all = judged(&found(1, &proposals, &[]), "B002", Decision::FileOlder);
             let routed = all.routed().expect("routed");
             assert_eq!((routed.kept.len(), routed.held.len()), (1, held));
@@ -780,6 +812,12 @@ mod carried_tests {
             let carried = found(2, &[("x/a.rs:1", "a loss", true)], &before);
             assert_eq!(carried.claims.len(), told, "{decision:?}");
             assert_eq!(carried.known.len(), 1 - told, "{decision:?}");
+            // Another finder that says the same stays with it.
+            let both = [("x/a.rs:1", "a loss", true), ("x/a.rs:1", "a loss", false)];
+            let both = found(2, &both, &before);
+            assert_eq!(both.claims.len(), told, "{decision:?}");
+            assert!(both.claims.iter().all(|it| it.from.len() == 2));
+            assert_eq!(both.known.len(), 2 * (1 - told), "{decision:?}");
             let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
             assert_eq!(new.known.len(), 1, "{decision:?}");
         }

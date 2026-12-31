@@ -639,6 +639,7 @@ mod review_engine_discovering_tests {
                 vec![Carried {
                     id: id.clone(),
                     step: Some("s1".to_owned()),
+                    demands: None,
                     what,
                 }],
             );
@@ -683,6 +684,7 @@ mod review_engine_discovering_tests {
             vec![Carried {
                 id: id.clone(),
                 step: Some("s1".to_owned()),
+                demands: None,
                 what: Handed::Named("unchecked:q3".to_owned()),
             }],
         );

@@ -427,6 +427,24 @@ pub(super) fn is_over(run: &Run, dir: &Path, request: &Request) -> Result<bool, 
     Ok(over.trim() == request.number.to_string() || waiting(run, dir).is_some())
 }
 
+/// Every PR that `row`, the last transfer or the last round in `dir` names as the
+/// step's: an owner can have opened one that the state doesn't have yet.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn known_prs(row: &Step, dir: &Path) -> Result<Vec<String>, String> {
+    let mut all = row.mr.clone();
+    if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
+        all.extend(Transfer::parse(&text)?.prs);
+    }
+    if row.mr.is_empty() && dir.is_dir() {
+        all.extend(last_read(dir, &row.name)?);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|pr| seen.insert(pr.clone()));
+    Ok(all)
+}
+
 /// The step `row` with its PRs, those of its last transfer too, at the heads
 /// that they have on the forge: an owner may have pushed past the recorded ones
 /// and got no further. With it the heads that tell whether something due is

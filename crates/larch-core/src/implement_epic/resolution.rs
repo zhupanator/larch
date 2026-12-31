@@ -143,6 +143,8 @@ pub struct Operation {
     pub touches: BTreeSet<String>,
     pub prs: Vec<String>,
     pub outcome: Option<Outcome>,
+    /// The targets that its check found still open.
+    pub open: Vec<Open>,
 }
 
 impl Operation {
@@ -188,6 +190,9 @@ pub struct Series {
     pub did: Vec<Open>,
     /// The exit criteria that didn't hold at its last check.
     pub unmet: Vec<String>,
+    /// The operation of another series that reverts its change for it too, until
+    /// that one is settled.
+    shares: Option<u16>,
     stage: Stage,
 }
 
@@ -247,6 +252,7 @@ impl Series {
             left: harm.open.clone(),
             did: Vec::new(),
             unmet: Vec::new(),
+            shares: None,
             harm,
             change,
             spent: BTreeMap::new(),
@@ -271,7 +277,7 @@ impl Series {
     fn is_settled(&self) -> bool {
         let telling = |it: &Operation| it.choice == Choice::Document;
         self.is_over()
-            || self.options().is_empty() && self.stage == Stage::Choose
+            || self.options().is_empty() && self.stage == Stage::Choose && self.shares.is_none()
             || self.stage == Stage::Carry && self.operations.last().is_some_and(telling)
     }
 
@@ -292,6 +298,19 @@ impl Series {
     fn end(&mut self, why: &str) {
         self.spend_all(why);
         self.stage = Stage::Choose;
+    }
+
+    /// Each defect that it names anywhere.
+    fn defects(&mut self) -> impl Iterator<Item = &mut Open> {
+        let own = self.harm.open.iter_mut().chain(&mut self.left);
+        let own = own.chain(&mut self.did);
+        own.chain(self.operations.iter_mut().flat_map(|it| {
+            let did = match &mut it.outcome {
+                Some(Outcome::Harmful(all)) => &mut all[..],
+                _ => &mut [],
+            };
+            it.targets.iter_mut().chain(&mut it.open).chain(did)
+        }))
     }
 
     /// What is open and that nobody was told of yet.
@@ -353,6 +372,34 @@ impl Series {
             &mut self.did
         };
         open.extend(harm.open.iter().cloned());
+    }
+
+    /// Whether nothing more happens to operation `at` and to what it did.
+    fn is_final(&self, at: usize) -> bool {
+        let recovery = self.operations.get(at + 1);
+        match (&self.operations[at].outcome, recovery) {
+            (None, _) => false,
+            (Some(_), Some(next)) if next.choice.is_recovery() => !next.is_open(),
+            (Some(Outcome::Harmful(_)), None) => self.stage != Stage::Recover,
+            _ => true,
+        }
+    }
+
+    /// What operation `at` of this series, a revert that is final, left of the harm
+    /// `open`. What it never checked is left.
+    fn left_of(&self, at: usize, open: &[Open]) -> Vec<Open> {
+        let one = &self.operations[at];
+        let is_back = self.operations.get(at + 1).is_some_and(|next| {
+            next.choice.is_recovery() && !matches!(next.outcome, Some(Outcome::Unlanded(_)))
+        });
+        let has = |all: &[Open], it: &Open| all.iter().any(|one| one.key() == it.key());
+        let is_left = |it: &&Open| {
+            is_back
+                || matches!(one.outcome, Some(Outcome::Unlanded(_)))
+                || has(&one.open, it)
+                || !has(&one.targets, it)
+        };
+        open.iter().filter(is_left).cloned().collect()
     }
 
     /// What the last remedy did, while a recovery may still take it back.
@@ -437,6 +484,61 @@ impl State {
     }
 
     fn follow(&mut self, event: &Event) -> Result<(), String> {
+        self.take(event)?;
+        self.guard();
+        self.share();
+        Ok(())
+    }
+
+    /// Keep each defect private everywhere once it is private somewhere.
+    fn guard(&mut self) {
+        let all = self.series.iter_mut().flatten();
+        let mut all: Vec<&mut Open> = all.flat_map(Series::defects).collect();
+        let private: BTreeSet<ItemId> = (all.iter())
+            .filter(|it| it.finding.private)
+            .map(|it| it.key().0.clone())
+            .collect();
+        for one in &mut all {
+            one.finding.private |= private.contains(one.finding.known_as());
+        }
+    }
+
+    /// Give each series whose change is reverted for another one what came of it. Until
+    /// that is settled, the revert has to take its harm away as well.
+    fn share(&mut self) {
+        let all = self.series.as_mut().map_or(&mut [][..], Vec::as_mut_slice);
+        for at in 0..all.len() {
+            let Some(number) = all[at].shares else {
+                continue;
+            };
+            let harm = all[at].harm.open.clone();
+            let place = all.iter().enumerate().find_map(|(at, it)| {
+                let own = it.operations.iter().position(|it| it.number == number);
+                own.map(|own| (at, own))
+            });
+            let Some((owner, own)) = place else {
+                continue;
+            };
+            if all[owner].is_final(own) {
+                let left = all[owner].left_of(own, &harm);
+                let series = &mut all[at];
+                series.shares = None;
+                if left.is_empty() && series.did.is_empty() {
+                    series.stage = Stage::Over;
+                }
+                series.left = left;
+            } else if all[owner].operations[own].is_open() {
+                let targets = &mut all[owner].operations[own].targets;
+                for one in harm {
+                    if !targets.iter().any(|it| it.key() == one.key()) {
+                        targets.push(one);
+                    }
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::Froze { harms } => self.freeze(harms),
             Event::Found { harm, change } => self.found(harm, change.as_deref()),
@@ -478,13 +580,16 @@ impl State {
         if one.choice != Choice::Document {
             return Err(format!("operation {number} tells nobody of a harm"));
         }
-        told_all(&one.targets, writes)?;
-        if let Some(Outcome::Documented(before)) = &one.outcome {
-            let mut there = before.iter().filter(|it| it.there.is_ok());
-            if !there.all(|it| writes.contains(it)) {
-                return Err(format!("operation {number} takes back what was written"));
+        let there: Vec<&Write> = match &one.outcome {
+            Some(Outcome::Documented(before)) => {
+                before.iter().filter(|it| it.there.is_ok()).collect()
             }
+            _ => Vec::new(),
+        };
+        if !there.iter().all(|it| writes.contains(it)) {
+            return Err(format!("operation {number} takes back what was written"));
         }
+        told_all(&one.targets, writes, &there)?;
         one.outcome = Some(Outcome::Documented(writes.to_vec()));
         if writes.iter().all(|it| it.there.is_ok()) {
             // What was found meanwhile is told next.
@@ -558,7 +663,10 @@ impl State {
             let mut prs = plans.flat_map(|it| &it.reverts);
             it.choice == Choice::Revert && prs.any(|pr| Some(pr.as_str()) == change)
         };
-        let is_spent = all.iter().flat_map(|it| &it.operations).any(reverted);
+        let of = all.iter().find_map(|it| {
+            let at = it.operations.iter().position(reverted)?;
+            Some((it.operations[at].number, it.is_final(at)))
+        });
         let late = all.iter().filter(|it| it.name.starts_with('l')).count();
         let name = format!("l{}", late + 1);
         let mut series = Series::new(name, harm.clone(), change.map(str::to_owned));
@@ -566,14 +674,15 @@ impl State {
             let why = "not for a harm that was found later";
             series.spent.insert(choice, why.to_owned());
         }
-        if change.is_none() || is_spent {
-            let why = if is_spent {
-                "its change was reverted before, once"
+        if change.is_none() || of.is_some() {
+            let why = if of.is_some() {
+                "its change had its one revert"
             } else {
                 "nobody can tell which change brought it"
             };
             series.spent.insert(Choice::Revert, why.to_owned());
         }
+        series.shares = of.and_then(|(number, is_final)| (!is_final).then_some(number));
         all.push(series);
         Ok(())
     }
@@ -656,14 +765,16 @@ impl State {
             touches: touches.clone(),
             prs: Vec::new(),
             outcome: None,
+            open: Vec::new(),
         });
         series.stage = Stage::Carry;
         // A change has one revert, whoever asked for it.
         for other in all.iter_mut().filter(|it| it.name != name) {
             let is_gone = other.change.as_ref().is_some_and(|it| reverts.contains(it));
-            if choice == Choice::Revert && is_gone {
-                let why = format!("its change is reverted for {name}");
-                other.spent.entry(Choice::Revert).or_insert(why);
+            if choice == Choice::Revert && is_gone && !other.spent.contains_key(&Choice::Revert) {
+                let why = format!("its change was reverted for {name}");
+                other.spent.insert(Choice::Revert, why);
+                other.shares = Some(next);
             }
         }
         Ok(())
@@ -688,6 +799,8 @@ impl State {
         if prs.is_empty() {
             return Err(format!("the check of operation {number} is of no change"));
         }
+        let own: BTreeSet<_> = series.harm.open.iter().map(Open::key).collect();
+        let is_shared = |it: &(&ItemId, &str)| !one.choice.is_recovery() && !own.contains(it);
         let mut owed: BTreeSet<(&ItemId, &str)> = one.targets.iter().map(Open::key).collect();
         for held in conditions {
             filled(held.defect.as_str(), "reason", &held.why)?;
@@ -698,7 +811,9 @@ impl State {
                 ));
             }
         }
-        if let Some((defect, project)) = owed.first() {
+        // Another series can have come to share the revert after its check began.
+        let unseen: BTreeSet<_> = owed.iter().copied().filter(is_shared).collect();
+        if let Some((defect, project)) = owed.difference(&unseen).next() {
             return Err(format!("nobody checked {defect} in {project}"));
         }
         distinct("a regression", regressions.iter().map(Open::key))?;
@@ -706,6 +821,7 @@ impl State {
         let is_failed = |it: &&Open| {
             let mut all = failed.iter();
             all.any(|one| (&one.defect, one.project.as_str()) == it.key())
+                || unseen.contains(&it.key())
         };
         let open: Vec<Open> = one.targets.iter().filter(is_failed).cloned().collect();
         let why = failed.iter().map(|it| format!("{}: {}", it.defect, it.why));
@@ -718,6 +834,7 @@ impl State {
         } else {
             Outcome::Failed(why)
         });
+        one.open.clone_from(&open);
         let choice = one.choice;
         unmet.clone_into(&mut series.unmet);
         let judged: BTreeSet<_> = one.targets.iter().map(Open::key).collect();
@@ -735,7 +852,8 @@ impl State {
             return Ok(());
         }
         series.spent.insert(choice, "tried".to_owned());
-        series.left = open;
+        let is_own = |it: &Open| series.harm.open.iter().any(|one| one.key() == it.key());
+        series.left = open.into_iter().filter(is_own).collect();
         if !regressions.is_empty() {
             series.stage = Stage::Recover;
         } else if !series.left.is_empty() {
@@ -752,7 +870,9 @@ impl State {
 /// Refuse a disposition that leaves out one of its writes, done or outstanding.
 /// What is private in a project is told there by its file alone: one text speaks of
 /// all that is left there. That text may be private though no defect is.
-fn told_all(targets: &[Open], writes: &[Write]) -> Result<(), String> {
+///
+/// `there` was written before, maybe when nobody knew that it is private.
+fn told_all(targets: &[Open], writes: &[Write], there: &[&Write]) -> Result<(), String> {
     let projects: BTreeSet<&str> = targets.iter().map(|it| &*it.project).collect();
     for one in writes {
         let (Ok(text) | Err(text)) = &one.there;
@@ -765,8 +885,15 @@ fn told_all(targets: &[Open], writes: &[Write]) -> Result<(), String> {
         let own = writes.iter().filter(|it| it.project == project);
         let mut means: Vec<Means> = own.map(|it| it.means).collect();
         means.sort();
-        let mut there = targets.iter().filter(|it| it.project == project);
-        let private = there.any(|it| it.finding.private);
+        let mut left = targets.iter().filter(|it| it.project == project);
+        let private = left.any(|it| it.finding.private);
+        if private {
+            let before = |means: Means| {
+                let mut there = there.iter().filter(|it| it.project == project);
+                there.any(|it| it.means == means)
+            };
+            means.retain(|it| *it == Means::Private || !before(*it));
+        }
         if means != [Means::Private] && (private || means != [Means::Issue, Means::Docs]) {
             return Err(format!(
                 "in {project} a harm is told by an issue and a note in the docs or, when it is private, by its file alone, not by {means:?}"
@@ -853,6 +980,8 @@ impl State {
             let waits = |it: &Series| !it.is_settled() && it.may_meet(series);
             match series.stage {
                 Stage::Over => {}
+                // Its change is being reverted for another one.
+                Stage::Choose if series.shares.is_some() => {}
                 Stage::Carry => {
                     if let Some(own) = series.operations.last() {
                         let earlier = |it: &&&Operation| it.number < own.number;
@@ -952,7 +1081,10 @@ impl Account {
         );
         match series.stage {
             Stage::Over => {}
-            Stage::Choose => self.open.push(format!("{of}: its next choice")),
+            Stage::Choose => self.open.push(series.shares.map_or_else(
+                || format!("{of}: its next choice"),
+                |number| format!("{of}: operation {number}, which reverts its change"),
+            )),
             Stage::Recover => self
                 .open
                 .push(format!("{of}: the recovery of its last remedy")),
@@ -998,6 +1130,10 @@ impl Account {
                     unmet: unmet.clone(),
                 });
             }
+        }
+        if series.is_over() && series.operations.is_empty() {
+            let why = series.spent.get(&Choice::Revert);
+            self.settled.extend(why.map(|why| format!("{of}: {why}")));
         }
         if series.is_over()
             && let Some(last) = series.operations.last()

@@ -419,6 +419,144 @@ mod resolution_tests {
         assert_eq!(run.series("l1").options(), []);
     }
 
+    /// The first harm's change is reverted, for a later one of it too, found before that
+    /// choice or while it is carried out.
+    fn shared(before: bool) -> (Run, u16) {
+        let mut run = Run::new(&[harm("H", &["a"])]);
+        if before {
+            run.add(later("L", Some("acme/app#1")));
+        }
+        let number = run.choose("h1", Some(Choice::Revert));
+        if !before {
+            run.add(later("L", Some("acme/app#1")));
+        }
+        assert_eq!(run.series("l1").options(), []);
+        let state = run.state();
+        let [Due::Carry { operation, .. }] = &state.due()[..] else {
+            panic!("only the revert is due");
+        };
+        assert_eq!(operation.targets.len(), 2);
+        let open = state.account().open;
+        assert_eq!(
+            open[1],
+            "l1 (L): operation 1, which reverts its change".to_owned()
+        );
+        (run, number)
+    }
+
+    #[test]
+    fn a_revert_is_for_every_harm_of_its_change() {
+        for before in [true, false] {
+            let (mut run, number) = shared(before);
+            run.add(run.check(number, true, &[]));
+            assert!(run.state().is_over());
+            assert_eq!(told(&run), Vec::<String>::new());
+            let settled = run.state().account().settled;
+            assert!(settled[1].starts_with("l1 (L): its change "));
+
+            // It took only the other one away.
+            let (mut run, number) = shared(before);
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions[1].done = false;
+            }
+            run.add(checked);
+            assert!(run.series("h1").is_over());
+            run.document("l1");
+            assert_eq!(told(&run), ["harm L"]);
+        }
+        // Nobody looked at one that was found when the check had begun.
+        let (mut run, number) = shared(false);
+        let mut checked = run.check(number, true, &[]);
+        if let Event::Checked { conditions, .. } = &mut checked {
+            conditions.truncate(1);
+        }
+        run.add(checked);
+        run.document("l1");
+        assert_eq!(told(&run), ["harm L"]);
+    }
+
+    #[test]
+    fn a_revert_that_is_taken_back_leaves_every_harm_of_its_change() {
+        let (mut run, number) = shared(true);
+        run.add(Event::Unlanded {
+            number,
+            why: "nobody approves it".to_owned(),
+        });
+        run.document("l1");
+        let (mut run, number) = shared(true);
+        run.add(run.check(number, true, &["R"]));
+        // Nothing is told of it before the recovery is over.
+        assert_eq!(run.state().due().len(), 1);
+        let number = run.choose("h1", Some(Choice::Undo));
+        assert_eq!(run.state().due().len(), 1);
+        run.add(run.check(number, true, &[]));
+        run.document("h1");
+        run.document("l1");
+        assert_eq!(told(&run), ["harm H", "harm L"]);
+        // Without a recovery the revert stays, and so what it took away.
+        let (mut run, number) = shared(true);
+        run.add(run.check(number, true, &["R"]));
+        run.add(run.chose("h1", None));
+        assert!(run.series("l1").is_over());
+    }
+
+    #[test]
+    fn a_defect_that_is_private_once_stays_so_everywhere() {
+        let secret = |project: &str| {
+            let mut harm = harm("A", &["a"]);
+            harm.open[0].finding.private = true;
+            project.clone_into(&mut harm.open[0].project);
+            Event::Found { harm, change: None }
+        };
+        // It is back, and is about security now.
+        let mut both = harm("A", &["a"]);
+        both.open.push(open("B"));
+        let mut run = Run::new(&[both]);
+        let number = run.choose("h1", Some(Choice::Repair));
+        let mut checked = run.check(number, true, &[]);
+        if let Event::Checked { conditions, .. } = &mut checked {
+            conditions[1].done = false;
+        }
+        run.add(checked);
+        run.add(secret(APP));
+        let number = run.choose("h1", Some(Choice::Smaller));
+        run.add(run.check(number, false, &[]));
+        let number = run.choose("h1", None);
+        let write = |means| Write {
+            project: APP.to_owned(),
+            means,
+            there: Ok("there".to_owned()),
+        };
+        let told = |all: &[Means]| Event::Documented {
+            number,
+            writes: all.iter().copied().map(write).collect(),
+        };
+        let why = run.refused(told(&[Means::Issue, Means::Docs]));
+        assert!(why.contains("by its file alone"), "{why}");
+        run.add(told(&[Means::Private]));
+        let left = run.state().account().left;
+        assert!(left.iter().all(|it| it.private && it.what.is_none()));
+
+        // It is private in another project, when half of it is told here.
+        let mut run = Run::new(&[harm("A", &["a"])]);
+        let number = run.choose("h1", None);
+        let half = |means: &[Means]| {
+            let mut writes: Vec<Write> = vec![write(Means::Issue)];
+            writes.extend(means.iter().copied().map(write));
+            Event::Documented { number, writes }
+        };
+        let mut first = half(&[Means::Docs]);
+        if let Event::Documented { writes, .. } = &mut first {
+            writes[1].there = Err("later".to_owned());
+        }
+        run.add(first);
+        run.add(secret("acme/web"));
+        assert!(run.refused(half(&[Means::Docs])).contains("private"));
+        run.add(half(&[Means::Private]));
+        assert!(run.state().account().left[0].private);
+    }
+
     #[test]
     fn a_later_harm_has_no_other_change_reverted() {
         let mut run = Run::new(&[]);

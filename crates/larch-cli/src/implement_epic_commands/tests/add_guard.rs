@@ -4,6 +4,7 @@
 //! `--issue` reads nothing. On both fake forges.
 #[cfg(test)]
 mod add_guard_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{AddArgs, steps};
     use larch_core::implement_epic::{
@@ -66,20 +67,21 @@ mod add_guard_tests {
         assert_eq!(
             add(&world, "s2", "issue", Some(&marked)),
             Err(format!(
-                "add refused: step s2 is no chore, and its issue {marked} is marked one: add it as --kind chore"
+                "add: step s2 is no chore, and its issue {marked} is marked one: add it as --kind chore"
             ))
         );
         let unmarked = format!("{}#10", n.app);
         assert_eq!(
             add(&world, "s2", "chore", Some(&unmarked)),
             Err(format!(
-                "add refused: step s2 is a chore, and its issue {unmarked} is not marked one"
+                "add: step s2 is a chore, and its issue {unmarked} is not marked one"
             ))
         );
         let missing = format!("{}#12", n.app);
         let refused = add(&world, "s2", "issue", Some(&missing)).expect_err("unreadable");
+        told_once("add", &refused);
         assert!(
-            refused.starts_with(&format!("add refused: can't read {missing}: ")),
+            refused.starts_with(&format!("add: can't read {missing}: ")),
             "{refused}"
         );
         let private = steps::add(&AddArgs {

@@ -173,7 +173,7 @@ fn refuse_step_options(args: &BriefArgs) -> Result<(), String> {
 pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Verb {
     run.protocol()?;
     if !args.step.is_empty() {
-        return Err("brief --work is refused with --step: give one of them".to_owned());
+        return Err("brief: --work and --step exclude each other: give one of them".to_owned());
     }
     refuse_step_options(args)?;
     let row = question(run, qref)?;

@@ -328,14 +328,14 @@ impl Faults {
         said.join("; ")
     }
 
-    /// The refusal; `handle` says whether the call's handle names a step, and
+    /// The faults and the forms, without the word `refused`; `handle` says whether the call's handle names a step, and
     /// is `None` for a call without one.
     fn lines(&self, verb: &str, handle: Option<bool>) -> Vec<String> {
         let forms = self.forms.iter().map(|form| {
             let form = handle.map_or_else(|| form.clone(), |step| with_handle(form, step));
             format!("form: implement-epic {form}")
         });
-        std::iter::once(format!("refused {verb}: {}", self.said()))
+        std::iter::once(format!("{verb}: {}", self.said()))
             .chain(forms)
             .collect()
     }
@@ -576,12 +576,16 @@ pub fn refusal(error: &clap::Error) -> Option<Vec<String>> {
     if faults.forms.is_empty() {
         faults.forms = vec![made_form(&verb, &command)];
     }
-    Some(faults.lines(&verb, handles::given_step()))
+    let mut lines = faults.lines(&verb, handles::given_step());
+    lines[0].insert_str(0, "refused ");
+    Some(lines)
 }
 
 /// Beside the refusal of a verb itself, or of the call's handle: what the call
-/// lacks or has too much by the verb's own forms.
-pub fn beside() -> Vec<String> {
+/// lacks or has too much by the verb's own forms. `said`: the refusal
+/// has said `refused` on stderr already. A verb that refuses with a result of
+/// its own, on stdout, has not.
+pub fn beside(said: bool) -> Vec<String> {
     let mut words = CALL.with_borrow(Clone::clone);
     let mut handle = handles::given_step();
     // A handle that was refused stands in the call still.
@@ -611,7 +615,11 @@ pub fn beside() -> Vec<String> {
     if faults.forms.is_empty() || !faults.any() {
         return Vec::new();
     }
-    faults.lines(&verb, handle)
+    let mut lines = faults.lines(&verb, handle);
+    if !said {
+        lines[0].insert_str(0, "refused ");
+    }
+    lines
 }
 
 /// Whether `value` may be a sentence of somebody: several words, also where

@@ -151,7 +151,7 @@ impl<'a> Acts<'a> {
                     .harness
                     .run(&["step", "--run", &session.run, "close", step])
                 {
-                    Err(why) if why.starts_with("close refused: parts ") => {
+                    Err(why) if why.starts_with("close: parts ") => {
                         self.done.push(format!("later {step}"));
                     }
                     closed => {

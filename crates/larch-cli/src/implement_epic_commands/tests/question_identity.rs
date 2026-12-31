@@ -4,6 +4,7 @@
 mod question_identity_tests {
     use super::super::limited_run::limited_run_tests::{begin, body, checkpoint, plan};
     use super::super::loop_ledger::loop_ledger_tests::{Loop, value};
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{block_on, lines, names};
     use crate::implement_epic_commands::{
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
@@ -108,7 +109,6 @@ mod question_identity_tests {
             withdrawn: None,
         })
         .map(|outcome| outcome.lines)
-        .map_err(|why| format!("{why:?}"))
     }
 
     fn answer(looped: &Loop, words: &str, grant: Option<&str>) -> Result<Vec<String>, String> {
@@ -993,6 +993,7 @@ mod question_identity_tests {
             assert!(told[0].starts_with("unmatched\tq1\t"), "{told:?}");
             let refused = settle(&second, None).expect_err("no answer of its own");
             assert!(refused.contains("is not recorded"), "{refused}");
+            told_once("waiting-settle", &refused);
             settle(&second, Some(&pr)).expect_err("no lift");
             answer(&looped, "lift", Some("lift")).expect_err("bound to no PR");
             assert_eq!(

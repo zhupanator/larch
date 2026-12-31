@@ -206,6 +206,7 @@ mod review_engine_tests {
             by: party("child-generic"),
             stands_for: None,
             claims: reference(&inventory()),
+            shown: Vec::new(),
             items: vec![Position {
                 item: item_id("1"),
                 claims: first_claim(),
@@ -252,6 +253,8 @@ mod review_engine_tests {
             by: party(by),
             view,
             evidence: evidence(),
+            refutation: None,
+            against: None,
         }
     }
 
@@ -262,6 +265,7 @@ mod review_engine_tests {
                 stand("child-generic", repair_view()),
             ],
             decided_by: "the test shows the loss".to_owned(),
+            refuted_by: Vec::new(),
         }
     }
 
@@ -809,6 +813,7 @@ mod review_engine_tests {
             it.items[0].disagreement = Some(Disagreement {
                 views: vec![stand("owner", View::NoDefect)],
                 decided_by: "x".to_owned(),
+                refuted_by: Vec::new(),
             });
         };
         refused(settlement(), alone, "no disagreement");

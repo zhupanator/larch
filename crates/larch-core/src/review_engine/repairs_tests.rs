@@ -253,6 +253,7 @@ elsewhere: every caller of `read`: none other took a short read
                 place: place(),
                 digest: Digest::of(""),
             },
+            shown: Vec::new(),
             items: vec![Position {
                 item: id.clone(),
                 claims: vec![claim.clone()],

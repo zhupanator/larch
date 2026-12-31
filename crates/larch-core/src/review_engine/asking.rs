@@ -78,13 +78,18 @@ pub fn files(
     files
 }
 
-/// The part of the shared text under `heading`.
-fn section(heading: &str) -> &'static str {
-    let mark = format!("\n## {heading}\n");
-    let Some((_, rest)) = shared_text(DISCUSS).split_once(&mark) else {
-        return "";
-    };
-    rest.split("\n## ").next().unwrap_or(rest).trim()
+/// The part of the shared text under `heading`, the example in it whole.
+fn section(heading: &str) -> Result<String, String> {
+    let lines: Vec<&str> = shared_text(DISCUSS).lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let starts = |at: &usize| lines[*at].starts_with("## ") && !fenced.contains(at);
+    let first = (0..lines.len())
+        .filter(starts)
+        .find(|at| lines[*at][3..].trim() == heading)
+        .ok_or_else(|| format!("skills/shared/review/discuss.md has no section `{heading}`"))?;
+    let end = (first + 1..lines.len()).find(starts);
+    let own = &lines[first + 1..end.unwrap_or(lines.len())];
+    Ok(own.join("\n").trim().to_owned())
 }
 
 /// The sections of the shared text that a request is made of.
@@ -159,23 +164,23 @@ impl Table<'_> {
         };
         let parts = packed(&shown, limit);
         let count = parts.len();
-        Ok((1..)
+        (1..)
             .zip(parts)
             .map(|(part, items)| {
                 let texts: Vec<&str> = (shown.iter())
                     .filter(|(id, ..)| items.contains(id))
                     .map(|(_, _, text)| text.as_str())
                     .collect();
-                let body = body(role, exchange, (part, count), leads, &texts);
-                Request {
+                let body = body(role, exchange, (part, count), leads, &texts)?;
+                Ok(Request {
                     role: role.clone(),
                     exchange,
                     part,
                     items,
                     text: format!("{}\n\n{body}", binding(&body)),
-                }
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// A disputed item with every position on it.
@@ -267,7 +272,15 @@ impl Table<'_> {
                 continue;
             }
             match sections.last_mut() {
-                Some((_, fields)) => fields.line(line, plain),
+                Some((heading, fields)) => {
+                    if !fields.line(line, plain) {
+                        faults.push(format!(
+                            "below {}: {} begins with no label of the form, and a further line of a text is set in by two spaces",
+                            quoted(heading),
+                            quoted(line)
+                        ));
+                    }
+                }
                 None if line.trim().is_empty() => {}
                 None => faults.push(format!("text before the first item: {}", quoted(line))),
             }
@@ -356,6 +369,23 @@ impl Table<'_> {
         }
         .map(|label| fields.needed(label, &what, faults));
         let view = self.view(request, &item, verdict, fields, faults)?;
+        let applies = |label: &str| match label {
+            "failure" | "required" | "case" | "proof" | "changes contract" => {
+                matches!(view, View::Repair { .. }) && fields.all("condition").next().is_none()
+            }
+            "condition" => matches!(view, View::Repair { .. }),
+            "judgment" => fields.all("refuted").next().is_some(),
+            "against" | "changed by" => request.exchange == 2,
+            "split" | "claims" => split,
+            "joined" => names.len() > 1,
+            _ => true,
+        };
+        for (label, _) in fields.0.iter().filter(|(label, _)| !applies(label)) {
+            faults.push(format!(
+                "{what} takes no `{}:` line as it stands",
+                quoted(label)
+            ));
+        }
         let evidence = |label: &str, faults: &mut Vec<String>| {
             let text = fields.one(label, &what, faults)?;
             let read = piece(&text);
@@ -575,6 +605,7 @@ impl Table<'_> {
             by: by.clone(),
             stands_for,
             claims: self.discussion.claims.clone(),
+            shown: self.shown(exchange),
             items,
         }
     }
@@ -604,7 +635,7 @@ fn body(
     (part, count): (u32, usize),
     leads: bool,
     items: &[&str],
-) -> String {
+) -> Result<String, String> {
     let [decide, first, second, regroup, answer] = SECTIONS;
     let mut text = format!("# Positions, exchange {exchange}\n\nYou speak as `{role}`.");
     if count > 1 {
@@ -619,11 +650,11 @@ fn body(
         _ => vec![decide, second],
     };
     for heading in own.into_iter().chain([answer]) {
-        let _ = write!(text, "\n\n{}", section(heading));
+        let _ = write!(text, "\n\n{}", section(heading)?);
     }
     text = text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE);
     let _ = write!(text, "\n\n# The items\n\n{}", items.concat());
-    text
+    Ok(text)
 }
 
 /// An item as nobody has judged it.
@@ -698,7 +729,7 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
 
-const LABELS: [&str; 14] = [
+pub(super) const LABELS: [&str; 14] = [
     "failure",
     "required",
     "case",
@@ -716,16 +747,22 @@ const LABELS: [&str; 14] = [
 ];
 
 impl Fields {
-    fn line(&mut self, line: &str, plain: bool) {
+    /// Take one line, unless it neither has a label nor goes on with a text.
+    fn line(&mut self, line: &str, plain: bool) -> bool {
         if plain
             && let Some((label, rest)) = line.split_once(':')
             && (LABELS.contains(&label) || label.starts_with("same as B"))
         {
             self.0.push((label.to_owned(), rest.trim().to_owned()));
-        } else if let Some((_, last)) = self.0.last_mut() {
-            last.push('\n');
-            last.push_str(line.strip_prefix("  ").unwrap_or(line));
+            return true;
         }
+        let blank = line.trim().is_empty();
+        let Some((_, last)) = self.0.last_mut() else {
+            return blank;
+        };
+        last.push('\n');
+        last.push_str(line.strip_prefix("  ").unwrap_or(line));
+        blank || !plain || line.starts_with("  ")
     }
 
     fn all<'f>(&'f self, label: &'f str) -> impl Iterator<Item = &'f str> {

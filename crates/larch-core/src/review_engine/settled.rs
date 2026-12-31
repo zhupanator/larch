@@ -4,7 +4,7 @@
 //! review all read an item from here.
 
 use super::{
-    position::{Same, View, Wording},
+    position::{Refutation, Same, View, Wording},
     record::{Record, RecordRef},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
@@ -143,6 +143,8 @@ pub struct Disagreement {
     pub views: Vec<Stand>,
     /// What decided the outcome all the same.
     pub decided_by: String,
+    /// The refutations that decided it, from either exchange.
+    pub refuted_by: Vec<Refutation>,
 }
 
 /// One negotiator's side of a disagreement, by its role.
@@ -152,6 +154,10 @@ pub struct Stand {
     pub by: Party,
     pub view: View,
     pub evidence: Vec<Evidence>,
+    /// What it refutes, with its judgment.
+    pub refutation: Option<Refutation>,
+    /// What it holds against the other's refutation.
+    pub against: Option<Evidence>,
 }
 
 impl Item {

@@ -365,6 +365,9 @@ mod review_engine_discussing_tests {
             refused.contains("not the request that was made"),
             "{refused}"
         );
+        let refused = round.next().expect_err("not put right unseen");
+        assert!(refused.contains("not the request that was made"));
+        fs::remove_file(&path).expect("removed");
         round.asks();
         round
             .owner(1, &(repair(1) + &repair(2)))

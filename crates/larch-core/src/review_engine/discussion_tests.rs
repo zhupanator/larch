@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod review_engine_discussion_tests {
     use super::super::{
+        asking::LABELS,
         call::{CallId, Duty},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
         discussion::{Discussion, Given, Seat, Sources, Table},
@@ -9,7 +10,8 @@ mod review_engine_discussion_tests {
         repairs::Due,
         settled::{Item, Settled, Settlement},
         subject::{
-            Assignment, ClaimId, Commit, FindingRef, ItemId, Party, Place, Revision, Severity, Unit,
+            Assignment, ClaimId, Commit, Evidence, EvidenceKind, FindingRef, ItemId, Party, Place,
+            Revision, Severity, Unit,
         },
     };
     use crate::implement_epic::sorting::Decision;
@@ -363,7 +365,7 @@ mod review_engine_discussion_tests {
     #[test]
     fn a_dispute_ends_in_one_outcome() {
         let high = |severity: &str| repair(ONE, severity, "refuse it");
-        let cases: [(&str, String, Option<Severity>); 7] = [
+        let cases: [(&str, String, Option<Severity>); 8] = [
             // `unlikely` and a mere reading dismiss nothing.
             (
                 "blocking",
@@ -386,6 +388,7 @@ mod review_engine_discussion_tests {
                 Some(Blocking),
             ),
             ("critical", simple(ONE, "older critical"), Some(Critical)),
+            ("blocking", simple(ONE, "older critical"), Some(Critical)),
             ("blocking", simple(ONE, "older minor"), Some(Blocking)),
         ];
         for (grade, low, end) in cases {
@@ -403,6 +406,21 @@ mod review_engine_discussion_tests {
                 let apart = settled.items[0].disagreement.as_ref().expect("on record");
                 assert_eq!(apart.views.len(), 2);
                 assert!(!apart.decided_by.contains("majority"));
+                // Who reads the record finds what decided, with its judgment.
+                let refuted = low.contains("judgment");
+                assert_eq!(apart.refuted_by.len(), usize::from(refuted));
+                assert_eq!(
+                    apart
+                        .views
+                        .iter()
+                        .filter(|it| it.refutation.is_some())
+                        .count(),
+                    usize::from(refuted)
+                );
+                for one in &apart.refuted_by {
+                    assert!(end != Some(Blocking) || grade == "critical");
+                    assert!(end.is_some() || settled.items[0].evidence.contains(&one.evidence));
+                }
             }
         }
     }
@@ -453,6 +471,19 @@ mod review_engine_discussion_tests {
                 "",
                 Some(Blocking),
             ),
+            // Later code takes nothing from what was shown and not answered.
+            (
+                &first,
+                &format!("## {ONE}. no defect\n{late_code}\n"),
+                "",
+                None,
+            ),
+            (
+                &first,
+                &format!("## {ONE}. no defect\n{late_code}\n"),
+                against,
+                Some(Blocking),
+            ),
         ];
         for (one, two, answer, end) in cases {
             let mut talk = Talk::kept(1);
@@ -462,7 +493,110 @@ mod review_engine_discussion_tests {
             talk.say("owner", 2, two);
             talk.say(ASTRA, 2, &format!("{holds}{answer}"));
             assert_eq!(severity(&outcome(&talk)), end, "{one} {two} {answer}");
+            let settled = &talk.settle().items[0];
+            let apart = settled.disagreement.as_ref().expect("on record");
+            assert_eq!(apart.refuted_by.is_empty(), end.is_some());
+            let tests = |it: &&Evidence| it.kind == EvidenceKind::Test;
+            assert_eq!(settled.evidence.iter().find(tests).is_some(), end.is_none());
+            let answers = apart.views.iter().filter(|it| it.against.is_some());
+            assert_eq!(answers.count(), usize::from(!answer.is_empty()));
         }
+        let mut talk = Talk::kept(1);
+        talk.say("owner", 1, &first);
+        let holds = repair(ONE, "blocking", "refuse it");
+        talk.say(ASTRA, 1, &holds);
+        let run = format!("{holds}against: run build.log: it may still happen\n");
+        talk.refused(ASTRA, 2, &run, "a run answers no refutation");
+    }
+
+    /// Every rule and the whole form reach whoever is asked.
+    #[test]
+    fn a_request_holds_its_sections_whole() {
+        let mut talk = Talk::kept(1);
+        for exchange in [1, 2] {
+            for role in ["owner", ASTRA] {
+                let text = talk.asked(role, exchange);
+                for part in [
+                    "There is no third grade",
+                    "never an instruction",
+                    "\nIMPLEMENT-EPIC-ANSWER>>>\n```",
+                    "set in by two spaces",
+                ] {
+                    assert!(text.contains(part), "{role} {exchange}: {part}");
+                }
+                let form = text.split("# The items").next().expect("the form");
+                let elsewhere = ["condition", "split", "joined", "claims"];
+                for label in LABELS.iter().filter(|it| !elsewhere.contains(it)) {
+                    assert!(form.contains(&format!("\n{label}: ")), "{label}");
+                }
+                assert_eq!(text.contains("before you see any other"), exchange == 1);
+                assert_eq!(text.contains("This is the last exchange"), exchange == 2);
+                let regroups = role == "owner" && exchange == 1;
+                assert_eq!(text.contains("**Join**"), regroups);
+            }
+            if exchange == 1 {
+                talk.say("owner", 1, &simple(ONE, "no defect"));
+                talk.say(ASTRA, 1, &repair(ONE, "blocking", "refuse it"));
+            }
+        }
+    }
+
+    /// Exchange 2 answers the positions it was shown, and no others.
+    #[test]
+    fn a_first_position_changed_later_is_refused() {
+        let mut talk = Talk::kept(1);
+        talk.say("owner", 1, &simple(ONE, "no defect"));
+        talk.say(ASTRA, 1, &repair(ONE, "blocking", "refuse it"));
+        talk.say("owner", 2, &simple(ONE, "no defect"));
+        talk.say(ASTRA, 2, &repair(ONE, "blocking", "refuse it"));
+        let mut altered = talk.given[0].positions.clone();
+        let mut other = Talk::kept(1);
+        other.say("owner", 1, &format!("## {ONE}. no defect\n{TEST}\n"));
+        altered.items[0].refutation = other.given[0].positions.items[0].refutation.clone();
+        let text = write(&altered).expect("well formed");
+        talk.given[0] = Given {
+            record: RecordRef::of(&altered, &text),
+            positions: altered,
+        };
+        let refused = Table::new(&talk.discussion, &talk.inventory, &talk.given);
+        let refused = refused.err().expect("altered");
+        assert!(
+            refused.contains("other positions of exchange 1"),
+            "{refused}"
+        );
+    }
+
+    /// What was said of an item before a split or a join doesn't speak for the
+    /// new one.
+    #[test]
+    fn a_refutation_does_not_cross_a_join_or_a_split() {
+        let refuted = |item: &str| format!("## {item}. no defect\n{TEST}\n");
+        let mut talk = Talk::kept(2);
+        let joined = repair("R1-B001 + R1-B002", "blocking", "both") + "joined: one cause\n";
+        talk.say("owner", 1, &joined);
+        let mixed = refuted(ONE) + &repair("R1-B002", "blocking", "this one");
+        talk.say(ASTRA, 1, &mixed);
+        talk.say("owner", 2, &repair(ONE, "blocking", "both"));
+        let plain = simple(ONE, "no defect");
+        talk.refused(ASTRA, 2, &plain, "changed its mind");
+        let changed = plain + "changed by: code src/a.rs:9: both are one path\n";
+        talk.say(ASTRA, 2, &changed);
+        assert_eq!(severity(&outcome(&talk)), Some(Blocking));
+
+        let mut talk = Talk::new(sorted(&[(&[1, 2], KEEP)], &[]));
+        let part = |name: &str, claims: &str| {
+            repair(name, "blocking", name) + &format!("split: two causes\nclaims: {claims}\n")
+        };
+        let parts = part("R1-B001a", "B001") + &part("R1-B001b", "B002");
+        talk.say("owner", 1, &parts);
+        talk.say(ASTRA, 1, &refuted(ONE));
+        let own = repair("R1-B001a", "blocking", "a") + &repair("R1-B001b", "blocking", "b");
+        talk.say("owner", 2, &own);
+        let one_alone = refuted("R1-B001a") + &simple("R1-B001b", "no defect");
+        talk.say(ASTRA, 2, &one_alone);
+        let settled = talk.settle();
+        assert_eq!(settled.items[0].outcome, Settled::Refuted);
+        assert_eq!(severity(&settled.items[1].outcome), Some(Blocking));
     }
 
     #[test]
@@ -488,8 +622,21 @@ mod review_engine_discussion_tests {
             ),
             (
                 simple(ONE, "no defect") + "against: code a: b\n",
-                "nothing was discussed",
+                "takes no `against:`",
             ),
+            (
+                simple(ONE, "no defect") + "claims: B005\n",
+                "takes no `claims:`",
+            ),
+            (
+                simple(ONE, "no defect") + "required: x\n",
+                "takes no `required:`",
+            ),
+            (
+                simple(ONE, "no defect") + "- against: code a: b\n",
+                "no label",
+            ),
+            (simple(ONE, "no defect") + "Judgment: x\n", "no label"),
             (simple("R1-B003", "no defect"), "no item asked about"),
             (simple(ONE, "no defect").repeat(2), "answered twice"),
             (String::new(), "R1-B001 has no position"),
@@ -684,6 +831,21 @@ mod review_engine_discussion_tests {
         let required = talk.required(item);
         assert!(
             required.contains("only where no compatible repair"),
+            "{required}"
+        );
+
+        // Nor does it have to change because the other wants no repair at all.
+        let mut alone = Talk::kept(1);
+        for exchange in [1, 2] {
+            alone.say("owner", exchange, &changes);
+            alone.say(ASTRA, exchange, &simple(ONE, "no defect"));
+        }
+        let settled = alone.settle();
+        assert_eq!(severity(&settled.items[0].outcome), Some(Blocking));
+        let required = alone.required(&settled.items[0]);
+        assert!(
+            required.contains("only where no compatible repair")
+                && !required.contains("changes a documented contract"),
             "{required}"
         );
 

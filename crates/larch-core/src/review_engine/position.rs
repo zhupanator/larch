@@ -25,6 +25,8 @@ pub struct Positions {
     pub stands_for: Option<StandsFor>,
     /// The [`super::claims::Inventory`] it answers.
     pub claims: RecordRef,
+    /// The positions of exchange 1 that exchange 2 showed. None in exchange 1.
+    pub shown: Vec<RecordRef>,
     pub items: Vec<Position>,
 }
 
@@ -240,6 +242,11 @@ impl Position {
                 ));
             }
         }
+        if (self.against.as_ref()).is_some_and(|it| it.kind == EvidenceKind::Run) {
+            return Err(format!(
+                "{what}: a run answers no refutation; `against` takes a test, a contract's text or code"
+            ));
+        }
         for one in [&self.against, &self.changed].into_iter().flatten() {
             check_evidence(&what, std::slice::from_ref(one), true)?;
         }
@@ -272,6 +279,13 @@ impl Record for Positions {
         }
         if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the positions answer no inventory of their round".to_owned());
+        }
+        let own = |it: &RecordRef| it.is_of::<Self>(&self.place);
+        if (self.exchange == 1) != self.shown.is_empty() || !self.shown.iter().all(own) {
+            return Err(
+                "positions name those of exchange 1 that they were shown, in exchange 2 alone"
+                    .to_owned(),
+            );
         }
         distinct("an item", self.items.iter().map(|it| &it.item))?;
         self.items.iter().try_for_each(Position::check)

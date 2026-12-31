@@ -8,10 +8,7 @@
 //! where it was.
 
 use super::driving::{Brought, Ended, Work, drive, keep, load, save, text};
-use crate::{
-    implement_epic_commands::round_files::write_durable,
-    run_and_debug_commands::review::held_in_turn,
-};
+use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
@@ -192,8 +189,14 @@ impl<'a> Held<'a> {
         let lead = if owes(lead)? {
             let request = lead_request(&table, lead, exchange)?;
             let name = request_file(exchange);
-            write_durable(self.dir, &name, request.text.as_bytes(), None)?;
-            Some(self.dir.join(name))
+            let file = self.dir.join(&name);
+            // The lead may have read a changed one, so it isn't put right here.
+            if text(&file)?.is_some() {
+                unchanged(&file, &request)?;
+            } else {
+                keep(self.dir, &name, request.text.as_bytes())?;
+            }
+            Some(file)
         } else {
             None
         };
@@ -374,7 +377,7 @@ fn unchanged(file: &Path, request: &Request) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{}: it is not the request that was made",
+            "{}: it is not the request that was made. Remove it, and have the new one read before it is answered",
             file.display()
         ))
     }

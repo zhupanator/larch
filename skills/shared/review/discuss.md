@@ -33,8 +33,9 @@ These items are still disputed. Below each stand all positions of the first exch
 
 - Take over a condition unchanged with `condition: as <role>`, or word one yourself. Where one role has several below an item, write `condition: as <role> on <item>`.
 - When you change your mind, name the evidence that changed it.
-- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. Unanswered, it stands.
+- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. A run is no answer. Unanswered, it stands.
 - When you dismiss a failure or lower a severity that another holds, give your `refuted` evidence again, or better evidence. A new test or a contract's text can still decide. A new reading of the code can't, since nobody can answer it any more.
+- An item that was split or joined is a new one. What you said of the item before doesn't speak for it, so give `refuted` again for each failure it holds, and `changed by` where you wanted more for any of them.
 
 What stays apart is settled by rule: the graver view stands unless evidence refutes it, and the disagreement goes on record.
 
@@ -70,4 +71,4 @@ changed by: test tests/b.rs::two: <second exchange: what changed your mind>
 {{close}}
 ```
 
-Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. A further line of a text is set in by two spaces.
+Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.

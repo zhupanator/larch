@@ -190,26 +190,51 @@ pub(super) struct Joint<'t> {
     pub(super) regrouped: Option<&'t str>,
 }
 
-/// What a view asks for, the graver the greater.
+/// What is to become of a claimed defect, the graver the greater.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Asks {
+enum Scope {
     Nothing,
-    File(Severity),
-    Repair(Severity),
+    File,
+    Repair,
+}
+
+/// What a view asks for. Its scope and its grade are settled apart: who calls a
+/// defect older may still hold the higher grade.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Asks {
+    scope: Scope,
+    /// None where nothing is asked for.
+    grade: Option<Severity>,
 }
 
 impl Asks {
+    const NOTHING: Self = Self {
+        scope: Scope::Nothing,
+        grade: None,
+    };
+
     const fn of(view: &View) -> Self {
-        match view {
-            View::Repair { severity, .. } => Self::Repair(*severity),
+        let (scope, severity) = match view {
+            View::Repair { severity, .. } => (Scope::Repair, *severity),
             View::Older {
                 severity: Some(severity),
-            } => Self::File(*severity),
+            } => (Scope::File, *severity),
             View::Older { severity: None } | View::NotNeeded { .. } | View::NoDefect => {
-                Self::Nothing
+                return Self::NOTHING;
             }
+        };
+        Self {
+            scope,
+            grade: Some(severity),
         }
     }
+}
+
+/// Which of some views stood, why, and the refutations that decided it.
+struct Decided<'a> {
+    asks: Asks,
+    reasons: Vec<String>,
+    refuted_by: Vec<&'a Refutation>,
 }
 
 /// The records of one discussion, checked against each other.
@@ -292,6 +317,15 @@ impl<'a> Table<'a> {
             })
     }
 
+    /// The records that a request of `exchange` shows.
+    pub(super) fn shown(&self, exchange: u8) -> Vec<RecordRef> {
+        let shown = self.given.iter().filter(|_| exchange > 1);
+        shown
+            .filter(|it| it.positions.exchange == 1)
+            .map(|it| it.record.clone())
+            .collect()
+    }
+
     /// Take `positions` beside those already given.
     ///
     /// # Errors
@@ -300,6 +334,11 @@ impl<'a> Table<'a> {
         let role = self.role(positions)?;
         if positions.claims != self.discussion.claims {
             return Err(format!("{role} answers other claims"));
+        }
+        if positions.shown != self.shown(positions.exchange) {
+            return Err(format!(
+                "{role} answered other positions of exchange 1 than those on record"
+            ));
         }
         for one in &positions.items {
             if (self.position(role, positions.exchange, &one.item)).is_some() {
@@ -349,7 +388,8 @@ impl<'a> Table<'a> {
             self.admit_view(one, &joint.of, Some(joint))?;
             let before = self.firsts(role, joint);
             let asks = |it: &Position| (Asks::of(&it.view), changes_contract(self, it));
-            let kept = before.iter().any(|(_, it)| asks(it) == asks(one))
+            // Of a joined item it may have said different things before.
+            let kept = before.iter().all(|(_, it)| asks(it) == asks(one))
                 && (one.same.iter()).all(|own| before.iter().any(|(_, it)| it.same.contains(own)));
             if one.changed.is_none() && !kept {
                 return Err(format!(
@@ -610,7 +650,7 @@ impl<'a> Table<'a> {
                 })
                 .collect();
             let asked: BTreeSet<Asks> = all.iter().flatten().map(|it| Asks::of(&it.view)).collect();
-            let nothing = asked.iter().all(|asks| *asks == Asks::Nothing);
+            let nothing = asked.iter().all(|asks| *asks == Asks::NOTHING);
             asked.len() > 1
                 || (joint.regrouped.is_some() && !nothing)
                 || !alike(all.iter().flatten().map(|it| changes_contract(self, it)))
@@ -679,8 +719,17 @@ impl<'a> Table<'a> {
                 })
             })
             .collect();
-        let (asks, mut reasons) = self.decide(joint, &sides);
-        let backing: Vec<&Side<'a>> = sides.iter().filter(|it| it.asks == asks).collect();
+        let Decided {
+            asks,
+            mut reasons,
+            refuted_by,
+        } = self.decide(joint, &sides);
+        let backing: Vec<&Side<'a>> = (sides.iter())
+            .filter(|it| {
+                it.asks.scope == asks.scope
+                    || it.asks.grade.is_some_and(|own| Some(own) == asks.grade)
+            })
+            .collect();
 
         let mut beside = Vec::new();
         for claim in self.beside(&joint.of) {
@@ -701,8 +750,8 @@ impl<'a> Table<'a> {
                 one_defect: all,
             });
         }
-        let outcome = match asks {
-            Asks::Repair(severity) => {
+        let outcome = match (asks.scope, asks.grade) {
+            (Scope::Repair, Some(severity)) => {
                 let (condition, reason) = self.condition(&sides)?;
                 reasons.extend(reason);
                 Settled::Repair {
@@ -711,13 +760,9 @@ impl<'a> Table<'a> {
                     choice: None,
                 }
             }
-            Asks::File(severity) => Settled::File {
-                severity: Some(severity),
-            },
-            Asks::Nothing if backing.iter().all(|it| it.position.view == View::NoDefect) => {
-                Settled::Refuted
-            }
-            Asks::Nothing => Settled::NotNeeded { severity: None },
+            (Scope::File, severity @ Some(_)) => Settled::File { severity },
+            _ if backing.iter().all(|it| it.position.view == View::NoDefect) => Settled::Refuted,
+            _ => Settled::NotNeeded { severity: None },
         };
         let mut claims = joint.claims.to_vec();
         for group in joint.of.iter().flat_map(|at| &self.kept[*at].beside) {
@@ -733,18 +778,21 @@ impl<'a> Table<'a> {
             .flat_map(|claim| claim.from.clone())
             .collect();
         let mut evidence: Vec<Evidence> = Vec::new();
-        for side in backing {
+        let backed = backing.iter().flat_map(|side| {
             let refuting = side.position.refutation.iter().map(|it| &it.evidence);
-            for one in side.position.evidence.iter().chain(refuting) {
-                if !evidence.contains(one) {
-                    evidence.push(one.clone());
-                }
+            side.position.evidence.iter().chain(refuting)
+        });
+        for one in backed.chain(refuted_by.iter().map(|it| &it.evidence)) {
+            if !evidence.contains(one) {
+                evidence.push(one.clone());
             }
         }
         let views = sides.iter().map(|side| Stand {
             by: side.role.clone(),
             view: side.view(),
             evidence: side.position.evidence.clone(),
+            refutation: side.position.refutation.clone(),
+            against: side.position.against.clone(),
         });
         Ok(Item {
             id: joint.id.clone(),
@@ -757,72 +805,114 @@ impl<'a> Table<'a> {
             disagreement: (!reasons.is_empty()).then(|| Disagreement {
                 views: views.collect(),
                 decided_by: reasons.join("; "),
+                refuted_by: refuted_by.into_iter().cloned().collect(),
             }),
         })
     }
 
-    /// What `sides` settle on, and why where they stayed apart.
-    ///
-    /// The gravest view stands unless evidence refutes it (contracts 8 to 10).
-    /// Its holders saw what was brought in exchange 1, so it falls to that only
-    /// when none of them answered it with evidence of its own. What came last
-    /// they couldn't answer: of that a test or a contract's text decides, and a
-    /// reading of the code does not.
-    fn decide(&self, joint: &Joint<'_>, sides: &[Side<'_>]) -> (Asks, Vec<String>) {
-        let mut levels: Vec<Asks> = sides.iter().map(|side| side.asks).collect();
-        levels.sort_unstable();
-        levels.dedup();
-        let lowest = levels.first().copied().unwrap_or(Asks::Nothing);
-        let mut reasons = Vec::new();
-        while let Some(level) = levels.pop() {
-            if levels.is_empty() {
-                break;
-            }
-            let answered =
-                (sides.iter()).any(|it| it.asks >= level && it.position.against.is_some());
-            let refuting = (sides.iter().filter(|it| it.asks < level)).find_map(|side| {
-                let (refutation, seen) = self.refutation(joint, side)?;
-                let decisive = matches!(
-                    refutation.evidence.kind,
-                    EvidenceKind::Test | EvidenceKind::Contract
-                );
-                let counts = if seen { !answered } else { decisive };
-                counts.then_some((side.role, &refutation.evidence))
-            });
-            let Some((role, evidence)) = refuting else {
-                reasons.push("the graver view stands, since no evidence refutes it".to_owned());
-                return (level, reasons);
-            };
-            reasons.push(format!(
-                "{role}'s evidence refutes the graver view: {} {}",
-                evidence.kind.word(),
-                evidence.reference
-            ));
+    /// What `sides` settle on, and why where they stayed apart: first what is to
+    /// become of the defect, then how grave it is.
+    fn decide(&self, joint: &Joint<'_>, sides: &[Side<'a>]) -> Decided<'a> {
+        let mut decided = Decided {
+            asks: Asks::NOTHING,
+            reasons: Vec::new(),
+            refuted_by: Vec::new(),
+        };
+        let scopes = sides.iter().map(|side| (side.asks.scope, side)).collect();
+        if let Some(scope) = self.stands(joint, scopes, &mut decided) {
+            decided.asks.scope = scope;
         }
-        (lowest, reasons)
+        if decided.asks.scope != Scope::Nothing {
+            let graded = |side: &'_ Side<'a>| side.asks.grade;
+            let grades = (sides.iter())
+                .filter_map(|side| Some((graded(side)?, side)))
+                .collect();
+            decided.asks.grade = self.stands(joint, grades, &mut decided);
+        }
+        decided
     }
 
-    /// The evidence `side` has against a graver view, and whether the others saw
-    /// it before their last word.
-    fn refutation(&self, joint: &Joint<'_>, side: &Side<'a>) -> Option<(&'a Refutation, bool)> {
+    /// The level that stands of those that `sides` hold.
+    ///
+    /// The gravest stands unless evidence refutes it (contracts 8 to 10). Its
+    /// holders saw what was brought in exchange 1, so it falls to that only when
+    /// none of them answered it with evidence of its own. What came last they
+    /// couldn't answer: of that a test or a contract's text decides, and a
+    /// reading of the code does not.
+    fn stands<T: Copy + Ord>(
+        &self,
+        joint: &Joint<'_>,
+        sides: Vec<(T, &Side<'a>)>,
+        decided: &mut Decided<'a>,
+    ) -> Option<T> {
+        let mut levels: Vec<T> = sides.iter().map(|(level, _)| *level).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        while let Some(level) = levels.pop() {
+            if levels.is_empty() {
+                return Some(level);
+            }
+            let answered =
+                (sides.iter()).any(|(own, side)| *own >= level && side.position.against.is_some());
+            let lower = sides.iter().filter(|(own, _)| *own < level);
+            let refuting = lower
+                .flat_map(|(_, side)| {
+                    let all = self.refutations(joint, side).into_iter();
+                    all.map(|(refutation, seen)| (side.role, refutation, seen))
+                })
+                .find(|(_, refutation, seen)| {
+                    let decisive = matches!(
+                        refutation.evidence.kind,
+                        EvidenceKind::Test | EvidenceKind::Contract
+                    );
+                    if *seen { !answered } else { decisive }
+                });
+            let (reason, stop) = refuting.map_or_else(
+                || {
+                    let stands = "the graver view stands, since no evidence refutes it";
+                    (stands.to_owned(), true)
+                },
+                |(role, refutation, _)| {
+                    if !decided.refuted_by.contains(&refutation) {
+                        decided.refuted_by.push(refutation);
+                    }
+                    let reason = format!(
+                        "{role}'s evidence refutes the graver view: {} {}",
+                        refutation.evidence.kind.word(),
+                        refutation.evidence.reference
+                    );
+                    (reason, false)
+                },
+            );
+            if !decided.reasons.contains(&reason) {
+                decided.reasons.push(reason);
+            }
+            if stop {
+                return Some(level);
+            }
+        }
+        None
+    }
+
+    /// The evidence `side` has against a graver view, each with whether the
+    /// others saw it before their last word.
+    ///
+    /// What it said of an item before the lead split or joined that one was said
+    /// of another item, so it counts only as far as it is said again.
+    fn refutations(&self, joint: &Joint<'_>, side: &Side<'a>) -> Vec<(&'a Refutation, bool)> {
         let firsts = self.firsts(side.role, joint);
-        let before = || {
-            firsts
-                .iter()
-                .filter_map(|(_, it)| Some((it, it.refutation.as_ref()?)))
-        };
-        side.position.refutation.as_ref().map_or_else(
-            || {
-                before()
-                    .find(|(it, _)| Asks::of(&it.view) == side.asks)
-                    .map(|(_, refutation)| (refutation, true))
-            },
-            |last| {
-                let named = |it: &Evidence| (it.kind, it.reference.clone());
-                let seen = before().any(|(_, it)| named(&it.evidence) == named(&last.evidence));
-                Some((last, seen))
-            },
-        )
+        let last = side.position.refutation.as_ref().map(|last| {
+            let named = |it: &Evidence| (it.kind, it.reference.clone());
+            let same = |it: &Refutation| named(&it.evidence) == named(&last.evidence);
+            let seen = !firsts.is_empty()
+                && (firsts.iter()).all(|(_, it)| it.refutation.as_ref().is_some_and(same));
+            (last, seen)
+        });
+        let own = joint.regrouped.is_none() || *side.role == self.discussion.lead;
+        let before = (firsts.iter().filter(|_| own))
+            .filter(|(_, it)| Asks::of(&it.view) == side.asks)
+            .filter_map(|(_, it)| Some((it.refutation.as_ref()?, true)));
+        last.into_iter().chain(before).collect()
     }
 
     /// The condition that a repair has to meet: the one they agree on, or a text
@@ -838,10 +928,11 @@ impl<'a> Table<'a> {
                 all.push((side.role, wording, text));
             }
         }
-        if let [(_, only, _)] = all.as_slice() {
+        // Who wants no repair wants no contract changed either.
+        let apart = !alike(sides.iter().map(|it| changes_contract(self, it.position)));
+        if let ([(_, only, _)], false) = (all.as_slice(), apart) {
             return Ok((only.clone(), None));
         }
-        let apart = !alike(all.iter().map(|(_, _, it)| it.contract.is_some()));
         let joined = |texts: Vec<&str>| {
             let mut each: Vec<&str> = Vec::new();
             for text in texts {

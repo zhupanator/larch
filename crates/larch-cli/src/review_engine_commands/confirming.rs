@@ -37,13 +37,13 @@ pub struct Asked<'a> {
     pub call: &'a CallId,
     /// As in [`Work::runs_on`].
     pub runs_on: Result<&'a RunsOn, &'a Out>,
-    pub demands: &'a Demands,
-    /// As in [`Work::holds`].
-    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
-    /// As in [`Work::ledger`].
-    pub ledger: Ledger<'a>,
     /// The launch to count as lost, as in [`Work::lost`].
     pub lost: Option<&'a Launched>,
+    pub demands: &'a Demands,
+    /// As in [`Work::ledger`].
+    pub ledger: Ledger<'a>,
+    /// As in [`Work::holds`].
+    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
 }
 
 /// The demanded checks of the step in `step_dir` at `revisions`, its PRs' heads.

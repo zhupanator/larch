@@ -5,7 +5,7 @@
 
 use super::{
     call::{CallId, Duty},
-    checked::about,
+    checked::{about, before_headings, push},
     conversation::Launch,
     material::{Read, session},
     posted::public,
@@ -83,10 +83,6 @@ impl Record for Confirmed {
     const VERSION: u32 = 1;
     type Id = CallId;
 
-    fn id(&self) -> CallId {
-        self.call.clone()
-    }
-
     fn check(&self) -> Result<(), String> {
         if self.call.duty != Duty::Confirm {
             return Err(format!("{} confirms no checks", self.call));
@@ -100,6 +96,10 @@ impl Record for Confirmed {
             filled(&what, "reason", &opinion.why)?;
         }
         Ok(())
+    }
+
+    fn id(&self) -> CallId {
+        self.call.clone()
     }
 }
 
@@ -248,17 +248,8 @@ impl Demands {
             }
             let Some(heading) = line.strip_prefix("## ") else {
                 match last.and_then(|at: usize| opinions[at].as_mut()) {
-                    Some(opinion) => {
-                        opinion.why.push('\n');
-                        opinion.why.push_str(line);
-                    }
-                    None if line.trim().is_empty() || line.starts_with("read:") => {}
-                    None => {
-                        return Err(Fault::new(format!(
-                            "text before the first heading: {}",
-                            quoted(line)
-                        )));
-                    }
+                    Some(opinion) => push(&mut opinion.why, line),
+                    None => before_headings(line)?,
                 }
                 continue;
             };

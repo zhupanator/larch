@@ -103,17 +103,17 @@ impl<'a> Git<'a> {
         Ok(!differ.is_empty())
     }
 
-    /// How far main is ahead, and which of the crates changed here it has changed since. It
+    /// How far main is ahead of `commit`, and which of its crates main has changed since. It
     /// asks the remote for a short time whether there is more to fetch.
-    pub fn behind(&self) -> Result<Option<String>, String> {
-        let ahead = self.git(&["rev-list", "--count", &format!("HEAD..{MAIN}")])?;
-        let changed = self.git(&["diff", "--name-only", &format!("HEAD...{MAIN}")])?;
+    pub fn behind(&self, commit: &str) -> Result<Option<String>, String> {
+        let ahead = self.git(&["rev-list", "--count", &format!("{commit}..{MAIN}")])?;
+        let changed = self.git(&["diff", "--name-only", &format!("{commit}...{MAIN}")])?;
         let krate = |path: &str| {
             let (name, _) = path.strip_prefix("crates/")?.split_once('/')?;
             Some(name.to_owned())
         };
         let of: BTreeSet<String> = self
-            .changed()?
+            .changed_by(commit)?
             .iter()
             .filter_map(|path| krate(path))
             .collect();
@@ -204,6 +204,13 @@ impl<'a> Git<'a> {
             .chain(new.lines())
             .map(ToOwned::to_owned)
             .collect())
+    }
+
+    /// The files that `commit` changes, whatever the checkout has.
+    pub fn changed_by(&self, commit: &str) -> Result<Vec<String>, String> {
+        let base = self.base(commit)?;
+        let changed = self.git(&["diff", "--name-only", "--no-renames", &base, commit])?;
+        Ok(changed.lines().map(ToOwned::to_owned).collect())
     }
 
     /// Where the Rust files of the packages name one of the files `names`: the
@@ -455,7 +462,7 @@ mod tests {
                 Some((Some(0), text))
             });
             Git::new(&host, Path::new("/clone"))
-                .behind()
+                .behind(&id('2'))
                 .expect("an answer")
         };
         assert_eq!(behind("0", "", '1'), None);

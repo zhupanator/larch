@@ -5,8 +5,9 @@
 //!
 //! - `clone`: the path of the clone. Without it nothing in the folder is touched.
 //! - `tree/`: a small repository of its own, on no branch, with its own `target`.
+//! - `pushed/`: another, for `make push-check`, which builds in the `target/push` of the clone.
 //!
-//! Only who has the turn changes it. What is asked waits in the request: the commit as a
+//! Only who has the turn changes `tree/`. What is asked waits in the request: the commit as a
 //! bundle, since an amend or a rebase can take it from the clone, and the addresses of
 //! `origin`.
 //!
@@ -22,13 +23,17 @@ use std::time::Duration;
 use crate::checks::BUILD;
 use crate::git::Git;
 use crate::host::Host;
-use crate::queue::{Queue, Request, write_whole};
+use crate::push;
+use crate::queue::{Queue, Request, try_lock, write_whole};
 
 /// Beside `requests/`.
 const TREES: &str = "trees";
 const MARK: &str = "clone";
 const TREE: &str = "tree";
+const PUSHED: &str = "pushed";
 const TARGET: &str = "target";
+/// What a repository here takes of its clone.
+const MAIN: &str = "+refs/remotes/origin/main:refs/remotes/origin/main";
 /// Ends the name of a folder that is being removed.
 const GONE: &str = ".gone";
 
@@ -198,12 +203,12 @@ pub fn all(state: &Path) -> Vec<PathBuf> {
 }
 
 /// The folder of `clone`, whether it is there or not.
-fn folder(queue: &Queue, clone: &Path) -> PathBuf {
+fn folder(state: &Path, clone: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     clone.hash(&mut hasher);
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("{name}-{:016x}", hasher.finish());
-    queue.root.join(TREES).join(name)
+    state.join(TREES).join(name)
 }
 
 /// The clone that `folder` belongs to.
@@ -216,13 +221,13 @@ fn clone_of(folder: &Path) -> Option<PathBuf> {
 
 /// Where `clone` validates.
 pub fn tree(queue: &Queue, clone: &Path) -> PathBuf {
-    folder(queue, clone).join(TREE)
+    folder(&queue.root, clone).join(TREE)
 }
 
 /// Have the folder of `clone` with its mark. One that is there without it is somebody's.
 fn have_folder(queue: &Queue, clone: &Path) -> Result<(), String> {
     let _lock = queue.lock()?;
-    let folder = folder(queue, clone);
+    let folder = folder(&queue.root, clone);
     let trees = queue.root.join(TREES);
     for one in [&trees, &folder] {
         match fs::create_dir(one) {
@@ -268,8 +273,8 @@ impl Own<'_> {
         Git::new(self.host, &self.tree).git(&all)
     }
 
-    /// Have the repository, with the `commit` of `request` and the `origin/main` of `clone`.
-    fn fetch(&self, clone: &Path, request: &Request, commit: &str) -> Result<(), String> {
+    /// Have the repository, empty or as it was left.
+    fn begin(&self) -> Result<(), String> {
         let repository = self.tree.join(".git");
         // Each of them would lead git to another repository.
         let leads = ["commondir", "objects/info/alternates"];
@@ -280,19 +285,44 @@ impl Own<'_> {
         // It also mends one whose first `init` was killed.
         self.git(&["init", "--quiet", "--template="])?;
         self.git(&["config", "gc.auto", "0"])?;
+        Ok(())
+    }
+
+    fn take(&self, from: &Path, what: &str) -> Result<(), String> {
+        let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+        self.git(&[&fetch[..], &[&from.display().to_string(), what]].concat())?;
+        Ok(())
+    }
+
+    /// Have the repository, with the `commit` of `request` and the `origin/main` of `clone`.
+    fn fetch(&self, clone: &Path, request: &Request, commit: &str) -> Result<(), String> {
+        self.begin()?;
         let origin = origin_of(request, commit);
         let origin = fs::read_to_string(&origin).map_err(|error| told(&origin, &error))?;
         for (name, address) in ["url", "pushurl"].iter().zip(origin.lines()) {
             self.git(&["config", &format!("remote.origin.{name}"), address])?;
         }
-        let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        let main = "+refs/remotes/origin/main:refs/remotes/origin/main";
-        self.git(&[&fetch[..], &[&clone.display().to_string(), main]].concat())?;
+        self.take(clone, MAIN)?;
         let bundle = bundle_of(request, commit);
         if bundle.exists() {
-            self.git(&[&fetch[..], &[&bundle.display().to_string(), "HEAD"]].concat())?;
+            self.take(&bundle, "HEAD")?;
         }
         Ok(())
+    }
+
+    /// Take away the lock of a git that was killed.
+    fn unlock(&self) -> Result<(), String> {
+        if !is_directory(&self.tree.join(".git")) {
+            return Ok(());
+        }
+        let lock = self.tree.join(".git/index.lock");
+        // One that a killed worker had started can go on for some seconds.
+        for _ in 0..10 {
+            if lock.exists() {
+                self.host.sleep(LOCKED);
+            }
+        }
+        remove(&lock)
     }
 
     /// Bring the files to `commit`, with nothing beside them but `target`.
@@ -309,6 +339,40 @@ impl Own<'_> {
         }
         Ok(())
     }
+}
+
+/// Where `make push-check` looks at what `clone` has pushed.
+pub fn pushed(state: &Path, clone: &Path) -> PathBuf {
+    folder(state, clone).join(PUSHED)
+}
+
+/// Bring that to `commit`, which the clone has. The caller holds the lock of the clone's
+/// push-check, so nobody else works there. Git leaves a file alone that doesn't change, so
+/// the next build is a short one.
+pub fn prepare_pushed(
+    host: &dyn Host,
+    queue: &Queue,
+    clone: &Path,
+    commit: &str,
+) -> Result<PathBuf, String> {
+    have_folder(queue, clone)?;
+    let own = Own {
+        host,
+        tree: pushed(&queue.root, clone),
+    };
+    let bring = || {
+        have_directory(&own.tree)?;
+        own.unlock()?;
+        own.begin()?;
+        own.take(clone, MAIN)?;
+        own.take(clone, commit)?;
+        own.moves(commit)
+    };
+    if bring().is_err() {
+        remove(&own.tree)?;
+        bring()?;
+    }
+    Ok(own.tree)
 }
 
 /// Bring the folder of `clone` to `commit`, which `request` holds. It takes `program`, which
@@ -328,16 +392,7 @@ pub fn prepare(
         tree: tree(queue, clone),
     };
     have_directory(&own.tree)?;
-    // A git that a killed worker had started can go on for some seconds.
-    if is_directory(&own.tree.join(".git")) {
-        let lock = own.tree.join(".git/index.lock");
-        for _ in 0..10 {
-            if lock.exists() {
-                host.sleep(LOCKED);
-            }
-        }
-        remove(&lock)?;
-    }
+    own.unlock()?;
     let fetched = || {
         own.fetch(clone, request, commit)
             .and_then(|()| own.moves(commit))
@@ -401,10 +456,11 @@ fn discard(folder: &Path) -> Result<(), String> {
     remove(folder)
 }
 
-/// Remove the folder of `clone`, unless a validation of the clone is under way or waits.
+/// Remove the folder of `clone`, unless a validation of the clone is under way or waits, or
+/// a push-check runs.
 /// The caller has the turn.
 pub fn remove_of(queue: &Queue, clone: &Path) -> Result<bool, String> {
-    let folder = folder(queue, clone);
+    let folder = folder(&queue.root, clone);
     let mut gone = folder.clone().into_os_string();
     gone.push(GONE);
     let gone = PathBuf::from(gone);
@@ -419,6 +475,13 @@ pub fn remove_of(queue: &Queue, clone: &Path) -> Result<bool, String> {
         }
         if queue.has_live_of(clone)? {
             return Err("a validation of this clone runs or waits".to_owned());
+        }
+        let pushes = clone.join(push::DIRECTORY);
+        let pushes = is_directory(&pushes)
+            .then(|| try_lock(&pushes.join("lock")))
+            .transpose()?;
+        if matches!(pushes, Some(None)) {
+            return Err("a push-check of this clone runs".to_owned());
         }
         fs::rename(&folder, &gone).map_err(|error| told(&folder, &error))?;
     }
@@ -438,7 +501,7 @@ pub fn remove_left(queue: &Queue) -> Vec<String> {
         let Some(clone) = clone_of(&found) else {
             continue;
         };
-        let own = folder(queue, &clone);
+        let own = folder(&queue.root, &clone);
         let removed = if found == own {
             let there = fs::symlink_metadata(&clone);
             if !there.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
@@ -557,6 +620,59 @@ mod tests {
     }
 
     #[test]
+    fn what_was_pushed_is_there_whatever_the_clone_does() {
+        let _alone = starts();
+        let scene = Scene::new();
+        let two = run(&scene.clone, &["rev-parse", "HEAD"]);
+        fs::write(scene.clone.join("a"), "an edit").expect("file");
+        let prepare = |commit: &str| {
+            let tree = prepare_pushed(&HOST, &scene.queue, &scene.clone, commit).expect("a tree");
+            assert_eq!(tree, pushed(&scene.queue.root, &scene.clone));
+            fs::read_to_string(tree.join("a")).expect("a")
+        };
+        assert_eq!(prepare(&two), "2");
+        let tree = pushed(&scene.queue.root, &scene.clone);
+        let written = || fs::metadata(tree.join("a")).and_then(|a| a.modified());
+        let first = written().expect("a time");
+        fs::write(tree.join("left"), "").expect("file");
+        run(
+            &scene.clone,
+            &[
+                "commit",
+                "--quiet",
+                "--amend",
+                "--all",
+                "--message",
+                "Three",
+            ],
+        );
+        assert_eq!(
+            prepare(&two),
+            "2",
+            "an amend takes it from the branch alone"
+        );
+        assert_eq!(
+            written().expect("a time"),
+            first,
+            "Cargo builds little again"
+        );
+        assert!(!tree.join("left").exists());
+        fs::write(tree.join(".git/HEAD"), "broken").expect("file");
+        assert_eq!(
+            prepare(&run(&scene.clone, &["rev-parse", "HEAD"])),
+            "an edit"
+        );
+
+        let marks = scene.clone.join(push::DIRECTORY);
+        fs::create_dir_all(&marks).expect("directory");
+        let runs = try_lock(&marks.join("lock")).expect("a lock");
+        assert!(remove_of(&scene.queue, &scene.clone).is_err() && tree.exists());
+        drop(runs);
+        assert_eq!(remove_of(&scene.queue, &scene.clone), Ok(true));
+        assert!(!tree.exists());
+    }
+
+    #[test]
     fn no_secret_of_an_address_is_taken_over() {
         for (address, taken) in [
             ("https://github.com/o/r.git", "https://github.com/o/r.git"),
@@ -668,7 +784,7 @@ mod tests {
         let _alone = starts();
         let scene = Scene::new();
         let (queue, clone) = (&scene.queue, &scene.clone);
-        let folder = folder(queue, clone);
+        let folder = folder(&queue.root, clone);
         let trees = queue.root.join(TREES);
         fs::create_dir_all(folder.join("somebody's")).expect("directory");
         let asked = scene.ask();

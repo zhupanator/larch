@@ -2084,7 +2084,10 @@ pub const fn entry_expired_at(entry: &RegistryEntry, now_epoch: i64) -> bool {
     now_epoch.saturating_sub(entry.heartbeat_epoch) > BGJOB_HEARTBEAT_STALE_AFTER_S
 }
 
-/// Return whether a live, heartbeat-fresh registry entry belongs to a run and clone.
+/// Return whether a heartbeat-fresh registry entry whose job isn't proven gone
+/// belongs to a run and clone.
+///
+/// A probe that failed or timed out proves nothing, so the job then counts as live.
 #[must_use]
 pub fn has_live_entry(host: &dyn ProcessIdentityHost, repo_root: &Path, run_id: &str) -> bool {
     let Ok(root) = registry_root() else {
@@ -2116,7 +2119,7 @@ pub fn has_live_entry_at(
             entry.run_id == run_id
                 && !entry_expired(&entry)
                 && fs::canonicalize(&entry.clone_path).is_ok_and(|clone| clone == repo_root)
-                && (child_liveness(host, &entry).live || daemon_liveness(host, &entry).live)
+                && !job_is_gone(host, &entry)
         })
 }
 
@@ -3791,32 +3794,42 @@ mod tests {
     }
 
     #[test]
-    fn a_job_is_live_only_for_its_run_with_a_fresh_heartbeat_and_a_proven_process() {
+    fn a_job_is_live_for_its_run_with_a_fresh_heartbeat_until_it_is_proven_gone() {
         let sandbox = tempfile::tempdir().expect("tempdir");
         let registry = sandbox.path().join("registry");
         let mut job = entry(sandbox.path(), None);
         job.daemon = live_identity(11);
         job.child = live_identity(12);
         job.heartbeat_epoch = epoch_now();
-        let is_live = |job: &RegistryEntry, run_id: &str, live: bool| {
+        let probed = |job: &RegistryEntry, run_id: &str, live: bool, probe_error_pid| {
             write_entry_at(job, Some(&registry)).expect("row");
             let host = LivenessHost {
                 live,
                 current_pid: 0,
-                probe_error_pid: None,
+                probe_error_pid,
             };
             has_live_entry_at(&host, &env::current_dir().expect("cwd"), run_id, &registry)
         };
+        let is_live = |job: &RegistryEntry, run_id: &str, live| probed(job, run_id, live, None);
         assert!(is_live(&job, "run-1", true));
         assert!(!is_live(&job, "another-run", true));
         assert!(!is_live(&job, "run-1", false));
         let mut old = job.clone();
         old.heartbeat_epoch -= super::BGJOB_HEARTBEAT_STALE_AFTER_S + 60;
         assert!(!is_live(&old, "run-1", true));
-        // A row from before birth identities proves no process to be its own.
+        // The child has ended, and one failed probe tells nothing of the daemon.
+        let mut ended = job.clone();
+        ended.child.birth_identity = Some(ProcessBirthIdentity::Darwin {
+            seconds: 0,
+            microseconds: 0,
+        });
+        assert!(probed(&ended, "run-1", true, Some(11)));
+        // A row from before birth identities can't prove its process gone while
+        // another may have its PID.
         job.daemon.birth_identity = None;
         job.child.birth_identity = None;
-        assert!(!is_live(&job, "run-1", true));
+        assert!(is_live(&job, "run-1", true));
+        assert!(!is_live(&job, "run-1", false));
     }
 
     #[test]

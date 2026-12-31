@@ -1464,7 +1464,7 @@ fn left_report(lines: &[&str]) -> LiftReport {
         },
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         left_lifted: true,
-        left_at: Some(Ok(PR.to_owned())),
+        left_at: Some(Ok((42, PR.to_owned()))),
         merge_failure: None,
         again: false,
     }
@@ -1537,6 +1537,38 @@ fn the_issue_of_a_lift_left_behind_is_filed_in_the_project_that_moved() {
             let why = unfiled.expect("a reason");
             assert!(why.starts_with("the MR's project isn't known: project 42 on "), "{why}");
         }
+    }
+}
+
+/// Its project moves right before the filing, and another one gets its path:
+/// that one gets no issue, after a landing and after a recovery (#10378).
+#[test]
+fn a_project_that_takes_the_path_before_the_filing_gets_no_issue() {
+    for recovered in [false, true] {
+        let world = world();
+        let report = if recovered {
+            world.left_lifted();
+            world.forge.state().failing.insert("write_approval".to_owned());
+            let recovery = world.recover();
+            let Recovery::Left { report, .. } = recovery else {
+                panic!("{recovery:?}");
+            };
+            report
+        } else {
+            world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+            world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+            world.lift()
+        };
+        let forge = Arc::clone(&world.forge);
+        world.before("file_left_behind", move || {
+            move_and_reuse(&forge, "g/p", "g/new");
+            forge.add_project("g/new");
+        });
+        let (line, unfiled) =
+            block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+        assert!(filed(&world, SETTING_TITLE).is_empty(), "the other project");
+        assert!(line.contains("; issue https://forge.test/g/new#"), "{line}");
+        assert_eq!((world.forge.state().issues.len(), unfiled), (1, None));
     }
 }
 

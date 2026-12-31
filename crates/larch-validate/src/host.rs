@@ -179,8 +179,7 @@ fn foreign(name: &str) -> bool {
 
 /// The credentials that validation needs, each of them for `gh`, and for `git`
 /// where `gh` is its credential helper: they read pull requests, fetch, and push
-/// a receipt. `gh auth login` needs neither variable, but GitHub's own runners
-/// sign in by one.
+/// a receipt. `gh auth login` needs neither variable, and `make` hands on none.
 const SIGN_IN: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
 /// Keep the caller's credentials from a program, but for `SIGN_IN` if it signs

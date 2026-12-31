@@ -374,11 +374,49 @@ fn write_findings(dir: &Path, round: u32, short: &str) -> Result<&'static str, S
     Ok("wrote")
 }
 
-/// The round of the red run of `subject` at `head`, where one has it.
+/// The PRs' heads whose CI a rerun turned green, each with the last red round before.
+const PASSED: &str = "passed-ci";
+
+/// Keep that the CI of `subject` is green at `head`: what failed there before is no
+/// fault to repair any more.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn keep_passed(dir: &Path, subject: &str, head: &str) -> Result<(), String> {
+    let before = earlier(dir, u32::MAX, subject, head)?;
+    let last = (before.iter()).rfind(|red| red.is_of(subject, head).is_ok());
+    let Some(last) = last else {
+        return Ok(());
+    };
+    let line = format!("{} {subject} {head}\n", last.round);
+    let kept = read_optional(&dir.join(PASSED))?.unwrap_or_default();
+    if kept.contains(&line) {
+        return Ok(());
+    }
+    write_atomic(&dir.join(PASSED), &(kept + &line))
+}
+
+/// Whether the CI of `red`'s head was green after it.
 ///
 /// # Errors
 /// Names a record that can't be read.
-pub(super) fn round_of(dir: &Path, subject: &str, head: &str) -> Result<Option<u32>, String> {
+pub(super) fn has_passed(dir: &Path, red: &RedRound) -> Result<bool, String> {
+    let had = read_optional(&dir.join(PASSED))?.unwrap_or_default();
+    let of = format!(" {} {}", red.subject, red.head);
+    let mut rounds = had.lines().filter_map(|line| line.strip_suffix(&of));
+    Ok(rounds.any(|round| round.parse().is_ok_and(|last: u32| red.round <= last)))
+}
+
+/// The round of the red run of `subject` at `head` with the jobs `failed`, each its id
+/// and its page, where one has it.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn round_of(
+    dir: &Path,
+    (subject, head): (&str, &str),
+    failed: &[(String, String)],
+) -> Result<Option<u32>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for name in names {
         let round = name.strip_prefix("red-");
@@ -387,6 +425,7 @@ pub(super) fn round_of(dir: &Path, subject: &str, head: &str) -> Result<Option<u
             && let Some(red) = read(dir, round)?
             && red.subject == subject
             && red.head == head
+            && (red.end == End::Open || red.has(failed))
         {
             return Ok(Some(round));
         }

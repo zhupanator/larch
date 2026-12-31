@@ -746,6 +746,17 @@ impl RedRound {
         ))
     }
 
+    /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
+    /// the same head has jobs of its own.
+    #[must_use]
+    pub fn has(&self, failed: &[(String, String)]) -> bool {
+        let others = self.repeats.iter().chain(&self.unchecked);
+        let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
+        failed.iter().all(|(id, url)| {
+            self.logged().any(|job| job.id == *id) || pages.contains(&clean(url).as_str())
+        })
+    }
+
     /// The faults by what one repair may end, the largest group first, behind the
     /// logs that can't be read. Every failed job is in one of them, or in
     /// `repeats`.

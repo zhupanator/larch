@@ -797,9 +797,9 @@ impl Operation<'_> {
         let (changes, _) = with_forge(&self.run.epic(), async |forge, _| {
             reviewing::current(forge, &made.prs).await
         })?;
-        let had = made.heads.iter().zip(&made.targets);
-        let mut each = changes.iter().zip(had);
-        Ok(each.find_map(|(change, (head, target))| {
+        let mut each = made.open();
+        Ok(each.find_map(|(pr, head, target)| {
+            let change = changes.iter().find(|it| it.reference == *pr)?;
             let now =
                 change.state == ChangeState::Open && change.head == *head && change.base == *target;
             (!now).then(|| {

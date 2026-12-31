@@ -9,10 +9,10 @@ use super::{
     Ending, Halt, Operation, SLOW_FILE, again, asked, ci_words, keep_transfer, to_the_end,
 };
 use crate::implement_epic_commands::{
-    ReviewFirstArgs, Run,
+    CiWaitArgs, ReviewFirstArgs, Run,
     binding::{Pace, blocking, with_blocking_forge, with_forge},
     cleaning::clones_of,
-    evidence_gate::{conflicts, keep_conflict},
+    evidence_gate::{conflicts, failures, keep_conflict},
     landing::{CiResult, CiStop, ci_waited},
     named_step, one_owner, read_optional_file,
     recovering::loop_of,
@@ -31,7 +31,7 @@ use larch_adapters::GixRepository;
 use larch_core::implement_epic::{
     advance::Transfer,
     brief::{Phase, RoundWork},
-    ci::{CheckState, CiVerdict},
+    ci::{Check, CheckState, CiVerdict},
     conflict_round::{Record, conflict_findings},
     forge::{ChangeState, Gate, RunForge},
     handback::{Verdict, v2::parse_owner_v2},
@@ -80,12 +80,44 @@ fn review_args(run: &Run, step: &str, prs: &[String]) -> ReviewFirstArgs {
     }
 }
 
-/// The round of the red run of `pr` at `head`, the one it has or a new one.
-fn red_round_of(run: &Run, step: &str, pr: &str, head: &str) -> Result<u32, String> {
-    if let Some(round) = red_round::round_of(&run.step_dir(step)?, pr, head)? {
+/// The round of the red run of `pr` at `head` with the jobs `failed`, the one it has or
+/// a new one.
+fn red_round_of(
+    run: &Run,
+    step: &str,
+    subject: (&str, &str),
+    failed: &[(String, String)],
+) -> Result<u32, String> {
+    if let Some(round) = red_round::round_of(&run.step_dir(step)?, subject, failed)? {
         return Ok(round);
     }
     round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
+}
+
+/// The id and the page of each job that a wait's `lines` call failed.
+fn failed_in(lines: &[String]) -> Vec<(String, String)> {
+    let failed = lines.iter().filter_map(|line| line.strip_prefix("failed "));
+    let parts = failed.filter_map(|line| Some((line.split_once(' ')?.0, line.rsplit_once(' ')?.1)));
+    parts
+        .map(|(id, url)| (id.to_owned(), url.to_owned()))
+        .collect()
+}
+
+/// Keep the jobs that CI showed to be slow for the review's next check. No search
+/// starts again for them.
+fn keep_slow(dir: &Path, lines: &[String]) -> Result<(), String> {
+    let file = dir.join(SLOW_FILE);
+    let mut text = read_optional_file(&file)?;
+    let had = text.len();
+    for line in lines.iter().filter(|line| line.starts_with("slow ")) {
+        if !text.lines().any(|known| known == line) {
+            text = format!("{text}{line}\n");
+        }
+    }
+    if text.len() == had {
+        return Ok(());
+    }
+    write_atomic(&file, &text)
 }
 
 /// The wait for the CI of one PR, and how it ended.
@@ -117,8 +149,11 @@ struct Known {
     outside: Option<Ending>,
     /// What CI showed, for an owner that the review asks nothing.
     owed: Vec<(Cause, u32, String)>,
-    /// Whether the review asks the owner. Its request has what CI showed.
-    asks: bool,
+    /// The PRs that a red or a conflict keeps from landing.
+    unmet: Vec<String>,
+    /// Whether the owner has what CI showed: by the review's request, or by an answer
+    /// that left it.
+    told: bool,
 }
 
 impl Operation<'_> {
@@ -138,13 +173,23 @@ impl Operation<'_> {
         let made = self.kept.transfer.clone();
         let heard: RefCell<Vec<Heard>> = RefCell::default();
         let mut known = Known::default();
+        let heads: Vec<&str> = made.open().map(|(_, head, _)| head.as_str()).collect();
+        let failed = failures(self.dir, &heads)?;
         let halt = with_blocking_forge(&run.epic(), async |forge, pace| {
             let mut ci = pin!(async {
-                for (pr, head) in made.prs.iter().zip(&made.heads) {
+                for (pr, head, _) in made.open() {
                     let end = ended(run, &made.step, (pr, head), (forge, pace)).await;
                     heard.borrow_mut().push((pr.clone(), head.clone(), end));
                 }
             });
+            // What failed at these heads before may have passed since, in a rerun.
+            if !failed.is_empty() {
+                tokio::select! {
+                    biased;
+                    () = &mut ci => known.ci_ended = true,
+                    () = pace.sleep(LOOK_SECONDS) => {}
+                }
+            }
             loop {
                 // What CI shows comes first, so that the review asks for it too.
                 for one in heard.take() {
@@ -167,7 +212,7 @@ impl Operation<'_> {
                 }
             }
         })?;
-        if matches!(halt, Halt::Ends(_)) && !known.asks {
+        if matches!(halt, Halt::Ends(_)) && !known.told {
             for (cause, round, head) in known.owed {
                 self.owe(cause, round, &head)?;
             }
@@ -181,20 +226,24 @@ impl Operation<'_> {
             Ok(result) => result,
             Err(stop) => return Ok(Some(Halt::Ends(again(&stop.why)))),
         };
-        self.slow(&result.lines)?;
+        keep_slow(self.dir, &result.lines)?;
         match result.verdict {
-            CiVerdict::Green | CiVerdict::None => {}
+            CiVerdict::Green => red_round::keep_passed(self.dir, &pr, &head)?,
+            CiVerdict::None => {}
             CiVerdict::Manual => {
                 let why = again(&result.lines.join(" "));
                 known.outside.get_or_insert(why);
             }
             CiVerdict::Conflict => match self.conflicts(&pr, &head)? {
-                Ok(round) => known.owed.push((Cause::Conflict, round, head)),
+                Ok(round) => {
+                    known.unmet.push(format!("conflict {pr} at {head}"));
+                    known.owed.push((Cause::Conflict, round, head));
+                }
                 Err(why) => return Ok(Some(Halt::Ends(again(&why)))),
             },
             CiVerdict::Red => {
                 let step = self.kept.transfer.step.clone();
-                let round = red_round_of(self.run, &step, &pr, &head)?;
+                let round = red_round_of(self.run, &step, (&pr, &head), &failed_in(&result.lines))?;
                 let dir = self.dir;
                 let red = Red::waited(&pr, &head, result.waited_out);
                 let outcome = with_forge(&self.run.epic(), async |forge, pace| {
@@ -207,6 +256,9 @@ impl Operation<'_> {
                         known.outside.get_or_insert(why);
                     }
                     (0, None) => {
+                        known
+                            .unmet
+                            .push(format!("red-ci {pr} at {head}, round {round}"));
                         known.owed.push((Cause::Red, round, head));
                         let posted = self.post(round, &format!("findings-{round}.md"));
                         if posted != Ending::More(format!("round {round} fix")) {
@@ -223,23 +275,6 @@ impl Operation<'_> {
         Ok(None)
     }
 
-    /// Keep the jobs that CI showed to be slow for the review's next check. No search
-    /// starts again for them.
-    fn slow(&self, lines: &[String]) -> Result<(), String> {
-        let file = self.dir.join(SLOW_FILE);
-        let mut text = read_optional_file(&file)?;
-        let had = text.len();
-        for line in lines.iter().filter(|line| line.starts_with("slow ")) {
-            if !text.lines().any(|known| known == line) {
-                text = format!("{text}{line}\n");
-            }
-        }
-        if text.len() == had {
-            return Ok(());
-        }
-        write_atomic(&file, &text)
-    }
-
     /// Keep a conflict of `pr` at `head` with its findings, or say why it is another
     /// one by now.
     fn conflicts(&self, pr: &str, head: &str) -> Result<Result<u32, String>, String> {
@@ -252,8 +287,9 @@ impl Operation<'_> {
             read.map_err(|error| format!("cannot read {pr}: {error}"))
         })?;
         let made = &self.kept.transfer;
-        let mut targets = made.prs.iter().zip(&made.targets);
-        let same = targets.any(|(own, target)| own == pr && *target == change.base);
+        let same = made
+            .open()
+            .any(|(own, _, target)| own == pr && *target == change.base);
         if change.state != ChangeState::Open || change.head != head || !same {
             return Ok(Err(format!(
                 "{pr} is no longer open at {head} on its target, as its owner left it"
@@ -288,7 +324,11 @@ impl Operation<'_> {
         let made = &self.kept.transfer;
         let mut args = review_args(self.run, &made.step, &made.prs);
         if !child_panel::is_begun(self.run, &made.step)? {
-            args.clone = clones_at(self.run, &made.step, &made.heads);
+            args.clone = clones_at(
+                self.run,
+                &made.step,
+                &made.open().map(|it| it.1).collect::<Vec<_>>(),
+            );
             // An owner has to start it, and gets what CI shows with that.
             if args.clone.is_empty() && !known.ci_ended {
                 return Ok(None);
@@ -310,7 +350,7 @@ impl Operation<'_> {
             };
             let due = Due::new(cause, vec![request.evidence.display().to_string()]);
             one_owner::owe(self.dir, &due)?;
-            known.asks = true;
+            known.told = true;
             let next = Phase::Round(request.round.into(), work);
             return Ok(Some(Halt::Ends(Ending::More(format!(
                 "{next}: {}",
@@ -324,6 +364,14 @@ impl Operation<'_> {
             known.agreed = true;
             if !known.ci_ended {
                 return Ok(None);
+            }
+            if !known.unmet.is_empty() {
+                // The owner left it, so its repair isn't asked for again.
+                known.told = true;
+                let why = known.unmet.join("; ");
+                return Ok(Some(Halt::Ends(Ending::Escalate(format!(
+                    "stuck {why}: the review has ended, and the owner's answer leaves this"
+                )))));
             }
             let first = remainders::place(self.run, &made.step, 1);
             let keys = Child::load(self.dir, &first)?.hand_back();
@@ -339,7 +387,7 @@ impl Operation<'_> {
 
 /// The clone of `step` at each of `heads`, where one is there. A first review that
 /// its owner didn't start is of these.
-fn clones_at(run: &Run, step: &str, heads: &[String]) -> Vec<PathBuf> {
+fn clones_at(run: &Run, step: &str, heads: &[&String]) -> Vec<PathBuf> {
     let (clones, _) = clones_of(run, step);
     let at = |clone: &PathBuf| {
         let git = GixRepository::open(clone).ok()?;
@@ -350,7 +398,7 @@ fn clones_at(run: &Run, step: &str, heads: &[String]) -> Vec<PathBuf> {
         .filter_map(|clone| Some((at(&clone)?, clone)))
         .collect();
     let of = |head: &String| clones.iter().find(|(at, _)| at == head);
-    let found = heads.iter().filter_map(of);
+    let found = heads.iter().copied().filter_map(of);
     found.map(|(_, clone)| clone.clone()).collect()
 }
 
@@ -369,6 +417,12 @@ fn held_up(looked: &Looked, stand: &Stand) -> Ending {
             let calls = lines.iter().filter(|line| line.starts_with("uncertain "));
             let calls: Vec<&str> = calls.map(String::as_str).collect();
             again(&calls.join("; "))
+        }
+        // What a job came to stands above the line that says to call again.
+        _ if last.starts_with("again: ") => {
+            let told = lines[..lines.len() - 1].iter();
+            let told = told.filter(|line| !line.starts_with("BGJOB_"));
+            again(&told.map(String::as_str).collect::<Vec<_>>().join("; "))
         }
         _ => asked(last).unwrap_or_else(|| again(last)),
     }
@@ -392,8 +446,26 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     let (changes, _) = with_forge(&run.epic(), async |forge, _| {
         reviewing::current(forge, prs).await
     })?;
-    let mut all = Vec::new();
+    let table = run.table()?;
+    let row = named_step(&table, step)?;
+    let (mut all, mut merged) = (Vec::new(), Vec::new());
     for (change, head) in changes.iter().zip(heads) {
+        if change.state == ChangeState::Merged {
+            let had = row.mr.iter().position(|pr| *pr == change.reference);
+            if had.and_then(|at| row.head.get(at)) != Some(&change.head) {
+                return Err(format!(
+                    "{} was merged at {}, which is not the head that the state has: hand back `escalate`",
+                    change.reference, change.head
+                ));
+            }
+            merged.push(change.reference.clone());
+            all.push((
+                change.reference.clone(),
+                change.head.clone(),
+                change.base.clone(),
+            ));
+            continue;
+        }
         if change.state != ChangeState::Open || change.head != *head {
             return Err(format!(
                 "{} is not open at {head}: push first, and name the pushed head in your hand-back",
@@ -402,11 +474,13 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
         }
         all.push((change.reference.clone(), head.clone(), change.base.clone()));
     }
-    let table = run.table()?;
-    let row = named_step(&table, step)?;
     let (owner, _) = newest_owner(dir, step)?;
     let name = run.dir.file_name().unwrap_or_default().to_string_lossy();
-    let made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
+    if merged.len() == all.len() {
+        return Ok(());
+    }
+    let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
+    made.merged = merged;
     keep_transfer(dir, &made)
 }
 
@@ -471,21 +545,65 @@ fn ci_now(
             Err(failure) => Err(failure.to_string()),
         }
     })?;
-    let runs = |state: &CheckState| !matches!(state, CheckState::Done(_));
-    let running = checks.iter().filter(|it| runs(&it.state)).count();
-    let failed: Vec<String> = (checks.iter().filter(|it| it.failed()))
-        .map(larch_core::implement_epic::ci::Check::label)
-        .collect();
+    let running = checks.iter().filter(|it| it.running()).count();
+    let failed: Vec<&Check> = checks.iter().filter(|it| it.failed()).collect();
     if failed.is_empty() {
-        return Ok((running > 0).then(|| format!("ci {pr} {head}: {running} still to end")));
+        if running > 0 {
+            return Ok(Some(format!("ci {pr} {head}: {running} still to end")));
+        }
+        let done = |it: &&Check| matches!(it.state, CheckState::Done(_));
+        let wait: Vec<String> = (checks.iter().filter(|it| !done(it)))
+            .map(Check::label)
+            .collect();
+        if !wait.is_empty() {
+            return Ok(Some(format!(
+                "ci {pr} {head}: {} waits for an approval, or has not come",
+                wait.join(", ")
+            )));
+        }
+        if !checks.is_empty() {
+            // What was slow is for the check of the push that comes now.
+            let words = ci_words(run, step, (pr, head));
+            let ended = with_forge(&run.epic(), async |forge, pace| {
+                ci_waited(
+                    run,
+                    &CiWaitArgs {
+                        step: None,
+                        ..words
+                    },
+                    forge,
+                    pace,
+                )
+                .await
+            })?;
+            if let Ok(result) = ended {
+                keep_slow(dir, &result.lines)?;
+            }
+        }
+        return Ok(None);
     }
-    let failed = failed.join(", ");
+    let infra = failed.iter().all(|it| it.infra.is_some());
+    let jobs: Vec<_> = failed
+        .iter()
+        .map(|it| (it.job.clone(), it.url.clone()))
+        .collect();
+    let failed = failed
+        .iter()
+        .map(|it| it.label())
+        .collect::<Vec<_>>()
+        .join(", ");
     if running > 0 {
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"
         )));
     }
-    let round = red_round_of(run, step, pr, head)?;
+    if infra {
+        // `advance` has them run again, and only what they show then counts.
+        return Ok(Some(format!(
+            "ci {pr} {head}: {failed} failed for the infrastructure, which is no repair of yours"
+        )));
+    }
+    let round = red_round_of(run, step, (pr, head), &jobs)?;
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
     })?;

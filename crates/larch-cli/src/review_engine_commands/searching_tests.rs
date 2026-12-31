@@ -9,7 +9,7 @@ mod review_engine_searching_tests {
     use crate::implement_epic_commands::review_cli::ReviewClone;
     use larch_core::review_engine::{
         call::{CallId, Duty},
-        conversation::{Launch, Ran, RunsOn, Spent},
+        conversation::{Launch, Launched, Ran, RunsOn, Spent},
         evidence::Findings,
         panel::{Level, Panel, Reviewer},
         searching::{Material, collect},
@@ -91,6 +91,16 @@ mod review_engine_searching_tests {
 
     /// Have the finders of `unit` search in `round`.
     fn searched(root: &Path, unit: &Unit, round: u8, says: &Says<'_>) -> Searched {
+        counted(root, (unit, round), &[], says).expect("searched")
+    }
+
+    /// The same, with the launches `lost` counted.
+    fn counted(
+        root: &Path,
+        (unit, round): (&Unit, u8),
+        lost: &[Launched],
+        says: &Says<'_>,
+    ) -> Result<Searched, String> {
         let panel = Panel::shipped().expect("panel");
         let level = if matches!(unit, Unit::Child { .. }) {
             Level::Child
@@ -123,14 +133,14 @@ mod review_engine_searching_tests {
             panel: &panel,
             runs_on: &runs_on,
             takes_part: &[],
-            lost: &[],
+            lost,
         };
         let launch = |call: &CallId, _: &Launch, stage: &Path| {
             assert!(stage.join("issue.md").is_file() && stage.join("rules/AGENTS.md").is_file());
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             Ok(says(call, &brief))
         };
-        search(&asked, &launch).expect("searched")
+        search(&asked, &launch)
     }
 
     fn answers(searched: Searched) -> (Vec<Findings>, usize) {
@@ -238,6 +248,32 @@ mod review_engine_searching_tests {
         assert_eq!((found.len(), gaps), (1, 1));
         assert_eq!(found[0].call.reviewer, party("child-generic-substitute"));
         assert_eq!(calls.lock().expect("calls").len(), 5);
+    }
+
+    /// A launch of the stand-in that left no reply is counted too, and then the
+    /// round has no search of that role.
+    #[test]
+    fn a_lost_launch_of_a_stand_in_is_counted() {
+        let folder = RunFolder::new();
+        let root = folder.path();
+        let unit = child();
+        let round = (&unit, 1);
+        let says = |call: &CallId, _: &str| {
+            assert!(call.stands_for.is_none(), "killed");
+            if call.reviewer == party("child-generic") {
+                fails()
+            } else {
+                finds(&[])
+            }
+        };
+        assert!(counted(root, round, &[], &says).is_err(), "killed");
+        let nobody = |_: &CallId, _: &str| -> Brought { panic!("a call") };
+        let Ok(Searched::Uncertain(open)) = counted(root, round, &[], &nobody) else {
+            panic!("nobody knows how it ended");
+        };
+        assert!(open[0].call.stands_for.is_some());
+        let ended = counted(root, round, &open, &nobody);
+        assert!(!matches!(ended, Ok(Searched::Uncertain(_))), "{ended:?}");
     }
 
     /// A second round's findings go on in number, and an answered search isn't

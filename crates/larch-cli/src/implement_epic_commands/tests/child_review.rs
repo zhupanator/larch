@@ -1460,4 +1460,35 @@ pub mod child_review_tests {
         child.checked(&head, "job make lint");
         agreed(&child.first(), 2);
     }
+
+    /// #9738: a demanded check fails before the first push, beside a search that found
+    /// something. Once the PR is open the owner is given both, and repairs both.
+    #[test]
+    fn findings_beside_a_failed_first_check_reach_the_owner() {
+        let child = Child::new();
+        let reviewed = child.head();
+        child.first();
+        child.found();
+        child.job();
+        lint_fails(&child.step_dir(), &[("", &reviewed)]);
+        let pr = child.open(TEXT);
+        child.served();
+        child.listed(&pr);
+        // It has waited for the PR, and goes on with the judge.
+        assert!(has(&child.first(), "STARTED first-1-"));
+        assert_eq!(child.job().code, 0);
+        let positions = request(&child.first());
+        let text = fs::read_to_string(&positions.evidence).expect("the request");
+        assert!(text.contains("The login is dropped"), "{text}");
+        let repair = child.settled(&positions);
+        let text = fs::read_to_string(&repair.evidence).expect("the request");
+        for due in [ITEM, "## job make lint"] {
+            assert!(text.contains(due), "{due}: {text}");
+        }
+        write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+        commit(&child.own, "Repair it");
+        let head = child.head();
+        let alone = child.answers(&repair.id, &repaired(ITEM, &head));
+        assert!(alone.expect_err("one of two").contains("job make lint"));
+    }
 }

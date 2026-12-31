@@ -95,7 +95,7 @@ Read the repository's instructions once for the checks they ask for, and write t
 - **For the push**: commit, run what `owed` calls `missing`, and push when it exits 0 or 7. Nothing that passed on a tree runs there again.
 - **Missing isn't passed.** A check that ran no test, was cut short or can't run is `missing`. Put it right, or name it and why in the account. `vouch` gives your word for one that ran where larch can't read the output: `<seen>` is what the output showed.
 - **Longer than 160 s**: the same command as a job, with `--long --timeout-s 7200`. It waits in line for its turn on this machine. Go on, or end your turn: the job goes on, and you are woken after it. Exit 87 says that it had no turn within the hour and nothing ran: start it again.
-- **A check beside CI fails**: repair it at once, and push it when CI's run has ended, with what that shows. Start `ci-wait --handle <handle> --pr <PR> --head <commit> --ended` as a job for that.
+- **A check beside CI fails**: repair it at once, and push it when CI's run has ended, with what that shows. Start `ci-wait --handle <handle> --pr <PR> --head <commit> --ended` as a job for that. What a quick check finds within seconds of the push you repair and push at once, where the new push ends the young run, but not after the review's last round.
 
 ## Repairs
 

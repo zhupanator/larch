@@ -26,7 +26,7 @@ pub mod review_engine_keeping_tests {
             evidence::{AnswerFile, Finding, Findings, Texts},
             material::earlier_file,
             panel::Setup,
-            posted::{Answer as _, answer_comments, public},
+            posted::{Answer as _, answer_comments, bundle_comments, public},
             record::write,
             subject::{Assignment, Commit, Party, Place, Revision, Unit},
         },
@@ -154,6 +154,20 @@ pub mod review_engine_keeping_tests {
         }
     }
 
+    /// Post what `root` has of the review.
+    fn post(forge: &FakeRunForge, runtime: &LarchRuntime, root: &Path) -> Result<(), String> {
+        runtime.block_on(keeper(root).post_all(forge, TARGET, &root.join("step")))
+    }
+
+    /// Post of what `root` has the conversations alone, as a call that is cut off may.
+    fn conversations(forge: &FakeRunForge, runtime: &LarchRuntime, root: &Path) {
+        let mut files = keeper(root).files(&root.join("step")).expect("files");
+        files.retain(|it| it.name.starts_with("conversation-"));
+        for body in bundle_comments(&CYCLE, &files).expect("comments") {
+            (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
+        }
+    }
+
     type Launcher<'a> = &'a mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>;
 
     fn fits(answer: &Findings) -> Result<(), String> {
@@ -254,6 +268,7 @@ pub mod review_engine_keeping_tests {
         let runtime = LarchRuntime::current_thread().expect("runtime");
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let forge = FakeRunForge::new(kind);
+            forge.add_project("a/app");
             forge.add_issue(TARGET, "The review", "");
             act(&forge, &runtime);
         }
@@ -380,7 +395,6 @@ pub mod review_engine_keeping_tests {
     fn a_review_comes_back_from_its_comments() {
         on_both(|forge, runtime| {
             let here = tempfile::tempdir().expect("directory");
-            let mine = keeper(here.path());
             let mut kept = Vec::new();
             for (id, area) in [
                 ("epic-data", "one"),
@@ -393,17 +407,14 @@ pub mod review_engine_keeping_tests {
                     Ok(brought(Ran::Answered, &text, &format!("{id}-{area}")))
                 }));
                 forge.script_refusal("post_comment", FailureKind::Rejected, "no");
-                (runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits)))
-                    .expect_err("refused");
-                let posted =
-                    runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-                assert_eq!(posted.as_ref(), Ok(&answer));
+                post(forge, runtime, here.path()).expect_err("refused");
+                let posted = post(forge, runtime, here.path());
+                assert_eq!(posted, Ok(()));
                 // Neither is there twice.
                 let count = || forge.state().issues[TARGET].comments.len();
                 let comments = count();
-                let posted =
-                    runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-                assert_eq!(posted.as_ref(), Ok(&answer));
+                let posted = post(forge, runtime, here.path());
+                assert_eq!(posted, Ok(()));
                 assert_eq!(count(), comments);
                 kept.push(answer);
             }
@@ -506,9 +517,8 @@ pub mod review_engine_keeping_tests {
             late.call = call.clone();
             late.findings[0].text = "too late".to_owned();
             comments(forge, runtime, &late);
-            let posted =
-                runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-            assert_eq!(posted.as_ref(), Ok(&answer));
+            let posted = post(forge, runtime, here.path());
+            assert_eq!(posted, Ok(()));
             let there = tempfile::tempdir().expect("directory");
             let theirs = keeper(there.path());
             let lines = (runtime.block_on(theirs.fetch(forge, TARGET))).expect("read");
@@ -551,9 +561,7 @@ pub mod review_engine_keeping_tests {
             assert_eq!(same, answer);
 
             // Only the conversation was posted before the machine was lost.
-            let whose = (&role.reviewer, &role.assignment);
-            let mine = keeper(here.path());
-            (runtime.block_on(mine.post_conversation(forge, TARGET, whose))).expect("posted");
+            conversations(forge, runtime, here.path());
             let body = forge.state().issues[TARGET].comments[0].body.clone();
             assert!(body.contains("epic-generic") && !body.contains("its.log"));
             let there = tempfile::tempdir().expect("directory");
@@ -580,24 +588,16 @@ pub mod review_engine_keeping_tests {
                     Ok(brought(Ran::Answered, account, account))
                 }))
             };
-            let posted = |root: &Path, answer: &Findings| {
-                runtime.block_on(keeper(root).post::<Findings>(
-                    forge,
-                    TARGET,
-                    &answer.file(),
-                    &fits,
-                ))
-            };
-            let first = answers(one.path(), 1, "one");
-            assert_eq!(posted(one.path(), &first).as_ref(), Ok(&first));
+            answers(one.path(), 1, "one");
+            assert_eq!(post(forge, runtime, one.path()), Ok(()));
             let fetched = keeper(two.path());
             (runtime.block_on(fetched.fetch(forge, TARGET))).expect("fetched");
             let behind = tempfile::tempdir().expect("directory");
             let late = keeper(behind.path());
             (runtime.block_on(late.fetch(forge, TARGET))).expect("fetched");
             let second = answers(two.path(), 2, "one");
-            assert_eq!(posted(two.path(), &second).as_ref(), Ok(&second));
-            assert_eq!(posted(one.path(), &first).as_ref(), Ok(&first));
+            assert_eq!(post(forge, runtime, two.path()), Ok(()));
+            assert_eq!(post(forge, runtime, one.path()), Ok(()));
 
             let there = tempfile::tempdir().expect("directory");
             let theirs = keeper(there.path());
@@ -615,9 +615,9 @@ pub mod review_engine_keeping_tests {
                 second
             );
 
-            let fork = answers(one.path(), 2, "other");
-            let why = posted(one.path(), &fork).expect_err("a fork");
-            assert!(why.contains("went on otherwise"), "{why}");
+            answers(one.path(), 2, "other");
+            let why = post(forge, runtime, one.path()).expect_err("a fork");
+            assert!(why.contains("doesn't go on from it"), "{why}");
         });
     }
 
@@ -626,7 +626,6 @@ pub mod review_engine_keeping_tests {
     fn an_unknown_outcome_is_read_back() {
         on_both(|forge, runtime| {
             let here = tempfile::tempdir().expect("directory");
-            let mine = keeper(here.path());
             let call = call("epic-data", "whole", 1);
             let long = "a long line of it\n".repeat(5_000);
             let answer = answered(ask(here.path(), &call, "one", None, &mut |_, _| {
@@ -635,21 +634,18 @@ pub mod review_engine_keeping_tests {
             let count = || forge.state().issues[TARGET].comments.len();
             for kind in [FailureKind::Timeout, FailureKind::Other] {
                 forge.script_refusal("post_comment", kind, "nobody knows");
-                let posted =
-                    runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
+                let posted = post(forge, runtime, here.path());
                 assert!(
                     posted
                         .expect_err("unconfirmed")
                         .contains("conversation-epic-data.md")
                 );
-                assert_eq!(count(), 0);
             }
             // This one landed, and its outcome was lost.
             forge.state().landed_refusals = 1;
-            let posted =
-                runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-            assert_eq!(posted.as_ref(), Ok(&answer));
-            assert!(count() > 2, "the conversation, and an answer in parts");
+            let posted = post(forge, runtime, here.path());
+            assert_eq!(posted, Ok(()));
+            assert!(count() > 1, "in parts");
             let there = tempfile::tempdir().expect("directory");
             let theirs = keeper(there.path());
             (runtime.block_on(theirs.fetch(forge, TARGET))).expect("fetched");
@@ -670,31 +666,21 @@ pub mod review_engine_keeping_tests {
             let mut foreign = answer.clone();
             foreign.call.place.unit = Unit::Epic { cycle: 2 };
             let file = here.path().join("@cycle-1").join(answer.file().to_string());
-            for (text, says) in [
-                (Some(write(&foreign)), "another record"),
-                (None, "not here"),
-            ] {
-                text.map_or_else(
-                    || fs::remove_file(&file),
-                    |text| fs::write(&file, text.expect("written")),
-                )
-                .expect("changed");
-                let posted =
-                    runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-                let why = posted.expect_err("refused");
-                assert!(why.contains(says), "{why}");
-                assert_eq!(forge.state().issues[TARGET].comments.len(), 0);
-            }
+            fs::write(&file, write(&foreign).expect("written")).expect("changed");
+            let why = post(forge, runtime, here.path()).expect_err("refused");
+            assert!(why.contains("another record"), "{why}");
+            assert_eq!(forge.state().issues[TARGET].comments.len(), 0);
+            // Its reply is read again.
+            fs::remove_file(&file).expect("removed");
             answered(ask(here.path(), &call, "one", None, &mut nobody));
 
             // Another machine's, about an older head, is there first.
+            conversations(forge, runtime, here.path());
             let mut older = answer.clone();
             older.revisions[0].head = Commit::new(&"c".repeat(40)).expect("commit");
             comments(forge, runtime, &older);
-            let why =
-                (runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file(), &fits)))
-                    .expect_err("older");
-            assert!(why.contains("about something else"), "{why}");
+            let why = post(forge, runtime, here.path()).expect_err("older");
+            assert!(why.contains("doesn't go on from it"), "{why}");
             assert_eq!(mine.kept(&answer.file()), Ok(Some(answer)));
 
             let dir = mine.conversation(&call.reviewer, &call.assignment);
@@ -718,8 +704,7 @@ pub mod review_engine_keeping_tests {
             let lost = answered(ask(here.path(), &call, "one", None, &mut |_, _| {
                 Ok(brought(Ran::Answered, "lost", "s1"))
             }));
-            let whose = (&call.reviewer, &call.assignment);
-            (runtime.block_on(mine.post_conversation(forge, TARGET, whose))).expect("posted");
+            conversations(forge, runtime, here.path());
             (runtime.block_on(theirs.fetch(forge, TARGET))).expect("fetched");
             // Its file comes too late as well.
             let file = there.path().join("@cycle-1").join(lost.file().to_string());
@@ -729,25 +714,20 @@ pub mod review_engine_keeping_tests {
                 Ok(brought(Ran::Answered, "again", "s2"))
             }));
             assert_eq!(answer.call.attempt, 2);
-            let posted =
-                runtime.block_on(mine.post::<Findings>(forge, TARGET, &lost.file(), &fits));
-            assert_eq!(posted.as_ref(), Ok(&lost));
-            // It is on the forge now, and the conversation here refuses it still.
+            assert_eq!(post(forge, runtime, there.path()), Ok(()));
+            // The lost one comes as a comment after all, and the conversation refuses it.
+            comments(forge, runtime, &lost);
             let lines = runtime.block_on(theirs.fetch(forge, TARGET));
             let lines = lines.expect("fetched");
             assert!(
                 lines.iter().any(|line| line.contains("was replaced")),
                 "{lines:?}"
             );
-            let posted =
-                runtime.block_on(theirs.post::<Findings>(forge, TARGET, &answer.file(), &fits));
-            assert_eq!(posted.as_ref(), Ok(&answer));
             assert_eq!(theirs.kept(&answer.file()), Ok(Some(answer.clone())));
 
             // B004 of #10523: so does the machine that has the lost one.
-            let posted =
-                runtime.block_on(mine.post::<Findings>(forge, TARGET, &lost.file(), &fits));
-            assert!(posted.expect_err("behind").contains("fetch it first"));
+            let why = post(forge, runtime, here.path()).expect_err("behind");
+            assert!(why.contains("doesn't go on from it"), "{why}");
             (runtime.block_on(mine.fetch(forge, TARGET))).expect("fetched");
             let now = answered(ask(here.path(), &call, "one", None, &mut nobody));
             assert_eq!(now, answer);
@@ -784,26 +764,5 @@ pub mod review_engine_keeping_tests {
                 },
             ));
         }
-    }
-
-    /// B006 of #10523: what is posted is asked whether it fits, too.
-    #[test]
-    fn an_answer_changed_on_disk_is_not_posted() {
-        on_both(|forge, runtime| {
-            let here = tempfile::tempdir().expect("directory");
-            let mine = keeper(here.path());
-            let call = call("epic-data", "whole", 1);
-            let mut answer = answered(ask(here.path(), &call, "one", None, &mut |_, _| {
-                Ok(brought(Ran::Answered, "found", "s1"))
-            }));
-            answer.revisions[0].head = Commit::new(&"c".repeat(40)).expect("commit");
-            let file = here.path().join("@cycle-1").join(answer.file().to_string());
-            fs::write(file, write(&answer).expect("written")).expect("changed");
-            let name = answer.file();
-            let posted = mine.post::<Findings>(forge, TARGET, &name, &fits);
-            let why = runtime.block_on(posted).expect_err("other commits");
-            assert!(why.contains("other revisions"), "{why}");
-            assert_eq!(forge.state().issues[TARGET].comments.len(), 0);
-        });
     }
 }

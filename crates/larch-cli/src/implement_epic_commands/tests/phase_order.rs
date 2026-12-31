@@ -4,6 +4,8 @@
 mod phase_order_tests {
     use super::super::{
         epic_check::epic_check_tests::Reviewed,
+        filing::filing_tests::round,
+        names,
         phases::phases_tests::turned_back,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, verb},
@@ -31,6 +33,7 @@ mod phase_order_tests {
         requests::Request,
         table::{MovedRow, Step, StepKind},
     };
+    use larch_core::review_engine::{decision::Decision, record::write, subject::Unit};
     use larch_test_support::RecordedGit;
     use std::{
         cell::{Cell, RefCell},
@@ -55,6 +58,8 @@ mod phase_order_tests {
         next: Cell<u32>,
         /// The actions given, but for waits.
         acts: RefCell<Vec<String>>,
+        /// Whether the session answers what a step's older defect waits for.
+        settles: Cell<bool>,
     }
 
     impl Whole {
@@ -96,6 +101,7 @@ mod phase_order_tests {
                 halted,
                 next: Cell::new(20),
                 acts: RefCell::default(),
+                settles: Cell::new(true),
             }
         }
 
@@ -159,6 +165,27 @@ mod phase_order_tests {
                         let dir = self.host.dir();
                         let words = ["file-older", "--run", &dir].into_iter().chain(answer);
                         verb(&words.collect::<Vec<_>>()).expect("filed");
+                    }
+                    "judge" if name == "s1:older" => {
+                        if !self.settles.get() {
+                            continue;
+                        }
+                        let like = (lines.iter())
+                            .filter_map(|it| it.strip_prefix("line s1 maybe 1 B001 "))
+                            .filter_map(|it| Some(it.split_once(' ')?.0));
+                        let like = like.collect::<Vec<_>>().join(", ");
+                        let file = self.host.run.dir.join("my-look");
+                        fs::write(&file, format!("## 1 B001\nat: {like}\n")).expect("answer");
+                        let claims = lines
+                            .iter()
+                            .find_map(|it| it.strip_prefix("line s1 claims "));
+                        let claims = fs::read_to_string(claims.expect("a file")).expect("claims");
+                        assert!(claims.contains("an old stop"), "{claims}");
+                        let file = file.display().to_string();
+                        let of = ["--run", &self.host.dir(), "--step", "s1", "--looked", &file];
+                        let done = verb(&[&["file-older"], &of[..]].concat());
+                        let lines = done.expect("filed").lines;
+                        assert!(!lines.iter().any(|it| it.starts_with("look ")), "{lines:?}");
                     }
                     "wait" => {}
                     _ => panic!("{lines:?}"),
@@ -347,6 +374,92 @@ mod phase_order_tests {
         assert_eq!(missing(&whole), Vec::<String>::new());
         let private = kept_private(&whole.host.run).expect("read");
         assert_eq!(private, [kept.display().to_string()]);
+    }
+
+    /// #10618: an older defect that the review of a step found long ago, and that a later
+    /// session has only the earlier run's records of, holds the epic open. Each session
+    /// is asked for it until it is filed.
+    fn an_unfiled_older_defect_of_a_step_holds_the_epic(kind: ForgeKind) {
+        let mut whole = Whole::on(kind, 0);
+        whole.halts_in(Phase::Resolution);
+        let app = names(kind).app;
+        let forge = whole.host.looped.world.forge.clone();
+        forge.add_issue(&format!("{app}#8"), "It is slow", "See src/a.rs.");
+        let claims = [
+            ("src/a.rs:1", "an old stop", Decision::FileOlder),
+            ("src/a.rs:2", "an old security hole", Decision::FileOlder),
+        ];
+        let unit = Unit::Child {
+            step: "s1".to_owned(),
+        };
+        let claims = round(
+            whole.host.looped.epic,
+            unit,
+            &[format!("{app}#11")],
+            &claims,
+        );
+        let dir = whole.host.run.dir.join("steps/s1/review-1");
+        fs::create_dir_all(&dir).expect("a round");
+        fs::write(dir.join("sorted.json"), write(&claims).expect("text")).expect("claims");
+
+        let job = whole.host.jobs().pop().expect("a job");
+        whole.host.lose_job(&job);
+        whole.settles.set(false);
+        let finish = |whole: &Whole| {
+            let run = &whole.host.run;
+            run.write("said.md", "All of it works.\n").expect("text");
+            let file = run.dir.join("said.md").display().to_string();
+            verb(&["finish", "--run", &whole.host.dir(), "--file", &file]).expect("an answer")
+        };
+        for session in [2, 3] {
+            if session == 2 {
+                whole.host.broken_off_quietly(session);
+            } else {
+                // The loop stopped with it, and the operator goes on.
+                let table = whole.host.run.table().expect("table");
+                whole.host.agent_of(2, "s2", Says::Ended);
+                whole.host.followed(session, "\tblocked\t");
+                whole.host.run.save_table(&table).expect("table");
+            }
+            whole.review.borrow_mut().epic.run = whole.host.run.clone();
+            whole.host.read_on();
+            whole.acts.borrow_mut().clear();
+            whole.settles.set(session == 3);
+            let lines = whole.goes();
+            assert!(
+                whole.acts.borrow().contains(&"judge s1:older".to_owned()),
+                "{:?} {lines:?}",
+                whole.acts.borrow()
+            );
+            let done = finish(&whole);
+            if session == 2 {
+                assert_eq!(lines[0], "action end operator", "{lines:?}");
+                let why = "why an older defect that the review found has no issue yet";
+                assert_eq!(lines[1], why);
+                let unfiled = "missing filing of s1 1 B001: run `file-older`";
+                assert_eq!((done.code, done.lines), (1, vec![unfiled.to_owned()]));
+            } else {
+                assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+                assert_eq!(done.code, 0, "{:?}", done.lines);
+            }
+        }
+        let state = forge.state();
+        assert!(!state.issues[whole.host.looped.epic].open);
+        let filed = state.issues.values().filter(|it| it.title == "an old stop");
+        assert_eq!(filed.count(), 1);
+        drop(state);
+        let told = withheld(&whole.host.run).expect("read");
+        assert_eq!(told, ["an old security hole (about security)"]);
+    }
+
+    #[test]
+    fn an_unfiled_older_defect_of_a_step_holds_the_epic_on_github() {
+        an_unfiled_older_defect_of_a_step_holds_the_epic(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_unfiled_older_defect_of_a_step_holds_the_epic_on_gitlab() {
+        an_unfiled_older_defect_of_a_step_holds_the_epic(ForgeKind::GitLab);
     }
 
     /// A later cycle's snapshot that lacks a text tells how that very one goes on.

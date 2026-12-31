@@ -1,12 +1,17 @@
 //! `file-older` (#9574): the older defects that the rounds and checks of an epic's
-//! own review send to be filed. The session command files them once their round is
-//! settled, and `finish` closes nothing before each has its issue, or stays private.
+//! own review send to be filed, and those that the reviews of its done steps left
+//! (#10618). The session command files them once their round is settled, and `finish`
+//! closes nothing before each has its issue, or stays private.
 
 use super::{Due, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
-        OlderArgs, Outcome, Run, Verb, binding::with_forge, epic_snapshot, finding::sorted::row,
-        read_file, read_optional_file, review_first::filed,
+        OlderArgs, Outcome, Run, Verb,
+        binding::with_forge,
+        epic_snapshot,
+        finding::sorted::row,
+        read_file, read_optional_file,
+        review_first::{filed, sent as of_step},
     },
     review_engine_commands::records::Records,
 };
@@ -17,21 +22,48 @@ use larch_core::{
 use std::path::PathBuf;
 
 /// What one round or check sends.
-struct Sent {
-    claims: Inventory,
-    filings: Vec<Filing>,
+pub(in crate::implement_epic_commands) struct Sent {
+    pub claims: Inventory,
+    pub filings: Vec<Filing>,
     /// The file of the claims, and the folder of what was said of them.
-    report: PathBuf,
-    talk: PathBuf,
+    pub report: PathBuf,
+    pub talk: PathBuf,
 }
 
 impl Sent {
-    fn due(&self) -> Due<'_> {
+    pub fn due(&self) -> Due<'_> {
         Due {
             inventory: &self.claims,
             filings: self.filings.clone(),
         }
     }
+
+    /// The same by the names that the projects have after `moves`.
+    pub fn renamed(mut self, moves: &[(String, String)]) -> Result<Self, String> {
+        for project in self.filings.iter_mut().filter_map(|it| it.project.as_mut()) {
+            for (from, to) in moves {
+                *project = rename_project(project, from, to);
+            }
+        }
+        self.claims = renamed(&self.claims, moves)?;
+        Ok(self)
+    }
+}
+
+/// Those of every settled round and check, and of each done step's review.
+fn sent_by_all(run: &Run) -> Result<Vec<Sent>, String> {
+    let mut all = sent(run)?;
+    for step in done(run)? {
+        all.extend(of_step(run, &step)?);
+    }
+    Ok(all)
+}
+
+/// The steps whose review sends no more.
+fn done(run: &Run) -> Result<Vec<String>, String> {
+    let steps = run.table()?.steps.into_iter();
+    let done = steps.filter(|it| it.state.is_finished());
+    Ok(done.map(|it| it.name).collect())
 }
 
 /// Those of every settled round and check, by the names that the projects have now.
@@ -39,20 +71,16 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
     epic_snapshot::with_records(run, |records: &Records<'_>| {
         let mut all = Vec::new();
         for before in records.every()? {
-            let mut filings = before.settled(|settlement, sources, known| {
+            let filings = before.settled(|settlement, sources, known| {
                 Ok(Due::of(&before.claims, Some((settlement, sources, known)))?.filings)
             })?;
-            for project in filings.iter_mut().filter_map(|it| it.project.as_mut()) {
-                for (from, to) in before.moves {
-                    *project = rename_project(project, from, to);
-                }
-            }
-            all.push(Sent {
+            let one = Sent {
                 report: records.claims_file(&before.claims.place),
                 talk: before.dir.clone(),
-                claims: renamed(&before.claims, before.moves)?,
+                claims: before.claims.clone(),
                 filings,
-            });
+            };
+            all.push(one.renamed(before.moves)?);
         }
         all.retain(|it| !it.filings.is_empty());
         Ok(all)
@@ -66,21 +94,20 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
 /// Records that can't be read.
 pub(in crate::implement_epic_commands) fn open(run: &Run) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
-    for Sent {
-        claims, filings, ..
-    } in sent(run)?
-    {
-        let review = review(run, &claims)?;
-        let rows = read_optional_file(&review.rows)?;
-        let due = filings
-            .iter()
-            .filter(|it| !it.private && it.project.is_some());
-        let due = due.filter(|it| row(&rows, &it.older).is_none());
-        all.extend(
-            due.map(|it| format!("{} {} {}", review.name, it.older.round, it.older.claim.id)),
-        );
+    for sent in sent_by_all(run)? {
+        all.extend(unfiled(run, &sent)?);
     }
     Ok(all)
+}
+
+/// Those of `sent`, as [`open`] names them.
+fn unfiled(run: &Run, sent: &Sent) -> Result<Vec<String>, String> {
+    let review = review(run, &sent.claims)?;
+    let rows = read_optional_file(&review.rows)?;
+    let due = (sent.filings.iter()).filter(|it| !it.private && it.project.is_some());
+    let due = due.filter(|it| row(&rows, &it.older).is_none());
+    let named = due.map(|it| format!("{} {} {}", review.name, it.older.round, it.older.claim.id));
+    Ok(named.collect())
 }
 
 /// The filings that go to no forge, each with its title and why.
@@ -91,7 +118,7 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
     let mut all = Vec::new();
     for Sent {
         claims, filings, ..
-    } in sent(run)?
+    } in sent_by_all(run)?
     {
         let rows = read_optional_file(&review(run, &claims)?.rows)?;
         all.extend(filings.iter().filter_map(|it| {
@@ -105,7 +132,7 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
 
 /// File what is due, once, and print what the session agent has to look at. `--step`
 /// names a review of the epic, such as `@cycle-1`, or of a step, whose filings alone are
-/// meant.
+/// meant. What waits of a step's is kept for the session with the step, too.
 pub fn file_older(args: &OlderArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let looked = args.looked.as_ref();
@@ -153,19 +180,35 @@ pub fn file_older(args: &OlderArgs) -> Verb {
         }
         Ok::<_, String>(())
     })?;
+    if args.step.is_none() {
+        for step in done(&run)? {
+            let mut waits = false;
+            for sent in of_step(&run, &step)? {
+                waits |= !unfiled(&run, &sent)?.is_empty();
+            }
+            if waits {
+                let own = filed(&run, &step, &[])?.into_iter();
+                lines.extend(own.map(|line| format!("{step} {line}")));
+            }
+        }
+    }
     Ok(Outcome::ok(lines))
 }
 
 /// Whether the filing that `line` is about waits for the session agent.
-fn is_waiting(line: &str) -> bool {
+pub(in crate::implement_epic_commands) fn is_waiting(line: &str) -> bool {
     let word = line.split(' ').next();
     word.is_some_and(|it| matches!(it, "look" | "maybe" | "word"))
 }
 
-/// What the session agent has to read and answer, of the lines of [`file_older`].
+/// What the session agent has to read and answer of the epic's own review, of the lines
+/// of [`file_older`]. A step's directory has the step's.
 pub(in crate::implement_epic_commands) fn waiting(lines: &mut Vec<String>) {
     lines.retain(|line| {
-        let (_, line) = line.split_once(' ').unwrap_or_default();
-        is_waiting(line) || line.starts_with("claims ") || line.starts_with("discussion ")
+        let (of, line) = line.split_once(' ').unwrap_or_default();
+        let told = ["claims ", "discussion "]
+            .iter()
+            .any(|it| line.starts_with(it));
+        of.starts_with('@') && (told || is_waiting(line))
     });
 }

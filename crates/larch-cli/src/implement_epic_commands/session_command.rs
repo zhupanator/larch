@@ -1148,15 +1148,6 @@ impl Driver<'_> {
                 "why the review found older defects, and their filing waits for you".to_owned(),
             ];
             lines.extend((waits.iter()).map(|line| format!("line {step} {}", one_line(line))));
-            let rounds: BTreeSet<&str> = (waits.iter())
-                .filter_map(|line| line.split(' ').nth(1).filter(|it| it.parse::<u8>().is_ok()))
-                .collect();
-            for round in rounds {
-                let of = dir.join(format!("review-{round}"));
-                let claims = of.join("sorted.json");
-                lines.push(format!("line {step} claims {}", claims.display()));
-                lines.push(format!("line {step} discussion {}", of.display()));
-            }
             lines.push(format!(
                 "command file-older --run {run} --step {step} [--looked <file>]"
             ));

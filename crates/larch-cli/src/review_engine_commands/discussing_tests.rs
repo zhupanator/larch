@@ -11,7 +11,11 @@ mod review_engine_discussing_tests {
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
-        implement_epic::{cost::prices::Billing, forge::ForgeKind, sorting::Decision},
+        implement_epic::{
+            cost::prices::Billing,
+            forge::{ForgeKind, RunForge as _},
+            sorting::Decision,
+        },
         review_engine::{
             asking::REQUEST,
             call::{CallId, Duty},
@@ -21,7 +25,7 @@ mod review_engine_discussing_tests {
             evidence::AnswerFile,
             panel::Setup,
             position::{Positions, PositionsId},
-            posted::Answer as _,
+            posted::{Answer as _, ConversationFile, bundle_comments},
             record::{RecordRef, read, write},
             settled::{Settled, Settlement},
             subject::{
@@ -267,7 +271,8 @@ mod review_engine_discussing_tests {
             })
         }
 
-        /// Post the positions of each of `by` in exchange 1.
+        /// Post the positions of each of `by` in exchange 1, with the conversation that
+        /// gave them.
         fn posts(&self, forge: &FakeRunForge, by: &[(&str, Option<&str>)]) {
             let runtime = LarchRuntime::current_thread().expect("runtime");
             self.keeper(|keeper| {
@@ -282,9 +287,18 @@ mod review_engine_discussing_tests {
                         assignment: whole(),
                         stands_for: role.map(party),
                     };
-                    let kept: Positions = keeper.kept(&file).expect("read").expect("kept");
-                    let posted = runtime.block_on(keeper.post(forge, TARGET, &file, &|_| Ok(())));
-                    assert_eq!(posted, Ok(kept));
+                    let conversation = ConversationFile {
+                        role: party(role.unwrap_or(by)),
+                        assignment: whole(),
+                    };
+                    let names = [conversation.to_string(), file.to_string()];
+                    let mut files = keeper.files(self.folder.path()).expect("files");
+                    files.retain(|it| names.contains(&it.name));
+                    assert!(files.iter().any(|it| it.name == names[1]), "{names:?}");
+                    let unit = &self.inventory.place.unit;
+                    for body in bundle_comments(unit, &files).expect("comments") {
+                        (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
+                    }
                 }
             });
         }
@@ -684,6 +698,7 @@ mod review_engine_discussing_tests {
     fn a_takeover_comes_back_from_the_comments() {
         let round = split();
         let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_project("acme/widgets");
         forge.add_issue(TARGET, "The change", "");
         round.posts(
             &forge,
@@ -709,6 +724,7 @@ mod review_engine_discussing_tests {
     fn a_posted_part_is_not_asked_for_again() {
         let round = split();
         let forge = FakeRunForge::new(ForgeKind::GitLab);
+        forge.add_project("acme/widgets");
         forge.add_issue(TARGET, "The change", "");
         round.posts(&forge, &[("owner", None), (ASTRA, None)]);
         let there = round.elsewhere(&forge);
@@ -732,6 +748,7 @@ mod review_engine_discussing_tests {
     fn a_stand_in_that_takes_more_parts_keeps_them() {
         let round = split();
         let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_project("acme/widgets");
         forge.add_issue(TARGET, "The change", "");
         round.posts(&forge, &[("owner", None), (STAND_IN, Some(ASTRA))]);
         let there = round.elsewhere(&forge);
@@ -752,17 +769,8 @@ mod review_engine_discussing_tests {
         // The first machine stayed behind, with a part that was replaced.
         let runtime = LarchRuntime::current_thread().expect("runtime");
         round.keeper(|keeper| {
-            let file = AnswerFile {
-                duty: Duty::Position,
-                round: 1,
-                part: 1,
-                reviewer: party(STAND_IN),
-                assignment: whole(),
-                stands_for: Some(party(ASTRA)),
-            };
-            let posted =
-                runtime.block_on(keeper.post::<Positions>(&forge, TARGET, &file, &|_| Ok(())));
-            assert!(posted.expect_err("behind").contains("fetch it first"));
+            let posted = runtime.block_on(keeper.post_all(&forge, TARGET, round.folder.path()));
+            posted.expect_err("behind");
             let fetched = runtime.block_on(keeper.fetch(&forge, TARGET));
             fetched.expect("fetched");
         });
@@ -791,7 +799,7 @@ mod review_engine_discussing_tests {
 
     /// B003 of #10523: a negotiator's positions name their calls, or stay here.
     #[test]
-    fn positions_without_a_call_are_not_sent() {
+    fn positions_without_a_call_do_not_count() {
         let round = split();
         let path = round.dir().join(format!("positions-1-{ASTRA}.json"));
         let text = fs::read_to_string(&path).expect("positions");
@@ -805,18 +813,18 @@ mod review_engine_discussing_tests {
         positions.calls.clear();
         fs::write(path, write(&positions).expect("written")).expect("changed");
         let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_project("acme/widgets");
         forge.add_issue(TARGET, "The change", "");
         let runtime = LarchRuntime::current_thread().expect("runtime");
         round.keeper(|keeper| {
             let claims = keeper.post_record(&forge, TARGET, &round.inventory);
             runtime.block_on(claims).expect("the claims");
-            let count = || forge.state().issues[TARGET].comments.len();
-            let before = count();
-            let file = positions.file();
-            let posted = keeper.post::<Positions>(&forge, TARGET, &file, &|_| Ok(()));
+            let posted = keeper.post_all(&forge, TARGET, round.folder.path());
             let why = runtime.block_on(posted).expect_err("no call");
-            assert!(why.contains("names no call"), "{why}");
-            assert_eq!(count(), before);
+            assert!(
+                why.contains(&format!("{} was posted", positions.file())),
+                "{why}"
+            );
         });
     }
 

@@ -23,7 +23,6 @@ mod review_engine_repair_check_tests {
             left::Cause,
             material::{Material, Origin, PrChange},
             panel::{Panel, Setup},
-            posted::Answer as _,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
             subject::{
@@ -911,6 +910,7 @@ mod review_engine_repair_check_tests {
         );
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let forge = FakeRunForge::new(kind);
+            forge.add_project("acme/widgets");
             forge.add_issue(TARGET, "The change", "");
             let (here, there) = (Reviewer::new(), RunFolder::new());
             let ended = here.check((&first, &id, "a"), None, &|_, _| {
@@ -925,19 +925,17 @@ mod review_engine_repair_check_tests {
                 unit: &id.place.unit,
             };
             let mine = keeper(here.dir.path());
-            let file = checked.file();
             mine.keep(checked).expect("kept");
-            let early = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
-            assert!(early.expect_err("no repairs").contains("review-repairs-1-"));
-            let named = runtime.block_on(mine.post_record(&forge, TARGET, &first.repairs));
-            assert_eq!(named.as_ref(), Ok(&first.named));
-            let posted = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
-            assert_eq!(posted.as_ref(), Ok(checked));
+            let step = here.dir.path().join("step");
+            fs::create_dir_all(step.join("review-1")).expect("a round");
+            let repairs = write(&first.repairs).expect("text");
+            fs::write(step.join("review-1/repairs-1.json"), &repairs).expect("repairs");
+            let posted = runtime.block_on(mine.post_all(&forge, TARGET, &step));
+            assert_eq!(posted, Ok(()));
 
             let theirs = keeper(there.path());
             let fetched = runtime.block_on(theirs.fetch(&forge, TARGET));
             fetched.expect("fetched");
-            assert_eq!(theirs.record(&first.named).as_ref(), Ok(&first.repairs));
             let there = Reviewer {
                 dir: there,
                 launches: RefCell::default(),

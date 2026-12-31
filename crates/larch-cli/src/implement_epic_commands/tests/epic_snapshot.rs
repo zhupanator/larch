@@ -557,7 +557,8 @@ pub(super) mod epic_snapshot_tests {
         review.land(lib, 4, 11, &[("lib.txt", "l1\n")]);
         let (one, two) = (review.epic.pr(app, 11), review.epic.pr(app, 12));
         let mut state = review.epic.looped.world.forge.state();
-        state.changes.get_mut(&two).expect("12").description = "Other words.".to_owned();
+        "Other words.\n\n## Changed interfaces\n\n- `run` takes `--x`\n"
+            .clone_into(&mut state.changes.get_mut(&two).expect("12").description);
         drop(state);
         let issue = format!("{lib}#4");
         review.issue(&issue, |it| it.body = it.body.replace("Lib.", "Another."));
@@ -585,7 +586,14 @@ pub(super) mod epic_snapshot_tests {
             lines.last().expect("a line").ends_with(" complete"),
             "{lines:?}"
         );
-        let sources = review.snapshot(1).gathered.sources;
+        let gathered = review.snapshot(1).gathered;
+        // The map is made of the interfaces that the PR names now.
+        let named = gathered.changes.iter().find(|it| it.pr == two);
+        let named: Vec<&str> = (named.expect("12").said.iter())
+            .map(|it| it.text.as_str())
+            .collect();
+        assert_eq!(named, ["- `run` takes `--x`"]);
+        let sources = gathered.sources;
         assert_eq!(
             sources.iter().filter(|it| it.role == Role::Control).count(),
             1

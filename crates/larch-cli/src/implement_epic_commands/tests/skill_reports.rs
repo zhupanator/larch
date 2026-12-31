@@ -553,9 +553,15 @@ mod skill_reports_tests {
             report(
                 &dir,
                 "app",
-                &format!("target: {}\nDone.\nfix: yes\n", names(kind).app),
+                &format!(
+                    "target: {0}\nDone.\n## {0}\nMore.\nfix: yes\n",
+                    names(kind).app
+                ),
             );
-            gather(&dir);
+            // #9971: polled again, it is still one row.
+            for _ in 0..3 {
+                gather(&dir);
+            }
             let follow_up = format!("follow-ups: {}#7=release-note\n", names(kind).app);
             skill_record(&world, &handback(&app, "none", &follow_up)).expect("second");
             block_on(checkpoint(

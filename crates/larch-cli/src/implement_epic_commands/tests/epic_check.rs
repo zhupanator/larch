@@ -13,7 +13,7 @@ pub(super) mod epic_check_tests {
             epic_check::{Work, check_at, course, freeze, works},
             epic_driver::{dir, open, position, review_at, stand_file, standing, take},
             epic_resolution,
-            epic_snapshot::{folder, of_cycle},
+            epic_snapshot::{cycle_dir, folder, of_cycle},
             programs::set_test_programs,
             progress,
         },
@@ -30,7 +30,7 @@ pub(super) mod epic_check_tests {
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
-                Pinned,
+                Missing, Pinned, Snapshot,
                 map::{Answer, Judged},
                 tree_name,
             },
@@ -49,7 +49,7 @@ pub(super) mod epic_check_tests {
             evidence::unit_name,
             ledger::Status,
             left::Gap,
-            record::write,
+            record::{take as taken, write},
             remedies::{Choice, Judgment, Leaving, Note, Open, Opinion, Plan, Weighed},
             subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
         },
@@ -357,6 +357,42 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.launched().len(), 12 + 2);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
         assert_eq!(told(), 3);
+    }
+
+    /// #9562: a round begins only on a complete snapshot. Without one nobody is called.
+    #[test]
+    fn no_round_begins_without_a_complete_snapshot() {
+        let epic = Reviewed::new();
+        let own = cycle_dir(&epic.epic.run, 1);
+        let refused = || {
+            let done = review_at(
+                &epic.args(),
+                &|_, _, _, _| panic!("a round began"),
+                &epic.pace,
+                &Settings::default(),
+            );
+            let done = done.expect("an answer");
+            assert_eq!(done.code, 1);
+            let why = "held cycle 1 has no complete snapshot: run `epic-snapshot --cycle 1` first";
+            assert_eq!(done.lines, [why]);
+        };
+        // Something of the epic couldn't be read.
+        let file = own.join("snapshot.json");
+        let whole = fs::read_to_string(&file).expect("the snapshot");
+        let mut snapshot: Snapshot = taken("it", &whole).expect("a snapshot");
+        snapshot.missing = vec![Missing {
+            what: "a/app#9".to_owned(),
+            why: "nobody may read it".to_owned(),
+        }];
+        let text = write(&snapshot).expect("text");
+        fs::write(&file, &text).expect("snapshot");
+        fs::write(own.join("snapshot.id"), Digest::of(&text).to_string()).expect("its id");
+        refused();
+        // There is none at all.
+        fs::remove_file(own.join("snapshot.id")).expect("its id");
+        fs::remove_file(&file).expect("the snapshot");
+        refused();
+        assert!(epic.launched().is_empty());
     }
 
     /// #10608: an obligation that its reviewers answered for and left out is no outage,

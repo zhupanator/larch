@@ -22,13 +22,6 @@ pub mod driving;
 pub mod grand;
 #[cfg(test)]
 pub mod grand_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the posting of a child's records, #9738, is the first caller of the rest"
-    )
-)]
 pub mod keeping;
 #[cfg(test)]
 pub mod keeping_tests;

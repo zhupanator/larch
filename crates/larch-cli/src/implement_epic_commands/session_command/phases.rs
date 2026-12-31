@@ -258,26 +258,34 @@ impl Driver<'_> {
         }
     }
 
-    /// File the older defects that the review found, and give the session what it has
-    /// to look at, once.
+    /// File the older defects that the review and those of the done steps found, and give
+    /// the session what it has to look at, once.
     fn older_filed(&self, view: &mut View) {
-        let filed = || -> Result<Vec<String>, String> {
+        let filed = |view: &mut View| -> Result<Vec<String>, String> {
             let open = of_epic::open(self.run)?.join("\n");
             if open.is_empty() || self.stopping() {
                 return Ok(Vec::new());
             }
             let kept = self.run.read(UNFILED);
             if let Some(asked) = kept.strip_prefix(&format!("{open}\n\n")) {
-                return Ok(asked.lines().map(str::to_owned).collect());
+                let asked = asked.lines().filter(|it| !it.is_empty());
+                return Ok(asked.map(str::to_owned).collect());
             }
             let mut lines = self.verb(&["file-older", "--run", &self.run_dir()])?.lines;
             of_epic::waiting(&mut lines);
+            // The next look finds what waits of a step, but this pass may be the last.
+            for step in &self.run.table()?.steps {
+                let name = format!("{}:older", step.name);
+                if !view.acts.iter().any(|act| act.name == name) {
+                    self.older(&step.name, &self.dir(&step.name), view)?;
+                }
+            }
             let left = of_epic::open(self.run)?.join("\n");
             let text = format!("{left}\n\n{}\n", lines.join("\n"));
             self.run.write(UNFILED, &text)?;
             Ok(lines)
         };
-        match filed() {
+        match filed(view) {
             Ok(lines) if lines.is_empty() => {}
             Ok(lines) => {
                 // The epic is told the key of an act that is left, and no title.

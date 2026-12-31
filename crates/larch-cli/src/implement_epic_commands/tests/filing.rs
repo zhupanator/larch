@@ -1,10 +1,11 @@
 //! What protocol 3's reviews send to be filed (#9553, #9565), on both fake
 //! forges.
 #[cfg(test)]
-mod filing_tests {
+pub mod filing_tests {
     use super::super::{block_on, grand_findings::grand_findings_tests::Epic};
     use crate::implement_epic_commands::{
         checkpoint::sync_children,
+        epic_snapshot,
         finding::judged::{Due, Looked, file_judged},
     };
     use larch_core::{
@@ -32,14 +33,14 @@ mod filing_tests {
 
     /// A sorted round with one group for each of the claims `(place, title,
     /// decision)`.
-    fn round(
-        epic: &Epic,
+    pub fn round(
+        epic: &str,
         unit: Unit,
         of: &[String],
         claims: &[(&str, &str, Decision)],
     ) -> Inventory {
         let place = Place {
-            subject: epic.world.run.epic(),
+            subject: epic.to_owned(),
             unit,
             round: 1,
         };
@@ -113,14 +114,24 @@ mod filing_tests {
         let unit = Unit::Child {
             step: step.to_owned(),
         };
-        round(epic, unit, &[format!("{project}#9")], claims)
+        round(
+            &epic.world.run.epic(),
+            unit,
+            &[format!("{project}#9")],
+            claims,
+        )
     }
 
     /// The first round of the epic's review, over both projects.
     fn grand(epic: &Epic, claims: &[(&str, &str, Decision)]) -> Inventory {
         let n = epic.names();
         let trees = [n.app, n.lib].map(|it| format!("{}@main", it.replace('/', "~")));
-        round(epic, Unit::Epic { cycle: 1 }, &trees, claims)
+        round(
+            &epic.world.run.epic(),
+            Unit::Epic { cycle: 1 },
+            &trees,
+            claims,
+        )
     }
 
     /// An epic whose steps are all in the first project.
@@ -214,8 +225,8 @@ mod filing_tests {
             filed(&first[0]);
             let before = issues(&epic);
             // Stopped before its row was written.
-            let rows = epic.world.run.step_dir("s1").expect("step");
-            std::fs::remove_file(rows.join("sorted.tsv")).expect("no row");
+            let rows = epic_snapshot::folder(&epic.world.run).join("filed");
+            std::fs::remove_dir_all(rows).expect("no row");
             let again = send(&epic, &inventory, None, &[]).expect("again");
             assert_eq!((first.len(), again.len()), (1, 1), "{first:?} {again:?}");
             let all = epic.world.forge.state().issues.clone();
@@ -434,7 +445,12 @@ mod filing_tests {
             let step = Unit::Child {
                 step: "s2".to_owned(),
             };
-            let asked = send(&epic, &round(&epic, step, &app, &next), None, &[]);
+            let asked = send(
+                &epic,
+                &round(&epic.world.run.epic(), step, &app, &next),
+                None,
+                &[],
+            );
             let asked = asked.expect("asked");
             assert_eq!(asked[1], format!("maybe 1 B001 {theirs} an old stop"));
         }
@@ -465,7 +481,7 @@ mod filing_tests {
             let title = format!("old stop {number}");
             let at = format!("a~app@main/src/{number}.rs:1 (a~app@main/src/{number}.rs:9)");
             let claims = [(at.as_str(), title.as_str(), FILE)];
-            let inventory = round(&epic, unit.clone(), &tree, &claims);
+            let inventory = round(&epic.world.run.epic(), unit.clone(), &tree, &claims);
             let all: Vec<&String> = seen.iter().collect();
             let told = send(&epic, &inventory, None, &[looked("B001", &all, None)]);
             let issue = filed(&told.expect("filed")[0]);
@@ -474,7 +490,7 @@ mod filing_tests {
             assert!(!seen.contains(&issue));
             seen.push(issue);
             let small = [(at.as_str(), "small", Decision::DiscardMinor)];
-            let nothing = round(&epic, unit, &tree, &small);
+            let nothing = round(&epic.world.run.epic(), unit, &tree, &small);
             assert_eq!(send(&epic, &nothing, None, &[]), Ok(Vec::new()));
         }
     }

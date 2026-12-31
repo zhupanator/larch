@@ -1082,8 +1082,7 @@ mod gitlab_issue_mutation_tests {
             .write_issue_body("g/p#8", "Body\n", "New\n")
             .await
             .expect("the write lands");
-        let read = forge.read_issue("g/p#8").await.expect("issue");
-        assert_eq!(read.body.trim_end(), "New");
+        assert_eq!(world.model().items[0].description.trim_end(), "New");
         drop(forge);
         world.finish();
     }

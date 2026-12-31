@@ -156,7 +156,7 @@ pub fn unmerged(table: &StateTable, issues: &[Issue]) -> Vec<Child> {
         all.push(Child {
             step: step.name.clone(),
             project: first.project.clone(),
-            title: read.map(|it| it.title.clone()).unwrap_or_default(),
+            title: read.map_or_default(|it| it.title.clone()),
             findings,
             changes: read.and_then(|it| changes_in(&it.body)),
             started: step.state != StepState::Todo,
@@ -310,10 +310,8 @@ impl Repaired<'_> {
         let mut proofs = Vec::new();
         for (reference, finding) in &self.findings {
             blocks.push(redacted(&block(reference, finding, finding.private))?);
-            let proof = match finding.told.as_ref().filter(|_| !finding.private) {
-                Some(told) => told.due.proof.as_str(),
-                None => "as its private text says.",
-            };
+            let told = finding.told.as_ref().filter(|_| !finding.private);
+            let proof = told.map_or("as its private text says.", |told| told.due.proof.as_str());
             proofs.push(redacted(&format!(
                 "**{}**\n\n{}",
                 reference.name(),

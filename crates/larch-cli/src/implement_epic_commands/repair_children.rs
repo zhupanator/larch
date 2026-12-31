@@ -221,7 +221,7 @@ impl<'a> Work<'a> {
                 Left::Group(..) | Left::Again(..) => {}
             }
         }
-        let Some(request) = self.ungrouped(|it| it.request()).await?? else {
+        let Some(request) = self.ungrouped(requested).await?? else {
             return Ok(Next::Filed);
         };
         // An answer names the request it is to, so an older one is refused.
@@ -335,7 +335,7 @@ impl<'a> Work<'a> {
                 names.insert(group.number, step.clone());
                 continue;
             }
-            let mut beside = self.beside(&one, &names, &table);
+            let mut beside = Self::beside(&one, &names, &table);
             let mut issue = None;
             if let Some(same) = &group.same {
                 let reference = format!("{}#{}", group.project, same.number);
@@ -401,12 +401,7 @@ impl<'a> Work<'a> {
     }
 
     /// What the issue of a group says of others in its own project.
-    fn beside(
-        &self,
-        one: &Ordered<'_>,
-        names: &BTreeMap<u32, String>,
-        table: &StateTable,
-    ) -> Beside {
+    fn beside(one: &Ordered<'_>, names: &BTreeMap<u32, String>, table: &StateTable) -> Beside {
         let blocked_by = one.group.needs.iter().filter_map(|need| {
             let step = table.get(&step_of(&need.on, names).ok()?)?;
             let issue = step.issue.clone()?;
@@ -549,14 +544,13 @@ impl<'a> Work<'a> {
             return Ok(false);
         };
         let read = self.issue(&issue).await?;
-        let mut all = table.get(step).map(repaired_by).unwrap_or_default();
+        let mut all = table.get(step).map_or_default(repaired_by);
         let had = all.len();
-        all.extend(
-            (repaired.group.findings.iter())
-                .filter(|it| !all.contains(it))
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        for one in &repaired.group.findings {
+            if !all.contains(one) {
+                all.push(one.clone());
+            }
+        }
         let marker = repaired.marker();
         let there = read.body.lines().any(|line| line == marker);
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
@@ -705,6 +699,11 @@ fn step_of(on: &On, names: &BTreeMap<u32, String>) -> Result<String, String> {
             (names.get(number).cloned()).ok_or_else(|| format!("group {number} has no step yet"))
         }
     }
+}
+
+/// [`Ungrouped::request`], of findings that live as long as they like.
+fn requested(asked: &Ungrouped<'_>) -> Result<Option<Request>, String> {
+    asked.request()
 }
 
 /// The steps that `all` stand for, each once.

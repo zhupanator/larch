@@ -220,7 +220,7 @@ impl Group {
         for one in fields.all("needs") {
             let (on, needed) = one.split_once(':').unwrap_or((one, ""));
             let on = on.trim();
-            let on = (on.parse().map(On::Group)).unwrap_or_else(|_| On::Step(on.to_owned()));
+            let on = (on.parse()).map_or_else(|_| On::Step(on.to_owned()), On::Group);
             needs.push(Need {
                 on,
                 what: needed.trim().to_owned(),
@@ -306,10 +306,9 @@ impl Group {
                 ));
             }
         }
-        match &self.same {
-            Some(same) => filled(&what, "reason of its `same as:` line", &same.why),
-            None => Ok(()),
-        }
+        (self.same.as_ref()).map_or(Ok(()), |same| {
+            filled(&what, "reason of its `same as:` line", &same.why)
+        })
     }
 
     /// Whether `other` changes lines that this one does.

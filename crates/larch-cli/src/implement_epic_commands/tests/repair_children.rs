@@ -182,12 +182,12 @@ mod repair_children_tests {
             );
             let table = rounds.table();
             let (first, second, third) = (rounds.step(1, 1), rounds.step(1, 2), rounds.step(1, 5));
-            assert!(unfreed_blockers(&table, &first).is_empty());
+            assert_eq!(unfreed_blockers(&table, &first), [] as [&str; 0]);
             assert!(
                 unfreed_blockers(&table, &second).is_empty(),
                 "it only lands later"
             );
-            assert_eq!(second.merge_after, [first.name.clone()]);
+            assert_eq!(second.merge_after, [first.name.as_str()]);
             assert_eq!(unfreed_blockers(&table, &third), [first.name.as_str()]);
             let body = rounds.body(&third);
             assert!(body.contains("the reader it adds"), "{body}");
@@ -207,7 +207,10 @@ mod repair_children_tests {
             assert_eq!(rows.len(), 4);
             rounds.set(&first.name, StepState::Done);
             let table = rounds.table();
-            assert!(unfreed_blockers(&table, &rounds.step(1, 5)).is_empty());
+            assert_eq!(
+                unfreed_blockers(&table, &rounds.step(1, 5)),
+                [] as [&str; 0]
+            );
             assert_eq!(unmet(&table, &rounds.step(1, 2)), None);
             let traced = traced(&rounds.all, &table, &[]);
             assert_eq!(traced.len(), 12);
@@ -277,7 +280,7 @@ mod repair_children_tests {
             for number in 1..=3 {
                 rounds.step(1, number);
             }
-            assert!(forge.state().issues[&other].comments.is_empty());
+            assert_eq!(forge.state().issues[&other].comments.len(), 0);
             assert_eq!(rounds.table().sharing(&other).len(), 0);
         }
     }
@@ -352,7 +355,7 @@ mod repair_children_tests {
                 let body = rounds.body(&step);
                 let related = format!("{}, not used here: ", at(number + 10));
                 assert!(body.contains(&related) && body.contains(why), "{body}");
-                assert!(forge.state().issues[&at(number + 10)].comments.is_empty());
+                assert_eq!(forge.state().issues[&at(number + 10)].comments.len(), 0);
             }
             assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
         }
@@ -439,7 +442,7 @@ mod repair_children_tests {
             assert_eq!(rounds.epic.world.forge.state().issues.len(), before + 2);
             assert_eq!(rounds.step(3, 1).merge_after, [wide.name]);
             assert_eq!(rounds.step(3, 2).blocked_by, [own.name]);
-            assert!(rounds.step(3, 2).merge_after.is_empty());
+            assert_eq!(rounds.step(3, 2).merge_after.len(), 0);
         }
     }
 
@@ -501,7 +504,7 @@ mod repair_children_tests {
             let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
             let refused = rounds.answer(&[one]).expect_err("no room");
             assert!(refused.contains("nothing is filed"), "{refused}");
-            assert!(rounds.created().is_empty());
+            assert_eq!(rounds.created().len(), 0);
             assert!(
                 !rounds
                     .epic

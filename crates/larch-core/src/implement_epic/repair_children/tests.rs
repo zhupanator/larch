@@ -1,260 +1,265 @@
-use super::{Beside, Left, Repaired, left, marked, marker, noted, repaired_by, traced, unmerged};
-use crate::{
-    implement_epic::{
-        forge::Issue,
-        grand_review::{Finding, Findings, Reference, Repair, Told},
-        table::{StateTable, Step, StepKind},
-    },
-    review_engine::{
-        checked::Verdict,
-        grouping::{Group, Lines},
-        left::Cause,
-        repairs::Due,
-        subject::{ItemId, Place, Severity, Unit},
-    },
-};
-
-const APP: &str = "acme/app";
-const EPIC: &str = "acme/app#7";
-
-fn place(cycle: u8, round: u8) -> Place {
-    Place {
-        subject: EPIC.to_owned(),
-        unit: Unit::Epic { cycle },
-        round,
-    }
-}
-
-fn finding(at: &Place, number: u32) -> Finding {
-    let Unit::Epic { cycle } = at.unit else {
-        panic!("no epic")
+#[cfg(test)]
+mod repair_children_tests {
+    use super::super::{
+        Beside, Left, Repaired, left, marked, marker, noted, repaired_by, traced, unmerged,
     };
-    let defect = format!("C{cycle}-R{}-B{number:03}", at.round);
-    let defect = ItemId::new(&defect).expect("item");
-    Finding {
-        number,
-        first: None,
-        severity: Severity::Blocking,
-        private: false,
-        told: Some(Box::new(Told {
-            title: format!("defect {number}"),
-            due: Due {
-                cause: Cause::Item(defect.clone()),
-                severity: Severity::Blocking,
-                failure: format!("page {number} is lost"),
-                required: "every page comes".to_owned(),
-                cases: vec!["an empty page".to_owned()],
-                proof: "count them".to_owned(),
-                evidence: Vec::new(),
-            },
-            repair: Repair::Agreed {
-                text: "read on".to_owned(),
-            },
-        })),
-        defect,
-    }
-}
-
-fn findings(at: &Place, findings: Vec<Finding>) -> Findings {
-    Findings {
-        place: at.clone(),
-        project: APP.to_owned(),
-        revisions: Vec::new(),
-        findings,
-    }
-}
-
-fn names(all: &[&str]) -> Vec<Reference> {
-    let one = |it: &&str| format!("{APP} {it}").parse().expect("name");
-    all.iter().map(one).collect()
-}
-
-fn group(findings: Vec<Reference>) -> Group {
-    Group {
-        number: 1,
-        project: APP.to_owned(),
-        title: "Read every page".to_owned(),
-        findings,
-        why: "one loop".to_owned(),
-        lines: 90,
-        changes: vec![Lines::new("src/a.rs:4-9").expect("lines")],
-        needs: Vec::new(),
-        joins: None,
-        same: None,
-    }
-}
-
-fn step(name: &str, note: &str) -> Step {
-    let issue = format!("{APP}#{}", &name[1..]);
-    let mut step = Step::new(name, StepKind::Issue, Some(&issue));
-    step.note = note.to_owned();
-    step
-}
-
-#[test]
-fn a_step_and_an_issue_name_what_they_repair() {
-    let (one, more) = (names(&["C1-R1-F1", "C1-R1-F3"]), names(&["C1-R2-F1"]));
-    let note = noted(&noted("repairs the pages", &one), &more);
-    assert_eq!(noted(&note, &more), note);
-    let all: Vec<Reference> = one.iter().chain(&more).cloned().collect();
-    assert_eq!(repaired_by(&step("b1", &note)), all);
-    assert_eq!(repaired_by(&step("b1", "repairs the pages")), []);
-    let body = format!("a\n{}\nb\n{}", marker(EPIC, &one), marker(EPIC, &more));
-    assert_eq!(marked(&body, EPIC, APP), all);
-    assert_eq!(marked(&body, "acme/app#8", APP), []);
-}
-
-#[test]
-fn an_issue_says_what_was_seen_and_where() {
-    let at = place(1, 1);
-    let (one, two) = (finding(&at, 1), finding(&at, 2));
-    let all = names(&["C1-R1-F1", "C1-R1-F2"]);
-    let first = group(vec![all[0].clone()]);
-    let repaired = |group, it, own| Repaired {
-        epic: EPIC,
-        group,
-        findings: vec![(it, own)],
+    use crate::{
+        implement_epic::{
+            forge::Issue,
+            grand_review::{Finding, Findings, Reference, Repair, Told},
+            table::{StateTable, Step, StepKind},
+        },
+        review_engine::{
+            checked::Verdict,
+            grouping::{Group, Lines},
+            left::Cause,
+            repairs::Due,
+            subject::{ItemId, Place, Severity, Unit},
+        },
     };
-    let beside = Beside {
-        blocked_by: vec![("acme/app#3".to_owned(), "its cursor".to_owned())],
-        related: None,
-    };
-    let (title, body) = (repaired(&first, all[0].clone(), &one).issue(&beside)).expect("issue");
-    assert_eq!(title, "Read every page");
-    for text in [
-        "Findings to repair: 1\n",
-        "## Blocked by\n\nacme/app#3:\n\n> its cursor",
-        "### C1-R1-F1, blocking: defect 1",
-        "> page 1 is lost",
-        "> an empty page",
-        "## Where\n\n- `src/a.rs:4-9`",
-        "> count them",
-    ] {
-        assert!(body.contains(text), "{text}: {body}");
-    }
-    let second = group(vec![all[1].clone()]);
-    let more = repaired(&second, all[1].clone(), &two);
-    let added = more.added_to(&body, 2).expect("text").expect("room");
-    assert!(added.contains("Findings to repair: 2\n") && added.contains("> page 2 is lost"));
-    assert_eq!(more.added_to(&added, 2), Ok(Some(added.clone())));
-    assert_eq!(more.added_to(&"x".repeat(59_000), 2), Ok(None));
-    let table = StateTable::new(vec![step("b3", &noted("", &all))]);
-    let issue = Issue {
-        reference: "acme/app#3".to_owned(),
-        body: added,
-        ..Issue::default()
-    };
-    let read = unmerged(&table, &[issue]);
-    assert_eq!(
-        read[0].changes,
-        Some([first.changes, second.changes].concat())
-    );
-    assert_eq!(unmerged(&table, &[])[0].changes, None);
-}
 
-#[test]
-fn a_private_finding_keeps_the_whole_group_silent() {
-    let at = place(1, 1);
-    let mut secret = finding(&at, 1);
-    secret.private = true;
-    let own = group(names(&["C1-R1-F1"]));
-    let of = |group, finding| Repaired {
-        epic: EPIC,
-        group,
-        findings: vec![(names(&["C1-R1-F1"]).remove(0), finding)],
-    };
-    let repaired = of(&own, &secret);
-    let (title, body) = repaired.issue(&Beside::default()).expect("issue");
-    assert_eq!(title, "Repair C1-R1-F1");
-    for word in [
-        "pages",
-        "page 1",
-        "src/a.rs",
-        "one loop",
-        "read on",
-        "count them",
-    ] {
-        assert!(!body.contains(word), "{word}: {body}");
-    }
-    let kept = repaired.kept_back().expect("text");
-    assert!(kept.contains("page 1 is lost") && kept.contains("read on"));
-    let plain = finding(&at, 1);
-    assert_eq!(of(&own, &plain).kept_back(), None);
-    let mut told = own.clone();
-    "It lets anyone exploit the token check".clone_into(&mut told.why);
-    assert!(
-        of(&told, &plain).is_private(),
-        "the driver's words are judged too"
-    );
-}
+    const APP: &str = "acme/app";
+    const EPIC: &str = "acme/app#7";
 
-#[test]
-fn long_findings_are_cut_to_one_issue() {
-    let at = place(1, 1);
-    let mut long = finding(&at, 1);
-    if let Some(told) = &mut long.told {
-        told.due.failure = "a long word ".repeat(9_000);
+    fn place(cycle: u8, round: u8) -> Place {
+        Place {
+            subject: EPIC.to_owned(),
+            unit: Unit::Epic { cycle },
+            round,
+        }
     }
-    let own = group(names(&["C1-R1-F1"]));
-    let repaired = Repaired {
-        epic: EPIC,
-        group: &own,
-        findings: vec![(own.findings[0].clone(), &long)],
-    };
-    let (_, body) = repaired.issue(&Beside::default()).expect("issue");
-    assert!(
-        body.len() < 60_000 && body.contains("cut to fit"),
-        "{}",
-        body.len()
-    );
-    assert_eq!(marked(&body, EPIC, APP), own.findings);
-}
 
-#[test]
-fn what_is_left_knows_a_defect_that_came_back() {
-    let (one, two, other) = (place(1, 1), place(1, 2), place(2, 1));
-    let back = |at: &Place| {
-        let mut it = finding(at, 1);
-        it.first = Some(finding(&place(1, 1), 1).defect);
-        it
-    };
-    let mut open = finding(&two, 2);
-    if let Some(told) = &mut open.told {
-        told.repair = Repair::Open {
-            why: "nothing helps".to_owned(),
+    fn finding(at: &Place, number: u32) -> Finding {
+        let Unit::Epic { cycle } = at.unit else {
+            panic!("no epic")
         };
+        let defect = format!("C{cycle}-R{}-B{number:03}", at.round);
+        let defect = ItemId::new(&defect).expect("item");
+        Finding {
+            number,
+            first: None,
+            severity: Severity::Blocking,
+            private: false,
+            told: Some(Box::new(Told {
+                title: format!("defect {number}"),
+                due: Due {
+                    cause: Cause::Item(defect.clone()),
+                    severity: Severity::Blocking,
+                    failure: format!("page {number} is lost"),
+                    required: "every page comes".to_owned(),
+                    cases: vec!["an empty page".to_owned()],
+                    proof: "count them".to_owned(),
+                    evidence: Vec::new(),
+                },
+                repair: Repair::Agreed {
+                    text: "read on".to_owned(),
+                },
+            })),
+            defect,
+        }
     }
-    let mut untold = finding(&two, 3);
-    (untold.private, untold.told) = (true, None);
-    let all = [
-        findings(&one, vec![finding(&one, 1)]),
-        findings(&two, vec![back(&two), open, untold, finding(&two, 4)]),
-        findings(&other, vec![back(&other)]),
-    ];
-    let table = StateTable::new(vec![step("b3", &noted("", &names(&["C1-R1-F1"])))]);
-    assert_eq!(left(&all, &one, &table), []);
-    let name = |it: &str| names(&[it]).remove(0);
-    let second = left(&all, &two, &table);
-    assert_eq!(
-        second,
-        [
-            Left::Again(name("C1-R2-F1"), &all[1].findings[0], "b3".to_owned()),
-            Left::Open(name("C1-R2-F2")),
-            Left::Untold(name("C1-R2-F3")),
-            Left::Group(name("C1-R2-F4"), &all[1].findings[3]),
-        ]
-    );
-    let verdict = |done| Verdict {
-        cause: Cause::Item(all[0].findings[0].defect.clone()),
-        done,
-        why: "a test".to_owned(),
-    };
-    let verdicts = [verdict(false), verdict(true)];
-    let traced = traced(&all[..2], &table, &verdicts);
-    assert_eq!(traced[0].step.map(|it| it.name.as_str()), Some("b3"));
-    assert_eq!(traced[0].verdict, Some(&verdicts[1]));
-    assert_eq!((traced[1].step, traced[1].verdict), (None, None));
-    // A new cycle reads what the repair made of the code.
-    let third = left(&all, &other, &table);
-    assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);
+
+    fn findings(at: &Place, findings: Vec<Finding>) -> Findings {
+        Findings {
+            place: at.clone(),
+            project: APP.to_owned(),
+            revisions: Vec::new(),
+            findings,
+        }
+    }
+
+    fn names(all: &[&str]) -> Vec<Reference> {
+        let one = |it: &&str| format!("{APP} {it}").parse().expect("name");
+        all.iter().map(one).collect()
+    }
+
+    fn group(findings: Vec<Reference>) -> Group {
+        Group {
+            number: 1,
+            project: APP.to_owned(),
+            title: "Read every page".to_owned(),
+            findings,
+            why: "one loop".to_owned(),
+            lines: 90,
+            changes: vec![Lines::new("src/a.rs:4-9").expect("lines")],
+            needs: Vec::new(),
+            joins: None,
+            same: None,
+        }
+    }
+
+    fn step(name: &str, note: &str) -> Step {
+        let issue = format!("{APP}#{}", &name[1..]);
+        let mut step = Step::new(name, StepKind::Issue, Some(&issue));
+        step.note = note.to_owned();
+        step
+    }
+
+    #[test]
+    fn a_step_and_an_issue_name_what_they_repair() {
+        let (one, more) = (names(&["C1-R1-F1", "C1-R1-F3"]), names(&["C1-R2-F1"]));
+        let note = noted(&noted("repairs the pages", &one), &more);
+        assert_eq!(noted(&note, &more), note);
+        let all: Vec<Reference> = one.iter().chain(&more).cloned().collect();
+        assert_eq!(repaired_by(&step("b1", &note)), all);
+        assert_eq!(repaired_by(&step("b1", "repairs the pages")), []);
+        let body = format!("a\n{}\nb\n{}", marker(EPIC, &one), marker(EPIC, &more));
+        assert_eq!(marked(&body, EPIC, APP), all);
+        assert_eq!(marked(&body, "acme/app#8", APP), []);
+    }
+
+    #[test]
+    fn an_issue_says_what_was_seen_and_where() {
+        let at = place(1, 1);
+        let (one, two) = (finding(&at, 1), finding(&at, 2));
+        let all = names(&["C1-R1-F1", "C1-R1-F2"]);
+        let first = group(vec![all[0].clone()]);
+        let repaired = |group, it, own| Repaired {
+            epic: EPIC,
+            group,
+            findings: vec![(it, own)],
+        };
+        let beside = Beside {
+            blocked_by: vec![("acme/app#3".to_owned(), "its cursor".to_owned())],
+            related: None,
+        };
+        let (title, body) = (repaired(&first, all[0].clone(), &one).issue(&beside)).expect("issue");
+        assert_eq!(title, "Read every page");
+        for text in [
+            "Findings to repair: 1\n",
+            "## Blocked by\n\nacme/app#3:\n\n> its cursor",
+            "### C1-R1-F1, blocking: defect 1",
+            "> page 1 is lost",
+            "> an empty page",
+            "## Where\n\n- `src/a.rs:4-9`",
+            "> count them",
+        ] {
+            assert!(body.contains(text), "{text}: {body}");
+        }
+        let second = group(vec![all[1].clone()]);
+        let more = repaired(&second, all[1].clone(), &two);
+        let added = more.added_to(&body, 2).expect("text").expect("room");
+        assert!(added.contains("Findings to repair: 2\n") && added.contains("> page 2 is lost"));
+        assert_eq!(more.added_to(&added, 2), Ok(Some(added.clone())));
+        assert_eq!(more.added_to(&"x".repeat(59_000), 2), Ok(None));
+        let table = StateTable::new(vec![step("b3", &noted("", &all))]);
+        let issue = Issue {
+            reference: "acme/app#3".to_owned(),
+            body: added,
+            ..Issue::default()
+        };
+        let read = unmerged(&table, &[issue]);
+        assert_eq!(
+            read[0].changes,
+            Some([first.changes, second.changes].concat())
+        );
+        assert_eq!(unmerged(&table, &[])[0].changes, None);
+    }
+
+    #[test]
+    fn a_private_finding_keeps_the_whole_group_silent() {
+        let at = place(1, 1);
+        let mut secret = finding(&at, 1);
+        secret.private = true;
+        let own = group(names(&["C1-R1-F1"]));
+        let of = |group, finding| Repaired {
+            epic: EPIC,
+            group,
+            findings: vec![(names(&["C1-R1-F1"]).remove(0), finding)],
+        };
+        let repaired = of(&own, &secret);
+        let (title, body) = repaired.issue(&Beside::default()).expect("issue");
+        assert_eq!(title, "Repair C1-R1-F1");
+        for word in [
+            "pages",
+            "page 1",
+            "src/a.rs",
+            "one loop",
+            "read on",
+            "count them",
+        ] {
+            assert!(!body.contains(word), "{word}: {body}");
+        }
+        let kept = repaired.kept_back().expect("text");
+        assert!(kept.contains("page 1 is lost") && kept.contains("read on"));
+        let plain = finding(&at, 1);
+        assert_eq!(of(&own, &plain).kept_back(), None);
+        let mut told = own.clone();
+        "It lets anyone exploit the token check".clone_into(&mut told.why);
+        assert!(
+            of(&told, &plain).is_private(),
+            "the driver's words are judged too"
+        );
+    }
+
+    #[test]
+    fn long_findings_are_cut_to_one_issue() {
+        let at = place(1, 1);
+        let mut long = finding(&at, 1);
+        if let Some(told) = &mut long.told {
+            told.due.failure = "a long word ".repeat(9_000);
+        }
+        let own = group(names(&["C1-R1-F1"]));
+        let repaired = Repaired {
+            epic: EPIC,
+            group: &own,
+            findings: vec![(own.findings[0].clone(), &long)],
+        };
+        let (_, body) = repaired.issue(&Beside::default()).expect("issue");
+        assert!(
+            body.len() < 60_000 && body.contains("cut to fit"),
+            "{}",
+            body.len()
+        );
+        assert_eq!(marked(&body, EPIC, APP), own.findings);
+    }
+
+    #[test]
+    fn what_is_left_knows_a_defect_that_came_back() {
+        let (one, two, other) = (place(1, 1), place(1, 2), place(2, 1));
+        let back = |at: &Place| {
+            let mut it = finding(at, 1);
+            it.first = Some(finding(&place(1, 1), 1).defect);
+            it
+        };
+        let mut open = finding(&two, 2);
+        if let Some(told) = &mut open.told {
+            told.repair = Repair::Open {
+                why: "nothing helps".to_owned(),
+            };
+        }
+        let mut untold = finding(&two, 3);
+        (untold.private, untold.told) = (true, None);
+        let all = [
+            findings(&one, vec![finding(&one, 1)]),
+            findings(&two, vec![back(&two), open, untold, finding(&two, 4)]),
+            findings(&other, vec![back(&other)]),
+        ];
+        let table = StateTable::new(vec![step("b3", &noted("", &names(&["C1-R1-F1"])))]);
+        assert_eq!(left(&all, &one, &table), []);
+        let name = |it: &str| names(&[it]).remove(0);
+        let second = left(&all, &two, &table);
+        assert_eq!(
+            second,
+            [
+                Left::Again(name("C1-R2-F1"), &all[1].findings[0], "b3".to_owned()),
+                Left::Open(name("C1-R2-F2")),
+                Left::Untold(name("C1-R2-F3")),
+                Left::Group(name("C1-R2-F4"), &all[1].findings[3]),
+            ]
+        );
+        let verdict = |done| Verdict {
+            cause: Cause::Item(all[0].findings[0].defect.clone()),
+            done,
+            why: "a test".to_owned(),
+        };
+        let verdicts = [verdict(false), verdict(true)];
+        let traced = traced(&all[..2], &table, &verdicts);
+        assert_eq!(traced[0].step.map(|it| it.name.as_str()), Some("b3"));
+        assert_eq!(traced[0].verdict, Some(&verdicts[1]));
+        assert_eq!((traced[1].step, traced[1].verdict), (None, None));
+        // A new cycle reads what the repair made of the code.
+        let third = left(&all, &other, &table);
+        assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);
+    }
 }

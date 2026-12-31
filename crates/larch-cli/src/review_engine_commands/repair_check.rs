@@ -1,0 +1,214 @@
+//! One reviewer's check of a round's repairs (#9830): what it reads, and its
+//! call by [`drive`].
+
+use super::driving::{Brought, Ended, Work, drive};
+use crate::implement_epic_commands::review_cli::ReviewClone;
+use larch_core::{
+    ObjectId, RepositoryRead as _, Revision as GitRevision,
+    implement_epic::staging::listed_paths,
+    review_engine::{
+        call::{CallId, Duty},
+        checked::{Checked, read_answer},
+        conversation::{Launch, Launched, RunsOn},
+        material::{Material, Origin, PrChange, Push, files, revisions},
+        record::RecordRef,
+        subject::{Commit, Revision},
+    },
+};
+use serde::Serialize;
+use std::{collections::BTreeSet, path::Path};
+
+/// What is to be checked, by whom and where.
+pub struct Asked<'a> {
+    /// The directory of the reviewer's conversation.
+    pub dir: &'a Path,
+    /// The check's first attempt.
+    pub call: &'a CallId,
+    pub runs_on: &'a RunsOn,
+    pub material: &'a Material<'a>,
+    /// The record of the material's repairs.
+    pub repairs: &'a RecordRef,
+    /// The launch to count as lost, as in [`Work::lost`].
+    pub lost: Option<&'a Launched>,
+}
+
+/// What a check is bound to: another set of repairs or commits is another
+/// round's.
+#[derive(Serialize)]
+struct Bound<'a> {
+    repairs: &'a RecordRef,
+    revisions: &'a [Revision],
+}
+
+/// Have the repairs checked, as [`drive`] does it.
+///
+/// # Errors
+/// As [`drive`], and a call that is no check.
+pub fn check(
+    asked: &Asked<'_>,
+    launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+) -> Result<Ended<Checked>, String> {
+    if asked.call.duty != Duty::Check {
+        return Err(format!("{} is no check", asked.call));
+    }
+    let revisions = revisions(asked.material.changes);
+    let bound = serde_json::to_string_pretty(&Bound {
+        repairs: asked.repairs,
+        revisions: &revisions,
+    })
+    .map_err(|error| error.to_string())?;
+    drive(
+        &Work {
+            dir: asked.dir,
+            call: asked.call,
+            runs_on: asked.runs_on,
+            bound: &bound,
+            files: &|launch, refused| files(asked.material, launch, refused),
+            read: &|reply| {
+                let repairs = (asked.material.repairs, asked.repairs);
+                read_answer(&reply.of.call, repairs, &revisions, &reply.answer)
+            },
+            lost: asked.lost,
+        },
+        launch,
+    )
+}
+
+/// What changed in one PR since the commit reviewed last, `clone` having every
+/// commit. `pushes` are the heads pushed since, the oldest first.
+///
+/// # Errors
+/// A commit the clone doesn't have, a path that is no UTF-8, or a failure of
+/// git.
+pub async fn since(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    pushes: &[Commit],
+) -> Result<PrChange, String> {
+    let mut heads = pushes.to_vec();
+    if heads.last() != Some(&now.head) {
+        heads.push(now.head.clone());
+    }
+    let (pushes, goes_on) = history(clone, (reviewed, now), &heads)?;
+    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
+    let before = changed(clone, reviewed.base.as_str(), from).await?;
+    let after = changed(clone, now.base.as_str(), to).await?;
+    let theirs = changed(clone, reviewed.base.as_str(), now.base.as_str()).await?;
+    let files: Vec<(Origin, String)> = (changed(clone, from, to).await?.into_iter())
+        .map(|path| {
+            let origin = if !theirs.contains(&path) {
+                Origin::Own
+            } else if before.contains(&path) || after.contains(&path) {
+                Origin::Both
+            } else {
+                Origin::Target
+            };
+            (origin, path)
+        })
+        .collect();
+    let own: Vec<&String> = (files.iter())
+        .filter(|(origin, _)| *origin != Origin::Target)
+        .map(|(_, path)| path)
+        .collect();
+    let diff = async |paths: Vec<String>| -> Result<String, String> {
+        let diff = clone.diff(from, to, &paths, false).await?;
+        Ok(String::from_utf8_lossy(&diff).into_owned())
+    };
+    let own_diff = if own.is_empty() {
+        String::new()
+    } else {
+        diff(
+            (own.iter())
+                .map(|path| format!(":(top,literal){path}"))
+                .collect(),
+        )
+        .await?
+    };
+    let target = if own.len() == files.len() {
+        String::new()
+    } else {
+        diff(
+            (own.iter())
+                .map(|path| format!(":(top,exclude,literal){path}"))
+                .collect(),
+        )
+        .await?
+    };
+    Ok(PrChange {
+        reviewed: reviewed.clone(),
+        now: now.clone(),
+        goes_on,
+        pushes,
+        files,
+        own: own_diff,
+        target,
+        resolutions: clone.resolutions(now.base.as_str(), from, to).await?,
+    })
+}
+
+/// The files that differ between two commits.
+async fn changed(
+    clone: &ReviewClone<'_>,
+    from: &str,
+    to: &str,
+) -> Result<BTreeSet<String>, String> {
+    if from == to {
+        return Ok(BTreeSet::new());
+    }
+    let list = clone.diff(from, to, &[], true).await?;
+    (listed_paths(&list)?.into_iter())
+        .map(|path| {
+            std::str::from_utf8(path)
+                .map(str::to_owned)
+                .map_err(|_| format!("the path {} is no UTF-8", String::from_utf8_lossy(path)))
+        })
+        .collect()
+}
+
+/// Each push with the commits it added, and whether the reviewed commit is
+/// still below the last.
+fn history(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    heads: &[Commit],
+) -> Result<(Vec<Push>, bool), String> {
+    let repository = clone.repository()?;
+    let id = |commit: &Commit| -> Result<ObjectId, String> {
+        repository
+            .resolve_revision(&GitRevision::new(commit.as_str()))
+            .map_err(|error| format!("cannot read {commit} in the clone: {error}"))
+    };
+    let past = |from: &Commit, to: &Commit| {
+        repository
+            .walk_commits_range(&id(from)?, &id(to)?, usize::MAX)
+            .map_err(|error| format!("cannot read the commits past {from}: {error}"))
+    };
+    let mut pushes = Vec::new();
+    let mut from = &reviewed.head;
+    for head in heads {
+        let own: BTreeSet<String> = (past(&now.base, head)?.iter())
+            .map(|commit| commit.id.to_hex())
+            .collect();
+        let commits = (past(from, head)?.iter().rev())
+            .map(|commit| {
+                let name = commit.id.to_hex();
+                let origin = if own.contains(&name) {
+                    Origin::Own
+                } else {
+                    Origin::Target
+                };
+                let subject = String::from_utf8_lossy(&commit.subject).trim().to_owned();
+                Ok((origin, Commit::new(&name)?, subject))
+            })
+            .collect::<Result<_, String>>()?;
+        pushes.push(Push {
+            head: head.clone(),
+            commits,
+        });
+        from = head;
+    }
+    let goes_on = repository
+        .is_ancestor(&id(&reviewed.head)?, &id(&now.head)?)
+        .map_err(|error| format!("cannot compare the commits: {error}"))?;
+    Ok((pushes, goes_on))
+}

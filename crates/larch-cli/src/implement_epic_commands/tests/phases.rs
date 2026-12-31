@@ -66,8 +66,8 @@ mod phases_tests {
         );
         step.note = note.to_owned();
         StateTable {
-            steps: vec![step],
             protocol,
+            ..StateTable::new(vec![step])
         }
     }
 

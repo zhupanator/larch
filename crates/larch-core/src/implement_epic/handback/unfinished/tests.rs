@@ -52,6 +52,7 @@ mod unfinished_tests {
         StateTable {
             steps: vec![step],
             protocol: 2,
+            ..StateTable::default()
         }
     }
 

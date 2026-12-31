@@ -1828,6 +1828,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "waiting-check",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-shared-note",
+        "implement-epic",
+        "shared-note",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-waiting-settle",
         "implement-epic",
         "waiting-settle",
@@ -3166,6 +3171,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-release-install-local",
         "release",
         "install-local",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-mac-tests",
+        "release",
+        "mac-tests",
     ),
     CleanInstallCase::new(
         "clean-install-release-merge-candidate",

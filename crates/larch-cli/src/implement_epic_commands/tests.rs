@@ -93,6 +93,7 @@ mod scripted_session;
 mod set_builtins;
 mod settle;
 mod settling_merged;
+mod shared_notes;
 mod show;
 mod skill_reports;
 mod skill_version;

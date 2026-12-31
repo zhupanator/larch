@@ -132,6 +132,7 @@ mod protocol_tests {
                 step("last", StepState::Todo, "review", "-"),
             ],
             protocol,
+            ..StateTable::default()
         }
     }
 

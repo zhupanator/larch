@@ -28,7 +28,7 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread},
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, skill_step, step_panel,
+    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step, step_panel,
     sync::NotChild,
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
@@ -70,6 +70,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
+        table.adopt_shared(run.kept_table()?.shared);
+        let held = table.held_notes();
+        if !held.is_empty() {
+            lines.extend(held.iter().map(|why| format!("fault {why}")));
+            return Ok(Outcome::with_code(lines, 1));
+        }
         let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
         let pacing = draft::check_parallel(&body, &table);
         check.faults.extend(pacing.faults);
@@ -88,6 +94,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         for step in &mut table.steps {
             step.decided_alone.get_or_insert(0);
         }
+        super::room::check(forge, &run, &table, &BTreeMap::new()).await?;
         let lock = StateLock::take(&run, "draft")?;
         // Its work is no draft's, and the old rows would undo it.
         let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
@@ -153,7 +160,7 @@ pub fn split(args: &SplitArgs) -> Verb {
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        run.table()?.get_mut(&args.step)?;
+        named_step(&run.table()?, &args.step)?;
         let issue = forge
             .create_issue(&args.project, &args.title, &body, &[])
             .await
@@ -559,18 +566,28 @@ pub fn add(args: &AddArgs) -> Verb {
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
-    step.note = args.note.as_deref().map_or_default(one_line);
-    check_note(&step.note)?;
+    let note = args.note.as_deref().map_or_default(one_line);
+    check_note(&note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
     if let Some(issue) = args.issue.as_deref() {
         chore_guard(&run, &args.step, kind, issue)?;
     }
+    let add = |table: &mut StateTable| {
+        let mut step = step.clone();
+        (step.note, step.shared) = shared_notes::restate(&table.shared, &step, &note)?;
+        add_step(table, step, args.first)
+    };
+    let mut table = run.table()?;
+    add(&mut table)?;
+    with_forge(&run.epic(), async |forge, _| {
+        super::room::check(forge, &run, &table, &BTreeMap::new()).await
+    })?;
     // Read once the forge has answered: a recording may have ended meanwhile.
     let _lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
-    add_step(&mut table, step, args.first)?;
+    add(&mut table)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("added {}", args.step)]))
 }
@@ -635,6 +652,13 @@ pub fn next(run: &Run) -> Verb {
     for (name, line) in unsure {
         larch_core::implement_epic::ops::add(&mut unfinished, &name);
         held.push(line);
+    }
+    // A step whose note can't be made whole starts nothing (#10051).
+    for step in table.steps.iter().filter(|step| !step.state.is_finished()) {
+        if let Err(why) = shared_notes::whole(step) {
+            larch_core::implement_epic::ops::add(&mut unfinished, &step.name);
+            held.push(format!("held {why}"));
+        }
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {

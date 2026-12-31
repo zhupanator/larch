@@ -1078,9 +1078,9 @@ again from GitHub's runs.
 ### Validation receipts
 
 `make validate` checks a commit on a developer's Mac and pushes the ref
-`refs/larch-validated/v2-<tests>/<tree id>`, which names the tests that ran. Only
-a receipt of all tests, `v2-all`, can answer for a pull request, and never for
-`rust-coverage`, which it doesn't measure. The receipt guards against forgetting a
+`refs/larch-validated/v2-<tests>/<tree id>`, which names the tests that ran. It
+spares another run of the same files, also for `/release`, and answers for no check of a
+pull request. The receipt guards against forgetting a
 check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.
@@ -1119,15 +1119,6 @@ reader may treat it as such.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.
-- `receipt-check` runs `main`'s copy of the check, never code of the pull
-  request. Its token may read contents and pull requests and write checks, and
-  nothing else. It refuses forks, and compares its merge of head and base with
-  GitHub's.
-- `receipt-recall` runs `main`'s own code after a push to `main`, with a token of
-  the same rights. It gives no good check: it only sets one back to waiting.
-- `main`'s copy of `.github/pull-request-checks`, or a branch name that starts
-  with `receipt-proof/`, decides that a receipt gives the checks. Both need the
-  receipt of the tree. No other branch can ask for that way.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
 - It signals only processes that it recorded, each by pid and start time. The one

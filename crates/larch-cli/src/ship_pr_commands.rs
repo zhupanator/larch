@@ -114,7 +114,7 @@ pub const CHECK_REASON: &str = "step6-check";
 pub const DEMANDED_LIST_REASON: &str = "demanded-list";
 /// `needs_user_reason` when a check that is demanded before a push failed.
 pub const DEMANDED_FAILED_REASON: &str = "demanded-check-failed";
-/// `needs_user_reason` when a push would drop commits that others pushed.
+/// `needs_user_reason` when a push would undo what others did to the branch.
 const REMOTE_MOVED_REASON: &str = "remote-branch-moved";
 /// The result of a Step 6 that may have run no check.
 const STEP6_RESULT: &str = "bgjob/implement-step6-checks.result.env";
@@ -1945,7 +1945,8 @@ fn push_repairs(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverF
     let Some(pushed) = remote_head(context, &runtime)? else {
         return Ok(());
     };
-    let pushed = theirs(repo_root, "origin", &context.branch, &pushed).map_err(failed)?;
+    let tip = pushed;
+    let pushed = theirs(repo_root, "origin", &context.branch, &tip).map_err(failed)?;
     let repository = GixRepository::open(repo_root).map_err(|error| failed(error.to_string()))?;
     let head = repository
         .resolve_revision(&Revision::new(b"HEAD"))
@@ -1962,6 +1963,7 @@ fn push_repairs(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverF
     if !contains(&head, &pushed)? {
         return push_branch(context, repo_root);
     }
+    refuse_others(context, repo_root, Some(&tip))?;
     demanded_before_push(context, repo_root)?;
     // Not by force: a commit that came from elsewhere stays.
     let output = delegate_larch_with_options(
@@ -2012,6 +2014,16 @@ fn remote_head(
     }
 }
 
+/// Stop where a push would undo what others did to the branch, now at `tip`.
+fn refuse_others(
+    context: &ShipPrContext,
+    repo_root: &Path,
+    tip: Option<&str>,
+) -> Result<(), DriverFailure> {
+    own_tip(repo_root, "origin", &context.branch, tip)
+        .map_err(|why| needs_user(context, REMOTE_MOVED_REASON, &safe_detail(&why), ""))
+}
+
 fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
     validate_checkout(context, repo_root).map_err(DriverFailure::Result)?;
     demanded_before_push(context, repo_root)?;
@@ -2022,10 +2034,7 @@ fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFa
     let reference = GitRef::new(format!("refs/heads/{}", context.branch))
         .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
     let oid = remote_head(context, &runtime)?;
-    if let Some(tip) = &oid {
-        own_tip(repo_root, "origin", &context.branch, tip)
-            .map_err(|why| needs_user(context, REMOTE_MOVED_REASON, &safe_detail(&why), ""))?;
-    }
+    refuse_others(context, repo_root, oid.as_deref())?;
     let force_with_lease = match oid {
         Some(oid) => Some(ForceWithLease::Expecting {
             reference,

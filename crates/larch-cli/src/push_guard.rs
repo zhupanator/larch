@@ -17,16 +17,54 @@ use crate::{git_command_runtime::GitCommandRuntime, hook_commands::repository_pa
 const NAMED: usize = 5;
 const LOOKED_FOR: usize = 100;
 
-/// Let a push by force replace `tip`, which `branch` has on `remote`, only if
-/// this checkout made it or had it.
+/// Let a push replace `tip`, which `branch` has on `remote`, only if this
+/// checkout made it or had it, and nobody put the branch back or deleted it.
 ///
 /// # Errors
-/// The commits that would be lost, and how to take them in.
-pub fn own_tip(root: &Path, remote: &str, branch: &str, tip: &str) -> Result<(), String> {
+/// What others did, and how to take it in.
+pub fn own_tip(root: &Path, remote: &str, branch: &str, tip: Option<&str>) -> Result<(), String> {
     let repository = GixRepository::discover(root).map_err(|error| error.to_string())?;
-    let places = places_of(&repository, branch);
+    let places: Vec<String> = log_of(&repository, &format!("refs/heads/{branch}"))
+        .into_iter()
+        .map(|(place, _)| place)
+        .collect();
+    let place_of = |commit: &str| places.iter().position(|place| place == commit);
+    // An earlier branch of this name isn't in the log of this one.
+    let pushed = log_of(&repository, &format!("refs/remotes/{remote}/{branch}"))
+        .into_iter()
+        .find(|(commit, what)| what == "update by push" && place_of(commit).is_some())
+        .map(|(commit, _)| commit);
+    let Some(tip) = tip else {
+        return pushed.map_or(Ok(()), |pushed| {
+            Err(format!(
+                "nothing was pushed: others deleted {branch} on {remote}, which was at {}. If it is to be there again, push it with your own Git, then go on",
+                short(&pushed)
+            ))
+        });
+    };
+    if let Some(pushed) = pushed.filter(|pushed| pushed != tip) {
+        let commit = |id: &str| repository.resolve_revision(&Revision::new(id.as_bytes()));
+        let is_in = |older: &str, newer: &str| {
+            commit(older)
+                .and_then(|older| repository.is_ancestor(&older, &commit(newer)?))
+                .unwrap_or(false)
+        };
+        // Whoever has gone back there too since that push knows of it.
+        let was_before = place_of(tip).map_or_else(
+            || is_in(tip, &pushed),
+            |place| Some(place) > place_of(&pushed),
+        );
+        let is_back = was_before && !is_in(&pushed, tip);
+        if is_back {
+            return Err(format!(
+                "nothing was pushed: others put {branch} on {remote} back from {} to {}. Go on from there after `git fetch {remote} {branch}` and `git reset --hard FETCH_HEAD`, or push with your own Git what is to be there again",
+                short(&pushed),
+                short(tip)
+            ));
+        }
+    }
     // What was pushed from here was such a place itself.
-    if places.iter().any(|place| place == tip) {
+    if place_of(tip).is_some() {
         return Ok(());
     }
     let others = theirs(root, remote, branch, tip).and_then(|tip| {
@@ -64,7 +102,7 @@ pub fn own_tip(root: &Path, remote: &str, branch: &str, tip: &str) -> Result<(),
     let named: Vec<&str> = others
         .iter()
         .take(NAMED)
-        .map(|commit| commit.get(..12).unwrap_or(commit))
+        .map(|commit| short(commit))
         .collect();
     Err(format!(
         "nothing was pushed: {branch} on {remote} has commits that this checkout never had: {}{more}. Take them in with `git pull --rebase {remote} {branch}`, then go on",
@@ -101,17 +139,22 @@ pub fn theirs(root: &Path, remote: &str, branch: &str, tip: &str) -> Result<Obje
     })
 }
 
-/// The commits where the local `branch` was, by its reflog, the last one first.
-fn places_of(repository: &GixRepository, branch: &str) -> Vec<String> {
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
+}
+
+/// Where `reference` was and why, by its reflog, the last one first.
+fn log_of(repository: &GixRepository, reference: &str) -> Vec<(String, String)> {
     let log = repository_path(&repository.location().common_dir)
-        .join("logs/refs/heads")
-        .join(branch);
+        .join("logs")
+        .join(reference);
     let log = fs::read(log).unwrap_or_default();
-    let mut places: Vec<String> = String::from_utf8_lossy(&log)
+    String::from_utf8_lossy(&log)
         .lines()
         .rev()
-        .filter_map(|line| line.split(' ').nth(1).map(ToOwned::to_owned))
-        .collect();
-    places.dedup();
-    places
+        .filter_map(|line| {
+            let (ids, what) = line.split_once('\t').unwrap_or((line, ""));
+            Some((ids.split(' ').nth(1)?.to_owned(), what.to_owned()))
+        })
+        .collect()
 }

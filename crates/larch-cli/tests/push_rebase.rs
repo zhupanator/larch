@@ -296,6 +296,50 @@ fn rebase_updates_an_existing_remote_branch_after_main_advances() {
     assert_fsck_clean(&repo);
 }
 
+/// Somebody takes a commit off the branch, or deletes it, while it is rebased here.
+#[test]
+fn a_branch_that_others_put_back_or_deleted_stays_so() {
+    let (root, repo) = setup(&Setup::Topic);
+    git(&repo, &["push", "origin", "topic"]);
+    let bare = root.path().join("origin.git");
+    let first = installed_git(&bare, &["rev-parse", "topic"]);
+    commit(&repo, "more.txt", "more\n", "more work");
+    installed_git(&repo, &["push", "-q", "origin", "topic"]);
+    let second = installed_git(&bare, &["rev-parse", "topic"]);
+    advance_main(&repo);
+    let refused = |state: &str| {
+        for (arguments, code) in [(["push", "rebase"], 2), (["push", "force"], 1)] {
+            let refused = larch().args(arguments).current_dir(&repo).output();
+            let refused = refused.expect("push");
+            let said = String::from_utf8([refused.stdout, refused.stderr].concat());
+            let said = said.expect("UTF-8");
+            assert_eq!(refused.status.code(), Some(code), "{said}");
+            assert!(said.contains(state) && said.contains(&second[..12]), "{said}");
+        }
+    };
+    installed_git(&bare, &["update-ref", "refs/heads/topic", &first]);
+    refused("back from");
+    assert_eq!(installed_git(&bare, &["rev-parse", "topic"]), first);
+    installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
+    refused("others deleted");
+    assert_eq!(installed_git(&bare, &["branch", "--list", "topic"]), "");
+
+    // Who goes on from there may push.
+    installed_git(&bare, &["update-ref", "refs/heads/topic", &first]);
+    installed_git(&repo, &["fetch", "-q", "origin", "topic"]);
+    installed_git(&repo, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    larch().args(["push", "rebase"]).current_dir(&repo).assert().success();
+    let subjects = installed_git(&bare, &["log", "--format=%s", "topic"]);
+    assert_eq!(subjects, "topic work\nmain work\ninit");
+    // Nor does the end of an earlier branch hold up a new one of its name.
+    installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
+    git(&repo, &["checkout", "main"]);
+    installed_git(&repo, &["branch", "-q", "-D", "topic"]);
+    git(&repo, &["checkout", "-b", "topic"]);
+    commit(&repo, "new.txt", "new\n", "new work");
+    larch().args(["push", "rebase"]).current_dir(&repo).assert().success();
+}
+
 /// Somebody pushes to the branch while a rebase of it isn't pushed yet. Each command
 /// is a process of its own, as in a run that was held back or resumed.
 #[test]

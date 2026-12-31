@@ -355,10 +355,10 @@ fn set_upstream(branch: &str) -> Result<(), PushFailure> {
 fn own_lease(branch: &str, tip: Option<String>) -> Result<ForceWithLease, String> {
     let reference =
         GitRef::new(format!("refs/heads/{branch}")).map_err(|error| error.to_string())?;
+    own_tip(Path::new("."), REMOTE, branch, tip.as_deref())?;
     let Some(tip) = tip else {
         return Ok(ForceWithLease::ExpectingAbsent { reference });
     };
-    own_tip(Path::new("."), REMOTE, branch, &tip)?;
     let oid = GitRef::new(tip).map_err(|error| error.to_string())?;
     Ok(ForceWithLease::Expecting { reference, oid })
 }

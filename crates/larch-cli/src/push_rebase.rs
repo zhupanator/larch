@@ -345,18 +345,16 @@ fn rebase_push(git: &Git, options: &RebaseOptions) -> RebasePushResult {
     };
     let push_remote = resolve_branch_push_remote(&branch);
     let _ = transient_retry(|| git.fetch(&push_remote, &branch));
-    let mut expected_oid = resolve_hex(&format!("{push_remote}/{branch}")).unwrap_or_default();
-    if expected_oid.is_empty() {
-        let probe = transient_retry(|| git.ls_remote_ref(&push_remote, &branch));
-        if probe.ok
-            && let Some(first) = probe.stdout.split_whitespace().next()
-        {
-            first.clone_into(&mut expected_oid);
-        }
-    }
-    if !expected_oid.is_empty()
-        && let Err(push_error) = own_tip(Path::new("."), &push_remote, &branch, &expected_oid)
-    {
+    // The remote's own word first: the fetched ref outlives a branch that is gone.
+    let probe = transient_retry(|| git.ls_remote_ref(&push_remote, &branch));
+    let expected_oid = if probe.ok {
+        let tip = probe.stdout.split_whitespace().next();
+        tip.map_or_default(ToOwned::to_owned)
+    } else {
+        resolve_hex(&format!("{push_remote}/{branch}")).unwrap_or_default()
+    };
+    let tip = Some(expected_oid.as_str()).filter(|tip| !tip.is_empty());
+    if let Err(push_error) = own_tip(Path::new("."), &push_remote, &branch, tip) {
         return RebasePushResult {
             exit_code: 2,
             push_error,

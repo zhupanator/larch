@@ -138,11 +138,26 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         assert!(looped.end()[0].contains("\tbroken\t"));
     }
 
+    /// What `recover` prints, but for the costs (#9791), which have tests of
+    /// their own.
     fn recovered(run: &Run, confirmed: Option<&str>) -> Vec<String> {
-        lines(recover(&RecoverArgs {
+        let mut printed = lines(recover(&RecoverArgs {
             run: run.dir.clone(),
             confirmed: confirmed.map(str::to_owned),
-        }))
+        }));
+        printed.retain(|line| {
+            let costs = ["recorded ", "carried unread "];
+            let rows = line.starts_with("carried ") && line.ends_with(" sessions");
+            !rows && !costs.iter().any(|start| line.starts_with(start))
+        });
+        printed
+    }
+
+    /// What `continuation-read` prints, but for the entries (#9791).
+    fn read(run: &Run, file: Option<&Path>) -> Vec<String> {
+        let mut printed = lines(carrying::read(&run.dir, file));
+        printed.retain(|line| !line.starts_with("entry "));
+        printed
     }
 
     fn step(run: &Run, operation: &str, step: &str) -> Result<(), String> {
@@ -1911,7 +1926,12 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             let why = refused.expect_err("unread");
             assert!(why.contains(&file), "{why}");
         }
-        assert!(!looped.dir().join("recovered.tsv").exists());
+        // The costs of the session, whose work had ended, are all that is.
+        let settled = fs::read_to_string(looped.dir().join("recovered.tsv")).expect("settled");
+        assert!(
+            settled.lines().all(|line| line.contains("\tcosts\t")),
+            "{settled}"
+        );
         assert_held(&run, "files ");
         assert!(recovered(&run, None)[0].starts_with("carried 1 "));
         assert_free(&run);
@@ -1975,7 +1995,6 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         on_epic(&looped, kind, &says("Of the epic."));
         break_off(&looped);
         let old = session(&looped, kind, 2);
-        let read = |run: &Run, file: Option<&Path>| lines(carrying::read(&run.dir, file));
         // The run of session 1 read no continuation: the epic's is newer.
         let printed = read(&old, None);
         assert_eq!(printed.len(), 1, "{printed:?}");
@@ -2045,7 +2064,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             let run = session(&looped, kind, 4);
             let own = run.dir.join("continued.md");
             assert_eq!(
-                lines(carrying::read(&run.dir, None)),
+                read(&run, None),
                 [
                     if epics {
                         format!("continuation {}", own.display())
@@ -2063,6 +2082,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             if epics {
                 let read = fs::read_to_string(&own).expect("continued");
                 assert_eq!(read.trim(), says("Of the epic.").trim());
+                // It is older than what the lost one's session did (#9791).
+                let printed = lines(carrying::read(&run.dir, None));
+                assert!(printed.iter().any(|line| line.contains(" unsure ")));
+                assert!(!printed.iter().any(|line| line.contains(" owed ")));
             }
         }
     }
@@ -2091,6 +2114,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                 .expect_err("unread");
             assert!(why.contains(&file.display().to_string()), "{why}");
             assert!(!run.dir.join("continued.md").exists());
+            // One given by name needs no older one (#9791).
+            let whole = looped.scratch().join("whole.md");
+            fs::write(&whole, says("Of a whole file.")).expect("file");
+            lines(carrying::read(&run.dir, Some(&whole)));
         }
     }
 

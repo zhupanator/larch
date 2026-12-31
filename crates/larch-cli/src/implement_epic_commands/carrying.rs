@@ -591,6 +591,7 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         }
     }
     lines.extend(ahead(run, &steps)?);
+    lines.extend(super::instructions::entry_lines(run, &text)?);
     Ok(Outcome::ok(lines))
 }
 

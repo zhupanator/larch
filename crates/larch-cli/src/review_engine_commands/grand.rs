@@ -122,6 +122,7 @@ pub struct Discovering<'a> {
     /// That of the patch of each landed change.
     pub changes: &'a Path,
     pub snapshot: &'a Snapshot,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
     pub map: &'a Map,
@@ -282,6 +283,19 @@ impl Review<'_> {
         };
         self.held_to(&self.computed(&map, &sorted, &findings)?)?;
         Ok(Some(before))
+    }
+
+    /// Each project's findings of this settled round and of all before it, whole,
+    /// by the names that the projects have now. A round has the earlier defects too
+    /// that it found again. They may be private: only [`Findings::public`] is for a
+    /// forge.
+    ///
+    /// # Errors
+    /// A round that isn't settled and worded, and records that don't belong
+    /// together.
+    pub fn findings(&self) -> Result<Vec<Findings>, String> {
+        self.check()?;
+        Ok(self.kept().read()?.findings)
     }
 
     fn check(&self) -> Result<(), String> {

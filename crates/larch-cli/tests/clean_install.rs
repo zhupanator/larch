@@ -1853,6 +1853,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "owner-turn",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-grand-turn",
+        "implement-epic",
+        "grand-turn",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-grand-review",
+        "implement-epic",
+        "grand-review",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-shared-note",
         "implement-epic",
         "shared-note",

@@ -6,8 +6,8 @@ pub mod judged;
 pub mod sorted;
 
 use super::{
-    FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, recording::StateLock, room::unfiled,
-    steps::question_reads, waitlist::add_row_locked, write_atomic,
+    FoundArgs, Outcome, Repairs, Run, Verb, checkpoint::unadopt, epic_driver, recording::StateLock,
+    room::unfiled, steps::question_reads, waitlist::add_row_locked, write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, Issue, RunForge},
@@ -56,7 +56,7 @@ pub async fn file_found(
         question_reads(run)?;
     }
     room(forge, run, args, kind, &checked).await?;
-    let (line, issue) = file(forge, args, kind, body, checked.target.as_deref()).await?;
+    let (line, issue) = file(forge, (run, args), kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
     // What was read before the forge calls may have changed since.
     let lock = StateLock::take(run, "found")?;
@@ -268,11 +268,24 @@ async fn retried_issue(
     Ok((issue.open && issue.title == args.title).then(|| reference.to_owned()))
 }
 
+impl Repairs {
+    /// Keep that `issue` is there for the repair, or that it is about to be made.
+    fn keep(&self, issue: Option<&str>) -> Result<(), String> {
+        let text = format!("{}\n{}", issue.unwrap_or("-"), self.findings);
+        write_atomic(&self.pending, &text)
+    }
+
+    /// The same right before the forge is written to, unless the session is over.
+    fn begin(&self, run: &Run, issue: Option<&str>) -> Result<(), String> {
+        epic_driver::stops(run).map_or_else(|| self.keep(issue), Err)
+    }
+}
+
 /// Comment on `target`, else file a new issue with the labels. Returns the
 /// first line and the issue.
 async fn file(
     forge: &dyn RunForge,
-    args: &FoundArgs,
+    (run, args): (&Run, &FoundArgs),
     kind: FoundKind,
     body: &str,
     target: Option<&str>,
@@ -281,6 +294,9 @@ async fn file(
         if filed_as(forge, issue, args.marker.as_deref(), body).await? {
             let url = issue_url(forge, issue).await;
             return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
+        }
+        if let Some(repairs) = &args.repairs {
+            repairs.begin(run, Some(issue))?;
         }
         let id = forge
             .post_comment(issue, body)
@@ -296,12 +312,15 @@ async fn file(
     }
     let labels = labels_for(kind, &list(args.labels.as_deref().unwrap_or("-")));
     if let Some(repairs) = &args.repairs {
-        write_atomic(&repairs.pending, &args.title)?;
+        repairs.begin(run, None)?;
     }
     let issue = forge
         .create_issue(&args.project, &args.title, body, &labels)
         .await
         .map_err(|error| error.to_string())?;
+    if let Some(repairs) = &args.repairs {
+        repairs.keep(Some(&issue))?;
+    }
     let url = issue_url(forge, &issue).await;
     Ok((format!("filed\t{issue}\t{url}"), issue))
 }

@@ -98,7 +98,11 @@ mod recording_tests {
             ),
             (
                 parsed("more", &[("next", "first review"), ("blocking", "-")]),
-                vec![Move::Fields],
+                vec![Move::Fields, Move::Start],
+            ),
+            (
+                parsed("more", &[("next", "round 1 triage")]),
+                vec![Move::Fields, Move::Start, Move::Review],
             ),
             (
                 parsed("escalate", &[("escalate", "infra ci down")]),
@@ -155,6 +159,30 @@ mod recording_tests {
         assert_eq!(walk(&mut doing, &escalate), [Move::Fields, Move::Review]);
         let mut review = table(StepState::Review);
         assert_eq!(walk(&mut review, &escalate), [Move::Fields]);
+    }
+
+    #[test]
+    fn a_more_starts_a_step_that_the_epic_holds_as_not_begun() {
+        let first = parsed("more", &[("next", "first review"), ("blocking", "-")]);
+        let later = parsed("more", &[("next", "round 1 triage")]);
+        for (handback, protocol, want) in [
+            (&first, 2, StepState::Todo),
+            (&later, 2, StepState::Todo),
+            (&first, 3, StepState::Doing),
+            (&later, 3, StepState::Review),
+        ] {
+            let mut table = table(StepState::Todo);
+            table.protocol = protocol;
+            walk(&mut table, handback);
+            assert_eq!(table.get("7b").expect("step").state, want);
+        }
+        // No other state goes back.
+        for state in [StepState::Doing, StepState::Review, StepState::Agreed] {
+            let mut table = table(state);
+            table.protocol = 3;
+            assert_eq!(walk(&mut table, &first), [Move::Fields]);
+            assert_eq!(table.get("7b").expect("step").state, state);
+        }
     }
 
     #[test]

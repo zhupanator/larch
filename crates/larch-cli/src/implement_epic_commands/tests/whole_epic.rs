@@ -12,18 +12,25 @@ pub mod whole_epic_tests {
         names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, parsed, verb},
-        whole_run::{harness::plugin_root, panel::FakePanel, scenario_k::install},
+        whole_run::{
+            harness::plugin_root,
+            panel::{Call, FakePanel},
+            scenario_k::install,
+        },
     };
     use super::shown::shown_tests::{
-        account, account_turn, hand_back, launch, next, one, then, turn, typed_out,
+        account, account_turn, failed, hand_back, launch, next, one, then, turn, typed_out,
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome,
+        ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
+        binding::Pace,
         bindings::{set_test_processes, set_test_var, test_processes},
+        epic_driver::turn_at,
         epic_snapshot::of_cycle,
         evidence_gate::TEST_DEMANDS,
         handles::expand,
+        one_owner::owner_turn_at,
         programs::set_test_programs,
         review_first::{
             dispatch::{Effects, NO_JOB},
@@ -107,6 +114,17 @@ pub mod whole_epic_tests {
     /// Whether a run stops before what is named.
     pub(in super::super) type Halts = Box<dyn FnMut(&str) -> bool>;
 
+    /// An agent that waits in its turn for what is due next.
+    struct Waiter {
+        step: String,
+        id: String,
+        described: String,
+        /// What it was told at its start.
+        told: String,
+        /// An owner's turn. A driver's is in `told`.
+        call: Vec<String>,
+    }
+
     pub(in super::super) struct Whole {
         pub host: Host,
         /// The handle that the session's start printed.
@@ -116,6 +134,8 @@ pub mod whole_epic_tests {
         pub changes: RefCell<BTreeMap<String, Rc<Change>>>,
         /// The brief that each owner's start named.
         pub briefs: RefCell<BTreeMap<String, String>>,
+        /// The agents that wait in their turns, where the host can't wake them.
+        waiting: RefCell<Vec<Waiter>>,
         /// The number of the PR that is opened next.
         next: Cell<u32>,
         /// The actions given, but for waits.
@@ -141,7 +161,18 @@ pub mod whole_epic_tests {
         let words = call.split(' ').map(OsString::from).collect();
         let words = expand(words).unwrap_or_else(|why| panic!("{call}: {why}"));
         let words = words.iter().map(|it| it.to_str().expect("text"));
-        verb(&words.collect::<Vec<_>>())
+        own_turn(&words.collect::<Vec<_>>())
+    }
+
+    /// The verb of an agent's own turn, which may wait: a clock of its own goes on
+    /// meanwhile. Any other verb is run as it is.
+    fn own_turn(words: &[&str]) -> Result<Outcome, String> {
+        let pace = Pace::fake(Host::now());
+        match parsed(words) {
+            ImplementEpicCommand::OwnerTurn(args) => owner_turn_at(&args, &pace, &Run::settings()?),
+            ImplementEpicCommand::GrandTurn(args) => turn_at(&args, &pace, &Run::settings()?),
+            _ => verb(words),
+        }
     }
 
     /// The start of a reviewers' job, which runs by its own words at once.
@@ -227,14 +258,25 @@ pub mod whole_epic_tests {
                 answers,
                 panel: FakePanel::new(&looped.world.scratch().join("panel")),
             });
+            for program in &plot.away {
+                machine.panel.script(program, &[Call::Fail; 40]);
+            }
+            let waits = plot.waits;
             let plot = Arc::new(Mutex::new(plot));
             let own = plot.clone();
-            let says = move |program: &str, stage: &Path| Some(reviewer(&own, program, stage));
+            let says = move |program: &str, stage: &Path| {
+                let is_away = own.lock().expect("the plot").away.contains(&program);
+                (!is_away).then(|| reviewer(&own, program, stage))
+            };
             machine.panel.answer_by(says);
             set_test_programs(machine.clone());
             set_test_var("PATH", &machine.panel.path());
             TEST_DEMANDS.set(Some(Arc::new(confirming::demands)));
             let (run, handle) = Host::handed(&looped, 1, None);
+            if waits {
+                // The run asks.
+                fs::remove_file(run.dir.join("owner-mode")).expect("the mode");
+            }
             let table = StateTable {
                 protocol: 3,
                 ..StateTable::new(table)
@@ -250,6 +292,7 @@ pub mod whole_epic_tests {
                 plot,
                 changes: RefCell::default(),
                 briefs: RefCell::default(),
+                waiting: RefCell::default(),
                 next: Cell::new(50),
                 acts: RefCell::default(),
                 jobs: RefCell::default(),
@@ -286,7 +329,8 @@ pub mod whole_epic_tests {
                     "end" => return lines,
                     "wait" => {
                         self.waits.set(self.waits.get() + 1);
-                        let ends = working || !self.host.live_jobs().is_empty();
+                        let served = self.serves();
+                        let ends = working || served || !self.host.live_jobs().is_empty();
                         assert!(ends, "a wait for nothing: {lines:?}");
                         if !self.runs_jobs() {
                             return lines;
@@ -303,6 +347,17 @@ pub mod whole_epic_tests {
                         verb(&call.split(' ').collect::<Vec<_>>()).expect("recorded");
                     }
                     "judge" => self.judges(name, &lines),
+                    // Asked at first, and again once a wake failed.
+                    "confirm" => {
+                        assert_eq!(name, "host");
+                        let waits = self.plot.lock().expect("the plot").waits;
+                        let said = if waits { "no" } else { "yes" };
+                        let form = format!("{said} session --run {} ", self.host.dir());
+                        let words = lines.iter().find_map(|it| it.strip_prefix(&form));
+                        let words: Vec<_> = words.expect("an answer").split(' ').collect();
+                        lines = self.host.call(&words);
+                        continue;
+                    }
                     _ => panic!("{lines:?}"),
                 }
                 // An action without this line has the plain command run again.
@@ -492,6 +547,11 @@ pub mod whole_epic_tests {
                 let told = one(lines, "say ").expect("what").to_owned();
                 (id, known.unwrap_or_else(|| format!("{key} own")), told)
             };
+            if !is_new && self.is_lost(key) {
+                let given = [("<what the host answered>", "no such agent")];
+                let words = failed(&self.host.dir(), lines, &given).expect("the answer");
+                return self.host.call(&words);
+            }
             let answer = then(&self.host.dir(), lines, &[("<its id>", &id)]).expect("the answer");
             assert_eq!(answer, ["--started", name, "--agent", &id]);
             self.host.agent(&id, &described, Says::Working);
@@ -503,6 +563,7 @@ pub mod whole_epic_tests {
             let mut request = requests_of(&dir).expect("requests").pop().expect("one");
             request.given = request.given.map(|given| given - 5);
             save(&dir, &request).expect("request");
+            let mut call = Vec::new();
             if key.starts_with('@') {
                 // Its command is in its brief at first, and then in each wake.
                 self.driver(key, &told);
@@ -513,24 +574,74 @@ pub mod whole_epic_tests {
                         .borrow_mut()
                         .insert(key.to_owned(), told.clone());
                 }
-                let turn = turn(root, &told).expect("its command");
-                let expects = one(lines, "expects ").expect("what it owes");
-                self.owner(key, (&id, &described), (&turn, expects));
+                call = turn(root, &told).expect("its command");
+                let words: Vec<&str> = call.iter().map(String::as_str).collect();
+                let asked = own_turn(&words).expect("owner-turn").lines;
+                assert_eq!(one(&asked, "expects "), one(lines, "expects "));
+                self.owner(key, (&id, &described), (&words, &asked));
             }
-            self.host.agent(&id, &described, Says::Ended);
+            if self.plot.lock().expect("the plot").waits {
+                self.waiting.borrow_mut().push(Waiter {
+                    step: key.to_owned(),
+                    id,
+                    described,
+                    told,
+                    call,
+                });
+            } else {
+                self.host.agent(&id, &described, Says::Ended);
+            }
             after
         }
 
-        /// The driver answers all that its turn shows.
-        pub fn driver(&self, key: &str, told: &str) {
+        /// Each agent that waits in its turn looks once what is due, does it, and ends
+        /// when it is told to. Whether one did anything.
+        fn serves(&self) -> bool {
+            let mut any = false;
+            for one in self.waiting.take() {
+                let words: Vec<&str> = one.call.iter().map(String::as_str).collect();
+                let lines = if words.is_empty() {
+                    self.driver(&one.step, &one.told)
+                } else {
+                    own_turn(&words).expect("owner-turn").lines
+                };
+                if lines[0].starts_with("end: ") {
+                    self.host.agent(&one.id, &one.described, Says::Ended);
+                    any = true;
+                    continue;
+                }
+                if lines[0].starts_with("request ") {
+                    any = true;
+                    if !words.is_empty() {
+                        self.owner(&one.step, (&one.id, &one.described), (&words, &lines));
+                    }
+                }
+                self.waiting.borrow_mut().push(one);
+            }
+            any
+        }
+
+        /// Whether the host has lost the owner of `step` now. It has once.
+        fn is_lost(&self, step: &str) -> bool {
+            let lost = &mut self.plot.lock().expect("the plot").lost;
+            let at = lost.iter().position(|it| *it == step);
+            at.map(|at| lost.remove(at)).is_some()
+        }
+
+        /// The driver answers all that its turn shows: the lines of its first look.
+        pub fn driver(&self, key: &str, told: &str) -> Vec<String> {
             let cycle = key.strip_prefix("@cycle-").expect("a cycle");
             let call = Regex::new(r"grand-turn --handle [^\s`]+").expect("a pattern");
             let call = call.find(told).expect("its command").as_str();
+            let mut first = Vec::new();
             for _ in 0..9 {
                 let turn = by_handle(call).expect("grand-turn").lines;
                 println!("{}", turn.join("\n"));
+                if first.is_empty() {
+                    first.clone_from(&turn);
+                }
                 let Some(ask) = turn.iter().find_map(|it| it.strip_prefix("ask ")) else {
-                    return;
+                    return first;
                 };
                 let (question, file) = ask.split_once(' ').expect("a file");
                 let request = fs::read_to_string(file).expect("the question");
@@ -614,18 +725,15 @@ pub mod whole_epic_tests {
             &self,
             step: &str,
             (id, described): (&str, &str),
-            (turn, expects): (&[String], &str),
+            (turn, asked): (&[&str], &[String]),
         ) {
-            let turn: Vec<&str> = turn.iter().map(String::as_str).collect();
-            let asked = verb(&turn).expect("owner-turn").lines;
             println!("{}", asked.join("\n"));
-            assert_eq!(one(&asked, "expects "), Ok(expects));
             let known = self.changes.borrow().get(step).cloned();
             let Some(change) = known else {
-                return self.opens(step, (id, described), (&turn, &asked));
+                return self.opens(step, (id, described), (turn, asked));
             };
             change.owner.replace((id.to_owned(), described.to_owned()));
-            self.answers(step, &change, (&turn, &asked));
+            self.answers(step, &change, (turn, asked));
         }
 
         /// The owner does what the review asks it: its position, or a repair.
@@ -634,6 +742,7 @@ pub mod whole_epic_tests {
             let evidence = said(asked, "review evidence ");
             let text = fs::read_to_string(evidence).expect("the request");
             println!("---- owner of {step}\n{text}\n----");
+            self.plot.lock().expect("the plot").shows(step, &text);
             let is_repair = request.starts_with("repair-");
             let did = if is_repair {
                 "repair"
@@ -827,7 +936,7 @@ pub mod whole_epic_tests {
             let words = words.map(|it| if it == "<file>" { &file } else { it });
             let words: Vec<&str> = words.collect();
             assert_eq!(words[..turn.len()], *turn);
-            verb(&words).expect("the account");
+            own_turn(&words).expect("the account");
         }
     }
 
@@ -919,11 +1028,29 @@ pub mod whole_epic_tests {
         pub remedies: Vec<(&'static str, &'static str)>,
         /// How many owners were replaced, since they were lost.
         pub successors: usize,
+        /// The steps whose owner the host can't wake, once each.
+        pub lost: Vec<&'static str>,
+        /// The host can't wake an agent whose turn has ended.
+        pub waits: bool,
+        /// The reviews whose judge gives no answer that can be used.
+        pub unsorted: Vec<&'static str>,
+        /// The programs whose every call fails.
+        pub away: Vec<&'static str>,
         /// The last repair of a child may stay unchecked: its rounds were used up.
         pub unchecked: bool,
         /// What was done so far, and where: the reviewers' calls, the owners' answers
         /// and the landings.
         pub calls: Vec<String>,
+    }
+
+    impl Plot {
+        /// A `text` on the review of `place`, for whoever has to answer it, has nothing
+        /// that the judge discarded there.
+        fn shows(&self, place: &str, text: &str) {
+            let gone = self.finds.iter().filter(|it| it.at == place);
+            let mut gone = gone.filter(|it| it.judged.starts_with("DISCARD"));
+            assert!(!gone.any(|it| text.contains(it.title)), "{text}");
+        }
     }
 
     /// A defect that every reviewer finds in one place.
@@ -1125,6 +1252,7 @@ pub mod whole_epic_tests {
         if !request.is_empty() {
             says("position");
             println!("---- {program} {place}\n{request}\n----");
+            plot.shows(&place, &request);
             return if request.contains("\n# The harm `") {
                 weighs(&request, &plot.remedies)
             } else {
@@ -1137,6 +1265,9 @@ pub mod whole_epic_tests {
             .collect();
         if !claims.is_empty() {
             says("sort");
+            if plot.unsorted.contains(&place.as_str()) {
+                return "It depends.".to_owned();
+            }
             let judged = |claim: &&str| {
                 let (number, title) = claim.split_once(' ').expect("a title");
                 let known = plot.finds.iter().find(|it| title.contains(it.title));
@@ -1351,5 +1482,98 @@ pub mod whole_epic_tests {
     #[test]
     fn every_cycle_finds_something_on_gitlab() {
         every_cycle_finds_something(ForgeKind::GitLab, ["revert", "off"]);
+    }
+
+    /// Codex answers no call, so Opus stands in for Astra. The child changes who
+    /// may log in, and its owner is lost before its repair. The epic's review has a
+    /// finding that only the owner of its repair may read.
+    fn with_a_stand_in_and_a_successor(kind: ForgeKind) {
+        const SECRET: &str = "The password is printed";
+        let plot = Plot {
+            finds: vec![
+                found("auth", "The first login is lost", "lib/auth.ex:1"),
+                Find {
+                    private: true,
+                    ..found("1-1", SECRET, "lib/auth.ex:2")
+                },
+            ],
+            away: vec!["codex"],
+            lost: vec!["auth"],
+            successors: 1,
+            ..Plot::default()
+        };
+        let (whole, calls) = at_its_end(kind, &[("auth", names(kind).app, "")], plot);
+        assert!(!calls.iter().any(|it| it.ends_with(" codex")), "{calls:?}");
+        // Two generic reviewers search the child, and one of them checks its repair.
+        assert_eq!(did(&calls, "search auth "), 2, "{calls:?}");
+        assert_eq!(did(&calls, "check auth "), 1);
+        assert_eq!(did(&calls, "land "), 2);
+        let state = whole.host.looped.world.forge.state();
+        let mut public: Vec<String> = Vec::new();
+        for issue in state.issues.values() {
+            public.extend([issue.title.clone(), issue.body.clone()]);
+            public.extend(issue.comments.iter().map(|it| it.body.clone()));
+        }
+        for change in state.changes.values() {
+            public.extend([change.title.clone(), change.description.clone()]);
+            public.extend(change.comments.iter().map(|it| it.body.clone()));
+        }
+        drop(state);
+        let told = public.iter().find(|it| it.contains(SECRET));
+        assert_eq!(told, None);
+    }
+
+    #[test]
+    fn a_stand_in_and_a_successor_close_an_epic_on_github() {
+        with_a_stand_in_and_a_successor(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_stand_in_and_a_successor_close_an_epic_on_gitlab() {
+        with_a_stand_in_and_a_successor(ForgeKind::GitLab);
+    }
+
+    /// The host can't wake an agent, so each owner and driver stays in its turn. One
+    /// child's review leaves nothing after its sorting. The judge of the epic's round
+    /// gives no answer, so that each claim there is a finding.
+    fn with_a_host_that_waits(kind: ForgeKind) {
+        let gone = |at, title| Find {
+            judged: "DISCARD | minor | it is a name",
+            ..found(at, title, "lib/shop.ex:1")
+        };
+        let plot = Plot {
+            finds: vec![
+                found("s1", "The first order is lost", "lib/s1.ex:1"),
+                gone("s1", "The name is long"),
+                gone("s2", "The name is short"),
+                found("1-1", "The second order is lost", "lib/s1.ex:2"),
+            ],
+            waits: true,
+            unsorted: vec!["1-1"],
+            ..Plot::default()
+        };
+        let app = names(kind).app;
+        let (whole, calls) = at_its_end(kind, &[("s1", app, ""), ("s2", app, "s1")], plot);
+        let acts = whole.acts.borrow().clone();
+        assert!(!acts.iter().any(|it| it.starts_with("wake ")), "{acts:?}");
+        for (what, times) in [
+            ("repair s1", 1),
+            ("owner-position s2", 0),
+            ("repair s2", 0),
+            ("check @repairs-1 ", 2),
+            ("land ", 3),
+        ] {
+            assert_eq!(did(&calls, what), times, "{what}: {calls:#?}");
+        }
+    }
+
+    #[test]
+    fn a_host_that_waits_closes_an_epic_on_github() {
+        with_a_host_that_waits(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_host_that_waits_closes_an_epic_on_gitlab() {
+        with_a_host_that_waits(ForgeKind::GitLab);
     }
 }

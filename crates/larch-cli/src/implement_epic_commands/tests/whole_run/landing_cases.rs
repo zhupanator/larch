@@ -243,6 +243,27 @@ mod landing_tests {
         }
     }
 
+    /// The first session broke off before a checkpoint told the epic of the owner's
+    /// start, and the owner has handed over since. The next session starts the review,
+    /// and wakes nobody first.
+    #[test]
+    fn a_start_that_no_checkpoint_holds_is_gone_on_with() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let mut play = Command::unheld(kind);
+            for event in [
+                Event::HandBack,
+                Event::Restart,
+                Event::Record,
+                Event::Agree,
+                Event::SessionLands,
+                Event::Close,
+            ] {
+                play.play(event);
+            }
+            play.end();
+        }
+    }
+
     #[test]
     fn a_seed_always_gives_the_same_sequence() {
         let draw = |seed| {

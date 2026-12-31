@@ -52,6 +52,15 @@ impl Command {
     /// A run whose one step has its owner at work and its PR open. The review
     /// will find nothing.
     pub fn start(kind: ForgeKind) -> Self {
+        let play = Self::unheld(kind);
+        // The epic holds that the step is under way.
+        let run = play.whole.host.dir();
+        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
+        play
+    }
+
+    /// [`Self::start`], where no checkpoint has told the epic of the owner's start.
+    pub fn unheld(kind: ForgeKind) -> Self {
         let whole = Whole::new(kind);
         owe_project(&whole.host.looped.world, kind, names(kind).app);
         let head = whole.child.head();
@@ -61,9 +70,6 @@ impl Command {
         whole.confirms();
         let pr = whole.begun();
         let asked = whole.host.run.clone();
-        // The epic holds that the step is under way.
-        let run = whole.host.dir();
-        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
         Self {
             whole,
             kind,

@@ -1088,8 +1088,9 @@ region selectors, the R2 account ID and endpoint, the
 `GOOGLE_APPLICATION_CREDENTIALS` path, `LARCH_STORAGE_BASE_URI`,
 the retired `LARCH_LOGS_URI` (so the child refuses it too), `XDG_STATE_HOME`,
 vendor API keys (`CURSOR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`),
-`LARCH_*` model and probe overrides, the three `OOS_*` cap settings, and
-`LARCH_BGJOB_CAFFEINATE`. They are scoped to nested larch children and never join
+`LARCH_*` model and probe overrides, the three `OOS_*` cap settings,
+`LARCH_BGJOB_CAFFEINATE`, and the settings of tools that `checks run` hands to a
+check, such as `JAVA_HOME` and `CARGO_HOME`. They are scoped to nested larch children and never join
 the generic child-inheritance list used by `gh` or vendor reviewer CLIs.
 
 Only `LARCH_STORAGE_BASE_URI`, which holds no credential, enables storage. A

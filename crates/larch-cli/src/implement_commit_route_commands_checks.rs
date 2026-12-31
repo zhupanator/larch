@@ -472,8 +472,13 @@ fn run_rebase_checkpoint(
 
 // -- entry -----------------------------------------------------------------
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one per flag of the command"
+)]
 struct ChecksArgs {
     checks_site: String,
+    checks_later: bool,
     commit_site: String,
     checks_deadline_ms: u64,
     commit_deadline_ms: u64,
@@ -491,7 +496,7 @@ fn parse_deadline(value: Option<&OsStr>, default: u64) -> Result<u64, ()> {
 
 /// `implement checks-commit-route` compatibility command.
 pub fn checks_commit_route(arguments: &[OsString]) -> ExitCode {
-    let flags = ["--emit-step7-breadcrumb", "--rebase-checkpoint-4r", "--rebase-checkpoint-7r"];
+    let flags = ["--checks-later", "--emit-step7-breadcrumb", "--rebase-checkpoint-4r", "--rebase-checkpoint-7r"];
     let parsed = match parse_required_with_help(
         arguments,
         CHECKS_PROG,
@@ -542,6 +547,7 @@ pub fn checks_commit_route(arguments: &[OsString]) -> ExitCode {
         commit_site: parsed
             .value("--commit-site")
             .map_or_default(|value| value.to_string_lossy().into_owned()),
+        checks_later: parsed.flag("--checks-later"),
         checks_deadline_ms,
         commit_deadline_ms,
         emit_step7_breadcrumb: parsed.flag("--emit-step7-breadcrumb"),
@@ -578,17 +584,19 @@ fn checks_commit_route_impl(plugin_root: &Path, tmpdir: &Path, args: &ChecksArgs
             return ExitCode::from(2);
         }
     };
-    let (captured, timed_out) = run_relevant_checks_for_site(
-        plugin_root,
-        tmpdir,
-        &repo_root,
-        &args.checks_site,
-        args.checks_deadline_ms,
-    );
-    println!("{}", checks_relay_line(&captured));
-    if timed_out || !checks_pass(&captured) {
-        emit_kv("NEXT_ACTION", "checks-failed");
-        return ExitCode::SUCCESS;
+    if !args.checks_later {
+        let (captured, timed_out) = run_relevant_checks_for_site(
+            plugin_root,
+            tmpdir,
+            &repo_root,
+            &args.checks_site,
+            args.checks_deadline_ms,
+        );
+        println!("{}", checks_relay_line(&captured));
+        if timed_out || !checks_pass(&captured) {
+            emit_kv("NEXT_ACTION", "checks-failed");
+            return ExitCode::SUCCESS;
+        }
     }
     if args.emit_step7_breadcrumb {
         eprintln!("> **🔶 /implement 7: commit (review)**");

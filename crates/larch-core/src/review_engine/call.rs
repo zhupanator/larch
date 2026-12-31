@@ -1,6 +1,7 @@
 //! The identity of one reviewer call.
 
 use super::{
+    panel::Right,
     record::{Record, write},
     subject::{Assignment, Digest, FindingRef, Party, Place},
 };
@@ -23,6 +24,19 @@ pub enum Duty {
     Discuss,
     /// Check repairs.
     Check,
+}
+
+impl Duty {
+    /// What a reviewer must be allowed to do to be asked for it.
+    #[must_use]
+    pub const fn right(self) -> Right {
+        match self {
+            Self::Search => Right::Propose,
+            Self::Sort | Self::Join => Right::Sort,
+            Self::Position | Self::Discuss => Right::Negotiate,
+            Self::Check => Right::Check,
+        }
+    }
 }
 
 /// One attempt of one reviewer at one duty of one assignment.

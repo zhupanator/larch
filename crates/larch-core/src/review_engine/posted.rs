@@ -399,12 +399,13 @@ fn first<T>(kept: &mut BTreeMap<AnswerFile, T>, file: AnswerFile, answer: T) -> 
 }
 
 impl Restored {
-    /// Whether it has `file`.
+    /// The record that `file` holds, as text.
     #[must_use]
-    pub fn has(&self, file: &AnswerFile) -> bool {
-        self.findings.contains_key(file)
-            || self.checks.contains_key(file)
-            || self.positions.contains_key(file)
+    pub fn text(&self, file: &AnswerFile) -> Option<String> {
+        let findings = self.findings.get(file).map(write);
+        let checked = || self.checks.get(file).map(write);
+        let positions = || self.positions.get(file).map(write);
+        findings.or_else(checked).or_else(positions)?.ok()
     }
 
     fn skip(&mut self, comment: &IdComment, name: &str, why: &str) {

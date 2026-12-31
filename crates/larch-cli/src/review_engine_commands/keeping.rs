@@ -8,7 +8,7 @@
 
 use super::{
     discussing::positions_file,
-    driving::{CONVERSATION, Ended, Work, drive, keep, load, save, text},
+    driving::{CONVERSATION, Ended, Work, drive, keep, load, restored_file, save, text},
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
@@ -253,9 +253,9 @@ impl Keeper<'_> {
     pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
         let (comments, account) = posts(forge, target).await?;
         let restored = restore(self.subject, self.unit, &comments, &[&account]);
-        let is_posted = |call: &CallId| {
-            answer_file(call).is_none_or(|file| {
-                restore(self.subject, &call.place.unit, &comments, &[&account]).has(&file)
+        let posted = |call: &CallId| {
+            answer_file(call).map(|file| {
+                restore(self.subject, &call.place.unit, &comments, &[&account]).text(&file)
             })
         };
         let mut lines = restored.skipped.clone();
@@ -270,7 +270,13 @@ impl Keeper<'_> {
                 lines.push(format!("kept {file}"));
             } else {
                 let mut conversation = conversation.clone();
-                conversation.lose_answers(is_posted);
+                // A judge's decisions are in the round's claims.
+                conversation.lose_answers(|call| posted(call) != Some(None));
+                for call in conversation.calls.iter().filter(|call| call.answered()) {
+                    if let Some(answer) = posted(&call.id).flatten() {
+                        keep(&dir, &restored_file(&call.id), answer.as_bytes())?;
+                    }
+                }
                 save(&dir, CONVERSATION, &conversation)?;
                 lines.push(format!("fetched {file}"));
             }

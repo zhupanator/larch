@@ -108,6 +108,17 @@ pub struct Conversation {
     pub calls: Vec<Call>,
     /// The highest running total seen of each thread that reports one.
     pub totals: Vec<ThreadTotal>,
+    /// Who was out at which work, so that another took it or nobody did.
+    pub missed: Vec<Missed>,
+}
+
+/// A reviewer that gave no answer to its work, and why.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Missed {
+    /// The first attempt at the work, launched or not.
+    pub call: CallId,
+    pub why: String,
 }
 
 /// One session.
@@ -313,6 +324,10 @@ pub struct Launch {
     pub resume: Option<String>,
     /// Why the call's session was begun.
     pub began: Began,
+    /// The role's answers that the session doesn't know: a stand-in's, while
+    /// the reviewer was out, or the reviewer's own before the session began.
+    /// A judge is told of none: it knows no earlier decision.
+    pub unseen: Vec<Launched>,
 }
 
 impl Conversation {
@@ -324,6 +339,24 @@ impl Conversation {
             generations: Vec::new(),
             calls: Vec::new(),
             totals: Vec::new(),
+            missed: Vec::new(),
+        }
+    }
+
+    /// What the record says of the work of `id`, `None` when a launch is due.
+    #[must_use]
+    pub fn known(&self, id: &CallId) -> Option<Next> {
+        let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
+        if let Some(call) = work().find(|call| call.answered()) {
+            return Some(Next::Answered(call.launched()));
+        }
+        if let Some(call) = work().find(|call| call.state == State::Started) {
+            return Some(Next::Uncertain(call.launched()));
+        }
+        let own = work().find(|call| call.id == *id)?;
+        match &own.state {
+            State::Ended { end, .. } => Some(Next::Ended(end.clone())),
+            State::Planned | State::Started => None,
         }
     }
 
@@ -343,21 +376,21 @@ impl Conversation {
         if ConversationId::of(id) != self.id {
             return Err(format!("{id} is no call of {}", self.id));
         }
+        if let Some(known) = self.known(id) {
+            return Ok(known);
+        }
         let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
-        if let Some(call) = work().find(|call| call.answered()) {
-            return Ok(Next::Answered(call.launched()));
-        }
-        if let Some(call) = work().find(|call| call.state == State::Started) {
-            return Ok(Next::Uncertain(call.launched()));
-        }
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
             .collect();
-        // Another reviewer's missing login holds, also for a call that was
-        // planned before it.
+        // A missing login holds against a stand-in, also for a call that was
+        // planned before it. The reviewer itself waits for no stand-in's.
         let barred = work()
             .find(|call| {
-                call.state == State::Planned && call.signed_out && call.id.reviewer != id.reviewer
+                call.state == State::Planned
+                    && call.signed_out
+                    && call.id.reviewer != id.reviewer
+                    && id.stands_for.is_some()
             })
             .map(|call| {
                 format!(
@@ -366,11 +399,7 @@ impl Conversation {
                 )
             });
         if let Some(call) = own.iter().find(|call| call.id == *id) {
-            return match (&call.state, barred) {
-                (State::Ended { end, .. }, _) => Ok(Next::Ended(end.clone())),
-                (State::Planned | State::Started, Some(why)) => Err(why),
-                (State::Planned | State::Started, None) => Ok(Next::Launch(self.launch(call))),
-            };
+            return barred.map_or_else(|| Ok(Next::Launch(self.launch(call))), Err);
         }
         if id.attempt > ATTEMPTS {
             return Err(format!("{id} is past the {ATTEMPTS} attempts"));
@@ -406,7 +435,22 @@ impl Conversation {
             runs_on: generation.runs_on.clone(),
             resume: call.resumes.clone(),
             began: generation.began,
+            unseen: self.unseen(call),
         }
+    }
+
+    fn unseen(&self, call: &Call) -> Vec<Launched> {
+        if matches!(call.id.duty, Duty::Sort | Duty::Join) {
+            return Vec::new();
+        }
+        let own = |it: &Call| it.answered() && it.generation == call.generation;
+        let known = (call.resumes.as_ref())
+            .and_then(|_| self.calls.iter().rposition(own))
+            .map_or(0, |last| last + 1);
+        (self.calls[known..].iter())
+            .filter(|it| it.answered())
+            .map(Call::launched)
+            .collect()
     }
 
     /// The generation `id` goes on in: the caller's last one that runs on `on`
@@ -542,6 +586,23 @@ impl Conversation {
         Charge::Known(usage)
     }
 
+    /// Record that the reviewer of `call` is out at that work, and `why`. Of
+    /// several reasons the last one stands.
+    ///
+    /// # Errors
+    /// Refuses a call of another conversation.
+    pub fn miss(&mut self, call: &CallId, why: &str) -> Result<(), String> {
+        if ConversationId::of(call) != self.id {
+            return Err(format!("{call} is no call of {}", self.id));
+        }
+        self.missed.retain(|it| it.call != *call);
+        self.missed.push(Missed {
+            call: call.clone(),
+            why: why.to_owned(),
+        });
+        Ok(())
+    }
+
     /// What all its launches used, and how many of them have used more, or an
     /// unknown amount.
     #[must_use]
@@ -597,8 +658,8 @@ impl Conversation {
             .map(|call| &call.id)
     }
 
-    /// It as others may read it: why a call failed or a session was lost can
-    /// quote what the program printed, which stays on its machine.
+    /// It as others may read it: why a call failed, a session was lost or a
+    /// reviewer was out can quote what the program printed, which stays on its machine.
     #[must_use]
     pub fn without_output(&self) -> Self {
         const LOCAL: &str = "why is on the machine that it ran on";
@@ -618,6 +679,9 @@ impl Conversation {
             .filter_map(|it| it.lost.as_mut())
         {
             LOCAL.clone_into(lost);
+        }
+        for one in &mut shown.missed {
+            LOCAL.clone_into(&mut one.why);
         }
         shown
     }
@@ -666,7 +730,9 @@ impl Call {
         }
     }
 
-    const fn answered(&self) -> bool {
+    /// Whether its answer was taken.
+    #[must_use]
+    pub const fn answered(&self) -> bool {
         matches!(
             self.state,
             State::Ended {
@@ -727,6 +793,17 @@ impl Record for Conversation {
             }
             if call.resumes.is_some() && call.resumes != generation.session {
                 return Err(format!("{} continues another session", call.id));
+            }
+        }
+        distinct(
+            "work that was missed",
+            self.missed.iter().map(|it| &it.call),
+        )?;
+        for one in &self.missed {
+            one.call.check()?;
+            filled(&one.call.to_string(), "reason", &one.why)?;
+            if ConversationId::of(&one.call) != self.id {
+                return Err(format!("{} is no call of it", one.call));
             }
         }
         distinct("a thread's total", self.totals.iter().map(|it| &it.thread))

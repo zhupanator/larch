@@ -3,8 +3,8 @@ mod review_engine_checked_tests {
     use super::super::{
         call::{CallId, Duty},
         checked::{Checked, form, read_answer},
-        claims::{Group, Outcome, Sorting},
-        conversation::{Began, Launch, RunsOn},
+        claims::{Claim, Group, Inventory, Outcome, Sorting},
+        conversation::{Began, Launch, Launched, RunsOn},
         evidence::Texts,
         figures::{Checks, figures},
         left::Cause,
@@ -13,12 +13,16 @@ mod review_engine_checked_tests {
         posted::{answer_comment, restore},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
-        subject::{Assignment, Commit, ItemId, Party, Place, Revision, Severity, Unit},
+        subject::{
+            Assignment, ClaimId, Commit, Digest, FindingRef, ItemId, Party, Place, Revision,
+            Severity, Unit,
+        },
     };
     use crate::{
         VendorProgram,
         implement_epic::{rounds::IdComment, sorting::Decision},
     };
+    use std::slice::from_ref;
 
     fn commit(digit: char) -> Commit {
         Commit::new(&digit.to_string().repeat(40)).expect("commit")
@@ -62,6 +66,7 @@ mod review_engine_checked_tests {
             required: "it is refused by name".to_owned(),
             cases: Vec::new(),
             proof: "cut the file after each byte".to_owned(),
+            evidence: Vec::new(),
         }
     }
 
@@ -198,7 +203,10 @@ new: 1";
     fn a_check_with_nothing_new_leaves_nothing_due() {
         let checked = check("## 7b-1. done: a\n## 7b-2. done: b\nnew: 0").expect("read");
         assert_eq!(checked.still_due(&repairs().0), []);
-        assert_eq!(checked.inventory().expect("inventory").claims, []);
+        let inventory = checked.inventory().expect("inventory");
+        assert_eq!(inventory.claims, []);
+        assert_ne!(inventory.sorting, Sorting::Pending, "no judge is needed");
+        write(&inventory).expect("an inventory its reader takes");
         let mut foreign = checked;
         foreign.repairs.place.subject = "acme/widgets#8".to_owned();
         foreign.inventory().expect_err("of another review");
@@ -293,6 +301,7 @@ new: 1";
             repairs: &repairs,
             changes: &[change],
             review: &review,
+            before: &[discarded()],
         };
         let launch = Launch {
             runs_on: RunsOn {
@@ -305,8 +314,53 @@ new: 1";
             },
             resume: resume.then(|| "s1".to_owned()),
             began,
+            unseen: if began == Began::StandIn {
+                vec![Launched {
+                    call: call(),
+                    launch: 1,
+                }]
+            } else {
+                Vec::new()
+            },
         };
         files(&material, &launch, refused)
+    }
+
+    /// A round in which the proposer alone raised something, and the judge
+    /// discarded it.
+    fn discarded() -> Inventory {
+        let id = ClaimId::new("B007").expect("claim id");
+        Inventory {
+            place: place(1),
+            revisions: revisions(),
+            answered: Vec::new(),
+            coverage: Vec::new(),
+            claims: vec![Claim {
+                id: id.clone(),
+                title: "the name is long".to_owned(),
+                at: "src/a.rs:9".to_owned(),
+                texts: vec!["it wraps\n# twice".to_owned()],
+                from: vec![FindingRef {
+                    place: place(1),
+                    finder: Party::new("child-proposer").expect("party"),
+                    assignment: Assignment::new("whole").expect("assignment"),
+                    number: 1,
+                    record: Digest::of("its findings"),
+                }],
+                older: None,
+            }],
+            sorting: Sorting::Ended {
+                calls: Vec::new(),
+                groups: vec![Group {
+                    claims: vec![id],
+                    outcome: Outcome::Decided {
+                        decision: Decision::DiscardMinor,
+                        fact: "a wrapped name harms nothing".to_owned(),
+                    },
+                }],
+                maybe_same: Vec::new(),
+            },
+        }
     }
 
     fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
@@ -328,10 +382,16 @@ new: 1";
             assert!(brief.contains(says), "{brief}");
             assert_eq!(brief.contains("as a new reviewer does"), !resume);
             assert!(brief.contains("## 7b-1. <done or not done>"));
+            let earlier = "- `earlier/check-2-1-child-generic.md`, by child-generic";
+            assert_eq!(brief.contains(earlier), began == Began::StandIn);
             assert!(!brief.contains("could not be read"));
             assert!(brief.contains("the most serious first") && brief.contains("`unread: <"));
             assert!(file(&files, "settled.md").contains("required: it is refused by name"));
             assert!(file(&files, "answers.md").contains("## 7b-2. fixed in"));
+            assert_eq!(
+                file(&files, "raised.md"),
+                "# Round 1\n\n## B007. the name is long\n\nat: src/a.rs:9\ndecision: DISCARD minor: a wrapped name harms nothing\ntext: it wraps\n  # twice\n\n"
+            );
             assert_eq!(file(&files, "review/diff-1.patch"), "the whole");
             assert_eq!(file(&files, "target-1.patch"), "theirs");
             let since = file(&files, "revisions.md");
@@ -348,6 +408,58 @@ new: 1";
         }
         let again = staged(true, Began::First, Some("not judged: 7b-2"));
         assert!(file(&again, "brief.md").contains("could not be read: not judged: 7b-2."));
+    }
+
+    /// The judge gets a check's new claims and not the repair that isn't done.
+    /// Of three decisions only the kept claim is taken up, and none of them
+    /// changes what is due.
+    #[test]
+    fn the_judge_decides_new_claims_and_no_repair() {
+        let (repairs, _) = repairs();
+        let claim = |number: u8| {
+            format!(
+                "## new {number}. defect {number}\nat: src/a.rs:{number}\nit breaks\nAssumption: none\nRepair: mend it\n"
+            )
+        };
+        let body = format!(
+            "## 7b-1. not done: an empty tail still passes\n## 7b-2. done: b\n{}{}{}new: 3",
+            claim(1),
+            claim(2),
+            claim(3)
+        );
+        let checked = check(&body).expect("read");
+        let mut judged = checked.inventory().expect("inventory");
+        let titles: Vec<&str> = judged.claims.iter().map(|it| it.title.as_str()).collect();
+        assert_eq!(titles, ["defect 1", "defect 2", "defect 3"]);
+        assert_eq!(judged.sorting, Sorting::Pending);
+        let decisions = [
+            Decision::KeepHarm,
+            Decision::FileOlder,
+            Decision::DiscardMinor,
+        ];
+        let groups = (judged.claims.iter().zip(decisions))
+            .map(|(claim, decision)| Group {
+                claims: vec![claim.id.clone()],
+                outcome: Outcome::Decided {
+                    decision,
+                    fact: "it does".to_owned(),
+                },
+            })
+            .collect();
+        judged.sorting = Sorting::Ended {
+            calls: vec![CallId {
+                reviewer: Party::new("child-judge").expect("party"),
+                duty: Duty::Sort,
+                ..call()
+            }],
+            groups,
+            maybe_same: Vec::new(),
+        };
+        write(&judged).expect("an inventory its reader takes");
+        let role = Party::new("child-generic").expect("party");
+        let figures = figures(from_ref(&repairs), from_ref(&checked), &[judged]).expect("figures");
+        assert_eq!(figures.roles[&role].regressions, 1);
+        assert_eq!(checked.still_due(&repairs), repairs.due[..1]);
     }
 
     /// #9830's figures, against a count by hand: in round 2 the first repair

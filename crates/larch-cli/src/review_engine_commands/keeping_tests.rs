@@ -16,6 +16,7 @@ mod review_engine_keeping_tests {
             call::{CallId, Duty},
             conversation::{Began, Launch, Launched, Ran, Reply, RunsOn, Spent},
             evidence::{AnswerFile, Finding, Findings, Texts},
+            material::earlier_file,
             panel::Setup,
             posted::public,
             record::write,
@@ -123,7 +124,7 @@ mod review_engine_keeping_tests {
         let work = Work {
             dir: &dir,
             call,
-            runs_on: &runs_on,
+            runs_on: Ok(&runs_on),
             bound: "the revisions",
             files: &|_, _| vec![("brief.md".to_owned(), call.to_string())],
             read: &|reply: &Reply| {
@@ -277,18 +278,33 @@ mod review_engine_keeping_tests {
             }
 
             // Round 2 goes on in each one's own session, on its account alone.
+            // A new session is given the earlier answer, whose reply is not here.
             let next = |id: &str, area: &str, account: &str| {
                 let mut chosen = None;
                 let call = call(id, area, 2);
-                answered(ask(there.path(), &call, account, None, &mut |launch, _| {
-                    chosen = Some((launch.resume.clone(), launch.began));
-                    Ok(brought(Ran::Answered, "more", "new"))
-                }));
+                answered(ask(
+                    there.path(),
+                    &call,
+                    account,
+                    None,
+                    &mut |launch, stage| {
+                        for of in &launch.unseen {
+                            let earlier = fs::read_to_string(stage.join(earlier_file(of)));
+                            assert!(
+                                earlier
+                                    .expect("given")
+                                    .contains(&format!("/merge {id} {area}"))
+                            );
+                        }
+                        chosen = Some((launch.resume.clone(), launch.unseen.len()));
+                        Ok(brought(Ran::Answered, "more", "new"))
+                    },
+                ));
                 chosen.expect("launched")
             };
             let own = Some("epic-data-two".to_owned());
-            assert_eq!(next("epic-data", "two", "one"), (own, Began::First));
-            let new = (None, Began::OtherAccount);
+            assert_eq!(next("epic-data", "two", "one"), (own, 0));
+            let new = (None, 1);
             assert_eq!(next("epic-state", "one", "other"), new);
         });
     }

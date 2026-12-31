@@ -7,7 +7,7 @@
 //! records always give the same next step, so a stopped discussion goes on
 //! where it was.
 
-use super::driving::{Brought, Ended, Work, drive, keep, load, save, text};
+use super::driving::{Brought, Ended, Out, Work, drive, keep, load, save, text};
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
@@ -298,7 +298,7 @@ impl<'a> Held<'a> {
                 let work = Work {
                     dir: with.conversation,
                     call: &call,
-                    runs_on,
+                    runs_on: Ok(runs_on),
                     bound: bound.as_str(),
                     files: &|launch, refused| files(&request, with.review, launch, refused),
                     read: &|reply| {
@@ -328,16 +328,20 @@ impl<'a> Held<'a> {
                         taken.push(positions);
                         break;
                     }
-                    Ended::Failed(why) if out.is_none() => {
+                    Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) if out.is_none() => {
                         keep(self.dir, &left, why.as_bytes())?;
                         out = Some(StandsFor {
                             role: seat.role.clone(),
                             why,
                         });
                     }
-                    Ended::Failed(why) => return Ok(Negotiated::Nobody(why)),
+                    Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => {
+                        return Ok(Negotiated::Nobody(why));
+                    }
                     Ended::Stopped => return Ok(Negotiated::Stopped),
-                    Ended::SignedOut => return Ok(Negotiated::SignedOut),
+                    Ended::SignedOut | Ended::Out(Out::SignedOut) => {
+                        return Ok(Negotiated::SignedOut);
+                    }
                     Ended::NotLaunched(why) => return Ok(Negotiated::NotLaunched(why)),
                     Ended::Uncertain(open) => return Ok(Negotiated::Uncertain(open)),
                 }

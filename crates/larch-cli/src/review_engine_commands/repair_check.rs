@@ -108,21 +108,7 @@ pub async fn since(
     }
     let (pushes, goes_on) = history(clone, (reviewed, now), &heads)?;
     let (from, to) = (reviewed.head.as_str(), now.head.as_str());
-    let before = changed(clone, reviewed.base.as_str(), from).await?;
-    let after = changed(clone, now.base.as_str(), to).await?;
-    let theirs = changed(clone, reviewed.base.as_str(), now.base.as_str()).await?;
-    let files: Vec<(Origin, String)> = (changed(clone, from, to).await?.into_iter())
-        .map(|path| {
-            let origin = if !theirs.contains(&path) {
-                Origin::Own
-            } else if before.contains(&path) || after.contains(&path) {
-                Origin::Both
-            } else {
-                Origin::Target
-            };
-            (origin, path)
-        })
-        .collect();
+    let files = moved_files(clone, (reviewed, now)).await?;
     let own: Vec<&String> = (files.iter())
         .filter(|(origin, _)| *origin != Origin::Target)
         .map(|(_, path)| path)
@@ -161,6 +147,31 @@ pub async fn since(
         target,
         resolutions: clone.resolutions(now.base.as_str(), from, to).await?,
     })
+}
+
+/// The files that a PR's head moved in between two revisions, and whose each is.
+///
+/// # Errors
+/// As [`since`].
+pub async fn moved_files(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+) -> Result<Vec<(Origin, String)>, String> {
+    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
+    let before = changed(clone, reviewed.base.as_str(), from).await?;
+    let after = changed(clone, now.base.as_str(), to).await?;
+    let theirs = changed(clone, reviewed.base.as_str(), now.base.as_str()).await?;
+    let files = (changed(clone, from, to).await?.into_iter()).map(|path| {
+        let origin = if !theirs.contains(&path) {
+            Origin::Own
+        } else if before.contains(&path) || after.contains(&path) {
+            Origin::Both
+        } else {
+            Origin::Target
+        };
+        (origin, path)
+    });
+    Ok(files.collect())
 }
 
 /// Whether a PR's own change is the same at `now` as at `before`, on another

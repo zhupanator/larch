@@ -942,6 +942,8 @@ struct Lander<'a> {
     pre: Before,
     /// The `approvals` lines of the lifts made, printed before the heads.
     approvals: Vec<String>,
+    /// The head that each PR handled before ended at.
+    ended: BTreeMap<String, String>,
     halt: &'a Halt,
 }
 
@@ -1756,16 +1758,34 @@ impl Lander<'_> {
         match reviewing::by_evidence(self.run, &self.step) {
             Ok(false) => self.judge(attempt, head).await,
             Ok(true) => {
-                let mut step = self.step.clone();
-                for (pr, at) in self.step.mr.iter().zip(&mut step.head) {
-                    if *pr == attempt.pr {
-                        head.clone_into(at);
-                    }
-                }
+                let step = self.at_heads(Some((&attempt.pr, head)));
                 reviewed_gate(self.forge, self.run, &step).await
             }
             Err(why) => Some(Landing::Blocked(why)),
         }
+    }
+
+    /// The step with each PR handled before at the head it ended at, and the PR
+    /// `now` at its head.
+    fn at_heads(&self, now: Option<(&str, &str)>) -> Step {
+        let mut step = self.step.clone();
+        for (pr, at) in self.step.mr.iter().zip(&mut step.head) {
+            let now = now.filter(|(of, _)| of == pr).map(|(_, head)| head);
+            if let Some(head) = now.or_else(|| self.ended.get(pr).map(String::as_str)) {
+                head.clone_into(at);
+            }
+        }
+        step
+    }
+
+    /// Put on record what landed, where a step lands by its review's evidence:
+    /// the heads that merged, whoever merged them and whenever. `Some` when that
+    /// can't be proven, and then the landing is no success.
+    async fn keep_landed(&self) -> Result<Option<Landing>, String> {
+        let step = self.at_heads(None);
+        proven_landed(self.forge, self.run, &step)
+            .await
+            .map(|why| why.map(Landing::Blocked))
     }
 
     /// Bring a protocol-2 change's base up (rule 11) where the forge insists
@@ -2391,7 +2411,12 @@ impl Lander<'_> {
             return Ok(Some(end));
         }
         if attempt.target.as_ref() != Some(&change.base) {
-            if let Some(end) = reviewed_gate(self.forge, self.run, &self.step).await {
+            let step = if reviewing::by_evidence(self.run, &self.step)? {
+                self.at_heads(Some((&attempt.pr, &attempt.expected)))
+            } else {
+                self.step.clone()
+            };
+            if let Some(end) = reviewed_gate(self.forge, self.run, &step).await {
                 return Ok(Some(end));
             }
             attempt.target = Some(change.base.clone());
@@ -2675,6 +2700,31 @@ pub(super) async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) 
     }
 }
 
+/// Judge once more what merged, at the heads of `step`, so that the evidence kept
+/// names them. `Some` says what isn't proven. A step of another protocol has no
+/// such evidence, nor has a merge at a head that the operator settled.
+///
+/// # Errors
+/// A protocol that can't be read.
+pub(super) async fn proven_landed(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Option<String>, String> {
+    let mut heads = step.mr.iter().zip(&step.head);
+    if !reviewing::by_evidence(run, step)?
+        || heads.any(|(pr, head)| elsewhere::settled(&step.note, pr, head))
+    {
+        return Ok(None);
+    }
+    Ok(match reviewed_gate(forge, run, step).await {
+        Some(Landing::Blocked(why)) => {
+            Some(format!("it merged, and what landed isn't proven: {why}"))
+        }
+        _ => None,
+    })
+}
+
 #[allow(clippy::too_many_arguments)] // the landing's context and its request
 async fn land_locked(
     forge: &dyn RunForge,
@@ -2775,6 +2825,7 @@ async fn land_held(
         lifts: may_lift(step.kind),
         pre,
         approvals: Vec::new(),
+        ended: BTreeMap::new(),
         halt,
     };
     // Only the project whose lock is held is recovered: a migrated step's
@@ -2813,6 +2864,7 @@ async fn land_held(
             Err(error) => return Err(error.to_string()),
         };
         let end = lander.land_one(&mut attempt).await?;
+        lander.ended.insert(pr.clone(), attempt.expected.clone());
         merged_any |= before != Some(ChangeState::Merged) && attempt.merge_commit.is_some();
         heads.push(format!(
             "head {pr} {} {}",
@@ -2820,6 +2872,9 @@ async fn land_held(
             attempt.merge_commit.as_deref().unwrap_or("-")
         ));
         outcome = end;
+    }
+    if outcome.is_none() {
+        outcome = lander.keep_landed().await?;
     }
     let logged = protocol::logs_conflicts(table.protocol);
     if let (true, Some(Landing::Conflict { pr, why })) = (logged, &outcome) {
@@ -3116,6 +3171,7 @@ pub async fn record_landing_checked(
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
         if protocol::keeps_owner(protocol) {
+            super::evidence_gate::keep_red(&run.step_dir(name)?, round, output, &text)?;
             owe_repair(run, name, round, &landing, tested)?;
         }
     }

@@ -7,26 +7,30 @@
 use super::{
     discussing::SETTLEMENT,
     driving::{load, save, text},
-    repair_check::{equivalent, since},
+    repair_check::{equivalent, moved_files},
     sorting::{CLAIMS, SORTED},
 };
 use crate::{
     implement_epic_commands::{evidence_gate::hold_to_failure, review_cli::ReviewClone},
     run_and_debug_commands::review::held_in_turn,
 };
-use larch_core::review_engine::{
-    checked::Checked,
-    claims::Inventory,
-    gate::Agreed,
-    left::{Change, Gaps, Left, Touched},
-    material::Origin,
-    position::Positions,
-    record::{Fault, RecordRef, read_at, write},
-    repairs::{Push, Repairs},
-    rounds::{History, ROUNDS, Round},
-    subject::{Digest, Place, Revision},
+use larch_core::{
+    GitPath, ObjectId, RepositoryRead as _, Revision as GitRevision,
+    review_engine::{
+        checked::Checked,
+        claims::Inventory,
+        gate::Agreed,
+        left::{Change, Gaps, Left, Touched},
+        material::Origin,
+        position::Positions,
+        record::{Fault, RecordRef, read_at, write},
+        repairs::{Push, Repairs},
+        rounds::{History, ROUNDS, Round},
+        subject::{Commit, Digest, Place, Revision},
+    },
 };
 use std::{
+    fmt::Write as _,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -290,15 +294,15 @@ pub async fn touched(
     if old.head == now.head {
         return Ok(None);
     }
-    let change = since(clone, (old, now), &[]).await?;
-    let texts = [&change.own, &change.target, &change.resolutions];
-    let paths = change.files.iter();
+    let files = moved_files(clone, (old, now)).await?;
+    let digest = made_of(clone, (&old.head, &now.head), &files)?;
+    let paths = files.iter();
     Ok(Some(Touched {
         change: Change {
             pr: now.of.clone(),
             from: old.head.clone(),
             to: now.head.clone(),
-            digest: Digest::of(&texts.map(String::as_str).concat()),
+            digest,
         },
         paths: paths
             .filter(|(origin, _)| *origin != Origin::Target)
@@ -306,6 +310,36 @@ pub async fn touched(
             .collect(),
         equivalent: equivalent(clone, (old, now)).await?,
     }))
+}
+
+/// The digest of what became of `files` between two commits. It is made of git's
+/// own names for the contents, so it is the same in every clone, whatever its
+/// settings are.
+fn made_of(
+    clone: &ReviewClone<'_>,
+    (from, to): (&Commit, &Commit),
+    files: &[(Origin, String)],
+) -> Result<Digest, String> {
+    let repository = clone.repository()?;
+    let unread = |commit: &Commit, error| format!("cannot read {commit} in the clone: {error}");
+    let id = |commit: &Commit| -> Result<ObjectId, String> {
+        (repository.resolve_revision(&GitRevision::new(commit.as_str())))
+            .map_err(|error| unread(commit, error))
+    };
+    let ids = [(from, id(from)?), (to, id(to)?)];
+    let mut text = String::new();
+    for (origin, path) in files {
+        let _ = write!(text, "{origin:?} {path:?}");
+        for (commit, id) in &ids {
+            let entry = repository.entry_at_commit(id, &GitPath::new(path.as_bytes()));
+            let _ = match entry.map_err(|error| unread(commit, error))? {
+                Some((mode, object)) => write!(text, " {:o} {}", mode.raw(), object.to_hex()),
+                None => write!(text, " -"),
+            };
+        }
+        text.push('\n');
+    }
+    Ok(Digest::of(&text))
 }
 
 /// The numbers of the entries of `dir` called `<before><number><after>`.

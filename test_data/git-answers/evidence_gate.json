@@ -80,28 +80,6 @@
     },
     {
       "arguments": [
-        "diff",
-        "--no-ext-diff",
-        "9c88e1544602a74b7d789bb2e339233a0f5957bf",
-        "5a84ed44bf7b8b255256dc0756b97a92d8ac507e",
-        "--",
-        ":(top,literal)b"
-      ],
-      "code": 0,
-      "stdout": "diff --git a/b b/b\nindex 6178079..f2dd796 100644\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-b\n+repaired\n"
-    },
-    {
-      "arguments": [
-        "diff",
-        "--no-ext-diff",
-        "9c88e1544602a74b7d789bb2e339233a0f5957bf",
-        "8934a4f3970112755912f966983e9f70fe7d3a0b"
-      ],
-      "code": 0,
-      "stdout": "diff --git a/c b/c\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n"
-    },
-    {
-      "arguments": [
         "merge",
         "--no-ff",
         "--no-edit",

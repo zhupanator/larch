@@ -223,7 +223,9 @@ the same change on a newer commit of the target, or a last repair after the
 third round. For a last repair larch reads both commits from the forge, makes the
 change again, and looks for the failure in its own record of the red CI run or
 the failed check, or lets git find the conflict. A record that is missing,
-damaged or contradictory blocks, and so do comments that can't be read. The gate
+damaged or contradictory blocks, and so do comments that can't be read. Each PR's
+target must still hold the commit that the PR was read on, so a reset target
+brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
 said on the PR. It judges no commit within a push either, so what an author adds
 to the repair of a real failure is shown there by its paths. CI, approvals and

@@ -143,8 +143,6 @@ impl Model {
     pub fn block(&self) -> Option<Block> {
         if self.due {
             Some(Block::Unchecked(self.round + 1))
-        } else if self.published != Some((self.round, self.last)) {
-            Some(Block::Unpublished)
         } else if self.invented {
             Some(Block::Invented)
         } else if self.change != self.accounted {
@@ -155,6 +153,8 @@ impl Model {
             } else {
                 Permitted::LastRepair
             }))
+        } else if self.published != Some((self.round, self.last)) {
+            Some(Block::Unpublished)
         } else {
             None
         }

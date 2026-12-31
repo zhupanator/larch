@@ -344,7 +344,7 @@ fn ask<T>(
             Some(_) => (asked.runs_on)(reviewer),
             None => Err(Out::Unavailable("nobody is called again".to_owned())),
         };
-        let ended = counting(asked.lost, &mut |lost| {
+        let ended = counting(asked.lost, |lost| {
             let work = Work {
                 dir: &dir,
                 call: &call,

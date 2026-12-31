@@ -141,7 +141,7 @@ fn one(
                 Err(format!("{} searched other commits", answer.call))
             }
         };
-        counting(asked.lost, &mut |lost| {
+        counting(asked.lost, |lost| {
             let work = Work {
                 dir: &dir,
                 call,

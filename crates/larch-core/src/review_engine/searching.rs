@@ -6,6 +6,7 @@
 
 use super::{
     call::CallId,
+    checked::about,
     claims::{Coverage, Inventory, Proposal},
     conversation::{ConversationId, Launch},
     evidence::{Finding, Findings},
@@ -17,7 +18,7 @@ use super::{
 use crate::{
     implement_epic::{
         brief::{section, shared_text},
-        panel_answer::{CLOSE, Fault, OPEN, between_markers, check_heads, no_key_mark, quoted},
+        panel_answer::{CLOSE, Fault, OPEN, quoted},
     },
     text::balanced_fence_line_indices,
 };
@@ -259,17 +260,9 @@ pub fn read_answer(
     before: u32,
     answer: &str,
 ) -> Result<Findings, Fault> {
-    no_key_mark(answer)?;
-    let lines = between_markers(answer).map_err(Fault::new)?;
-    let heads: Vec<Option<String>> = (revisions.iter())
-        .map(|it| Some(it.head.to_string()))
-        .collect();
+    let lines = about(answer, revisions)?;
     let fault = |why: &str| Fault::new(why.to_owned());
-    let (first, body) = lines
-        .split_first()
-        .ok_or_else(|| fault("the answer is empty"))?;
-    check_heads(first, &heads).map_err(Fault::new)?;
-    let (count, body) = body
+    let (count, body) = lines[1..]
         .split_last()
         .ok_or_else(|| fault("the answer holds no finding and no `result: none`"))?;
     let count: usize = (count.strip_prefix("findings:"))
@@ -310,7 +303,7 @@ pub fn read_answer(
             )));
         }
     }
-    if clean == !raised.is_empty() {
+    if clean != raised.is_empty() {
         return Err(fault(if clean {
             "`result: none` stands beside findings"
         } else {

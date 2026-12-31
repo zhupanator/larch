@@ -19,6 +19,7 @@ mod review_engine_searching_tests {
     use larch_test_support::{FakeProcessRunner, RunFolder, git};
     use std::{
         collections::BTreeSet,
+        fmt::Write as _,
         fs,
         path::Path,
         sync::{Condvar, Mutex},
@@ -60,12 +61,15 @@ mod review_engine_searching_tests {
 
     /// A finding at each of `lines` of one file, or a clean answer.
     fn finds(lines: &[usize]) -> Brought {
-        let mut body: String = (1..)
-            .zip(lines)
-            .map(|(number, line): (usize, _)| format!("### {number}. it is lost\nat: src/a.rs:{line}\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n"))
-            .collect();
+        let mut body = String::new();
+        for (number, line) in (1u32..).zip(lines) {
+            let _ = write!(
+                body,
+                "### {number}. it is lost\nat: src/a.rs:{line}\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n"
+            );
+        }
         if lines.is_empty() {
-            body = "result: none\n".to_owned();
+            body.push_str("result: none\n");
         }
         let answer = format!(
             "<<<IMPLEMENT-EPIC-ANSWER\nheads: {}\n{body}read: src/a.rs\nfindings: {}\nIMPLEMENT-EPIC-ANSWER>>>",
@@ -80,6 +84,10 @@ mod review_engine_searching_tests {
         brought(Ran::Failed { why }, "")
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it stands in for a probe that can fail"
+    )]
     fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
         Ok(RunsOn {
             setup: one.setup.clone(),
@@ -231,6 +239,7 @@ mod review_engine_searching_tests {
             let mut calls = calls.lock().expect("calls");
             calls.push(call.reviewer.clone());
             let own = calls.iter().filter(|it| **it == call.reviewer).count();
+            drop(calls);
             if call.stands_for.is_some() {
                 assert!(
                     brief.contains("Judge against:"),
@@ -306,7 +315,7 @@ mod review_engine_searching_tests {
             git(dir, &["commit", "-q", "-m", "x"]);
             Commit::new(&git(dir, &["rev-parse", "HEAD"])).expect("commit")
         };
-        let bare = commit(&[("src/a.rs", "1")]);
+        let ruleless = commit(&[("src/a.rs", "1")]);
         let base = commit(&[
             (
                 "CLAUDE.md",
@@ -341,6 +350,6 @@ mod review_engine_searching_tests {
             ]
         );
         assert_eq!(found[0].1, "old");
-        assert_eq!(rules(&bare), []);
+        assert_eq!(rules(&ruleless), []);
     }
 }

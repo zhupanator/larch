@@ -195,7 +195,7 @@ pub fn drive<T>(
 /// Those of `drive`.
 pub fn counting<T>(
     lost: &[Launched],
-    drive: &mut dyn FnMut(Option<&Launched>) -> Result<Ended<T>, String>,
+    mut drive: impl FnMut(Option<&Launched>) -> Result<Ended<T>, String>,
 ) -> Result<Ended<T>, String> {
     let mut counted = None;
     loop {

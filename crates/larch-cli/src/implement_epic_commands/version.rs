@@ -118,7 +118,7 @@ pub fn stale_check(root: &Path, workdir: &Path) -> Stale {
 }
 
 /// The rule for the installed plugin at `root` and the working tree at
-/// `tree`: a larch dev clone holds `skills/implement/SKILL.md`.
+/// `tree`: a larch dev clone holds `crates/larch-core/Cargo.toml`.
 #[must_use]
 pub fn stale_at(root: &Path, tree: Option<&Path>) -> Stale {
     let installed = plugin_json(root);
@@ -128,7 +128,7 @@ pub fn stale_at(root: &Path, tree: Option<&Path>) -> Stale {
     let Some(tree) = tree.filter(|tree| tree.is_dir()) else {
         return Stale::Skip;
     };
-    if !tree.join("skills/implement/SKILL.md").is_file() {
+    if !tree.join("crates/larch-core/Cargo.toml").is_file() {
         return Stale::NotADevClone;
     }
     let working = plugin_json(tree);
@@ -237,8 +237,8 @@ mod tests {
             stale_at(installed.path(), Some(tree.path())),
             Stale::NotADevClone
         );
-        std::fs::create_dir_all(tree.path().join("skills/implement")).expect("skills");
-        std::fs::write(tree.path().join("skills/implement/SKILL.md"), "x\n").expect("skill");
+        std::fs::create_dir_all(tree.path().join("crates/larch-core")).expect("crate");
+        std::fs::write(tree.path().join("crates/larch-core/Cargo.toml"), "x\n").expect("marker");
         assert_eq!(
             stale_at(installed.path(), Some(tree.path())),
             Stale::WorkingTreeAhead("58.2.0".to_owned(), "58.1.0".to_owned())

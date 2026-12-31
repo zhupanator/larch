@@ -17,7 +17,7 @@ use super::{
 use larch_core::implement_epic::{
     authority::session_comments,
     bindings::transcript_id,
-    blocks::{self, parts},
+    blocks::parts,
     cost::{
         AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
         check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,
@@ -263,14 +263,7 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    Ok(blocks::read_state(&body)?.map_or_else(Vec::new, |state| {
-        state
-            .table
-            .steps
-            .into_iter()
-            .map(|step| step.name)
-            .collect()
-    }))
+    super::ledger::steps_in(&body)
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel

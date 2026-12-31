@@ -58,6 +58,8 @@ A required approval is lifted only on the operator's own recorded answer or stan
 
 `/issue` and `/epic` never write a section that lifts an approval. At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. A section an earlier larch filed authorizes nothing, and `found` copies none.
 
-## Why a protocol is pinned per loop
+## Why a protocol is pinned to the epic
 
-A loop takes its protocol at its first start and keeps it for all its sessions. A loop's records, briefs and commands belong to one protocol; a loop that changed protocol between sessions would hand a new session records it reads differently from the session that wrote them. Pinning the protocol per loop lets a newer larch ship while a loop is running without changing that loop under its feet; the epic moves to a newer protocol only at the start of a new loop, where the migration can do it whole.
+An epic keeps the protocol it was begun with. Its records, briefs and commands belong to one protocol. A session that read them by another's rules would misjudge a child that is half reviewed, and could land or close it on evidence that the other protocol never asked for.
+
+A pin of the loop alone isn't enough: loops end and start again, on whatever larch is installed then, while the children under review stay. So the state on the epic names the protocol. The loop's pin holds it only from the loop's first start to the first checkpoint, when the epic can't yet. Two records that disagree stop the run, since either could be the wrong one.

@@ -150,6 +150,7 @@ mod loop_driver_tests {
             offset: u32,
         ) {
             fs::create_dir_all(dir).expect("loop dir");
+            fs::write(dir.join("protocol"), "2\n").expect("pin");
             let id = |n: usize| IDS[n].replacen("T00", &format!("T{offset:02}"), 1);
             let launched = |n: usize| LAUNCHED[n].replacen("T00", &format!("T{offset:02}"), 1);
             let rows: Vec<LedgerRow> = (0..sessions)
@@ -448,6 +449,37 @@ mod loop_driver_tests {
             transcript: None,
             note: "recorded late".to_owned(),
         }))
+    }
+
+    /// A session recorded late by its key, with no run named, whose binding
+    /// leads to a loop with a lost pin: no comment and no cut.
+    #[test]
+    fn a_late_record_by_key_writes_nothing_into_a_damaged_loop() {
+        for kind in KINDS {
+            for sound in [false, true] {
+                let fixture = Fixture::new(kind, 1, &[0]);
+                fixture.write_driver(&driver_lines(&[2]));
+                fixture.session_agent(0, "2026-01-01T00:03:00Z");
+                if !sound {
+                    fs::remove_file(fixture.dir.join("protocol")).expect("no pin");
+                }
+                let outcome = record_session(&RecordSessionArgs {
+                    epic: fixture.epic.clone(),
+                    session: 1,
+                    run: None,
+                    key: Some(IDS[0].to_owned()),
+                    transcript: Some(fixture.transcript.clone()),
+                    note: "recorded late".to_owned(),
+                })
+                .expect("an outcome");
+                let comments = fixture.world.forge.state().issues[&fixture.epic]
+                    .comments
+                    .len();
+                assert_eq!(outcome.code, u8::from(!sound), "{:?}", outcome.lines);
+                assert_eq!((comments > 0, !fixture.cuts().is_empty()), (sound, sound));
+                assert!(sound || outcome.lines[0].contains("is missing"));
+            }
+        }
     }
 
     /// The loop row of the first loop's session 1 recorded late at 02:00,

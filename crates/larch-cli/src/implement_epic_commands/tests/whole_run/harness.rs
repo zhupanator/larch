@@ -30,7 +30,7 @@ use crate::implement_epic_commands::{
     looping::{LoopPlace, Stops, end_loop, record_answer, start_loop},
     programs::set_test_programs,
     recovering::may_act,
-    refuse_protocol_one,
+    refuse_protocol,
     review_cli::{panel::review_panel_holding, sorting},
     review_first::{
         dispatch::{EFFECTS, Effects},
@@ -894,7 +894,7 @@ impl Harness {
             self.record(argv[0]);
         }
         let read = self.panel.reads().len();
-        refuse_protocol_one(&line.verb)?;
+        refuse_protocol(&line.verb)?;
         if INSTALLED.with_borrow(Option::is_some)
             && let Some(root) = installation::admit_verb(&line.verb)?
         {

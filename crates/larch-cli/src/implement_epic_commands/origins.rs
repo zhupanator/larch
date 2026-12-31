@@ -9,6 +9,7 @@
 use super::{
     InboxArgs, LoopReportArgs, LoopWordArgs, Outcome, Run, Verb,
     binding::Pace,
+    check_run_of,
     fixing::{attempt_brief, outstanding},
     granting::{protocol_two, read_ledger},
     ledger::{RUN_TSV, ledger, questions, read_pairs, session_run},
@@ -146,14 +147,22 @@ pub fn record_word(
 }
 
 /// The run of the session under way in the loop directory `dir`.
+///
+/// # Errors
+/// Refuses one without a sound pin, and as [`session_run`].
 fn running(dir: &Path) -> Result<Option<PathBuf>, String> {
     let rows = ledger(dir)?;
     let epic = fs::read_to_string(dir.join("epic")).unwrap_or_default();
-    rows.last()
+    let run = rows
+        .last()
         .filter(|last| last.verdict == "-")
         .map_or(Ok(None), |last| {
             session_run(dir, None, epic.trim(), last.session, &last.id)
-        })
+        })?;
+    if let Some(run) = &run {
+        check_run_of(dir, run)?;
+    }
+    Ok(run)
 }
 
 pub fn report(args: &LoopReportArgs) -> Verb {

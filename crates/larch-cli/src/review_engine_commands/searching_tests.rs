@@ -4,7 +4,7 @@ mod review_engine_searching_tests {
         driving::{Brought, Out},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
-        searching::{Asked, Searched, rule_files, search},
+        searching::{Asked, Searched, lines, rule_files, search, together},
         sorting::{self, Sorted, sort},
     };
     use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -12,7 +12,7 @@ mod review_engine_searching_tests {
     use larch_core::review_engine::{
         call::{CallId, Duty},
         conversation::{Launch, Launched, Ran, RunsOn, Spent},
-        evidence::Findings,
+        evidence::{AnswerFile, Findings},
         panel::{Level, Panel, Reviewer},
         searching::{Material, collect},
         sorting as judging,
@@ -153,7 +153,41 @@ mod review_engine_searching_tests {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             Ok(says(call, &brief))
         };
-        search(&asked, &launch)
+        let ends = search(&asked, &launch);
+        agree(root, (unit, round), &lines(&finders, &ends));
+        together(ends)
+    }
+
+    /// Whether the lines say what the files of the round say.
+    fn agree(root: &Path, (unit, round): (&Unit, u8), lines: &[String]) {
+        let keeper = Keeper {
+            root,
+            subject: SUBJECT,
+            unit,
+        };
+        for line in lines {
+            let mut words = line.split(' ').skip(1);
+            let (finder, end) = (words.next().expect("finder"), words.next().expect("end"));
+            let by = line
+                .split_once(" by ")
+                .map_or(finder, |(_, by)| by.split_once(':').expect("why").0);
+            let kept: Option<Findings> = (keeper.kept(&AnswerFile {
+                reviewer: party(by),
+                stands_for: (by != finder).then(|| party(finder)),
+                assignment: Assignment::new("whole").expect("assignment"),
+                duty: Duty::Search,
+                part: 1,
+                round,
+            }))
+            .expect("kept");
+            let said = match end {
+                "answered" => Some(words.next().and_then(|it| it.parse().ok()).expect("count")),
+                "empty" => Some(0),
+                "failed" => None,
+                other => panic!("{other}: {line}"),
+            };
+            assert_eq!(kept.map(|it| it.findings.len()), said, "{line}");
+        }
     }
 
     fn answers(searched: Searched) -> (Vec<Findings>, usize) {

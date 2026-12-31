@@ -520,10 +520,10 @@ mod review_engine_keeping_tests {
                 (Some(write(&foreign)), "another record"),
                 (None, "not here"),
             ] {
-                match text {
-                    Some(text) => fs::write(&file, text.expect("written")),
-                    None => fs::remove_file(&file),
-                }
+                text.map_or_else(
+                    || fs::remove_file(&file),
+                    |text| fs::write(&file, text.expect("written")),
+                )
                 .expect("changed");
                 let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
                 let why = posted.expect_err("refused");

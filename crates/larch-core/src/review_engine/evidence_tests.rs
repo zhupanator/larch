@@ -367,7 +367,7 @@ mod by_reviewer_tests {
         assert!(alone.findings.is_empty() && alone.skipped[0].contains("is not there"));
         let late = found(call("epic-data", "three"), &["too late"]);
         let body = one_comment(&late).expect("comment");
-        let mut second = late.call.clone();
+        let mut second = late.call;
         second.attempt = 2;
         let restored = back("a/app#1", &[&second], &[comment(1, "me", &body)]);
         assert!(restored.findings.is_empty() && restored.skipped[0].contains("was replaced"));

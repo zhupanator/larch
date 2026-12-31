@@ -343,6 +343,12 @@ impl<'a> Held<'a> {
                 }
             }
         }
+        self.keep_parts(exchange, taken)?;
+        Ok(Negotiated::Answered)
+    }
+
+    /// Keep the positions of every part at once, one record for each author.
+    fn keep_parts(&self, exchange: u8, taken: Vec<Positions>) -> Result<(), String> {
         let _held = held_in_turn(self.dir)?;
         let mut records: Vec<Positions> = Vec::new();
         for positions in taken {
@@ -354,7 +360,7 @@ impl<'a> Held<'a> {
         for record in records {
             save(self.dir, &positions_file(exchange, &record.by), &record)?;
         }
-        Ok(Negotiated::Answered)
+        Ok(())
     }
 }
 

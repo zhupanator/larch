@@ -777,16 +777,6 @@ impl<'a> Table<'a> {
             .filter(|claim| claims.iter().any(|it| it.claim == claim.id))
             .flat_map(|claim| claim.from.clone())
             .collect();
-        let mut evidence: Vec<Evidence> = Vec::new();
-        let backed = backing.iter().flat_map(|side| {
-            let refuting = side.position.refutation.iter().map(|it| &it.evidence);
-            side.position.evidence.iter().chain(refuting)
-        });
-        for one in backed.chain(refuted_by.iter().map(|it| &it.evidence)) {
-            if !evidence.contains(one) {
-                evidence.push(one.clone());
-            }
-        }
         let views = sides.iter().map(|side| Stand {
             by: side.role.clone(),
             view: side.view(),
@@ -799,7 +789,7 @@ impl<'a> Table<'a> {
             claims,
             finders,
             outcome,
-            evidence,
+            evidence: evidence_of(&backing, &refuted_by),
             unfiltered: joint.of.iter().any(|at| self.kept[*at].unfiltered),
             beside,
             disagreement: (!reasons.is_empty()).then(|| Disagreement {
@@ -818,16 +808,15 @@ impl<'a> Table<'a> {
             reasons: Vec::new(),
             refuted_by: Vec::new(),
         };
-        let scopes = sides.iter().map(|side| (side.asks.scope, side)).collect();
-        if let Some(scope) = self.stands(joint, scopes, &mut decided) {
+        let scopes: Vec<_> = sides.iter().map(|side| (side.asks.scope, side)).collect();
+        if let Some(scope) = self.stands(joint, &scopes, &mut decided) {
             decided.asks.scope = scope;
         }
         if decided.asks.scope != Scope::Nothing {
-            let graded = |side: &'_ Side<'a>| side.asks.grade;
-            let grades = (sides.iter())
-                .filter_map(|side| Some((graded(side)?, side)))
+            let grades: Vec<_> = (sides.iter())
+                .filter_map(|side| Some((side.asks.grade?, side)))
                 .collect();
-            decided.asks.grade = self.stands(joint, grades, &mut decided);
+            decided.asks.grade = self.stands(joint, &grades, &mut decided);
         }
         decided
     }
@@ -842,7 +831,7 @@ impl<'a> Table<'a> {
     fn stands<T: Copy + Ord>(
         &self,
         joint: &Joint<'_>,
-        sides: Vec<(T, &Side<'a>)>,
+        sides: &[(T, &Side<'a>)],
         decided: &mut Decided<'a>,
     ) -> Option<T> {
         let mut levels: Vec<T> = sides.iter().map(|(level, _)| *level).collect();
@@ -1018,6 +1007,21 @@ impl Side<'_> {
         }
         view
     }
+}
+
+/// The evidence of those whose view stands, and what decided it, each once.
+fn evidence_of(backing: &[&Side<'_>], refuted_by: &[&Refutation]) -> Vec<Evidence> {
+    let backed = backing.iter().flat_map(|side| {
+        let refuting = side.position.refutation.iter().map(|it| &it.evidence);
+        side.position.evidence.iter().chain(refuting)
+    });
+    let mut all: Vec<Evidence> = Vec::new();
+    for one in backed.chain(refuted_by.iter().map(|it| &it.evidence)) {
+        if !all.contains(one) {
+            all.push(one.clone());
+        }
+    }
+    all
 }
 
 /// The unchanged condition that `position` words or refers to.

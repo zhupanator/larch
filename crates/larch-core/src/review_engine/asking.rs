@@ -369,23 +369,13 @@ impl Table<'_> {
         }
         .map(|label| fields.needed(label, &what, faults));
         let view = self.view(request, &item, verdict, fields, faults)?;
-        let applies = |label: &str| match label {
-            "failure" | "required" | "case" | "proof" | "changes contract" => {
-                matches!(view, View::Repair { .. }) && fields.all("condition").next().is_none()
-            }
-            "condition" => matches!(view, View::Repair { .. }),
-            "judgment" => fields.all("refuted").next().is_some(),
-            "against" | "changed by" => request.exchange == 2,
-            "split" | "claims" => split,
-            "joined" => names.len() > 1,
-            _ => true,
-        };
-        for (label, _) in fields.0.iter().filter(|(label, _)| !applies(label)) {
-            faults.push(format!(
-                "{what} takes no `{}:` line as it stands",
-                quoted(label)
-            ));
-        }
+        fields.fit(
+            &view,
+            request.exchange,
+            (split, names.len() > 1),
+            &what,
+            faults,
+        );
         let evidence = |label: &str, faults: &mut Vec<String>| {
             let text = fields.one(label, &what, faults)?;
             let read = piece(&text);
@@ -763,6 +753,38 @@ impl Fields {
         last.push('\n');
         last.push_str(line.strip_prefix("  ").unwrap_or(line));
         blank || !plain || line.starts_with("  ")
+    }
+
+    /// Fault each line that the position doesn't take as it stands.
+    fn fit(
+        &self,
+        view: &View,
+        exchange: u8,
+        (split, joined): (bool, bool),
+        what: &str,
+        faults: &mut Vec<String>,
+    ) {
+        let has = |label: &str| self.all(label).next().is_some();
+        let repair = matches!(view, View::Repair { .. });
+        for (label, _) in &self.0 {
+            let applies = match label.as_str() {
+                "failure" | "required" | "case" | "proof" | "changes contract" => {
+                    repair && !has("condition")
+                }
+                "condition" => repair,
+                "judgment" => has("refuted"),
+                "against" | "changed by" => exchange == 2,
+                "split" | "claims" => split,
+                "joined" => joined,
+                _ => true,
+            };
+            if !applies {
+                faults.push(format!(
+                    "{what} takes no {} line as it stands",
+                    quoted(&format!("{label}:"))
+                ));
+            }
+        }
     }
 
     fn all<'f>(&'f self, label: &'f str) -> impl Iterator<Item = &'f str> {

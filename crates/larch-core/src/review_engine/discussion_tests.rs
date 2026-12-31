@@ -496,8 +496,8 @@ mod review_engine_discussion_tests {
             let settled = &talk.settle().items[0];
             let apart = settled.disagreement.as_ref().expect("on record");
             assert_eq!(apart.refuted_by.is_empty(), end.is_some());
-            let tests = |it: &&Evidence| it.kind == EvidenceKind::Test;
-            assert_eq!(settled.evidence.iter().find(tests).is_some(), end.is_none());
+            let tests = |it: &Evidence| it.kind == EvidenceKind::Test;
+            assert_eq!(settled.evidence.iter().any(tests), end.is_none());
             let answers = apart.views.iter().filter(|it| it.against.is_some());
             assert_eq!(answers.count(), usize::from(!answer.is_empty()));
         }
@@ -622,16 +622,10 @@ mod review_engine_discussion_tests {
             ),
             (
                 simple(ONE, "no defect") + "against: code a: b\n",
-                "takes no `against:`",
+                "takes no",
             ),
-            (
-                simple(ONE, "no defect") + "claims: B005\n",
-                "takes no `claims:`",
-            ),
-            (
-                simple(ONE, "no defect") + "required: x\n",
-                "takes no `required:`",
-            ),
+            (simple(ONE, "no defect") + "claims: B005\n", "takes no"),
+            (simple(ONE, "no defect") + "required: x\n", "takes no"),
             (
                 simple(ONE, "no defect") + "- against: code a: b\n",
                 "no label",

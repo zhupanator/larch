@@ -50,6 +50,17 @@ fn binding(body: &str) -> String {
 }
 
 impl Request {
+    /// What `role` alone is asked about `items`, which is no exchange.
+    pub(super) fn new(role: Party, items: Vec<ItemId>, body: &str) -> Self {
+        Self {
+            role,
+            exchange: 0,
+            part: 1,
+            items,
+            text: format!("{}\n\n{body}", binding(body)),
+        }
+    }
+
     fn binding(&self) -> &str {
         self.text.lines().next().unwrap_or_default()
     }
@@ -99,12 +110,12 @@ const SECTIONS: [&str; 5] = [
 ];
 
 /// `text` as a quotation, so that no line of it is a heading or a label.
-fn cited(text: &str) -> String {
+pub(super) fn cited(text: &str) -> String {
     let lines = text.trim().lines().map(|line| format!("> {line}\n"));
     lines.collect()
 }
 
-const fn severity(severity: Severity) -> &'static str {
+pub(super) const fn severity(severity: Severity) -> &'static str {
     match severity {
         Severity::Critical => "critical",
         Severity::Blocking => "blocking",
@@ -121,7 +132,7 @@ fn heading(view: &View) -> String {
     }
 }
 
-fn shown(evidence: &Evidence) -> String {
+pub(super) fn shown(evidence: &Evidence) -> String {
     format!(
         "{} {}: {}",
         evidence.kind.word(),
@@ -266,13 +277,8 @@ impl Table<'_> {
             }
             numbered(&mut body, &named);
         }
-        Ok(Some(Request {
-            role: lead.clone(),
-            exchange: 0,
-            part: 1,
-            items: due.into_iter().map(|it| it.id).collect(),
-            text: format!("{}\n\n{body}", binding(&body)),
-        }))
+        let items = due.into_iter().map(|it| it.id).collect();
+        Ok(Some(Request::new(lead.clone(), items, &body)))
     }
 
     /// The choices that the lead gives in `answer` to `request`.
@@ -745,11 +751,11 @@ impl Table<'_> {
 }
 
 /// A heading and the lines below it.
-type Section<'a> = (&'a str, Fields);
+pub(super) type Section<'a> = (&'a str, Fields);
 
 /// The answer's headings with the lines below each, and what is no line of the
 /// form.
-fn sections<'a>(
+pub(super) fn sections<'a>(
     request: &Request,
     answer: &'a str,
 ) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
@@ -828,7 +834,7 @@ fn numbered(text: &mut String, repairs: &[Candidate]) {
     }
 }
 
-fn condition_lines(text: &mut String, condition: &Condition) {
+pub(super) fn condition_lines(text: &mut String, condition: &Condition) {
     let _ = writeln!(text, "failure: {}", condition.failure);
     if let Required::Text(required) = &condition.required {
         let _ = writeln!(text, "required: {required}");
@@ -846,7 +852,7 @@ fn no_piece(what: &str, label: &str) -> String {
     format!("{what}'s `{label}` is no `<test, contract, code or run> <where>: <what it shows>`")
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -955,7 +961,7 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
 
 /// The labelled lines below a heading, a further line joined to the one before.
 #[derive(Default)]
-struct Fields(Vec<(String, String)>);
+pub(super) struct Fields(pub(super) Vec<(String, String)>);
 
 pub(super) const LABELS: [&str; 16] = [
     "failure",
@@ -977,7 +983,7 @@ pub(super) const LABELS: [&str; 16] = [
 ];
 
 /// The labels that an answer has only in the review of an epic.
-const REPAIRS: [&str; 3] = ["repair", "adequate", "known"];
+const REPAIRS: [&str; 4] = ["repair", "adequate", "known", "title"];
 
 impl Fields {
     /// Take one line, unless it neither has a label nor goes on with a text.
@@ -1001,7 +1007,12 @@ impl Fields {
     }
 
     /// The evidence of every line with `label`.
-    fn pieces(&self, label: &str, what: &str, faults: &mut Vec<String>) -> Vec<Evidence> {
+    pub(super) fn pieces(
+        &self,
+        label: &str,
+        what: &str,
+        faults: &mut Vec<String>,
+    ) -> Vec<Evidence> {
         let read = |text| {
             let read = piece(text);
             if read.is_none() {
@@ -1100,6 +1111,8 @@ impl Fields {
                 "condition" => repair,
                 "repair" | "adequate" => repair && chooses,
                 "known" => chooses,
+                // Of a finding's words for one project alone.
+                "title" => false,
                 "against" | "answers" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,
@@ -1112,7 +1125,7 @@ impl Fields {
         }
     }
 
-    fn all<'f>(&'f self, label: &'f str) -> impl Iterator<Item = &'f str> {
+    pub(super) fn all<'f>(&'f self, label: &'f str) -> impl Iterator<Item = &'f str> {
         (self.0.iter())
             .filter(move |(of, _)| of == label)
             .map(|(_, text)| text.trim())
@@ -1127,7 +1140,7 @@ impl Fields {
         first
     }
 
-    fn needed(&self, label: &str, what: &str, faults: &mut Vec<String>) -> String {
+    pub(super) fn needed(&self, label: &str, what: &str, faults: &mut Vec<String>) -> String {
         let text = self.one(label, what, faults).unwrap_or_default();
         if text.is_empty() {
             faults.push(format!("{what} needs a `{label}:` line"));

@@ -84,7 +84,16 @@ impl Due {
         }
     }
 
-    pub(super) fn check(&self) -> Result<(), String> {
+    /// Every text of it.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let one = [&self.failure, &self.required, &self.proof];
+        let evidence = (self.evidence.iter()).flat_map(|it| [&it.reference, &it.shows]);
+        (one.into_iter().chain(&self.cases))
+            .chain(evidence)
+            .map(String::as_str)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
         let what = self.cause.to_string();
         if what.contains(['\n', '\r']) || what.trim_end().len() != what.len() {
             return Err(format!("{what:?} is no name on one line"));

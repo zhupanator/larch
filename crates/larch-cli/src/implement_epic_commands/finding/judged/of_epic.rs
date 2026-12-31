@@ -2,30 +2,36 @@
 //! own review send to be filed. The session command files them once their round is
 //! settled, and `finish` closes nothing before each has its issue, or stays private.
 
-use super::{Due, Looked, PRIVATE, SECURITY, file_judged, kept_back, review};
+use super::{Due, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
-        FileOlderArgs, Outcome, Run, Verb, binding::with_forge, epic_snapshot,
-        finding::sorted::row, read_file, read_optional_file,
+        OlderArgs, Outcome, Run, Verb, binding::with_forge, epic_snapshot, finding::sorted::row,
+        read_file, read_optional_file,
     },
     review_engine_commands::records::Records,
 };
 use larch_core::{
-    implement_epic::{
-        epic_snapshot::renamed,
-        relocation::rename_project,
-        sorting::record::{Filing, Words},
-    },
-    review_engine::{
-        claims::Inventory,
-        subject::{Evidence, EvidenceKind},
-    },
+    implement_epic::{epic_snapshot::renamed, relocation::rename_project, sorting::record::Filing},
+    review_engine::claims::Inventory,
 };
+use std::path::PathBuf;
 
 /// What one round or check sends.
 struct Sent {
     claims: Inventory,
     filings: Vec<Filing>,
+    /// The file of the claims, and the folder of what was said of them.
+    report: PathBuf,
+    talk: PathBuf,
+}
+
+impl Sent {
+    fn due(&self) -> Due<'_> {
+        Due {
+            inventory: &self.claims,
+            filings: self.filings.clone(),
+        }
+    }
 }
 
 /// Those of every settled round and check, by the names that the projects have now.
@@ -42,6 +48,8 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
                 }
             }
             all.push(Sent {
+                report: records.claims_file(&before.claims.place),
+                talk: before.dir.clone(),
                 claims: renamed(&before.claims, before.moves)?,
                 filings,
             });
@@ -58,7 +66,10 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
 /// Records that can't be read.
 pub(in crate::implement_epic_commands) fn open(run: &Run) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
-    for Sent { claims, filings } in sent(run)? {
+    for Sent {
+        claims, filings, ..
+    } in sent(run)?
+    {
         let review = review(run, &claims)?;
         let rows = read_optional_file(&review.rows)?;
         let due = filings
@@ -78,7 +89,10 @@ pub(in crate::implement_epic_commands) fn open(run: &Run) -> Result<Vec<String>,
 /// As [`open`].
 pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
-    for Sent { claims, filings } in sent(run)? {
+    for Sent {
+        claims, filings, ..
+    } in sent(run)?
+    {
         let rows = read_optional_file(&review(run, &claims)?.rows)?;
         all.extend(filings.iter().filter_map(|it| {
             let private = row(&rows, &it.older).is_some_and(|issue| issue == PRIVATE);
@@ -89,74 +103,64 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
     Ok(all)
 }
 
-/// The words in `text`: `title: …`, `failure: …`, and a line
-/// `evidence: <reference> <what it shows>` for each piece.
-fn words(text: &str) -> Result<Words, String> {
-    let (mut title, mut failure, mut evidence) = (None, None, Vec::new());
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let (key, said) = line.split_once(": ").unwrap_or((line, ""));
-        let said = said.trim();
-        match key {
-            "title" if title.is_none() => title = Some(said.to_owned()),
-            "failure" if failure.is_none() => failure = Some(said.to_owned()),
-            "evidence" => {
-                let (reference, shows) = said.split_once(' ').unwrap_or((said, ""));
-                evidence.push(Evidence {
-                    kind: EvidenceKind::Code,
-                    reference: reference.to_owned(),
-                    shows: shows.to_owned(),
-                });
-            }
-            _ => {
-                return Err(format!(
-                    "`{key}` is no `title:`, `failure:` or `evidence:` line"
-                ));
-            }
+/// File what is due, once, and print what the session agent has to look at. `--step`
+/// names a review of the epic, such as `@cycle-1`, whose filings alone are meant.
+pub fn file_older(args: &OlderArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let looked = args.looked.as_ref();
+    let looked = looked.map(|file| looked::parse(&read_file(file)?));
+    let looked = looked.transpose()?.unwrap_or_default();
+    if args.step.is_none() && !looked.is_empty() {
+        return Err("name the review that the answer is for with --step".to_owned());
+    }
+    let mut all = Vec::new();
+    for one in sent(&run)? {
+        let name = review(&run, &one.claims)?.name;
+        if args.step.as_ref().is_none_or(|step| *step == name) {
+            all.push((name, one));
         }
     }
-    Ok(Words {
-        title: title.ok_or("the words have no `title:` line")?,
-        failure: failure.ok_or("the words have no `failure:` line")?,
-        evidence,
-    })
-}
-
-/// File what is due, once, and print what the session agent has to look at.
-pub fn file_older(args: &FileOlderArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    let looked = match &args.claim {
-        None => Vec::new(),
-        Some(claim) => {
-            let text = args.words.as_deref().map(read_file).transpose()?;
-            vec![Looked {
-                claim: claim.clone(),
-                at: args.at.clone(),
-                same: args.same.clone(),
-                words: text.map(|text| words(&text)).transpose()?,
-            }]
-        }
-    };
-    let all = sent(&run)?;
+    if let Some(step) = args.step.as_ref().filter(|_| all.is_empty()) {
+        return Err(format!(
+            "{step} is no review of the epic that sent anything"
+        ));
+    }
+    if let Some(one) = looked
+        .iter()
+        .find(|it| !all.iter().any(|(_, sent)| sent.due().has(it)))
+    {
+        return Err(format!(
+            "`## {} {}`: the review sends no such defect to be filed",
+            one.round, one.claim
+        ));
+    }
     let mut lines = Vec::new();
-    let mut found = false;
     with_forge(&run.epic(), async |forge, _| {
-        for Sent { claims, filings } in &all {
-            let name = review(&run, claims)?.name;
-            let own = args.of.as_ref() == Some(&name) && args.round == Some(claims.place.round);
-            found |= own;
-            let due = Due {
-                inventory: claims,
-                filings: filings.clone(),
-            };
-            // An answer is for the one review that it names.
-            let looked = if own { &looked[..] } else { &[] };
-            let done = file_judged(forge, &run, &due, looked).await?.lines;
+        for (name, sent) in &all {
+            let done = file_judged(forge, &run, &sent.due(), &looked).await?.lines;
+            let waits = done.iter().any(|it| is_waiting(it));
             lines.extend(done.into_iter().map(|line| format!("{name} {line}")));
+            if waits {
+                let Sent { report, talk, .. } = sent;
+                lines.push(format!("{name} claims {}", report.display()));
+                lines.push(format!("{name} discussion {}", talk.display()));
+            }
         }
         Ok::<_, String>(())
     })?;
-    if let Some(of) = args.of.as_ref().filter(|_| !found) {
-        return Err(format!("no such round of {of} sent anything to be filed"));
-    }
     Ok(Outcome::ok(lines))
+}
+
+/// Whether the filing that `line` is about waits for the session agent.
+fn is_waiting(line: &str) -> bool {
+    let word = line.split(' ').next();
+    word.is_some_and(|it| matches!(it, "look" | "maybe" | "word"))
+}
+
+/// What the session agent has to read and answer, of the lines of [`file_older`].
+pub(in crate::implement_epic_commands) fn waiting(lines: &mut Vec<String>) {
+    lines.retain(|line| {
+        let (_, line) = line.split_once(' ').unwrap_or_default();
+        is_waiting(line) || line.starts_with("claims ") || line.starts_with("discussion ")
+    });
 }

@@ -227,15 +227,24 @@ pub(super) fn answered(dir: &Path) -> Result<BTreeSet<String>, String> {
     Ok(text.lines().map(str::to_owned).collect())
 }
 
+/// The works that `dir` says of where they stand, in their order.
+///
+/// # Errors
+/// It can't be read.
+pub(super) fn works(dir: &Path) -> Result<Vec<String>, String> {
+    let names = names_in(dir)?;
+    let of = |name: &String| Some(name.strip_prefix(STAND)?.strip_suffix(JSON)?.to_owned());
+    let mut works: Vec<String> = names.iter().filter_map(of).collect();
+    works.sort();
+    Ok(works)
+}
+
 /// What the driver owes to the works in `dir`, in their order.
 ///
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn open(run: &Run, dir: &Path) -> Result<Vec<Due>, String> {
-    let names = names_in(dir)?;
-    let of = |name: &String| Some(name.strip_prefix(STAND)?.strip_suffix(JSON)?.to_owned());
-    let mut works: Vec<String> = names.iter().filter_map(of).collect();
-    works.sort();
+    let works = works(dir)?;
     let done = answered(dir)?;
     let mut all = Vec::new();
     for of in works {

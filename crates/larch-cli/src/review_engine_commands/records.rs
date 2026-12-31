@@ -97,6 +97,18 @@ impl<'a> Records<'a> {
         Ok(claims.filter(|it| it.sorting != Sorting::Pending))
     }
 
+    /// The file of the claims of `place`.
+    #[must_use]
+    pub fn claims_file(&self, place: &Place) -> PathBuf {
+        let dir = self.dir(place);
+        let sorted = dir.join(SORTED);
+        if sorted.is_file() {
+            sorted
+        } else {
+            dir.join(CLAIMS)
+        }
+    }
+
     /// The changes of name that lie between `then`, a place as it was written, and
     /// `now`. The latest that do are the names of today.
     fn moved(&self, then: &Place, now: &Place) -> Result<&'a [(String, String)], String> {

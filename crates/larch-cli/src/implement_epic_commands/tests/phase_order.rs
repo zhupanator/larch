@@ -7,7 +7,6 @@ mod phase_order_tests {
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, verb},
     };
-    use crate::implement_epic_commands::finding::judged::of_epic::withheld;
     use crate::implement_epic_commands::{
         GrandTurnArgs, Run,
         binding::Pace,
@@ -16,6 +15,9 @@ mod phase_order_tests {
         epic_resolution::folder,
         programs::set_test_programs,
         progress,
+    };
+    use crate::implement_epic_commands::{
+        closing::kept_private, epic_snapshot, finding::judged::of_epic::withheld,
     };
     use crate::review_engine_commands::{
         grand_tests::review_engine_grand_tests::sorted, records::LEDGER,
@@ -129,11 +131,25 @@ mod phase_order_tests {
                     "record" => {
                         verb(&["checkpoint", "--run", &self.host.dir()]).expect("checkpoint");
                     }
-                    "judge" if name.starts_with('@') => {}
+                    "judge" if name.starts_with('@') => {
+                        if lines.iter().any(|it| it.contains("--without")) {
+                            return lines;
+                        }
+                    }
                     "judge" if name == "older" => {
-                        assert_eq!(lines[2], "why @cycle-1 maybe 1 B001 a/app#1 [EPIC] Ship it");
-                        let answer = "--of @cycle-1 --round 1 --claim B001 --at a/app#1";
-                        let answer = answer.split(' ');
+                        assert_eq!(
+                            lines[2],
+                            "line @cycle-1 maybe 1 B001 a/app#1 [EPIC] Ship it"
+                        );
+                        let text = "## 1 B001\nat: a/app#1\n";
+                        let file = self.host.run.dir.join("my-look");
+                        fs::write(&file, text).expect("answer");
+                        // It is shown the claim itself, and the epic hears no title.
+                        let claims = lines[3].strip_prefix("line @cycle-1 claims ");
+                        let claims = fs::read_to_string(claims.expect("a file")).expect("claims");
+                        assert!(claims.contains("it is lost"), "{claims}");
+                        let file = file.display().to_string();
+                        let answer = ["--step", "@cycle-1", "--looked", &file];
                         let dir = self.host.dir();
                         let words = ["file-older", "--run", &dir].into_iter().chain(answer);
                         verb(&words.collect::<Vec<_>>()).expect("filed");
@@ -285,10 +301,10 @@ mod phase_order_tests {
     /// epic can be closed.
     #[test]
     fn an_older_defect_gets_its_issue_before_the_end() {
-        let whole = Whole::new(1);
+        let mut whole = Whole::new(1);
         whole.review.borrow_mut().judge = || sorted("B001 | FILE | older | src/a.rs:1 has it");
         whole.halts_in(Phase::Resolution);
-        let forge = &whole.host.looped.world.forge;
+        let forge = whole.host.looped.world.forge.clone();
         let filed = || {
             let issues = forge.state().issues.clone();
             let marked = |body: &str| body.contains("implement-epic:sorted:");
@@ -298,7 +314,7 @@ mod phase_order_tests {
         let unfiled = "missing filing of @cycle-1 1 B001: run `file-older`";
         assert!(!missing(&whole).contains(&unfiled.to_owned()));
         // The run forgets it: the epic can't be closed, and the marker finds it again.
-        let rows = whole.host.run.dir.join("filed");
+        let rows = epic_snapshot::folder(&whole.host.run).join("filed");
         fs::remove_dir_all(&rows).expect("rows");
         assert!(missing(&whole).contains(&unfiled.to_owned()));
         let job = whole.host.jobs().pop().expect("a job");
@@ -317,6 +333,34 @@ mod phase_order_tests {
         let told = withheld(&whole.host.run).expect("read");
         assert_eq!(told, ["it is lost (about security)"]);
         assert_eq!(missing(&whole), Vec::<String>::new());
+        // Another session of the loop has these answers, and the first one's files.
+        let kept = whole.host.run.dir.join("steps/s1/private-C1-R1-F9.md");
+        fs::write(&kept, "").expect("a file");
+        whole.host.broken_off_quietly(2);
+        assert!(!kept.starts_with(&whole.host.run.dir));
+        assert_eq!(missing(&whole), Vec::<String>::new());
+        let private = kept_private(&whole.host.run).expect("read");
+        assert_eq!(private, [kept.display().to_string()]);
+    }
+
+    /// A later cycle's snapshot that lacks a text tells how that very one goes on.
+    #[test]
+    fn a_later_snapshot_that_lacks_a_text_names_its_own_cycle() {
+        let mut whole = Whole::new(1);
+        let plays = whole.plays.clone();
+        whole.host.plays = Some(Box::new(move |words| {
+            if words[2] == "epic-snapshot" && words[6] == "2" {
+                return Some(1);
+            }
+            plays(words);
+            Some(0)
+        }));
+        let lines = whole.goes();
+        let way_on = lines.iter().find(|it| it.contains("--without"));
+        let way_on = way_on.expect("the way on");
+        assert!(way_on.contains(" --cycle 2 --without "), "{way_on}");
+        let told = whole.told_next();
+        assert!(told[0].ends_with(" runs epic-snapshot"), "{told:?}");
     }
 
     /// `next` tells what the session does, though no step is left. The last words of a
@@ -328,7 +372,7 @@ mod phase_order_tests {
         assert_eq!(
             whole.told_next(),
             [
-                "phase grand-review cycle 1 round 1 runs grand-review",
+                "phase grand-review cycle 1 round 1 runs epic-snapshot",
                 "review"
             ]
         );

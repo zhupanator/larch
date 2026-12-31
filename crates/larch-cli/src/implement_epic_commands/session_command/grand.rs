@@ -7,9 +7,8 @@
 
 use super::{Act, Driver, Kind, Pass, View, Way, job_file, job_state, next_job, phases::SNAPSHOT};
 use crate::implement_epic_commands::{
-    epic_check::CHECKS,
     epic_driver::{self, ANSWERS, standing},
-    epic_resolution, epic_snapshot,
+    epic_snapshot,
     handles::{self, Holder},
     read_file, read_optional_file, recovering,
     session_requests::{operation_of, requests_of, save},
@@ -24,7 +23,6 @@ use larch_core::implement_epic::{
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
 };
-use larch_core::review_engine::subject::LIMIT;
 use std::{fs, path::Path};
 
 pub(super) const GRAND_REVIEW: &str = "grand-review";
@@ -328,7 +326,7 @@ impl Driver<'_> {
             if held.is_some() || !ended {
                 let why = held.map_or("its job broke off", String::as_str);
                 view.acts
-                    .push(self.held_act(dir, &operation, why, &stand.uncertain));
+                    .push(self.held_act(cycle, (dir, &operation), why, &stand.uncertain));
                 return Ok(Some(why.to_owned()));
             }
             remove_file_if_present(&dir.join(OPERATION_FILE))?;
@@ -363,8 +361,8 @@ impl Driver<'_> {
     /// Tell the session what keeps the round. Its `--done` has the job made again.
     fn held_act(
         &self,
-        dir: &Path,
-        operation: &Operation,
+        cycle: u8,
+        (dir, operation): (&Path, &Operation),
         why: &str,
         uncertain: &[larch_core::review_engine::conversation::Launched],
     ) -> Act {
@@ -375,7 +373,6 @@ impl Driver<'_> {
             let said = said.unwrap_or_default();
             let missing = said.lines().filter(|it| it.starts_with("missing "));
             lines.extend(missing.map(one_line));
-            let cycle = cycle_of(&operation.key).unwrap_or(1);
             lines.push(format!(
                 "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>', for an issue that no longer exists or has nothing to do with the epic"
             ));
@@ -430,9 +427,7 @@ impl Driver<'_> {
     /// come as the work ends, when no job of it is due any more.
     pub(super) fn works_told(&self, cycle: u8, view: &mut View) -> Result<(), String> {
         let (dir, key) = (epic_driver::dir(self.run, cycle), grand_driver::key(cycle));
-        let rounds = (1..=LIMIT).map(epic_driver::round_work);
-        let rest = [SNAPSHOT, CHECKS, epic_resolution::WORK].map(str::to_owned);
-        for of in rounds.chain(rest) {
+        for of in epic_driver::works(&dir)? {
             let stand = standing(self.run, &dir, &of)?.unwrap_or_default();
             // The scheduler starts what was added.
             let lines = stand.lines.iter().filter(|it| !it.starts_with("added "));

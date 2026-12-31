@@ -12,8 +12,10 @@ use super::{
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
     cost_table, epic_check, epic_resolution,
-    finding::judged::of_epic,
-    landed, progress, recovering, repair_children, revision, session_requests,
+    finding::judged::{in_dir, of_epic},
+    issuing, landed,
+    lifting::loop_dir,
+    progress, recovering, repair_children, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -39,10 +41,8 @@ use larch_core::{
     read_optional_text,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
-    fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -161,32 +161,32 @@ pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, S
     })
 }
 
-/// The files that keep the private findings: those of the repairs, by their steps, and
-/// of what stays.
+/// The files that keep the private findings: those of the repairs, in every run of the
+/// loop, and of what stays. A step's file that a later run has too is told once.
 pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
-    let mut dirs = Vec::new();
-    for step in &run.table()?.steps {
-        dirs.push((run.step_dir(&step.name)?, "private-"));
-    }
-    dirs.push((epic_resolution::folder(run), "left-x"));
-    let mut all = Vec::new();
-    for (dir, start) in dirs {
-        let mut own = Vec::new();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("{}: {error}", dir.display())),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
-            if entry.file_name().to_string_lossy().starts_with(start) {
-                own.push(entry.path().display().to_string());
+    let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
+    runs.push(run.dir.clone());
+    let mut own = BTreeMap::new();
+    for run in runs {
+        let steps = in_dir(&run.join("steps"))?;
+        for step in steps.into_iter().filter(|it| it.is_dir()) {
+            for file in in_dir(&step)? {
+                let name = file.file_name().unwrap_or_default().to_owned();
+                if name.to_string_lossy().starts_with("private-") {
+                    let step = step.file_name().unwrap_or_default().to_owned();
+                    own.insert((step, name), file);
+                }
             }
         }
-        own.sort();
-        all.extend(own);
     }
-    Ok(all)
+    let mut left = in_dir(&epic_resolution::folder(run))?;
+    left.retain(|it| {
+        let name = it.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("left-x")
+    });
+    left.sort();
+    let all = own.into_values().chain(left);
+    Ok(all.map(|it| it.display().to_string()).collect())
 }
 
 /// `finish`: what `said` tells is the session's part of the summary, and `review`

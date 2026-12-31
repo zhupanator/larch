@@ -1010,6 +1010,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert!(lines[1].contains(&format!("nostep {issue}")), "{lines:?}");
             assert_eq!(host.next(), "end operator");
             assert_eq!(host.jobs(), Vec::<String>::new());
+            let next = crate::implement_epic_commands::steps::next(&host.run)
+                .expect("next")
+                .lines;
+            let held = next.iter().find(|it| it.starts_with("phase "));
+            assert!(
+                held.is_some_and(|it| it.ends_with("its steps differ")),
+                "{next:?}"
+            );
         }
     }
 

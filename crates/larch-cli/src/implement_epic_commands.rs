@@ -433,7 +433,7 @@ pub enum ImplementEpicCommand {
     /// Prints a line for each, after its review's name: `filed`, `kept`, `same`,
     /// `private`, or `look`, `maybe` and `word`, which ask for an answer.
     #[command(name = "file-older")]
-    FileOlder(FileOlderArgs),
+    FileOlder(OlderArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -827,27 +827,17 @@ pub struct GrandTurnArgs {
 }
 
 #[derive(Args)]
-pub struct FileOlderArgs {
+pub struct OlderArgs {
     #[arg(long)]
     run: PathBuf,
-    /// The review that the answer is for, such as `@cycle-1`.
-    #[arg(long, requires_all = ["round", "claim"])]
-    of: Option<String>,
-    #[arg(long, requires = "of")]
-    round: Option<u8>,
-    /// The claim that the answer is for.
-    #[arg(long, requires = "of")]
-    claim: Option<String>,
-    /// An issue that was read, and may be this defect.
-    #[arg(long, requires = "claim")]
-    at: Vec<String>,
-    /// The issue that is this defect.
-    #[arg(long, requires = "claim")]
-    same: Option<String>,
-    /// A file with other words for the issue: `title:`, `failure:` and `evidence:`
-    /// lines.
-    #[arg(long, requires = "claim")]
-    words: Option<PathBuf>,
+    /// The review that is meant, such as `@cycle-1`. Without it all of the epic's own.
+    #[arg(long)]
+    step: Option<String>,
+    /// What the agent says of the filings that wait: under `## <round> <claim>` the lines
+    /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
+    /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
+    #[arg(long, requires = "step")]
+    looked: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2405,7 +2395,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
-        | C::FileOlder(FileOlderArgs { run, .. })
+        | C::FileOlder(OlderArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })

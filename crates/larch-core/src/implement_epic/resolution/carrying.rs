@@ -343,13 +343,22 @@ impl Operation {
                 );
             }
         }
-        let _ = write!(text, "\n## What was tried\n\n{}", of.history());
+        let _ = write!(text, "{TRIED}{}", of.history());
         text
     }
 }
 
-/// How an [`Operation::private_file`] begins.
-pub const PRIVATE_TITLE: &str = "# Left in ";
+/// How an [`Operation::private_file`] begins, and what its last part is called.
+const PRIVATE_TITLE: &str = "# Left in ";
+const TRIED: &str = "\n## What was tried\n\n";
+
+/// Whether `text` is a whole [`Operation::private_file`] for `project`.
+#[must_use]
+pub fn is_private_file(text: &str, project: &str) -> bool {
+    let rest = text.strip_prefix(PRIVATE_TITLE);
+    let rest = rest.and_then(|it| it.strip_prefix(project));
+    rest.is_some_and(|it| it.starts_with('\n') && it.contains(TRIED))
+}
 
 /// What the check of an operation reads, frozen before its first call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

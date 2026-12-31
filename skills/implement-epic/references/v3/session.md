@@ -32,10 +32,19 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
-`judge older` names older defects that the review found outside the epic's work and that have no issue yet. Each line begins with the review, and has the round and the claim. Answer each claim with the printed `then` line:
+`judge older` names older defects that the review found outside the epic's work and that have no issue yet. Each line begins with the review, such as `@cycle-1`, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
 
-- **`look`**: read the issues in its `maybe` lines. Give each one as `--at`, and the one that is the same defect as `--same`.
-- **`word`**: the review's words may tell what others may not read. Give `--words` a file with a `title:` line, a `failure:` line and an `evidence: <file:line> <what it shows>` line for each piece, for that project alone.
+```text
+## <round> <claim>
+at: <each issue that you read, comma-separated>
+same: <the one of them that is this defect>
+title: <the defect in one line>
+failure: <what goes wrong, and when>
+evidence: <test|contract|code|run> <where>: <what it shows>
+```
+
+- **`look`**: read the issues in its `maybe` lines. Name each one after `at`, and the one that is this defect after `same`. Leave `same` out when none is.
+- **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone.
 
 `judge children` names an open child that no step works, or a child whose status can't be set. Add it as a step, or ask the operator to move it out. The review waits for that.
 

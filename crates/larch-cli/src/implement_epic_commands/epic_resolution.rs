@@ -49,7 +49,7 @@ use larch_core::{
         resolution::{
             Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
             State, Write, built_on,
-            carrying::{Owing, PRIVATE_TITLE, found_late, repaired},
+            carrying::{Owing, found_late, is_private_file, repaired},
             touches,
         },
         settings::Settings,
@@ -130,7 +130,7 @@ pub(super) fn private_lost(run: &Run, account: &Account) -> Result<Vec<String>, 
         let names = names.filter_map(|it| it.strip_prefix(KEPT)?.strip_suffix(WHERE));
         for name in names {
             let text = read_optional_text(&folder(run).join(name))?;
-            if text.is_none_or(|text| !text.starts_with(PRIVATE_TITLE)) {
+            if text.is_none_or(|text| !is_private_file(&text, &harm.project)) {
                 lines.push(format!("private record {name} of {}", harm.name));
             }
         }

@@ -215,7 +215,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "file-older --run <run>"),
     (
         &[Session],
-        "file-older --run <run> --of <review> --round <n> --claim <claim> [--at <issue>] [--same <issue>] [--words <file>]",
+        "file-older --run <run> --step <step> [--looked <file>]",
     ),
     (&[Session], "move --run <run> --step <step> [--to <epic>]"),
     (&[Session], "reopen --run <run> --person <step>"),

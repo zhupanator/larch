@@ -405,7 +405,7 @@ mod closing_tests {
             fs::create_dir_all(&dir).expect("folder");
             fs::write(dir.join("left-x1-app.md"), "").expect("cut");
             assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
-            let text = format!("# Left in {app}\nIt leaks.\n");
+            let text = format!("# Left in {app}\nIt leaks.\n\n## What was tried\n\nnothing\n");
             fs::write(dir.join("left-x1-app.md"), text).expect("text");
             assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
             // The summary names each, those of the repairs too.

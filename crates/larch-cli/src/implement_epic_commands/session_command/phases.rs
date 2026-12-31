@@ -9,10 +9,11 @@ use super::{Act, Driver, Kind, Pass, View, grand::GRAND_REVIEW, results::NOTE};
 use crate::implement_epic_commands::{
     Run,
     epic_check::{self, CHECKS},
-    epic_driver, epic_resolution,
+    epic_driver, epic_resolution, epic_snapshot,
     finding::judged::of_epic,
     progress,
 };
+use larch_core::review_engine::subject::Digest;
 use larch_core::{
     implement_epic::{
         going_on::Action,
@@ -28,6 +29,9 @@ const UNTOLD: &str = "phase-untold";
 /// The run's file of the older defects that have no issue yet, and of what the
 /// session was asked about them.
 const UNFILED: &str = "older-unfiled";
+/// The run's file of how the epic's children and its steps differed when the session
+/// last compared them.
+const APART: &str = "children-apart";
 /// The command that freezes what a cycle reads.
 pub(super) const SNAPSHOT: &str = "epic-snapshot";
 
@@ -73,7 +77,16 @@ pub(in crate::implement_epic_commands) fn next(
         let first = at.next().into_iter().next().filter(|_| settled);
         return Ok(first.map_or(Next::Steps, Next::Move));
     }
-    let job = |cycle, verb, of: &str| Ok(Next::Job(cycle, (verb, of.to_owned())));
+    let job = |cycle, verb, of: &str| {
+        // Each work of a cycle reads its snapshot, so that is made first.
+        let frozen = epic_snapshot::of_cycle(run, cycle)?.is_some();
+        let (verb, of) = if frozen {
+            (verb, of)
+        } else {
+            (SNAPSHOT, SNAPSHOT)
+        };
+        Ok(Next::Job(cycle, (verb, of.to_owned())))
+    };
     // A round's job files its findings too, so it ends before the epic goes on.
     if at.phase == Phase::GrandReview && epic_driver::handed_back(run, at)?.is_none() {
         return job(at.cycle, GRAND_REVIEW, &epic_driver::round_work(at.round));
@@ -127,7 +140,12 @@ pub(in crate::implement_epic_commands) fn told(
     let Some(at) = progress::of_run(run)?.map(|it| it.position) else {
         return Ok(None);
     };
-    let (does, over) = match next(run, at, verdict == "done" && !owes) {
+    let settled = verdict == "done" && !owes;
+    let (does, over) = match next(run, at, settled) {
+        Ok(_) if settled && !run.read(APART).trim().is_empty() => (
+            "is held: the epic's children and its steps differ".to_owned(),
+            false,
+        ),
         Ok(next) => (next.to_string(), next == Next::Close),
         Err(why) => (format!("is held: {}", one_line(&why)), false),
     };
@@ -188,7 +206,8 @@ impl Driver<'_> {
                 phase => phase != Phase::Repairs,
             },
             Next::Job(_, (verb, _)) => *verb == SNAPSHOT,
-            Next::Steps | Next::File | Next::Close => false,
+            Next::Close => true,
+            Next::Steps | Next::File => false,
         };
         if compares && settled && !self.stopping() {
             let apart = match self.apart() {
@@ -198,6 +217,7 @@ impl Driver<'_> {
                     return Ok(held("the epic's children can't be compared"));
                 }
             };
+            self.run.write(APART, &apart.join("\n"))?;
             if !apart.is_empty() {
                 view.acts
                     .extend(apart.iter().map(|it| Act::judge("children", it)));
@@ -245,10 +265,7 @@ impl Driver<'_> {
                 return Ok(asked.lines().map(str::to_owned).collect());
             }
             let mut lines = self.verb(&["file-older", "--run", &self.run_dir()])?.lines;
-            lines.retain(|line| {
-                let what = line.split(' ').nth(1);
-                what.is_some_and(|it| matches!(it, "look" | "maybe" | "word"))
-            });
+            of_epic::waiting(&mut lines);
             let left = of_epic::open(self.run)?.join("\n");
             let text = format!("{left}\n\n{}\n", lines.join("\n"));
             self.run.write(UNFILED, &text)?;
@@ -257,14 +274,16 @@ impl Driver<'_> {
         match filed() {
             Ok(lines) if lines.is_empty() => {}
             Ok(lines) => {
-                let key = lines.join(" ");
+                // The epic is told the key of an act that is left, and no title.
+                let key = Digest::of(&lines.join("\n"));
                 let then = format!(
-                    "then file-older --run {} --of <review> --round <n> --claim <claim> [--at <issue>] [--same <issue>] [--words <file>]",
+                    "command file-older --run {} --step <review> --looked <file>",
                     self.run_dir()
                 );
-                let lines = lines.iter().map(|it| format!("why {}", one_line(it)));
+                let lines = lines.iter().map(|it| format!("line {}", one_line(it)));
                 let lines = lines.chain([then]).collect();
-                view.acts.push(Act::new(Kind::Judge, "older", &key, lines));
+                view.acts
+                    .push(Act::new(Kind::Judge, "older", key.as_str(), lines));
             }
             Err(why) => view.acts.push(Act::judge("older", &why)),
         }

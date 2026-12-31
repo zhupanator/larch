@@ -91,6 +91,8 @@ const OPTIONS: &[&str] = &[
 const DEFAULT_TEST_PLAN: &str = "- [ ] `make rust-check`\n- [ ] `make test-harnesses`\n";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const CI_WAIT_SECONDS: u64 = 1_800;
+/// What `ci wait` may take after that for a last look and the logs of many failed jobs.
+const CI_LOGS_SECONDS: u64 = 3_600;
 const MERGE_WAIT_SECONDS: u64 = 7_500;
 const MERGE_LOOP_LIMIT: u64 = 50;
 /// How often the default branch may move while its CI health is read.
@@ -458,6 +460,9 @@ fn run_merge_loop(
         if let Some(open) = fields.get("OPEN_CHECKS") {
             eprintln!("ship pr: CI has not passed: {}", safe_detail(open));
         }
+        if let Some(unread) = fields.get("CI_NOT_READ") {
+            eprintln!("ship pr: {}", safe_detail(unread));
+        }
         match required_field(&fields, "ACTION")? {
             "already_merged" => {
                 let pull_request = read_pull_request(context, number)?;
@@ -475,12 +480,7 @@ fn run_merge_loop(
             }
             "wait" => iteration = iteration.saturating_add(1),
             "evaluate_failure" => {
-                return ci_failure(
-                    context,
-                    number,
-                    url,
-                    fields.get("FAILED_RUN_ID").map_or_default(String::as_str),
-                );
+                return ci_failure(context, number, url, &fields);
             }
             "merge" => {
                 if let Some(result) = main_health_gate(context, None, false)? {
@@ -765,11 +765,12 @@ fn wait_for_ci(
         "--empty-checks-startup-deadline".into(), startup_deadline.into(),
         "--iteration".into(), iteration.to_string().into(), "--rebase-count".into(), rebase_count.to_string().into(),
         "--fix-attempts".into(), fix_attempts.to_string().into(), "--timeout".into(), CI_WAIT_SECONDS.to_string().into(),
+        "--failures-file".into(), context.tmpdir.join(CI_FAILURES).into(),
     ];
     let output = delegate_larch_with_options(
         &arguments,
         &[early_tmpdir_environment(context)],
-        Duration::from_secs(CI_WAIT_SECONDS + 180),
+        Duration::from_secs(CI_WAIT_SECONDS + CI_LOGS_SECONDS),
     )
     .map_err(|error| DriverFailure::Result(stalled(error)))?;
     if !output.status().success() {
@@ -797,13 +798,43 @@ fn wait_for_ci(
     Ok(fields)
 }
 
+/// Where `ci wait` writes every failure.
+const CI_FAILURES: &str = "ci-failures.md";
+
+/// How many jobs of `run` failed, and the errors of their logs or why there are none.
+fn distill_run(context: &ShipPrContext, run: &str) -> (i64, Result<String, String>) {
+    let path = context.tmpdir.join(format!("ci-errors-{run}.md"));
+    #[rustfmt::skip]
+    let output = delegate_larch_with_environment(
+        &[
+            "ci".into(), "distill-log".into(), "--run-id".into(), run.into(),
+            "--repo".into(), context.repo.clone().into(), "--output".into(), path.as_os_str().into(),
+        ],
+        &[early_tmpdir_environment(context)],
+    );
+    let Ok(output) = output else {
+        return (0, Err("distill-exception".to_owned()));
+    };
+    let fields = output_fields(output.stdout()).unwrap_or_default();
+    let jobs = fields.get("FAILED_JOBS_COUNT");
+    let jobs = jobs.and_then(|value| value.parse().ok()).unwrap_or(0);
+    let good = output.status().success() && fields.get("STATUS").is_some_and(|it| it == "ok");
+    let digest = fs::read_to_string(&path).ok().filter(|_| good);
+    let class = fields
+        .get("BAIL_CLASS")
+        .map_or("distill-failed", |class| class);
+    (jobs, digest.ok_or_else(|| class.to_owned()))
+}
+
 fn ci_failure(
     context: &ShipPrContext,
     number: u64,
     url: String,
-    failed_run_id: &str,
+    fields: &BTreeMap<String, String>,
 ) -> Result<ShipResult, DriverFailure> {
     let reason = "first-fixer-non-health";
+    let field = |key: &str| fields.get(key).map_or_default(String::as_str);
+    let failed_run_id = field("FAILED_RUN_ID");
     #[rustfmt::skip]
     let failure = [
         ("PHASE", "stalled".to_owned()), ("STALL_TRACKING", "true".to_owned()),
@@ -821,38 +852,38 @@ fn ci_failure(
         detail: reason.to_owned(),
         ..ShipResult::default()
     };
-    if !failed_run_id.is_empty() && failed_run_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        let output_path = context.tmpdir.join(format!("ci-errors-{failed_run_id}.md"));
-        let output = delegate_larch_with_environment(
-            &[
-                "ci".into(),
-                "distill-log".into(),
-                "--run-id".into(),
-                failed_run_id.into(),
-                "--repo".into(),
-                context.repo.clone().into(),
-                "--output".into(),
-                output_path.as_os_str().into(),
-            ],
-            &[early_tmpdir_environment(context)],
-        );
-        if let Ok(output) = output {
-            let fields = output_fields(output.stdout()).unwrap_or_default();
-            result.failed_jobs_count = fields
-                .get("FAILED_JOBS_COUNT")
-                .and_then(|value| value.parse::<i64>().ok())
-                .unwrap_or(0);
-            if output.status().success() && fields.get("STATUS").map(String::as_str) == Some("ok") {
-                result.ci_errors_file = output_path.display().to_string();
-            } else {
-                result.ci_errors_distill_class = fields
-                    .get("BAIL_CLASS")
-                    .cloned()
-                    .unwrap_or_else(|| "distill-failed".to_owned());
-            }
-        } else {
-            "distill-exception".clone_into(&mut result.ci_errors_distill_class);
+    // The fixer gets every failure at once: the list of them all, then the logs' errors.
+    // What is missing is said.
+    // Without a name in the result, the list could not be written.
+    let named = !field("FAILURES_FILE").is_empty();
+    let list = named.then(|| fs::read_to_string(context.tmpdir.join(CI_FAILURES)).ok());
+    let list = list.flatten();
+    let mut any = list.is_some();
+    let mut evidence = list.unwrap_or_else(|| {
+        "The list of all failures could not be read. What follows can be incomplete.\n".to_owned()
+    });
+    for run in field("FAILED_RUN_IDS").split(',') {
+        if run.is_empty() || !run.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
         }
+        let (jobs, digest) = distill_run(context, run);
+        result.failed_jobs_count += jobs;
+        match digest {
+            Ok(digest) => {
+                evidence.extend(["\n", &digest]);
+                any = true;
+            }
+            Err(class) => {
+                evidence.extend(["\nThe logs of run ", run, " gave no digest: ", &class, "\n"]);
+                result.ci_errors_distill_class = class;
+            }
+        }
+    }
+    if any {
+        let path = context.tmpdir.join("ci-errors.md");
+        private_atomic_write(&path, &evidence, &context.tmpdir)
+            .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
+        result.ci_errors_file = path.display().to_string();
     }
     Ok(escalation_handoff(result, reason, "ci-initial"))
 }
@@ -2248,21 +2279,28 @@ mod tests {
     #[test]
     fn ci_failure_and_main_health_publish_typed_handoffs() {
         let (_root, context) = fixture();
+        // Two runs failed, and the log of the second can't be read.
         install_larch(|arguments, _environment| {
             let command = arguments
                 .iter()
                 .map(|value| value.to_string_lossy())
                 .collect::<Vec<_>>();
+            let path = &**command.last().expect("a path");
             if command.get(1).is_some_and(|value| value == "wait") {
-                Ok(output(
-                    0,
-                    concat!(
-                        "ACTION=evaluate_failure\nCI_STATUS=fail\nBEHIND_COUNT=0\nCONFLICTED=false\n",
-                        "FAILED_RUN_ID=123\nBAIL_REASON=\nITERATION=0\nELAPSED=1\n",
-                    ),
-                ))
-            } else {
+                fs::write(path, "every failure\n").expect("failures");
+                let fields = concat!(
+                    "ACTION=evaluate_failure\nCI_STATUS=fail\nBEHIND_COUNT=0\nCONFLICTED=false\n",
+                    "FAILED_RUN_ID=123\nBAIL_REASON=\nITERATION=0\nELAPSED=1\nFAILED_RUN_IDS=123,456\n",
+                );
+                Ok(output(0, &format!("{fields}FAILURES_FILE={path}\n")))
+            } else if command[3] == "123" {
+                fs::write(path, "digest of 123\n").expect("digest");
                 Ok(output(0, "FAILED_JOBS_COUNT=2\nSTATUS=ok\n"))
+            } else {
+                Ok(output(
+                    1,
+                    "FAILED_JOBS_COUNT=1\nBAIL_CLASS=github-log-failure\n",
+                ))
             }
         });
         let fields = wait_for_ci(&context, 12, 0, 0, 0).expect("CI verdict");
@@ -2270,8 +2308,22 @@ mod tests {
             fields.get("ACTION").map(String::as_str),
             Some("evaluate_failure")
         );
-        let failure = ci_failure(&context, 12, "url".to_owned(), "123").expect("handoff");
-        assert_eq!(failure.failed_jobs_count, 2);
+        let failure = ci_failure(&context, 12, "url".to_owned(), &fields).expect("handoff");
+        assert_eq!(failure.failed_jobs_count, 3);
+        assert_eq!(failure.failed_run_id, "123");
+        let evidence = fs::read_to_string(&failure.ci_errors_file).expect("evidence");
+        assert_eq!(
+            evidence,
+            "every failure\n\ndigest of 123\n\nThe logs of run 456 gave no digest: github-log-failure\n"
+        );
+        // Without any evidence the handoff says why.
+        let mut unread = fields;
+        // A list that this wait didn't write is none of its own.
+        unread.insert("FAILURES_FILE".to_owned(), String::new());
+        unread.insert("FAILED_RUN_IDS".to_owned(), "456".to_owned());
+        let failure = ci_failure(&context, 12, "url".to_owned(), &unread).expect("handoff");
+        assert_eq!(failure.ci_errors_file, "");
+        assert_eq!(failure.ci_errors_distill_class, "github-log-failure");
         assert!(failure.ledger_ready);
 
         install_larch(|arguments, _environment| {

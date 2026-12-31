@@ -129,6 +129,20 @@ pub const fn needs_first_checkpoint(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether a run writes the epic's state only over the state it loaded, or wrote
+/// itself (#9740).
+#[must_use]
+pub const fn binds_revision(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
+/// Whether a hand-back has the short form, which names the request it answers
+/// (#9740).
+#[must_use]
+pub const fn names_requests(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether a red CI run reaches the owner whole (#10500).
 ///
 /// That is every failed job with each fault that its log shows, and what was not

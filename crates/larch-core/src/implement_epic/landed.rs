@@ -10,6 +10,7 @@
 
 use super::{
     blocks::fence_for,
+    handback::recording::is_count_unknown,
     lift_carry::CarryGit,
     reformat::fenced_blocks,
     remainder_record,
@@ -1417,8 +1418,9 @@ pub fn check_start(
 ///
 /// It is a merge that the operator accepted unread (`unread:<question>`), and how many
 /// findings stayed open past the cap (`capped:<n>`), were settled by the owner
-/// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). Under
-/// protocol 3 it is also the file that says all this, with its digest
+/// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). A count
+/// that a hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
+/// Under protocol 3 it is also the file that says all this, with its digest
 /// (`remainder:<file>:<digest>[+<digest>...]`), one that says `none` too.
 #[must_use]
 pub fn left(step: &Step) -> Vec<String> {
@@ -1428,12 +1430,16 @@ pub fn left(step: &Step) -> Vec<String> {
     if step.review == Review::Disputed {
         left.push("disputed:review".to_owned());
     }
-    for (kind, count) in [
-        ("capped", step.capped),
-        ("alone", step.decided_alone.unwrap_or_default()),
+    let alone = step.decided_alone.unwrap_or_default();
+    for (kind, name, count) in [
+        ("capped", "capped", step.capped),
+        ("alone", "decided_alone", alone),
     ] {
         if count > 0 {
             left.push(format!("{kind}:{count}"));
+        }
+        if is_count_unknown(step, name) {
+            left.push(format!("{kind}:unknown"));
         }
     }
     if let Some(named) = remainder_record::of(step) {

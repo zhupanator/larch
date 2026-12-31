@@ -5,7 +5,7 @@ mod review_engine_searching_tests {
         conversation::{Began, Launch, RunsOn},
         evidence::Findings,
         panel::{Panel, ROLES, Right, Setup, Specialty},
-        searching::{Material, Search, Task, Texts, collect, form, read_answer},
+        searching::{A_CLONE, Material, Search, Task, Texts, collect, form, read_answer},
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
 
@@ -60,6 +60,8 @@ mod review_engine_searching_tests {
             rules,
             rule_lists: "",
             revisions: &revisions(),
+            holds: A_CLONE,
+            owes: &[],
         };
         let launch = Launch {
             runs_on: RunsOn {
@@ -125,7 +127,7 @@ mod review_engine_searching_tests {
             let search = brief.find(if own { CHANGE } else { BUGS });
             assert!(search < brief.find("Focus on"), "{}", role.id);
             assert!(brief.contains("Give no severity"));
-            assert!(!form(&revisions()).contains("severity"));
+            assert!(!form(&revisions(), false).contains("severity"));
         }
         let peer = Task::of(&call("epic-peer")).expect_err("it proposes nothing");
         assert!(peer.contains("epic-peer makes no search"), "{peer}");
@@ -190,7 +192,7 @@ mod review_engine_searching_tests {
         let answer = format!(
             "Done.\n<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{body}\nIMPLEMENT-EPIC-ANSWER>>>\n"
         );
-        read_answer((call, setup, "v"), &revisions(), before, &answer)
+        read_answer((call, setup, "v"), (&revisions(), &[]), before, &answer)
             .map_err(|fault| fault.to_string())
     }
 
@@ -271,7 +273,12 @@ mod review_engine_searching_tests {
         let beside = format!("result: none\n{}", many(1));
         assert!(read(&call, 0, &beside).is_err_and(|why| why.contains("beside")));
         assert!(read(&call, 0, "").is_err());
-        let gone = read_answer((&call, &setup(), "v"), &revisions(), 0, "I found nothing.");
+        let gone = read_answer(
+            (&call, &setup(), "v"),
+            (&revisions(), &[]),
+            0,
+            "I found nothing.",
+        );
         assert!(gone.is_err_and(|why| why.to_string().contains("no markers")));
     }
 
@@ -335,8 +342,9 @@ mod review_engine_searching_tests {
     #[test]
     fn the_form_shown_is_the_form_read() {
         let call = call("child-proposer");
-        let shown = form(&revisions());
-        let read = read_answer((&call, &setup(), "v"), &revisions(), 0, &shown).expect("read");
+        let shown = form(&revisions(), false);
+        let read =
+            read_answer((&call, &setup(), "v"), (&revisions(), &[]), 0, &shown).expect("read");
         assert_eq!(read.findings.len(), 1);
         assert!(brief(&call, &[], "x").contains(&shown));
     }

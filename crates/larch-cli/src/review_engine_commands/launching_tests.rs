@@ -18,9 +18,9 @@ mod review_engine_launching_tests {
         implement_epic::{cost::prices::Billing, settings::cli_limits},
         review_engine::{
             call::CallId,
-            conversation::RunsOn,
+            conversation::{ATTEMPTS, RunsOn},
             panel::{Level, Panel},
-            searching::Material,
+            searching::{A_CLONE, Material},
             subject::{Assignment, Commit, Party, Place, Revision, Unit},
         },
     };
@@ -141,6 +141,8 @@ mod review_engine_launching_tests {
         let given = call_environment();
         let launching = Launching::new((run, child), clone, (&limits, &given), stop);
         let asked = Asked {
+            attempts: [ATTEMPTS; 2],
+            begin: None,
             keeper: &Keeper {
                 root: &run.dir.join("reviews"),
                 subject: EPIC,
@@ -158,6 +160,8 @@ mod review_engine_launching_tests {
                 rules: &[("src/AGENTS.md".to_owned(), "Lose nothing.".to_owned())],
                 rule_lists: "",
                 revisions: &revisions,
+                holds: A_CLONE,
+                owes: &[],
             },
             panel: &panel,
             runs_on: &|one| {

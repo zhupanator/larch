@@ -18,7 +18,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         claims::{Inventory, Outcome, Sorting},
-        conversation::{Launch, Launched, Ran, RunsOn},
+        conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
         record::{Record, RecordRef, write},
         sorting::{
@@ -495,6 +495,7 @@ fn ask<T>(
                 // No judge's answer is posted by itself. On another machine
                 // one from before the round's result is lost, and nobody is
                 // asked again for it.
+                most: ATTEMPTS,
                 restored: &|_| Ok(Some(None)),
                 holds: asked.holds,
                 ledger: asked.ledger,

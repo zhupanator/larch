@@ -19,7 +19,7 @@ use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{Launched, Ran, RunsOn},
+    conversation::{ATTEMPTS, Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -404,6 +404,7 @@ impl<'a> Held<'a> {
                     lost: with.lost,
                     holds: with.holds,
                     ledger: with.ledger,
+                    most: ATTEMPTS,
                     restored: &|of| self.part(with.conversation, &of.call, (request, &shown)),
                 };
                 let ended = drive(&work, &mut |call, chosen, stage| {

@@ -1,0 +1,630 @@
+//! The panel of an epic's review (#9564).
+#[cfg(test)]
+mod review_engine_discovering_tests {
+    use super::super::{
+        discovering::discover,
+        driving::{Brought, CONVERSATION, Ledger, Out},
+        grand::{Calls, Discovered, Discovering, Held, material},
+        grand_tests::review_engine_grand_tests::{Epic, TREE, assignment, brought, party, runs_on},
+        keeping::Keeper,
+        keeping_tests::review_engine_keeping_tests::ledger,
+    };
+    use larch_core::{
+        implement_epic::epic_snapshot::{
+            Carried, Handed, Touched, TreePath,
+            map::{Drawn, Interface, Judged, Kind, Map},
+        },
+        review_engine::{
+            call::{CallId, Duty},
+            claims::{Claim, Examined, Inventory, Sorting},
+            conversation::{Conversation, Launch, Ran, RunsOn},
+            costs::{conversation, rows},
+            ledger::{Answer, Status},
+            left::Gap,
+            panel::Reviewer,
+            record::write,
+            subject::{Commit, Digest, ItemId, Obligation, Place},
+        },
+    };
+    use larch_test_support::git;
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::Path,
+        sync::{Condvar, Mutex},
+        time::Duration,
+    };
+
+    const SPECIALISTS: [&str; 5] = [
+        "epic-data",
+        "epic-requirements",
+        "epic-security",
+        "epic-state",
+        "epic-tests",
+    ];
+
+    /// An epic of three areas with a file each, and what was asked of whom.
+    struct Panel {
+        epic: Epic,
+        map: Map,
+        /// Each launch: who, at what, by which model and effort.
+        launched: Mutex<Vec<String>>,
+        /// The batches that were let begin.
+        batches: Mutex<Vec<Vec<String>>>,
+        /// What the driver was asked and says.
+        driver: Mutex<BTreeMap<String, String>>,
+        asked: Mutex<Vec<(String, String)>>,
+    }
+
+    /// What a reviewer does with its brief.
+    type Says<'a> = dyn Fn(&CallId, &Launch, &Path) -> Brought + Sync + 'a;
+
+    fn path(area: u8) -> TreePath {
+        TreePath::new(&format!("{TREE}/part{area}/a.rs")).expect("path")
+    }
+
+    impl Panel {
+        /// Each area has `lines` changed lines, in two files.
+        fn new(lines: usize, carried: Vec<Carried>) -> Self {
+            let mut epic = Epic::new();
+            let trees = epic.folder.path().join("cycle-1/trees").join(TREE);
+            fs::write(trees.join("AGENTS.md"), "Be strict.\n").expect("rules");
+            let change = &mut epic.snapshot.gathered.changes[0];
+            change.paths.clear();
+            for area in 1..=3 {
+                let own = trees.join(format!("part{area}"));
+                fs::create_dir_all(&own).expect("area");
+                for name in ["a.rs", "b.rs"] {
+                    fs::write(own.join(name), "one\ntwo\n").expect("file");
+                    change.paths.push(Touched {
+                        path: TreePath::new(&format!("{TREE}/part{area}/{name}")).expect("path"),
+                        lines: lines / 2,
+                    });
+                }
+            }
+            git(&trees, &["add", "-A"]);
+            git(&trees, &["commit", "-q", "-m", "parts"]);
+            let head = git(&trees, &["rev-parse", "HEAD"]);
+            epic.snapshot.revisions[0].head = Commit::new(&head).expect("commit");
+            let change = &epic.snapshot.gathered.changes[0];
+            let changes = epic.folder.path().join("cycle-1/changes");
+            fs::create_dir_all(&changes).expect("changes");
+            fs::write(changes.join(change.patch()), "+two\n").expect("patch");
+            epic.snapshot.gathered.carried = carried;
+            epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+
+            let mut judged: Judged =
+                serde_json::from_str(&epic.judged(Status::Satisfied)).expect("judged");
+            for (area, entry) in (1..).zip(&mut judged.ledger.obligations) {
+                entry.code_evidence = Answer::Found(vec![format!("{}:1", path(area))]);
+                entry.test_evidence = entry.code_evidence.clone();
+            }
+            for about in judged.about.values_mut() {
+                *about = Answer::None("it is about nothing here".to_owned());
+            }
+            judged.interfaces = Answer::Found(vec![Interface {
+                name: "run".to_owned(),
+                kind: Kind::Command,
+                producers: Answer::Found(vec![path(3)]),
+                consumers: Answer::Found(vec![path(3)]),
+                said: Vec::new(),
+            }]);
+            judged.areas = (1..=3)
+                .map(|area| Drawn {
+                    name: assignment(&format!("drawn-{area}")),
+                    title: format!("Part {area}"),
+                    within: vec![format!("{TREE}/part{area}")],
+                })
+                .collect();
+            let map = Map::of(&epic.snapshot, &epic.id, judged).expect("a map");
+            Self {
+                epic,
+                map,
+                launched: Mutex::default(),
+                batches: Mutex::default(),
+                driver: Mutex::default(),
+                asked: Mutex::default(),
+            }
+        }
+
+        fn place(&self, round: u8) -> Place {
+            Place {
+                round,
+                ..self.epic.snapshot.place.clone()
+            }
+        }
+
+        fn round(
+            &self,
+            (earlier, ledger): (&[Inventory], Ledger<'_>),
+            runs_on: &(dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
+            says: &Says<'_>,
+        ) -> Result<Discovered, String> {
+            let place = self.place(u8::try_from(earlier.len()).expect("few") + 1);
+            let folder = self.epic.folder.path().join("cycle-1");
+            let dir = folder.join(format!("round-{}", place.round));
+            fs::create_dir_all(&dir).expect("round");
+            let root = self.epic.folder.path().join("reviews");
+            let calls = Calls {
+                runs_on,
+                holds: &|_| Ok(true),
+                ledger,
+                lost: &[],
+                begin: &|batch| {
+                    let names = batch.iter().map(name).collect();
+                    self.batches.lock().expect("batches").push(names);
+                    Ok(None)
+                },
+                launch: &|call, launch, stage| {
+                    let setup = &launch.runs_on.setup;
+                    let effort = setup.effort.as_deref().unwrap_or_default();
+                    let told = format!("{} {} {effort}", name(call), setup.model);
+                    self.launched.lock().expect("launched").push(told);
+                    Ok(says(call, launch, stage))
+                },
+            };
+            let material = material(&self.epic.snapshot, &self.map).expect("material");
+            discover(&Discovering {
+                place: &place,
+                dir: &dir,
+                trees: &folder.join("trees"),
+                changes: &folder.join("changes"),
+                snapshot: &self.epic.snapshot,
+                id: &self.epic.id,
+                map: &self.map,
+                scope: "The files.",
+                material: &material,
+                earlier,
+                keeper: &Keeper {
+                    root: &root,
+                    subject: &self.epic.snapshot.place.subject,
+                    unit: &self.epic.unit,
+                },
+                panel: &self.epic.panel,
+                calls: &calls,
+                ask: &|name, text| {
+                    let asked = (name.to_owned(), text.to_owned());
+                    self.asked.lock().expect("asked").push(asked);
+                    Ok(self.driver.lock().expect("driver").get(name).cloned())
+                },
+            })
+        }
+
+        fn goes(&self, says: &Says<'_>) -> Discovered {
+            self.round((&[], ledger()), &runs_on, says)
+                .expect("a round")
+        }
+
+        fn launched(&self) -> Vec<String> {
+            let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
+            all.sort();
+            all
+        }
+
+        /// The conversation of a reviewer in an assignment of the first round.
+        fn conversation(&self, reviewer: &str, own: &str) -> Conversation {
+            let root = self.epic.folder.path().join("reviews");
+            let keeper = Keeper {
+                root: &root,
+                subject: &self.epic.snapshot.place.subject,
+                unit: &self.epic.unit,
+            };
+            let dir = keeper.conversation(&party(reviewer), &assignment(own));
+            let text = fs::read_to_string(dir.join(CONVERSATION)).expect("a conversation");
+            conversation(CONVERSATION, &text).expect("read")
+        }
+    }
+
+    fn name(call: &CallId) -> String {
+        format!("{} {}", call.reviewer, call.assignment)
+    }
+
+    fn file(stage: &Path, name: &str) -> String {
+        fs::read_to_string(stage.join(name)).unwrap_or_else(|why| panic!("{name}: {why}"))
+    }
+
+    /// The answer of a reviewer with `found` findings, which examines each thing
+    /// that `examines` lets pass by its line in `assigned.md`.
+    fn finds(stage: &Path, found: usize, examines: &dyn Fn(&str) -> bool) -> Brought {
+        let brief = file(stage, "brief.md");
+        let mut lines = brief.lines();
+        let heads = lines.find_map(|line| line.trim().strip_prefix("heads: "));
+        let heads = heads.expect("the heads");
+        let mut body = String::new();
+        for number in 1..=found {
+            body += &format!(
+                "### {number}. loss {number}\nat: {TREE}/part1/a.rs:1\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n"
+            );
+        }
+        if found == 0 {
+            body += "result: none\n";
+        }
+        let assigned = file(stage, "assigned.md");
+        let owed = assigned.split_once("## Examine\n").map_or("", |it| it.1);
+        if !owed.is_empty() {
+            body += "## Examined\n";
+        }
+        for line in owed.lines() {
+            let number = line.split_once(". ").and_then(|it| it.0.parse::<u8>().ok());
+            if let Some(number) = number.filter(|_| examines(line)) {
+                body += &format!(
+                    "{number}: holds\ncode {TREE}/part1/a.rs:1: it is written\ntest {TREE}/part1/b.rs:1-2: it is cut off\n"
+                );
+            }
+        }
+        let answer = format!(
+            "<<<IMPLEMENT-EPIC-ANSWER\nheads: {heads}\n{body}read: part1/a.rs\nfindings: {found}\nIMPLEMENT-EPIC-ANSWER>>>"
+        );
+        brought(Ran::Answered, answer)
+    }
+
+    fn all_well(_: &CallId, _: &Launch, stage: &Path) -> Brought {
+        finds(stage, 0, &|_| true)
+    }
+
+    fn nobody(call: &CallId, _: &Launch, _: &Path) -> Brought {
+        panic!("{call}")
+    }
+
+    fn searched(end: Discovered) -> Inventory {
+        match end {
+            Discovered::Searched(it) => *it,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn incomplete(end: Discovered) -> Vec<Gap> {
+        match end {
+            Discovered::Held(Held::Incomplete(gaps)) => gaps,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn interface() -> Obligation {
+        Obligation::Interface("run".to_owned())
+    }
+
+    /// Acceptance 1 and 2: nine calls are out at the same time, each with its
+    /// model and effort, and a specialist's findings all come through.
+    #[test]
+    fn three_areas_are_searched_by_nine_calls_at_once() {
+        let panel = Panel::new(200, Vec::new());
+        let (begun, more) = (Mutex::new(0), Condvar::new());
+        let says = |call: &CallId, _: &Launch, stage: &Path| {
+            assert_eq!(call.duty, Duty::Search);
+            let mut count = begun.lock().expect("begun");
+            *count += 1;
+            more.notify_all();
+            let limit = Duration::from_secs(60);
+            let all = more.wait_timeout_while(count, limit, |it| *it < 9);
+            assert!(all.is_ok_and(|(all, _)| *all >= 9), "not at once");
+            let brief = file(stage, "brief.md");
+            let rules = file(stage, &format!("rules/{TREE}/AGENTS.md"));
+            assert_eq!(rules, "Be strict.\n");
+            for part in [
+                "The patches of the landed changes",
+                "holds the frozen trees after the epic",
+                "`epic/changes/a~app-11.patch`",
+                "`epic/map.json`",
+            ] {
+                assert!(brief.contains(part), "{call}: {part}\n{brief}");
+            }
+            assert!(!brief.contains("A later round"));
+            let generic = call.reviewer == party("epic-generic");
+            assert_eq!(brief.contains("## All rules"), generic, "{call}");
+            assert_eq!(brief.contains("## Your focus"), !generic, "{call}");
+            let whole = call.assignment == assignment("whole");
+            assert_eq!(brief.contains("two owners"), whole, "{call}");
+            let assigned = file(stage, "assigned.md");
+            assert_eq!(assigned.contains("part2/a.rs`: 100"), {
+                !generic || call.assignment == assignment("area-2")
+            });
+            finds(stage, if generic { 1 } else { 7 }, &|_| true)
+        };
+        let inventory = searched(panel.goes(&says));
+        let generic = |own| format!("epic-generic {own} gpt-6.3-astra high");
+        let mut wanted: Vec<String> = ["area-1", "area-2", "area-3", "whole"].map(generic).into();
+        let sonnet = panel.epic.panel.reviewer(&party("epic-data")).expect("it");
+        let sonnet = &sonnet.setup.model;
+        assert!(sonnet.contains("sonnet"), "{sonnet}");
+        wanted.extend(SPECIALISTS.map(|it| format!("{it} areas {sonnet} high")));
+        wanted.sort();
+        assert_eq!(panel.launched(), wanted);
+        assert_eq!(panel.batches.lock().expect("batches")[0].len(), 9);
+        let raised: usize = inventory.claims.iter().map(|it| it.from.len()).sum();
+        assert_eq!(raised, 4 + 5 * 7);
+        assert!(panel.asked.lock().expect("asked").is_empty());
+        // All of it is on record, so nobody is asked again.
+        assert_eq!(searched(panel.goes(&nobody)), inventory);
+    }
+
+    /// Acceptance 3: an interface that the answer skips is asked again of the same
+    /// reviewer, in the same round, though a specialist examined it.
+    #[test]
+    fn a_skipped_interface_is_given_out_again() {
+        let panel = Panel::new(200, Vec::new());
+        let says = |call: &CallId, _: &Launch, stage: &Path| {
+            let skips = call.assignment == assignment("area-3");
+            if call.assignment == assignment("gap-1") {
+                let assigned = file(stage, "assigned.md");
+                assert!(assigned.contains("1. The interface `run`"), "{assigned}");
+                assert!(!assigned.contains("\n2. "), "{assigned}");
+                assert!(file(stage, "brief.md").contains("don't make it again"));
+            }
+            finds(stage, 0, &|line| !skips || !line.contains("`run`"))
+        };
+        let inventory = searched(panel.goes(&says));
+        let launched = panel.launched();
+        assert_eq!(launched.len(), 10);
+        assert!(
+            launched
+                .iter()
+                .any(|it| it.starts_with("epic-generic gap-1 "))
+        );
+        let of: Vec<_> = (inventory.coverage.iter())
+            .filter(|it| it.what == interface() && it.reviewer == party("epic-generic"))
+            .map(|it| {
+                (
+                    it.assignment.as_str(),
+                    matches!(it.result, Examined::Yes { .. }),
+                )
+            })
+            .collect();
+        assert_eq!(of, [("area-3", false), ("gap-1", true)]);
+    }
+
+    /// Acceptance 3 and 4: omitted again and again it stays a gap by name, after
+    /// two attempts of the reviewer and two of its stand-in. The specialist that
+    /// examined it fills nothing, and a restart launches nobody.
+    #[test]
+    fn an_interface_that_is_never_examined_stays_a_gap() {
+        let panel = Panel::new(200, Vec::new());
+        let says = |call: &CallId, _: &Launch, stage: &Path| {
+            let generic = call.reviewer.as_str().starts_with("epic-generic");
+            let mut said = finds(stage, 0, &|line| !generic || !line.contains("`run`"));
+            if generic && call.assignment != assignment("area-3") {
+                let missing = "1: unseen\nthe source of `run` is not in the trees\nread:";
+                if call.assignment.as_str().starts_with("gap") {
+                    said.answer = said.answer.replace("read:", missing);
+                }
+            }
+            said
+        };
+        let gaps = incomplete(panel.goes(&says));
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert_eq!(gaps[0].what, Some(interface()));
+        assert_eq!(gaps[0].reviewer, party("epic-generic"));
+        assert!(gaps[0].why.contains("not in the trees"), "{}", gaps[0].why);
+        let mut again = panel.launched();
+        again.retain(|it| it.contains(" gap-"));
+        let again: Vec<&str> = again
+            .iter()
+            .map(|it| &it[..it.find(" gap-").unwrap_or(0) + 6])
+            .collect();
+        assert_eq!(
+            again,
+            [
+                "epic-generic gap-1",
+                "epic-generic-substitute gap-2",
+                "epic-generic-substitute gap-3"
+            ]
+        );
+        assert_eq!(incomplete(panel.goes(&nobody)), gaps);
+    }
+
+    /// An answer whose evidence is nowhere examined nothing.
+    #[test]
+    fn evidence_that_is_not_in_the_trees_counts_for_nothing() {
+        for bad in ["part1/none.rs:1", "part1/a.rs:99", "../../x:1"] {
+            let panel = Panel::new(200, Vec::new());
+            let says = |call: &CallId, _: &Launch, stage: &Path| {
+                let mut said = finds(stage, 0, &|_| true);
+                if call.reviewer == party("epic-data") {
+                    said.answer = said.answer.replace("part1/a.rs:1:", &format!("{bad}:"));
+                }
+                said
+            };
+            let gaps = incomplete(panel.goes(&says));
+            assert!(gaps[0].why.contains(bad), "{gaps:?}");
+            // Two answers, and a specialist has no stand-in.
+            let mut own = panel.launched();
+            own.retain(|it| it.starts_with("epic-data "));
+            assert_eq!(own.len(), 2);
+        }
+    }
+
+    /// Acceptance 4: what is too much for one conversation is split. A stop keeps
+    /// the answered parts with what they cost, and all of them are one reviewer's.
+    #[test]
+    fn a_split_assignment_keeps_its_answers_over_a_stop() {
+        let panel = Panel::new(12_000, Vec::new());
+        let stopping = Ledger {
+            admit: &|call, _| {
+                if call.assignment.as_str().ends_with("part-2") {
+                    Err("the session is stopped".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            ..ledger()
+        };
+        let one = |_: &CallId, _: &Launch, stage: &Path| finds(stage, 1, &|_| true);
+        let end = panel.round((&[], stopping), &runs_on, &one);
+        assert!(
+            matches!(end, Ok(Discovered::Held(Held::NotLaunched(_)))),
+            "{end:?}"
+        );
+        let first = panel.launched();
+        assert_eq!(first.len(), 1 + 3 * 6);
+        assert!(
+            first
+                .iter()
+                .any(|it| it.starts_with("epic-state area-2-part-1 "))
+        );
+
+        let inventory = searched(panel.goes(&one));
+        let second = panel.launched();
+        assert_eq!(second.len(), 3 * 6);
+        assert!(
+            second.iter().all(|it| it.contains("-part-2 ")),
+            "{second:?}"
+        );
+        let raised = inventory.claims.iter().flat_map(|it| &it.from);
+        let raised = raised.filter(|it| it.finder == party("epic-state"));
+        assert_eq!(raised.count(), 6);
+        let costs = |own: &str| rows(&panel.conversation("epic-state", own), "s-1");
+        let parts = [costs("area-2-part-1"), costs("area-2-part-2")];
+        assert!(parts.iter().all(|it| it.len() == 1), "{parts:?}");
+        assert_ne!(parts[0][0].cli_key, parts[1][0].cli_key);
+        // By its role and duty both are in one row of the costs.
+        assert_eq!(parts[0][0].role, parts[1][0].role);
+        assert_eq!(parts[0][0].item, parts[1][0].item);
+    }
+
+    /// Acceptance 5: the stand-in of the generic reviewer takes each of its
+    /// assignments, and no specialist does.
+    #[test]
+    fn a_generic_reviewer_that_is_out_has_its_stand_in() {
+        let panel = Panel::new(200, Vec::new());
+        let out = |one: &Reviewer| match one.role.id {
+            "epic-generic" => Err(Out::Unavailable("it is not installed".to_owned())),
+            _ => runs_on(one),
+        };
+        let inventory = panel.round((&[], ledger()), &out, &all_well);
+        let inventory = searched(inventory.expect("a round"));
+        let stand_ins = inventory.answered.iter();
+        let stand_ins = stand_ins.filter(|it| it.stands_for == Some(party("epic-generic")));
+        assert_eq!(stand_ins.count(), 4);
+        // Each stand-in begins by itself.
+        assert_eq!(panel.batches.lock().expect("batches").len(), 1 + 4);
+
+        // Without either there is no review, whatever the others cover.
+        let panel = Panel::new(200, Vec::new());
+        let none = |one: &Reviewer| {
+            if one.role.id.starts_with("epic-generic") {
+                Err(Out::Unavailable("it is not installed".to_owned()))
+            } else {
+                runs_on(one)
+            }
+        };
+        let end = panel.round((&[], ledger()), &none, &all_well);
+        assert!(
+            matches!(end, Ok(Discovered::Held(Held::NoReviewer(_)))),
+            "{end:?}"
+        );
+        assert_eq!(panel.launched().len(), 5);
+        // Back again, it does its own work, and nobody else is asked again.
+        searched(panel.goes(&all_well));
+        assert_eq!(panel.launched().len(), 4);
+    }
+
+    /// Acceptance 5: a missing call of the whole, or of a specialist, leaves the
+    /// round incomplete though the others cover everything.
+    #[test]
+    fn a_missing_assignment_is_no_pass() {
+        let panel = Panel::new(200, Vec::new());
+        let whole = |call: &CallId, launch: &Launch, stage: &Path| {
+            if call.assignment == assignment("whole") {
+                return brought(Ran::Answered, "no answer".to_owned());
+            }
+            all_well(call, launch, stage)
+        };
+        let end = panel.goes(&whole);
+        assert!(
+            matches!(end, Discovered::Held(Held::NoReviewer(_))),
+            "{end:?}"
+        );
+
+        let panel = Panel::new(200, Vec::new());
+        let out = |one: &Reviewer| match one.role.id {
+            "epic-tests" => Err(Out::Unavailable("it is over its limit".to_owned())),
+            _ => runs_on(one),
+        };
+        let gaps = panel.round((&[], ledger()), &out, &all_well);
+        let gaps = incomplete(gaps.expect("a round"));
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].reviewer, party("epic-tests"));
+        assert_eq!(gaps[0].what, None);
+        assert!(
+            panel
+                .launched()
+                .iter()
+                .all(|it| !it.starts_with("epic-tests "))
+        );
+        searched(panel.goes(&all_well));
+        assert_eq!(panel.launched().len(), 1);
+    }
+
+    /// Acceptance 6: a later round has conversations of its own, and the list.
+    #[test]
+    fn the_next_round_gets_the_list_and_new_conversations() {
+        let panel = Panel::new(200, Vec::new());
+        let one = |_: &CallId, _: &Launch, stage: &Path| finds(stage, 1, &|_| true);
+        let mut first = searched(panel.goes(&one));
+        assert!(!first.claims.is_empty());
+        first.sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups: Vec::new(),
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        panel.launched();
+        let says = |call: &CallId, launch: &Launch, stage: &Path| {
+            assert_eq!(launch.resume, None, "{call}");
+            assert!(call.assignment.as_str().starts_with("round-2-"), "{call}");
+            let list = file(stage, "epic/earlier.md");
+            let is_there = |claim: &Claim| list.contains(&claim.title);
+            assert!(first.claims.iter().all(is_there), "{list}");
+            assert!(!list.contains("epic-"), "{list}");
+            assert!(file(stage, "brief.md").contains("Look elsewhere"));
+            finds(stage, 0, &|_| true)
+        };
+        let earlier = [first.clone()];
+        let second = panel.round((&earlier, ledger()), &runs_on, &says);
+        assert!(searched(second.expect("a round")).claims.is_empty());
+        assert_eq!(panel.launched().len(), 9);
+    }
+
+    /// An item that was handed on goes to the generic reviewer and to the
+    /// specialist that the driver names, once for the cycle.
+    #[test]
+    fn the_driver_names_the_specialist_of_a_carried_item() {
+        let id = ItemId::new("s1.q3").expect("id");
+        let panel = Panel::new(
+            200,
+            vec![Carried {
+                id: id.clone(),
+                step: Some("s1".to_owned()),
+                what: Handed::Named("unchecked:q3".to_owned()),
+            }],
+        );
+        assert_eq!(panel.goes(&nobody), Discovered::Asked);
+        let answers = panel.driver.lock().map(|mut it| {
+            it.insert("specialists".to_owned(), "s1.q3: speed\n".to_owned());
+        });
+        answers.expect("answers");
+        assert_eq!(panel.goes(&nobody), Discovered::Asked);
+        let last = panel.asked.lock().expect("asked").last().cloned();
+        let (name, text) = last.expect("a question");
+        assert_eq!(name, "specialists-2");
+        assert!(text.contains("`s1.q3: speed` is no"), "{text}");
+        assert!(text.contains("q3"), "{text}");
+        let answers = panel.driver.lock().map(|mut it| {
+            it.insert("specialists-2".to_owned(), "s1.q3: state\n".to_owned());
+        });
+        answers.expect("answers");
+        let first = searched(panel.goes(&all_well));
+        let mut by: Vec<&str> = (first.coverage.iter())
+            .filter(|it| it.what == Obligation::Carried(id.clone()))
+            .map(|it| it.reviewer.as_str())
+            .collect();
+        by.sort_unstable();
+        assert_eq!(by, ["epic-generic", "epic-state"]);
+
+        // The next round of the cycle knows it.
+        panel.asked.lock().expect("asked").clear();
+        let second = panel.round((&[first], ledger()), &runs_on, &all_well);
+        searched(second.expect("a round"));
+        assert!(panel.asked.lock().expect("asked").is_empty());
+    }
+}

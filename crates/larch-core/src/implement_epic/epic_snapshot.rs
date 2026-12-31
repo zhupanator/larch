@@ -591,7 +591,19 @@ pub struct Change {
     pub paths: Vec<Touched>,
 }
 
+/// A reference as the name of a file.
+#[must_use]
+pub fn file_name(reference: &str) -> String {
+    reference.replace('/', "~").replace(['#', '!', '&'], "-")
+}
+
 impl Change {
+    /// The name of the file with its patch, beside a snapshot.
+    #[must_use]
+    pub fn patch(&self) -> String {
+        format!("{}.patch", file_name(&self.pr))
+    }
+
     /// `landing` of `child` as `git` shows it at the commit `at`, with the
     /// `text` of its PR.
     ///

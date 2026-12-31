@@ -5,7 +5,7 @@
 //! The driver works on no step and has no slot. What it is asked, and where the
 //! round stands, is in [`super::super::epic_driver`].
 
-use super::{Act, Driver, Kind, Pass, View, Way, job_file, job_state, next_job};
+use super::{Act, Driver, Kind, Pass, View, Way, job_file, job_state, next_job, phases::SNAPSHOT};
 use crate::implement_epic_commands::{
     epic_driver::{self, ANSWERS, standing},
     epic_snapshot,
@@ -18,15 +18,14 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{ASSIGNED, ROLE, Standing, cycle_of, description},
-    phases::{Phase, Position},
+    grand_driver::{self, ASSIGNED, ROLE, Standing, cycle_of, description},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
 };
 use std::{fs, path::Path};
 
-const VERB: &str = "grand-review";
+pub(super) const GRAND_REVIEW: &str = "grand-review";
 /// The job's longest time. A wait for a place has no limit of its own, and a job
 /// that this ends is made again.
 const BUDGET_SECONDS: u32 = 24 * 3600;
@@ -123,35 +122,19 @@ impl Driver<'_> {
         save(dir, &request)
     }
 
-    /// Go on with the epic's review where it needs a driver or its round's job.
-    pub(super) fn review_pass(&self, pass: &mut Pass, view: &mut View) -> Result<(), String> {
-        let Some(at) = epic_driver::position(self.run)? else {
-            return Ok(());
-        };
-        let dir = epic_driver::dir(self.run, at.cycle);
+    /// Ask the driver of `cycle` what is open.
+    pub(super) fn driver_asked(
+        &self,
+        cycle: u8,
+        pass: &mut Pass,
+        view: &mut View,
+    ) -> Result<(), String> {
+        let dir = epic_driver::dir(self.run, cycle);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        let key = larch_core::implement_epic::grand_driver::key(at.cycle);
-        match self.ask_driver(at.cycle, (&key, &dir), view) {
+        let key = grand_driver::key(cycle);
+        match self.ask_driver(cycle, (&key, &dir), view) {
             Ok(began) => pass.began |= began,
             Err(why) => view.fail(&key, &why),
-        }
-        if at.phase != Phase::GrandReview {
-            return Ok(());
-        }
-        let held = match self.round(at, (&key, &dir), pass, view) {
-            Ok(held) => held,
-            Err(why) => {
-                view.acts.push(Act::judge(&key, &why));
-                Some(why)
-            }
-        };
-        // The scheduler knows only steps, and those of the cycle can be done.
-        if pass.verdict == "done" && pass.handback.is_none() {
-            let going = if self.stopping() { "drain" } else { "go" };
-            pass.verdict = held.map_or_else(
-                || going.to_owned(),
-                |why| format!("held the review can't go on: {}", one_line(&why)),
-            );
         }
         Ok(())
     }
@@ -299,26 +282,21 @@ impl Driver<'_> {
         })
     }
 
-    /// Take the present round on: its job while no question is open, and its
-    /// hand-back once it is done. Why nothing of it goes on, when that is so.
-    fn round(
+    /// Go on with `verb`, whose work is `of`, as the one job of the cycle's folder.
+    /// Why nothing of it goes on, when that is so.
+    pub(super) fn job(
         &self,
-        at: Position,
-        (key, dir): (&str, &Path),
+        cycle: u8,
+        (verb, of): (&str, &str),
         pass: &mut Pass,
         view: &mut View,
     ) -> Result<Option<String>, String> {
-        let of = epic_driver::round_work(at.round);
-        work_told(
-            key,
-            &standing(self.run, dir, &of)?.unwrap_or_default(),
-            view,
-        );
-        if let Some(handback) = epic_driver::handed_back(self.run, at)? {
-            pass.handback = Some(handback.line());
-            return Ok(None);
-        }
-        self.work_job(at.cycle, (key, dir), (VERB, &of), pass, view)
+        let dir = epic_driver::dir(self.run, cycle);
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let key = grand_driver::key(cycle);
+        let stand = standing(self.run, &dir, of)?.unwrap_or_default();
+        work_told(&key, &stand, view);
+        self.work_job(cycle, (&key, &dir), (verb, of), pass, view)
     }
 
     /// Start `verb` as the one job of the cycle's folder, which takes the work `of`
@@ -339,8 +317,12 @@ impl Driver<'_> {
                 return Ok(None);
             }
             let written = mtime(&dir.join(epic_driver::stand_file(of)));
+            let whole = "the snapshot isn't complete".to_owned();
+            let lacks =
+                operation.verb == SNAPSHOT && epic_snapshot::of_cycle(self.run, cycle)?.is_none();
             let held = stand.held.as_ref();
             let held = held.filter(|_| written >= Some(operation.started));
+            let held = held.or_else(|| lacks.then_some(&whole));
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
             if held.is_some() || !ended {
@@ -354,24 +336,22 @@ impl Driver<'_> {
         if !epic_driver::open(self.run, dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
-        if epic_snapshot::of_cycle(self.run, cycle)?.is_none() {
-            let why = format!("cycle {cycle} of the review has no complete snapshot");
-            let run = self.run_dir();
-            let command = format!("command epic-snapshot --run {run} --cycle {cycle}");
-            let lines = vec![format!("why {why}"), command];
-            view.acts
-                .push(Act::new(Kind::Judge, key, "snapshot", lines));
-            return Ok(Some(why));
-        }
+        // Each work of a cycle reads its snapshot, so that is made first.
+        let frozen = epic_snapshot::of_cycle(self.run, cycle)?.is_some();
+        let verb = if frozen { verb } else { SNAPSHOT };
         let job = format!("{verb}-{}", next_job(dir, verb)?);
-        let words = [
+        let mut words = [
             &format!("{}/scripts/larch.sh", self.ports.root),
             "implement-epic",
             verb,
             "--run",
             &self.run_dir(),
         ]
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .to_vec();
+        if !frozen {
+            words.extend(["--cycle".to_owned(), cycle.to_string()]);
+        }
         if let Some(why) = self.operate((key, dir), (verb, &job), &words, BUDGET_SECONDS)? {
             return Err(format!("{job} could not be started: {why}"));
         }

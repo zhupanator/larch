@@ -49,7 +49,10 @@ mod closing_tests {
                 due: vec![Action::Resolve(Vec::new())],
                 decided: vec![(place, "round 1: C0 B0 = 0, enough".to_owned())],
             },
-            resolution: None,
+            resolution: Some(Account {
+                frozen: true,
+                ..Account::default()
+            }),
             taken: BTreeSet::new(),
             open: Vec::new(),
         }
@@ -346,6 +349,13 @@ mod closing_tests {
                 ],
             );
 
+            let mut review = quiet();
+            review.resolution = None;
+            ended.refused(
+                &Ok(review),
+                &["missing resolution: nothing says that all was looked at"],
+            );
+
             // A defect that stays is told of in an issue that isn't there.
             let mut review = quiet();
             let told = format!("{app}#77");
@@ -360,6 +370,7 @@ mod closing_tests {
                     told: vec![told.clone(), "docs/limits.md".to_owned()],
                     unmet: Vec::new(),
                 }],
+                frozen: true,
                 ..Account::default()
             });
             let outcome = ended.finish_with(&Ok(review)).expect("an answer");

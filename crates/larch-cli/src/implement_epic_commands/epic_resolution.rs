@@ -111,7 +111,7 @@ pub(super) fn ledger(run: &Run) -> Result<Resolution, String> {
     written::<Resolution>(&path)?.map_or_else(none, |it| renamed(&it, &relocating::moves(run)?))
 }
 
-fn folder(run: &Run) -> PathBuf {
+pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
@@ -127,10 +127,6 @@ fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
 }
 
 /// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the closing of #9574 is its first caller")
-)]
 fn wait_for_a_person(run: &Run, steps: &[Step]) -> Result<bool, String> {
     let waiting = run.waiting()?;
     let held = |step: &Step| waiting.iter().any(|row| row.holds.contains(&step.name));
@@ -142,10 +138,6 @@ fn wait_for_a_person(run: &Run, steps: &[Step]) -> Result<bool, String> {
 ///
 /// # Errors
 /// Records that can't be read.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the closing of #9574 is its first caller")
-)]
 pub(super) fn has_work(run: &Run) -> Result<bool, String> {
     let state = ledger(run)?.state()?;
     if state.series.is_none() || late(run)?.len() > taken_late(run)? {

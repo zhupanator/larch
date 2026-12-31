@@ -22,9 +22,11 @@ use larch_core::{
         asking::Request,
         claims::Inventory,
         discussion::{Earlier, Given, Sources},
+        left::Carried,
         localizing::{Locals, request, take},
         position::Positions,
         record::{Fault, RecordRef},
+        rounds::disagreements,
         settled::Settlement,
         subject::ItemId,
     },
@@ -168,6 +170,21 @@ pub struct Past {
     /// Each project's findings: what it confirmed, and then each earlier defect
     /// that it shows as still open.
     pub findings: Vec<Findings>,
+}
+
+impl Past {
+    /// Its standing disagreements, their texts in full.
+    ///
+    /// # Errors
+    /// A text that is gone.
+    pub fn disagreements(&self) -> Result<Vec<Carried>, String> {
+        let positions = |named: &RecordRef| named_in(&self.given, named);
+        let sources = Sources {
+            inventory: &self.claims,
+            positions: &positions,
+        };
+        disagreements(&self.settlement, &sources)
+    }
 }
 
 /// What each of `rounds` came to, which are all of a review from its first on.

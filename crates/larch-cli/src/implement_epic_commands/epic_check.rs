@@ -26,6 +26,7 @@ use crate::{
         driving::written,
         grand::{Calls, MAP, Question, take_judgment},
         keeping::REVIEWS,
+        local_findings::past,
         records::{Read, Records},
         repair_check::since,
         sorting::{Begin, at_once},
@@ -57,6 +58,7 @@ use larch_core::{
         call::CallId,
         conversation::Launched,
         evidence::unit_name,
+        left::{Left, Open},
         material::{PrChange, revisions},
         panel::Panel,
         subject::{Commit, LIMIT, Place, Revision, Unit},
@@ -239,10 +241,6 @@ pub(super) fn course(run: &Run) -> Result<Course, String> {
 ///
 /// # Errors
 /// As [`course`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the phases of #9574 are its first caller")
-)]
 pub(super) fn works(run: &Run) -> Result<Vec<Work>, String> {
     Known::of(run)?.works(run)
 }
@@ -262,6 +260,48 @@ pub(super) fn unfiled(run: &Run, cycle: u8) -> Result<Vec<Place>, String> {
         _ => None,
     });
     Ok(places.collect())
+}
+
+/// What `cycle`, the last one, hands on to the next: what is still serious, and each
+/// standing disagreement. Its repairs were checked, and nothing of it is unread.
+///
+/// # Errors
+/// As [`course`].
+pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
+    let known = Known::of(run)?;
+    let snapshot = known.last.as_ref().filter(|it| it.cycle() == cycle);
+    let snapshot = snapshot.ok_or_else(|| format!("cycle {cycle} is not the last one"))?;
+    let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
+    let records = Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &run.epic(),
+    };
+    let (mut place, mut disagreements) = (None, Vec::new());
+    for one in past(&records.before(None)?)? {
+        match &one.settlement.place.unit {
+            Unit::Epic { cycle: of } if *of == cycle => {
+                place = Some(one.settlement.place.clone());
+            }
+            Unit::Repairs { cycle: of, .. } if *of == cycle => {}
+            _ => continue,
+        }
+        disagreements.extend(one.disagreements()?);
+    }
+    let open = known.review().harms().into_iter().map(|harm| Open {
+        item: harm.defect,
+        severity: harm.severity,
+        why: harm.why,
+    });
+    Ok(Left {
+        place: place.ok_or_else(|| format!("cycle {cycle} has no round"))?,
+        revisions: snapshot.revisions.iter().map(Pinned::revision).collect(),
+        repairs: Vec::new(),
+        disagreements,
+        open: open.collect(),
+        gaps: Vec::new(),
+    })
 }
 
 /// Log each decision of `cycle`, the newest one, with its figures, once.

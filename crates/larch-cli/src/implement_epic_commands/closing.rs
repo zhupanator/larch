@@ -11,7 +11,9 @@ use super::{
     binding::with_forge,
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
-    cost_table, landed, progress, recovering, revision, session_requests,
+    cost_table,
+    epic_check::{self, Work},
+    epic_resolution, landed, progress, recovering, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -21,6 +23,7 @@ use larch_core::{
         capped,
         closing::{self, DECISION, Figures, Review},
         forge::{EpicView, FailureKind, Issue, RunForge},
+        going_on::Action,
         handback::recording::digest,
         landed::owed,
         looping::Terminal,
@@ -34,6 +37,7 @@ use larch_core::{
         unreviewed, utc_now,
     },
     read_optional_text,
+    review_engine::subject::Place,
 };
 use std::{
     collections::BTreeSet,
@@ -132,6 +136,28 @@ pub(super) fn ended(
         lines.push(Terminal::Done.line());
         lines
     }))
+}
+
+/// What the records of the final review of `run`'s epic say.
+///
+/// # Errors
+/// Records that can't be read, or don't follow from each other.
+pub(super) fn reviewed(run: &Run) -> Result<Review, String> {
+    let course = epic_check::course(run)?;
+    let state = epic_resolution::ledger(run)?.state()?;
+    let account = state.account();
+    let said = |place: &Place| course.due.contains(&Action::Repair(place.clone()));
+    let unfiled = epic_check::works(run)?.into_iter();
+    let open = unfiled.filter_map(|work| match work {
+        Work::File(place) if !said(&place) => Some(format!("children for what {place} found")),
+        _ => None,
+    });
+    Ok(Review {
+        open: open.collect(),
+        taken: state.known(),
+        resolution: account.frozen.then_some(account),
+        course,
+    })
 }
 
 /// `finish`: what `said` tells is the session's part of the summary, and `review`

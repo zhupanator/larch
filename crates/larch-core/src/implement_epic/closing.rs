@@ -86,6 +86,9 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
             Action::CheckLate(prs) => {
                 lines.extend(prs.iter().map(|pr| format!("missing check of late {pr}")));
             }
+            Action::Resolve(harms) if harms.is_empty() && !resolved.frozen => {
+                lines.push("missing resolution: nothing says that all was looked at".to_owned());
+            }
             Action::Resolve(harms) => {
                 // One that is taken up is settled by a resolution that is on record.
                 let taken = |defect| resolved.frozen && review.taken.contains(defect);

@@ -6,13 +6,18 @@
 
 **When to load**: Never before #9577 makes protocol 3 the default. Until then only tests read it, and it grows with the leaves of epic #10465.
 
+## The run's state
+
+- **The first checkpoint** comes before any work. The command asks for it with `record checkpoint`: until then the epic doesn't hold its protocol, and nothing starts.
+- **The phase.** The command writes the continuation, with the line `Phase: <phase> cycle <c> round <r>`. If you ever write one yourself, take that line from the run's `progress` file. Another phase is refused.
+
 ## The findings of the final review
 
 The `session` command runs the review. It starts the review's one driver with the arguments that it prints, wakes it for each question, and runs the job that calls the reviewers. Its actions are those of a step: do the call, and answer with `--started` or `--failed`. The name `@cycle-<n>` stands where a step's would. You take no part in the review, and relay nothing between the driver and the reviewers.
 
-- **`judge @cycle-<n>:grand-review-<k>`**, or `grand-check` or `grand-resolve` in its place, says why the round, the check or the resolution is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **`judge @cycle-<n>:grand-review-<k>`**, or another of its jobs in its place, says why the review is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
 - **A `--lost` line** names a launch whose end nobody knows. Run it only once you know that the launch doesn't run any more. It counts as a failed attempt then.
-- **The end of a round** gives its snapshot, coverage, counts and findings. The command made them of the records: repeat them as they are.
+- **The next round, cycle and phase** come by themselves, and so do the checks and the resolution. Start none of them by hand.
 
 The command turns the confirmed findings of a settled round into children of the epic. It asks the driver which findings one child repairs. File nothing by hand.
 
@@ -27,6 +32,8 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
 ## The end of the epic
+
+`action end phase-done` without a `hand-back` line says that every phase is done. Run `finish --run <run> --file <file>`, then call `session` again.
 
 `finish` takes the file with your words for the operator: what the epic delivered, in a few sentences. It adds the figures itself, so give none.
 

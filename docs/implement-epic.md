@@ -455,7 +455,7 @@ An epic has a protocol number, and so have its loop and its runs. Protocol 2 is 
 
 #### Protocol 3
 
-Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does, keeps where the epic stands (#9548) and [what it landed](#what-landed) (#9561), has [one command for the session](#the-session-command), and [binds each result and each checkpoint](#what-a-result-and-a-checkpoint-are-bound-to) to what they answer (#9740).
+Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does, keeps where the epic stands (#9548) and [what it landed](#what-landed) (#9561), has [one command for the session](#the-session-command), which also [goes through the phases](#the-order-of-the-phases), and [binds each result and each checkpoint](#what-a-result-and-a-checkpoint-are-bound-to) to what they answer (#9740).
 
 - **The phase.** The state block has three more lines above its tables: `Phase: <phase> cycle <c> round <r>`, `Outstanding: <references, or none>` and `Run: <run> on <machine>`. The phases are `children`, `grand-review`, `repairs`, `resolution` and `closing`. Cycle and round are 0 with the children, and 1 to 3 after them. They stay in the block's head when its tables [overflow](#size-and-overflow-parts). A block without one of the lines is damaged and refused.
 - **Moves.** `Position::next` in `crates/larch-core/src/implement_epic/phases.rs` lists the legal ones: `children` to the first round of cycle 1, a round to the next one, to `repairs`, or to `resolution` when it leaves nothing to repair, `repairs` to the first round of the next cycle or to `resolution`, and `resolution` to `closing`. A checkpoint writes the phase as it is or one move on. It refuses any other move, naming both, and writes nothing.
@@ -1734,6 +1734,25 @@ Summary: <the file's text>
 - **At done.** `loop-end` prints `done`, any approvals left lifted (see [the tripwire](#cost-accounting-and-the-tripwire)), the summary as `finish` wrote it, a blank line, then `table --all` for the hand-back's run. When the table can't be made, it prints `Each step's cost: none, <why>` instead, so a failed table never blocks the end of a finished run.
 - **Both forges.** Reads go through the run's forge interface: GitHub's sub-issues and PR additions and deletions, and GitLab's epic children and MR diff statistics. Only the reference forms (`#`, `!`) and URLs differ.
 
+#### The order of the phases
+
+Inactive, like all of protocol 3 (#9574). The `session` command moves an epic through its phases by itself. The code is `session_command/phases.rs` beside the other verbs. What is due comes from the records alone, by [`going_on`](#another-round-another-cycle-or-enough), so the next session asks the same and goes on at the same place.
+
+| Phase | What the command does | It moves on |
+|---|---|---|
+| `children` | the steps of the plan, as before | to `grand-review` once the scheduler says `done` |
+| `grand-review` | the job `epic-snapshot` where the cycle has no snapshot, then `grand-review` until the round has handed back | to the next round, to `repairs`, or to `resolution` when nothing was found |
+| `repairs` | the repair children, as any other step, and then `grand-check` | to the next cycle once its snapshot is frozen, or to `resolution` |
+| `resolution` | `grand-check` for late work, then `grand-resolve` while it has something to do | to `closing` once the resolution has nothing open and every step is done |
+| `closing` | the same two jobs, for work that came late | `finish` closes the epic |
+
+- **One checkpoint for each move.** The run's file `phase-untold` stands while the epic hasn't heard of a move. No other move is made before that, and a checkpoint that failed is asked of the session.
+- **A phase with nothing to do** is left in the same call. It wakes no agent and calls no reviewer.
+- **One job for each cycle** runs at a time, beside the epic's steps. A job that broke off, or a snapshot that isn't complete, is given to the session as `judge @cycle-<n>:<job>`.
+- **What a cycle hands on.** The snapshot of a later cycle takes what is still serious, and each standing disagreement, from the records of the cycle before.
+- **New work.** A child that is added during any phase starts at once, beside the review. The next cycle and the closing wait until every step is done. What landed after the last snapshot gets its own check. A serious defect that is found there goes to the resolution, also in the closing.
+- **A limited run, a wind-down, the tripwire and a step that waits for a person** end the session as before. A limited run that leaves children to do begins no final review.
+
 #### The end of an epic of protocol 3
 
 Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the evidence of each phase, never because of the phase's name. The code is `closing.rs` in `crates/larch-core/src/implement_epic/` and beside the other verbs.
@@ -1749,14 +1768,13 @@ Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the
 | `missing review cycle <n>: its snapshot`, `missing review cycle <n> round <m>` | A cycle or a round that is due, or the last round, which isn't on record |
 | `missing repairs of <place>: …`, `missing repair <step>` | A child for a finding, or a repair that hasn't landed |
 | `missing check of the repairs of cycle <n>`, `missing check of late <PR>` | The check of the merged result, or of work that landed after the last snapshot |
+| `missing resolution: …` | With nothing serious left, the record that says so. The job `grand-resolve` makes it without any call |
 | `missing resolution of <findings>` | A serious defect that is still there, and that nobody took up. That no remedy is left settles none |
 | `missing <part>` | What the resolution still has open, such as the outcome of a recovery, or a finding that needs an issue |
 | `missing disclosure of the defect <name> …`, `missing disclosure of the regression <name> …` | A defect stays, and no place tells people of it |
 | `missing follow-up issue <ref>: <why>` | That place is an issue that isn't there |
 | `missing <ref>: it is outstanding` | Work that the epic's `Outstanding:` line names |
 | `missing checkpoint: …` | The epic's description doesn't hold the end yet. Run `checkpoint` |
-
-This larch can't read the records of the final review yet, so `finish` refuses every epic of protocol 3 with that line.
 
 **The decision comes before the close.** With nothing missing, `finish` posts a copy of the summary as the session's `closing` comment on the epic, and then writes the whole to `closing.md` in the loop's directory. Where the comment fails, there is no decision yet, and the next `finish` makes both. Only then does it ask for the close. Others can read the epic, so the copy lacks the session's own words, the titles of findings, and what was done about them. Of a private finding it says only that a private record exists.
 
@@ -2927,7 +2945,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 - **Sources.** The epic without larch's own blocks, its direct children (on GitLab the epics in it too) and the issues of its steps, and each other issue that one of these names outside code: as `#<n>`, as `<project>#<n>` with the whole path, or by its page. GitLab's short `<project>#<n>` means a project of the same group. A mere word with a number, as `step#3`, looks the same: it is missing until `--without` leaves it out. An issue that is an epic itself is marked `control`, and so is a GitLab epic that is named as `&<n>`, `<group>&<n>` or by its page. A named PR is no source. Each source has its text, its digest and why it is read, and the number of each listing is kept.
 - **Criteria.** The list items beneath the epic's heading on its exit (`<issue>:exit:<n>`) and beneath each child's on its acceptance (`<issue>:acceptance:<n>`). An issue without such a list is one criterion, `<issue>:whole`.
 - **Changes.** Each PR from [what landed](#what-landed), in landing order, with its child, its commits, its paths and how sure it is. Commits of others that touch the same files later are context, and the record says whose lines they removed. A PR's words beneath a heading on interfaces are kept, each with an id.
-- **Carried items.** What the landing records name, and what each child's review left, read from the [file that its row names](#protocol-3s-rounds-and-what-they-leave): last repairs that nobody checked, disagreements, open defects and missing coverage. A file that can't be read is missing evidence. A reviewed step whose row names no file gives the item `<step>.no-remainder`. A later cycle also needs the `review-left` record of the one before, as `--left <file>`.
+- **Carried items.** What the landing records name, and what each child's review left, read from the [file that its row names](#protocol-3s-rounds-and-what-they-leave): last repairs that nobody checked, disagreements, open defects and missing coverage. A file that can't be read is missing evidence. A reviewed step whose row names no file gives the item `<step>.no-remainder`. A later cycle also takes [what the one before hands on](#the-order-of-the-phases) from its records, or from a `review-left` record given as `--left <file>`.
 - **What can't be read** gives a line `missing <name>: <why>`, and the snapshot is `incomplete`. Run it again: the branches keep the commits they had, and a PR that landed since is left out with a line `later <PR>`. An issue on another forge than the epic's can't be read either, and is named by its page. An issue that no longer exists, or that has nothing to do with the epic, is left out by `--without <issue> '<why>'`, and the record keeps the reason. A target branch, a child or the epic can't be left out.
 - **A complete snapshot is never made again.** The same command, in any later session, makes the trees and files that are gone at the same commits, and gives the same id. If evidence is gone from the forge, it names it and says `incomplete`. A record that doesn't match its id is refused. After `loop-relocate` a record stays as it was written, with its id, and is compared under the present names.
 - **A later cycle** needs the complete snapshot and the complete map of each earlier one: an obligation that was blocked there would not be asked for again. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.

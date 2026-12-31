@@ -66,13 +66,15 @@ mod review_engine_covering_tests {
         Stops,
     }
 
+    /// By whom, on what model, how its session began, and what it read.
+    type Launching = (String, String, Began, Vec<String>);
+
     /// One role's directory, the panel, who is out, and what was launched.
     struct Child {
         dir: RunFolder,
         panel: Panel,
         out: RefCell<Vec<(&'static str, Out)>>,
-        /// By whom, on what model, how its session began, and what it read.
-        launched: RefCell<Vec<(String, String, Began, Vec<String>)>>,
+        launched: RefCell<Vec<Launching>>,
     }
 
     impl Child {

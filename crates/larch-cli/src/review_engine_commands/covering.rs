@@ -57,6 +57,10 @@ pub enum Covered<T> {
     Uncertain(Box<Launched>),
 }
 
+/// Makes the attempts of the reviewer that a call names, as
+/// [`super::driving::drive`] does.
+pub type Drive<'a, T> = dyn FnMut(&CallId, &RunsOn) -> Result<Ended<T>, String> + 'a;
+
 /// Have the work of `call` answered: by its reviewer in two attempts, else by
 /// its stand-in in two. `drive` makes the attempts of one reviewer.
 ///
@@ -69,7 +73,7 @@ pub enum Covered<T> {
 pub fn cover<T: AsRef<CallId>>(
     call: &CallId,
     with: &Cover<'_>,
-    drive: &mut dyn FnMut(&CallId, &RunsOn) -> Result<Ended<T>, String>,
+    drive: &mut Drive<'_, T>,
 ) -> Result<Covered<T>, String> {
     let first = with.panel.asked(call)?;
     if first.role.may(Right::Sort) || call.stands_for.is_some() {
@@ -128,7 +132,7 @@ fn attempt<T: AsRef<CallId>>(
     call: &CallId,
     reviewer: &Reviewer,
     with: &Cover<'_>,
-    drive: &mut dyn FnMut(&CallId, &RunsOn) -> Result<Ended<T>, String>,
+    drive: &mut Drive<'_, T>,
 ) -> Result<Tried<T>, String> {
     let signed_out = || Tried::Done(Covered::SignedOut(call.reviewer.clone()));
     let runs_on = match (with.runs_on)(reviewer) {

@@ -50,6 +50,8 @@ pub struct Asked<'a> {
     pub panel: &'a Panel,
     /// What a reviewer runs on, or why it can't be called.
     pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
+    /// As in [`Work::holds`].
+    pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
     pub material: &'a Material<'a>,
     pub lines: &'a Lines<'a>,
     /// Most tokens of claims for one judge: [`PART_TOKENS`](larch_core::review_engine::sorting::PART_TOKENS).
@@ -355,6 +357,9 @@ fn ask<T>(
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,
+                holds: asked.holds,
+                // Its decisions come back with the round's claims.
+                restored: &|_| Ok(None),
             };
             let ended = drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(

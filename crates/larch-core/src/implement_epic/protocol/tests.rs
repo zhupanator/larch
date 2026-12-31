@@ -15,7 +15,7 @@ mod protocol_tests {
     #[test]
     fn each_question_has_its_answer_under_each_protocol() {
         type Question = fn(u8) -> bool;
-        let brought_by_two: [(&str, Question); 24] = [
+        let brought_by_two: [(&str, Question); 22] = [
             ("has_named_records", has_named_records),
             ("heads_its_state", heads_its_state),
             ("checks_blockers_at_landing", checks_blockers_at_landing),
@@ -38,14 +38,12 @@ mod protocol_tests {
             ("lands_given_heads", lands_given_heads),
             ("logs_conflicts", logs_conflicts),
             ("prices_driver_apart", prices_driver_apart),
-            // Protocol 3's answers to these two belong to later leaves.
-            ("has_fixer", has_fixer),
-            ("replaces_owner_by_context", replaces_owner_by_context),
         ];
         for (name, question) in brought_by_two {
             assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
         }
-        let brought_by_three: [(&str, Question); 7] = [
+        let brought_by_three: [(&str, Question); 8] = [
+            ("keeps_owner", keeps_owner),
             ("drives_session", drives_session),
             ("keeps_phases", keeps_phases),
             ("keeps_landings", keeps_landings),
@@ -57,7 +55,10 @@ mod protocol_tests {
         for (name, question) in brought_by_three {
             assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");
         }
-        assert_eq!([1, 2, 3].map(has_vote), [false, true, false]);
+        let of_two_alone: [Question; 3] = [has_vote, has_fixer, replaces_by_context];
+        for question in of_two_alone {
+            assert_eq!([1, 2, 3].map(question), [false, true, false]);
+        }
         assert_eq!(check_vote(2), Ok(()));
         assert!(check_vote(3).is_err_and(|why| why.contains("no vote")));
         assert_eq!(check_end_path(2), Ok(()));
@@ -68,7 +69,7 @@ mod protocol_tests {
         let asked = source.matches("pub const fn ").count();
         assert_eq!(
             asked,
-            brought_by_two.len() + brought_by_three.len() + 3,
+            brought_by_two.len() + brought_by_three.len() + of_two_alone.len() + 2,
             "a question without a test"
         );
     }

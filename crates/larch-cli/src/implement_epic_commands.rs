@@ -49,6 +49,7 @@ mod looping;
 mod merge_target;
 mod migrating;
 pub mod moving;
+mod one_owner;
 mod operator_answers;
 mod origins;
 mod outstanding;
@@ -156,6 +157,15 @@ pub enum ImplementEpicCommand {
     /// <value>` line each. Kinds: `start`, `stop`, `confirm`, `record`,
     /// `judge`, `wait` and `end`. Answer the last action with the next call.
     Session(SessionArgs),
+    /// Take or end a turn of a step's one owner (#9829). Protocol 3 alone has it.
+    ///
+    /// Without `--account` it prints the owner's open request, with everything
+    /// that became due since: run it when you are woken, and before each push.
+    /// With `--account <file>`, after the hand-back, it ends the turn. Where the
+    /// host can't wake an owner it then waits for the next request, for as long
+    /// as one call may, and says when to call again. The first line is
+    /// `request <name>`, `wait: …` or `end: …`.
+    OwnerTurn(OwnerTurnArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -697,6 +707,29 @@ pub struct SessionArgs {
     /// The job whose result is recorded.
     #[arg(long)]
     done: Option<String>,
+    /// Whether this session can message an agent whose turn has ended.
+    #[arg(long, value_enum, conflicts_with_all = ["started", "failed", "done"])]
+    host: Option<HostMode>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum HostMode {
+    /// It has a tool for that, such as `SendMessage`.
+    Wakes,
+    /// It has none: an owner waits in its turn.
+    Waits,
+}
+
+#[derive(Args)]
+pub struct OwnerTurnArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// End the turn: the file with what the next one, or a successor, has to
+    /// know. It replaces the account of the turn before.
+    #[arg(long)]
+    account: Option<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -2108,6 +2141,13 @@ pub fn check_pin(dir: &Path) -> Result<u8, String> {
     Err(bindings::runs().pin_refused(&what, &found))
 }
 
+/// The run of `check-worker`: its compiled form names it by the step directory
+/// alone.
+fn checked_run(args: &CheckWorkerArgs) -> Option<&Path> {
+    let of_step = || args.dir.as_deref()?.parent().and_then(Path::parent);
+    args.run.as_deref().or_else(of_step)
+}
+
 /// The run directory a verb names.
 #[allow(clippy::too_many_lines)] // One table, a line for each verb.
 fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
@@ -2139,6 +2179,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2191,10 +2232,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Reviewers(ReviewersArgs { run, .. })
         | C::Rows(RowsArgs { run, .. })
         | C::AgentId(AgentIdArgs { run, .. }) => run.as_deref(),
-        // Its compiled form names its run by the step directory alone.
-        C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
-            .as_deref()
-            .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
+        C::CheckWorker(args) => checked_run(args),
         C::Settle(SettleArgs { dir, .. })
         | C::Decide(DecideArgs { dir, .. })
         | C::Reports(ReportsArgs { step_dir: dir, .. }) => dir.parent().and_then(Path::parent),
@@ -2253,6 +2291,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),

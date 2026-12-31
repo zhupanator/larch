@@ -1074,7 +1074,10 @@ fn costs(
     let context = measure(rows, &description, settings.driver_context);
     let context = context.unwrap_or_else(|| "go-on 0 0".to_owned());
     let mut words = context.split(' ');
-    let over = words.next() == Some("hand-back");
+    let over = words.next() == Some("hand-back")
+        && run
+            .protocol()
+            .is_ok_and(larch_core::implement_epic::protocol::replaces_by_context);
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
     record_drain(run, tokens, over);

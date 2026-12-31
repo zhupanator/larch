@@ -1,7 +1,10 @@
 //! One reviewer's check of a round's repairs (#9830): what it reads, and its
 //! call by [`drive`].
 
-use super::driving::{Brought, Ended, Out, Work, drive};
+use super::{
+    driving::{Brought, Ended, Out, Work, drive},
+    keeping::restored,
+};
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision as GitRevision,
@@ -29,6 +32,8 @@ pub struct Asked<'a> {
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,
+    /// As in [`Work::holds`].
+    pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// The launch to count as lost, as in [`Work::lost`].
     pub lost: Option<&'a Launched>,
 }
@@ -70,6 +75,17 @@ pub fn check(
                 read_answer(&reply.of.call, repairs, &revisions, &reply.answer)
             },
             lost: asked.lost,
+            holds: asked.holds,
+            restored: &|of| {
+                let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {
+                    return Ok(None);
+                };
+                if (&checked.repairs, &checked.revisions) == (asked.repairs, &revisions) {
+                    Ok(Some(checked))
+                } else {
+                    Err(format!("{of} checked other repairs or commits"))
+                }
+            },
         },
         launch,
     )

@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
     },
     limit,
     operator_answers::{answerable, says_accept_unread},
-    ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
+    ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
     protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step, step_panel,
     sync::NotChild,
     table::{
@@ -726,6 +726,11 @@ fn fix_round(dir: &Path) -> Option<u32> {
         .ok()
 }
 
+/// The round of a landing's repair that no answer is written for yet.
+pub(super) fn unanswered_fix_round(dir: &Path) -> Option<u32> {
+    fix_round(dir).filter(|round| !answered(&super::file_names(dir), *round))
+}
+
 /// The round the step files `names` show is under way: the last one with a
 /// file or a reservation, else, once it is answered, the next. `None` when no
 /// round began.
@@ -756,7 +761,7 @@ fn answered(names: &[String], round: u32) -> bool {
 ///
 /// # Errors
 /// Names a PR the forge cannot read, or gives no head of.
-fn at_current_heads(
+pub(super) fn at_current_heads(
     run: &Run,
     step: &Step,
     dir: &Path,
@@ -1006,6 +1011,17 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     )
 }
 
+/// Refuse a brief of a role that `protocol` doesn't have.
+fn refuse_role(role: brief::Role, protocol: u8) -> Result<(), String> {
+    match role {
+        brief::Role::Implementer => Err(NO_IMPLEMENTER.to_owned()),
+        brief::Role::Fixer if !protocol::has_fixer(protocol) => {
+            Err("this protocol has no fixer: the step's owner makes every repair".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What `brief --role implementer` refuses under protocol 2: version 58's
 /// implementer went with protocol 1 (#9212).
 const NO_IMPLEMENTER: &str = "no implementer under protocol 2: the owner writes the step's code";
@@ -1015,9 +1031,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
     run.protocol()?;
-    if role == brief::Role::Implementer {
-        return Err(NO_IMPLEMENTER.to_owned());
-    }
+    refuse_role(role, run.protocol()?)?;
     let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     brief::check_root(root)?;
     let template = template_text(&args.template, role, root, run.protocol()?)?;
@@ -1109,15 +1123,24 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
     }
-    if let Some(mut lists) = lists {
-        // The step now has an agent: it holds a slot until its hand-back.
-        let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
-        larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
-        run.save_lists(&lists)?;
+    if let Some(lists) = lists {
+        take_slot(run, &args.step, &dir, lists)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
     lines.extend(launch_lines(role).into_iter().chain(clone_note));
     Ok(Outcome::ok(lines))
+}
+
+/// The step now has an agent: it holds a slot until its hand-back.
+pub(super) fn take_slot(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    mut lists: ops::RunLists,
+) -> Result<(), String> {
+    let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
+    ops::add(&mut lists.running, step);
+    run.save_lists(&lists)
 }
 
 /// The handle of an owner's or a fixer's calls, for a template that has one

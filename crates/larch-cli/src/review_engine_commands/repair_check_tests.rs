@@ -3,23 +3,26 @@ mod review_engine_repair_check_tests {
     use super::super::{
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended},
+        keeping::Keeper,
         repair_check::{Asked, check, since},
     };
     use crate::implement_epic_commands::review_cli::ReviewClone;
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
+        implement_epic::forge::ForgeKind,
         review_engine::{
             call::{CallId, Duty},
             checked::Checked,
             claims::Sorting,
             conversation::{
                 Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply, RunsOn,
-                Setup, Spent,
+                Spent,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
-            panel::Panel,
+            panel::{Panel, Setup},
+            posted::Answer as _,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
             subject::{
@@ -29,8 +32,12 @@ mod review_engine_repair_check_tests {
         },
         reviewer_panel::PanelUsage,
     };
-    use larch_test_support::{RecordedGit, RunFolder, git, recorded_merge};
-    use std::{cell::RefCell, fs, path::Path};
+    use larch_test_support::{FakeRunForge, RecordedGit, RunFolder, git, recorded_merge};
+    use std::{
+        cell::RefCell,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const THREAD: &str = "s1";
 
@@ -74,7 +81,7 @@ mod review_engine_repair_check_tests {
     fn runs_on(account: &str) -> RunsOn {
         RunsOn {
             setup: Setup {
-                program: VendorProgram::Codex,
+                cli: VendorProgram::Codex,
                 model: "m".to_owned(),
                 effort: None,
             },
@@ -187,6 +194,7 @@ mod review_engine_repair_check_tests {
                 dir: RunFolder::new(),
                 launches: RefCell::default(),
             };
+            fs::create_dir_all(reviewer.path()).expect("a directory");
             reviewer.keep(&conversation);
             let found = Reply {
                 of: nth(&search, 1),
@@ -201,8 +209,8 @@ mod review_engine_repair_check_tests {
             reviewer
         }
 
-        fn path(&self) -> &Path {
-            self.dir.path()
+        fn path(&self) -> PathBuf {
+            self.dir.path().join("7b/child-generic/whole")
         }
 
         fn keep(&self, conversation: &Conversation) {
@@ -235,11 +243,12 @@ mod review_engine_repair_check_tests {
             };
             check(
                 &Asked {
-                    dir: self.path(),
+                    dir: &self.path(),
                     call: id,
                     runs_on: Ok(&runs_on(account)),
                     material: &material,
                     repairs: &round.named,
+                    holds: &|_| Ok(true),
                     lost,
                 },
                 &mut |launch, stage| {
@@ -675,7 +684,7 @@ mod review_engine_repair_check_tests {
         let panel = Panel::shipped().expect("a panel");
         let reviewer = Reviewer::new();
         let with = Cover {
-            dir: reviewer.path(),
+            dir: &reviewer.path(),
             panel: &panel,
             runs_on: &|_| Ok(runs_on("a")),
             takes_part: &[],
@@ -789,5 +798,58 @@ mod review_engine_repair_check_tests {
                 ),
             ]
         );
+    }
+
+    /// Elsewhere the check is given again with its repairs, and calls nobody.
+    #[test]
+    fn a_check_and_its_repairs_come_back_from_their_comments() {
+        const TARGET: &str = "acme/widgets#12";
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let (first, id) = (
+            round(1, 'c', "none: it writes nothing"),
+            call(2, Duty::Check),
+        );
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let forge = FakeRunForge::new(kind);
+            forge.add_issue(TARGET, "The change", "");
+            let (here, there) = (Reviewer::new(), RunFolder::new());
+            let ended = here.check((&first, &id, "a"), None, &|_, _| {
+                Ok(brought(THREAD, says('c', DONE), 130))
+            });
+            let Ok(Ended::Answered(checked)) = &ended else {
+                panic!("{ended:?}");
+            };
+            let keeper = |root| Keeper {
+                root,
+                subject: "acme/widgets#7",
+                unit: &id.place.unit,
+            };
+            let mine = keeper(here.dir.path());
+            let file = checked.file();
+            mine.keep(checked).expect("kept");
+            let early = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
+            assert!(early.expect_err("no repairs").contains("review-repairs-1-"));
+            let named = runtime.block_on(mine.post_record(&forge, TARGET, &first.repairs));
+            assert_eq!(named.as_ref(), Ok(&first.named));
+            let posted = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file, &|_| Ok(())));
+            assert_eq!(posted.as_ref(), Ok(checked));
+
+            let theirs = keeper(there.path());
+            let fetched = runtime.block_on(theirs.fetch(&forge, TARGET));
+            fetched.expect("fetched");
+            assert_eq!(theirs.record(&first.named).as_ref(), Ok(&first.repairs));
+            let there = Reviewer {
+                dir: there,
+                launches: RefCell::default(),
+            };
+            assert_eq!(there.check((&first, &id, "a"), None, &never), ended);
+            let other = round(1, 'd', "none: it writes nothing");
+            let refused = there.check((&other, &id, "a"), None, &never);
+            assert!(
+                refused
+                    .expect_err("other repairs")
+                    .contains("other repairs")
+            );
+        }
     }
 }

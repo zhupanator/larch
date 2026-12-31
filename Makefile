@@ -80,12 +80,13 @@ lint: test-harnesses rust-lint lint-only
 
 # The larch binary that the Rust-owned changed-path clippy gate runs through, unless the
 # caller already supplied a prebuilt LARCH_BINARY: the one that `make push-check` keeps for
-# all clones of a Mac, if it has this clone's gate and version, else a new build. Sets `larch`.
-CLIPPY_LARCH = kept="$${HOME:-}/.cache/larch-validate/push/larch"; larch="$$kept/target/debug/larch"; \
-	for one in crates/larch-cli/src/checks_rust_clippy_commands.rs .claude-plugin/plugin.json; do \
-		cmp -s "$$kept/$$one" "$$one" || larch=""; \
-	done; \
-	if [ ! -x "$$larch" ]; then \
+# all clones of a Mac, if the files kept with it are those of this clone, else a new build.
+# Sets `larch`.
+CLIPPY_LARCH = larch="$${HOME:-}/.cache/larch-validate/push/larch/target/debug/larch"; \
+	files="$$(cd "$${larch%/target/*}" 2>/dev/null && find crates .claude-plugin -type f)"; \
+	case "$$files" in *crates/larch-cli/src/checks_rust_clippy_commands.rs*) ;; *) larch="" ;; esac; \
+	if [ ! -x "$$larch" ] || \
+		[ "$$(cksum $$files 2>/dev/null)" != "$$(cd "$${larch%/target/*}" && cksum $$files)" ]; then \
 		cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \
 		larch="$$(pwd -P)/target/debug/larch"; \
 	fi

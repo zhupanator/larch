@@ -358,12 +358,16 @@ const RULES: [&str; 3] = [
 ];
 
 /// What the larch of all clones has to share with a clone: the rules, and for the Makefile,
-/// which drives Clippy with it, that part of larch and the version.
-const SHARES: [&str; 5] = [
+/// which drives Clippy with it, what chooses the changed files and their targets, and the
+/// version.
+const SHARES: [&str; 8] = [
     RULES[0],
     RULES[1],
     RULES[2],
     "crates/larch-cli/src/checks_rust_clippy_commands.rs",
+    "crates/larch-cli/src/changed_files.rs",
+    "crates/larch-core/src/implement/relevant_checks.rs",
+    "crates/larch-adapters/src/git",
     ".claude-plugin/plugin.json",
 ];
 
@@ -632,7 +636,7 @@ mod tests {
         assert_eq!(kept(), "a larch", "one for all is enough");
 
         // The next version has the same rules.
-        file(&root.join(SHARES[4]), "the next version");
+        file(&root.join(SHARES[7]), "the next version");
         file(&own, "the next larch");
         git(&["add", "."]);
         git(&[&who[..], &["commit", "--quiet", "--message", "b"]].concat());

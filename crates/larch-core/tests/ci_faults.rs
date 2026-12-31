@@ -227,7 +227,7 @@ fn hundreds_of_failed_tests_all_have_a_name() {
     assert_eq!(some.faults.len(), 300);
     assert!(
         why(&some).starts_with(
-            "310 tests failed, and 300 have a name; 7/900 tests were not run; the last 80 of"
+            "7/900 tests were not run; 310 tests failed, and 300 have a name; the last 80 of"
         ),
         "{}",
         why(&some)
@@ -287,7 +287,89 @@ fn cargo_test_and_shell_harnesses_name_what_failed() {
         cargo
     ));
     let bad = ["harness", "test-bad", "", "FAIL: a.sh:4: no output"];
-    assert_eq!(rows(&harnesses), [tests[0], tests[1], bad]);
+    assert_eq!(rows(&harnesses), [bad, tests[0], tests[1]]);
+
+    let several = github(concat!(
+        "PASS: one\nFAIL: case1: rc=1\nFAIL: case2: rc=2\nResults: 1 passed, 2 failed\n",
+        "LARCH_HARNESS_TIMING\ttest-x\t0.20s\nmake: *** [Makefile:1: test-x] Error 1\n",
+        "odd\nLARCH_HARNESS_TIMING\ttest-y\t0.20s\nmake: *** [Makefile:2: test-y] Error 1",
+    ));
+    assert_eq!(
+        faults(&several),
+        [
+            ["harness", "test-x", "", "FAIL: case1: rc=1"],
+            ["harness", "test-x", "", "FAIL: case2: rc=2"],
+            ["harness", "test-y", "", "odd"],
+        ]
+    );
+    assert_eq!(
+        why(&several),
+        "the harness test-y names no failure in a known form"
+    );
+}
+
+/// What a test prints can look like a result, and isn't one.
+#[test]
+fn the_output_of_a_test_names_no_failure() {
+    let inner = "running 1 test\ntest imaginary ... FAILED\n\nfailures:\n\nfailures:\n    imaginary\n\n\
+                 test result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: made up\nx.rs:1: made up\n";
+    let cargo = format!(
+        "running 1 test\ntest real ... FAILED\n\nfailures:\n\n---- real stdout ----\n{inner}\n\
+         failures:\n    real\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"
+    );
+    let found = rows(&github(&cargo)).len();
+    assert_eq!(found, 1, "{cargo}");
+    let indented: String = inner.lines().map(|line| format!("    {line}\n")).collect();
+    let row = "        FAIL [   0.1s] (1/1) a real";
+    let nextest = format!(
+        "{row}\n{indented}         Summary [ 1.0s] 1 test run: 0 passed, 1 failed\n            FAIL [ 0.1s] (1/1) a imaginary\n\
+         ────────────\n     Summary [   1.0s] 1 test run: 0 passed, 1 failed\n{row}\nerror: test run failed"
+    );
+    let found = github(&nextest);
+    assert_eq!(rows(&found).len(), 1);
+    assert_eq!(found.faults[0].name, "a real");
+}
+
+/// The coverage build prints the logs of several checks one after the other.
+#[test]
+fn one_program_hides_no_fault_of_another() {
+    let run = |test: &str| {
+        let row = format!("        FAIL [   0.1s] (1/1) a {test}");
+        format!("{row}\n     Summary [   1.0s] 1 test run: 0 passed, 1 failed\n{row}\nerror: test run failed\n")
+    };
+    let found = github(&format!(
+        "{}{}   Compiling b v1\nerror[E0425]: no `x`\n --> b.rs:1:2\n\nlarch 61.4.0\na.md:1: no owner",
+        run("first"),
+        run("second")
+    ));
+    assert_eq!(
+        rows(&found),
+        [
+            ["test", "a first", "", ""],
+            ["test", "a second", "", ""],
+            ["compile", "E0425", "b.rs:1:2", "no `x`"],
+            ["policy", "", "a.md:1", "no owner"],
+        ]
+    );
+    let twice = "        FAIL [   0.1s] (1/2) a first\n";
+    let summary = "     Summary [   1.0s] 2 tests run: 0 passed, 2 failed\n";
+    let found = github(&format!("{summary}{twice}{twice}"));
+    assert_eq!(why(&found), "2 tests failed, and 1 have a name");
+    let found = github(twice);
+    assert_eq!(found.faults.len(), 1);
+    assert_eq!(why(&found), "a run of tests has no summary");
+}
+
+#[test]
+fn only_the_words_of_a_gate_make_a_gate() {
+    let build = github("##[error]the build of larch ended with cancelled");
+    let message = "the build of larch ended with cancelled";
+    assert_eq!(rows(&build), [["gate", "larch", "", message]]);
+    let own = github("two columns differ\n##[error]rust-full shard result=failure");
+    assert_eq!(own.faults[0].kind, FaultKind::Other);
+    let words = "schema validation ended with failure";
+    let other = github(&format!("##[error]{words}"));
+    assert_eq!(rows(&other), [["other", "", "", words]]);
 }
 
 #[test]
@@ -303,7 +385,9 @@ fn every_failed_step_and_hook_counts() {
         step("may fail", "b.rs:1: two", "success"),
         step("format", "Diff in /home/runner/work/r/r/crates/c.rs:3:", "failure"),
     ]
-    .concat();
+    .concat()
+        // GitHub's word on a step counts, not only its error line.
+        .replacen(EXIT, "", 1);
     let found = read_job_faults(&format!("{log}{END}\n"));
     let format = "not formatted as `cargo fmt` does it";
     assert_eq!(
@@ -380,6 +464,9 @@ fn a_gitlab_trace_gives_the_same_faults() {
     let green = read_job_faults(&trace("ok", "Job succeeded"));
     assert_eq!(why(&green), "the log says that the job succeeded");
     // Newer runners write a time and a stream before each line.
+    // The words of one forge in a log of the other.
+    let github = github("section_start:1:x\nERROR: Job failed: exit code 1\na.rs:1: one");
+    assert_eq!(github.faults.len(), 1);
     let timed = "2026-12-30T10:00:00.000000Z 01O section_start:2:step_script\r\x1b[0KRun\n\
                  2026-12-30T10:00:00.000000Z 01O a.rs:1: one\n\
                  2026-12-30T10:00:00.000000Z 00O ERROR: Job failed: exit code 1\n";
@@ -398,9 +485,15 @@ fn text_is_redacted_and_a_cut_is_told() {
         *message,
         format!("{}… (100 more characters)", "x".repeat(500))
     );
+    let two = github(&format!("a.rs:1: {long}A\na.rs:1: {long}B"));
+    assert_eq!(rows(&two).len(), 2);
+    let step = format!("##[start-action display=Deploy {token};id=x]\nodd\n{EXIT}\n");
+    assert!(!format!("{:?}", read_job_faults(&step)).contains(&token));
     let body = "TUlJRXZRSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2N3Z2dTakFnRUFBb0lCQVFD";
     let key = github(&format!("-----BEGIN PRIVATE KEY-----\n{body}"));
     assert!(!format!("{key:?}").contains(body));
+    let key = format!("-----BEGIN PRIVATE KEY-----\n{}", format!("{body}\n").repeat(90));
+    assert!(!format!("{:?}", read_job_faults(&key)).contains(body));
 }
 
 #[test]

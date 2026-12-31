@@ -2,8 +2,10 @@
 mod review_engine_sorting_tests {
     use super::super::{
         driving::{Brought, CONVERSATION, Out},
+        keeping_tests::review_engine_keeping_tests::ledger,
         sorting::{Asked, Restored, Sorted, Trees, begin, sort},
     };
+    use larch_core::implement_epic::cost::prices::Billing;
     use larch_core::review_engine::{
         call::{CallId, Duty},
         claims::{Inventory, Outcome, Proposal, Sorting},
@@ -193,6 +195,7 @@ mod review_engine_sorting_tests {
                 Ok(RunsOn {
                     setup: one.setup.clone(),
                     account: "own".to_owned(),
+                    billing: Billing::Metered,
                 })
             };
             let asked = Asked {
@@ -202,6 +205,7 @@ mod review_engine_sorting_tests {
                 panel: &panel,
                 runs_on: &runs_on,
                 holds: &|_| Ok(true),
+                ledger: ledger(),
                 material: &Material {
                     scope: "`issue.md` is the issue.",
                     files: &self.material,

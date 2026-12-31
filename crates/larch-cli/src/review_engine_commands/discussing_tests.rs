@@ -4,11 +4,12 @@ mod review_engine_discussing_tests {
         discussing::{Held, Negotiated, Negotiator, Step},
         driving::Brought,
         keeping::Keeper,
+        keeping_tests::review_engine_keeping_tests::ledger,
     };
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
-        implement_epic::{forge::ForgeKind, sorting::Decision},
+        implement_epic::{cost::prices::Billing, forge::ForgeKind, sorting::Decision},
         review_engine::{
             asking::REQUEST,
             call::{CallId, Duty},
@@ -117,6 +118,7 @@ mod review_engine_discussing_tests {
                 effort: None,
             },
             account: "own".to_owned(),
+            billing: Billing::Metered,
         }
     }
 
@@ -170,7 +172,7 @@ mod review_engine_discussing_tests {
         fn settled(&self) -> Settlement {
             match self.next().expect("next") {
                 Step::Settled(settled) => *settled,
-                Step::Ask { .. } => panic!("something is still asked"),
+                Step::Ask { .. } | Step::Choose(_) => panic!("something is still asked"),
             }
         }
 
@@ -182,7 +184,7 @@ mod review_engine_discussing_tests {
                     lead,
                     others,
                 } => (exchange, lead.is_some(), !others.is_empty()),
-                Step::Settled(_) => panic!("nothing is asked"),
+                Step::Choose(_) | Step::Settled(_) => panic!("nothing is asked"),
             }
         }
 
@@ -212,6 +214,7 @@ mod review_engine_discussing_tests {
                         review: &review,
                         lost: None,
                         holds: &|_| Ok(true),
+                        ledger: ledger(),
                     },
                     &mut |call: &CallId, chosen: &Launch, stage: &Path| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
@@ -733,5 +736,96 @@ mod review_engine_discussing_tests {
             assert!(why.contains("names no call"), "{why}");
             assert_eq!(count(), before);
         });
+    }
+
+    /// The driver's choice is asked for once, frozen, and kept over a stop.
+    #[test]
+    fn the_driver_is_asked_for_a_repair_that_no_two_want() {
+        let folder = RunFolder::new();
+        let unit = Unit::Epic { cycle: 1 };
+        let mut inventory = inventory(1);
+        let place = Place {
+            unit: unit.clone(),
+            ..inventory.place.clone()
+        };
+        inventory.place = place.clone();
+        inventory.answered[0].place = place.clone();
+        inventory.claims[0].from[0].place = place.clone();
+        if let Sorting::Ended { calls, .. } = &mut inventory.sorting {
+            calls[0].place = place;
+        }
+        let keeper = Keeper {
+            root: folder.path(),
+            subject: "acme/widgets#7",
+            unit: &unit,
+        };
+        let dir = keeper.discussion(1);
+        fs::create_dir_all(&dir).expect("directory");
+        let roles = [party("epic-generic"), party("epic-peer")];
+        let open = || {
+            let claims = RecordRef::of(&inventory, &write(&inventory).expect("claims"));
+            let seats = roles.clone().map(|role| Seat {
+                role,
+                stand_in: None,
+            });
+            let discussion = Discussion::new(claims, party("driver"), seats.into());
+            Held::open(&dir, discussion.expect("discussion"), &inventory).expect("open")
+        };
+        let says = |request: &str, way: &str| {
+            let item = "## C1-R1-B001. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n";
+            answer(request, &format!("{item}repair: way {way}\n"))
+        };
+        for exchange in [1, 2] {
+            let Ok(Step::Ask {
+                lead: Some(file), ..
+            }) = open().next()
+            else {
+                panic!("the driver is asked");
+            };
+            let request = fs::read_to_string(file).expect("request");
+            (open().lead_answers(exchange, &says(&request, "a"))).expect("taken");
+            for role in &roles {
+                let conversation = keeper.conversation(role, &whole());
+                fs::create_dir_all(&conversation).expect("directory");
+                let ended = open().negotiate(
+                    &Negotiator {
+                        role,
+                        conversation: &conversation,
+                        assignment: &whole(),
+                        runs_on: &runs_on("model"),
+                        stand_in: None,
+                        review: &[],
+                        lost: None,
+                        holds: &|_| Ok(true),
+                    },
+                    &mut |_, _, stage| {
+                        let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                        Ok(brought(says(&request, role.as_str())))
+                    },
+                );
+                assert_eq!(ended, Ok(Negotiated::Answered));
+            }
+        }
+        let Ok(Step::Choose(file)) = open().next() else {
+            panic!("a choice is asked for");
+        };
+        let request = fs::read_to_string(&file).expect("request");
+        let choice = answer(&request, "## C1-R1-B001. as 2\n");
+        fs::write(&file, "changed").expect("changed");
+        assert!(open().next().is_err() && open().lead_chooses(&choice).is_err());
+        fs::write(&file, &request).expect("restored");
+        let chosen = open().lead_chooses(&choice).expect("chosen");
+        assert_eq!(open().lead_chooses(&choice).as_ref(), Ok(&chosen));
+        let other = answer(&request, "## C1-R1-B001. as 1\n");
+        assert!(open().lead_chooses(&other).is_err(), "chosen once");
+        let Ok(Step::Settled(settled)) = open().next() else {
+            panic!("settled");
+        };
+        assert!(settled.choices.is_some());
+        // Another machine takes it back beside the positions.
+        fs::remove_file(dir.join("choices.json")).expect("lost");
+        fs::remove_file(dir.join("settlement.json")).expect("lost");
+        open().keep_choices(&chosen).expect("restored");
+        assert_eq!(open().next(), Ok(Step::Settled(settled)));
     }
 }

@@ -74,6 +74,18 @@ pub mod review_engine_rounds_tests {
         }
     }
 
+    fn stand(by: &str, view: View) -> Stand {
+        Stand {
+            by: party(by),
+            view,
+            evidence: evidence(),
+            refutations: Vec::new(),
+            against: Vec::new(),
+            changed: None,
+            same: Vec::new(),
+        }
+    }
+
     fn evidence() -> Vec<Evidence> {
         vec![Evidence {
             kind: EvidenceKind::Test,
@@ -226,17 +238,9 @@ pub mod review_engine_rounds_tests {
                         against: Vec::new(),
                         changed: None,
                         same: Vec::new(),
+                        known: None,
                     })
                     .collect(),
-            };
-            let stand = |by: &str, view: View| Stand {
-                by: party(by),
-                view,
-                evidence: evidence(),
-                refutations: Vec::new(),
-                against: Vec::new(),
-                changed: None,
-                same: Vec::new(),
             };
             let items = kept.iter().map(|claim| {
                 let words = Wording::Position {
@@ -273,12 +277,14 @@ pub mod review_engine_rounds_tests {
                         decided_by: "the test\n## Record\n\nshows it".to_owned(),
                         refuted_by: Vec::new(),
                     }),
+                    known: None,
                 }
             });
             self.last().settlement = Some(Settlement {
                 place: place(round),
                 claims: name(&claims),
                 positions: vec![name(&positions)],
+                choices: None,
                 items: items.collect(),
             });
             self.positions.push(positions);

@@ -2,7 +2,7 @@
 //! call by [`drive`].
 
 use super::{
-    driving::{Brought, Ended, Out, Work, drive},
+    driving::{Brought, Ended, Ledger, Out, Work, drive},
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -34,6 +34,8 @@ pub struct Asked<'a> {
     pub repairs: &'a RecordRef,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
+    /// As in [`Work::ledger`].
+    pub ledger: Ledger<'a>,
     /// The launch to count as lost, as in [`Work::lost`].
     pub lost: Option<&'a Launched>,
 }
@@ -76,6 +78,7 @@ pub fn check(
             },
             lost: asked.lost,
             holds: asked.holds,
+            ledger: asked.ledger,
             restored: &|of| {
                 let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {
                     return Ok(None);

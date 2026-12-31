@@ -7,16 +7,17 @@
 //! it wasn't changed.
 
 use super::{
-    claims::Claim,
+    claims::{BEHIND, Claim},
     conversation::Launch,
-    discussion::{Joint, Kept, Table},
+    discussion::{Joint, Kept, Table, candidates},
     material::{AFRESH, Read, session},
     position::{
-        Condition, EXCHANGES, Position, Positions, Refutation, Required, Same, StandsFor, View,
-        Wording,
+        Adequate, Answer, Condition, EXCHANGES, Position, Positions, Refutation, Required, Same,
+        StandsFor, View, Wording,
     },
     posted::public,
     repairs::piece,
+    settled::{Candidate, Choices, Chose, Chosen, Settled},
     subject::{ClaimId, ClaimRef, Digest, Evidence, ItemId, Party, Severity},
 };
 use crate::{
@@ -29,11 +30,13 @@ use crate::{
 use std::fmt::Write as _;
 
 const DISCUSS: &str = include_str!("../../../../skills/shared/review/discuss.md");
+const CHOOSE: &str = include_str!("../../../../skills/shared/review/choose.md");
 
 /// One call's or one waking's worth of a discussion.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Request {
     pub role: Party,
+    /// 0 for the lead's choice of repairs, which is no exchange.
     pub exchange: u8,
     /// From 1.
     pub part: u32,
@@ -165,7 +168,19 @@ impl Table<'_> {
                     .filter(|(id, ..)| items.contains(id))
                     .map(|(_, _, text)| text.as_str())
                     .collect();
-                let body = body(role, exchange, (part, count), leads, &texts)?;
+                let mut body = body(role, exchange, (part, count), leads)?;
+                if self.discussion.chooses() {
+                    let _ = write!(body, "\n\n{}", section(CHOOSE, "The repair")?);
+                }
+                if !self.discussion.earlier.is_empty() {
+                    let _ = write!(body, "\n\n{}\n", section(CHOOSE, "The earlier defects")?);
+                    for one in &self.discussion.earlier {
+                        let text = format!("{}\n{}", one.failure, one.required);
+                        let title = one_line(&one.title);
+                        let _ = write!(body, "\n`{}`. {title}\n\n{}", one.id, cited(&text));
+                    }
+                }
+                let _ = write!(body, "\n\n# The items\n\n{}", texts.concat());
                 Ok(Request {
                     role: role.clone(),
                     exchange,
@@ -207,32 +222,144 @@ impl Table<'_> {
                 text.push('\n');
             }
         }
+        let named = candidates(&self.sides(joint, false));
+        if !named.is_empty() {
+            let _ = writeln!(text, "### The repairs named\n");
+            numbered(&mut text, &named);
+        }
         Ok(text)
+    }
+
+    /// What the lead is asked when some repair has no two supporters, `None`
+    /// when nothing is left to it.
+    ///
+    /// # Errors
+    /// As [`Table::settle`].
+    pub fn choice_request(&self) -> Result<Option<Request>, String> {
+        let due = self.unchosen()?;
+        if due.is_empty() {
+            return Ok(None);
+        }
+        let lead = &self.discussion.lead;
+        let mut body = format!(
+            "# Repairs to choose\n\nYou speak as `{lead}`.\n\n{}\n\n# The items\n\n",
+            section(CHOOSE, "The driver's choice")?
+        )
+        .replace("{{open}}", OPEN)
+        .replace("{{close}}", CLOSE);
+        for item in &due {
+            let Settled::Repair {
+                severity: grade,
+                condition,
+                ..
+            } = &item.outcome
+            else {
+                continue;
+            };
+            let _ = writeln!(body, "## {}. {}\n", item.id, severity(*grade));
+            let mut text = String::new();
+            condition_lines(&mut text, &self.resolved(condition)?);
+            let _ = writeln!(body, "{}", cited(&text));
+            let named = self.named_for(&item.id)?;
+            if named.is_empty() {
+                body.push_str("Nobody named a repair that meets it.\n\n");
+            }
+            numbered(&mut body, &named);
+        }
+        Ok(Some(Request {
+            role: lead.clone(),
+            exchange: 0,
+            part: 1,
+            items: due.into_iter().map(|it| it.id).collect(),
+            text: format!("{}\n\n{body}", binding(&body)),
+        }))
+    }
+
+    /// The choices that the lead gives in `answer` to `request`.
+    ///
+    /// # Errors
+    /// Every fault of its form, or a choice that isn't left to the lead.
+    pub fn take_choices(&self, request: &Request, answer: &str) -> Result<Choices, Fault> {
+        no_key_mark(answer)?;
+        let (sections, mut faults) = sections(request, answer)?;
+        let mut items: Vec<Chose> = Vec::new();
+        for id in &request.items {
+            let own = |it: &&Section<'_>| {
+                (it.0.split_once(". ")).is_some_and(|(name, _)| name == id.as_str())
+            };
+            let mut all = sections.iter().filter(own);
+            let (Some((heading, fields)), None) = (all.next(), all.next()) else {
+                faults.push(format!("{id} needs one heading `## {id}. <choice>`"));
+                continue;
+            };
+            let verdict = heading.split_once(". ").map_or("", |(_, it)| it.trim());
+            let written = verdict == "written";
+            for (label, _) in fields
+                .0
+                .iter()
+                .filter(|(label, _)| !written || label != "repair")
+            {
+                faults.push(format!("{id} takes no `{label}:` line as it stands"));
+            }
+            let chosen = if written {
+                let repair = fields.needed("repair", id.as_str(), &mut faults);
+                if refers(&repair) {
+                    faults.push(format!(
+                        "{id}: write the repair out, and not as {}",
+                        quoted(&repair)
+                    ));
+                }
+                Some(Chosen::Written { repair })
+            } else if let Some(why) = verdict.strip_prefix("infeasible:") {
+                Some(Chosen::Infeasible {
+                    why: why.trim().to_owned(),
+                })
+            } else {
+                number(verdict).map(|candidate| Chosen::ByDriver { candidate })
+            };
+            match chosen {
+                Some(chosen) => items.push(Chose {
+                    item: id.clone(),
+                    chosen,
+                }),
+                None => faults.push(format!(
+                    "{id}: {} is none of `as <number>`, `written` and `infeasible: <why>`",
+                    quoted(verdict)
+                )),
+            }
+        }
+        if sections.len() > request.items.len() {
+            faults.push("an item that wasn't asked about is answered".to_owned());
+        }
+        if !faults.is_empty() {
+            return Err(Fault::new(faults.join("; ")));
+        }
+        let choices = Choices {
+            place: self.discussion.place.clone(),
+            claims: self.discussion.claims.clone(),
+            positions: self.records(),
+            by: self.discussion.lead.clone(),
+            items,
+        };
+        public(&choices)
     }
 
     /// A position as it was taken, its condition's text in full.
     fn taken(&self, position: &Position) -> Result<String, String> {
         let mut text = heading(&position.view) + "\n";
         if let View::Repair { condition, .. } = &position.view {
-            let condition = self.resolved(condition)?;
-            let _ = writeln!(text, "failure: {}", condition.failure);
-            if let Required::Text(required) = &condition.required {
-                let _ = writeln!(text, "required: {required}");
-            }
-            for case in &condition.cases {
-                let _ = writeln!(text, "case: {case}");
-            }
-            let _ = writeln!(text, "proof: {}", condition.proof);
-            if let Some(contract) = &condition.contract {
-                let _ = writeln!(text, "changes contract: {contract}");
-            }
+            condition_lines(&mut text, &self.resolved(condition)?);
         }
         for one in &position.evidence {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
         for it in &position.refutations {
-            let _ = writeln!(text, "refuted: {}", shown(&it.evidence));
+            let label = if it.grade { "refuted grade" } else { "refuted" };
+            let _ = writeln!(text, "{label}: {}", shown(&it.evidence));
             let _ = writeln!(text, "judgment: {}", it.judgment);
+        }
+        if let Some(known) = &position.known {
+            let _ = writeln!(text, "known: {known}");
         }
         for one in &position.same {
             let answer = if one.one_defect { "yes" } else { "no" };
@@ -248,38 +375,7 @@ impl Table<'_> {
     /// Every fault of its form, in words that can be told to its author.
     pub fn read(&self, request: &Request, answer: &str) -> Result<Vec<Position>, Fault> {
         no_key_mark(answer)?;
-        let lines = between_markers(answer).map_err(Fault::new)?;
-        if lines[0].trim() != request.binding() {
-            return Err(Fault::new(format!(
-                "the first line is not `{}`: it answers another request",
-                request.binding()
-            )));
-        }
-        let body = &lines[1..];
-        let fenced = balanced_fence_line_indices(body);
-        let mut faults = Vec::new();
-        let mut sections: Vec<(&str, Fields)> = Vec::new();
-        for (at, line) in body.iter().enumerate() {
-            let plain = !fenced.contains(&at);
-            if let Some(heading) = line.strip_prefix("## ").filter(|_| plain) {
-                sections.push((heading, Fields::default()));
-                continue;
-            }
-            match sections.last_mut() {
-                Some((heading, fields)) => {
-                    if !fields.line(line, plain) {
-                        faults.push(format!(
-                            "line {} of the answer, below {}, begins with no label of the form, and a further line of a text is set in by two spaces: {}",
-                            at + 2,
-                            quoted(heading),
-                            quoted(line)
-                        ));
-                    }
-                }
-                None if line.trim().is_empty() => {}
-                None => faults.push(format!("text before the first item: {}", quoted(line))),
-            }
-        }
+        let (sections, mut faults) = sections(request, answer)?;
         let mut positions: Vec<Position> = Vec::new();
         for (heading, fields) in sections {
             let mut own = Vec::new();
@@ -367,7 +463,7 @@ impl Table<'_> {
         fields.fit(
             &view,
             request.exchange,
-            (split, names.len() > 1),
+            (split, names.len() > 1, self.discussion.chooses()),
             &what,
             faults,
         );
@@ -381,17 +477,26 @@ impl Table<'_> {
         };
         let refutations = fields.refutations(&what, faults);
         let same = self.same(&what, fields, faults);
+        let repairs = self.repairs(request, &item, fields, faults);
+        let known = fields.one("known", &what, faults).and_then(|id| {
+            let read = ItemId::new(&id).ok();
+            if read.is_none() {
+                faults.push(format!("{what}: {} is no defect's name", quoted(&id)));
+            }
+            read
+        });
         let position = Position {
             item,
             claims,
             regrouped,
             view,
-            repairs: Vec::new(),
+            repairs,
             evidence: fields.pieces("evidence", &what, faults),
             refutations,
-            against: fields.pieces("against", &what, faults),
+            against: fields.against(&what, faults),
             changed: evidence("changed by", faults),
             same,
+            known,
         };
         if faults.is_empty()
             && let Err(why) = position.check()
@@ -399,6 +504,59 @@ impl Table<'_> {
             faults.push(why);
         }
         Some(position)
+    }
+
+    /// The repairs named below `item`, each by its text.
+    fn repairs(
+        &self,
+        request: &Request,
+        item: &ItemId,
+        fields: &Fields,
+        faults: &mut Vec<String>,
+    ) -> Vec<Adequate> {
+        let shown = || {
+            let disputed = self.disputed().ok().filter(|_| request.exchange == 2)?;
+            let joint = disputed.iter().find(|it| it.id == *item)?;
+            Some(candidates(&self.sides(joint, false)))
+        };
+        let what = item.to_string();
+        let wanted = fields.one("repair", &what, faults);
+        let all = (wanted.iter().map(|text| (text.as_str(), true)))
+            .chain(fields.all("adequate").map(|text| (text, false)));
+        let mut repairs = Vec::new();
+        for (text, supported) in all {
+            let proposal = text.strip_prefix("as B").filter(|it| !it.contains(' '));
+            let repair = match (number(text), proposal) {
+                (Some(number), _) => shown().and_then(|all| Some(all.get(number)?.repair.clone())),
+                (None, Some(proposal)) => self.proposed(proposal),
+                (None, None) => Some(text.to_owned()).filter(|it| !refers(it)),
+            };
+            match repair {
+                Some(repair) => repairs.push(Adequate { repair, supported }),
+                None => faults.push(format!(
+                    "{what}: {} is no repair shown to you",
+                    quoted(text)
+                )),
+            }
+        }
+        repairs
+    }
+
+    /// The repair that a finder proposed, by `001.1`.
+    fn proposed(&self, proposal: &str) -> Option<String> {
+        let (claim, text) = proposal.split_once('.')?;
+        let at = text.parse::<usize>().ok()?.checked_sub(1)?;
+        let own = |it: &&&Claim| it.id.as_str().strip_prefix('B') == Some(claim);
+        let mut claims = self.kept.iter().flat_map(|it| &it.claims);
+        let text = claims.find(own)?.texts.get(at)?;
+        let mut lines = text.lines().skip_while(|it| !it.starts_with("Repair:"));
+        let first = lines.next()?.strip_prefix("Repair:")?;
+        let rest = lines.take_while(|line| !BEHIND.iter().any(|label| line.starts_with(label)));
+        let repair = std::iter::once(first)
+            .chain(rest)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(repair.trim().to_owned()).filter(|it| !it.is_empty())
     }
 
     fn named(&self, claim: &ClaimId) -> ClaimRef {
@@ -586,6 +744,104 @@ impl Table<'_> {
     }
 }
 
+/// A heading and the lines below it.
+type Section<'a> = (&'a str, Fields);
+
+/// The answer's headings with the lines below each, and what is no line of the
+/// form.
+fn sections<'a>(
+    request: &Request,
+    answer: &'a str,
+) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
+    let lines = between_markers(answer).map_err(Fault::new)?;
+    if lines[0].trim() != request.binding() {
+        return Err(Fault::new(format!(
+            "the first line is not `{}`: it answers another request",
+            request.binding()
+        )));
+    }
+    let body = &lines[1..];
+    let fenced = balanced_fence_line_indices(body);
+    let mut faults = Vec::new();
+    let mut sections: Vec<Section<'_>> = Vec::new();
+    for (at, line) in body.iter().enumerate() {
+        let plain = !fenced.contains(&at);
+        if let Some(heading) = line.strip_prefix("## ").filter(|_| plain) {
+            sections.push((heading, Fields::default()));
+            continue;
+        }
+        match sections.last_mut() {
+            Some((heading, fields)) => {
+                if !fields.line(line, plain) {
+                    faults.push(format!(
+                        "line {} of the answer, below {}, begins with no label of the form, and a further line of a text is set in by two spaces: {}",
+                        at + 2,
+                        quoted(heading),
+                        quoted(line)
+                    ));
+                }
+            }
+            None if line.trim().is_empty() => {}
+            None => faults.push(format!("text before the first item: {}", quoted(line))),
+        }
+    }
+    Ok((sections, faults))
+}
+
+/// Whether `text` means a repair by its number or its proposal, well formed or
+/// not.
+fn refers(text: &str) -> bool {
+    let name = text
+        .trim()
+        .strip_prefix("as ")
+        .unwrap_or_default()
+        .trim_start();
+    (name.strip_prefix(['B', 'b']).unwrap_or(name))
+        .starts_with(|first: char| first.is_ascii_digit())
+}
+
+/// The place in a list, from 0, that `as 2` names.
+fn number(text: &str) -> Option<usize> {
+    let digits = text.trim().strip_prefix("as ")?;
+    digits.parse::<usize>().ok()?.checked_sub(1)
+}
+
+/// `repairs` as they are named by their number.
+fn numbered(text: &mut String, repairs: &[Candidate]) {
+    let names = |of: &[Party]| {
+        let names: Vec<&str> = of.iter().map(Party::as_str).collect();
+        if names.is_empty() {
+            "nobody".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    for (at, one) in repairs.iter().enumerate() {
+        let _ = writeln!(
+            text,
+            "Repair {}, wanted by {}, adequate to {}:\n\n{}",
+            at + 1,
+            names(&one.supported_by),
+            names(&one.adequate_to),
+            cited(&one.repair)
+        );
+    }
+}
+
+fn condition_lines(text: &mut String, condition: &Condition) {
+    let _ = writeln!(text, "failure: {}", condition.failure);
+    if let Required::Text(required) = &condition.required {
+        let _ = writeln!(text, "required: {required}");
+    }
+    for case in &condition.cases {
+        let _ = writeln!(text, "case: {case}");
+    }
+    let _ = writeln!(text, "proof: {}", condition.proof);
+    if let Some(contract) = &condition.contract {
+        let _ = writeln!(text, "changes contract: {contract}");
+    }
+}
+
 fn no_piece(what: &str, label: &str) -> String {
     format!("{what}'s `{label}` is no `<test, contract, code or run> <where>: <what it shows>`")
 }
@@ -609,7 +865,6 @@ fn body(
     exchange: u8,
     (part, count): (u32, usize),
     leads: bool,
-    items: &[&str],
 ) -> Result<String, String> {
     let [decide, first, second, regroup, answer] = SECTIONS;
     let mut text = format!("# Positions, exchange {exchange}\n\nYou speak as `{role}`.");
@@ -627,9 +882,7 @@ fn body(
     for heading in own.into_iter().chain([answer]) {
         let _ = write!(text, "\n\n{}", section(DISCUSS, heading)?);
     }
-    text = text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE);
-    let _ = write!(text, "\n\n# The items\n\n{}", items.concat());
-    Ok(text)
+    Ok(text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE))
 }
 
 /// An item as nobody has judged it.
@@ -704,7 +957,7 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
 
-pub(super) const LABELS: [&str; 14] = [
+pub(super) const LABELS: [&str; 16] = [
     "failure",
     "required",
     "case",
@@ -713,20 +966,27 @@ pub(super) const LABELS: [&str; 14] = [
     "condition",
     "evidence",
     "refuted",
+    "refuted grade",
     "judgment",
     "against",
+    "answers",
     "changed by",
     "split",
     "joined",
     "claims",
 ];
 
+/// The labels that an answer has only in the review of an epic.
+const REPAIRS: [&str; 3] = ["repair", "adequate", "known"];
+
 impl Fields {
     /// Take one line, unless it neither has a label nor goes on with a text.
     fn line(&mut self, line: &str, plain: bool) -> bool {
         if plain
             && let Some((label, rest)) = line.split_once(':')
-            && (LABELS.contains(&label) || label.starts_with("same as B"))
+            && (LABELS.contains(&label)
+                || REPAIRS.contains(&label)
+                || label.starts_with("same as B"))
         {
             self.0.push((label.to_owned(), rest.trim().to_owned()));
             return true;
@@ -752,20 +1012,50 @@ impl Fields {
         self.all(label).filter_map(read).collect()
     }
 
+    /// Each `against:` line with the `answers:` line that follows it.
+    fn against(&self, what: &str, faults: &mut Vec<String>) -> Vec<Answer> {
+        let mut all: Vec<Answer> = Vec::new();
+        for (label, text) in &self.0 {
+            match (label.as_str(), all.last_mut()) {
+                ("against", _) => match piece(text.trim()) {
+                    Some(evidence) => all.push(Answer {
+                        to: String::new(),
+                        evidence,
+                    }),
+                    None => faults.push(no_piece(what, "against")),
+                },
+                ("answers", Some(last)) if last.to.is_empty() => {
+                    text.trim().clone_into(&mut last.to);
+                }
+                ("answers", _) => faults.push(format!(
+                    "{what} has an `answers:` line with no `against:` line before it"
+                )),
+                _ => {}
+            }
+        }
+        if all.iter().any(|it| it.to.is_empty()) {
+            faults.push(format!(
+                "{what} needs an `answers:` line for each `against:` line, below it"
+            ));
+        }
+        all
+    }
+
     /// Each `refuted:` line with the `judgment:` line that follows it.
     fn refutations(&self, what: &str, faults: &mut Vec<String>) -> Vec<Refutation> {
         let mut all: Vec<Refutation> = Vec::new();
         let mut open = false;
         for (label, text) in &self.0 {
             match label.as_str() {
-                "refuted" if open => faults.push(format!(
+                "refuted" | "refuted grade" if open => faults.push(format!(
                     "{what} needs a `judgment:` line for each `refuted:` line, below it"
                 )),
-                "refuted" => match piece(text.trim()) {
+                "refuted" | "refuted grade" => match piece(text.trim()) {
                     Some(evidence) => {
                         open = true;
                         all.push(Refutation {
                             evidence,
+                            grade: label == "refuted grade",
                             judgment: String::new(),
                         });
                     }
@@ -796,7 +1086,7 @@ impl Fields {
         &self,
         view: &View,
         exchange: u8,
-        (split, joined): (bool, bool),
+        (split, joined, chooses): (bool, bool, bool),
         what: &str,
         faults: &mut Vec<String>,
     ) {
@@ -808,7 +1098,9 @@ impl Fields {
                     repair && !has("condition")
                 }
                 "condition" => repair,
-                "against" | "changed by" => exchange == 2,
+                "repair" | "adequate" => repair && chooses,
+                "known" => chooses,
+                "against" | "answers" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,
                 _ => true,

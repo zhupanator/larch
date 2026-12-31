@@ -5,10 +5,7 @@
 use super::{BriefArgs, Outcome, Run, Verb, WorkRoundArgs, locks, read_file, write_atomic};
 use larch_core::implement_epic::{
     brief,
-    cost::{
-        AgentRow,
-        cli::{USAGE_FILE, UsageRow, parse_usage},
-    },
+    cost::cli::{USAGE_FILE, UsageRow, parse_usage},
     landing::lock_pid,
     panel_pins::Cli,
     table::{WaitingKind, WaitingRow},
@@ -136,14 +133,12 @@ pub(super) fn priced(run: &Run, dir: &Path) -> Result<(), String> {
 }
 
 /// Keep, in each work's directory, how many of its usage rows a
-/// checkpoint priced: its `cli:` rows among `rows`. A count not written
+/// checkpoint priced: those of its item among `priced`, the item of each call
+/// this run directory holds. A count not written
 /// leaves the work refusing its next call, never the reverse.
-pub(super) fn mark_priced(run: &Run, rows: &[AgentRow]) {
+pub(super) fn mark_priced(run: &Run, priced: &[String]) {
     for key in run.work_keys() {
-        let count = rows
-            .iter()
-            .filter(|row| row.cli_key.is_some() && row.item == key)
-            .count();
+        let count = priced.iter().filter(|item| **item == key).count();
         let _ = write_atomic(
             &run.dir.join("steps").join(&key).join(work::PRICED_FILE),
             &format!("{count}\n"),

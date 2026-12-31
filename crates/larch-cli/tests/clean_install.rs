@@ -1613,6 +1613,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "view",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-file-older",
+        "implement-epic",
+        "file-older",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-review-first",
         "implement-epic",
         "review-first",

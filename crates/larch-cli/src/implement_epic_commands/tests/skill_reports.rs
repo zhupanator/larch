@@ -100,6 +100,36 @@ mod skill_reports_tests {
         fs::read_to_string(path).unwrap_or_default()
     }
 
+    /// #9971: repeated polls add no copy of a report whose text names targets
+    /// as headings: its own, one known, and one known only later.
+    #[test]
+    fn a_report_that_names_targets_as_headings_is_gathered_once() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        report(
+            dir,
+            "a",
+            "target: a\nA.\n## a\none\n## b\ntwo\n## c\nthree\n",
+        );
+        report(dir, "b", "target: b\nB.\n");
+        assert_eq!(gather(dir), ["gathered\ta", "gathered\tb", "reported"]);
+        assert_eq!(gather(dir), ["reported"]);
+        report(dir, "c", "target: c\nC.\n");
+        assert_eq!(gather(dir), ["gathered\tc", "reported"]);
+        let kept = [read(dir.join("reports.md")), read(dir.join("reports.tsv"))];
+        for _ in 0..3 {
+            assert_eq!(gather(dir), ["reported"]);
+        }
+        assert_eq!(kept[0].matches("three").count(), 1, "{}", kept[0]);
+        assert_eq!(kept[1].lines().count(), 4, "a header and three rows");
+        assert_eq!(
+            [read(dir.join("reports.md")), read(dir.join("reports.tsv"))],
+            kept
+        );
+        let again = relayed(dir, "a", "A.\n## a\none\n## b\ntwo\n## c\nthree\n");
+        assert_eq!(again.expect("relayed"), ["kept\ta"]);
+    }
+
     #[test]
     fn reports_are_gathered_once_under_their_targets() {
         let temp = tempfile::tempdir().expect("tmp");
@@ -114,7 +144,7 @@ mod skill_reports_tests {
         assert_eq!(gather(dir), ["gathered\ta", "gathered\to/lib", "reported"]);
         assert_eq!(
             read(dir.join("reports.md")),
-            "## a\n\nA done.\n## Summary\nfix: no\n\n## o/lib\n\nB done.\nfix: yes\nfollow-up: o/lib#9 flaky-test\n"
+            "## a\n\nA done.\n\\## Summary\nfix: no\n\n## o/lib\n\nB done.\nfix: yes\nfollow-up: o/lib#9 flaky-test\n"
         );
         // Only blank lines differ: nothing is added.
         report(

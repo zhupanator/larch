@@ -1030,6 +1030,8 @@ pub struct RepoSettings {
     /// The forge's clone URL.
     pub clone_url: String,
     pub squash: SquashPolicy,
+    /// The forge says that anyone can read the repository's files.
+    pub public_files: bool,
 }
 
 /// The default branch's own CI of a commit (protocol 2's `post-merge`,

@@ -2478,12 +2478,7 @@ fn start_check(
     let files = round_inputs::trusted(dir)?;
     let source = round_inputs::source_of(dir, &files, request.round, findings)?;
     let given = request.before.take();
-    request.before = Some(round_inputs::start(
-        &files,
-        (request.round, source),
-        changes,
-        given,
-    )?);
+    request.before = Some(round_inputs::start(&files, source, changes, given)?);
     Ok(Some(source))
 }
 

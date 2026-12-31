@@ -13,7 +13,7 @@ use super::forge::{ChangeRequest, ChangeState, Failure, RunForge};
 use super::identity::same_change;
 use super::panel_pins::{Cli, Role};
 use super::reviewed::{answers, heads_of, reviewer_file};
-use super::rounds::{after_of, is_check};
+use super::rounds::is_check;
 use super::table::project_of;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -609,35 +609,18 @@ fn same_heads(one: &[String], other: &[String]) -> bool {
             .all(|(one, other)| one.eq_ignore_ascii_case(other))
 }
 
-/// The heads a check of `prs` in round `round` of `source`'s findings starts
-/// from.
-///
-/// After agreement the agreed ones a red's or conflict's file holds, else the
-/// last ones a review or check read by then, so nothing pushed since goes
-/// unread. `None` with no reading: a compiled list alone proves none.
+/// The heads a check of `source`'s findings on `prs` starts from: the last
+/// ones a review or check read by then, so nothing pushed since goes unread.
+/// The heads that a red's or conflict's own file names prove no reading: a
+/// merge resolved by hand may have come in under them (#9971). `None` with no
+/// reading.
 ///
 /// # Errors
 /// As [`read_in`], and a `source` whose record is of other PRs or another
 /// order of them, answered or not.
-pub fn starting(
-    files: &Files,
-    round: u32,
-    source: u32,
-    prs: &[String],
-) -> Result<Option<Vec<String>>, String> {
+pub fn starting(files: &Files, source: u32, prs: &[String]) -> Result<Option<Vec<String>>, String> {
     if let Some(record) = of_round(files, source)? {
         record.asked_of(prs)?;
-    }
-    let after = files.get(&format!("after-{round}.md"));
-    if after.and_then(|text| after_of(text)) == Some(source)
-        && checks::after(source, round, &[Cli::Codex.as_str().to_owned()], files).is_ok()
-        && let Some(agreed) = files
-            .get(&format!("findings-{source}.md"))
-            .and_then(|text| heads_of(text, prs.len()))
-    {
-        // The agreed heads are of the PRs last read.
-        newest(files, source, prs)?;
-        return Ok(Some(agreed));
     }
     for round in (1..=source).rev() {
         if let Some(heads) = read_in(files, round, prs)? {

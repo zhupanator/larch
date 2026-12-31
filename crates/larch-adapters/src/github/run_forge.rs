@@ -3576,6 +3576,7 @@ impl GitHubRunForge<'_> {
             merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
+            public_files: value.get("private").and_then(Value::as_bool) == Some(false),
         })
     }
 

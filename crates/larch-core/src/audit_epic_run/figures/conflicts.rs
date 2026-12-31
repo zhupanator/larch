@@ -18,6 +18,7 @@ use crate::{
         table::project_of,
         timeline::{LandingNote, RowsNote, Start, Text, is_full_sha},
         utc_seconds,
+        withheld_paths::is_count,
     },
 };
 use std::ops::Range;
@@ -356,7 +357,8 @@ fn by_path(timelines: &Timelines<'_>, conflicts: &[Conflict<'_>], page: &mut Pag
         .filter_map(|conflict| conflict.rows.as_ref())
     {
         for (named, is_merged) in [(&rows.conflicts, false), (&rows.merged, true)] {
-            for path in named {
+            // A count tells no path (#9971).
+            for path in named.iter().filter(|path| !is_count(path)) {
                 let at = paths
                     .iter()
                     .position(|seen| seen.path == path)

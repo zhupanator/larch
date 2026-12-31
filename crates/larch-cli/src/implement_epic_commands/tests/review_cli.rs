@@ -3991,34 +3991,59 @@ pub(super) mod review_cli_tests {
         }
     }
 
+    /// The lower PR of `setup` merged the target, and somebody resolved the
+    /// conflict by hand: the PR's version of the file, the target's dropped.
+    /// The head before the merge, and the target merged.
+    fn resolved_by_hand(setup: &Setup) -> (String, String) {
+        let source = &setup.source;
+        let before = setup.head("low");
+        source.write("low.txt", b"theirs\n").expect("write");
+        source.write("later.txt", b"unrelated\n").expect("write");
+        git(source.root(), &["add", "-A"]);
+        git(source.root(), &["commit", "--quiet", "-m", "target"]);
+        git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
+        let target = setup.head("main");
+        git(source.root(), &["checkout", "--quiet", "low"]);
+        let merge = ["merge", "--no-ff", "--no-edit", "main"];
+        let clean = recorded_merge("review_cli", source.root(), &merge);
+        assert!(!clean, "a conflict");
+        source.write("low.txt", b"low.txt\n").expect("write");
+        git(source.root(), &["add", "low.txt"]);
+        git(source.root(), &["commit", "--quiet", "--no-edit"]);
+        git(source.root(), &["checkout", "--quiet", "main"]);
+        setup.push(0, "low");
+        setup.change(0, |change| change.merge_base = Some(target.clone()));
+        setup.serve("main", &target);
+        setup.serve("low", &setup.head("low"));
+        (before, target)
+    }
+
+    /// The check in `dir` is given the resolution [`resolved_by_hand`] made.
+    fn assert_shows_the_resolution(setup: &Setup, dir: &Path, before: &str, target: &str) {
+        let fix = read(dir, "fix-1.patch");
+        assert!(
+            fix.contains("later.txt") && !fix.contains("low.txt"),
+            "{fix}"
+        );
+        let resolved = read(dir, "resolution-1.patch");
+        let head = setup.head("low");
+        let first = format!("merge {head} of {target} into {before}\n");
+        assert!(resolved.starts_with(&first), "{resolved}");
+        assert!(
+            resolved.contains("-theirs") && !resolved.contains("later.txt"),
+            "{resolved}"
+        );
+        assert!(!dir.join("resolution-2.patch").exists());
+    }
+
     /// #9910: a check shows what a merge of the target resolved by hand made
     /// of it, a side it dropped included, and none of the target's own change.
     #[test]
     fn a_check_stages_what_a_resolution_by_hand_changed() {
         for kind in GITHUB {
             let setup = setup(kind);
-            let source = &setup.source;
             let agreed = setup.heads_line();
-            let before = setup.head("low");
-            source.write("low.txt", b"theirs\n").expect("write");
-            source.write("later.txt", b"unrelated\n").expect("write");
-            git(source.root(), &["add", "-A"]);
-            git(source.root(), &["commit", "--quiet", "-m", "target"]);
-            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
-            let target = setup.head("main");
-            git(source.root(), &["checkout", "--quiet", "low"]);
-            // The PR's version of the file in conflict, the target's dropped.
-            let merge = ["merge", "--no-ff", "--no-edit", "main"];
-            let clean = recorded_merge("review_cli", source.root(), &merge);
-            assert!(!clean, "a conflict");
-            source.write("low.txt", b"low.txt\n").expect("write");
-            git(source.root(), &["add", "low.txt"]);
-            git(source.root(), &["commit", "--quiet", "--no-edit"]);
-            git(source.root(), &["checkout", "--quiet", "main"]);
-            setup.push(0, "low");
-            setup.change(0, |change| change.merge_base = Some(target.clone()));
-            setup.serve("main", &target);
-            setup.serve("low", &setup.head("low"));
+            let (before, target) = resolved_by_hand(&setup);
             setup.step_file("findings-1-codex.md", &format!("{agreed}\nresult: none\n"));
             let clone = setup.clone();
             let mut check = setup.args(&clone, "check", "2");
@@ -4030,20 +4055,36 @@ pub(super) mod review_cli_tests {
             check.before = Some(format!("{before},{}", setup.head("up")));
             setup.call(&check).expect("check");
             let dir = stage(&clone, "review-check-2-codex-1");
-            let fix = read(&dir, "fix-1.patch");
-            assert!(
-                fix.contains("later.txt") && !fix.contains("low.txt"),
-                "{fix}"
+            assert_shows_the_resolution(&setup, &dir, &before, &target);
+        }
+    }
+
+    /// #9971: a conflict's findings hold the PRs' heads as `merge-target`
+    /// found them. A resolution by hand that nobody read and that came in
+    /// under them is in what the round's check is given.
+    #[test]
+    fn a_check_after_a_conflict_stages_an_earlier_resolution_nobody_read() {
+        for kind in GITHUB {
+            let setup = setup(kind);
+            let read_at = setup.heads_line();
+            let (before, target) = resolved_by_hand(&setup);
+            setup.step_file("findings-1-codex.md", &format!("{read_at}\nresult: none\n"));
+            // The conflict round starts at the heads of now, past that merge.
+            let now = setup.heads_line();
+            assert_ne!(now, read_at);
+            setup.step_file(
+                "findings-2.md",
+                &format!("{now}\n## 1. blocking: a conflict with main\n"),
             );
-            let resolved = read(&dir, "resolution-1.patch");
-            let head = setup.head("low");
-            let first = format!("merge {head} of {target} into {before}\n");
-            assert!(resolved.starts_with(&first), "{resolved}");
-            assert!(
-                resolved.contains("-theirs") && !resolved.contains("later.txt"),
-                "{resolved}"
-            );
-            assert!(!dir.join("resolution-2.patch").exists());
+            setup.step_file("after-3.md", "after: 2\n");
+            let clone = setup.clone();
+            let mut check = setup.args(&clone, "check", "3");
+            check.findings = Some(setup.dir().join("findings-2.md"));
+            // The owner may name the heads agreed, which its findings hold.
+            check.before = Some(now.replace("heads: ", ""));
+            setup.call(&check).expect("check");
+            let dir = stage(&clone, "review-check-3-codex-1");
+            assert_shows_the_resolution(&setup, &dir, &before, &target);
         }
     }
 

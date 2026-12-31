@@ -138,6 +138,7 @@ mod tests;
 use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
+    already_done,
     ops::RunLists,
     owed_check,
     settings::Settings,
@@ -1436,7 +1437,7 @@ pub struct ReviewPanelArgs {
     /// A check's answers file.
     #[arg(long)]
     answers: Option<PathBuf>,
-    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
+    /// A check's heads last read before the fix, one per PR, `-` for a merged PR.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// As `review-cli` takes it.
@@ -1483,7 +1484,7 @@ pub struct ReviewCliArgs {
     /// A check's answers file.
     #[arg(long)]
     answers: Option<PathBuf>,
-    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
+    /// A check's heads last read before the fix, one per PR, `-` for a merged PR.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// The findings a check is limited to, comma-separated.
@@ -2587,6 +2588,7 @@ impl Run {
             let had = saved.get(&step.name);
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
+            step.note = already_done::kept(had, step);
         }
         Ok(())
     }

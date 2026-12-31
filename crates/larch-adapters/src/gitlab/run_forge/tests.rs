@@ -1612,6 +1612,26 @@ pub(super) mod gitlab_run_forge_tests {
         ])
     }
 
+    #[test]
+    fn a_projects_files_are_public_only_when_gitlab_says_so() {
+        for (visibility, files, public) in [
+            (Some("public"), Some("enabled"), true),
+            (Some("public"), Some("private"), false),
+            (Some("public"), Some("disabled"), false),
+            (Some("public"), None, false),
+            (Some("internal"), Some("enabled"), false),
+            (Some("private"), Some("enabled"), false),
+            (None, Some("enabled"), false),
+        ] {
+            let project = serde_json::from_value(serde_json::json!({
+                "id": 1, "path_with_namespace": "g/p", "merge_method": "merge",
+                "visibility": visibility, "repository_access_level": files,
+            }));
+            let read = public_files(&project.expect("project"));
+            assert_eq!(read, public, "{visibility:?} {files:?}");
+        }
+    }
+
     fn approval_answer(
         case: &ApprovalCase,
         request: &larch_test_support::StubRequest,

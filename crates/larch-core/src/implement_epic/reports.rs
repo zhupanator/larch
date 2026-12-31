@@ -229,9 +229,18 @@ pub fn same(left: &str, right: &str) -> bool {
     normalized(left) == normalized(right)
 }
 
-/// The reports under each `## <target>` heading of `reports.md`, in order.
+/// Whether `line` reads as a target's heading once its leading backslashes
+/// are gone.
+fn heads_a_target(line: &str) -> bool {
+    line.trim_start_matches('\\')
+        .strip_prefix("## ")
+        .is_some_and(|name| is_target(name.trim()))
+}
+
+/// The reports under each `## <target>` heading of `reports.md`, in order,
+/// each without the backslashes [`append`] put before its own headings.
 /// A `## ` line opens a block only when it names one of `targets`, so a
-/// report's own `## Summary` stays inside its block.
+/// `## Summary` that an earlier larch wrote bare stays inside its block.
 #[must_use]
 pub fn blocks<'a>(book: &'a str, target: &str, targets: &BTreeSet<String>) -> Vec<String> {
     let mut found = Vec::new();
@@ -247,7 +256,8 @@ pub fn blocks<'a>(book: &'a str, target: &str, targets: &BTreeSet<String>) -> Ve
             }
             current = (name == target).then(Vec::new);
         } else if let Some(lines) = current.as_mut() {
-            lines.push(line);
+            let own = line.strip_prefix('\\').filter(|_| heads_a_target(line));
+            lines.push(own.unwrap_or(line));
         }
     }
     if let Some(lines) = current {
@@ -258,6 +268,9 @@ pub fn blocks<'a>(book: &'a str, target: &str, targets: &BTreeSet<String>) -> Ve
 
 /// `reports.md` with `report` added under `## <target>` and a blank line,
 /// after a blank line.
+///
+/// A line of the report that could itself be a target's heading, now or once
+/// that target is known, gets a backslash before it (#9971).
 #[must_use]
 pub fn append(book: &str, report: &Report) -> String {
     let mut text = book.to_owned();
@@ -270,8 +283,11 @@ pub fn append(book: &str, report: &Report) -> String {
         }
     }
     let _ = write!(text, "## {}\n\n", report.target);
-    if !report.body.is_empty() {
-        text.push_str(&report.body);
+    for line in report.body.lines() {
+        if heads_a_target(line) {
+            text.push('\\');
+        }
+        text.push_str(line);
         text.push('\n');
     }
     text

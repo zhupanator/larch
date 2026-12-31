@@ -67,7 +67,7 @@ mod reports_tests {
         let a = Report::parse("target: a\nFirst.\n## Summary\nok").expect("a");
         let b = Report::parse("target: b\nB.").expect("b");
         let book = append(&append("", &a), &b);
-        assert_eq!(book, "## a\n\nFirst.\n## Summary\nok\n\n## b\n\nB.\n");
+        assert_eq!(book, "## a\n\nFirst.\n\\## Summary\nok\n\n## b\n\nB.\n");
         let known = targets(&["a", "b"]);
         assert_eq!(blocks(&book, "a", &known), ["First.\n## Summary\nok"]);
         assert_eq!(blocks(&book, "b", &known), ["B."]);
@@ -81,6 +81,27 @@ mod reports_tests {
         assert!(!same("x\ny", "y\nx"));
         // A book written by hand, with no blank line after it.
         assert_eq!(append("## a\nx", &b), "## a\nx\n\n## b\n\nB.\n");
+    }
+
+    /// #9971: a report's own line that is, or later becomes, a target's
+    /// heading ends no block, and a book of an earlier larch reads as it did.
+    #[test]
+    fn a_target_heading_inside_a_report_ends_no_block() {
+        let text = "target: a\nFirst.\n## a\none\n## b\ntwo\n## o/lib\n\\## b\n## Two words\nend";
+        let a = Report::parse(text).expect("a");
+        let book = append(&append("", &a), &Report::parse("target: b\nB.").expect("b"));
+        for known in [&["a", "b"][..], &["a", "b", "o/lib"]] {
+            let known = targets(known);
+            assert_eq!(blocks(&book, "a", &known), [a.body.as_str()]);
+            assert_eq!(blocks(&book, "b", &known), ["B."]);
+        }
+        assert!(book.contains("\n## Two words\n"), "{book}");
+        let alone = append("", &a);
+        assert_eq!(blocks(&alone, "a", &targets(&["a"])), [a.body.as_str()]);
+        let old = "## a\n\nFirst.\n## Summary\nok\n\n## b\n\nB.\n";
+        let known = targets(&["a", "b"]);
+        assert_eq!(blocks(old, "a", &known), ["First.\n## Summary\nok"]);
+        assert_eq!(blocks(old, "b", &known), ["B."]);
     }
 
     #[test]

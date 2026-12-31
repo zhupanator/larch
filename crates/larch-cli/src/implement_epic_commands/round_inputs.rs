@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     landing::holds,
     read_evidence,
-    reviewed::{list_round, reviewer_file},
+    reviewed::{heads_of, list_round, reviewer_file},
     rounds,
     staging::is_full_id,
     step_panel,
@@ -74,20 +74,27 @@ pub(super) fn trusted(dir: &Path) -> Result<Files, String> {
 
 /// A check's starting heads: those of the round its findings came from.
 ///
+/// A `given` head may also be the one that round's own findings name, as after
+/// agreement: the check starts at the head read all the same.
+///
 /// # Errors
-/// Refuses a check no file gives a start, a `given` head other than the one
-/// read, a `-` for an open PR, and an open PR where a merged one was read.
+/// Refuses a check no file gives a start, any other `given` head, a `-` for an
+/// open PR, and an open PR where a merged one was read.
 pub(super) fn start(
     files: &Files,
-    (round, source): (u32, u32),
+    source: u32,
     changes: &[ChangeRequest],
     given: Option<Vec<Option<String>>>,
 ) -> Result<Vec<Option<String>>, String> {
-    let read = inputs::starting(files, round, source, &references(changes))?.ok_or_else(|| {
+    let read = inputs::starting(files, source, &references(changes))?.ok_or_else(|| {
         format!(
             "no file of round {source} tells the heads it read: the change needs a fresh review"
         )
     })?;
+    let named = files
+        .get(&format!("findings-{source}.md"))
+        .and_then(|text| heads_of(text, changes.len()))
+        .unwrap_or_default();
     let given = given.map_or_else(
         || vec![None; changes.len()],
         |given| given.into_iter().map(Some).collect(),
@@ -95,11 +102,14 @@ pub(super) fn start(
     read.into_iter()
         .zip(given)
         .zip(changes)
-        .map(|((read, given), change)| {
+        .enumerate()
+        .map(|(at, ((read, given), change))| {
             let pr = &change.reference;
             let open = change.state != ChangeState::Merged;
+            let mut heads = std::iter::once(&read).chain(named.get(at));
+            let mut known = |given: &str| heads.any(|head| given.eq_ignore_ascii_case(head));
             match given {
-                Some(Some(given)) if !given.eq_ignore_ascii_case(&read) => Err(format!(
+                Some(Some(given)) if !known(&given) => Err(format!(
                     "--before gives {given} for {pr}, last read at {read}: what was pushed between would go unread"
                 )),
                 Some(None) if open => Err(format!("--before gives `-` for {pr}, which is open")),

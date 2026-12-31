@@ -2489,7 +2489,7 @@ mod sorting_tests {
         assert!(again[0].contains(&issue), "{again:?}");
         let kept = format!("kept 1 B002 {issue}");
         let released = ClaimRef {
-            place: place.clone(),
+            place,
             claim: id(4),
         };
         let both = send(&inventory, Some(&[&released])).expect("released");

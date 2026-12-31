@@ -81,6 +81,7 @@ mod checked_run_tests {
             held: false,
             vouchable: reading.may_be_vouched(),
             repeats: None,
+            left_to: None,
         }
     }
 

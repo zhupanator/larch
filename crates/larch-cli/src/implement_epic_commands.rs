@@ -2376,7 +2376,9 @@ fn next_steps(run: &Run) -> Verb {
         // Asking takes the repair on.
         return steps::next(run);
     }
-    red_main::before_steps(run, steps::next(run)?, &enter_for_epic)
+    let is_gitlab = binding::is_gitlab(&run.epic());
+    let enter = |project: &str| enter_for_epic(project, is_gitlab);
+    red_main::before_steps(run, steps::next(run)?, &enter)
 }
 
 #[allow(clippy::too_many_lines)] // One table, a line for each verb.

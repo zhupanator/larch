@@ -446,6 +446,8 @@ pub struct GitLabPipeline {
     pub duration: Option<u64>,
     #[serde(default)]
     pub web_url: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
     /// What started the pipeline, such as `push` or `merge_request_event`.
     #[serde(default)]
     pub source: Option<String>,

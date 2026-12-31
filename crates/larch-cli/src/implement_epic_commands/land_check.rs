@@ -10,6 +10,7 @@
 use super::{
     Run,
     binding::Pace,
+    evidence_gate::{self, When},
     landing::{self, patient, settle_change, settled_mergeability},
     reviewing, round_inputs,
 };
@@ -256,6 +257,7 @@ pub(super) async fn standing_ci(
 struct Checker<'a> {
     forge: &'a dyn RunForge,
     pace: &'a Pace,
+    run: &'a Run,
     step: &'a Step,
     repo: RepoSettings,
     order: Vec<MergeMethod>,
@@ -277,7 +279,7 @@ impl<'a> Checker<'a> {
     async fn new(
         forge: &'a dyn RunForge,
         pace: &'a Pace,
-        run: &Run,
+        run: &'a Run,
         step: &'a Step,
     ) -> Result<Self, String> {
         let table = run.table()?;
@@ -299,6 +301,7 @@ impl<'a> Checker<'a> {
         Ok(Self {
             forge,
             pace,
+            run,
             step,
             repo,
             order,
@@ -401,7 +404,8 @@ impl<'a> Checker<'a> {
     /// does ([`patient`]). A check with no landing's wait before it watches a
     /// GitHub head with no check itself, as long as that wait would to find no
     /// CI, and keeps in `absence` what showed it; checks that should come are
-    /// missing at once. A head or target that moves meanwhile ends the check.
+    /// missing at once. A head or target that moves meanwhile ends the check. So does
+    /// a check that was left to CI and isn't green there.
     async fn ci_line(
         &self,
         (pr, head): (&str, &str),
@@ -474,7 +478,7 @@ impl<'a> Checker<'a> {
         };
         let at = (pr, head, url);
         let shown = absence.as_ref();
-        gate_line(
+        let line = gate_line(
             self.forge,
             &self.repo,
             at,
@@ -483,7 +487,13 @@ impl<'a> Checker<'a> {
             shown,
             privileged,
         )
-        .await
+        .await?;
+        if line.is_some() || !reviewing::by_evidence(self.run, self.step)? {
+            return Ok(line);
+        }
+        let left = evidence_gate::left_lost(self.forge, self.run, self.step, When::Merges(pr));
+        let why = left.await.unwrap_or_else(Some);
+        Ok(why.map(|why| format!("blocked {why} {url}")))
     }
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,

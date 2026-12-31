@@ -95,6 +95,20 @@ Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, a
 
 `LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2: which model reviews, and what a call costs. Protocol 3, which is inactive, has two tables of its own, `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. `LARCH_IMPLEMENT_EPIC_CODEX_PLACES` and `LARCH_IMPLEMENT_EPIC_CLAUDE_PLACES` say how many reviewer calls of protocol 3 may run at once on Codex and on Claude Code over the whole run. Each is a whole number above 0, and 10 when it is not set. See [The places of protocol 3's reviewer calls](implement-epic.md#the-places-of-protocol-3s-reviewer-calls), [Reviewers](implement-epic.md#reviewers), [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) and [Prices](implement-epic.md#prices).
 
+## Long checks on a busy machine
+
+`LARCH_LONG_CHECKS` says how many long checks of `checks run --long` may run at once on this machine, over all epics, sessions and accounts that share a home directory. It is a whole number from 1 to 64, and 2 when it is not set. One that has no room waits for its turn. See [What a check counts for](implement-epic.md#what-a-check-counts-for).
+
+A repository decides itself when a check runs and whether CI may take it. Put lines such as these into its `AGENTS.md`, each command and each CI check in a code span of its own:
+
+```markdown
+Before each push run `make lint`.
+Push first. `make test` may run beside CI.
+On a busy machine `make test` may be left to the CI check `tests`.
+```
+
+The last line has the command and the CI check on one line. It counts once the default branch has it. A check left to CI lets nothing land until that CI check is green at the head that lands.
+
 ## Permission of `checks run`
 
 `/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`, and under protocol 3, which no epic can choose yet, `larch:epic-driver` too. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.

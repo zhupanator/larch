@@ -107,7 +107,7 @@ type Moves = [(String, String)];
 
 /// The record at `path` of `place`, as it was written: before one of `moves` it may
 /// name the epic as it was then.
-fn kept<T: Record<Id = Place>>(
+pub(super) fn kept<T: Record<Id = Place>>(
     path: &Path,
     place: &Place,
     moves: &Moves,

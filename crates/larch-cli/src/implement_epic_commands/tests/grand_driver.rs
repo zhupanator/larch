@@ -34,6 +34,7 @@ mod grand_driver_tests {
             phases::{Phase, Position},
             relocation::{RELOCATIONS, Relocation},
             requests::{Channel, How},
+            table::FoundRow,
             watch::Deadline,
         },
         review_engine::{
@@ -114,6 +115,7 @@ mod grand_driver_tests {
         let args = GrandTurnArgs {
             run: host.run.dir.clone(),
             step: step.to_owned(),
+            attempt: 1,
             answer: answer.map(|(name, _)| name.to_owned()),
             file: answer.map(|_| file),
         };
@@ -253,6 +255,10 @@ mod grand_driver_tests {
             made.driver[0].observed.clone()
         };
         assert_eq!(observed(), ["claude-later"]);
+        let rows = Path::new(&later.run).join("priced-rows.tsv");
+        let whole = fs::read_to_string(&rows).expect("rows");
+        fs::write(&rows, format!("{whole}cut\n")).expect("damaged");
+        assert!(handed_back(&host.run, place).is_err());
         fs::remove_dir_all(&later.run).expect("gone");
         assert_eq!(observed(), ["claude-later"]);
 
@@ -389,35 +395,48 @@ mod grand_driver_tests {
         assert_eq!(reviews(&host), ["done"]);
     }
 
-    /// One round with a finding, until the driver has said what repairs it.
-    fn until_grouped(host: &Host, map: &str) {
+    const GROUP: &str = "## 1 in a/app\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: C1-R1-F1\nchanges: src/a.rs\n";
+
+    /// What the round asks next, with the text of its request.
+    fn asks(host: &Host) -> (String, String) {
+        let done = review_of(host, &[], true).0.expect("a round").lines;
+        assert!(done[0].starts_with("asked "), "{done:?}");
+        shown(host)
+    }
+
+    fn shown(host: &Host) -> (String, String) {
+        let lines = told(host, None);
+        let line = lines.iter().find_map(|line| line.strip_prefix("ask "));
+        let (name, file) = line.expect("asked").split_once(' ').expect("a file");
+        let request = fs::read_to_string(file).expect("request");
+        (name.to_owned(), request)
+    }
+
+    /// One round with a finding, until the driver is asked what repairs it.
+    fn until_asked(host: &Host, map: &str) {
         assert_eq!(host.next(), "wait -");
         reviews(host);
         host.end_job(FIRST, 0);
         assert_eq!(host.next(), "start @cycle-1.1");
         assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
         told(host, Some(("round-1/map", map)));
-        let asks = || {
-            let done = review_of(host, &[], true).0.expect("a round").lines;
-            assert!(done[0].starts_with("asked "), "{done:?}");
-            let lines = told(host, None);
-            let line = lines.iter().find_map(|line| line.strip_prefix("ask "));
-            let (name, file) = line.expect("asked").split_once(' ').expect("a file");
-            let request = fs::read_to_string(file).expect("request");
-            (name.to_owned(), request)
-        };
-        let choice = "## C1-R1-B001. as 2\n".to_owned();
-        let group = "## 1 in a/app\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: C1-R1-F1\nchanges: src/a.rs\n";
         for (question, answer) in [
             ("round-1/positions-1", wants("driver")),
             ("round-1/positions-2", wants("driver")),
-            ("round-1/choice", choice),
-            ("round-1/repairs", group.to_owned()),
+            ("round-1/choice", "## C1-R1-B001. as 2\n".to_owned()),
         ] {
-            let (name, request) = asks();
+            let (name, request) = asks(host);
             assert_eq!(name, question);
             told(host, Some((&name, &positions(&request, &answer))));
         }
+    }
+
+    /// The same, and the driver has said it.
+    fn until_grouped(host: &Host, map: &str) {
+        until_asked(host, map);
+        let (name, request) = asks(host);
+        assert_eq!(name, "round-1/repairs");
+        told(host, Some((&name, &positions(&request, GROUP))));
     }
 
     /// Acceptance 1: a defect goes through the driver's judgments alone to the step
@@ -448,6 +467,61 @@ mod grand_driver_tests {
         assert!(done.lines.contains(&"done".to_owned()), "{:?}", done.lines);
         assert_eq!(host.run.table().expect("table").steps.len(), 2);
         assert!(handed_back(&host.run, place).expect("read").is_some());
+
+        // Nor when the groups are gone and the issue has the epic's older name.
+        host.run.save_table(&old).expect("table");
+        let all = folder(&host.run);
+        fs::remove_dir_all(all.join("repairs")).expect("gone");
+        renamed_from(&all, "old/app");
+        let issues = || {
+            let state = host.looped.world.forge.state();
+            state.issues.len()
+        };
+        let before = issues();
+        for issue in host.looped.world.forge.state().issues.values_mut() {
+            issue.body = issue.body.replace("in a/app#1 -->", "in old/app#1 -->");
+        }
+        review_of(&host, &[], true).0.expect("a round");
+        assert_eq!(host.run.table().expect("table").steps.len(), 2);
+        assert_eq!(issues(), before);
+    }
+
+    /// The record that `from` is `a/app` now, for the loop of the review in `all`.
+    fn renamed_from(all: &Path, from: &str) {
+        let one = Relocation {
+            dir: "x".to_owned(),
+            from: from.to_owned(),
+            to: "a/app".to_owned(),
+            id: 7,
+            done: true,
+        };
+        let shared = all.parent().expect("the loop");
+        fs::write(shared.join(RELOCATIONS), one.line()).expect("record");
+    }
+
+    /// A question whose ground has changed is asked anew, and its new answer counts.
+    #[test]
+    fn a_changed_question_is_asked_anew() {
+        let (host, snapshot, id) = reviewed();
+        until_asked(&host, &judged(&snapshot, &id, Status::Satisfied));
+        let request = asks(&host).1;
+        let rows = [FoundRow {
+            issue: "a/app#90".to_owned(),
+            found_in: "-".to_owned(),
+            against: None,
+            filed: None,
+            child_limit: true,
+        }];
+        host.run.save_found(&rows).expect("rows");
+        let old = positions(&request, GROUP);
+        let why = turn(&host, Some(("round-1/repairs", &old))).expect_err("old");
+        assert!(why.contains("has changed since"), "{why}");
+        // The same turn goes on.
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.how(KEY), [None]);
+        let fresh = shown(&host).1;
+        assert_ne!(fresh, request);
+        told(&host, Some(("round-1/repairs", &positions(&fresh, GROUP))));
     }
 
     /// The groups of a run that broke off before they were filed are filed by the
@@ -458,6 +532,11 @@ mod grand_driver_tests {
         until_grouped(&host, &judged(&snapshot, &id, Status::Satisfied));
         assert_eq!(host.run.table().expect("table").steps.len(), 1);
         let table = host.run.table().expect("table");
+        // A session that ends files nothing more.
+        host.run.write("draining", "5\n").expect("draining");
+        let held = review_of(&host, &[], true).0.expect("held").lines;
+        assert_eq!(held, ["held the session winds down"]);
+        assert_eq!(host.run.table().expect("table").steps.len(), 1);
         assert!(host.looped.end()[0].contains("\tbroken\t"));
         host.run = Host::session(&host.looped, 2, None);
         host.run.save_table(&table).expect("table");
@@ -493,6 +572,15 @@ mod grand_driver_tests {
         assert!(early.contains("nothing is asked"), "{early}");
         assert_eq!(host.next(), "start @cycle-1.1");
         assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
+        let another = GrandTurnArgs {
+            run: host.run.dir.clone(),
+            step: KEY.to_owned(),
+            attempt: 2,
+            answer: None,
+            file: None,
+        };
+        let refused = turn_at(&another, &Pace::fake(Host::now()), &host.settings);
+        assert!(refused.is_err());
         assert!(has(&told(&host, Some(("extra/one", "yes"))), "wait"));
         moved(&host, Phase::Repairs, 2);
         ask(&host, 2, "one");
@@ -535,15 +623,7 @@ mod grand_driver_tests {
             );
             fs::rename(&tree, tree.with_file_name(name)).expect("renamed");
         }
-        let one = Relocation {
-            dir: "x".to_owned(),
-            from: "old/app".to_owned(),
-            to: "a/app".to_owned(),
-            id: 7,
-            done: true,
-        };
-        let shared = all.parent().expect("the loop");
-        fs::write(shared.join(RELOCATIONS), one.line()).expect("record");
+        renamed_from(&all, "old/app");
 
         assert_eq!(host.next(), "wait -");
         assert_eq!(reviews(&host), ["asked map"]);

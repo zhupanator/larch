@@ -780,6 +780,9 @@ pub struct GrandTurnArgs {
     /// Whose driver answers, `@cycle-<n>`.
     #[arg(long)]
     step: String,
+    /// Which of the cycle's drivers answers, from 1.
+    #[arg(long)]
+    attempt: u32,
     /// The question's name, as its `ask` line has it.
     #[arg(long, requires = "file")]
     answer: Option<String>,

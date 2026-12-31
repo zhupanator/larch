@@ -4,29 +4,32 @@
 //! Which step repairs a finding stands in the step's note, which is part of the
 //! epic's state. So everything here can be done again after a stop: a finding
 //! that a step names is done, and each write outside is looked for before it is
-//! made. The driver's groups are kept on this machine before the first filing.
+//! made. The driver's groups are kept before the first filing, in a folder that the
+//! loop's sessions on this machine share.
 //! On another machine what no step names yet is grouped anew.
 
 use super::{
     FoundArgs, Repairs, Run,
     checkpoint::marked_by_run,
+    epic_driver,
+    epic_snapshot::{folder, kept},
     finding::file_found,
     recording::StateLock,
+    relocating,
     room::{self, unfiled},
     splitting::outsider,
     write_atomic,
 };
-use crate::{
-    review_engine_commands::driving::{load, save},
-    run_and_debug_commands::review::held_in_turn,
-};
+use crate::{review_engine_commands::driving::save, run_and_debug_commands::review::held_in_turn};
 use larch_core::{
     implement_epic::{
+        epic_snapshot::renamed,
         forge::{Failure, FailureKind, Issue, Parent, RunForge},
         found::{AGAINST_NONE, FoundKind, NewStep, check_new_step, new_step, step_name},
         grand_review::{Finding, Findings, Reference},
         ops::add_step,
         protocol,
+        relocation::rename_project,
         repair_children::{
             Beside, Left, Repaired, Waits, kept_alone, left, marked, marker as repair_marker,
             markers, noted, repaired_by, unmerged, waited,
@@ -111,12 +114,30 @@ pub async fn answered(
     save(&work.dir, GROUPS, &grouping)
 }
 
+/// The request that [`Next::Group`] names, made anew. `None` when nothing is left to
+/// group.
+///
+/// # Errors
+/// What the forge refuses.
+pub async fn asked_anew(
+    forge: &dyn RunForge,
+    run: &Run,
+    reviewed: &Reviewed<'_>,
+) -> Result<Option<PathBuf>, String> {
+    let mut work = Work::open(forge, run, reviewed)?;
+    let _held = held_in_turn(&work.dir)?;
+    work.moved = work.moved_out().await?;
+    work.request().await
+}
+
 struct Work<'a> {
     forge: &'a dyn RunForge,
     run: &'a Run,
     reviewed: &'a Reviewed<'a>,
     dir: PathBuf,
     lines: Vec<String>,
+    /// The changes of name of the epic's projects: an older text has the old ones.
+    moves: Vec<(String, String)>,
     /// The findings of children that the operator moved out of the epic.
     moved: BTreeSet<Reference>,
 }
@@ -154,7 +175,7 @@ impl<'a> Work<'a> {
         if place.subject != run.epic() {
             return Err(format!("the findings are of {place}"));
         }
-        let dir = run.path("repairs").join(name);
+        let dir = folder(run).join("repairs").join(name);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Self {
             forge,
@@ -162,6 +183,7 @@ impl<'a> Work<'a> {
             reviewed,
             dir,
             lines: Vec::new(),
+            moves: relocating::moves(run)?,
             moved: BTreeSet::new(),
         })
     }
@@ -196,7 +218,7 @@ impl<'a> Work<'a> {
         for row in self.run.moved()? {
             if let Some(project) = project_of(&row.issue) {
                 let text = self.whole(&row.issue).await?.body;
-                all.extend(marked(&text, &self.run.epic(), project));
+                all.extend(marked(&self.now(&text), &self.run.epic(), project));
             }
         }
         Ok(all)
@@ -204,9 +226,13 @@ impl<'a> Work<'a> {
 
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
         self.moved = self.moved_out().await?;
-        let grouping = load::<Grouping>(&self.dir, GROUPS, self.reviewed.place)?;
+        let grouping = kept::<Grouping>(&self.dir.join(GROUPS), self.reviewed.place, &self.moves)?;
         let done = match &grouping {
-            Some(grouping) => self.file(grouping).await?,
+            Some(it) => {
+                let filed = self.file(&renamed(it, &self.moves)?).await?;
+                // An earlier session may have filed groups before these.
+                filed && (!self.is_ungrouped()? || self.recover().await?)
+            }
             None => self.recover().await?,
         };
         let next = if done {
@@ -216,6 +242,25 @@ impl<'a> Work<'a> {
             Next::Wait
         };
         Ok((next, std::mem::take(&mut self.lines)))
+    }
+
+    fn is_ungrouped(&self) -> Result<bool, String> {
+        let left = self.left(&self.run.table()?);
+        Ok(left.iter().any(|it| matches!(it, Left::Group(..))))
+    }
+
+    /// The marked `body` of an issue, by the names that the projects have now.
+    fn now(&self, body: &str) -> String {
+        let moves = self.moves.iter();
+        moves.fold(body.to_owned(), |text, (from, to)| {
+            rename_project(&text, from, to)
+        })
+    }
+
+    /// # Errors
+    /// The session is over: the next one goes on.
+    fn may_file(&self) -> Result<(), String> {
+        epic_driver::stops(self.run).map_or(Ok(()), Err)
     }
 
     fn left(&self, table: &StateTable) -> Vec<Left<'a>> {
@@ -284,13 +329,17 @@ impl<'a> Work<'a> {
                 Left::Group(..) | Left::Again(..) => {}
             }
         }
+        Ok(self.request().await?.map_or(Next::Filed, Next::Group))
+    }
+
+    async fn request(&self) -> Result<Option<PathBuf>, String> {
         let Some(request) = self.ungrouped(requested).await?? else {
-            return Ok(Next::Filed);
+            return Ok(None);
         };
         // An answer names the request it is to, so an older one is refused.
         let file = self.dir.join(REQUEST);
         write_atomic(&file, &request.text)?;
-        Ok(Next::Group(file))
+        Ok(Some(file))
     }
 
     /// See that the owner of each private finding of the round has its text.
@@ -526,7 +575,7 @@ impl<'a> Work<'a> {
         let marker = repaired.marker();
         let all = self.made(&repaired.group.project).await?;
         for issue in all {
-            if issue.body.lines().any(|line| line == marker)
+            if self.now(&issue.body).lines().any(|line| line == marker)
                 && let Usable::Yes(read) =
                     (self.usable(&repaired.group.project, &issue.reference)).await?
             {
@@ -606,6 +655,7 @@ impl<'a> Work<'a> {
         new: &NewStep,
         beside: &Beside,
     ) -> Result<String, String> {
+        self.may_file()?;
         let group = repaired.group;
         let (title, body) = match &there {
             Some(there) => {
@@ -684,6 +734,7 @@ impl<'a> Work<'a> {
         new: &NewStep,
         limits: bool,
     ) -> Result<bool, String> {
+        self.may_file()?;
         let lock = StateLock::take(self.run, "repairs")?;
         let mut table = self.run.table()?;
         let Some((issue, state)) =
@@ -700,7 +751,7 @@ impl<'a> Work<'a> {
             }
         }
         let marker = repaired.marker();
-        let there = read.body.lines().any(|line| line == marker);
+        let there = self.now(&read.body).lines().any(|line| line == marker);
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))
@@ -826,7 +877,7 @@ impl<'a> Work<'a> {
                 continue;
             };
             let text = self.issue(issue).await?.body;
-            for names in markers(&text, &epic, &first.project) {
+            for names in markers(&self.now(&text), &epic, &first.project) {
                 if names.iter().any(|it| unheld.contains(it)) && names.iter().all(known) {
                     added.push((step.name.clone(), issue.clone(), Waits::read(&text), names));
                 }
@@ -836,7 +887,7 @@ impl<'a> Work<'a> {
         let projects: BTreeSet<String> = unheld.iter().map(|it| it.project.clone()).collect();
         for project in projects {
             for issue in self.made(&project).await? {
-                let findings = marked(&issue.body, &epic, &project);
+                let findings = marked(&self.now(&issue.body), &epic, &project);
                 if table.sharing(&issue.reference).is_empty()
                     && findings.iter().any(|it| unheld.contains(it))
                     && let Usable::Yes(read) = self.usable(&project, &issue.reference).await?
@@ -871,7 +922,7 @@ impl<'a> Work<'a> {
                 note: noted("", &findings),
                 ..self.waiting(&issue.reference, &Waits::read(&issue.body), &table)?
             };
-            let marker = markers(&issue.body, &epic, &findings[0].project);
+            let marker = markers(&self.now(&issue.body), &epic, &findings[0].project);
             let there = There {
                 issue: issue.reference.clone(),
                 marker: marker
@@ -937,7 +988,7 @@ impl<'a> Work<'a> {
                     && let Usable::Yes(_) = self.usable(project, reference).await?
                 {
                     let issue = self.whole(reference).await?;
-                    let findings = marked(&issue.body, &epic, project);
+                    let findings = marked(&self.now(&issue.body), &epic, project);
                     if !findings.is_empty() {
                         orphans.push((Box::new(issue), findings));
                     }

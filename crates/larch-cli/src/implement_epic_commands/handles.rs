@@ -558,6 +558,9 @@ fn stands_for(
         if let Some(step) = step.filter(|_| has("step")) {
             stands.push(("--step", step.into()));
         }
+        if let Holder::Driver(number) = record.holder {
+            stands.push(("--attempt", number.to_string().into()));
+        }
     } else {
         return Err(format!("{verb} takes no {FLAG}"));
     }

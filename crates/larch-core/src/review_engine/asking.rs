@@ -393,17 +393,9 @@ impl Table<'_> {
             regrouped,
             view,
             repairs: Vec::new(),
-            evidence: (fields.all("evidence"))
-                .filter_map(|text| {
-                    let read = piece(text);
-                    if read.is_none() {
-                        faults.push(no_piece(&what, "evidence"));
-                    }
-                    read
-                })
-                .collect(),
+            evidence: fields.pieces("evidence", &what, faults),
             refutations,
-            against: evidence("against", faults),
+            against: fields.pieces("against", &what, faults),
             changed: evidence("changed by", faults),
             same,
         };
@@ -751,6 +743,18 @@ impl Fields {
         last.push('\n');
         last.push_str(line.strip_prefix("  ").unwrap_or(line));
         blank || !plain || line.starts_with("  ")
+    }
+
+    /// The evidence of every line with `label`.
+    fn pieces(&self, label: &str, what: &str, faults: &mut Vec<String>) -> Vec<Evidence> {
+        let read = |text| {
+            let read = piece(text);
+            if read.is_none() {
+                faults.push(no_piece(what, label));
+            }
+            read
+        };
+        self.all(label).filter_map(read).collect()
     }
 
     /// Each `refuted:` line with the `judgment:` line that follows it.

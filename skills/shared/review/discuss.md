@@ -33,7 +33,7 @@ These items are still disputed. Below each stand all positions of the first exch
 
 - Take over a condition unchanged with `condition: as <role>`, or word one yourself. Where one role has several below an item, write `condition: as <role> on <item>`.
 - When you change your mind, name the evidence that changed it.
-- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. A run is no answer. Unanswered, it stands.
+- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. Give one `against` line for each piece of their evidence. A run is no answer. What stays unanswered stands.
 - When you dismiss a failure or lower a severity that another holds, give your `refuted` evidence again, or better evidence. A new test or a contract's text can still decide. A new reading of the code can't, since nobody can answer it any more.
 - An item that was split or joined is a new one. What you said of the item before doesn't speak for it, so refute it again where you see no defect: one `refuted` line with its judgment for all its failures, or one for each. On a joined item each of them has to hold. Give `changed by` where you wanted more for any of them.
 

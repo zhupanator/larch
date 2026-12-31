@@ -507,13 +507,47 @@ mod review_engine_discussion_tests {
             assert_eq!(apart.refuted_by.is_empty(), end.is_some());
             let tests = |it: &Evidence| it.kind == EvidenceKind::Test;
             assert_eq!(settled.evidence.iter().any(tests), end.is_none());
-            let answers = apart.views.iter().filter(|it| it.against.is_some());
+            let answers = apart.views.iter().filter(|it| !it.against.is_empty());
             assert_eq!(answers.count(), usize::from(!answer.is_empty()));
             // What was answered stays on record, also when it isn't repeated.
             let refuted = apart.views.iter().flat_map(|it| &it.refutations);
             let shown = refuted.filter(|it| tests(&it.evidence)).count();
             assert_eq!(shown, usize::from([one, two].contains(&&first)));
         }
+        // Each piece of evidence takes an answer of its own.
+        let two = format!(
+            "{first}{}\n",
+            TEST.replace("test tests/a.rs::cut", "contract docs/a.md:7")
+        );
+        let other = "against: code src/b.rs:4: the text is of another format\n";
+        let both = format!("{against}{other}");
+        for (answer, end) in [(against, None), (both.as_str(), Some(Blocking))] {
+            let mut talk = Talk::kept(1);
+            let holds = repair(ONE, "blocking", "refuse it");
+            talk.say("owner", 1, &two);
+            talk.say(ASTRA, 1, &holds);
+            talk.say("owner", 2, &two);
+            talk.say(ASTRA, 2, &format!("{holds}{answer}"));
+            assert_eq!(severity(&outcome(&talk)), end, "{answer}");
+        }
+        // Evidence of a defect's age says nothing of its grade, however its
+        // judgment is worded.
+        let mut talk = Talk::kept(1);
+        let older = |judgment: &str| {
+            format!(
+                "{}refuted: test tests/a.rs::old: it came with this change\njudgment: {judgment}\n",
+                simple(ONE, "older blocking")
+            )
+        };
+        for (exchange, judgment) in [(1, "it fails on the base"), (2, "the base has it too")] {
+            talk.say("owner", exchange, &older(judgment));
+            talk.say(ASTRA, exchange, &repair(ONE, "critical", "refuse it"));
+        }
+        let filed = Settled::File {
+            severity: Some(Critical),
+        };
+        assert_eq!(outcome(&talk), filed);
+
         let mut talk = Talk::kept(1);
         talk.say("owner", 1, &first);
         let holds = repair(ONE, "blocking", "refuse it");
@@ -626,6 +660,8 @@ mod review_engine_discussion_tests {
             (refuted(ONE) + &more(7), None),
             (refuted(ONE) + &more(8), Some(Blocking)),
             (code(ONE, 7), Some(Blocking)),
+            // A new test for one failure leaves the other's shown code alone.
+            (code(ONE, 7) + &TEST.replace("cut:", "new:") + "\n", None),
         ] {
             let mut talk = Talk::kept(2);
             talk.say("owner", 1, &joined);

@@ -156,8 +156,8 @@ pub struct Stand {
     pub evidence: Vec<Evidence>,
     /// What it refuted in either exchange, with its judgment.
     pub refutations: Vec<Refutation>,
-    /// What it holds against the other's refutation.
-    pub against: Option<Evidence>,
+    /// What it holds against the other's refutations.
+    pub against: Vec<Evidence>,
     /// What changed its mind.
     pub changed: Option<Evidence>,
     /// Whether it takes each claim beside the item for the same defect.

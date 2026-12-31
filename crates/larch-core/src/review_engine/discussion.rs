@@ -368,7 +368,7 @@ impl<'a> Table<'a> {
                     return Err(format!("{role} may not split or join {}", one.item));
                 }
             }
-            if one.changed.is_some() || one.against.is_some() {
+            if one.changed.is_some() || !one.against.is_empty() {
                 return Err(format!("{}: nothing was discussed yet", one.item));
             }
             self.admit_view(one, &of, None)?;
@@ -862,11 +862,11 @@ impl<'a> Table<'a> {
             if levels.is_empty() {
                 return Some(level);
             }
-            let answered =
-                (sides.iter()).any(|(own, side)| *own >= level && side.position.against.is_some());
+            let holders = sides.iter().filter(|(own, _)| *own >= level);
+            let answers = distinct_places(holders.flat_map(|(_, side)| &side.position.against));
             let mut lower = sides.iter().filter(|(own, _)| *own < level);
             let refuting = lower.find_map(|(_, side)| {
-                Some((side.role, self.refuting(joint, side, answered, &spent)?))
+                Some((side.role, self.refuting(joint, side, answers, &spent)?))
             });
             let Some((role, refutations)) = refuting else {
                 let stands = "the graver view stands, since no evidence refutes it".to_owned();
@@ -895,7 +895,8 @@ impl<'a> Table<'a> {
     }
 
     /// The refutations of `side` that decide against a graver view, none of them
-    /// `spent`. `answered` is whether a holder of that view answered them.
+    /// `spent`. Holders of that view gave `answers` to those they were shown,
+    /// each to one, so more than that leave one unanswered.
     ///
     /// Any one decides, but on a joined item, which holds several failures, all
     /// that were given together have to. What `side` said of an item before the
@@ -905,46 +906,53 @@ impl<'a> Table<'a> {
         &self,
         joint: &Joint<'_>,
         side: &Side<'a>,
-        answered: bool,
+        answers: usize,
         spent: &[&'a Refutation],
     ) -> Option<Vec<&'a Refutation>> {
         let firsts: Vec<&Position> = (self.firsts(side.role, joint).iter())
             .map(|(_, it)| *it)
             .collect();
-        let had = |it: &Position, one: &Refutation| {
-            let same = |own: &Refutation| {
-                own.evidence.kind == one.evidence.kind
-                    && own.evidence.reference == one.evidence.reference
-            };
-            it.refutations.iter().any(same)
-        };
+        // However its judgment is worded.
+        let same =
+            |one: &Refutation, other: &Refutation| place(&one.evidence) == place(&other.evidence);
+        let had = |it: &Position, one: &Refutation| it.refutations.iter().any(|own| same(own, one));
+        let shown = |one: &Refutation| firsts.iter().any(|it| had(it, one));
         let own = joint.regrouped.is_none() || *side.role == self.discussion.lead;
         let before = (firsts.iter().filter(|_| own))
             .filter(|it| Asks::of(&it.view) == side.asks)
             .map(|it| &it.refutations);
+        let all: Vec<&'a Vec<Refutation>> = std::iter::once(&side.position.refutations)
+            .chain(before)
+            .collect();
+        let joined = joint.of.len() > 1;
+        let to_answer = all.iter().copied().flatten().filter(|one| shown(one));
+        let to_answer = distinct_places(to_answer.map(|one| &one.evidence));
+        let answered = answers > 0 && (joined || answers >= to_answer);
         let decides = |given: &'a Vec<Refutation>| {
-            // Whether they speak for each item that this one was made of.
-            let of_all = (firsts.iter()).all(|it| given.iter().any(|one| had(it, one)));
-            let counts = |one: &&Refutation| {
-                let decisive = matches!(
+            let decisive = |one: &Refutation| {
+                matches!(
                     one.evidence.kind,
                     EvidenceKind::Test | EvidenceKind::Contract
-                );
-                let shown = firsts.iter().any(|it| had(it, one));
-                !spent.contains(one)
-                    && if shown {
-                        !answered && (of_all || decisive)
+                )
+            };
+            // Whether they speak for each item that this one was made of, by
+            // what was said of it or by something new that decides.
+            let new = given.iter().filter(|one| !shown(one) && decisive(one));
+            let left = (firsts.iter()).filter(|it| !given.iter().any(|one| had(it, one)));
+            let of_all = left.count() <= new.count();
+            let counts = |one: &&Refutation| {
+                !spent.iter().any(|it| same(it, one))
+                    && if shown(one) {
+                        !answered && (of_all || decisive(one))
                     } else {
-                        decisive
+                        decisive(one)
                     }
             };
             let counting: Vec<&Refutation> = given.iter().filter(counts).collect();
-            let enough = joint.of.len() == 1 || counting.len() == given.len();
+            let enough = !joined || counting.len() == given.len();
             (enough && !counting.is_empty()).then_some(counting)
         };
-        std::iter::once(&side.position.refutations)
-            .chain(before)
-            .find_map(decides)
+        all.into_iter().find_map(decides)
     }
 
     /// The condition that a repair has to meet: the one they agree on, or a text
@@ -1065,6 +1073,21 @@ fn evidence_of(backing: &[&Side<'_>], refuted_by: &[&Refutation]) -> Vec<Evidenc
         }
     }
     all
+}
+
+/// What makes two pieces of evidence the same, whatever is said of them.
+const fn place(evidence: &Evidence) -> (EvidenceKind, &String) {
+    (evidence.kind, &evidence.reference)
+}
+
+fn distinct_places<'e>(all: impl Iterator<Item = &'e Evidence>) -> usize {
+    let mut places = Vec::new();
+    for one in all.map(place) {
+        if !places.contains(&one) {
+            places.push(one);
+        }
+    }
+    places.len()
 }
 
 /// The unchanged condition that `position` words or refers to.

@@ -275,7 +275,7 @@ elsewhere: every caller of `read`: none other took a short read
                     shows: "it drops the tail".to_owned(),
                 }],
                 refutations: Vec::new(),
-                against: None,
+                against: Vec::new(),
                 changed: None,
                 same: Vec::new(),
             }],

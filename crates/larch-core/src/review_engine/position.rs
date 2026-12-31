@@ -80,8 +80,9 @@ pub struct Position {
     /// What refutes the claimed failure, or a higher severity (contract 10):
     /// several where one item holds several failures.
     pub refutations: Vec<Refutation>,
-    /// In exchange 2, what the other's refutation leaves open.
-    pub against: Option<Evidence>,
+    /// In exchange 2, what the other's refutations leave open: one for each that
+    /// it answers.
+    pub against: Vec<Evidence>,
     /// In exchange 2, the evidence that changed this negotiator's mind.
     pub changed: Option<Evidence>,
     /// Whether each claim that is to be filed, and was marked as perhaps the
@@ -243,12 +244,12 @@ impl Position {
                 ));
             }
         }
-        if (self.against.as_ref()).is_some_and(|it| it.kind == EvidenceKind::Run) {
+        if self.against.iter().any(|it| it.kind == EvidenceKind::Run) {
             return Err(format!(
                 "{what}: a run answers no refutation; `against` takes a test, a contract's text or code"
             ));
         }
-        for one in [&self.against, &self.changed].into_iter().flatten() {
+        for one in self.against.iter().chain(&self.changed) {
             check_evidence(&what, std::slice::from_ref(one), true)?;
         }
         check_evidence(&what, &self.evidence, self.refutations.is_empty())

@@ -2,6 +2,7 @@
 audit_epic_run_commands::panel::snapshot::tests::snapshot_tests::the_repository_the_callers_environment_names_is_never_read	-	self	1	runs itself again in a process with an environment of its own
 bgjob_commands::tests::a_failed_startup_can_clean_up_its_worker_only_once	-	sleep	1	another live process, which larch must know or stop
 checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read_keeps_the_status_of_the_check	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::turn::turn_tests::this_system_is_read	-	sh	1	asks the system how busy it is
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none

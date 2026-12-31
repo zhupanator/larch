@@ -381,9 +381,9 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `SKILL_BUGS_REPO` | unset (log only) | where the skill's own bugs are filed |
 | `PROTOCOL` | 2 | kept so a script that sets it keeps working: `2`, unset or blank changes nothing; any other value is refused, also the `1` of [larch 58](#9-epics-run-by-larch-58); read only by `loop-start` |
 | `LOOP_PID` | unset (larch finds it) | the loop's process, a process id; read by `loop-start` and `loop-end` under protocol 2 |
-| `PRICES` | unset (the shipped file) | protocol 2: a prices file read in place of `skills/implement-epic/prices.tsv`; a file that can't be read is named |
+| `PRICES` | unset (the shipped file) | protocol 2 alone: a prices file read in place of `skills/implement-epic/prices.tsv`; a file that can't be read is named |
 | `ROUND_LOCK_SECONDS` | 60 | protocol 2: how long a round command waits for a step's round lock; `0` tries once, fractions allowed |
-| `REVIEWERS` | unset (the shipped file) | a pins file read in place of `skills/implement-epic/reviewers.tsv`; a file that doesn't exist is refused |
+| `REVIEWERS` | unset (the shipped file) | protocol 2 alone: a pins file read in place of `skills/implement-epic/reviewers.tsv`; a file that doesn't exist is refused |
 | `PROBE_SECONDS` | 30 | each reviewer probe command's limit, in seconds; a fraction such as `0.5` is allowed |
 | `CLI_SECONDS` | 900 | each reviewer call's limit, in seconds; a fraction such as `0.5` is allowed |
 | `GRACE_SECONDS` | 2 | seconds between a timed-out probe's or reviewer call's TERM and its KILL; a fraction is allowed |
@@ -559,7 +559,7 @@ A run goes on with the executable and the instructions it started with, or stops
 
 ### Prices
 
-Prices come from `skills/implement-epic/prices.tsv`, a dated data file (larch carries the shipped copy), or from the file `LARCH_IMPLEMENT_EPIC_PRICES` names. Each command reads the file once, so a file changed between two checkpoints is taken at the next one.
+Prices come from `skills/implement-epic/prices.tsv`, a dated data file (larch carries the shipped copy), or from the file `LARCH_IMPLEMENT_EPIC_PRICES` names. Each command reads the file once, so a file changed between two checkpoints is taken at the next one. Protocol 3, which is inactive, has a file of the same form of its own, `skills/implement-epic/panel-prices.tsv`, and no setting replaces it.
 
 - **The file.** Lines starting with `#` are comments, and blank lines are skipped. The first other line is the header, exactly these nine tab-separated column names: `model`, `mode`, `input`, `output`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `over`, `factor`. Prices are dollars per million tokens, with at most 6 decimal places. `mode` is `metered` or `subscription`. `over` is a context size in tokens (a whole number of at least 1), and `factor` is the multiplier (a decimal above 0) for a request sent with more than `over` tokens of context. Both are `-` for a model with one price.
 - **The read date.** The first comment line holding `read YYYY-MM-DD` dates the prices. A file with none is refused. `larch implement-epic price --date` prints that date alone and reads no transcript. Each checkpoint writes `prices read <YYYY-MM-DD>` into the session's costs comment after its `context` line.
@@ -1805,7 +1805,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 
 ### Reviewers
 
-The review panel is pinned in `skills/implement-epic/reviewers.tsv`, a data file the skill ships (#9176), or in the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names. A run that spans many sessions and releases then reviews its first step and its last with the same models, and a model change is one visible line.
+Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a data file the skill ships (#9176), or in the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names. A run that spans many sessions and releases then reviews its first step and its last with the same models, and a model change is one visible line.
 
 - **The file.** Lines starting with `#` are comments, and blank lines are skipped; the leading comment says when the pins were read and why each was chosen. The first other line is the header, exactly `role`, `cli`, `model`, `effort`, tab-separated. Each row pins one role (`review`, `discuss`, `check`, and `sort`, the judge's: Opus, and Sonnet as its substitute) of one CLI (`codex`, `sonnet`, `opus`, `fable`) to a model and the reasoning effort passed to the CLI, or `-` for a model that takes none. The Claude reviewers' effort is given explicitly so that no caller's environment, such as `CLAUDE_EFFORT`, changes it.
 - **What is refused** (exit 1, every fault named with its line number, the faults separated by semicolons, nothing probed): a first non-comment line that is not the header, a row without exactly four non-empty fields, another role or CLI, a model ending in `-fast` (a dearer service mode of the same model, such as `composer-2.5-fast`), and a role and CLI given twice. Every reader of the pins uses the one parser in `crates/larch-core/src/implement_epic/panel_pins.rs`.
@@ -1820,6 +1820,34 @@ The review panel is pinned in `skills/implement-epic/reviewers.tsv`, a data file
 - **Billing.** Codex is `metered` when the call signs in by an API key: a live `OPENAI_API_KEY` that no managed account excludes, or a key stored in its home. Else it is `subscription` (a `codex login`). An earlier Cursor call is `subscription`. Sonnet, Opus and Fable are `metered`, priced at list prices like every other Claude request the run records. A call is priced by its model and this mode (see [Prices](#prices)).
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
+
+### Protocol 3's reviewers
+
+Inactive: protocol 3 can't be chosen yet, and protocol 2 reads neither of its two tables.
+
+Under protocol 3 a reviewer is a role with an id of its own, not a CLI (#9549). An id never changes its meaning, whatever model the role runs on. Two roles on the same model stay two reviewers, each with its own rights. The roles are in `crates/larch-core/src/review_engine/panel.rs`. What each runs on is in `skills/implement-epic/panel.tsv`, which the skill ships:
+
+| Reviewer | Looks for | May | Runs on |
+|---|---|---|---|
+| `child-generic` | everything | propose, negotiate, check | Astra, high |
+| `child-proposer` | everything | propose | Sonnet, high |
+| `child-generic-substitute` | as `child-generic`, while that one is out | propose, negotiate, check | Opus, medium |
+| `child-judge`, `child-judge-substitute` | - | sort | Opus, medium; Sonnet, high |
+| `epic-generic` | everything | propose, negotiate, check | Astra, high |
+| `epic-requirements`, `epic-data`, `epic-state`, `epic-security`, `epic-tests` | its specialty | propose | Sonnet, high |
+| `epic-peer` | - | negotiate, check | Opus, medium |
+| `epic-generic-substitute` | as `epic-generic`, while that one is out | propose, negotiate, check | Opus, medium |
+| `epic-judge`, `epic-judge-substitute` | - | sort | Opus, medium; Sonnet, high |
+
+- **The panels.** A child has two finders, the final review of the epic six. A judge decides which new claims are discussed. It belongs to no panel, and proposes, settles and checks nothing.
+- **Rules.** The generic reviewer of each level answers for all of the repository's rules. Its substitute takes that over with its other duties.
+- **Substitutes.** One keeps its own id and names the role it covers. A role without one leaves a gap on record when it is out.
+- **The file.** One tab-separated row for each role: `reviewer`, `specialty`, `rights`, `covers`, `cli`, `model`, `effort`. Comments and `-` are as in `reviewers.tsv`, and `cli` is the program: `claude`, `codex` or `cursor`. The first four columns repeat what larch fixes, so that a row can be read alone.
+- **What is refused**, naming the line: an unknown reviewer or CLI, a specialty, right or covered role other than the reviewer's own, a reviewer assigned twice, an empty field, and a `-fast` model. A role without a row is named. So a new assignment can't change a right.
+- **Probing.** `loop-start`, and `reviewers --run` for a run of protocol 3, probe each distinct CLI, model and effort once. The answer holds for every reviewer on it. `reviewers` prints `reviewer <id> ok <cli> <model> <effort>` or `reviewer <id> unavailable <why>` for each, then `billing <cli> <model> <effort> <subscription|metered>` for each one probed. `loop-start` prints a `panel` line for each reviewer that is out, by its id.
+- **A new loop** is refused when neither `child-generic` nor its substitute can be called, since nobody independent could then agree to a change. It goes on without any other reviewer.
+- **Prices** are in `skills/implement-epic/panel-prices.tsv` ([Prices](#prices)). An assignment without a price for its billing mode refuses the start, also while its reviewer is out.
+- **No setting replaces the tables.** A run uses those of the installation it keeps. `REVIEWERS` and `PRICES` are protocol 2's. A session recorded after its run directory is lost has the prices of the epic's protocol, by the epic's state and the session's loop. If the two differ, or the loop directory is there without its `protocol` file, nothing is recorded. The same holds if neither names a protocol and this larch runs more than one.
 
 ### The panel
 

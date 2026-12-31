@@ -31,6 +31,7 @@ mod merged_by_hand;
 mod migrated;
 #[cfg(test)]
 mod panel;
+mod panel_by_role;
 #[cfg(test)]
 mod plan_to_done;
 #[cfg(test)]

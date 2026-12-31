@@ -8,7 +8,7 @@
 use super::super::review_cli::review_cli_tests::programs::{Called, Programs as Answered, Reply};
 use crate::{external_agent::platform_name, implement_epic_commands::bindings};
 use larch_adapters::{
-    PanelProbeContext, TemporaryRoot, probe_panel,
+    PanelProbeContext, TemporaryRoot, probe_panel, probe_setups,
     runtime::{Cancellation, LarchRuntime},
     vendor_reviewers::CheckReviewersContext,
 };
@@ -18,6 +18,7 @@ use larch_core::{
         panel_pins::{Cli, PanelPins, ReviewerProbe},
         settings::probe_limits,
     },
+    review_engine::panel::{Setup, SetupProbe},
 };
 use serde_json::json;
 use std::{
@@ -196,6 +197,32 @@ impl FakePanel {
     /// pins, the run's probe settings, and every child on the fake `PATH`.
     pub fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
         let pins = PanelPins::shipped()?;
+        self.asking(|runtime, context| {
+            runtime.block_on(probe_panel(
+                &*self.programs,
+                &pins,
+                context,
+                &Cancellation::new(),
+            ))
+        })
+    }
+
+    /// The probe of protocol 3's `setups`, as [`Self::probe`].
+    pub fn probe_setups(&self, setups: &[Setup]) -> Result<Vec<SetupProbe>, String> {
+        self.asking(|runtime, context| {
+            runtime.block_on(probe_setups(
+                &*self.programs,
+                setups,
+                context,
+                &Cancellation::new(),
+            ))
+        })
+    }
+
+    fn asking<T>(
+        &self,
+        ask: impl FnOnce(&LarchRuntime, PanelProbeContext<'_>) -> T,
+    ) -> Result<T, String> {
         let limits = probe_limits(bindings::env)?;
         let tmp = TemporaryRoot::resolve(Some(&fs::canonicalize(self.dir("tmp")).expect("tmp")))
             .map_err(|error| error.to_string())?;
@@ -231,12 +258,7 @@ impl FakePanel {
             environment: &[],
         };
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-        Ok(runtime.block_on(probe_panel(
-            &*self.programs,
-            &pins,
-            context,
-            &Cancellation::new(),
-        )))
+        Ok(ask(&runtime, context))
     }
 }
 

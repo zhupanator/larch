@@ -496,8 +496,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::write(host.step_dir("b").join(TRANSFER_FILE), text).expect("transfer");
         host.hand_back("b", "more", "first review", Some((&pr, &head)));
         host.agent("id-b", "b own", Says::Ended);
-        assert_eq!(host.next(), "record b");
-        host.record("b");
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
         assert_eq!(host.jobs.borrow().started[0].0, "b:advance-1");
@@ -522,14 +520,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let start = format!("{kind} ");
             given.iter().filter(|one| one.starts_with(&start)).count()
         };
-        assert_eq!((of("start"), of("wait"), of("record")), (4, 3, 2));
-        assert_eq!(given.len(), 9);
+        assert_eq!((of("start"), of("wait"), of("record")), (4, 3, 1));
+        assert_eq!(given.len(), 8);
         assert_eq!(
             reported(&host.run, "All done.\n".to_owned()).expect("counts"),
             "All done.\n\n\
              Actions given to the host: 7 (start 4, wait 3)\n\
              Requests of the owner: 4 (judgment 4)\n\
-             Requests of the session: 9 (host 4, record 2, wait 3)"
+             Requests of the session: 8 (host 4, record 1, wait 3)"
         );
     }
 
@@ -561,7 +559,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         });
         let words = ["--started", "a.1", "--agent", "id-a"];
         let lines = host.call_at(&pace, &words).expect("session").lines;
-        assert_eq!(lines[0], "action record a", "{lines:?}");
+        assert_eq!(lines[0], "action judge a.1:refused", "{lines:?}");
         assert_eq!(pace.now(), start + 20);
     }
 
@@ -781,7 +779,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let why = host.refused(&["--done", "a:land-1"]);
         assert!(why.contains("still runs"), "{why}");
         host.end_job("a:land-1", 0);
-        assert_eq!(host.next(), "record a:land-1");
+        assert_eq!(host.next(), "judge a:land-1");
         // Not recorded yet: the step is not landed a second time.
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
@@ -1226,11 +1224,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let host = host.begun();
         assert_eq!(host.next(), "wait -");
         host.end_job("a:reformat-do-1", 0);
-        let lines = host.call(&[]);
-        assert_eq!(lines[0], "action record a:reformat-do-1");
-        assert!(lines[1].contains("reformat-record "), "{lines:?}");
+        assert_eq!(host.next(), "judge a:reformat-do-1:refused");
         host.row("a", |step| step.mr = vec!["a/app#7".to_owned()]);
-        assert_eq!(host.after(&["--done", "a:reformat-do-1"]), "wait -");
+        assert_eq!(host.after(&["--done", "a:reformat-do-1:refused"]), "wait -");
         assert_eq!(host.jobs(), ["a:reformat-do-1", "a:reformat-check-1"]);
     }
 
@@ -1300,8 +1296,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
             fs::write(host.step_dir("a").join("handback.md"), "no form\n").expect("handback");
             fs::write(host.step_dir("a").join("turn-over"), "1").expect("over");
-            assert_eq!(host.next(), "record a");
-            verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
+            assert_eq!(host.next(), "judge a.1:refused");
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.after(&["--done", "a.1:refused"]), "wait -");
             // Its agent may still act.
             assert_eq!(host.next(), "wait -");
             host.agent("id-a", "a own", Says::Ended);

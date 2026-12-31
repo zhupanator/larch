@@ -4,7 +4,7 @@
 //! the description again just before the write doesn't change that.
 
 use super::Run;
-use larch_core::implement_epic::{blocks, handback::recording::digest, protocol};
+use larch_core::implement_epic::{blocks, handback::recording::digest, protocol, table::one_line};
 use std::fmt::Write as _;
 
 /// The run's file of revisions, one digest in a line: the state it loaded or
@@ -23,6 +23,10 @@ fn of(body: &str) -> String {
     }
     digest(text.as_bytes())
 }
+
+/// The run's mark that another session's state is on the epic: why this run may
+/// go on no more.
+pub(super) const SUPERSEDED: &str = "superseded";
 
 fn binds(run: &Run) -> Result<bool, String> {
     run.protocol().map(protocol::binds_revision)
@@ -68,7 +72,21 @@ pub(super) fn check(run: &Run, body: &str) -> Result<(), String> {
     let writer = blocks::read_block(body, "state")
         .and_then(|content| blocks::read_writer(&content))
         .map_or_default(|(key, _)| format!(", written by session {key}"));
-    Err(format!(
+    let why = format!(
         "the epic holds a state that this run never loaded{writer}: the epic is left as it is; run `start-run` again, which loads it, and record there what this run has more"
-    ))
+    );
+    Err(supersede(run, why))
+}
+
+/// Keep that `run` may go on no more, for `why`, and give that.
+pub(super) fn supersede(run: &Run, why: String) -> String {
+    let kept = match binds(run) {
+        Ok(true) => run.write(SUPERSEDED, &format!("{}\n", one_line(&why))),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error),
+    };
+    match kept {
+        Ok(()) => why,
+        Err(also) => format!("{why}; {also}"),
+    }
 }

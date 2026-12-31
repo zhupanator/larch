@@ -1270,7 +1270,7 @@ async fn guard(
     body: &str,
     key: &str,
     started: &str,
-) -> Result<(), String> {
+) -> Result<Result<(), String>, String> {
     let writer =
         blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
     let keys: Vec<String> = session_comments(forge, epic)
@@ -1285,12 +1285,12 @@ async fn guard(
                 .map(|(key, _)| key)
         })
         .collect();
-    match blocks::later_session(key, started, writer, &keys) {
+    Ok(match blocks::later_session(key, started, writer, &keys) {
         Some((later, time)) => Err(format!(
             "later session {later} started {time}: this session's state is behind it, so the epic is left as it is; end this session"
         )),
         None => Ok(()),
-    }
+    })
 }
 
 /// The refusal after 5 tries of which at least one found the body changed.
@@ -1469,7 +1469,9 @@ async fn write_tries(
     let mut moved = false;
     let mut failed = String::new();
     for _ in 0..limits::EPIC_WRITE_TRIES {
-        guard(forge, epic, &before, key, started).await?;
+        guard(forge, epic, &before, key, started)
+            .await?
+            .map_err(|why| revision::supersede(run, why))?;
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
         revision::check(run, &unfolded)?;

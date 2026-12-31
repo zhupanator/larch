@@ -301,6 +301,14 @@ pub fn finish(
     let step = table.get_mut(&owner.step)?;
     step.red_after = step.red_after.saturating_add(owner.red_after);
     remove(&mut lists.running, &owner.step);
+    Ok(session_lines(handback))
+}
+
+/// The lines for the session of the hand-back that [`finish`] ends, which it
+/// gives once: from the hand-back alone, so that they can be made again.
+#[must_use]
+pub fn session_lines(handback: &OwnerHandbackV2) -> Vec<String> {
+    let owner = &handback.owner;
     let mut lines = record_lines(owner);
     if let (Verdict::Agreed, Some(landing)) = (owner.verdict, &owner.landing)
         && landing.starts_with("blocked")
@@ -313,7 +321,7 @@ pub fn finish(
             lines.insert(0, line);
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// One line of a step's `recorded.tsv`: a hand-back recorded whole.

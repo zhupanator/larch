@@ -48,6 +48,14 @@ fn settled(run: &Run, dir: &Path) -> Result<Option<(String, String)>, String> {
     Ok(kept.then(|| (request.to_owned(), digest.to_owned())))
 }
 
+/// The request whose result is the last one that this run's state has.
+///
+/// # Errors
+/// Names the file when it can't be read.
+pub(super) fn settled_request(run: &Run, dir: &Path) -> Result<Option<String>, String> {
+    Ok(settled(run, dir)?.map(|(request, _)| request))
+}
+
 /// How the hand-back `text` of the step directory `dir` stands. Under an earlier
 /// protocol, which names no request, it answers the open one.
 ///

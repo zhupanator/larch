@@ -235,7 +235,11 @@ mod role_tests {
         let was = shipped();
         assert_eq!(
             launch(&was, HostRole::Session),
-            ["agent-type larch:epic-session", "model opus", "effort medium"]
+            [
+                "agent-type larch:epic-session",
+                "model opus",
+                "effort medium"
+            ]
         );
         assert_eq!(
             launch(&was, HostRole::Skill),
@@ -248,7 +252,11 @@ mod role_tests {
         let is = with("step-owner", row).expect("another assignment");
         assert_eq!(
             launch(&is, HostRole::Owner),
-            ["agent-type larch:epic-child-owner", "model sonnet", "effort high"]
+            [
+                "agent-type larch:epic-child-owner",
+                "model sonnet",
+                "effort high"
+            ]
         );
         for role in [HostRole::Session, HostRole::Skill, HostRole::LoopDriver] {
             assert_eq!(launch(&is, role), launch(&was, role), "{role:?}");

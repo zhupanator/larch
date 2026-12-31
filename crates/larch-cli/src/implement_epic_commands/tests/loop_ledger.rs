@@ -82,12 +82,14 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
             let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root per test
             let references = root.path().join("skills/implement-epic/references");
-            fs::create_dir_all(references.join("v2")).expect("references");
-            fs::write(
-                references.join("v2/session.md"),
-                "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
-            )
-            .expect("v2");
+            for briefs in ["v2", "v3"] {
+                fs::create_dir_all(references.join(briefs)).expect("references");
+                fs::write(
+                    references.join(briefs).join("session.md"),
+                    "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
+                )
+                .expect("a session brief");
+            }
             let transcript = world.claude_session(ID);
             Self {
                 world,
@@ -981,9 +983,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let brief = looped
             .root
             .path()
-            .join("skills/implement-epic/references/v2/session.md");
-        let template = fs::read_to_string(&brief).expect("template");
-        fs::write(&brief, "Session {{session}} {{nope}}.\n").expect("template");
+            .join("skills/implement-epic/references");
+        let briefs = ["v2", "v3"].map(|of| brief.join(of).join("session.md"));
+        let template = fs::read_to_string(&briefs[0]).expect("template");
+        for brief in &briefs {
+            fs::write(brief, "Session {{session}} {{nope}}.\n").expect("template");
+        }
         // The loop keeps the brief it started with (#9735): pin this one.
         let pins = [looped.dir(), run].map(|dir| dir.join("installation.tsv"));
         let sha = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
@@ -998,7 +1003,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
         assert_eq!(listing(&looped.dir()), before);
         assert_eq!(listing(&bindings), bound);
-        fs::write(&brief, template).expect("template");
+        for brief in &briefs {
+            fs::write(brief, &template).expect("template");
+        }
 
         let printed = start().expect("start");
         assert_eq!(value(&printed, "session"), "2");

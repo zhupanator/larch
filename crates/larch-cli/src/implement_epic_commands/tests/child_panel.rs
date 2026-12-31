@@ -30,6 +30,7 @@ pub mod child_panel_tests {
         cell::RefCell,
         fs,
         path::{Path, PathBuf},
+        rc::Rc,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -73,7 +74,8 @@ pub mod child_panel_tests {
     /// The step `s1`, whose change is in the owner's clone on the branch `keep`,
     /// and is on no forge yet.
     pub struct Child {
-        pub looped: Loop,
+        pub kind: ForgeKind,
+        pub looped: Rc<Loop>,
         pub run: Run,
         pub machine: Arc<Machine>,
         pub own: PathBuf,
@@ -122,7 +124,13 @@ pub mod child_panel_tests {
             step.state = StepState::Doing;
             let table = StateTable::new(vec![step]);
             run.save_table(&table).expect("table");
+            Self::changed(ForgeKind::GitHub, Rc::new(looped), run)
+        }
 
+        /// The change of a run's one step, in its owner's clone.
+        pub fn changed(kind: ForgeKind, looped: Rc<Loop>, run: Run) -> Self {
+            let n = names(kind);
+            let world = &looped.world;
             let at = world.scratch().join("git");
             fs::create_dir_all(&at).expect("folder");
             let source = at.join("source");
@@ -162,6 +170,7 @@ pub mod child_panel_tests {
             set_test_var("PATH", &machine.panel.path());
             let jobs = RefCell::default();
             Self {
+                kind,
                 looped,
                 run,
                 machine,
@@ -277,8 +286,8 @@ pub mod child_panel_tests {
 
         /// Open the PR of the change, with `text`.
         pub fn open(&self, text: &str) -> String {
-            let app = names(ForgeKind::GitHub).app;
-            let pr = format!("{app}#10");
+            let n = names(self.kind);
+            let pr = format!("{}{}10", n.app, n.change);
             self.looped
                 .world
                 .forge
@@ -317,7 +326,11 @@ pub mod child_panel_tests {
 
         /// Push the branch, and have the forge's repository show it as the PR's.
         pub fn served(&self) {
-            for to in ["keep", "keep:refs/pull/10/head"] {
+            let of_the_pr = match self.kind {
+                ForgeKind::GitHub => "keep:refs/pull/10/head",
+                ForgeKind::GitLab => "keep:refs/merge-requests/10/head",
+            };
+            for to in ["keep", of_the_pr] {
                 git(&self.own, &["push", "-q", "origin", to]);
             }
         }

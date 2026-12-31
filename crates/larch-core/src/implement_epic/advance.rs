@@ -7,7 +7,7 @@
 //! operation, an [`Advance`], and ends in an ordinary hand-back. Neither record
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
-use super::{handback::recording::digest, timeline::is_full_sha};
+use super::{handback::recording::digest, remainder_record, timeline::is_full_sha};
 use serde::{Deserialize, Serialize};
 
 /// The owner's record of a completed push, in the step's directory.
@@ -118,10 +118,13 @@ impl Transfer {
         self.step == step && self.owner == owner && self.prs == prs && self.heads == heads
     }
 
-    /// Whether the step's note is still `note`, as at the push.
+    /// Whether the step's note is still `note`, as at the push. What the review
+    /// left on the PR since is no rule, whatever the note names of it.
     #[must_use]
     pub fn has_note(&self, note: &str) -> bool {
-        self.note == digest(note.as_bytes())
+        let is = |note: &str| self.note == digest(note.as_bytes());
+        let own = remainder_record::without(note);
+        is(note) || is(&own) || own.is_empty() && is("-")
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
@@ -409,6 +412,9 @@ mod tests {
         assert!(!made.is_of("s1", "s1 own", &made.prs, &["b".repeat(40)]));
         assert!(made.has_note("a rule"));
         assert!(!made.has_note("a rule; another"));
+        let left = format!("review left review-remainder-1.md:{}", "1a".repeat(32));
+        assert!(made.has_note(&format!("a rule; {left}")));
+        assert!(!made.has_note(&format!("another; {left}")));
     }
 
     #[test]

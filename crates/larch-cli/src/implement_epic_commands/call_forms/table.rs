@@ -187,6 +187,14 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "waiting-show --run <run>"),
     (
         &[Session],
+        "round-post --run <run> --step <step> --file <file> --pr <PR> --answered <q> [--comment <id>]",
+    ),
+    (
+        &[Session],
+        "round-post --run <run> --step <step> --file <file> --pr <PR> --answered <q> --again",
+    ),
+    (
+        &[Session],
         "waiting-settle --run <run> --reference <reference> [--lift <PR>]",
     ),
     (

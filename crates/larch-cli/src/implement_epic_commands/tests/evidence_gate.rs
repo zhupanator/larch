@@ -1375,7 +1375,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             // And one before the agreement.
             let step = Reviewed::new(kind);
             let text = format!(
-                "step: s1\nverdict: agreed\nmr: {}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n",
+                "step: s1\nverdict: agreed\nmr: {}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: 1 child-generic child-proposer\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n",
                 step.pr,
                 sha('a')
             );

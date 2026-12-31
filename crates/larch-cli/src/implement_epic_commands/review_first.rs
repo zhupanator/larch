@@ -38,9 +38,9 @@ use larch_core::implement_epic::{
 use std::path::{Path, PathBuf};
 
 pub(super) mod child_inputs;
-mod child_panel;
+pub mod child_panel;
 mod child_requests;
-mod child_review;
+pub mod child_review;
 pub(super) mod clean;
 pub mod dispatch;
 mod finish;
@@ -472,13 +472,7 @@ fn take(
     if let First::Open(round) = first {
         if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
             return Ok(Taken::Not(
-                stale(
-                    step,
-                    &files,
-                    (round, &why),
-                    &now.references(),
-                    TEMPLATE,
-                ),
+                stale(step, &files, (round, &why), &now.references(), TEMPLATE),
                 STALE_EXIT,
             ));
         }

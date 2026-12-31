@@ -26,6 +26,7 @@ use larch_core::{
         record::{Fault, RecordRef, read_at, write},
         repairs::{Push, Repairs},
         rounds::{History, ROUNDS, Round},
+        settled::{Item, Settled},
         subject::{Commit, Digest, Place, Revision},
     },
 };
@@ -138,6 +139,35 @@ impl Child {
     #[must_use]
     pub fn rounds(&self) -> &[Round] {
         &self.rounds
+    }
+
+    /// The keys of the owner's hand-back that the review fills, once it has ended. A
+    /// defect that came back counts once.
+    #[must_use]
+    pub fn hand_back(&self) -> Vec<(&'static str, String)> {
+        let who = self.rounds.iter().zip(1..).filter_map(|(round, number)| {
+            let answered = &round.claims.as_ref()?.answered;
+            let names: Vec<_> = answered.iter().map(|it| it.reviewer.as_str()).collect();
+            Some(format!("{number} {}", names.join(" ")))
+        });
+        let items = || {
+            let settled = self.rounds.iter().filter_map(|it| it.settlement.as_ref());
+            (settled.flat_map(|it| &it.items)).filter(|it| it.known.is_none())
+        };
+        let count = |is: &dyn Fn(&Item) -> bool| items().filter(|it| is(it)).count().to_string();
+        vec![
+            ("reviewers", who.collect::<Vec<_>>().join(", ")),
+            ("contested", count(&|it| it.disagreement.is_some())),
+            ("rounds", self.rounds.len().to_string()),
+            (
+                "blocking",
+                count(&|it| matches!(it.outcome, Settled::Repair { .. })),
+            ),
+            (
+                "other",
+                count(&|it| matches!(it.outcome, Settled::NotNeeded { .. } | Settled::File { .. })),
+            ),
+        ]
     }
 
     /// Ask the review's history something, as for the next operation.

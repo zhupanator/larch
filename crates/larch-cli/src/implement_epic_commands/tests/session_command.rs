@@ -75,7 +75,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     /// The host of a session: it makes the calls that the command asks for.
     pub(in crate::implement_epic_commands) struct Host {
-        pub looped: Loop,
+        pub looped: Rc<Loop>,
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
         pub settings: Settings,
@@ -142,7 +142,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             run.save_table(&table).expect("table");
             Self {
-                looped,
+                looped: Rc::new(looped),
                 run,
                 jobs: Rc::default(),
                 // Two looks a wait: each look reads every step's files.
@@ -394,6 +394,30 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// The job ends with `code`, its output written.
+        /// The live jobs, each with its words.
+        pub fn live_jobs(&self) -> Vec<(String, Vec<String>)> {
+            let jobs = self.jobs.borrow();
+            let live = |name: &String| jobs.live.iter().any(|(job, _)| job == name);
+            // Another session's jobs may have the same names.
+            let of_this = |words: &Vec<String>| words.contains(&self.dir());
+            let started = jobs.started.iter();
+            let started = started.filter(|(name, words)| live(name) && of_this(words));
+            started.cloned().collect()
+        }
+
+        /// The job ends with `done`, as its own command prints it.
+        pub fn ended(&self, name: &str, done: &Outcome) {
+            self.end_job(name, i32::from(done.code));
+            let (step, job) = name.split_once(':').expect("a job");
+            let output = self.step_dir(step).join(format!("bgjob/{job}.stdout.log"));
+            fs::write(output, done.lines.join("\n") + "\n").expect("output");
+        }
+
+        /// The actions given so far.
+        pub fn all_given(&self) -> Vec<String> {
+            self.given.borrow().clone()
+        }
+
         fn end_job(&self, name: &str, code: i32) {
             self.lose_job(name);
             let (step, job) = name.split_once(':').expect("a job");

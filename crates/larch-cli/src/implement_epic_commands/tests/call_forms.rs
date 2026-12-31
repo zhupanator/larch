@@ -146,7 +146,7 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 7] = [
+        const OTHERS: [&str; 8] = [
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
             // Protocol 2's.
@@ -156,6 +156,7 @@ mod call_forms_tests {
             // Those of protocol 1.
             "found --bug-of",
             "round --dir",
+            "round-post --what",
             "waiting-settle --answer",
         ];
         let root = root();
@@ -381,7 +382,7 @@ mod call_forms_tests {
             let (name, more) = open.split_once(end).expect("a placeholder");
             out.push_str(before);
             out.push_str(&match name {
-                "<n" => "2".to_owned(),
+                "<n" | "{{session" | "{{protocol" | "{{limit" => "2".to_owned(),
                 name if name.ends_with("commit") => "a".repeat(40),
                 _ => "word".to_owned(),
             });
@@ -414,7 +415,35 @@ mod call_forms_tests {
                         continue;
                     }
                 };
-                let words = placed(&command);
+                // One that leaves out what the text above it shows.
+                if span.contains('…') {
+                    let verb = span.split(' ').next().expect("a verb");
+                    let verb = root().find_subcommand(verb).expect("a verb").clone();
+                    let known = |word: &str| {
+                        let name = word.trim_start_matches("--");
+                        name == "handle"
+                            || (verb.get_arguments()).any(|it| it.get_long() == Some(name))
+                    };
+                    for word in span.split(' ').filter(|word| word.starts_with("--")) {
+                        assert!(known(word), "{}: {span}: {word}", file.display());
+                    }
+                    continue;
+                }
+                // A handle stands for the run, and an owner's for its step.
+                let own = file.ends_with("owner.md") && !command.contains(" --step ");
+                let stands = if own {
+                    " --run <run> --step <step>"
+                } else {
+                    " --run <run>"
+                };
+                let command = command.replace(" --handle <handle>", stands);
+                // A value in quotes is one word.
+                let quoted = command.split('"').enumerate();
+                let one = |(at, part): (usize, &str)| match at % 2 {
+                    1 if part.contains(' ') => "word".to_owned(),
+                    _ => part.to_owned(),
+                };
+                let words = placed(&quoted.map(one).collect::<String>());
                 let words: Vec<&str> = words.split(' ').collect();
                 let taken = <crate::Cli as clap::CommandFactory>::command()
                     .try_get_matches_from(std::iter::once("larch").chain(words.iter().copied()));
@@ -424,7 +453,10 @@ mod call_forms_tests {
                 if words[0] == "implement-epic" {
                     let verb = words[1..].iter().take_while(|word| !word.starts_with("--"));
                     let verb: Vec<&str> = verb.copied().collect();
-                    let known = FORMS.iter().any(|(_, form)| verb_of(form) == verb);
+                    // Those of work outside any step, which the session's brief
+                    // shows whole.
+                    let whole = ["brief", "review-cli", "work-round"].contains(&verb[0]);
+                    let known = whole || FORMS.iter().any(|(_, form)| verb_of(form) == verb);
                     assert!(known, "{}: {span}: it has no form", file.display());
                     assert_eq!(refused(&words[1..]), [""; 0], "{}: {span}", file.display());
                 }

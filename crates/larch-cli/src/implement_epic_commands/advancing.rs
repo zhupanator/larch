@@ -10,7 +10,6 @@ use super::{
     named_step, one_owner, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
-    red_round::{self, Red},
     replying::{modified, newest_owner, newest_owner_of, open_fixers},
     review_cli::sorting::UNCERTAIN_EXIT,
     review_first::{
@@ -39,7 +38,6 @@ use larch_core::implement_epic::{
     brief::{NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
-    conflict_round::{Record, conflict_findings},
     forge::ChangeState,
     handback::{
         Verdict,
@@ -58,6 +56,8 @@ use larch_core::implement_epic::{
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
+pub mod beside;
+
 /// Exit status of an operation that something holds: it goes on later.
 const HELD_EXIT: u8 = 8;
 /// How long one call waits for the owner's Agent call to end, and how often it
@@ -73,7 +73,7 @@ const CUT_OFF: &str = "it was cut off";
 /// The owner and job of what `watch` told of so.
 const TOLD_FILE: &str = "advance-told";
 /// The `slow` lines for the reviewers.
-const SLOW_FILE: &str = "advance-slow.md";
+pub(super) const SLOW_FILE: &str = "advance-slow.md";
 /// When `watch` last told of an operation, in the run's directory: apart from
 /// the late owners' `last-wake`, so that neither notice puts off the other.
 const LAST_IDLE: &str = "last-idle";
@@ -100,7 +100,7 @@ fn kept<T>(
 /// its newest owner's, of the PRs and heads the state has. `None` for an
 /// ordinary hand-back, a push since, or an owner briefed since. The step's
 /// receipts say that it is recorded, since a later run carries them.
-fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
+fn due(run: &Run, dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
     if !matches!(step.state, StepState::Doing | StepState::Review) || dir.join(UNRECORDED).exists()
     {
         return Ok(None);
@@ -111,7 +111,11 @@ fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
         return Ok(None);
     };
     let phase = kept(dir, NEXT_PHASE, NextPhase::parse_file)?;
-    if phase.is_none_or(|next| next.phase != Phase::FirstReview) {
+    let goes_on = |next: &Phase| {
+        *next == Phase::FirstReview
+            || beside::goes_on(next) && run.protocol().is_ok_and(protocol::keeps_owner)
+    };
+    if !phase.is_some_and(|next| goes_on(&next.phase)) {
         return Ok(None);
     }
     let Some(transfer) = kept(dir, TRANSFER_FILE, Transfer::parse)? else {
@@ -135,9 +139,9 @@ fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
 /// # Errors
 /// Names a record that is damaged, or missing beside an operation that has not
 /// ended: neither reads as nothing outstanding.
-fn stands(dir: &Path, step: &Step, live: bool) -> Result<Option<Standing>, String> {
+fn stands(run: &Run, dir: &Path, step: &Step, live: bool) -> Result<Option<Standing>, String> {
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
-    let new = due(dir, step)?;
+    let new = due(run, dir, step)?;
     let mut became = Filed::Missing;
     if let Some(had) = &had {
         let (owner, briefed) = newest_owner_of(file_names(dir), dir, &step.name)?;
@@ -229,7 +233,8 @@ pub(super) fn left_by(dir: &Path, step: &str) -> Result<Option<Left>, String> {
     }
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
     Ok(had
-        .filter(|had| had.transfer.owner == owner)
+        // One that came to its end left nothing: its owner has pushed again since.
+        .filter(|had| had.transfer.owner == owner && had.end.is_none())
         .map(|had| Left {
             job: had.job,
             why: CUT_OFF.to_owned(),
@@ -258,6 +263,7 @@ pub(super) fn operations(
         }
         let name = &step.name;
         match stands(
+            run,
             &run.dir.join("steps").join(name),
             step,
             scripted.contains(name),
@@ -357,7 +363,7 @@ pub(super) fn refuse_owner(run: &Run, step: &Step) -> Result<(), String> {
     let dir = run.dir.join("steps").join(name);
     let holder = read_optional_file(&dir.join(super::scripted::SCRIPT_LOCK))?;
     let way_on = format!("or set it aside with `advance --step {name} --drop <why>`");
-    match stands(&dir, step, super::locks::held(&holder)) {
+    match stands(run, &dir, step, super::locks::held(&holder)) {
         Ok(None) => Ok(()),
         Ok(Some(Standing::Unrecorded)) => Err(format!(
             "step {name} has a hand-back of its `advance` to record first: `record --step {name}`"
@@ -536,7 +542,7 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
     }
     let table = run.table()?;
     let row = named_step(&table, step)?;
-    match stands(dir, row, false)? {
+    match stands(&run, dir, row, false)? {
         None => return Err(format!("step {step} has no transfer to go on with")),
         Some(Standing::Unrecorded) => return Ok(advanced(step)),
         Some(Standing::Due | Standing::Live) => {}
@@ -567,7 +573,7 @@ fn go_on(
     row: &Step,
 ) -> Verb {
     let (step, dir) = (&args.step, &context.dir);
-    let new = due(dir, row)?;
+    let new = due(run, dir, row)?;
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?
         .filter(|had| new.as_ref().is_none_or(|new| *new == had.transfer));
     if let Some(end) = had.as_ref().and_then(|had| had.end.as_ref()) {
@@ -611,14 +617,18 @@ fn go_on(
     // Kept before any work, so that a cut leaves the operation to be found.
     operation.keep()?;
     operation.note("goes on without an owner")?;
-    let ending = match operation.pipeline()? {
-        Some(Halt::Held(why)) => return Ok(held(step, &why)),
-        Some(Halt::Ends(ending)) => ending,
-        None => {
-            operation.kept.phase = Part::Review;
-            operation.keep()?;
-            operation.review()?
-        }
+    let halt = if protocol::keeps_owner(run.protocol()?) {
+        operation.beside()?
+    } else if let Some(halt) = operation.pipeline()? {
+        halt
+    } else {
+        operation.kept.phase = Part::Review;
+        operation.keep()?;
+        Halt::Ends(operation.review()?)
+    };
+    let ending = match halt {
+        Halt::Held(why) => return Ok(held(step, &why)),
+        Halt::Ends(ending) => ending,
     };
     let rounds = round_files::review_rounds(context)?.len();
     let mut text = handback(&operation.kept.transfer, &ending, rounds)?;
@@ -841,7 +851,7 @@ impl Operation<'_> {
                 Ok(result) => result,
                 Err(stop) => return ends(&stop.why),
             };
-            if let Some(ending) = self.told(&pr, &words.head, &result)? {
+            if let Some(ending) = self.told(&pr, &result)? {
                 return Ok(Some(Halt::Ends(ending)));
             }
         }
@@ -854,7 +864,7 @@ impl Operation<'_> {
     }
 
     /// What a CI wait on `pr` that ended in `result` leads to.
-    fn told(&mut self, pr: &str, head: &str, result: &CiResult) -> Result<Option<Ending>, String> {
+    fn told(&mut self, pr: &str, result: &CiResult) -> Result<Option<Ending>, String> {
         Ok(match result.verdict {
             CiVerdict::Green | CiVerdict::None => {
                 // One gone on with has those of its first wait already.
@@ -868,20 +878,10 @@ impl Operation<'_> {
             }
             CiVerdict::Manual => Some(again(&result.lines.join(" "))),
             CiVerdict::Conflict => {
-                let round = if protocol::keeps_owner(self.run.protocol()?) {
-                    match self.conflict(pr, head)? {
-                        Ok(round) => round,
-                        Err(why) => return Ok(Some(again(&why))),
-                    }
-                } else {
-                    self.round("")?
-                };
+                let round = self.round("")?;
                 Some(Ending::More(format!(
                     "round {round} fix: {pr} conflicts with its target: run merge-target for round {round}"
                 )))
-            }
-            CiVerdict::Red if protocol::reads_every_fault(self.run.protocol()?) => {
-                Some(self.red(&Red::waited(pr, head, result.waited_out), head)?)
             }
             CiVerdict::Red => match checks::red(&result.lines.join("\n"))? {
                 checks::Red::Infra(url) => Some(Ending::Escalate(format!("infra {url}"))),
@@ -895,30 +895,6 @@ impl Operation<'_> {
         })
     }
 
-    /// The red CI run of protocol 3, read whole by the command that an owner runs.
-    fn red(&mut self, red: &Red<'_>, head: &str) -> Result<Ending, String> {
-        let own = match self.kept.round {
-            Some(round) if red_round::wrote(self.dir, round, red)? => {
-                read_optional(&self.dir.join(format!("findings-{round}.md")))?
-            }
-            _ => None,
-        };
-        let round = self.round(&own.unwrap_or_default())?;
-        let dir = self.dir;
-        let outcome = with_forge(&self.run.epic(), async |forge, pace| {
-            red_round::red(forge, pace, dir, round, red).await
-        })?;
-        let last = outcome.lines.first().map_or("", String::as_str);
-        Ok(match (outcome.code, last.strip_prefix("infra ")) {
-            (0, Some(url)) => Ending::Escalate(format!("infra {url}")),
-            (0, None) => {
-                self.owe(Cause::Red, round, head)?;
-                self.post(round, &format!("findings-{round}.md"))
-            }
-            _ => again(&format!("round {round} of the red CI is {last}")),
-        })
-    }
-
     /// The step's one owner owes the repair of `round`, of a PR at `head`.
     fn owe(&self, cause: Cause, round: u32, head: &str) -> Result<(), String> {
         let findings = self.dir.join(format!("findings-{round}.md"));
@@ -927,36 +903,6 @@ impl Operation<'_> {
             ..Due::new(cause, vec![findings.display().to_string()])
         };
         one_owner::owe(self.dir, &due)
-    }
-
-    /// The round of a conflict of `pr` at `head`, with its findings as a
-    /// landing's, or why it is another conflict by now.
-    fn conflict(&mut self, pr: &str, head: &str) -> Result<Result<u32, String>, String> {
-        let change = with_forge(&self.run.epic(), async |forge, _| {
-            let read = forge.read_change(pr).await;
-            read.map_err(|error| format!("cannot read {pr}: {error}"))
-        })?;
-        let made = &self.kept.transfer;
-        let target = made.prs.iter().zip(&made.targets);
-        let target = target.clone().find(|(own, _)| *own == pr);
-        if change.state != ChangeState::Open
-            || change.head != head
-            || target.is_none_or(|(_, target)| *target != change.base)
-        {
-            return Ok(Err(format!(
-                "{pr} is no longer open at {head} on its target, as its owner left it"
-            )));
-        }
-        let record = Record {
-            heads: made.heads.clone(),
-            ..Record::default()
-        };
-        let why = format!("{pr}: the forge reports a conflict with its target");
-        let text = conflict_findings(&record, &change.base, &change.branch, &why);
-        let round = self.round(&text)?;
-        write_atomic(&self.dir.join(format!("findings-{round}.md")), &text)?;
-        self.owe(Cause::Conflict, round, head)?;
-        Ok(Ok(round))
     }
 
     /// The round of a red or a conflict, taken once whatever is cut.
@@ -1139,7 +1085,7 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
     if let Some(pipeline) = noted(" pipeline: ") {
         lines.push(format!("pipeline {pipeline}"));
     }
-    match stands(dir, row, false) {
+    match stands(&run, dir, row, false) {
         Ok(Some(at)) => lines.push(format!("operation {at:?}").to_lowercase()),
         Ok(None) => {}
         Err(why) => unread.push(format!("uncertain the operation: {why}")),

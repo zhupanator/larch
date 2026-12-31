@@ -10,8 +10,9 @@
 //! their registry entries alone.
 
 use super::{
-    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
-    file_names, read_file, read_optional_file,
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb,
+    advancing::beside::is_review,
+    all_file_names, bindings, file_names, read_file, read_optional_file,
     recording::RECORDED,
     session_requests::{back, last_request},
     steps,
@@ -19,7 +20,7 @@ use super::{
     write_atomic,
 };
 use crate::{
-    bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under},
+    bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under_but},
     checks_run_commands::lasting::goes_on,
     programs::{handed_on, joined},
 };
@@ -221,7 +222,7 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         lines.extend(fixers);
         return Ok(Outcome::ok(lines));
     }
-    let stopped = stop_turn_jobs(
+    let stopped = stop_owners_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
         NO_HANDBACK_STOP_REASON,
@@ -269,7 +270,7 @@ pub(super) fn jobs_stopped(
 /// # Errors
 /// As [`stop_step_jobs`].
 pub(super) fn stop_for_successor(run: &Run, step: &str) -> Result<Vec<String>, String> {
-    stop_turn_jobs(run, &step_dirs(run, step)?, LOST_STOP_REASON)
+    stop_owners_jobs(run, &step_dirs(run, step)?, LOST_STOP_REASON)
 }
 
 /// `stop-jobs`: the jobs left running in one step's directories, an earlier
@@ -364,43 +365,41 @@ pub(super) fn stop_step_jobs(
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
-    stop_jobs_but(run, steps, reason, |_| false)
+    stop_step_jobs_but(run, steps, reason, &|_| false)
 }
 
-/// [`stop_step_jobs`] at the end of an owner's turn, not of its step. Where one
-/// owner keeps the step, its long check goes on, whose place in the line of the
-/// machine would be lost (#9558).
+/// [`stop_step_jobs`] of an owner that is gone, not of its step. Where one owner
+/// keeps the step, its long check goes on, whose place in the line of the machine
+/// would be lost (#9558), and so does the review, which isn't the owner's.
 ///
 /// # Errors
 /// As [`stop_step_jobs`], and an unknown protocol.
-pub(super) fn stop_turn_jobs(
+fn stop_owners_jobs(
     run: &Run,
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
-    if protocol::keeps_owner(run.protocol()?) {
-        stop_jobs_but(run, steps, reason, goes_on)
-    } else {
-        stop_step_jobs(run, steps, reason)
-    }
+    let keeps = protocol::keeps_owner(run.protocol()?);
+    stop_step_jobs_but(run, steps, reason, &|job| {
+        keeps && (goes_on(job) || is_review(&job.step))
+    })
 }
 
-fn stop_jobs_but(
+/// [`stop_step_jobs`], but for the jobs that `spares` names.
+///
+/// # Errors
+/// As [`stop_step_jobs`].
+pub(super) fn stop_step_jobs_but(
     run: &Run,
     steps: &[(String, PathBuf)],
     reason: &str,
-    spared: impl Fn(&RegistryEntry) -> bool + Sync,
+    spares: &(dyn Fn(&RegistryEntry) -> bool + Sync),
 ) -> Result<Vec<String>, String> {
     let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
-        Ok(stop_jobs_under(
-            dir,
-            &registry,
-            Some(grace),
-            ("implement-epic", reason),
-            &spared,
-        ))
+        let of = ("implement-epic", reason);
+        Ok(stop_jobs_under_but(dir, &registry, Some(grace), of, spares))
     })
 }
 

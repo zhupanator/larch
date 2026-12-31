@@ -7,6 +7,7 @@ mod approvals_lift;
 mod approvals_read;
 mod approvals_restore;
 mod attempts;
+mod beside_ci;
 mod bound_checkpoint;
 mod bound_ending;
 mod bound_hand_backs;
@@ -125,6 +126,7 @@ mod transcripts;
 mod trip_outcomes;
 mod tripwire_v2;
 mod waitlist_v2;
+mod whole_child;
 mod whole_run;
 mod work_outside;
 

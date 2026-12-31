@@ -55,7 +55,11 @@ mod transferred_tests {
         play::{Owner, Session},
         served::{commit, commit_at, git, push},
     };
-    use crate::implement_epic_commands::bindings::{TEST_NEWEST_PROTOCOL, set_test_var};
+    use crate::implement_epic_commands::{
+        Run,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        cleaning::clones_of,
+    };
     use larch_core::implement_epic::{
         ci::{Check, Conclusion},
         forge::{Branch, ForgeKind},
@@ -142,13 +146,19 @@ mod transferred_tests {
                 // Of protocol 3 for this one command, whose part it is.
                 set_test_var(TEST_NEWEST_PROTOCOL, "3");
                 protocol("3");
+                // No clone of this owner is there to review.
+                let run = Run::open(Path::new(&session.run)).expect("run");
+                for clone in clones_of(&run, "s1").0 {
+                    fs::remove_dir_all(clone).expect("the clone");
+                }
                 session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
                 protocol("2");
                 set_test_var(TEST_NEWEST_PROTOCOL, "2");
                 let dir = session.step_dir("s1");
                 let text = |name: &str| fs::read_to_string(dir.join(name)).expect(name);
                 let handback = text("handback.md");
-                assert!(handback.contains("round 1 fix"), "{handback}");
+                assert!(handback.contains("next: first review: "), "{handback}");
+                assert!(text("owed-1.json").contains("red"));
                 let found = text("findings-1.md");
                 for part in ["cannot find function `gone`", "the log of ci/lint"] {
                     assert!(found.contains(part), "{part}: {found}");

@@ -6,7 +6,10 @@
 //! and that step alone waits. The `session` command does both from the lines of
 //! the recorded hand-back.
 
-use super::{Run, Verb, read_file, read_optional_file, waitlist::ask_once, write_atomic};
+use super::{
+    Run, Verb, read_file, read_optional_file, session_requests::last_request, waitlist::ask_once,
+    write_atomic,
+};
 use larch_core::implement_epic::{found::AGAINST_NONE, landed::digest, table::one_line};
 use std::path::Path;
 
@@ -49,7 +52,14 @@ pub(super) fn settle(
     if title.is_empty() || body.is_empty() {
         return Err("the file has no title in its first line, or nothing below it".to_owned());
     }
-    let key = format!("{}\t{}", words[0], digest(&text));
+    // The same change is filed once. A question that was answered may be asked again
+    // by another request.
+    let asked = if project.is_none() {
+        last_request(dir)?.map_or_default(|request| request.name())
+    } else {
+        String::new()
+    };
+    let key = format!("{}\t{asked}\t{}\t", words[0], digest(&text));
     let mut settled = read_optional_file(&dir.join(SETTLED))?;
     if settled.lines().any(|line| line.starts_with(&key)) {
         return Ok(true);
@@ -84,7 +94,7 @@ pub(super) fn settle(
             ),
         )?
     };
-    settled += &format!("{key}\t{}\n", one_line(&end));
+    settled += &format!("{key}{}\n", one_line(&end));
     write_atomic(&dir.join(SETTLED), &settled)?;
     Ok(true)
 }

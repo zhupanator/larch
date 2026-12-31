@@ -12,7 +12,7 @@ use super::{
 use crate::{
     implement_epic_commands::{
         binding::with_forge,
-        evidence_gate::{Fault, failures},
+        evidence_gate::{Fault, conflicts, failures},
         programs::programs,
         read_file,
         review_cli::ReviewClone,
@@ -55,6 +55,8 @@ pub struct Request {
     pub evidence: PathBuf,
     /// Whether it asks for a push.
     pub repairs: bool,
+    /// The round of the review that asks.
+    pub round: u8,
 }
 
 /// What asks for a repair, as it was asked.
@@ -90,6 +92,7 @@ impl Request {
             ),
             evidence: file,
             repairs: false,
+            round,
         })
     }
 
@@ -208,6 +211,28 @@ impl Round<'_> {
                 evidence: evidence.into_iter().collect(),
             });
         }
+        for (number, met) in conflicts(&self.dir, &heads)? {
+            let with = Commit::new(&met.with)?;
+            if due
+                .iter()
+                .any(|it| it.cause == Cause::Conflict(with.clone()))
+            {
+                continue;
+            }
+            due.push(Due {
+                cause: Cause::Conflict(with),
+                severity: Severity::Blocking,
+                failure: format!(
+                    "{} at {} doesn't merge with its target at {}: `merge-target` with the round {number} merges it in, and `findings-{number}.md` tells of it",
+                    met.pr, met.head, met.with
+                ),
+                required: "the PR merges with its target, and keeps what both changes are for"
+                    .to_owned(),
+                cases: Vec::new(),
+                proof: "the merge is made, and the tests of what both changes touch pass".to_owned(),
+                evidence: Vec::new(),
+            });
+        }
         Ok(due)
     }
 
@@ -260,6 +285,7 @@ impl Round<'_> {
             id,
             evidence,
             repairs: true,
+            round,
         })
     }
 

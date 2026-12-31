@@ -14,7 +14,7 @@ use super::{
     advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    dispatch,
+    cleaning, dispatch,
     ledger::{APPROVALS_LEFT, ledger},
     one_owner::{self, OWNER},
     outcomes, progress,
@@ -1214,6 +1214,7 @@ impl Driver<'_> {
             }
         }
         pass.began |= self.instead(&held, view)?;
+        self.tidy(&table, view)?;
         pass.held = held;
         pass.waits |= pass.verdict == "wait"
             || pass
@@ -1221,6 +1222,34 @@ impl Driver<'_> {
                 .strip_prefix("drain ")
                 .is_some_and(|left| left != "0");
         Ok(pass)
+    }
+
+    /// Start the job that deletes the clones of each step that is over, once: what
+    /// it keeps, the end of the loop looks at again. Nothing waits for it.
+    fn tidy(&self, table: &StateTable, view: &View) -> Result<(), String> {
+        for step in table.steps.iter().filter(|it| it.state.is_finished()) {
+            let dir = self.run.step_dir(&step.name)?;
+            if view.holds.contains_key(&step.name)
+                || next_job(&dir, "clean")? > 1
+                || cleaning::clones_of(self.run, &step.name).0.is_empty()
+            {
+                continue;
+            }
+            let words = [
+                format!("{}/scripts/larch.sh", self.ports.root),
+                "implement-epic".to_owned(),
+                "clean".to_owned(),
+                "--run".to_owned(),
+                self.run_dir(),
+                "--step".to_owned(),
+                step.name.clone(),
+            ];
+            if let Err(why) = (self.ports.start)(&dir, "clean-1", &words, 900) {
+                self.run
+                    .log(&step.name, &format!("its clones not deleted: {why}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Prepare others for the slots of the steps whose request can't be prepared.

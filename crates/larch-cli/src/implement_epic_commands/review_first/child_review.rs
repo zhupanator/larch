@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{
     implement_epic_commands::{
-        account::EpicAccount, binding::with_forge, evidence_gate::unconfirmed, named_step,
-        programs::programs, review_cli::ReviewClone,
+        account::EpicAccount, advancing::SLOW_FILE, binding::with_forge,
+        evidence_gate::unconfirmed, named_step, programs::programs, review_cli::ReviewClone,
     },
     review_engine_commands::{
         child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps},
@@ -60,7 +60,7 @@ pub(super) struct Hands<'a> {
 
 /// Where the review stands when it can't go on by itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Stand {
+pub enum Stand {
     /// A call is due, and why it wasn't made.
     Due(String),
     Stopped,
@@ -308,6 +308,24 @@ impl Round<'_> {
         })
     }
 
+    /// The jobs that CI showed to be slow before the check of round `round`, as its
+    /// first call read them.
+    fn slow(&self, round: u8) -> Result<String, String> {
+        let name = format!("slow-{round}.md");
+        if let Some(slow) = text(&self.dir.join(&name))? {
+            return Ok(slow);
+        }
+        let mut slow = text(&self.dir.join(SLOW_FILE))?.unwrap_or_default();
+        if !slow.is_empty() {
+            slow.insert_str(
+                0,
+                "\n\nWhat CI showed to be slow, with seconds now and before:\n",
+            );
+        }
+        keep(&self.dir, &name, slow.as_bytes())?;
+        Ok(slow)
+    }
+
     fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
         let repairs = repairs_before(child, round)?;
         let changes = Self::changed(child, inputs, round)?;
@@ -316,7 +334,8 @@ impl Round<'_> {
             .filter_map(|it| it.claims.clone())
             .collect();
         let descriptions = (review.iter()).filter(|(name, _)| is_description(name));
-        let note: String = descriptions.map(|(_, text)| text.as_str()).collect();
+        let mut note: String = descriptions.map(|(_, text)| text.as_str()).collect();
+        note.push_str(&self.slow(round)?);
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
         let dir = self

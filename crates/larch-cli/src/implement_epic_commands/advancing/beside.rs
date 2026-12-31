@@ -1,0 +1,509 @@
+//! A child's review beside its CI under protocol 3 (#9738).
+//!
+//! The operation starts the review at the push, and waits for CI at the same time.
+//! It ends when the owner is to answer something, with a job of the review still at
+//! work where one is, or when the review has ended and CI is green. What CI shows
+//! first is on record before the review asks, so one push repairs both.
+
+use super::{Ending, Halt, Operation, SLOW_FILE, again, aside, asked, free, kept};
+use crate::implement_epic_commands::{
+    CiWaitArgs, ReviewFirstArgs, Run,
+    binding::{Pace, blocking, with_blocking_forge, with_forge},
+    cleaning::clones_of,
+    evidence_gate::{conflicts, keep_conflict},
+    landing::{CiResult, CiStop, ci_waited},
+    named_step, one_owner, read_optional_file,
+    recovering::loop_of,
+    red_round::{self, Red},
+    remainders,
+    replying::newest_owner,
+    review_first::{
+        child_panel::{self, Looked},
+        child_review::Stand,
+        dispatch::Effects,
+    },
+    reviewing, round_files, write_atomic,
+};
+use crate::review_engine_commands::child_rounds::Child;
+use larch_adapters::GixRepository;
+use larch_core::implement_epic::{
+    advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
+    brief::{Phase, RoundWork},
+    ci::{CheckState, CiVerdict},
+    conflict_round::{Record, conflict_findings},
+    forge::{ChangeState, Gate, RunForge},
+    handback::{Verdict, v2::parse_owner_v2},
+    requests::{Cause, Due},
+    table::one_line,
+};
+use larch_core::{RepositoryRead as _, Revision};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    pin::pin,
+};
+
+/// How often the operation looks whether a job of the review has ended.
+const LOOK_SECONDS: u64 = 5;
+/// How the name of a job of the review begins.
+const REVIEW_JOB: &str = "first-";
+
+/// Whether the job `name` is one of a child's review, which goes on while its owner
+/// answers.
+pub fn is_review(name: &str) -> bool {
+    name.starts_with(REVIEW_JOB)
+}
+
+/// Whether the step goes on by its review once a hand-back that says `next` is
+/// recorded: its owner has pushed, or answered what the review asked.
+pub const fn goes_on(next: &Phase) -> bool {
+    matches!(next, Phase::FirstReview | Phase::Round(_, RoundWork::Check))
+}
+
+/// The call that goes on with the review of `step`, of its `prs`.
+fn review_args(run: &Run, step: &str, prs: &[String]) -> ReviewFirstArgs {
+    ReviewFirstArgs {
+        run: run.dir.clone(),
+        step: step.to_owned(),
+        prs: prs.to_vec(),
+        add: Vec::new(),
+        context_file: None,
+        spent: Vec::new(),
+        clone: Vec::new(),
+        pr_text: Vec::new(),
+        target: Vec::new(),
+        request: None,
+        answer: None,
+        in_job: false,
+    }
+}
+
+/// The round of the red run of `pr` at `head`, the one it has or a new one.
+fn red_round_of(run: &Run, step: &str, pr: &str, head: &str) -> Result<u32, String> {
+    if let Some(round) = red_round::round_of(&run.step_dir(step)?, pr, head)? {
+        return Ok(round);
+    }
+    round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
+}
+
+/// The wait for the CI of one PR, and how it ended.
+type Heard = (String, String, Result<Result<CiResult, CiStop>, String>);
+
+/// Wait for the CI of `pr` at `head`, a red one until no job of it runs.
+async fn ended(
+    run: &Run,
+    step: &str,
+    (pr, head): (&str, &str),
+    (forge, pace): (&dyn RunForge, &Pace),
+) -> Result<Result<CiResult, CiStop>, String> {
+    let mut words = CiWaitArgs {
+        run: run.dir.clone(),
+        pr: pr.to_owned(),
+        head: head.to_owned(),
+        start: false,
+        ended: false,
+        step: Some(step.to_owned()),
+    };
+    let waited = ci_waited(run, &words, forge, pace).await?;
+    let runs = |line: &String| line.starts_with("running ");
+    if let Ok(result) = &waited
+        && result.verdict == CiVerdict::Red
+        && result.lines.iter().any(runs)
+    {
+        words.ended = true;
+        words.step = None;
+        return ci_waited(run, &words, forge, pace).await;
+    }
+    Ok(waited)
+}
+
+/// What the operation knows of the step beside its records.
+#[derive(Default)]
+struct Known {
+    ci_ended: bool,
+    /// The review has ended, and nothing was heard of CI since.
+    agreed: bool,
+    /// What only a person or another run of CI can put right. The review goes on
+    /// first, and this ends the operation in place of its agreement.
+    outside: Option<Ending>,
+    /// What CI showed, for an owner that the review asks nothing.
+    owed: Vec<(Cause, u32, String)>,
+    /// Whether the review asks the owner. Its request has what CI showed.
+    asks: bool,
+}
+
+impl Operation<'_> {
+    /// Go on with the review beside CI until it is the owner's turn, or the step's
+    /// end.
+    ///
+    /// # Errors
+    /// A record or a forge that can't be read or written.
+    pub(super) fn beside(&self) -> Result<Halt, String> {
+        if let Some(ending) = self.ruled()? {
+            return Ok(Halt::Ends(ending));
+        }
+        if let Some(why) = self.moved()? {
+            return Ok(Halt::Ends(again(&why)));
+        }
+        let run = self.run;
+        let made = self.kept.transfer.clone();
+        let heard: RefCell<Vec<Heard>> = RefCell::default();
+        let mut known = Known::default();
+        let halt = with_blocking_forge(&run.epic(), async |forge, pace| {
+            let mut ci = pin!(async {
+                for (pr, head) in made.prs.iter().zip(&made.heads) {
+                    let end = ended(run, &made.step, (pr, head), (forge, pace)).await;
+                    heard.borrow_mut().push((pr.clone(), head.clone(), end));
+                }
+            });
+            loop {
+                // What CI shows comes first, so that the review asks for it too.
+                for one in heard.take() {
+                    known.agreed = false;
+                    if let Some(halt) = blocking(|| self.heard(one, &mut known))? {
+                        return Ok(halt);
+                    }
+                }
+                if let Some(halt) = blocking(|| self.looked(&mut known))? {
+                    return Ok(halt);
+                }
+                if known.ci_ended {
+                    pace.sleep(LOOK_SECONDS).await;
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut ci => known.ci_ended = true,
+                    () = pace.sleep(LOOK_SECONDS) => {}
+                }
+            }
+        })?;
+        if matches!(halt, Halt::Ends(_)) && !known.asks {
+            for (cause, round, head) in known.owed {
+                self.owe(cause, round, &head)?;
+            }
+        }
+        Ok(halt)
+    }
+
+    /// Put what CI came to on record.
+    fn heard(&self, (pr, head, end): Heard, known: &mut Known) -> Result<Option<Halt>, String> {
+        let result = match end? {
+            Ok(result) => result,
+            Err(stop) => return Ok(Some(Halt::Ends(again(&stop.why)))),
+        };
+        self.slow(&result.lines)?;
+        match result.verdict {
+            CiVerdict::Green | CiVerdict::None => {}
+            CiVerdict::Manual => {
+                let why = again(&result.lines.join(" "));
+                known.outside.get_or_insert(why);
+            }
+            CiVerdict::Conflict => match self.conflicts(&pr, &head)? {
+                Ok(round) => known.owed.push((Cause::Conflict, round, head)),
+                Err(why) => return Ok(Some(Halt::Ends(again(&why)))),
+            },
+            CiVerdict::Red => {
+                let step = self.kept.transfer.step.clone();
+                let round = red_round_of(self.run, &step, &pr, &head)?;
+                let dir = self.dir;
+                let red = Red::waited(&pr, &head, result.waited_out);
+                let outcome = with_forge(&self.run.epic(), async |forge, pace| {
+                    red_round::red(forge, pace, dir, round, &red).await
+                })?;
+                let last = outcome.lines.first().map_or("", String::as_str);
+                match (outcome.code, last.strip_prefix("infra ")) {
+                    (0, Some(url)) => {
+                        let why = Ending::Escalate(format!("infra {url}"));
+                        known.outside.get_or_insert(why);
+                    }
+                    (0, None) => {
+                        known.owed.push((Cause::Red, round, head));
+                        let posted = self.post(round, &format!("findings-{round}.md"));
+                        if posted != Ending::More(format!("round {round} fix")) {
+                            return Ok(Some(Halt::Ends(posted)));
+                        }
+                    }
+                    _ => {
+                        let why = format!("round {round} of the red CI is {last}");
+                        return Ok(Some(Halt::Ends(again(&why))));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keep the jobs that CI showed to be slow for the review's next check. No search
+    /// starts again for them.
+    fn slow(&self, lines: &[String]) -> Result<(), String> {
+        let file = self.dir.join(SLOW_FILE);
+        let mut text = read_optional_file(&file)?;
+        let had = text.len();
+        for line in lines.iter().filter(|line| line.starts_with("slow ")) {
+            if !text.lines().any(|known| known == line) {
+                text = format!("{text}{line}\n");
+            }
+        }
+        if text.len() == had {
+            return Ok(());
+        }
+        write_atomic(&file, &text)
+    }
+
+    /// Keep a conflict of `pr` at `head` with its findings, or say why it is another
+    /// one by now.
+    fn conflicts(&self, pr: &str, head: &str) -> Result<Result<u32, String>, String> {
+        let known = conflicts(self.dir, &[head])?;
+        if let Some((round, _)) = known.iter().find(|(_, met)| met.pr == pr) {
+            return Ok(Ok(*round));
+        }
+        let change = with_forge(&self.run.epic(), async |forge, _| {
+            let read = forge.read_change(pr).await;
+            read.map_err(|error| format!("cannot read {pr}: {error}"))
+        })?;
+        let made = &self.kept.transfer;
+        let mut targets = made.prs.iter().zip(&made.targets);
+        let same = targets.any(|(own, target)| own == pr && *target == change.base);
+        if change.state != ChangeState::Open || change.head != head || !same {
+            return Ok(Err(format!(
+                "{pr} is no longer open at {head} on its target, as its owner left it"
+            )));
+        }
+        let round = round_files::reserve_kept(self.run, &made.step, None, &[], |_| Ok(()))?;
+        let record = Record {
+            heads: made.heads.clone(),
+            ..Record::default()
+        };
+        let why = format!("{pr}: the forge reports a conflict with its target");
+        let text = conflict_findings(&record, &change.base, &change.branch, &why);
+        write_atomic(&self.dir.join(format!("findings-{round}.md")), &text)?;
+        with_forge(&self.run.epic(), async |forge, _| {
+            keep_conflict(forge, self.dir, round, pr).await
+        })?;
+        Ok(Ok(round))
+    }
+
+    /// Look at the review once no job of it works.
+    fn looked(&self, known: &mut Known) -> Result<Option<Halt>, String> {
+        if let Some(halt) = self.stopped()? {
+            return Ok(Some(halt));
+        }
+        if known.agreed && !known.ci_ended {
+            return Ok(None);
+        }
+        let live = (self.ports.effects.live)(self.dir)?;
+        if live.iter().any(|job| is_review(&job.name)) {
+            return Ok(None);
+        }
+        let made = &self.kept.transfer;
+        let mut args = review_args(self.run, &made.step, &made.prs);
+        if !child_panel::is_begun(self.run, &made.step)? {
+            args.clone = clones_at(self.run, &made.step, &made.heads);
+            // An owner has to start it, and gets what CI shows with that.
+            if args.clone.is_empty() && !known.ci_ended {
+                return Ok(None);
+            }
+        }
+        let root = self.ports.root.ok_or("CLAUDE_PLUGIN_ROOT is unset")?;
+        let looked = match child_panel::look(self.run, &args, root, self.ports.effects) {
+            Ok(looked) => looked,
+            Err(why) => {
+                let ending = asked(&why).unwrap_or_else(|| again(&why));
+                return Ok(Some(Halt::Ends(ending)));
+            }
+        };
+        if let Some(request) = &looked.request {
+            let (cause, work) = if request.repairs {
+                (Cause::Repair, RoundWork::Fix)
+            } else {
+                (Cause::Position, RoundWork::Triage)
+            };
+            let due = Due::new(cause, vec![request.evidence.display().to_string()]);
+            one_owner::owe(self.dir, &due)?;
+            known.asks = true;
+            let next = Phase::Round(request.round.into(), work);
+            return Ok(Some(Halt::Ends(Ending::More(format!(
+                "{next}: {}",
+                request.id
+            )))));
+        }
+        let Some(stand) = &looked.stand else {
+            return Ok(None);
+        };
+        if matches!(stand, Stand::Agreed(_)) {
+            known.agreed = true;
+            if !known.ci_ended {
+                return Ok(None);
+            }
+            let first = remainders::place(self.run, &made.step, 1);
+            let keys = Child::load(self.dir, &first)?.hand_back();
+            let lines = keys
+                .iter()
+                .map(|(key, value)| format!("handback {key}: {value}"));
+            let agreed = Ending::Agreed(lines.collect());
+            return Ok(Some(Halt::Ends(known.outside.take().unwrap_or(agreed))));
+        }
+        Ok(Some(Halt::Ends(held_up(&looked, stand))))
+    }
+}
+
+/// The clone of `step` at each of `heads`, where one is there. A first review that
+/// its owner didn't start is of these.
+fn clones_at(run: &Run, step: &str, heads: &[String]) -> Vec<PathBuf> {
+    let (clones, _) = clones_of(run, step);
+    let at = |clone: &PathBuf| {
+        let git = GixRepository::open(clone).ok()?;
+        let head = git.resolve_revision(&Revision::new("HEAD")).ok()?;
+        Some(head.to_hex())
+    };
+    let clones: Vec<_> = (clones.into_iter())
+        .filter_map(|clone| Some((at(&clone)?, clone)))
+        .collect();
+    let of = |head: &String| clones.iter().find(|(at, _)| at == head);
+    let found = heads.iter().filter_map(of);
+    found.map(|(_, clone)| clone.clone()).collect()
+}
+
+/// What the review that `stand` holds up leads to.
+fn held_up(looked: &Looked, stand: &Stand) -> Ending {
+    let lines = &looked.outcome.lines;
+    let out = lines.iter().find(|line| line.starts_with("signed out "));
+    if let Some(line) = out {
+        return Ending::Escalate(format!("infra {}", one_line(line)));
+    }
+    let last = lines.last().map_or("", String::as_str);
+    match stand {
+        Stand::NoReviewer(why) => Ending::Escalate(format!("stuck no-reviewer {}", one_line(why))),
+        // Whether such a call was spent is a judgment, so an owner makes it.
+        Stand::Uncertain(_) => {
+            let calls = lines.iter().filter(|line| line.starts_with("uncertain "));
+            let calls: Vec<&str> = calls.map(String::as_str).collect();
+            again(&calls.join("; "))
+        }
+        _ => asked(last).unwrap_or_else(|| again(last)),
+    }
+}
+
+/// Keep what the owner of `step` hands over with its account `text`, where the
+/// review goes on without it: an operation of its own, though nothing was pushed.
+///
+/// # Errors
+/// A PR that isn't open at the head that the hand-back names, and a record or a
+/// forge that can't be read or written.
+pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), String> {
+    let given = parse_owner_v2(&read_optional_file(&dir.join("handback.md"))?, step);
+    // `record` says what is wrong with one that can't be read.
+    let Ok(given) = given else { return Ok(()) };
+    let next = given.next.as_ref().is_some_and(|next| goes_on(&next.phase));
+    let (prs, heads) = (&given.owner.mr, &given.owner.head);
+    if given.owner.verdict != Verdict::More || !next || prs.is_empty() || loop_of(run).is_none() {
+        return Ok(());
+    }
+    let (changes, _) = with_forge(&run.epic(), async |forge, _| {
+        reviewing::current(forge, prs).await
+    })?;
+    let mut all = Vec::new();
+    for (change, head) in changes.iter().zip(heads) {
+        if change.state != ChangeState::Open || change.head != *head {
+            return Err(format!(
+                "{} is not open at {head}: push first, and name the pushed head in your hand-back",
+                change.reference
+            ));
+        }
+        all.push((change.reference.clone(), head.clone(), change.base.clone()));
+    }
+    let table = run.table()?;
+    let row = named_step(&table, step)?;
+    let (owner, _) = newest_owner(dir, step)?;
+    let name = run.dir.file_name().unwrap_or_default().to_string_lossy();
+    let made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
+    let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
+    if had.is_some_and(|had| had.end.is_some() && had.transfer == made) {
+        aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
+    }
+    super::write_record(dir, TRANSFER_FILE, &made)
+}
+
+/// What the review of `step` asks its owner now, with what CI shows at `prs`, each
+/// with its head: an owner looks before each push. It starts no job.
+///
+/// # Errors
+/// A record that can't be read. What the forge refuses is told in a line.
+pub fn asks(
+    run: &Run,
+    step: &str,
+    prs: &[(String, String)],
+    effects: &Effects<'_>,
+) -> Result<Vec<String>, String> {
+    let dir = run.step_dir(step)?;
+    if !child_panel::is_begun(run, step)? {
+        return Ok(Vec::new());
+    }
+    let mut lines = Vec::new();
+    for (pr, head) in prs {
+        match ci_now(run, step, &dir, (pr, head)) {
+            Ok(line) => lines.extend(line),
+            Err(why) => lines.push(format!("note the CI of {pr}: {}", one_line(&why))),
+        }
+    }
+    let effects = Effects {
+        start: &|_, _, _, _| Ok(String::new()),
+        ..*effects
+    };
+    let names: Vec<String> = prs.iter().map(|(pr, _)| pr.clone()).collect();
+    // The caller's own words name the command, and no job starts from here.
+    let looked = child_panel::look(run, &review_args(run, step, &names), "", &effects);
+    match looked {
+        Ok(looked) if looked.request.is_some() => {
+            let marks = ["request ", "evidence ", "answer ", "accepts "];
+            let of_request = |line: &String| marks.iter().any(|mark| line.starts_with(mark));
+            // The turn's own line begins with `request` too.
+            let own = looked.outcome.lines.into_iter().filter(of_request);
+            lines.extend(own.map(|line| format!("review {line}")));
+        }
+        Ok(looked) => {
+            let last = looked.outcome.lines.last().map_or("", String::as_str);
+            lines.push(format!("review asks nothing: {}", one_line(last)));
+        }
+        Err(why) => lines.push(format!("note the review: {}", one_line(&why))),
+    }
+    Ok(lines)
+}
+
+/// What the CI of `pr` shows at `head` now, a red one put on record once no job of it
+/// runs. `None` where it is green or there is none.
+fn ci_now(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    (pr, head): (&str, &str),
+) -> Result<Option<String>, String> {
+    let checks = with_forge(&run.epic(), async |forge, _| {
+        match forge.gating_ci(pr, head).await {
+            Ok(Gate::Ours { checks, .. }) => Ok(checks),
+            Ok(_) => Ok(Vec::new()),
+            Err(failure) => Err(failure.to_string()),
+        }
+    })?;
+    let runs = |state: &CheckState| !matches!(state, CheckState::Done(_));
+    let running = checks.iter().filter(|it| runs(&it.state)).count();
+    let failed: Vec<String> = (checks.iter().filter(|it| it.failed()))
+        .map(larch_core::implement_epic::ci::Check::label)
+        .collect();
+    if failed.is_empty() {
+        return Ok((running > 0).then(|| format!("ci {pr} {head}: {running} still to end")));
+    }
+    let failed = failed.join(", ");
+    if running > 0 {
+        return Ok(Some(format!(
+            "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"
+        )));
+    }
+    let round = red_round_of(run, step, pr, head)?;
+    let outcome = with_forge(&run.epic(), async |forge, pace| {
+        red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
+    })?;
+    let first = outcome.lines.first().map_or("", String::as_str);
+    Ok(Some(format!("ci {pr} {head}: {failed} failed: {first}")))
+}

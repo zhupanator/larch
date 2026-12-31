@@ -12,6 +12,7 @@ use crate::implement_epic_commands::{
     advancing::{Ports, advance_at, refuse_owner},
     binding::Pace,
     bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+    cleaning::clones_of,
     one_owner::{left_due, take},
     tests::block_on,
     watching::watch_once,
@@ -19,7 +20,7 @@ use crate::implement_epic_commands::{
 use larch_core::implement_epic::{
     advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
     ci::Conclusion,
-    forge::{ChangeState, ForgeKind, Mergeability},
+    forge::{Branch, ChangeState, ForgeKind, Mergeability},
     requests::{Cause, Due},
     settings::Settings,
 };
@@ -53,6 +54,15 @@ fn rule(run: &Run) {
 
 fn run_of(owner: &Owner) -> Run {
     Run::open(&PathBuf::from(&owner.run)).expect("run")
+}
+
+/// Go on under protocol 3, with no clone of the owner to start its review of.
+fn three(owner: &Owner) {
+    for clone in clones_of(&run_of(owner), "s1").0 {
+        fs::remove_dir_all(clone).expect("the clone");
+    }
+    set_test_var(TEST_NEWEST_PROTOCOL, "3");
+    owner.world.run.write("protocol", "3\n").expect("protocol");
 }
 
 /// The owner's hand-back at `next`, recorded, with its transfer.
@@ -200,12 +210,17 @@ fn a_red_and_a_conflict_are_fixed(kind: ForgeKind) {
 fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
     let owner = clean_panel(kind);
     transferred(&owner);
-    set_test_var(TEST_NEWEST_PROTOCOL, "3");
-    owner.world.run.write("protocol", "3\n").expect("protocol");
-    (owner.world.forge.state().changes)
-        .get_mut(&owner.pr)
-        .expect("pr")
-        .mergeable = Mergeability::Conflict;
+    three(&owner);
+    let main = Branch {
+        head: "e".repeat(40),
+        protected: false,
+        default: true,
+    };
+    let mut state = owner.world.forge.state();
+    state.changes.get_mut(&owner.pr).expect("pr").mergeable = Mergeability::Conflict;
+    let target = format!("{}:main", names(kind).app);
+    state.branches.insert(target, main);
+    drop(state);
     advance(&owner);
     owner.s1("record", &[]);
     let findings = owner.dir.join("findings-1.md").display().to_string();
@@ -219,6 +234,7 @@ fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
     let text = owner.read("findings-1.md");
     assert!(text.contains(&format!("{}: the forge", owner.pr)), "{text}");
 
+    owner.write("next-phase", "round 1 fix\n");
     let due = left_due(&owner.dir, std::slice::from_ref(&at)).expect("due");
     assert!(due.is_some());
     let due = left_due(&owner.dir, &["f".repeat(40)]).expect("due");
@@ -234,8 +250,7 @@ fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
 fn a_red_reaches_the_one_owner(kind: ForgeKind) {
     let owner = clean_panel(kind);
     transferred(&owner);
-    set_test_var(TEST_NEWEST_PROTOCOL, "3");
-    owner.world.run.write("protocol", "3\n").expect("protocol");
+    three(&owner);
     let at = head(&owner);
     let red = vec![vec![check("test", Conclusion::Failure)]];
     let forge = &owner.world.forge;
@@ -259,8 +274,7 @@ fn a_red_reaches_the_one_owner(kind: ForgeKind) {
 fn a_conflict_of_a_moved_pr_is_none(kind: ForgeKind) {
     let owner = clean_panel(kind);
     transferred(&owner);
-    set_test_var(TEST_NEWEST_PROTOCOL, "3");
-    owner.world.run.write("protocol", "3\n").expect("protocol");
+    three(&owner);
     let at = head(&owner);
     {
         let mut state = owner.world.forge.state();

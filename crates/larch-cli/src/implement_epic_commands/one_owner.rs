@@ -8,13 +8,16 @@
 //! neither can lose what the other wrote.
 
 use super::{
-    Outcome, OwnerTurnArgs, Run, Verb, all_file_names,
+    Outcome, OwnerTurnArgs, Run, Verb,
+    advancing::beside,
+    all_file_names,
     binding::Pace,
     handles::{self, Holder},
     ledger::ledger,
     named_step, read_file, read_optional_file,
     recovering::loop_of,
     red_round,
+    review_first::dispatch::EFFECTS,
     round_inputs::last_read,
     session_requests::{back, count, last_request, requests_of},
     steps::{at_current_heads, unanswered_fix_round},
@@ -225,6 +228,8 @@ pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, Stri
         .then(|| NextPhase::parse_file(&next))
         .transpose()?;
     let (round, work) = match next.as_ref().map(|next| &next.phase) {
+        // What the review asks for was owed, and is asked anew at each turn.
+        Some(Phase::Round(..)) if next.as_ref().is_some_and(is_of_review) => return Ok(None),
         Some(Phase::Round(round, work)) => (*round, *work),
         _ => match unanswered_fix_round(dir) {
             Some(round) => (round, RoundWork::Fix),
@@ -259,6 +264,14 @@ pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, Stri
         RoundWork::Fix => Cause::Repair,
     };
     Ok(Some(Due::new(cause, evidence.into_iter().collect())))
+}
+
+/// Whether `next` is a request of the child's review, which its advice names.
+fn is_of_review(next: &NextPhase) -> bool {
+    let advice = next.advice.as_deref().unwrap_or_default();
+    ["position-", "choice-", "repair-"]
+        .iter()
+        .any(|start| advice.starts_with(start))
 }
 
 /// [`Request::role`] of a step's owner.
@@ -346,6 +359,7 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             }
             let text = read_file(file)?;
             evidence(&text).map_err(|why| unread(file, &why))?;
+            beside::hand_over(&run, &args.step, &dir, &text)?;
             write_atomic(&dir.join(ACCOUNT), &text)?;
             if let Some(open) = open {
                 write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;
@@ -481,6 +495,7 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
             None => format!("pr {pr} {head}"),
         }
     }));
+    let heads_known = unread.is_none();
     if let Some(why) = unread {
         let why = one_line(&why);
         lines.push(format!(
@@ -505,6 +520,16 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     lines.extend(before);
     if open.asked.is_some() {
         lines.push("stop: you have no more time: hand back `more` now".to_owned());
+    }
+    // Without the PRs' heads nothing says what the review is of.
+    if heads_known {
+        let prs: Vec<_> = now
+            .mr
+            .iter()
+            .cloned()
+            .zip(now.head.iter().cloned())
+            .collect();
+        lines.extend(beside::asks(run, step, &prs, &EFFECTS)?);
     }
     lines.push(format!("expects {}", dir.join(&open.expects).display()));
     Ok(Outcome::ok(lines))

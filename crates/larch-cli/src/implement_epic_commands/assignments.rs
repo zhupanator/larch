@@ -83,7 +83,11 @@ pub(super) fn observe(run: &Run) -> Result<Vec<String>, String> {
     let of = |agent: &SessionAgent| {
         last_model(&dir.join("subagents").join(format!("{}.jsonl", agent.stem)))
     };
-    let mut seen = vec![(HostRole::LoopDriver, "-".to_owned(), last_model(&transcript))];
+    let mut seen = vec![(
+        HostRole::LoopDriver,
+        "-".to_owned(),
+        last_model(&transcript),
+    )];
     let (session, _) = run.session();
     let own = format!("session {session}");
     let agents = agents_of_session(&dir, session).unwrap_or_default();
@@ -96,7 +100,11 @@ pub(super) fn observe(run: &Run) -> Result<Vec<String>, String> {
         let last = asked.last().and_then(|request| {
             let id = request.agent_id()?.to_owned();
             let skill = request.role == super::session_requests::SKILL;
-            let role = if skill { HostRole::Skill } else { HostRole::Owner };
+            let role = if skill {
+                HostRole::Skill
+            } else {
+                HostRole::Owner
+            };
             Some((role, id))
         });
         if let Some((role, id)) = last

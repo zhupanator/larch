@@ -105,7 +105,8 @@ impl Driver<'_> {
     /// `lines` without those of a rule in the step's way, each of which is filed
     /// or asked here. One that can't be is left, with why.
     fn without_rules(&self, at: (&str, &Path), lines: Vec<String>) -> Vec<String> {
-        let settled = |line: &String| rule_change::settle(self.run, at, line, &|words| self.verb(words));
+        let settled =
+            |line: &String| rule_change::settle(self.run, at, line, &|words| self.verb(words));
         (lines.into_iter())
             .filter_map(|line| match settled(&line) {
                 Ok(true) => None,

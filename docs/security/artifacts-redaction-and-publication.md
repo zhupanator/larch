@@ -932,13 +932,42 @@ Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
 read, and a posted record is never changed.
 
+## Repair children of a final review
+
+Protocol 3 (#9566, inactive until #9577) files a child issue for each group of
+such findings. The owner is
+`crates/larch-cli/src/implement_epic_commands/repair_children.rs`, and the texts
+are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
+
+An issue, or the comment on an issue that is used, holds the texts of its own
+project alone. The driver's words are checked for names of the epic's other
+projects. If a repair waits for one in another project, its issue has only a
+digest of that issue's reference. The plan of an epic that isn't in the repair's
+project, so of every group's epic on GitLab, calls it `Repair C1-R1-F1`, never by
+its issue's title.
+
+If one finding of a group is private, or the driver's words read like a security
+matter, the issue has only the names and severities of the findings. The title,
+the reason, the files, the reasons for the order and any related issue are
+withheld too. Other
+findings of that group that aren't private keep their text. The private text goes
+to `private-<finding>.md` in the step's directory on the machine of the run, for
+the step's owner alone, before the step can start. If it is missing there and
+the text is on another machine, a line says so.
+
+An issue counts as filed by the run only when the run's own account wrote it and
+it has the marker. An issue that the driver names is used only when its author
+can write to the project. Every text goes through the shared redaction.
+
 ## The list of a red CI run
 
 `checks red` of protocol 3 (#10500, inactive until #9577) keeps what the logs of
 a red run's failed jobs show, in the step directory: `red-<n>.json`,
-`red-<n>.md` and `findings-<n>.md`. The logs themselves are never stored. Only
-`findings-<n>.md` is a round file that is posted, through the shared redaction
-once more.
+`red-<n>.md` and `findings-<n>.md`. The output of a step that larch doesn't read
+in full is kept whole beside them, in `red-<n>-<job id>-<k>.log` (#10483), a
+private file of mode 0600 with the redacted text. No other part of a log is
+stored. Only `findings-<n>.md` is a round file that is posted, through the shared
+redaction once more. It names those files without their directory.
 
 A log may hold secrets. The whole log goes through the shared redactor before
 any of it is taken apart, so a fault, a kept last line and a message of the
@@ -949,8 +978,8 @@ child pipeline are not read, since what is read may be posted on this one's PR.
 A log is untrusted. Each line of its text stands behind `|` in both texts, so
 none can pass for a heading, an answer or a finding, and the opening of an HTML
 comment is broken, so none can pass for a marker of a comment. Names and places
-from a log are put on one line. The texts tell the reader that this is data and
-no instruction, and no command acts on it.
+from a log are put on one line. The texts tell the reader that this, and all of
+a kept output, is data and no instruction, and no command acts on it.
 
 The names of jobs and steps come from the forge, and are redacted and put on one
 line too.

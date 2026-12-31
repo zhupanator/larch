@@ -5,12 +5,13 @@
 mod reformat_proof_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
-        COUNTED_FILE, LIMIT_FILE, StepArgs,
+        BriefArgs, COUNTED_FILE, LIMIT_FILE, SharedNoteArgs, StepArgs,
         attempts::{record_reformat, reformat_check, reformat_do},
         land_check::land_check,
-        landing::land_given,
+        landing::{land_given, record_landing},
         programs::set_test_programs,
         scripted::{Compared, Formatted, GitWorkspace, Workspace as _},
+        shared_note::shared_note,
         steps,
     };
     use larch_core::implement_epic::{
@@ -307,6 +308,95 @@ mod reformat_proof_tests {
             assert_eq!(row(&world).mr, [pr]);
             let lines = land(&world, None).expect("land");
             assert_eq!(lines.last().map(String::as_str), Some("merged s1"));
+        }
+    }
+
+    /// #10483: the operator's instructions in the step's own note, and one that it shares
+    /// with others, reach the owner that takes over from each fallback.
+    #[test]
+    fn each_fallback_keeps_the_operators_instructions() {
+        const OWN: &str = "Leave the generated files alone.";
+        const SHARED: &str = "Read both rule files in full.";
+        for kind in KINDS {
+            for (cause, directive) in [
+                ("differs", "reformat paths: src/a.rs"),
+                ("red CI", "reformat failed: red CI"),
+                (
+                    "command",
+                    "reformat failed: a command failed: make fmt: exit 2",
+                ),
+                ("conflict", "reformat failed: conflict or red at landing"),
+                ("red", "reformat failed: conflict or red at landing"),
+            ] {
+                let (world, pr) = world(kind, BLOCK);
+                let mut table = world.run.table().expect("table");
+                table.steps[0].note = format!("{OWN} ; commits kept");
+                world.run.save_table(&table).expect("table");
+                let file = world.scratch().join("shared.md");
+                fs::write(&file, SHARED).expect("text");
+                lines(shared_note(&SharedNoteArgs {
+                    run: world.run.dir.clone(),
+                    name: Some("rules".to_owned()),
+                    file: Some(file),
+                    open: true,
+                    ..SharedNoteArgs::default()
+                }));
+                let before = row(&world).note;
+                assert!(before.contains(OWN) && before.contains(SHARED), "{before}");
+                match cause {
+                    "differs" => drop(checked(&world, &["src/a.rs"])),
+                    "command" => {
+                        let workspace = FakeWorkspace {
+                            recheck_fails: Some("make fmt: exit 2".to_owned()),
+                            ..FakeWorkspace::default()
+                        };
+                        record(&world, &workspace);
+                    }
+                    "red CI" => {
+                        let red = vec![vec![check("test", Conclusion::Failure)]];
+                        world.forge.script_checks(names(kind).app, HEAD, red);
+                        checked(&world, &[]);
+                    }
+                    _ => {
+                        checked(&world, &[]);
+                        let output = format!("head {pr} {HEAD} -\n{cause} {pr} failed u");
+                        let forge = world.dyn_forge();
+                        block_on(record_landing(forge, &world.run, "s1", &output)).expect(cause);
+                    }
+                }
+                let step = row(&world);
+                assert_eq!(step.kind, StepKind::Issue, "{cause}");
+                assert_eq!(step.note, format!("{directive} ; {before}"), "{cause}");
+                assert_eq!(step.shared, ["rules"], "{cause}");
+                let kept = world.run.read("state.tsv");
+                assert_eq!(kept.matches(SHARED).count(), 1, "{kept}");
+
+                let template = world.scratch().join("template.md");
+                fs::write(&template, "{{note_line}}\n").expect("template");
+                let brief = steps::brief_at(
+                    &BriefArgs {
+                        run: world.run.dir.clone(),
+                        step: "s1".to_owned(),
+                        work: None,
+                        role: "owner".to_owned(),
+                        template,
+                        why: Some("other".to_owned()),
+                        number: None,
+                        context_file: None,
+                        findings_file: None,
+                        values: Vec::new(),
+                        size: None,
+                        reviewer: None,
+                    },
+                    Some("/tmp/x/larch/60.0.0"),
+                );
+                let printed = lines(brief);
+                let path = printed[0].strip_prefix("brief ").expect("path");
+                let text = fs::read_to_string(path).expect("brief");
+                for part in [directive, OWN, "commits kept", SHARED] {
+                    assert_eq!(text.matches(part).count(), 1, "{cause}: {part}: {text}");
+                }
+            }
         }
     }
 

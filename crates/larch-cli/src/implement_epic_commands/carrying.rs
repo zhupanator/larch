@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
         recording::{self, RecordLine, digest},
         v2::{parse_owner_v2, prepare},
     },
-    panel_sessions,
+    panel_sessions, read_optional_file,
     reports::HANDBACK_LEDGER,
     skill_step,
     table::{StepKind, StepState, one_line},
@@ -149,7 +149,8 @@ impl Plan<'_> {
             None => fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?,
         };
         if name == RECORDED {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("{}: the text is not valid UTF-8", path.display()))?;
             match before.and_then(|time| trim_recorded(&text, time)) {
                 Some(kept) => bytes = kept.into_bytes(),
                 None => return Ok(()),
@@ -531,17 +532,6 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         }
     };
     let named = check_continuation_for(run, &text, false)?;
-    run.write(CONTINUED, &text)?;
-    let mut lines = vec![format!(
-        "continuation {}",
-        run.dir.join(CONTINUED).display()
-    )];
-    // The start of the run compared the epic's own.
-    if given.is_some() {
-        let whose = "the continuation read in place of the epic's";
-        lines.extend(super::progress::note_contradiction(run, &text, whose)?);
-    }
-    lines.extend(stale.map(|stale| stale.line()));
     let root = run
         .dir
         .parent()
@@ -569,6 +559,28 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         let under: Vec<&Named> = named.iter().filter(|path| path.run_dir == *name).collect();
         sources.extend(plan.source(root, &real_root, name, &under)?);
     }
+    let mut steps: Vec<&str> = Vec::new();
+    for path in named
+        .iter()
+        .filter(|path| Some(&path.run_dir) != own.as_ref())
+    {
+        if !steps.contains(&path.step.as_str()) {
+            steps.push(&path.step);
+        }
+    }
+    // Fails on a receipt of the run's own before anything is written.
+    ahead(run, &steps)?;
+    run.write(CONTINUED, &text)?;
+    let mut lines = vec![format!(
+        "continuation {}",
+        run.dir.join(CONTINUED).display()
+    )];
+    // The start of the run compared the epic's own.
+    if given.is_some() {
+        let whose = "the continuation read in place of the epic's";
+        lines.extend(super::progress::note_contradiction(run, &text, whose)?);
+    }
+    lines.extend(stale.map(|stale| stale.line()));
     let rebuilt = plan.copy()?;
     for source in sources {
         if !source.notes.iter().any(|note| note.starts_with("absent ")) {
@@ -581,15 +593,6 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         lines.extend(source.notes);
     }
     lines.extend(rebuilt);
-    let mut steps: Vec<&str> = Vec::new();
-    for path in named
-        .iter()
-        .filter(|path| Some(&path.run_dir) != own.as_ref())
-    {
-        if !steps.contains(&path.step.as_str()) {
-            steps.push(&path.step);
-        }
-    }
     lines.extend(ahead(run, &steps)?);
     lines.extend(super::instructions::entry_lines(run, &text)?);
     Ok(Outcome::ok(lines))
@@ -609,7 +612,7 @@ fn ahead(run: &Run, steps: &[&str]) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for step in steps {
         let dir = run.dir.join("steps").join(step);
-        let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+        let recorded = read_optional_file(&dir.join(RECORDED))?;
         lines.extend(ahead_line(run, step, &dir.join("handback.md"), &recorded)?);
     }
     Ok(lines)
@@ -699,9 +702,18 @@ fn moved_aside(name: &str) -> bool {
 /// Whether the run `of` accounted for the hand-back of `digest`, last written
 /// at `written`: it recorded it, `kept` saying whether a checkpoint after the
 /// record must have kept that, or moved it aside.
-fn accounted(of: &Run, step: &str, digest: &str, written: jiff::Timestamp, kept: bool) -> bool {
+///
+/// # Errors
+/// Names a record that can't be read.
+fn accounted(
+    of: &Run,
+    step: &str,
+    digest: &str,
+    written: jiff::Timestamp,
+    kept: bool,
+) -> Result<bool, String> {
     let dir = of.dir.join("steps").join(step);
-    let mut recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    let mut recorded = read_optional_file(&dir.join(RECORDED))?;
     if kept {
         recorded = stamp(&of.dir.join("epic.md"))
             .ok()
@@ -710,12 +722,12 @@ fn accounted(of: &Run, step: &str, digest: &str, written: jiff::Timestamp, kept:
     }
     // A move and a carry keep the file's time, so an equal one is this very
     // hand-back, not another agent's with the same text.
-    replayed(&recorded, digest, written)
+    Ok(replayed(&recorded, digest, written)
         || file_names(&dir)
             .iter()
             .filter(|name| moved_aside(name))
             .any(|name| is_file_of(&dir.join(name), digest, written))
-        || kept && skill_recorded(of, step, digest, written)
+        || kept && skill_recorded(of, step, digest, written))
 }
 
 /// Whether the run `of` recorded the skill hand-back of `digest`, last written
@@ -756,7 +768,7 @@ pub fn was_read(run: &Run, step: &str) -> Result<bool, String> {
     let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
     let (digest, written) = (digest(&bytes), stamp(&own)?);
     Ok(is_refused(&dir, &digest, written)
-        || accounted(run, step, &digest, written, false)
+        || accounted(run, step, &digest, written, false)?
         || super::answering::is_spent(run, &dir, &bytes)?)
 }
 
@@ -770,7 +782,7 @@ pub(super) fn was_refused(run: &Run, step: &str) -> Result<bool, String> {
     let own = dir.join("handback.md");
     let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
     let (digest, written) = (digest(&bytes), stamp(&own)?);
-    Ok(is_refused(&dir, &digest, written) && !accounted(run, step, &digest, written, false))
+    Ok(is_refused(&dir, &digest, written) && !accounted(run, step, &digest, written, false)?)
 }
 
 fn is_refused(dir: &Path, digest: &str, written: jiff::Timestamp) -> bool {
@@ -863,8 +875,12 @@ pub fn left_handback(
     }
     let bytes = fs::read(&theirs).map_err(|error| format!("{}: {error}", theirs.display()))?;
     let (digest, written) = (digest(&bytes), stamp(&theirs)?);
-    let kept = |of: &Run| accounted(of, step, &digest, written, true);
-    if kept(old) || between.iter().any(kept) || accounted(run, step, &digest, written, false) {
+    for of in std::iter::once(old).chain(between) {
+        if accounted(of, step, &digest, written, true)? {
+            return Ok(None);
+        }
+    }
+    if accounted(run, step, &digest, written, false)? {
         return Ok(None);
     }
     let own = run.dir.join("steps").join(step).join("handback.md");

@@ -15,6 +15,7 @@ mod caps;
 mod checks;
 mod checks_after;
 mod child_issues;
+mod child_panel;
 mod chore_recovery;
 mod cleanup;
 mod clone;
@@ -91,6 +92,7 @@ mod red_round;
 mod reformat_proof;
 mod relocating;
 mod remainders;
+mod repair_children;
 mod reply_left;
 mod resume;
 mod review_cli;
@@ -508,6 +510,12 @@ fn expanded(brief: &str) -> String {
 
 fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
+}
+
+/// Make the receipt at `path` one that isn't there and can't be written, until it is
+/// removed.
+fn no_receipt(path: &Path) {
+    std::os::unix::fs::symlink("gone/receipt", path).expect("no receipt");
 }
 
 #[cfg(test)]

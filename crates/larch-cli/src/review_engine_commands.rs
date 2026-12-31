@@ -21,13 +21,6 @@ mod child_rounds_tests;
 pub mod confirming;
 #[cfg(test)]
 mod confirming_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub mod covering;
 #[cfg(test)]
 mod covering_tests;
@@ -49,6 +42,13 @@ mod discussing_tests;
     )
 )]
 pub mod driving;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod grand;
+#[cfg(test)]
+mod grand_tests;
 #[cfg_attr(
     not(test),
     expect(

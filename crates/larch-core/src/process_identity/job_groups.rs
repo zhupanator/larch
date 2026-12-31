@@ -18,9 +18,9 @@ use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    confirm_process_group_absent_by, confirmation_deadline, descendants_by_program, descendants_in,
-    patience, read_process_identity, rest_until_gone, signal_group_and_descendants,
-    signal_group_from_anchor, validate_process_identity_with_policy,
+    confirm_process_group_absent_by, confirmation_deadline, descendants_in, patience,
+    read_process_identity, rest_until_gone, signal_group_and_descendants, signal_group_from_anchor,
+    validate_process_identity_with_policy,
 };
 use std::{
     collections::BTreeSet,
@@ -494,15 +494,20 @@ impl<'a> JobGroups<'a> {
         host: &dyn ProcessIdentityHost,
         request: &JobStopRequest<'_>,
     ) -> Result<ValidationResult, String> {
-        let descendants = match host.process_table() {
-            Some(mut rows) => {
-                let descendants = descendants_in(host, &rows, self.worker.pid);
-                // Without a newer table whoever is new is known, not recorded.
-                let _ = self.learn_from(host, &mut rows);
-                self.save()?;
-                descendants
-            }
-            None => descendants_by_program(host, self.worker.pid),
+        let mut rows = host.process_table();
+        let learned = rows.as_mut().map(|rows| {
+            let descendants = descendants_in(host, rows, self.worker.pid);
+            self.learn_from(host, rows).map(|_| descendants)
+        });
+        self.save()?;
+        let Some(Ok(descendants)) = learned else {
+            // Somebody new may be there, unproven. No TERM: the next look reads the
+            // table again, and only one that succeeds is followed by a signal.
+            return Ok(validate_process_identity_with_policy(
+                host,
+                self.worker,
+                self.policy,
+            ));
         };
         request.in_time(host)?;
         self.store_asking(self.worker.pgid)?;
@@ -2250,16 +2255,25 @@ mod tests {
     }
 
     /// The table read just before the TERM shows it first, when the look before
-    /// that had nobody new to record.
+    /// that had nobody new to record. A read of that table or of the one that
+    /// proves the child may fail: then no TERM is sent before a look succeeds.
     #[test]
     fn a_child_that_starts_just_before_the_term_is_recorded_first() {
-        let table = job(Some(0), Some(0));
-        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        assert!(table.groups(&worker, &daemon).may_survive(&table));
-        table.before_table(2, |table| table.start(process(32, WRAPPER, 32, 32, None)));
-        assert_eq!(table.stop(&worker, &daemon), "terminated");
-        assert!(table.row(32).is_none());
-        assert!(table.signaled().contains(&(32, Kill)));
+        for failing in [None, Some(2), Some(3)] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            assert!(table.groups(&worker, &daemon).may_survive(&table));
+            table.before_table(2, |table| table.start(process(32, WRAPPER, 32, 32, None)));
+            table
+                .failing_look
+                .set(failing.map(|look| (look, Duration::ZERO)));
+            assert_eq!(table.stop(&worker, &daemon), "terminated", "{failing:?}");
+            assert!(table.row(32).is_none(), "{failing:?}");
+            assert!(table.failing_look.get().is_none());
+            let signaled = table.signaled();
+            assert_eq!(signaled[0], (WORKER, Term), "{failing:?}");
+            assert!(signaled.contains(&(32, Kill)), "{failing:?}");
+        }
     }
 
     /// One that the third table shows first is the next look's to record. Till

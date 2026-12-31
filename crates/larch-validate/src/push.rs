@@ -819,6 +819,11 @@ mod tests {
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
         rules(&root);
         git(&host, &root, &["init", "--quiet"]);
+        git(
+            &host,
+            &root,
+            &["remote", "add", "origin", "https://localhost/x"],
+        );
         file(&root.join(".gitignore"), "target");
         file(
             &root.join("Makefile"),

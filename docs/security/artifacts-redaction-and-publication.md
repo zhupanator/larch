@@ -863,8 +863,8 @@ that others can read.
   else. No command posts, uploads or carries any of it. The epic's description
   holds the records of [what landed](../implement-epic.md#what-landed) and nothing
   of the snapshot.
-- **What is printed.** References of issues and PRs, ids of criteria, titles of
-  areas and the reasons why something couldn't be read, to the operator's session.
+- **What is printed.** References of issues and PRs, ids of criteria, lines and
+  obligations, titles of areas and the reasons why something couldn't be read, to the operator's session.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.

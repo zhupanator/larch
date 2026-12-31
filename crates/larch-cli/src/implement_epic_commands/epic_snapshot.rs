@@ -20,13 +20,14 @@ use super::{
 };
 use clap::Args;
 use larch_core::{
+    OrderedJson,
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
             is_elsewhere, is_group_epic, is_source, later_edits,
-            map::{Interface, Judged, Map},
+            map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
@@ -509,7 +510,7 @@ fn patches(
     Ok(gone)
 }
 
-/// Write the sources and the inventory of criteria as a reader wants them.
+/// Write the sources and their inventories as a reader wants them.
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
         let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
@@ -528,7 +529,13 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
             lines_of(body, criterion)
         );
     }
-    write_atomic(&dir.join("criteria.md"), &all)
+    write_atomic(&dir.join("criteria.md"), &all)?;
+    let inventory = inventory(snapshot, "");
+    let mut items = String::new();
+    for item in inventory.items() {
+        let _ = writeln!(items, "{}\t{}", item.id, item.text);
+    }
+    write_atomic(&dir.join("items.tsv"), &items)
 }
 
 fn lines_of(body: &str, criterion: &Criterion) -> String {
@@ -1072,6 +1079,7 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
         .ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
     let name = args.judged.display();
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
+    OrderedJson::parse_unique(&text).map_err(|error| format!("{name}: {error}"))?;
     let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
     let map = Map::of(&snapshot, &id, judged).map_err(|why| format!("{name}: {why}"))?;
     let trees = dir.join(TREES);
@@ -1086,7 +1094,9 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
         .iter()
         .map(|area| format!("area {} {} {}", area.name, area.paths.len(), area.title))
         .collect();
-    let complete = whole(snapshot.is_complete());
+    let summary = map.ledger.summary();
+    lines.push(format!("obligations {summary}"));
+    let complete = whole(snapshot.is_complete() && summary.is_complete());
     lines.push(format!("map {} {complete}", Digest::of(&text)));
     Ok(Outcome::ok(lines))
 }

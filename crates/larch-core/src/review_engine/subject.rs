@@ -294,7 +294,7 @@ pub struct ClaimRef {
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Obligation {
-    /// By its name in the epic's inventory of requirements.
+    /// By its id among the obligations of the epic's [`Ledger`](super::ledger::Ledger).
     Requirement(String),
     Interface(String),
     /// What an earlier review handed on.

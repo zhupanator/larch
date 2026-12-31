@@ -2636,6 +2636,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 | `trees/<project>@<branch>/` | A whole clone at the frozen commit, with `~` for each `/` of the names. A path in the records begins with this folder's name |
 | `changes/<PR>.patch`, `changes/later-<commit>.patch` | What each PR landed, and later commits of others on the same files |
 | `sources/<issue>.md`, `criteria.md` | The texts read, and the criteria with their ids |
+| `items.tsv` | Each title and each line of the texts that isn't blank, with its id: what the [ledger](#the-ledger-of-obligations) accounts for |
 | `to-judge.json` | The questions of the map, with a proposal for the areas |
 | `said.txt` | The lines of the freeze, which the command prints again |
 
@@ -2653,11 +2654,54 @@ The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `fo
 
 **`epic-map --run <run> --cycle <n> --judged <file>`** checks the judgment and writes `map.json`. The file is `to-judge.json` with every question answered:
 
-- `criteria`: for each one the `children` that answer it, the `paths` and the `tests`. Each answer is `{"found": [...]}` or `{"none": "<why>"}`. `"open"` is refused.
+- `ledger`: the [ledger of obligations](#the-ledger-of-obligations). The proposal has one obligation for each listed criterion, `blocked` since nobody has examined it, and excludes the lines that are only form. What it leaves out has to be added. A piece of evidence is `<tree>/<path>`, with `:<line>` or `:<line>-<line>` and `: <what it shows>` after it as needed.
+- `children`: by an obligation's id, the children that answer it besides those that the program finds, as `{"found": [...]}` or `{"none": "<why>"}`. It is demanded for a satisfied obligation or a gap for which the program finds none.
 - `interfaces`: each changed command, file format, schema, API, message or stored state, with its `producers` and `consumers` in every project, and in `said` the ids of the PRs' words that tell of it. Words that tell of none go to `no_interface` with the reason.
 - `areas`: one to six, each with a name, a title and the folders or files in it. A changed path belongs to the area that names the longest beginning of it, and to the last of two that name the same. The proposal is one area for a small epic, else the largest folders.
 
-The program adds the rest: each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. It refuses a map that leaves out or doubles a criterion, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. The last line is `map <digest>` with whether its snapshot is complete.
+The program adds the rest: what belongs to each obligation, each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. It refuses a ledger that doesn't hold, and a map that leaves out or doubles an obligation, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. A line `obligations <n> satisfied=<n> gap=<n> untested=<n> not-applicable=<n> blocked=<n>` counts them. The last line is `map <digest> complete`, or `incomplete` when the snapshot is or an obligation is blocked.
+
+For each obligation the map has:
+
+- the lines that it comes from, and the exit and acceptance criteria that these belong to. Each criterion has at least one obligation;
+- the children whose own texts demand it or whose PRs changed a path of its evidence, and apart from them the children that the judgment names;
+- the changed paths, the interfaces and the carried items that belong to it;
+- its areas: those of its evidence, else the one where its children changed the most. Whoever is assigned an area has to examine its obligations. A reviewer gets these with the references to their lines, and doesn't sort the lines again.
+
+#### The ledger of obligations
+
+It accounts for every line of the sources, not only for the numbered criteria: a demand can stand in any sentence (#9710). The final review of an epic and `/audit-epic` have the same form and the same check, `Ledger::check` in `crates/larch-core/src/review_engine/ledger.rs`.
+
+```json
+{
+  "version": 2,
+  "snapshot_sha256": "<the snapshot's id>",
+  "coverage": [
+    {"items": "<source>:title", "excluded": {"kind": "context", "reason": "<why>"}},
+    {"items": "<source>:body:4-9", "obligations": ["<id>", "<id>"]}
+  ],
+  "obligations": [
+    {
+      "id": "<id>",
+      "requirement": "<what is demanded, in one line>",
+      "status": "gap",
+      "read_at": [{"project": "<project>", "revision": "<full commit>"}],
+      "code_evidence": {"found": ["<path>:<line>: <what it shows>"]},
+      "test_evidence": {"none": "<where you looked, and what no test shows>"},
+      "reason": "<what is missing>"
+    }
+  ]
+}
+```
+
+- **Items.** The program derives them from the frozen texts: `<source>:title`, and `<source>:body:<n>` for each line that isn't blank, counted from 1 with the blank ones. `<source>:body:<n>-<m>` names all of them from `<n>` to `<m>`, neither of which is blank. An earlier cycle's child is not asked again.
+- **Coverage.** Each item has one record. It names the obligations that the item gives, or excludes it with a reason as `formatting` or `context`. Several lines can give one obligation, and one line several. Only a heading, a fence, a rule or a bare tag passes as `formatting`. What couldn't be read can't be excluded: a missing source leaves the snapshot incomplete, and a section that nobody can make out is a `blocked` obligation.
+- **Obligations.** Each has an id that stays as long as it means the same: at most 128 letters, digits, `.`, `_` and `-`. `read_at` names projects of the snapshot at its commits.
+  - `satisfied`: code and a test are both found, and `reason` is empty.
+  - `gap`: code and test are each found, or `none` with the reason. `reason` says what is missing. A gap is a finding, and the examination is complete with it.
+  - `not_applicable` and `blocked`: no evidence, and a `reason`. A blocked one makes the examination incomplete.
+- **A missing test** is always written down as `none`. The count `untested` has those.
+- **A refusal** is one line, `ledger-violation constraint=<name>`, with `entry=<the obligation or the items>`, `uncovered=<n> unknown=<n>` and `first=<up to ten names>` where they apply. A correction keeps the snapshot's id.
 
 ### Post-merge
 

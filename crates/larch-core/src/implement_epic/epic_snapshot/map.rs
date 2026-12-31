@@ -1,13 +1,20 @@
-//! The map of a [`Snapshot`]: what answers each requirement, who produces and
-//! consumes each interface, and which area each path, interface and carried
-//! item is in.
+//! The map of a [`Snapshot`].
 //!
-//! The driver judges what a program can't tell, in a [`Judged`]. The program
+//! It says what each line of its sources demands and what shows that it is met,
+//! who produces and consumes each interface, and which area each obligation,
+//! path, interface and carried item is in.
+//!
+//! The driver judges what a program can't tell, in a [`Judged`]. Its [`Ledger`]
+//! has the obligations, and is checked as that of `/audit-epic` is. The program
 //! adds the rest and checks the [`Map`] against the snapshot's inventories, by
 //! name: "none found" is an answer, and leaving one out is refused.
 
-use super::{Snapshot, TreePath};
+use super::{Criterion, Role, Snapshot, TreePath};
+pub use crate::review_engine::ledger::Answer;
 use crate::review_engine::{
+    ledger::{
+        self, At, Covered, Entry, Excluded, Inventory, Kind as Why, Ledger, Status, is_layout,
+    },
     record::Record,
     subject::{Assignment, Digest, ItemId, Place, distinct, filled},
 };
@@ -23,40 +30,6 @@ const SMALL: usize = 1_000;
 
 /// How many names a refusal gives.
 const NAMED: usize = 10;
-
-/// What somebody looked for.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Answer<T> {
-    /// Nobody has answered yet. No map holds one.
-    #[default]
-    Open,
-    Found(Vec<T>),
-    /// There is none, for this reason.
-    None(String),
-}
-
-impl<T> Answer<T> {
-    /// What was found.
-    #[must_use]
-    pub fn all(&self) -> &[T] {
-        match self {
-            Self::Found(all) => all,
-            Self::Open | Self::None(_) => &[],
-        }
-    }
-
-    fn check(&self, what: &str) -> Result<(), String> {
-        match self {
-            Self::Open => Err(format!("{what} is not answered")),
-            Self::Found(all) if all.is_empty() => Err(format!(
-                "{what} is an empty list: write `none` with the reason"
-            )),
-            Self::Found(_) => Ok(()),
-            Self::None(why) => filled(what, "reason for none", why),
-        }
-    }
-}
 
 /// Who says that one thing belongs to another.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,16 +78,6 @@ impl Interface {
     }
 }
 
-/// What answers one criterion.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Match {
-    /// The children that answer it, by their names in the snapshot.
-    pub children: Answer<String>,
-    pub paths: Answer<TreePath>,
-    pub tests: Answer<TreePath>,
-}
-
 /// An area as the driver draws it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -157,10 +120,14 @@ fn home(areas: &[Area], path: &TreePath) -> Option<usize> {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Judged {
-    /// The id of the snapshot that it judges.
-    pub snapshot: Digest,
-    /// By the criterion's id.
-    pub criteria: BTreeMap<String, Match>,
+    /// What the lines of the snapshot's sources demand, and what shows that it
+    /// is met. A piece of evidence is `<tree>/<path>`, with `:<line>` or
+    /// `:<line>-<line>` and `: <what it shows>` after it as needed.
+    pub ledger: Ledger,
+    /// By the obligation's id, the children that answer it besides those that
+    /// the program finds.
+    #[serde(default)]
+    pub children: BTreeMap<String, Answer<String>>,
     pub interfaces: Answer<Interface>,
     /// The ids of a PR's own words on an interface that are none, and why.
     pub no_interface: BTreeMap<String, String>,
@@ -172,26 +139,9 @@ impl Judged {
     /// a proposal for the areas and what is known already.
     #[must_use]
     pub fn open(snapshot: &Snapshot, id: &Digest) -> Self {
-        let gathered = &snapshot.gathered;
-        let criteria = snapshot.criteria.iter().map(|criterion| {
-            let own = gathered
-                .children
-                .iter()
-                .any(|it| it.name == criterion.source);
-            let children = if own {
-                Answer::Found(vec![criterion.source.clone()])
-            } else {
-                Answer::Open
-            };
-            let open = Match {
-                children,
-                ..Match::default()
-            };
-            (criterion.id.clone(), open)
-        });
         Self {
-            snapshot: id.clone(),
-            criteria: criteria.collect(),
+            ledger: opened(snapshot, id),
+            children: BTreeMap::new(),
             interfaces: match snapshot.touches.as_slice() {
                 [] => Answer::Open,
                 known => Answer::Found(known.to_vec()),
@@ -200,6 +150,129 @@ impl Judged {
             areas: proposed(snapshot),
         }
     }
+}
+
+/// The sources that a map has to account for, each its name, title and text. An
+/// earlier child's was accounted for in its cycle.
+fn sources(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &str, &str)> {
+    let sources = snapshot.gathered.sources.iter();
+    let sources = sources.filter(|it| it.role != Role::Earlier);
+    sources.map(|it| (it.reference.as_str(), it.title.as_str(), it.body.as_str()))
+}
+
+/// All that the ledger of `snapshot`, whose id is `id`, has to account for.
+#[must_use]
+pub fn inventory<'a>(snapshot: &'a Snapshot, id: &str) -> Inventory<'a> {
+    let read_at = snapshot.revisions.iter().map(|it| At {
+        project: it.project.clone(),
+        revision: it.head.to_string(),
+    });
+    Inventory::new(id, read_at, sources(snapshot))
+}
+
+/// The items of `criterion`: its lines, and the title too of an issue that
+/// lists no criteria.
+fn is_of(criterion: &Criterion, item: &str) -> bool {
+    let place = item.strip_prefix(criterion.source.as_str());
+    let line = place.and_then(|it| it.strip_prefix(":body:"));
+    let [first, last] = criterion.lines;
+    line.and_then(|it| it.parse().ok())
+        .is_some_and(|line: usize| (first..=last).contains(&line))
+        || place == Some(":title") && criterion.is_whole()
+}
+
+/// The ledger as far as a program can tell it: an obligation for each listed
+/// criterion, which nobody has examined, and the lines that only give a text its
+/// form. The other lines are left out.
+fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
+    let inventory = inventory(snapshot, id.as_str());
+    let mut obligations: Vec<Entry> = Vec::new();
+    let mut coverage: Vec<Covered> = Vec::new();
+    let listed: Vec<&Criterion> = snapshot
+        .criteria
+        .iter()
+        .filter(|it| !it.is_whole())
+        .collect();
+    let mut names: BTreeMap<&str, String> = BTreeMap::new();
+    for item in inventory.items() {
+        let mut record = Covered {
+            items: item.id.clone(),
+            obligations: Vec::new(),
+            excluded: None,
+        };
+        if let Some(criterion) = listed.iter().find(|it| is_of(it, &item.id)) {
+            let name = names.entry(&criterion.id).or_insert_with(|| {
+                let name = entry_name(&criterion.id, &obligations);
+                obligations.push(Entry {
+                    id: name.clone(),
+                    requirement: item.text.trim().to_owned(),
+                    status: Status::Blocked,
+                    read_at: Vec::new(),
+                    code_evidence: Answer::Open,
+                    test_evidence: Answer::Open,
+                    reason: "nobody has examined it yet".to_owned(),
+                });
+                name
+            });
+            record.obligations.push(name.clone());
+        } else if is_layout(item.text) {
+            record.excluded = Some(Excluded {
+                kind: Why::Formatting,
+                reason: "it only gives the text its form".to_owned(),
+            });
+        } else {
+            continue;
+        }
+        coverage.push(record);
+    }
+    Ledger {
+        version: ledger::VERSION,
+        snapshot_sha256: id.to_string(),
+        coverage,
+        obligations,
+    }
+}
+
+/// The name of the obligation of `criterion`: its own, as far as a name can hold
+/// it. It is the same in every cycle.
+fn entry_name(criterion: &str, taken: &[Entry]) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let name = criterion.replace(|c| !kept(c), "-");
+    let name = &name[name.len().saturating_sub(100)..];
+    let is_free = |name: &str| !taken.iter().any(|it| it.id == name);
+    let numbered = (2..).map(|number| format!("{name}.{number}"));
+    let mut names = std::iter::once(name.to_owned()).chain(numbered);
+    names.find(|it| is_free(it)).unwrap_or_default()
+}
+
+/// The path that a piece of evidence names.
+///
+/// # Errors
+/// It names none.
+fn path_in(evidence: &str) -> Result<TreePath, String> {
+    let path = evidence.split_once(": ").map_or(evidence, |(path, _)| path);
+    let is_lines = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    };
+    let path = match path.rsplit_once(':') {
+        Some((path, lines)) if is_lines(lines) => path,
+        _ => path,
+    };
+    TreePath::new(path)
+}
+
+/// The paths of `entry`'s evidence.
+fn evidence(entry: &Entry) -> Result<BTreeSet<TreePath>, String> {
+    let all = entry
+        .code_evidence
+        .all()
+        .iter()
+        .chain(entry.test_evidence.all());
+    all.map(|one| path_in(one).map_err(|why| format!("{}: {why}", entry.id)))
+        .collect()
 }
 
 /// Areas by the largest folders that changed. A small epic has one.
@@ -272,13 +345,30 @@ fn largest_part(group: &[(&TreePath, usize)]) -> Option<String> {
     None
 }
 
-/// One criterion with what answers it.
+/// What an obligation of the ledger has to do with the rest of the map. All of
+/// it but `said` follows from what was read and from the ledger's evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirement {
+    /// Its id in the ledger.
     pub id: String,
     pub by: By,
-    pub answer: Match,
+    /// The items of the sources that it comes from.
+    pub sources: Vec<String>,
+    /// The exit and acceptance criteria that these belong to.
+    pub criteria: Vec<String>,
+    /// The children whose own texts demand it, or whose PRs changed a path of its
+    /// evidence.
+    pub children: Vec<String>,
+    /// The other children that answer it, by judgment.
+    pub said: Answer<String>,
+    /// The paths of its evidence that the epic changed.
+    pub paths: Vec<TreePath>,
+    pub interfaces: Vec<String>,
+    /// What its children's reviews handed on.
+    pub carried: Vec<ItemId>,
+    /// Whoever is assigned one of these has to examine it.
+    pub areas: Vec<Assignment>,
 }
 
 /// A child with its PRs.
@@ -310,6 +400,9 @@ pub struct Area {
     pub within: Vec<String>,
     /// Its changed paths.
     pub paths: Vec<TreePath>,
+    /// The ids of those with evidence in it. One without any is where its
+    /// children changed the most.
+    pub obligations: Vec<String>,
     /// Those of its paths, and one between two areas in both.
     pub interfaces: Vec<String>,
     pub carried: Vec<ItemId>,
@@ -322,6 +415,7 @@ pub struct Map {
     pub place: Place,
     /// The id of its snapshot.
     pub snapshot: Digest,
+    pub ledger: Ledger,
     pub requirements: Vec<Requirement>,
     pub children: Vec<ChildRow>,
     pub interfaces: Answer<Interface>,
@@ -337,22 +431,28 @@ impl Map {
     /// # Errors
     /// What [`Self::check`] refuses, and a changed path that no area holds.
     pub fn of(snapshot: &Snapshot, id: &Digest, judged: Judged) -> Result<Self, String> {
-        if judged.snapshot != *id {
-            return Err(format!(
-                "it judges the snapshot {}, and this one is {id}",
-                judged.snapshot
-            ));
+        let ledger = judged.ledger;
+        ledger
+            .check(&inventory(snapshot, id.as_str()))
+            .map_err(|why| why.to_string())?;
+        let mut areas = areas(snapshot, &judged.areas, &judged.interfaces)?;
+        let requirements = requirements(
+            snapshot,
+            &inventory(snapshot, id.as_str()),
+            &ledger,
+            judged.children,
+            &judged.interfaces,
+            &areas,
+        )?;
+        for one in &requirements {
+            let own = areas.iter_mut().filter(|it| one.areas.contains(&it.name));
+            own.for_each(|it| it.obligations.push(one.id.clone()));
         }
-        let areas = areas(snapshot, &judged)?;
-        let requirement = |(id, answer)| Requirement {
-            id,
-            by: By::Judgment,
-            answer,
-        };
         let map = Self {
             place: snapshot.place.clone(),
-            snapshot: judged.snapshot,
-            requirements: judged.criteria.into_iter().map(requirement).collect(),
+            snapshot: id.clone(),
+            ledger,
+            requirements,
             children: children(snapshot),
             interfaces: judged.interfaces,
             no_interface: judged.no_interface,
@@ -374,18 +474,10 @@ impl Map {
         }
         self.check_form()?;
         let gathered = &snapshot.gathered;
-        same(
-            "criterion",
-            snapshot.criteria.iter().map(|it| it.id.as_str()),
-            self.requirements.iter().map(|it| it.id.as_str()),
-        )?;
-        let known: BTreeSet<&str> = snapshot.children().map(|it| it.name.as_str()).collect();
-        for one in &self.requirements {
-            let children = one.answer.children.all();
-            if let Some(child) = children.iter().find(|it| !known.contains(it.as_str())) {
-                return Err(format!("{}: `{child}` is no child", one.id));
-            }
-        }
+        let inventory = inventory(snapshot, id.as_str());
+        self.ledger
+            .check(&inventory)
+            .map_err(|why| why.to_string())?;
         if self.children != children(snapshot) {
             return Err("its children and their PRs are not the snapshot's".to_owned());
         }
@@ -415,10 +507,59 @@ impl Map {
                 .map(ItemId::as_str),
         )?;
         self.check_interfaces(snapshot)?;
+        self.check_requirements(snapshot, &inventory)?;
         // Each answer is within the trees that are read.
         let trees: BTreeSet<String> = snapshot.revisions.iter().map(super::Pinned::tree).collect();
-        if let Some(path) = self.answers().find(|path| !trees.contains(path.tree())) {
+        let answers = self.answers()?;
+        if let Some(path) = answers.iter().find(|path| !trees.contains(path.tree())) {
             return Err(format!("{path} is in no tree of the snapshot"));
+        }
+        Ok(())
+    }
+
+    /// Refuse it unless it says of each obligation, and of each area, what the
+    /// `snapshot` and the ledger give.
+    fn check_requirements(
+        &self,
+        snapshot: &Snapshot,
+        inventory: &Inventory<'_>,
+    ) -> Result<(), String> {
+        let ids = self.ledger.obligations.iter().map(|it| it.id.as_str());
+        same(
+            "obligation",
+            ids,
+            self.requirements.iter().map(|it| it.id.as_str()),
+        )?;
+        let said = self.requirements.iter();
+        let said = said.map(|it| (it.id.clone(), it.said.clone())).collect();
+        let wanted = requirements(
+            snapshot,
+            inventory,
+            &self.ledger,
+            said,
+            &self.interfaces,
+            &self.areas,
+        )?;
+        // A project's new name can put its paths in another order.
+        let is_other = |(row, wanted): &(&Requirement, &Requirement)| {
+            let mut row = Requirement::clone(row);
+            row.paths.sort();
+            row != **wanted
+        };
+        let mut rows = self.requirements.iter().zip(&wanted);
+        if let Some((row, _)) = rows.find(is_other) {
+            return Err(format!(
+                "{}: what belongs to it is not the snapshot's",
+                row.id
+            ));
+        }
+        for area in &self.areas {
+            let own = wanted.iter().filter(|it| it.areas.contains(&area.name));
+            same(
+                &format!("obligation of area {}", area.name),
+                own.map(|it| it.id.as_str()),
+                area.obligations.iter().map(String::as_str),
+            )?;
         }
         Ok(())
     }
@@ -479,10 +620,16 @@ impl Map {
     }
 
     /// Every path that an answer names.
-    pub fn answers(&self) -> impl Iterator<Item = &TreePath> {
+    ///
+    /// # Errors
+    /// A piece of evidence that names none.
+    pub fn answers(&self) -> Result<BTreeSet<TreePath>, String> {
         let interfaces = self.interfaces.all().iter().flat_map(Interface::paths);
-        let requirements = self.requirements.iter();
-        interfaces.chain(requirements.flat_map(|it| paths_of(&it.answer)))
+        let mut all: BTreeSet<TreePath> = interfaces.cloned().collect();
+        for entry in &self.ledger.obligations {
+            all.extend(evidence(entry)?);
+        }
+        Ok(all)
     }
 
     /// Refuse an answer that names nothing of the epic's: neither a file that
@@ -496,15 +643,15 @@ impl Map {
         is_there: impl Fn(&TreePath) -> bool,
     ) -> Result<(), String> {
         let changed = snapshot.paths();
-        let lost: BTreeSet<&str> = self
-            .answers()
+        let answers = self.answers()?;
+        let lost: Vec<&str> = answers
+            .iter()
             .filter(|path| !changed.contains_key(path) && !is_there(path))
             .map(TreePath::as_str)
             .collect();
         if lost.is_empty() {
             return Ok(());
         }
-        let lost: Vec<&str> = lost.into_iter().collect();
         Err(format!(
             "the frozen trees don't have {}",
             some("path", &lost)
@@ -513,26 +660,6 @@ impl Map {
 
     /// What its own parts can be refused for.
     fn check_form(&self) -> Result<(), String> {
-        let open: Vec<&str> = self
-            .requirements
-            .iter()
-            .filter(|it| {
-                let answer = &it.answer;
-                answer.children == Answer::Open
-                    || [&answer.paths, &answer.tests].contains(&&Answer::Open)
-            })
-            .map(|it| it.id.as_str())
-            .collect();
-        if !open.is_empty() {
-            return Err(format!("not answered: {}", some("criterion", &open)));
-        }
-        for one in &self.requirements {
-            one.answer
-                .children
-                .check(&format!("{}: children", one.id))?;
-            one.answer.paths.check(&format!("{}: paths", one.id))?;
-            one.answer.tests.check(&format!("{}: tests", one.id))?;
-        }
         self.interfaces.check("the list of changed interfaces")?;
         distinct(
             "an interface",
@@ -573,10 +700,6 @@ impl Record for Map {
     }
 }
 
-fn paths_of(answer: &Match) -> impl Iterator<Item = &TreePath> {
-    answer.paths.all().iter().chain(answer.tests.all())
-}
-
 fn children(snapshot: &Snapshot) -> Vec<ChildRow> {
     let gathered = &snapshot.gathered;
     let of = |name: &str| {
@@ -610,10 +733,148 @@ fn unsure(snapshot: &Snapshot) -> Vec<Unsure> {
         .collect()
 }
 
-/// The areas that `judged` draws, with what belongs to each.
-fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
-    let mut areas: Vec<Area> = judged
-        .areas
+/// What belongs to each obligation of `ledger`, with the children that are `said`
+/// to answer it.
+fn requirements(
+    snapshot: &Snapshot,
+    inventory: &Inventory<'_>,
+    ledger: &Ledger,
+    mut said: BTreeMap<String, Answer<String>>,
+    interfaces: &Answer<Interface>,
+    areas: &[Area],
+) -> Result<Vec<Requirement>, String> {
+    let gathered = &snapshot.gathered;
+    let changed = snapshot.paths();
+    let sources = ledger.sources(inventory);
+    let known: BTreeSet<&str> = snapshot.children().map(|it| it.name.as_str()).collect();
+    let mut rows = Vec::new();
+    let mut open = Vec::new();
+    for entry in &ledger.obligations {
+        let id = entry.id.as_str();
+        let evidence = evidence(entry)?;
+        if let Some(path) = evidence
+            .iter()
+            .find(|path| !is_read_at(snapshot, entry, path))
+        {
+            return Err(format!("{id}: {path} is in no tree that it was read at"));
+        }
+        let sources = sources.get(id).map_or(&[][..], Vec::as_slice);
+        let criteria = snapshot.criteria.iter();
+        let criteria = criteria.filter(|it| sources.iter().any(|item| is_of(it, item)));
+        let is_own = |child: &str| {
+            let mut sources = sources.iter().filter_map(|it| it.strip_prefix(child));
+            let demands = sources.any(|it| it == ":title" || it.starts_with(":body:"));
+            let mut own = gathered.changes.iter().filter(|it| it.child == child);
+            demands || own.any(|it| it.paths.iter().any(|it| evidence.contains(&it.path)))
+        };
+        let own = snapshot.children().filter(|it| is_own(&it.name));
+        let mut children: Vec<&super::Child> = own.collect();
+        let names: Vec<String> = children.iter().map(|it| it.name.clone()).collect();
+        let said = said.remove(id).unwrap_or_default();
+        if said == Answer::Open {
+            let is_examined = matches!(entry.status, Status::Satisfied | Status::Gap);
+            if is_examined && names.is_empty() {
+                open.push(id);
+            }
+        } else {
+            said.check(&format!("{id}: children"))?;
+        }
+        if let Some(child) = said.all().iter().find(|it| !known.contains(it.as_str())) {
+            return Err(format!("{id}: `{child}` is no child"));
+        }
+        children.extend(
+            snapshot
+                .children()
+                .filter(|it| said.all().contains(&it.name)),
+        );
+        let steps: BTreeSet<&String> = children.iter().flat_map(|it| &it.steps).collect();
+        let is_near = |path: &TreePath| evidence.contains(path);
+        let near = interfaces.all().iter().filter(|it| it.paths().any(is_near));
+        let carried = gathered.carried.iter();
+        let carried = carried.filter(|it| it.step.as_ref().is_some_and(|it| steps.contains(it)));
+        let mut own: BTreeSet<usize> = evidence.iter().filter_map(|it| home(areas, it)).collect();
+        if own.is_empty() {
+            own.insert(busiest(snapshot, areas, |it| steps.contains(it)));
+        }
+        rows.push(Requirement {
+            id: id.to_owned(),
+            by: By::Program,
+            sources: sources.iter().map(|it| (*it).to_owned()).collect(),
+            criteria: criteria.map(|it| it.id.clone()).collect(),
+            children: names,
+            said,
+            paths: evidence
+                .iter()
+                .filter(|it| changed.contains_key(it))
+                .cloned()
+                .collect(),
+            interfaces: near.map(|it| it.name.clone()).collect(),
+            carried: carried.map(|it| it.id.clone()).collect(),
+            areas: own.into_iter().map(|at| areas[at].name.clone()).collect(),
+        });
+    }
+    if !open.is_empty() {
+        let open = some("obligation", &open);
+        return Err(format!(
+            "no child is known to answer {open}: name one, or say why there is none"
+        ));
+    }
+    if let Some(id) = said.keys().next() {
+        return Err(format!("`{id}`, whose children it names, is no obligation"));
+    }
+    let linked: BTreeSet<&str> = rows
+        .iter()
+        .flat_map(|it| &it.criteria)
+        .map(String::as_str)
+        .collect();
+    let all = snapshot.criteria.iter().map(|it| it.id.as_str());
+    let free: Vec<&str> = all.filter(|it| !linked.contains(it)).collect();
+    if free.is_empty() {
+        Ok(rows)
+    } else {
+        Err(format!(
+            "no obligation comes from {}",
+            some("criterion", &free)
+        ))
+    }
+}
+
+/// Whether `path` is in a tree that `entry` names as read.
+fn is_read_at(snapshot: &Snapshot, entry: &Entry, path: &TreePath) -> bool {
+    let mut trees = snapshot.revisions.iter();
+    trees.any(|tree| {
+        let is_it = |at: &At| at.project == tree.project && at.revision == tree.head.as_str();
+        tree.tree() == path.tree() && entry.read_at.iter().any(is_it)
+    })
+}
+
+/// The area where the steps that `is_step` takes changed the most.
+fn busiest(snapshot: &Snapshot, areas: &[Area], is_step: impl Fn(&String) -> bool) -> usize {
+    let mut lines = vec![0; areas.len()];
+    for change in snapshot
+        .gathered
+        .changes
+        .iter()
+        .filter(|it| is_step(&it.step))
+    {
+        for touched in &change.paths {
+            if let Some(at) = home(areas, &touched.path) {
+                lines[at] += touched.lines.max(1);
+            }
+        }
+    }
+    let most = (0..lines.len()).rev().max_by_key(|at| lines[*at]);
+    most.unwrap_or_default()
+}
+
+/// The areas that are `drawn`, with the paths, `interfaces` and carried items of
+/// each.
+fn areas(
+    snapshot: &Snapshot,
+    drawn: &[Drawn],
+    interfaces: &Answer<Interface>,
+) -> Result<Vec<Area>, String> {
+    let mut areas: Vec<Area> = drawn
         .iter()
         .map(|drawn| Area {
             name: drawn.name.clone(),
@@ -621,6 +882,7 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
             by: By::Judgment,
             within: drawn.within.clone(),
             paths: Vec::new(),
+            obligations: Vec::new(),
             interfaces: Vec::new(),
             carried: Vec::new(),
         })
@@ -629,20 +891,16 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
         return Err("it draws no area".to_owned());
     }
     let mut outside: Vec<&str> = Vec::new();
-    let mut at_home: BTreeMap<&TreePath, usize> = BTreeMap::new();
     for path in snapshot.paths().into_keys() {
         match home(&areas, path) {
-            Some(at) => {
-                areas[at].paths.push(path.clone());
-                at_home.insert(path, at);
-            }
+            Some(at) => areas[at].paths.push(path.clone()),
             None => outside.push(path.as_str()),
         }
     }
     if !outside.is_empty() {
         return Err(format!("no area holds {}", some("changed path", &outside)));
     }
-    for one in judged.interfaces.all() {
+    for one in interfaces.all() {
         // A side that nobody changed counts too.
         let sides = one.paths().filter_map(|path| home(&areas, path));
         let mut own: BTreeSet<usize> = sides.collect();
@@ -654,21 +912,8 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
         }
     }
     for item in &snapshot.gathered.carried {
-        // Where its step changed the most.
-        let mut lines = vec![0; areas.len()];
-        for change in &snapshot.gathered.changes {
-            if Some(&change.step) == item.step.as_ref() {
-                for touched in &change.paths {
-                    if let Some(at) = at_home.get(&touched.path) {
-                        lines[*at] += touched.lines.max(1);
-                    }
-                }
-            }
-        }
-        let most = (0..lines.len()).rev().max_by_key(|at| lines[*at]);
-        areas[most.unwrap_or_default()]
-            .carried
-            .push(item.id.clone());
+        let most = busiest(snapshot, &areas, |step| Some(step) == item.step.as_ref());
+        areas[most].carried.push(item.id.clone());
     }
     Ok(areas)
 }

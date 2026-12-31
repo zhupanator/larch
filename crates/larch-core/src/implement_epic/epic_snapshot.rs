@@ -208,6 +208,14 @@ pub struct Criterion {
     pub digest: Digest,
 }
 
+impl Criterion {
+    /// Whether it stands for an issue that lists none.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.id.strip_prefix(self.source.as_str()) == Some(":whole")
+    }
+}
+
 /// The items of the lists beneath the headings that `wanted` takes, each with
 /// its first and last line, counted from 1.
 fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)> {
@@ -1048,6 +1056,7 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
             let is_interface = all.contains_key("producers");
             let as_read = |key: &str| {
                 matches!(key, "title" | "body" | "url" | "why" | "text" | "branch")
+                    || matches!(key, "requirement" | "reason" | "none")
                     || is_interface && key == "name"
             };
             let all = all.iter_mut().filter(|(key, _)| !as_read(key));

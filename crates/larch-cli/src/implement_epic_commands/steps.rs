@@ -2075,30 +2075,36 @@ pub(super) fn add_anomaly(
     Ok(number)
 }
 
+/// The skill's hand-back `text` in `file`. Where a hand-back names its request,
+/// one out of form is kept as refused: its agent is asked again once it has
+/// ended, as an owner is.
+fn skill_hand_back(
+    file: &Path,
+    text: &str,
+    step: &str,
+    protocol: u8,
+) -> Result<skill_step::SkillHandback, String> {
+    if !protocol::names_requests(protocol) {
+        return skill_step::parse_for(text, step, protocol);
+    }
+    // One of the long form names no request.
+    super::answering::in_form(text)
+        .and_then(|()| skill_step::parse_for(text, step, protocol))
+        .map_err(
+            |why| match super::carrying::keep_refused(file, &digest(text.as_bytes())) {
+                Ok(()) => why,
+                Err(also) => format!("{why}; {also}"),
+            },
+        )
+}
+
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
     let file = dir.join("handback.md");
     let text = read_file(&file)?;
-    let names = protocol::names_requests(protocol);
-    let read = if names {
-        // One of the long form names no request.
-        super::answering::in_form(&text)
-    } else {
-        Ok(())
-    };
-    let read = read.and_then(|()| skill_step::parse_for(&text, &args.step, protocol));
-    let handback = read.map_err(|why| {
-        if !names {
-            return why;
-        }
-        // Its agent is asked again once it has ended, as an owner is.
-        match super::carrying::keep_refused(&file, &digest(text.as_bytes())) {
-            Ok(()) => why,
-            Err(also) => format!("{why}; {also}"),
-        }
-    })?;
+    let handback = skill_hand_back(&file, &text, &args.step, protocol)?;
     if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
         return Err(format!("{}: {why}", file.display()));
     }

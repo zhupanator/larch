@@ -194,10 +194,9 @@ impl View {
     fn left(&self, pass: &Pass) -> Vec<String> {
         let open = self.acts.iter().map(|act| {
             let why = act.lines.iter().find_map(|line| line.strip_prefix("why "));
-            match why.filter(|why| !act.key.contains(why)) {
-                Some(why) => format!("open {}: {why}", act.key),
-                None => format!("open {}", act.key),
-            }
+            let why = why.filter(|why| !act.key.contains(why));
+            let why = why.map_or_else(String::new, |why| format!(": {why}"));
+            format!("open {}{why}", act.key)
         });
         let broken = self.broken.iter();
         open.chain(self.recovering.iter().cloned())

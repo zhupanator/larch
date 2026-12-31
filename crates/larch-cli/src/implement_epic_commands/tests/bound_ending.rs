@@ -247,9 +247,9 @@ mod bound_ending_tests {
                 let forge = &host.looped.world.forge;
                 for at in 1..=many {
                     forge.add_issue(&child(at), "New", "text");
-                    let mut state = forge.state();
-                    let issue = state.issues.get_mut(&child(at)).expect("child");
-                    issue.parent = Some(n.epic.to_owned());
+                    let parent = Some(n.epic.to_owned());
+                    let issue = child(at);
+                    forge.state().issues.get_mut(&issue).expect("child").parent = parent;
                 }
                 host.run.write("draining", "\n").expect("drain");
                 let end = host.call(&[]);

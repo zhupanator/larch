@@ -35,6 +35,9 @@ pub struct Inputs<'a> {
     pub recovering: &'a [String],
     /// The steps held while their hand-back is recorded only in part (#9790).
     pub unfinished: &'a [String],
+    /// The steps that no agent could be started for in this session (#9739):
+    /// each is held, takes no slot, and nothing waits for it.
+    pub unstartable: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],
     /// Steps with an agent or a scripted command under way.
@@ -333,6 +336,7 @@ fn with_recovering<'a>(
     held.extend(inputs.recovering.iter().map(String::as_str));
     let unasked = held.len() - before;
     held.extend(inputs.unfinished.iter().map(String::as_str));
+    held.extend(inputs.unstartable.iter().map(String::as_str));
     (held, unasked + inputs.unfinished.len())
 }
 
@@ -682,6 +686,7 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table,
             waiting,
             running: &running,
@@ -802,6 +807,7 @@ mod tests {
         let drained = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table: &table,
             waiting: &[],
             running: &running,
@@ -824,6 +830,7 @@ mod tests {
         let result = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -849,6 +856,7 @@ mod tests {
         let result = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -955,6 +963,7 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table,
             waiting,
             running: &owned(running),
@@ -1318,6 +1327,7 @@ mod tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table,
             waiting: &[],
             running: &running,
@@ -1384,6 +1394,7 @@ mod tests {
         let one_slot = next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -1565,6 +1576,7 @@ mod tests {
             next(Inputs {
                 recovering: &[],
                 unfinished: &[],
+                unstartable: &[],
                 table: &table,
                 waiting: &[],
                 running,

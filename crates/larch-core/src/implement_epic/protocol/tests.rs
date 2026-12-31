@@ -154,6 +154,7 @@ mod protocol_tests {
         next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table: &table,
             waiting: &waiting,
             running: &["review".to_owned()],

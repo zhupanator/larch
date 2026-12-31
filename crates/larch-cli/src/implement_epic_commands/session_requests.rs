@@ -12,9 +12,13 @@ use super::{
 };
 use larch_core::{
     implement_epic::{
+        brief::Role,
         protocol,
-        requests::{Back, OPERATION_FILE, Operation, Request, Seen, Turn, counts},
-        table::one_line,
+        requests::{
+            Back, Channel, How, OPERATION_FILE, Operation, Request, Seen, Turn, counts,
+            failed_starts,
+        },
+        table::{StateTable, Step, StepState, one_line},
     },
     read_optional_text,
 };
@@ -28,6 +32,9 @@ use std::{
 /// What each model was woken for, a line each: in the loop's directory, so that
 /// it covers every session, or in the run's own when it has no loop.
 const TURNS: &str = "turns.tsv";
+
+/// [`Request::role`] of a skill step's agent. An issue step's is its `owner`.
+pub(super) const SKILL: &str = "skill";
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
@@ -116,12 +123,41 @@ impl Evidence {
                 Seen::Ended(request.agent_id().unwrap_or("-").to_owned())
             };
         }
-        let agents = match &self.own {
-            Ok(agents) => agents,
+        let agent = match self.agent(request) {
+            Ok(Some(agent)) => agent,
+            Ok(None) => return Seen::Nothing,
             Err(why) => return Seen::Unread(one_line(why)),
         };
-        let found = agents.iter().find(|agent| {
-            let id = agent.stem.strip_prefix("agent-").unwrap_or(&agent.stem);
+        let id = agent_id(agent);
+        match &agent.end {
+            AgentEnd::Ended => Seen::Ended(id.to_owned()),
+            AgentEnd::Running => Seen::Running(id.to_owned()),
+            AgentEnd::Unread(why) => Seen::Unread(why.clone()),
+        }
+    }
+
+    /// The id of the agent that `request` of this session started, by the
+    /// host's records, also when its end can't be told.
+    pub(super) fn launched(&self, request: &Request) -> Option<String> {
+        let agent = self.agent(request).ok()??;
+        self.is_own(request).then(|| agent_id(agent).to_owned())
+    }
+
+    /// This session's repairs of a red default branch: each project with
+    /// whether its agent may still act.
+    pub(super) fn red_repairs(&self) -> Result<Vec<(String, bool)>, String> {
+        let agents = self.own.as_ref().map_err(Clone::clone)?;
+        let repairs = agents.iter().filter_map(|agent| {
+            let project = agent.chain.first()?.strip_prefix("red-main ")?;
+            let acts = !matches!(agent.end, AgentEnd::Ended);
+            Some((project.to_ascii_lowercase(), acts))
+        });
+        Ok(repairs.collect())
+    }
+
+    fn agent(&self, request: &Request) -> Result<Option<&SessionAgent>, &String> {
+        let agents = self.own.as_ref()?;
+        Ok(agents.iter().find(|agent| {
             request.agent_id().map_or_else(
                 || {
                     let named = request.launch.as_ref().map(|launch| &launch.description);
@@ -129,19 +165,14 @@ impl Evidence {
                     named == agent.chain.first()
                         && since.is_some_and(|(started, given)| started.as_second() >= given)
                 },
-                |known| known == id,
+                |known| known == agent_id(agent),
             )
-        });
-        let Some(agent) = found else {
-            return Seen::Nothing;
-        };
-        let id = agent.stem.strip_prefix("agent-").unwrap_or(&agent.stem);
-        match &agent.end {
-            AgentEnd::Ended => Seen::Ended(id.to_owned()),
-            AgentEnd::Running => Seen::Running(id.to_owned()),
-            AgentEnd::Unread(why) => Seen::Unread(why.clone()),
-        }
+        }))
     }
+}
+
+fn agent_id(agent: &SessionAgent) -> &str {
+    agent.stem.strip_prefix("agent-").unwrap_or(&agent.stem)
 }
 
 /// What became of the answer to `request`: a file written before the request
@@ -157,7 +188,9 @@ pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, Str
     if !own {
         return Ok(Back::Nothing);
     }
-    Ok(if super::carrying::was_read(run, &request.step)? {
+    Ok(if super::carrying::was_refused(run, &request.step)? {
+        Back::Refused
+    } else if super::carrying::was_read(run, &request.step)? {
         Back::Read
     } else {
         Back::Unrecorded
@@ -210,4 +243,67 @@ pub(super) fn reported(run: &Run, summary: String) -> Result<String, String> {
     };
     let lines = counts(&text).map_err(|why| unread(&path, &why))?;
     Ok(format!("{}\n\n{}", summary.trim_end(), lines.join("\n")))
+}
+
+/// The briefs written for `request` alone: those of its role since it was made
+/// that no agent of another request got.
+///
+/// # Errors
+/// Names a directory or a request that can't be read.
+pub(super) fn unused_briefs(dir: &Path, request: &Request) -> Result<Vec<String>, String> {
+    let names =
+        super::all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let others: Vec<String> = requests_of(dir)?
+        .into_iter()
+        .filter(|other| other.number != request.number)
+        .filter(|other| {
+            let how = other.ended.as_ref().map(|end| end.how);
+            !matches!(how, Some(How::Failed | How::Withdrawn))
+        })
+        .filter_map(|other| other.launch)
+        .filter_map(|launch| Some(Path::new(&launch.brief).file_name()?.to_str()?.to_owned()))
+        .collect();
+    let role = if request.role == SKILL {
+        Role::Skill
+    } else {
+        Role::Owner
+    };
+    let start = format!("brief-{}", role.word());
+    Ok(names
+        .into_iter()
+        .filter(|name| name.starts_with(&start) && !others.contains(name))
+        .filter(|name| mtime(&dir.join(name)).is_some_and(|time| time >= request.made))
+        .collect())
+}
+
+/// The briefs of the newest request of the step directory `dir`, when it is a
+/// start that the host was never given: they prove no agent. `None` when it was
+/// given, or when the files don't show it.
+pub(super) fn never_given(dir: &Path) -> Option<Vec<String>> {
+    let last = requests_of(dir).ok()?.pop()?;
+    let ungiven = last.channel == Channel::Start && last.given.is_none();
+    ungiven.then(|| unused_briefs(dir, &last).ok())?
+}
+
+/// How many starts of a step the host may fail in one session.
+pub(super) const FAILED_STARTS: usize = 2;
+
+/// The steps of `table` whose next agent the host failed to start too often in
+/// this session. The session command tells of one whose requests can't be read.
+///
+/// # Errors
+/// Names a run whose protocol can't be read.
+pub(super) fn unstartable(run: &Run, table: &StateTable) -> Result<Vec<String>, String> {
+    if !protocol::drives_session(run.protocol()?) {
+        return Ok(Vec::new());
+    }
+    let session = run.session().0;
+    let failed = |step: &&Step| {
+        use StepState::{Doing, Review, Todo};
+        matches!(step.state, Todo | Doing | Review)
+            && requests_of(&run.dir.join("steps").join(&step.name))
+                .is_ok_and(|requests| failed_starts(&requests, session) >= FAILED_STARTS)
+    };
+    let steps = table.steps.iter().filter(failed);
+    Ok(steps.map(|step| step.name.clone()).collect())
 }

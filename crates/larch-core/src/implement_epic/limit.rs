@@ -394,6 +394,7 @@ mod tests {
         scheduler::next(Inputs {
             recovering: &[],
             unfinished: &[],
+            unstartable: &[],
             table,
             waiting: pass.waiting,
             running: &running,

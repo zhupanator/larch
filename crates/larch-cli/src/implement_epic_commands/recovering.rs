@@ -18,6 +18,7 @@ use super::{
     operator_answers::pending,
     replying::{modified, stop_step_jobs, swept},
     round_files::CARRIED,
+    session_requests::never_given,
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agents_of_session, run_transcript, session_dir_of,
@@ -464,6 +465,7 @@ impl<'a> Broken<'a> {
                 let read = agents
                     .iter()
                     .any(|agent| self.step_of(&agent.chain) == Some(step.as_str()));
+                let read = read || never_given(&old.dir.join("steps").join(&step)).is_some();
                 let brief = format!("{step}/");
                 if has_agent && !read && !holds.iter().any(|hold| hold.who.starts_with(&brief)) {
                     holds.push(self.hold(
@@ -487,7 +489,11 @@ impl<'a> Broken<'a> {
         for old in &self.runs {
             for (step, dir) in swept(old, None)? {
                 let carried = fs::read_to_string(dir.join(CARRIED)).unwrap_or_default();
+                let ungiven = never_given(&dir).unwrap_or_default();
                 for name in super::file_names(&dir) {
+                    if ungiven.contains(&name) {
+                        continue;
+                    }
                     let Some((role, number)) = started_by(&name) else {
                         continue;
                     };

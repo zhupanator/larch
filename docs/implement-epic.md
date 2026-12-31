@@ -2527,7 +2527,7 @@ A landed commit's check is owed over calls, sessions and loops, in both protocol
 
 ### Landing
 
-Under protocol 3 [the session command](#the-session-command) starts the landing of a step that agreed. Under protocol 2 the step's owner lands it as soon as the panel agrees, before the session agent records its hand-back, but the session agent lands a step that merges after others or has a check around its merge ([The step owner](implement-epic-protocol-2.md#the-step-owner)). Landings of one project take its lock in the order they asked.
+Under protocol 3 [the session command](#the-session-command) starts the landing of a step that agreed. Under protocol 2 the step's owner lands it as soon as the panel agrees, before the session agent records its hand-back, but the session agent lands a step that merges after others, has a check around its merge ([The step owner](implement-epic-protocol-2.md#the-step-owner)), or agreed [without its owner](implement-epic-protocol-2.md#a-transfer-at-the-push). Landings of one project take its lock in the order they asked.
 
 ```text
 larch implement-epic land --run <dir> --step <step> [--prs <PR>,<PR>... --heads <sha>,<sha>...]

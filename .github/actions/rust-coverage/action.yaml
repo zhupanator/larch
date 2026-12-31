@@ -601,8 +601,8 @@ runs:
             [ "$CARGO_INCREMENTAL${RUSTC_WORKSPACE_WRAPPER:-}" != 0 ] &&
             [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] &&
             start_from_nothing &&
-            compile
-          } || { only_warn_of_lints && compile; }; } &&
+            { compile || { only_warn_of_lints && compile; }; }
+          }; } &&
           if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
             # Not Cargo's fingerprints: with them Cargo could take an old program
             # for a new one. rustc compares what it reads by content.
@@ -649,8 +649,8 @@ runs:
           # compilation is tried again, never a failed doctest.
           if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
             start_from_state &&
-            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; } ||
-              { only_warn_of_lints && RUSTDOC=true doctests; }; }
+            { RUSTDOC=true doctests || { start_from_nothing &&
+              { RUSTDOC=true doctests || { only_warn_of_lints && RUSTDOC=true doctests; }; }; }; }
           fi &&
           doctests
         )

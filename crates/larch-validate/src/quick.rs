@@ -326,6 +326,7 @@ pub fn run(
         failures,
         end,
         left,
+        ..
     } = run.all(&steps);
     // Without a result the next one waits for this process to end, and then stops
     // what is left.
@@ -369,6 +370,7 @@ pub fn command(
         failures,
         end,
         left,
+        ..
     } = Run {
         host,
         directory: &place.request.directory,

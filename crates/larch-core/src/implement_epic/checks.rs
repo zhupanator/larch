@@ -15,7 +15,7 @@
 
 use super::{
     calls::Calls, finding_origin, inputs, landing::Outcome as Landing, panel_answer,
-    panel_pins::Role, reviewed, rounds, settle, sorting::record,
+    panel_pins::Role, red_round, reviewed, rounds, settle, sorting::record,
 };
 use std::{
     borrow::Cow,
@@ -930,14 +930,15 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
 }
 
 /// A finding heading the check after agreement takes: a conflict's or a
-/// failed job's blocking finding.
+/// failed job's blocking finding, or a group's of a red round.
 pub(super) fn after_form(line: &str) -> bool {
     line.strip_prefix("## ")
         .and_then(|rest| rest.split_once(". "))
         .is_some_and(|(number, rest)| {
             plain(number).is_some()
                 && (rest.starts_with("blocking: a conflict with ")
-                    || rest.starts_with("blocking: the job "))
+                    || rest.starts_with("blocking: the job ")
+                    || red_round::is_heading(rest))
         })
 }
 

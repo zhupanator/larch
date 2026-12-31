@@ -2,8 +2,8 @@
 
 use super::{
     panel::Right,
-    record::Record,
-    subject::{Assignment, Party, Place},
+    record::{Record, write},
+    subject::{Assignment, Digest, FindingRef, Party, Place},
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -75,6 +75,18 @@ impl CallId {
             return Err(format!("{} stands for itself", self.reviewer));
         }
         Ok(())
+    }
+
+    /// The full reference of the finding `number` in `record`, what this call
+    /// brought.
+    pub(super) fn raised<T: Record>(&self, number: u32, record: &T) -> Result<FindingRef, String> {
+        Ok(FindingRef {
+            place: self.place.clone(),
+            finder: self.reviewer.clone(),
+            assignment: self.assignment.clone(),
+            number,
+            record: Digest::of(&write(record)?),
+        })
     }
 }
 

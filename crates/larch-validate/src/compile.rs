@@ -59,6 +59,27 @@ pub struct Plan {
     _place: File,
 }
 
+impl Plan {
+    pub const fn has_room_for_builds(&self) -> bool {
+        self.with.is_some()
+    }
+}
+
+/// larch, for its own rules. The code has been judged already, so a failure is no fault.
+pub fn larch<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
+    let of = BTreeSet::from(["larch-cli".to_owned()]);
+    let step = cargo(
+        parts.root,
+        "larch-build",
+        &["build", "--bin", "larch"],
+        &of,
+        &[],
+    );
+    // The dependencies can be missing yet. What is done by then stays for the next push.
+    let end = Instant::now() + Duration::from_secs(FIRST_LIMIT_S);
+    parts.run(&step, end, |_, _| false);
+}
+
 /// Look what there is to do, and if the Mac has room for it. This is before the other parts
 /// begin, since they keep the processors busy too.
 pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String> {
@@ -342,7 +363,7 @@ fn is_test_fault(code: Option<i32>, log: &str) -> bool {
 
 /// Cargo lets one program at a time into a build directory, so each has its own.
 const CLIPPY_BUILD: &str = "target/push/clippy";
-const TEST_BUILD: &str = "target/push/test";
+pub const TEST_BUILD: &str = "target/push/test";
 
 fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
     let is_clippy = name == "clippy";

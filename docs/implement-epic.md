@@ -1789,6 +1789,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | Record | Type | Holds |
 |---|---|---|
 | `review-call` | `call::CallId` | One call: its place, the reviewer and whom it stands for, its assignment, its duty (search, sort, join, position, discuss, check), its part and its attempt |
+| `review-findings` | `evidence::Findings` | What one search found, in the finder's words, with the call that answered, its CLI, model and effort, the version of its brief and the revisions it read |
 | `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, who examined which requirement, interface and carried item of an epic, and the judge's groups, each with one decision or marked unfiltered |
 | `review-discussion` | `discussion::Discussion` | A round's discussion as it was begun: its claims, the lead, the independent negotiators and their stand-ins, and the size of a part |
 | `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, whom it stands in for and why, with its evidence, what it refutes and what changed its mind, the first positions that it was shown and, for an epic, the repairs it supports or calls adequate |
@@ -1866,6 +1867,22 @@ Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a 
 - **Billing.** Codex is `metered` when the call signs in by an API key: a live `OPENAI_API_KEY` that no managed account excludes, or a key stored in its home. Else it is `subscription` (a `codex login`). An earlier Cursor call is `subscription`. Sonnet, Opus and Fable are `metered`, priced at list prices like every other Claude request the run records. A call is priced by its model and this mode (see [Prices](#prices)).
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
+
+### Protocol 3's evidence
+
+Inactive: protocol 3 can't be chosen yet. Protocol 2's files, markers and finding ids stay as they are: they name a reviewer by its CLI, and there that name is its id.
+
+Under protocol 3 everything a reviewer writes goes by its id, never by its CLI (#9550). So five specialists on one CLI have five files in a round. The names are in `crates/larch-core/src/review_engine/evidence.rs`.
+
+- **An answer's file** is `<kind>-<round>[-<part>]-<reviewer>[.<assignment>][.for.<role>].md`. The kinds are `findings`, `sort`, `join`, `position`, `discuss` and `check`.
+  - The assignment is there where a reviewer has several in one round, as `epic-generic` has one for each area. `findings-1-epic-generic.area-2.md` is an example.
+  - A substitute's file names both: `findings-1-child-generic-substitute.for.child-generic.md`.
+  - The attempt isn't in the name, since one answer decides. The record inside tells which attempt gave it.
+- **A comment's marker** is `<!-- implement-epic:<review>:<file> -->`. The review is a child's step, or `@cycle-<n>`, `@repairs-<n>.<check>`, `@resolution.<check>` or `@closing.<check>` for an epic. No step's name begins with `@`.
+- **A finding's short id** is `<reviewer>-<number>`. The number follows the last hyphen, so `child-requirements-12` is finding 12 of `child-requirements`. Its full reference adds the subject, the round, the assignment and the digest of the record that raised it, which also holds the revisions read.
+- **References.** A later record names a finding by its full reference. `review-claims` also holds the wording that the judge and the negotiators were shown, frozen with the round; the reference still leads to the finder's own text. A reference whose very answer is gone is refused by name, also when another answer has taken its place. So is a short id that several assignments share.
+- **The public form.** Secrets are taken out once, before an answer is kept. The file and the comment then hold the same text, and an answer in another form isn't posted. One with the BEGIN mark of a private key is refused whole, naming the finding and the line, since taking the key out would cut the finding there.
+- **Restoring.** The findings of a review come back from its comments. As under protocol 2, only comments of the run's own accounts count, and of several for one file the first that can be read. Each other one is named with the reason it doesn't count, so an unreadable answer never passes for one without findings.
 
 ### Protocol 3's reviewers
 
@@ -2861,6 +2878,28 @@ larch.sh checks owed --repo-root <clone> --tmpdir <step dir> --demanded <file> [
 - **A check that only starts work** proves nothing by its exit 0. Where a repository demands one, as with a validation that runs in the background, the list names the command that gives the verdict, and the owner vouches only for the run that gave it.
 - **Never skipped**: a demanded check that ran no test, was killed, ran out of time, is still running or can't run is `missing`, with the reason. It is never told as passed.
 - **What it is no proof of**: the owner writes the list and the words of `vouch`. A gate that uses them needs someone else to confirm both, and CI on the head stays a condition of its own.
+
+##### A red run, repaired by one push
+
+The commands are there (#10500). They are protocol 3's and stay inactive until #9577: under protocol 2 a red round goes as [above](#after-agreement-one-check-and-red-rounds).
+
+```text
+larch.sh implement-epic checks red --dir <step dir> --round <n> --pr <PR> --head <commit>
+larch.sh implement-epic checks red --dir <step dir> --round <n> --project <project> --branch <branch> --head <commit>
+larch.sh implement-epic checks repair --dir <step dir> --round <n> --head <new commit> --answers <file>
+```
+
+`checks red` reads the run at the head itself, so a red after a push, one at landing and a red default branch that a step repairs all go the same way. The PR has to be at that head still. A red at another head takes a round of its own, and the list of the head before is history.
+
+- **Open or closed.** While a job of the run has yet to end, the round is open. The command says so, names the job, gives what is known so far and exits 3. It writes no findings then, and `checks repair` takes no push. The round is closed when every job has ended, or 7,200 s after the first look, with the jobs that have no result named. An external check that is shown to be optional holds a round open for 600 s only, as in the CI wait.
+- **Every fault.** The log of each failed job is read by `read_job_faults` in `crates/larch-core/src/ci_faults.rs`, which `larch ci` uses too: each failing test, lint, policy row, hook and compile error, once, with its job. A log that the forge refuses, or that isn't understood in full, is an entry of its own, with the reason, its last lines and its URL. It never counts as a job without a fault: the command prints `not complete: <n> not read in full`, and the texts say so and name each such job. Beside a fault that the reader knows it doesn't name a text whose form it doesn't know, so no list is told as complete: each failed job stands there with its URL and the count of the faults read, and the owner looks at each raw log before the push. A job that only says that other jobs failed is named, with nothing to repair in it. On GitLab the jobs of a child pipeline that the run waits for, or took a failure from, are jobs of the round too. One in another project is named with its URL, and its logs stay there. On a red default branch a job whose log can't be read doesn't cost the others.
+- **Not checked yet.** Skipped and cancelled jobs, jobs that failed for the infrastructure, required checks that never came, the steps that a failed job never ran, by the names that GitHub gives them, and what stands behind a job's compile errors are listed as not checked. Where the forge names no steps, as on GitLab, the text says for which jobs that isn't known. A skipped job may also just not be due. When such a check fails in the next red round of the same PR, its faults say `first result`: that needs a job without a result, a step that never ran, or a compile error in the one step that failed. A fault that the repair of an earlier round was to end says `the repair of round <k> failed`, and one that was left there says `left`. That the last round didn't check a job goes before what an older one or another job says. A PR whose head was given to `checks repair` for a red default branch of its project has that branch's round as its history. A test, harness or hook is known again by its name, anything else by its name, file and message.
+- **The files.** `red-<n>.json` is the record. A successor's call goes on from it, and reads no log twice. `red-<n>.md` has every fault that was read. `findings-<n>.md` is the owner's text: at most 20 groups, each with up to three faults and 200 characters of its message, ten jobs of each sort, and how many more stand where in that file. It always fits in one comment, and `round-post` takes it. Findings that `land-record` wrote for the same round from the landing's output are replaced by it. A closed round never changes, and the same call prints the same again.
+- **Groups.** Faults with an equal message are one group, and so are faults at an equal place whose messages differ. A group is named `r<n>-g<k>`, and its faults `f1`, `f2` and so on.
+- **The repair.** The answers file has `## job <group>. fixed in <commit>` or `## job <group>. left: <why>` for every group, those only in `red-<n>.md` too. Under a repaired group a line `left: f<k>, f<l>: <why>` names the faults of it that are left. The file is no `answers-<n>.md`, which answers findings by their numbers. `checks repair` refuses an open round, the red head itself, a group with no answer, a group or fault that isn't there, and a second push for the same round. Until the PR has left the red head, another commit takes the place of the one given before.
+- **The infrastructure.** When every failed job failed for the infrastructure, the answer is `infra <URL>`, as under protocol 2, and there are no findings. As in the CI wait, that doesn't hold for a PR that changes how sources are fetched, such as `.gitmodules`: it may have made the failure.
+- **A transferred push.** When `advance` finds the CI of a push red that its owner handed over, it reads and posts the round the same way, for the next owner to repair. Where its own wait has reached the limit, the round is closed at once.
+- **A merge queue's red** is of a commit of the queue's own, so the PR's head shows no failed job, and `checks red` refuses it. The findings of `land-record` name the queue's run.
 
 #### Table rows in a conflict
 

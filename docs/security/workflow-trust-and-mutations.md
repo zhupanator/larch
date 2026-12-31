@@ -193,6 +193,15 @@ A retry in the same session is told why the form of its last answer was refused.
 The prompt gets the checker's own bounded words alone; text the fault quotes from
 the refused answer is replaced by `…`.
 
+Protocol 3 is inactive. Its findings are read back from comments under the same
+trust as protocol 2's round files: only the run's own accounts count, then the
+first readable comment of a file. The record inside must name the same review, round,
+reviewer and assignment as the comment's marker. A comment refused is told, never
+taken for an answer without findings. An answer is redacted before it is kept,
+and one not in that form is not posted. One with the BEGIN mark of a private key
+is neither kept, posted nor read back. See
+[Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

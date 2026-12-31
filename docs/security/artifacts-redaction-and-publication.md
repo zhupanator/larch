@@ -942,8 +942,8 @@ Permission to call `checks run` is meant for checks alone. With `--demanded`
 (#10535) it starts another program only for words that are a whole code span or
 a whole line at the place that the list names, read from Git at the merge base
 with the default branch of `origin`. larch starts them directly, never through a
-shell, and refuses shells, `sudo` and its kind, words that hold a secret, and paths
-that leave the checkout. `env` is taken only with the variables that the line sets. The forms are in [What a check counts
+shell. It refuses a shell, `sudo` and its kind by their names as the program, also behind `env`, words
+that hold a secret, and a program named by a path that leaves the checkout. `env` is taken only with the variables that the line sets. The forms are in [What a check counts
 for](../implement-epic.md#what-a-check-counts-for).
 
 What stays possible, and is accepted:
@@ -957,7 +957,8 @@ What stays possible, and is accepted:
   target of `make`. An interpreter's inline code runs only as the accepted line
   spells it out.
 - The program is found on `PATH`. A runner (`uv run`, `npx`, `timeout`) and any other
-  program may itself start a shell or another program, with the words of the line.
+  program may itself start a shell or another program, as `npm test` does, also
+  one that its accepted words name. The names refused are a list, not a proof.
 - Whoever can write the checkout's `.git` can move its record of the default
   branch, or bring a checkout of its own. That takes more than this permission.
 

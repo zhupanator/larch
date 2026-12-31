@@ -6,6 +6,7 @@
 use super::{Place, subject};
 use crate::review_engine_commands::checks::{list_in, recordable};
 use larch_core::{
+    ObjectId,
     checked_run::{CheckCommand, one_line, rule_place, startable},
     review_engine::checks::Demand,
 };
@@ -23,7 +24,7 @@ pub(super) fn command(
     words: &[String],
     file: &Path,
 ) -> Result<CheckCommand, String> {
-    startable(words)?;
+    startable(words, place.at_top())?;
     recordable(words)?;
     let demanded = list_in(file)?;
     let directory =
@@ -34,7 +35,7 @@ pub(super) fn command(
     );
     for demand in &demanded.checks {
         if demand.words == words && Path::new(&demand.directory) == directory {
-            match by_rule(place, demand) {
+            match head_of(place).and_then(|head| by_rule(place, &head, demand)) {
                 Ok(command) => return Ok(command),
                 Err(error) => why = error,
             }
@@ -43,10 +44,22 @@ pub(super) fn command(
     Err(why)
 }
 
-fn by_rule(place: &Place, demand: &Demand) -> Result<CheckCommand, String> {
+fn head_of(place: &Place) -> Result<ObjectId, String> {
+    subject::head_of(&place.repository).ok_or_else(|| "the checkout has no commit".to_owned())
+}
+
+/// The check of `demand` for `commit`, by the line that its rule names.
+///
+/// # Errors
+/// Why larch doesn't start it.
+pub(super) fn by_rule(
+    place: &Place,
+    commit: &ObjectId,
+    demand: &Demand,
+) -> Result<CheckCommand, String> {
     let (file, number) = rule_place(&demand.rule)?;
-    let head = subject::head_of(&place.repository).ok_or("the checkout has no commit")?;
-    let base = place.accepted_base(&head)?;
+    let base = (place.accepted_base(commit)?)
+        .ok_or("no branch of origin is known here, so nothing is accepted")?;
     let at = format!(
         "{} at {}, the accepted base of this change",
         demand.rule,

@@ -85,6 +85,25 @@ fn last_run<'a>(
         .find(|launch| launch.state.start().command == command && launch.subject() == Some(subject))
 }
 
+/// The directory of the last run of `start`'s check on its subject that larch
+/// began itself. No word for a run by hand stands in for that one.
+#[must_use]
+pub fn own_run<'a>(start: &CheckStart, launches: &'a [Launch]) -> Option<&'a str> {
+    let subject = start.subject.as_ref()?;
+    let began = |launch: &&Launch| match &launch.state {
+        CheckState::Ended(record) => !record.by_hand && record.verdict != Verdict::NotStarted,
+        CheckState::Running(_) | CheckState::Unfinished(_) => true,
+    };
+    // A run that changed its checkout is one too.
+    (launches.iter().rev())
+        .filter(|launch| {
+            let earlier = launch.state.start();
+            earlier.command == start.command && earlier.subject.as_ref() == Some(subject)
+        })
+        .find(began)
+        .map(|launch| launch.directory.as_str())
+}
+
 /// The run that `start` can count on, and the directory of its record: the last
 /// one on its subject, when that is shown to have passed, or ended with 0 and
 /// has an output that larch never reads.
@@ -225,7 +244,7 @@ fn no_run(demand: &Demand, subject: &Subject, launches: &[Launch]) -> String {
         };
         format!("{what} ({directory})")
     } else if CheckCommand::parse_in(&demand.words, demand.directory.is_empty()).is_err()
-        && startable(&demand.words).is_err()
+        && startable(&demand.words, demand.directory.is_empty()).is_err()
     {
         "larch can't run it, and nobody vouched for a run by hand on this tree".to_owned()
     } else {

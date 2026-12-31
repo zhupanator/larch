@@ -53,6 +53,7 @@ mod standing_tests {
             warnings: 0,
             held: true,
             vouchable: true,
+            by_hand: false,
             repeats: None,
         }
     }

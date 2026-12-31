@@ -1470,7 +1470,7 @@ fn only_what_the_accepted_instructions_spell_out_is_started() {
     assert!(answer.contains("needs --demanded"), "{answer}");
     // A local branch is no one's word but the change's own.
     git(&sandbox.path("repo"), &["update-ref", "-d", "refs/remotes/origin/main"]);
-    refused(&[], "pytest", "default branch");
+    refused(&[], "pytest", "no branch of origin");
     assert_eq!(sandbox.ran(), 0);
     assert!(!sandbox.path("step/checks").exists());
 }
@@ -1479,9 +1479,19 @@ fn only_what_the_accepted_instructions_spell_out_is_started() {
 #[test]
 fn a_demanded_check_ends_like_a_known_one() {
     let demanding = Demanding::new("exit 1");
+    // A run by hand stands for nothing that larch can run itself.
+    let hand = ["--text", "all passed", "--", "pytest"];
+    assert_eq!(demanding.0.other("vouch", &hand).0, Some(0));
+    let (_, answer) = demanding.owed();
+    assert!(answer.contains("missing pytest: no run of it"), "{answer}");
     let (code, answer) = demanding.run(&[], "pytest");
     assert_eq!(code, Some(1), "{answer}");
     assert!(answer.starts_with("check failed: pytest: "), "{answer}");
+    assert!(demanding.owed().1.contains("missing pytest: its last run failed"));
+    // Nor does it bury what larch saw.
+    let (code, answer) = demanding.0.other("vouch", &hand);
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("larch ran this check on this tree"), "{answer}");
     assert!(demanding.owed().1.contains("missing pytest: its last run failed"));
     // A script of the checkout, found from there.
     write_program(&demanding.0.path("repo/check.sh"), "#!/bin/sh\nexit 1");
@@ -1545,6 +1555,15 @@ fn a_repository_without_instructions_may_say_so() {
         git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         assert_eq!(owed().0, Some(0), "{name}");
     }
+    // Where the accepted base can't be told, neither can "none": without common
+    // history, and with a default branch that isn't there.
+    git(&repo, &["checkout", "-q", "--orphan", "alone"]);
+    sandbox.commit("a.rs", "alone");
+    assert_eq!(owed().0, Some(1), "no common history");
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    assert_eq!(owed().0, Some(0));
+    git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"]);
+    assert_eq!(owed().0, Some(1), "no such branch");
 }
 
 /// The calls of `## Checks` in the brief of protocol 3's owner, filled in.

@@ -197,6 +197,10 @@ impl CheckStart {
 
 /// The typed result of one check, for code. Agents read [`render`]'s text.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own in the stored record"
+)]
 pub struct CheckRecord {
     #[serde(flatten)]
     pub start: CheckStart,
@@ -221,6 +225,9 @@ pub struct CheckRecord {
     /// Whether its owner may say what an output that larch doesn't know shows.
     #[serde(default)]
     pub vouchable: bool,
+    /// Whether its owner ran it, and larch saw nothing of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     /// The record of the run that this launch counts on, having run nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeats: Option<String>,

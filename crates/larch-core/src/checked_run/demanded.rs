@@ -9,7 +9,7 @@ use super::{CheckCommand, CheckProgram, command::inside};
 use crate::issue::inline_code_spans;
 
 /// Programs that run a command line given to them.
-const SHELLS: [&str; 14] = [
+const SHELLS: [&str; 16] = [
     "sh",
     "bash",
     "zsh",
@@ -23,18 +23,22 @@ const SHELLS: [&str; 14] = [
     "busybox",
     "pwsh",
     "powershell",
-    "cmd",
+    "rbash",
+    "nu",
+    "xonsh",
 ];
-/// Programs that run another one with more rights.
-const RAISERS: [&str; 3] = ["sudo", "doas", "su"];
+/// Programs that run another one with other rights.
+const RAISERS: [&str; 7] = ["sudo", "doas", "su", "pkexec", "runuser", "run0", "gosu"];
 
-/// Whether larch may start `words` at all, once a rule demands them. A runner
-/// such as `uv run` or `npx` is a program like any other: what it runs is as much
-/// the rule's own as the target of `make`.
+/// Whether larch may start `words` at all once a rule demands them.
+///
+/// `at_top` says whether at the top of the checkout. A runner such as `uv run` or `timeout` is a
+/// program like any other: what it runs, a shell too, is as much the rule's own as
+/// the target of `make`.
 ///
 /// # Errors
 /// Why it never starts them.
-pub fn startable(words: &[String]) -> Result<(), String> {
+pub fn startable(words: &[String], at_top: bool) -> Result<(), String> {
     let program = words.first().map_or("", String::as_str);
     if program == "env" {
         let named = words[1..].iter().take_while(|word| assigns(word)).count();
@@ -49,9 +53,9 @@ pub fn startable(words: &[String]) -> Result<(), String> {
         }
         // The known programs keep their rules behind it.
         return if is_known(&rest[0]) {
-            CheckCommand::parse(rest).map(|_| ())
+            CheckCommand::parse_in(rest, at_top).map(|_| ())
         } else {
-            startable(rest)
+            startable(rest, at_top)
         };
     }
     if program.contains(char::is_whitespace) {
@@ -81,9 +85,10 @@ pub fn startable(words: &[String]) -> Result<(), String> {
         ));
     }
     // A file system may take `BASH` for `bash`.
-    let name = program.rsplit('/').next().unwrap_or(program);
-    let name = name.to_ascii_lowercase();
-    if SHELLS.contains(&name.as_str()) {
+    let name = (program.rsplit('/').next().unwrap_or(program)).to_ascii_lowercase();
+    // `bash5` and `zsh-5.9` are shells with their version.
+    let plain = name.trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c));
+    if SHELLS.contains(&plain) {
         return Err(format!("`{program}` is a shell"));
     }
     if RAISERS.contains(&name.as_str()) {
@@ -265,8 +270,10 @@ mod demanded_tests {
             "bundle exec rspec",
             "env CI=1 X= npm test",
             "env CI=1 make test",
+            "timeout 60 npm test",
+            "pytest -k bash",
         ] {
-            assert_eq!(startable(&words(fine)), Ok(()), "{fine}");
+            assert_eq!(startable(&words(fine), true), Ok(()), "{fine}");
         }
         for (asked, why) in [
             ("bash test.sh", "is a shell"),
@@ -284,15 +291,26 @@ mod demanded_tests {
             ("env CI=1 sudo npm test", "other rights"),
             ("env CI=1 make -C x", "make: "),
             ("sudo npm test", "other rights"),
+            ("rbash test.sh", "is a shell"),
+            ("bash5 test.sh", "is a shell"),
+            ("env CI=1 xonsh test.xsh", "is a shell"),
+            ("run0 npm test", "other rights"),
+            ("gosu ci npm test", "other rights"),
+            ("doas npm test", "other rights"),
+            ("env CI=1 pkexec npm test", "other rights"),
+            ("runuser -u ci npm test", "other rights"),
             ("CI=1 npm test", "put `env` before it"),
             ("cd api && pytest", "`directory`"),
             ("make test X=1", "adds no argument"),
         ] {
-            let error = startable(&words(asked)).expect_err(asked);
+            let error = startable(&words(asked), true).expect_err(asked);
             assert!(error.contains(why), "{asked}: {error}");
         }
-        assert!(startable(&["npm test".to_owned()]).is_err());
-        assert!(startable(&[]).is_err());
+        // `make` keeps to the top, also behind `env`.
+        assert!(startable(&words("env CI=1 make test"), false).is_err());
+        assert_eq!(startable(&words("env CI=1 npm test"), false), Ok(()));
+        assert!(startable(&["npm test".to_owned()], true).is_err());
+        assert!(startable(&[], true).is_err());
     }
 
     #[test]

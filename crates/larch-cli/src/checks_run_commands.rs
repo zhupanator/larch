@@ -33,7 +33,7 @@ use larch_core::{
     },
     durable::flush,
     private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
-    review_engine::checks::earlier_pass,
+    review_engine::checks::{Demand, earlier_pass},
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
@@ -391,8 +391,8 @@ impl Place {
     }
 
     /// The commit up to which the default branch of `origin` accepted what
-    /// `commit` holds.
-    pub fn accepted_base(&self, commit: &ObjectId) -> Result<ObjectId, String> {
+    /// `commit` holds, or `None` where no branch of it is known.
+    pub fn accepted_base(&self, commit: &ObjectId) -> Result<Option<ObjectId>, String> {
         accepted_base(&self.repository, commit)
             .map_err(|why| format!("what the default branch accepted can't be told: {why}"))
     }
@@ -427,6 +427,12 @@ impl Place {
         words: &[String],
     ) -> Result<Subject, String> {
         subject::of_commit(&self.repository, commit, &self.repo_root, directory, words)
+    }
+
+    /// Whether `checks run` starts the check of `demand` for `commit`, one of
+    /// another program by its rule.
+    pub fn runs(&self, commit: &ObjectId, demand: &Demand) -> bool {
+        demanding::by_rule(self, commit, demand).is_ok()
     }
 }
 
@@ -667,6 +673,7 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         warnings: 0,
         held: false,
         vouchable: false,
+        by_hand: false,
         repeats: None,
     };
     write_json(directory, RESULT_FILE, &record)
@@ -913,6 +920,7 @@ impl Prepared {
             held: self.start.subject.is_some()
                 && self.start.subject == self.place.subject(&self.start.command),
             vouchable: reading.may_be_vouched(),
+            by_hand: false,
             repeats: None,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {

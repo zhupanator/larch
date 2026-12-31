@@ -311,7 +311,7 @@ impl CheckCommand {
         root: &Path,
         directory: &str,
     ) -> Result<Self, String> {
-        startable(words)?;
+        startable(words, directory.is_empty())?;
         holds(line, words, directory)?;
         // A path goes from the check's directory, never from larch's own.
         let program = if words[0].contains('/') {

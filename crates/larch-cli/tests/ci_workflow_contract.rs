@@ -335,6 +335,29 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
+    // Two red jobs are both named, and a red one keeps no check from running that
+    // doesn't need it.
+    let red = |job: &str| {
+        let red = ["rust-full-doctests", "rust-full-policy"].contains(&job);
+        if red { "failure" } else { "success" }.to_owned()
+    };
+    let (passes, says) = gate_answers(&[gate_case("rust-coverage", "merge_group", &red)]).remove(0);
+    assert!(!passes);
+    assert_contains_all(
+        &says,
+        &[
+            "::error::rust-full doctests result=failure\n",
+            "::error::rust-full policy result=failure\n",
+        ],
+    );
+    let coverage = section(&workflow, "\n  rust-coverage:");
+    let conditions: Vec<_> = coverage.split("        if: ").skip(1).collect();
+    assert_eq!(conditions.len(), 4);
+    for condition in conditions {
+        assert!(condition.contains("${{ !cancelled() && "), "{condition}");
+        let condition = condition.split("}}").next().expect("condition");
+        assert!(!condition.contains("doctests"), "{condition}");
+    }
     for part in ["unit", "integration", "other"] {
         assert_contains_all(
             &workflow,
@@ -594,7 +617,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
         &makefile,
         &[
             "\nCARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --\n",
-            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\t$(CARGO_RUN_LARCH) generate check\n",
+            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\tred=0; \\\n\t$(CARGO_RUN_LARCH) generate check || red=1; \\\n",
         ],
     );
     let shards = makefile
@@ -937,7 +960,7 @@ fn clippy_runs(
     );
     larch_test_support::write_program(
         &bin.join("cargo"),
-        "#!/bin/bash\n[ \"$1\" = clippy ] && echo \"$CARGO_BUILD_WARNINGS $*\" >> shown\n[ \"$*\" = 'clean --workspace' ]\n",
+        "#!/bin/bash\n[ \"$1\" = clippy ] && echo \"$CARGO_BUILD_WARNINGS $*\" >> shown && exit 0\n[ \"$*\" = 'clean --workspace' ]\n",
     );
     larch_test_support::write_program(
         &bin.join("clippy-driver"),
@@ -967,6 +990,29 @@ fn clippy_runs(
         output.status.success(),
         runs.lines().map(|run| run.trim_end().to_owned()).collect(),
     )
+}
+
+/// The builds for the tests only warn of a lint, so Clippy has to see all code that they
+/// compile, or a lint would first show in the merge queue.
+#[test]
+fn no_attribute_hides_code_from_clippy() {
+    let mut folders = vec![repository_root().join("crates")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("folder") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = fs::read_to_string(&path).expect("source");
+                for attribute in text.split("[cfg").skip(1) {
+                    let condition = attribute.split(']').next().unwrap_or_default();
+                    let condition = condition.replace("clippy::", "");
+                    let hides = ["clippy", "coverage"].map(|name| condition.contains(name));
+                    assert_eq!(hides, [false; 2], "{}: {condition}", path.display());
+                }
+            }
+        }
+    }
 }
 
 /// What Clippy finds stays red, and a good change doesn't turn red by the state.
@@ -1815,7 +1861,7 @@ fn pull_request_stream(fork: usize, update: bool) -> String {
 fn gitleaks_log_options(base: &str, head: &str) -> Vec<String> {
     step_script(".github/workflows/ci.yaml", "Scan git history")
         .lines()
-        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix('"'))
+        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix("\" || red=1"))
         .map(|options| options.replace("${BASE}", base).replace("HEAD", head))
         .collect()
 }
@@ -3109,6 +3155,8 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     };
     let full = scans(AFTER_MERGE, "Scan the full git history");
     assert_eq!(full.len(), 2);
+    // The second scan runs also when the first one is red.
+    assert!(full.iter().all(|scan| scan.ends_with(" || red=1")));
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
 }
 

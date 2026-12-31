@@ -903,12 +903,14 @@ impl Execution {
         self.ended.is_none()
     }
 
-    /// Whether it is `earlier`, with no less known of it.
+    /// Whether it is `earlier`, of which its end and charge alone can come late.
     fn goes_on_from(&self, earlier: &Self) -> bool {
-        let same =
-            (&self.run, &self.began, self.rate) == (&earlier.run, &earlier.began, earlier.rate);
-        same && (earlier.is_open()
-            || (&self.ended, self.charge) == (&earlier.ended, earlier.charge))
+        let told = Self {
+            ended: self.ended.clone(),
+            charge: self.charge,
+            ..earlier.clone()
+        };
+        self == earlier || (earlier.is_open() && *self == told)
     }
 }
 
@@ -983,7 +985,8 @@ impl Record for Conversation {
                 if !named || !times.map(|at| parse_utc(at)).all(|at| at.is_some()) {
                     return Err(format!("a launch of {} names no run or time", call.id));
                 }
-                if one.generation > call.generation {
+                let ran_in = self.generations.get(one.generation);
+                if ran_in.is_none_or(|it| it.by != call.id.reviewer) {
                     return Err(format!("a launch of {} is of no session", call.id));
                 }
             }

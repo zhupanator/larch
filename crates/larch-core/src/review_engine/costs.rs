@@ -137,6 +137,16 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
         .collect()
 }
 
+/// Whether `row` tells no less of a launch than `other`, another row of it.
+#[must_use]
+pub fn tells_as_much(row: &AgentRow, other: &AgentRow) -> bool {
+    let told = |row: &AgentRow| {
+        let whole = !row.description.ends_with(INCOMPLETE);
+        (whole, row.cost.floor(), row.last.clone())
+    };
+    told(row) >= told(other)
+}
+
 fn key(call: &CallId, launch: u32, run: &str) -> ExecutionKey {
     ExecutionKey {
         unit: call.place.unit.clone(),

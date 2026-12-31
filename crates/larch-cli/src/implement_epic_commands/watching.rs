@@ -1082,7 +1082,7 @@ impl CliCosts {
             let launch = row.cli_key.as_deref().filter(|key| is_launch(key));
             let same = |it: &&mut AgentRow| launch.is_some() && it.cli_key.as_deref() == launch;
             match self.rows.iter_mut().find(same) {
-                Some(kept) if kept.cost.is_known() => {}
+                Some(kept) if !costs::tells_as_much(&row, kept) => {}
                 Some(kept) => *kept = row,
                 None => self.rows.push(row),
             }

@@ -485,6 +485,8 @@ mod review_engine_conversation_tests {
             |call: &mut Call| call.executions.push(call.executions[0].clone()),
             |call: &mut Call| call.executions[0].charge = Charge::Unknown,
             |call: &mut Call| call.executions[0].rate.input += 1,
+            |call: &mut Call| call.executions[0].session = "s-2".to_owned(),
+            |call: &mut Call| call.executions[0].generation += 1,
         ] {
             let mut fork = now.clone();
             change(fork.calls.last_mut().expect("the check"));
@@ -504,6 +506,29 @@ mod review_engine_conversation_tests {
         // The charge alone can come late.
         let late = searched();
         assert!(late.goes_on_from(&now) && !now.goes_on_from(&late));
+    }
+
+    /// B103 of #10543: a call can go back to a session it had before, and its
+    /// launch in another one stays on record as it was.
+    #[test]
+    fn a_call_can_return_to_an_earlier_session() {
+        let mut now = searched();
+        let check = call(2, Duty::Check, 1);
+        launch(&mut now, &check, &on("b", "m"));
+        now.start(&check, TERMS).expect("started");
+        let stopped = reply(&check, Some("s2"), &spent("s2", 5, false));
+        now.again(&stopped).expect("stopped");
+        now.generations[1].lost = Some("gone".to_owned());
+        let back = launch(&mut now, &check, &on("a", "m"));
+        assert_eq!(back.resume.as_deref(), Some("s1"));
+        now.start(&check, TERMS).expect("started again");
+        write(&now).expect("a record");
+        let ran: Vec<usize> = (now.calls[1].executions.iter())
+            .map(|one| one.generation)
+            .collect();
+        assert_eq!(ran, [1, 0]);
+        now.calls[1].executions[0].generation = 2;
+        assert!(write(&now).is_err(), "a session that isn't there");
     }
 
     /// Why an answer was refused can quote it.

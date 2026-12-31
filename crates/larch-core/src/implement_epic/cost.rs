@@ -904,12 +904,12 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
             if index > 0 {
                 row.id = format!("{}.{}", file.id, index + 1);
                 row.starts += 1;
-                row.parent = Some(named(&turn.from));
+                row.parent = turn.from.as_deref().map(named);
                 let begins = later.entry(file.id.clone()).or_default();
                 begins.push((turn.begun.clone(), row.id.clone()));
             }
             row.unlinked = row.parent.as_ref().map_or_else(
-                || file.tool_use.is_some(),
+                || index > 0 || file.tool_use.is_some(),
                 |parent| parent != LOOP_AGENT && known(parent).is_none(),
             );
             rows.push(row);
@@ -932,8 +932,9 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
 /// What an agent did for one session.
 #[derive(Default)]
 struct Turn {
-    /// The agent that woke it for this one, and when; empty for the first.
-    from: String,
+    /// The session's agent that woke it for this one, `None` when who did can't
+    /// be told, and when. Both are empty for the first.
+    from: Option<String>,
     begun: String,
     /// Its lines, `None` for the whole transcript.
     text: Option<String>,
@@ -941,20 +942,19 @@ struct Turn {
 
 /// The turns of an agent, one until the agent of another session than the one
 /// it works for wakes it: what it spends then is that session's (#9551). A
-/// message of any other agent changes nothing. One whose files are gone may be a
-/// session's.
+/// message of any other agent changes nothing. A sender that can't be read may be
+/// a session's, so what follows is nobody's. A session's own agent works for it
+/// alone.
 fn turns<'a>(
     file: &AgentFile,
     transcript: &Transcript,
     parents: &BTreeMap<&str, String>,
     known: &impl Fn(&str) -> Option<&'a AgentFile>,
 ) -> Vec<Turn> {
-    let is_session = |id: &str| {
-        known(id).is_none_or(|file| file.unattributed || classify(&file.description).1 == "session")
-    };
+    let is_sessions = |file: &AgentFile| classify(&file.description).1 == "session";
+    let is_session = |id: &str| known(id).is_none_or(|file| file.unattributed || is_sessions(file));
     let mut turns = vec![Turn::default()];
-    // A session's own agent works for it alone.
-    if is_session(&file.id) {
+    if is_sessions(file) {
         return turns;
     }
     let mut holder = parents.get(file.id.as_str());
@@ -983,7 +983,9 @@ fn turns<'a>(
         at = wake.line;
         holder = &wake.from;
         turns.push(Turn {
-            from: wake.from.clone(),
+            from: known(&wake.from)
+                .is_some_and(is_sessions)
+                .then(|| wake.from.clone()),
             begun: wake.time.clone(),
             text: Some(lines[at..].join("\n")),
         });

@@ -291,8 +291,8 @@ mod broken_session_tests {
         assert!(priced().is_err(), "the second call isn't priced");
     }
 
-    /// B012 of #10543: the row of a launch that has ended takes the place of the
-    /// one from before its end.
+    /// B012 and B102 of #10543: of two rows of a launch the one from after its end
+    /// stays, whichever the comment had.
     #[test]
     fn an_ended_launch_replaces_its_open_row() {
         let row = |key: &str, last: &str, cost: Amount| AgentRow {
@@ -305,16 +305,19 @@ mod broken_session_tests {
         let launch = "cli:s1:findings-1-child-generic:1.1:run-1";
         let call = "cli:s1:check:1:opus:1:ok";
         let (start, end) = ("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z");
-        let ended = [
-            row(launch, end, Amount::Known(5)),
-            row(call, end, Amount::Known(5)),
-        ];
-        let mut kept = vec![
-            row(launch, start, Amount::Unknown),
-            row(call, start, Amount::Known(5)),
-        ];
-        record_session::give_way(&mut kept, &ended);
-        assert_eq!(kept, [row(call, start, Amount::Known(5))], "another call");
+        let ended = row(launch, end, Amount::Known(5));
+        let open = AgentRow {
+            description: "s1 search 1 child-generic outstanding, usage incomplete".to_owned(),
+            ..row(launch, start, Amount::Unknown)
+        };
+        let other = row(call, start, Amount::Known(5));
+        for (old, new) in [(&open, &ended), (&ended, &open)] {
+            let mut kept = vec![old.clone(), other.clone()];
+            let mut calls = [new.clone(), row(call, end, Amount::Known(5))];
+            record_session::give_way(&mut kept, &mut calls);
+            assert_eq!(kept, [other.clone()], "another call");
+            assert_eq!(calls[0], ended);
+        }
     }
 
     /// #9551: a session that breaks off after it woke an earlier one's owner

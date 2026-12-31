@@ -35,6 +35,7 @@ use larch_core::implement_epic::{
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
 };
+use larch_core::review_engine::costs::{ExecutionKey, tells_as_much};
 use std::{
     fs,
     io::ErrorKind,
@@ -381,8 +382,8 @@ fn price_session<'a>(
     // The session is over: what the call spends is not in it yet.
     let running = |call| format!("{CALLS_GAP}: under way {call}");
     members.gaps.extend(cli.under_way.into_iter().map(running));
-    let calls = cli.rows;
-    give_way(&mut members.rows, &calls);
+    let mut calls = cli.rows;
+    give_way(&mut members.rows, &mut calls);
     members.rows.extend(calls);
     if run_gone {
         members.gaps.push(format!(
@@ -455,8 +456,9 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
 }
 
 /// Take out of `kept`, the rows of an earlier comment, each call that `calls`
-/// have a row of their own for.
-pub(super) fn give_way(kept: &mut Vec<AgentRow>, calls: &[AgentRow]) {
+/// have a row of their own for. Of a launch under protocol 3 the row that tells
+/// more stays, since a run directory can hold an older copy.
+pub(super) fn give_way(kept: &mut Vec<AgentRow>, calls: &mut [AgentRow]) {
     let call = |row: &AgentRow| {
         let key = row.cli_key.as_deref()?;
         Some(cli_identity(key, &row.first, &row.last))
@@ -469,7 +471,11 @@ pub(super) fn give_way(kept: &mut Vec<AgentRow>, calls: &[AgentRow]) {
                 .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
         };
         if let Some(at) = found(true).or_else(|| found(false)) {
-            kept.remove(at);
+            let old = kept.remove(at);
+            let is_launch = (old.cli_key.as_deref()).and_then(ExecutionKey::parse);
+            if is_launch.is_some() && !tells_as_much(new, &old) {
+                *new = old;
+            }
         }
     }
 }

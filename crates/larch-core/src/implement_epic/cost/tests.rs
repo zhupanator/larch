@@ -1543,14 +1543,47 @@ mod known_cost_tests {
             ..file("agent-x", "agent-x", None, &[paid("msg_x", 3, 8)])
         });
         let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
-        // With its files the sender is in doubt, and without them what it woke.
-        for (count, doubted) in [(3, "agent x may be"), (2, "agent a.2 may be")] {
+        files[2].transcript = paid("msg_x", 0, 8);
+        // Whatever is known of the sender, also when all of it is older.
+        for count in [3, 2] {
             let rows = read_agents_in(&files[..count], &table, &[]);
             let members = session_members(&rows, 1, &[]);
             assert_eq!(sum(&members), Amount::Known((1 + 2 + 2) * DOLLAR));
-            let gaps = &members.gaps;
-            assert!(gaps.iter().any(|gap| gap.contains(doubted)), "{gaps:?}");
+            assert_eq!(members.gaps, ["agent a.2 may be the session's"]);
         }
+    }
+
+    /// B101 of #10543: a session that is known splits also an owner whose metadata
+    /// was lost since.
+    #[test]
+    fn a_known_session_wakes_an_owner_of_lost_metadata() {
+        let mut files = family();
+        files.push(file(
+            "agent-t",
+            "session 2",
+            Some(LOOP_AGENT),
+            &[paid("msg_t", 10, 1)],
+        ));
+        files[1] = AgentFile {
+            unattributed: true,
+            gaps: vec!["its metadata is unread".to_owned()],
+            ..file(
+                "agent-a",
+                "agent-a",
+                None,
+                &[paid("msg_a", 2, 2), wake("t", 11), paid("msg_b", 12, 4)],
+            )
+        };
+        let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
+        let rows = read_agents_in(&files, &table, &[]);
+        let second = session_members(&rows, 2, &[]);
+        // At least that, as with any agent of unread metadata.
+        assert_eq!(sum(&second), Amount::AtLeast((1 + 4) * DOLLAR));
+        let whole = read_agents_in(&family(), &table, &[]);
+        let earlier = recorded(&session_members(&whole, 1, &[]).rows);
+        let first = session_kept(&rows, 1, &[], &earlier, false);
+        assert_eq!(first.rows[1].item, "a");
+        assert_eq!(first.rows[1].cost.floor(), Some(2 * DOLLAR));
     }
 
     #[test]

@@ -482,7 +482,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Tripwire
 
-`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
+`ok`, `tripped:` with the average (or the own cost of the step, the work or, under protocol 3, the review of the whole epic) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
 
 #### Cost by step kind
 

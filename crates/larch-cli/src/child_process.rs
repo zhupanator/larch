@@ -8,6 +8,7 @@
 use std::{
     env,
     ffi::OsString,
+    io,
     num::NonZeroUsize,
     path::Path,
     process, // lint-subprocess-via-runner: ok only `process::exit`, which starts nothing
@@ -17,7 +18,7 @@ use std::{
 };
 
 use larch_adapters::{
-    process_utility_request,
+    ProcessSinks, process_utility_request,
     runtime::{Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignal, ShutdownSignals},
 };
 use larch_core::{
@@ -239,6 +240,54 @@ pub fn run_bounded(request: ProcessRequest) -> Result<ProcessOutput, String> {
     run_bounded_detailed(request).map_err(|error| error.message().to_owned())
 }
 
+/// Keeps what a child writes, for the one who started it.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run one bounded child that can take hours. Its stderr goes to `watched` as it comes,
+/// and only its stdout is in the output, whole.
+///
+/// # Errors
+/// Returns the runner's stable message when the child does not complete.
+pub fn run_watched(
+    request: ProcessRequest,
+    watched: Box<dyn io::Write + Send>,
+) -> Result<ProcessOutput, String> {
+    let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+    let stdout = Kept::default();
+    let sinks = ProcessSinks {
+        stdout: Box::new(stdout.clone()),
+        stderr: watched,
+    };
+    let scope = ShutdownScope::enter();
+    let ended = runtime
+        .block_on(programs().run_with_sinks(request, scope.cancellation(), sinks))
+        .map_err(|error| error.message().to_owned())?;
+    let stdout = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(PoisonError::into_inner));
+    let cut = ended.stdout_truncated();
+    Ok(ProcessOutput::new(
+        ended.status(),
+        stdout,
+        Vec::new(),
+        cut,
+        false,
+    ))
+}
+
 /// Run one closed host-utility probe through the shared child owner.
 ///
 /// # Errors
@@ -274,4 +323,37 @@ pub fn run_bounded_detailed(request: ProcessRequest) -> Result<ProcessOutput, Pr
     let runner = programs();
     let scope = ShutdownScope::enter();
     runtime.block_on(runner.run(request, scope.cancellation()))
+}
+
+#[cfg(test)]
+mod tests {
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+
+    use super::*;
+    use crate::programs::set_test_programs;
+
+    #[test]
+    fn a_watched_child_shows_its_stderr_and_gives_its_stdout() {
+        set_test_programs(Arc::new(AnsweringRunner::new(|_| {
+            Some(
+                ProcessOutputBuilder::success()
+                    .stdout("ACTION=merge\n")
+                    .stderr("look\n")
+                    .build(),
+            )
+        })));
+        let request = process_utility_request(
+            HostUtilityProgram::Make,
+            [OsString::from("wait")],
+            Duration::from_secs(20),
+            HOST_UTILITY_SHUTDOWN_GRACE,
+            NonZeroUsize::MIN,
+        )
+        .unwrap();
+        let watched = Kept::default();
+        let output = run_watched(request, Box::new(watched.clone())).unwrap();
+        assert!(output.status().success());
+        assert_eq!(output.stdout(), b"ACTION=merge\n");
+        assert_eq!(*watched.0.lock().unwrap(), b"look\n");
+    }
 }

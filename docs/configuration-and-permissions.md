@@ -93,7 +93,7 @@ Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, a
 
 ## The reviewers of `/implement-epic`
 
-`LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2: which model reviews, and what a call costs. Protocol 3, which is inactive, has two tables of its own, `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. See [Reviewers](implement-epic.md#reviewers), [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) and [Prices](implement-epic.md#prices).
+`LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2: which model reviews, and what a call costs. Protocol 3, which is inactive, has two tables of its own, `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. `LARCH_IMPLEMENT_EPIC_CODEX_PLACES` and `LARCH_IMPLEMENT_EPIC_CLAUDE_PLACES` say how many reviewer calls of protocol 3 may run at once on Codex and on Claude Code over the whole run. Each is a whole number above 0, and 10 when it is not set. See [The places of protocol 3's reviewer calls](implement-epic.md#the-places-of-protocol-3s-reviewer-calls), [Reviewers](implement-epic.md#reviewers), [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) and [Prices](implement-epic.md#prices).
 
 ## Permission of `checks run`
 
@@ -813,7 +813,7 @@ When set to `true`, `/implement` Step 17 prints the full per-step token/timing t
 
 ### `LARCH_CLEANUP_RETENTION_DAYS`
 
-Retention window for `/clean-larch` age-based session directory pruning. Default: `7` (positive integer days). `/clean-larch` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions.
+Retention window for `/clean-larch` age-based session directory pruning. Default: `7` (positive integer days). `/clean-larch` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions. On macOS it follows the system's own link from `/tmp` to `/private/tmp`.
 
 ### CI-fix model policy
 

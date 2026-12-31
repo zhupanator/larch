@@ -12,9 +12,9 @@
 use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb,
     advancing::beside::is_review,
-    all_file_names, bindings, file_names, read_file, read_optional_file,
+    all_file_names, bindings, epic_driver, file_names, read_file, read_optional_file,
     recording::RECORDED,
-    session_requests::{back, last_request},
+    session_requests::{back, last_request, operation_of},
     steps,
     watching::mtime,
     write_atomic,
@@ -290,10 +290,26 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
         &run,
         &match &args.step {
             Some(step) => step_dirs(&run, step)?,
-            None => swept(&run, None)?,
+            None => [swept(&run, None)?, jobs_of_drivers(&run, &run.session().1)?].concat(),
         },
         reason,
     )?))
+}
+
+/// The folder of each cycle of the epic's review, by its driver's key, whose job
+/// the session `id` started. The folders are the loop's, and have one job at a
+/// time.
+///
+/// # Errors
+/// Names a job's record that can't be read.
+pub(super) fn jobs_of_drivers(run: &Run, id: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut own = Vec::new();
+    for (key, dir) in epic_driver::dirs(run) {
+        if operation_of(&dir)?.is_some_and(|it| it.key == id) {
+            own.push((key, dir));
+        }
+    }
+    Ok(own)
 }
 
 /// The step directories `stop-jobs` stops jobs under: `step`'s, or with no

@@ -484,8 +484,11 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-child-owner.md",
+  "agents/epic-driver.md",
   "agents/epic-fixer.md",
   "agents/epic-owner.md",
+  "agents/epic-session.md",
   "agents/code-reviewer.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
@@ -533,8 +536,11 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-child-owner.md",
+  "agents/epic-driver.md",
   "agents/epic-fixer.md",
   "agents/epic-owner.md",
+  "agents/epic-session.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
   "agents/issue-dedup.md",
@@ -777,8 +783,8 @@ closure-max-content-tokens = 35271
 # Issue #10291 adds the shared repair of a red default branch.
 # Issue #10575 adds the list of the checks that a repository demands before a push.
 conditional-max-lines = 687
-conditional-max-tokens = 20913
-conditional-max-content-tokens = 20854
+conditional-max-tokens = 20966
+conditional-max-content-tokens = 20907
 
 [[lint.prompt-source-budgets]]
 name = "review"
@@ -858,11 +864,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 366
-root-max-tokens = 7323
-root-max-content-tokens = 7294
+root-max-tokens = 7332
+root-max-content-tokens = 7303
 closure-max-lines = 366
-closure-max-tokens = 7323
-closure-max-content-tokens = 7294
+closure-max-tokens = 7332
+closure-max-content-tokens = 7303
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -933,6 +939,32 @@ conditional-max-tokens = 449
 conditional-max-content-tokens = 447
 
 # Protocol 3's (#9558), whose agent gets the same bug-report part.
+[[lint.prompt-source-budgets]]
+name = "epic-session-3"
+roots = [
+  "agents/epic-session.md",
+  "skills/implement-epic/references/v3/session.md",
+]
+root-max-lines = 173
+root-max-tokens = 4216
+root-max-content-tokens = 4202
+closure-max-lines = 173
+closure-max-tokens = 4216
+closure-max-content-tokens = 4202
+
+[[lint.prompt-source-budgets]]
+name = "epic-owner-3"
+roots = [
+  "agents/epic-child-owner.md",
+  "skills/implement-epic/references/v3/owner.md",
+]
+root-max-lines = 167
+root-max-tokens = 3506
+root-max-content-tokens = 3495
+closure-max-lines = 167
+closure-max-tokens = 3506
+closure-max-content-tokens = 3495
+
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"
 roots = ["skills/implement-epic/references/v3/skill-step.md"]

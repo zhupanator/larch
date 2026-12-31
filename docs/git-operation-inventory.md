@@ -148,6 +148,7 @@ crates/larch-cli/src/migration_governance_commands.rs	git-cli	#7671	typed-cli,ty
 crates/larch-cli/src/main.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/patch_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/pr_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/push_guard.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/push_network.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/push_rebase.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_common.rs	git-cli	#7671	typed-cli,typed-read

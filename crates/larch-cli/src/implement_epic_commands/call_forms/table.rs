@@ -84,6 +84,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "start-run --scratch <dir> --epic <epic> --session <n> --protocol <n> [--session-id <id> --loop <dir>] [--transcript <file>] [--limit <n>/<since>]",
     ),
     (&[Session], "session --run <run>"),
+    (&[Session], "grand-review --run <run> [--lost <launch>]..."),
     (
         &[Session],
         "session --run <run> --started <request> --agent <agent-id>",

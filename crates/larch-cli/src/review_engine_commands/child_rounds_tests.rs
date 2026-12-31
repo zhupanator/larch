@@ -14,9 +14,10 @@ mod review_engine_child_rounds_tests {
         left::{Cause, Gap, Gaps, Left},
         position::{Condition, Position, Positions, Required, View, Wording},
         record::{Record, RecordRef, write},
+        remainder::{read_remainder, remainder},
         repairs::{Due, Repairs, answered},
         rounds::Next,
-        settled::{Item, Settled, Settlement},
+        settled::{Disagreement, Item, Settled, Settlement, Stand},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
             ItemId, Party, Place, Revision, Severity, Unit,
@@ -418,5 +419,105 @@ mod review_engine_child_rounds_tests {
         assert_eq!(due[0].required, "it is refused by name");
         fs::remove_file(round.join("positions-1-child-generic.json")).expect("removed");
         review.next(&[]).expect_err("the condition is gone");
+    }
+
+    /// Two rounds' checks, and in the first round the search, by the stand-in of the
+    /// generic reviewer; `apart` claims on which the owner and it stay apart.
+    fn with_stand_ins(review: &Review, apart: usize) {
+        let mut found = claims(review.push("change"), true);
+        found.answered[0].reviewer = Party::new("child-generic-substitute").expect("party");
+        found.answered[0].stands_for = Some(Party::new("child-generic").expect("party"));
+        let one = found.claims[0].clone();
+        let Sorting::Ended { groups, .. } = &mut found.sorting else {
+            panic!("unsorted");
+        };
+        let group = groups[0].clone();
+        for number in 2..=u32::try_from(apart).expect("few") {
+            let id = ClaimId::new(&format!("B{number:03}")).expect("claim id");
+            let mut claim = one.clone();
+            claim.id = id.clone();
+            claim.from[0].number = number;
+            found.claims.push(claim);
+            groups.push(Group {
+                claims: vec![id],
+                ..group.clone()
+            });
+        }
+        keep_claims(&review.dir(), &found).expect("kept");
+        let stand = |by: &str, view: View| Stand {
+            by: Party::new(by).expect("party"),
+            view,
+            evidence: Vec::new(),
+            refutations: Vec::new(),
+            against: Vec::new(),
+            changed: None,
+            same: Vec::new(),
+        };
+        let items = found.claims.iter().zip(1..).map(|(claim, number)| Item {
+            id: ItemId::new(&format!("7b-{number}")).expect("item id"),
+            claims: vec![ClaimRef {
+                place: place(1),
+                claim: claim.id.clone(),
+            }],
+            finders: claim.from.clone(),
+            outcome: Settled::Refuted,
+            evidence: Vec::new(),
+            unfiltered: false,
+            beside: Vec::new(),
+            disagreement: Some(Disagreement {
+                views: vec![
+                    stand("owner", View::NoDefect),
+                    stand("child-generic", View::Older { severity: None }),
+                ],
+                decided_by: "the test shows it".to_owned(),
+                refuted_by: Vec::new(),
+            }),
+            known: None,
+        });
+        let settlement = Settlement {
+            place: place(1),
+            claims: named(&found),
+            positions: Vec::new(),
+            choices: None,
+            items: items.collect(),
+        };
+        let round = folder(&review.dir(), 1);
+        save(&round, "settlement.json", &settlement).expect("settlement");
+    }
+
+    /// #9558, acceptance 6: what a child of three rounds, stand-ins and carried
+    /// disagreements hands back is short, and whoever comes later has all of it
+    /// from the records and the remainder.
+    #[test]
+    fn three_rounds_with_disagreements_hand_back_briefly() {
+        const APART: usize = 6;
+        let review = Review::new();
+        with_stand_ins(&review, APART);
+        review.repair("one", &[red_job()]);
+        review.check();
+        review.repair("two", &[]);
+        review.check();
+        review.repair("three", &[]);
+        assert_eq!(review.next(&[]), Ok(Next::Agree { round: 3 }));
+
+        let child = Child::load(&review.dir(), &place(1)).expect("a successor's");
+        let keys = child.hand_back();
+        let of = |key: &str| &*keys.iter().find(|(name, _)| *name == key).expect(key).1;
+        let first = "1 child-generic-substitute child-proposer, 2 ";
+        assert!(of("reviewers").starts_with(first), "{keys:?}");
+        assert!(of("reviewers").contains(", 3 "), "{keys:?}");
+        assert_eq!((of("contested"), of("rounds")), ("6", "3"));
+        let text: usize = keys
+            .iter()
+            .map(|(key, value)| key.len() + value.len() + 3)
+            .sum();
+        assert!(text < 400, "{keys:?}");
+
+        let left = child.left().expect("left");
+        assert_eq!((left.disagreements.len(), left.repairs.len()), (APART, 1));
+        let files = remainder(&left).expect("its text");
+        assert_eq!(files.len(), 1, "one file has it all");
+        let read = read_remainder("review-remainder-3.md", Some(&files[0]), &place(3));
+        assert_eq!(read, Ok(Some(left)));
     }
 }

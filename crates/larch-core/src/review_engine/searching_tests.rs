@@ -84,6 +84,27 @@ mod review_engine_searching_tests {
         vec![("AGENTS.md".to_owned(), "Write no global.".to_owned())]
     }
 
+    /// #9558: a reviewer judges apart from the owner, and is told where both are
+    /// assigned one model.
+    #[test]
+    fn a_reviewer_on_the_owners_model_is_told_so() {
+        let call = call("child-proposer");
+        let on = |model: &str| {
+            let model = model.to_owned();
+            let setup = Setup { model, ..setup() };
+            brief_on(setup, &call, &rules(), "x")
+        };
+        let owner = super::super::panel::Panel::shipped().expect("the table");
+        let owner = owner.hosted(super::super::panel::HostRole::Owner);
+        let same = on(&owner.expect("a row").setup.model);
+        let other = on("claude-sonnet-5-6");
+        for brief in [&same, &other] {
+            assert!(brief.contains("You judge apart from whoever wrote the change"));
+        }
+        assert!(same.contains("the same model as you"), "{same}");
+        assert!(!other.contains("the same model as you"), "{other}");
+    }
+
     /// Acceptance 1: every role's search, focus and duty for the rules, by the
     /// role alone.
     #[test]

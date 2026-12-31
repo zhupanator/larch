@@ -129,14 +129,17 @@ It runs under a step's limits by the question's reference: `brief --handle <hand
 
 ## The findings of the final review
 
-The command turns the confirmed findings of a settled round into children of the epic, and says each time what is next:
+The `session` command runs the review. It starts the review's one driver with the arguments that it prints, wakes it for each question, and runs the job that calls the reviewers. Its actions are those of a step: do the call, and answer with `--started` or `--failed`. The name `@cycle-<n>` stands where a step's would. You take no part in the review, and relay nothing between the driver and the reviewers.
 
-- **`group`** names a request file for the final review's driver. Give the file to the driver as it is, and the driver's answer to the command. If the answer is refused, give the driver the refusal.
-- **`wait`** gives the seconds until it can be known whether the forge made an issue. File nothing by hand. Go on with what else is due, and run the command again then.
-- **A refusal that names a line `repair-waits`**: a repair that the issue waits for isn't listed yet. Run the command again in some minutes. Take the digest out of that line only when that repair is gone for good.
-- **`filed`**: every finding that can be repaired has its step.
+- **`judge @cycle-<n>:grand-review-<k>`** says why the round is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **A `--lost` line** names a launch whose end nobody knows. Run it only once you know that the launch doesn't run any more. It counts as a failed attempt then.
+- **The end of a round** gives its snapshot, coverage, counts and findings. The command made them of the records: repeat them as they are.
 
-Some lines need no answer, but tell what happened:
+The command turns the confirmed findings of a settled round into children of the epic. It asks the driver which findings one child repairs. File nothing by hand.
+
+- **A refusal that names a line `repair-waits`**: a repair that the issue waits for isn't listed yet. Let the job go on in some minutes. Take the digest out of that line only when that repair is gone for good.
+
+Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 
 - `joined` and `again` name a step that got more findings.
 - `private` names a file with the text of a private finding, in the folder of the step that repairs it. Nothing of it goes into an issue, a PR, a commit or a comment.
@@ -146,5 +149,7 @@ Some lines need no answer, but tell what happened:
 
 ## The end
 
-- **`phase-done` without a hand-back**: read the epic's `## Exit` list. An item that no step covers becomes a step (`add`), and the run goes on. Else write one to three short paragraphs, with no heading, to `<run>/summary.md` and run `finish --handle <handle> --file <run>/summary.md`. Then `session` once more.
+- **`phase-done` without a hand-back**: read the epic's `## Exit` list. An item that no step covers becomes a step (`add`), and the run goes on. Else write to `<run>/summary.md`, for the operator and in a few sentences, what the epic delivered, with no heading and no figures: `finish` adds them. Run `finish --handle <handle> --file <run>/summary.md`, then `session` once more.
+- **`finish` answers `missing …` or `open …`**: each line names one thing that is left. Close neither the epic nor an issue by hand to get past it. Do what `session` gives, then `finish` again. `missing checkpoint`: `checkpoint` first. `open epic <ref>`: the operator moves that epic out, or closes this one.
+- **`finish` answers `closed` or `already-closed`**: `summary` names the file for your hand-back. A refusal that says to run it again closes nothing twice.
 - **Any other `end`**: your reply is the text of the file in `hand-back`, unchanged, and nothing else.

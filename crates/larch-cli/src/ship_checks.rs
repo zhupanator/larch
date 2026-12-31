@@ -39,6 +39,10 @@ const CHECK_DUE: &str = ".step6-check-due";
 const DEMANDED_LIST: &str = "demanded.json";
 /// The same for what is due only before the merge, if anything is.
 const DEMANDED_MERGE_LIST: &str = "demanded-merge.json";
+/// What they demand before a push and larch can't start, which the main agent runs.
+const BY_HAND: &str = "demanded-by-hand.txt";
+/// The commit on which all of that passed.
+const BY_HAND_PASSED: &str = "demanded-by-hand.passed";
 /// What the last failed demanded check said, for the fixer.
 const DEMANDED_FAILURE: &str = "demanded-check-failure.md";
 const BESIDE_SITE: &str = "step8-beside";
@@ -254,7 +258,28 @@ pub fn has_demanded_list(tmpdir: &Path) -> bool {
 
 /// Whether the repository's instructions demand a check before a push.
 pub fn holds_a_push(tmpdir: &Path) -> bool {
-    list_in(&tmpdir.join(DEMANDED_LIST)).is_ok_and(|list| !list.checks.is_empty())
+    tmpdir.join(BY_HAND).exists()
+        || list_in(&tmpdir.join(DEMANDED_LIST)).is_ok_and(|list| !list.checks.is_empty())
+}
+
+/// Whether what is run by hand, if anything is, passed on the commit now checked out.
+fn by_hand(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
+    let (checks, passed) = (tmpdir.join(BY_HAND), tmpdir.join(BY_HAND_PASSED));
+    if !checks.exists() {
+        return Ok(());
+    }
+    let head = GixRepository::open(repo_root)
+        .and_then(|repository| repository.resolve_revision(&Revision::new(b"HEAD")))
+        .map_err(|error| error.to_string())?
+        .to_hex();
+    if fs::read_to_string(&passed).is_ok_and(|commit| commit.trim() == head) {
+        return Ok(());
+    }
+    Err(format!(
+        "run the checks in {} by hand on {head}, then write that id to {}",
+        checks.display(),
+        passed.display()
+    ))
 }
 
 /// Run what the repository's instructions demand before a push, on the commit
@@ -264,6 +289,7 @@ pub fn holds_a_push(tmpdir: &Path) -> bool {
 /// Why the push has to wait.
 pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
     demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
+    by_hand(tmpdir, repo_root).map_err(Hold::List)?;
     run_list(tmpdir, repo_root, &tmpdir.join(DEMANDED_LIST))
 }
 
@@ -438,7 +464,16 @@ pub mod tests {
                 }
                 // The tests move no `main`.
                 ["fetch", ..] => ProcessOutputBuilder::success().build(),
-                ["push", .., remote, refspec] => asked.git(&["push", "--quiet", remote, refspec]),
+                ["push", options @ .., remote, refspec] => {
+                    let lease = options
+                        .iter()
+                        .find(|option| option.starts_with("--force"))?;
+                    let (_, expected) = lease.rsplit_once(':')?;
+                    let (_, branch) = refspec.split_once(':')?;
+                    let there = git_try(&origin, &["rev-parse", branch]).unwrap_or_default();
+                    assert_eq!(there, expected, "the lease");
+                    asked.git(&["push", "--quiet", "--force", remote, refspec])
+                }
                 _ => asked.git(arguments),
             })
         })));
@@ -536,6 +571,22 @@ pub mod tests {
         install_larch(|_, _| panic!("nothing is demanded"));
         demanded_checks(&tmpdir, &repo).expect("nothing holds the push");
         clear_hooks();
+    }
+
+    #[test]
+    fn a_check_by_hand_holds_every_commit_that_it_has_not_passed_on() {
+        let (_root, repo, tmpdir) = places(None);
+        assert!(!holds_a_push(&tmpdir));
+        fs::write(tmpdir.join(BY_HAND), "cd api && make test\n").expect("the check");
+        assert!(holds_a_push(&tmpdir));
+        for change in ["three\n", "a repair\n"] {
+            commit(&repo, change);
+            let head = git(&repo, &["rev-parse", "HEAD"]);
+            let hold = demanded_checks(&tmpdir, &repo).expect_err("not run on it");
+            assert!(matches!(hold, Hold::List(why) if why.contains(&head)));
+            fs::write(tmpdir.join(BY_HAND_PASSED), format!("{head}\n")).expect("passed");
+            demanded_checks(&tmpdir, &repo).expect("nothing holds the push");
+        }
     }
 
     #[test]

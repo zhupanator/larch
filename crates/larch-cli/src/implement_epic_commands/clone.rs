@@ -28,7 +28,7 @@ use super::{
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, ExactDiffRequest, FetchMode,
     FetchRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote,
-    GitUrl, GixRepository, RemoteMutationRequest, runtime::Cancellation,
+    GitUrl, GixRepository, InitRequest, RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
     ExternalProcessRunner, ProcessOutput, RepositoryRead as _, Revision,
@@ -320,6 +320,21 @@ impl<R: ExternalProcessRunner> Git<R> {
     pub const fn with_output_limit(mut self, limit: NonZeroUsize) -> Self {
         self.output_limit = Some(limit);
         self
+    }
+
+    /// Make the directory a repository.
+    ///
+    /// # Errors
+    /// What git refuses.
+    pub async fn init(&self) -> Result<(), String> {
+        let init = InitRequest {
+            directory: None,
+            initial_branch: None,
+            bare: false,
+        };
+        let made = self.cli()?.init(init, &self.cancellation).await;
+        made.map(drop)
+            .map_err(|error| failed("make a repository", &error))
     }
 
     pub fn cli(&self) -> Result<GitCli<'_, R>, String> {

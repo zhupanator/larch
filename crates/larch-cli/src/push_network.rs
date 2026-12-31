@@ -16,7 +16,7 @@ use larch_adapters::{
 };
 use larch_core::{Head, RefName, RepositoryRead, SafeText, emit_kv};
 
-use crate::programs::programs;
+use crate::{git_command_runtime::GitCommandRuntime, programs::programs, push_guard::own_tip};
 
 const REMOTE: &str = "origin";
 const MAX_ATTEMPTS: u32 = 3;
@@ -164,22 +164,24 @@ pub fn force_recovery(
     if !clean_tree() {
         return ForcePushOutcome::failure("dirty_worktree", branch, 1, String::new());
     }
-    let expected = match expected_remote_oid.map(GitRef::new).transpose() {
-        Ok(expected) => expected,
+    if let Some(Err(error)) = expected_remote_oid.map(GitRef::new) {
+        return ForcePushOutcome::failure(
+            "invalid_expected_remote_oid",
+            branch,
+            2,
+            error.to_string(),
+        );
+    }
+    let _ = fetch_branch(&branch);
+    let lease = expected_remote_oid
+        .map_or_else(|| remote_tip(&branch), |oid| Ok(Some(oid.to_owned())))
+        .and_then(|tip| own_lease(&branch, tip));
+    let request = match lease.and_then(|lease| push_request(&branch, Some(lease), false)) {
+        Ok(request) => request,
         Err(error) => {
-            return ForcePushOutcome::failure(
-                "invalid_expected_remote_oid",
-                branch,
-                2,
-                error.to_string(),
-            );
+            return ForcePushOutcome::failure("diverged_retry_failed", branch, 1, error);
         }
     };
-    let request = match push_request(&branch, expected, false) {
-        Ok(request) => request,
-        Err(error) => return ForcePushOutcome::failure("invalid_input", branch, 2, error),
-    };
-    let _ = fetch_branch(&branch);
     let first = match run_push(request.clone()) {
         Ok(()) => return ForcePushOutcome::success("pushed", branch),
         Err(error) => error,
@@ -223,7 +225,8 @@ pub fn push_for_pr(branch: &str, recover_existing: bool) -> Result<(), String> {
     }
     let _ignored = fetch_branch(branch);
     let _ignored = set_upstream(branch);
-    let force_request = push_request(branch, None, false).map_err(safe_input)?;
+    let lease = remote_tip(branch).and_then(|tip| own_lease(branch, tip))?;
+    let force_request = push_request(branch, Some(lease), false).map_err(safe_input)?;
     if run_push(force_request.clone()).is_ok() {
         return Ok(());
     }
@@ -241,21 +244,13 @@ fn safe_input(error: String) -> String {
 
 fn push_request(
     branch: &str,
-    expected_remote_oid: Option<GitRef>,
+    force_with_lease: Option<ForceWithLease>,
     set_upstream: bool,
 ) -> Result<PushRequest, String> {
     let remote = GitRemote::new(REMOTE).map_err(|error| error.to_string())?;
     let destination = format!("refs/heads/{branch}");
     let refspec =
         GitRefspec::new(format!("HEAD:{destination}")).map_err(|error| error.to_string())?;
-    let force_with_lease = match expected_remote_oid {
-        Some(oid) => Some(ForceWithLease::Expecting {
-            reference: GitRef::new(destination).map_err(|error| error.to_string())?,
-            oid,
-        }),
-        None if !set_upstream => Some(ForceWithLease::Enabled),
-        None => None,
-    };
     Ok(PushRequest {
         remote: larch_adapters::GitPushTarget::Configured(remote),
         refspecs: vec![refspec],
@@ -356,45 +351,41 @@ fn set_upstream(branch: &str) -> Result<(), PushFailure> {
         .map_err(|error| git_failure(&error))
 }
 
+/// The lease of a push by force over `tip`, which has to be this checkout's own.
+fn own_lease(branch: &str, tip: Option<String>) -> Result<ForceWithLease, String> {
+    let reference =
+        GitRef::new(format!("refs/heads/{branch}")).map_err(|error| error.to_string())?;
+    own_tip(Path::new("."), REMOTE, branch, tip.as_deref())?;
+    let Some(tip) = tip else {
+        return Ok(ForceWithLease::ExpectingAbsent { reference });
+    };
+    let oid = GitRef::new(tip).map_err(|error| error.to_string())?;
+    Ok(ForceWithLease::Expecting { reference, oid })
+}
+
 fn remote_matches_head(branch: &str) -> bool {
-    let Some(local) = local_head() else {
-        return false;
+    local_head().is_some_and(|local| remote_tip(branch).is_ok_and(|tip| tip == Some(local)))
+}
+
+/// The commit that `branch` has on the remote, if it is there.
+fn remote_tip(branch: &str) -> Result<Option<String>, String> {
+    let git = GitCommandRuntime::for_repository(&env::current_dir().map_err(|e| e.to_string())?)?;
+    let request = LsRemoteRequest {
+        remote: larch_adapters::GitLsRemoteTarget::Configured(
+            GitRemote::new(REMOTE).map_err(|error| error.to_string())?,
+        ),
+        patterns: vec![
+            GitRef::new(format!("refs/heads/{branch}")).map_err(|error| error.to_string())?,
+        ],
+        heads: true,
+        exit_code: false,
     };
-    let Ok(remote) = GitRemote::new(REMOTE) else {
-        return false;
-    };
-    let Ok(pattern) = GitRef::new(format!("refs/heads/{branch}")) else {
-        return false;
-    };
-    let Ok(cwd) = env::current_dir() else {
-        return false;
-    };
-    let Ok(policy) = GitCliPolicy::new(cwd) else {
-        return false;
-    };
-    let Ok(runtime) = LarchRuntime::new() else {
-        return false;
-    };
-    let runner = programs();
-    let cancellation = Cancellation::new();
-    let result = runtime.block_on(GitCli::new(&runner, policy).ls_remote(
-        LsRemoteRequest {
-            remote: larch_adapters::GitLsRemoteTarget::Configured(remote),
-            patterns: vec![pattern],
-            heads: true,
-            exit_code: true,
-        },
-        &cancellation,
-    ));
-    let Ok(result) = result else {
-        return false;
-    };
-    let remote = String::from_utf8_lossy(result.output().stdout())
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    remote == local
+    let answer = git
+        .runtime
+        .block_on(git.git_cli().ls_remote(request, &git.cancellation))
+        .map_err(|error| diagnostic(&error))?;
+    let answer = String::from_utf8_lossy(answer.output().stdout()).into_owned();
+    Ok(answer.split_whitespace().next().map(ToOwned::to_owned))
 }
 
 pub fn current_branch() -> Option<String> {

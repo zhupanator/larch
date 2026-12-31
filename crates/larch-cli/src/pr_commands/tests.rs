@@ -6,7 +6,7 @@ use super::super::{body_update, checks, closes_issue, create, create_branch, cre
     update_pull_request_body};
 use crate::{github_service::with_test_github_service, implement_scope_disposition_commands::{PrMutationScopeGate, validate_pr_mutation_scope}, push_network};
 use larch_adapters::github::OctocrabGitHubService;
-use larch_test_support::{AnsweringRunner, IssueServiceExchange, IssueServiceStub};
+use larch_test_support::{AnsweringRunner, IssueServiceExchange, IssueServiceStub, ProcessOutputBuilder};
 use serde_json::{Value, json};
 use std::{env, ffi::OsString, fs, path::Path, process::{Command, ExitCode}, sync::Arc};
 use tempfile::TempDir;
@@ -40,7 +40,9 @@ fn run_scenarios() {
     let competing = TempDir::new().expect("competing clone"); git(competing.path(), &["clone", "-q", &env::var("LARCH_PR_TEST_REMOTE").expect("remote"), "."]);
     git(competing.path(), &["config", "user.name", "Remote User"]); git(competing.path(), &["config", "user.email", "remote@example.test"]); git(competing.path(), &["checkout", "-q", BRANCH]);
     git(competing.path(), &["commit", "--allow-empty", "-q", "-m", "remote"]); git(competing.path(), &["push", "-q", "origin", BRANCH]);
-    assert!(push_network::push_for_pr(BRANCH, false).is_err_and(|diagnostic| !diagnostic.trim().is_empty())); assert_eq!(push_network::push_for_pr(BRANCH, true), Ok(())); assert!(push_network::push_for_pr("other/branch", false).is_err());
+    assert!(push_network::push_for_pr(BRANCH, false).is_err_and(|diagnostic| !diagnostic.trim().is_empty())); assert!(push_network::push_for_pr(BRANCH, true).is_err_and(|diagnostic| diagnostic.contains("never had")));
+    let ours = larch_test_support::git(Path::new("."), &["rev-parse", "HEAD"]); git(Path::new("."), &["reset", "-q", "--hard", &format!("origin/{BRANCH}")]); git(Path::new("."), &["reset", "-q", "--hard", &ours]); git(Path::new("."), &["commit", "--allow-empty", "-q", "-m", "ours"]);
+    assert_eq!(push_network::push_for_pr(BRANCH, true), Ok(())); assert!(push_network::push_for_pr("other/branch", false).is_err());
     let body_dir = TempDir::new().expect("body fixture"); let body_file = body_dir.path().join("body.md"); fs::write(&body_file, "Body\n\nCloses #12\n").expect("body file");
     exercise_create(&body_file); exercise_update(&body_file); exercise_checks(); exercise_closes(&body_file);
 }
@@ -121,8 +123,10 @@ fn answer_git() {
             ["fetch", "--quiet", "origin", spec] if *spec == fetched => {
                 asked.git(&["fetch", "-q", "origin", &format!("+{spec}")])
             }
-            ["push", "--force-with-lease", "origin", spec] if *spec == to => {
-                let known = larch_test_support::git(&asked.directory, &["rev-parse", &format!("refs/remotes/origin/{BRANCH}")]);
+            ["ls-remote", .., "origin", _] => ProcessOutputBuilder::success()
+                .stdout(larch_test_support::git(Path::new(&env::var("LARCH_PR_TEST_REMOTE").expect("remote")), &["rev-parse", &format!("refs/heads/{BRANCH}")])).build(),
+            ["push", lease, "origin", spec] if *spec == to => {
+                let known = lease.strip_prefix(&format!("--force-with-lease=refs/heads/{BRANCH}:"))?;
                 let served = env::var("LARCH_PR_TEST_REMOTE").expect("remote");
                 let there = larch_test_support::git(Path::new(&served), &["rev-parse", &format!("refs/heads/{BRANCH}")]);
                 assert_eq!(known, there, "the lease");

@@ -137,15 +137,16 @@ mod child_ends_tests {
         host.hand_back_read("a");
         host.agent("id-a", "a own", Says::Ended);
         host.finish("a");
-        for _ in 0..2 {
-            host.next();
-            let jobs = host.live_jobs();
-            let [(name, words)] = &jobs[..] else {
-                panic!("{jobs:?}");
-            };
-            assert_eq!(name, "a:clean-1");
-            assert_eq!(words[2], "clean");
-        }
+        host.next();
+        let jobs = host.live_jobs();
+        let [(name, words)] = &jobs[..] else {
+            panic!("{jobs:?}");
+        };
+        assert_eq!((&**name, &*words[2]), ("a:clean-1", "clean"));
+        // It leaves the clone, and isn't made again.
+        host.ended(name, &Outcome::ok(Vec::new()));
+        host.next();
+        assert!(host.live_jobs().is_empty());
     }
 
     /// Acceptance 4 and 8: what the session and the owner really get is short and

@@ -1563,6 +1563,22 @@ delete rests on the brief, larch's commands and the operator's permission rules,
 as before. On a host without these types they run as `general-purpose`, with
 every tool of the session, under the same brief.
 
+Under protocol 3, which no epic can choose yet, the session runs as
+`larch:epic-session`, with Agent and SendMessage and no Edit, and a step's owner
+as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
+Bash is no sandbox here either.
+
+Under protocol 3 too, the driver of an epic's final
+review runs as `larch:epic-driver`, with file and search tools, Write and Bash,
+and no Edit, Agent or MCP tool. Its handle runs one verb, `grand-turn`, which
+takes answers alone: a call that would write the state, a step's record or an
+issue is refused by that handle, and the verb files nothing itself: the
+session's job does. Bash and Write are no sandbox here either. So
+the command takes no count, result or hand-back from the driver: it computes
+each from the reviewers' and the driver's checked answers, and refuses a record
+that says otherwise. What the driver reads of several projects stays on the
+machine: only the findings worded for one project are posted there.
+
 `/implement-epic`'s `clean` deletes only the entries of a merged step's
 `steps/<step>/clones/` directories in the run directories of the same epic
 beside the current run. Those entries are the directories `brief` makes for

@@ -440,9 +440,10 @@ impl Round<'_> {
             restored: None,
             begin: None,
         };
+        // A plan that came back from the comments goes by the claims, which didn't.
+        keep_claims(&self.dir, claims)?;
         if hands.works {
             // The judge's call goes by the claims and the plan, so they are there first.
-            keep_claims(&self.dir, claims)?;
             sorting::begin(&asked)?;
             self.posted(inputs)?;
         }

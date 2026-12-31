@@ -196,7 +196,9 @@ impl Left {
                 failure: kept(),
                 required: kept(),
                 cases: Vec::new(),
-                proof: kept(),
+                proof: format!(
+                    "{KEPT}. Look at the whole change yourself: when you can't tell, it is `not done`"
+                ),
                 evidence: Vec::new(),
                 ..it.due.clone()
             };
@@ -263,6 +265,18 @@ impl Left {
                 .collect(),
             ..self.clone()
         }
+    }
+
+    /// Whether this may be what [`Self::without_words`] gave, so that another record may
+    /// say more.
+    #[must_use]
+    pub fn lacks_words(&self) -> bool {
+        let said = [
+            self.repairs.is_empty(),
+            self.disagreements.is_empty(),
+            self.open.is_empty(),
+        ];
+        said.contains(&false) && *self == self.without_words()
     }
 
     /// Whether nothing is left.

@@ -117,6 +117,7 @@ impl Agreed {
         let settlements = (history.rounds.iter()).filter_map(|it| it.settlement.as_ref());
         let mut private = history.rounds.iter().any(|it| {
             tells_private(&it.claims)
+                || tells_private(&it.checked)
                 || tells_private(&it.settlement)
                 || it.repairs.iter().any(tells_private)
         });

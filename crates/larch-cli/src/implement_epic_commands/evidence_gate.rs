@@ -12,7 +12,9 @@ use super::{
     cleaning::clones_of,
     landed::in_git,
     lift_carry::{Bare, target_of},
-    one_owner, programs, red_round, remainders,
+    one_owner, programs,
+    recovering::earlier_dirs,
+    red_round, remainders,
     review_cli::ReviewClone,
     review_first::child_inputs::goes_elsewhere,
     same::LocalGit,
@@ -36,7 +38,7 @@ use larch_core::{
         landing::Outcome as Landed,
         last_line, read_optional,
         red_round::End,
-        remainder_record,
+        remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
@@ -407,6 +409,11 @@ async fn not_green(
 /// What the review of `step` ended with. The inner error is a review that didn't
 /// end, or whose records can't be read.
 fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
+    Ok(agreed_in(run, step, &run.step_dir(&step.name)?))
+}
+
+/// [`agreed`], by the step's directory `dir` of this run or an earlier one.
+fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
     let first = Place {
         subject: run.epic(),
         unit: Unit::Child {
@@ -414,8 +421,35 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
         },
         round: 1,
     };
-    let child = Child::load(&run.step_dir(&step.name)?, &first);
-    Ok(child.and_then(|it| it.history(Agreed::of)))
+    Child::load(dir, &first)?.history(Agreed::of)
+}
+
+/// Whether `named` is the file of `left`.
+fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
+    let texts = remainder(left)?;
+    let digests = texts.iter().map(|text| Digest::of(text).to_string());
+    Ok(digests.eq(named.digests.iter().cloned()))
+}
+
+/// What the review of `step` left, with the words that a project which anyone may read
+/// doesn't show, from the review's own records. `shown` where no run here has them.
+///
+/// # Errors
+/// The runs or their records can't be read.
+pub(super) fn with_words(run: &Run, step: &Step, shown: Left) -> Result<Left, String> {
+    let Some(named) = remainder_record::of(step).filter(|_| shown.lacks_words()) else {
+        return Ok(shown);
+    };
+    let mut dirs = earlier_dirs(run, &step.name)?;
+    dirs.push(run.step_dir(&step.name)?);
+    for dir in dirs.iter().rev() {
+        if let Ok(agreed) = agreed_in(run, step, dir)
+            && is_of(&named, &agreed.shown)?
+        {
+            return Ok(agreed.left);
+        }
+    }
+    Ok(shown)
 }
 
 /// What lands, each change of it since the last reading accounted for, and the
@@ -602,12 +636,7 @@ async fn unpublished(
     let mut known = named.round == u32::from(agreed.place().round);
     if known {
         // Who may read the project can have changed since.
-        let is_of = |left: &Left| -> Result<bool, String> {
-            let texts = remainder(left)?;
-            let digests = texts.iter().map(|text| Digest::of(text).to_string());
-            Ok(digests.eq(named.digests.iter().cloned()))
-        };
-        known = is_of(&agreed.left)? || is_of(&agreed.shown)?;
+        known = is_of(&named, &agreed.left)? || is_of(&named, &agreed.shown)?;
     }
     if !known {
         return Ok(Some(format!(

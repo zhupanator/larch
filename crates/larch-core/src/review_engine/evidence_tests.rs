@@ -441,6 +441,20 @@ mod by_reviewer_tests {
         let shown = everyone(&[&file]).remove(0);
         assert!(shown.name.ends_with(&file.name) && shown.name != file.name);
         assert_eq!(shown.text, "[\"B002\"]\n");
+        // So do the judge's word on a group and the owner's on a repair.
+        for (text, name) in [
+            (
+                r#"{"sorting": [{"claims": ["B003"], "outcome": {"decided": {"fact": "an attacker gets in"}}}]}"#,
+                "B003",
+            ),
+            (
+                r#"{"due": [{"cause": {"item": "R1-B004"}}], "answers": [{"fixed": {"change": "no attacker gets in"}}]}"#,
+                "R1-B004",
+            ),
+        ] {
+            let one = Posted::at("review-1/sorted.json", text.to_owned());
+            assert_eq!(everyone(&[&one])[0].text, format!("[\"{name}\"]\n"));
+        }
         // What came before stays, and what follows tells of it in any words.
         let at = |path: &str, text: &str| Posted::at(path, text.to_owned());
         let later = at("review-2/repairs-1.json", r#"{"why": "the check is back"}"#);

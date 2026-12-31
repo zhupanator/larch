@@ -412,8 +412,12 @@ impl<'a> Round<'a> {
         let mut lines = filed(self.run, self.step, &[]).unwrap_or_else(|why| {
             let why = one_line(&why);
             // The session's agent has it made again.
-            unfiled(&self.dir, &why).ok();
-            vec![format!("note not every older defect is filed: {why}")]
+            let kept = unfiled(&self.dir, &why);
+            let kept = kept.map_or_else(
+                |why| format!(", and nobody is told: {}", one_line(&why)),
+                |()| String::new(),
+            );
+            vec![format!("note not every older defect is filed: {why}{kept}")]
         });
         lines.push(format!("agreed round {number}"));
         Ok(lines)

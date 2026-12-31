@@ -1147,6 +1147,15 @@ impl Driver<'_> {
                 "why the review found older defects, and their filing waits for you".to_owned(),
             ];
             lines.extend(waits.iter().map(|line| format!("line {}", one_line(line))));
+            // The words that a `word` line asks for are said by the review's own.
+            let rounds: BTreeSet<&str> = (waits.iter())
+                .filter_map(|line| line.strip_prefix("word ")?.split(' ').next())
+                .collect();
+            lines.extend(
+                rounds
+                    .iter()
+                    .map(|round| format!("words {}/review-{round}/sorted.json", dir.display())),
+            );
             lines.push(format!(
                 "command file-older --run {run} --step {step} [--looked <file>]"
             ));

@@ -23,6 +23,7 @@ use larch_core::{
         left::{Change, Gaps, Touched},
         material::Origin,
         position::Positions,
+        posted::{Posted, bundle_comments},
         record::{Fault, RecordRef, read_at, write},
         repairs::{Push, Repairs},
         rounds::{History, ROUNDS, Round},
@@ -302,6 +303,10 @@ pub async fn keep_repairs(
         let causes = agreed.outside.last().map_or(&[][..], Vec::as_slice);
         hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
     }
+    let file = Posted::at("answer", write(&push)?);
+    bundle_comments(&place.unit, &[file]).map_err(|why| {
+        format!("the answer, or the name of a file that it changed, can't be posted: {why}")
+    })?;
     save(&own, &repairs_file(number), &push)
 }
 

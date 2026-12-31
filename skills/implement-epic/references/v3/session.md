@@ -40,7 +40,7 @@ evidence: <test|contract|code|run> <where>: <what it shows>
 ```
 
 - **`look <round> <claim>`**: one of the issues in its `maybe` lines may be this defect. Read them all, and name them after `at`. Leave `same` out when none is.
-- **`word <round> <claim>`**: the review's words can't go to that project. Write the last three lines, with nothing that its readers may not see.
+- **`word <round> <claim>`**: the review's words can't go to that project. A `words` line names the file with the claim, by its id. Write the last three lines, with nothing that its readers may not see.
 - **`failed`**: run the command again without `--looked`.
 
 ## The end of the epic

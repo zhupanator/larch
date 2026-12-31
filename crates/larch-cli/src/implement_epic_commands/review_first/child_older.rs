@@ -143,6 +143,15 @@ fn parse(text: &str) -> Result<Vec<Looked>, String> {
             "at" => one
                 .at
                 .extend(value.split(',').map(|it| it.trim().to_owned())),
+            "same" | "title" | "failure"
+                if match key {
+                    "same" => one.same.is_some(),
+                    "title" => one.words.as_ref().is_some_and(|it| !it.title.is_empty()),
+                    _ => one.words.as_ref().is_some_and(|it| !it.failure.is_empty()),
+                } =>
+            {
+                return Err(format!("`{line}`: `{key}` is there twice"));
+            }
             "same" => {
                 one.same = Some(value.to_owned());
             }
@@ -189,6 +198,7 @@ mod older_tests {
             "## 1 B1\nat:",
             "## 1 B1\nevidence: x",
             "## 1 B1\nat: a/app#4\n## 1 B1\nat: a/app#5",
+            "## 1 B1\nat: a/app#4, a/app#5\nsame: a/app#4\nsame: a/app#5",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

@@ -3,18 +3,18 @@
 #[cfg(test)]
 pub mod child_review_tests {
     use super::super::{
-        check,
+        block_on, check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb, evidence_gate::TEST_DEMANDS,
+        Outcome, ReviewFirstArgs, Verb, epic_snapshot::left_by, evidence_gate::TEST_DEMANDS,
         review_cli::sorting::UNCERTAIN_EXIT,
     };
     use larch_core::{
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
-            forge::ChangeState,
+            forge::{ChangeState, RunForge},
         },
         review_engine::confirmed::{Demands, LeftToCi},
     };
@@ -584,6 +584,38 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
+    /// The judge of a later round is cut off, and another machine goes on: the claims
+    /// follow from the check, which isn't asked again.
+    #[test]
+    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+        let (child, pr) = Child::begun();
+        let (_, first) = child.asked();
+        let repair = child.settled(&first);
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        child
+            .answers(&repair.id, &repaired(ITEM, &head))
+            .expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## {ITEM}. done: it is\n## new 1. the lock stays\nat: src/auth.rs:1\nNobody can log in.\nAssumption: none\nRepair: let it go\nnew: 1"),
+        );
+        child.machine.killed.store(2, Ordering::SeqCst);
+        let _ = catch_unwind(AssertUnwindSafe(|| child.job()));
+        let names = posted(&child, &pr);
+        assert!(
+            names.iter().any(|it| it == "at:review-2/sorting.json"),
+            "{names:?}"
+        );
+        let asked = child.machine.panel.reads().len();
+        moves_away(&child);
+        let again = child.first();
+        assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
+        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 holds it");
+        assert_eq!(child.job().code, 0);
+        assert_eq!(child.machine.panel.reads().len(), asked + 1);
+        request(&child.first());
+    }
+
     /// A search that found nothing goes on elsewhere too, once a red CI was repaired.
     #[test]
     fn a_clean_search_goes_on_in_a_clean_directory() {
@@ -731,19 +763,35 @@ pub mod child_review_tests {
     /// what the review left, and the step lands all the same.
     #[test]
     fn what_follows_a_security_claim_stays_off_a_public_pr() {
+        const ATTACK: &str = "an attacker steals the credential";
+        private_from(
+            &FINDING.replace("keep() drops it", ATTACK),
+            "it is lost",
+            "open",
+        );
+        private_from(FINDING, ATTACK, "open");
+        private_from(FINDING, "it is lost", ATTACK);
+    }
+
+    /// `finding`, what the judge says of it, and what a check says of its repair, one of
+    /// which is the first to tell of security.
+    fn private_from(finding: &str, judged: &str, checked: &str) {
         let (child, pr) = Child::begun();
         child.public();
         let head = child.head();
-        let finding = FINDING.replace("keep() drops it", "an attacker steals the credential");
         child.says("codex", &format!("heads: {head}\n{finding}"));
         child.finds_nothing("sonnet", &head);
-        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 loses it");
+        child.says(
+            "claude",
+            &format!("B001 | KEEP | harm | src/auth.rs:1: {judged}"),
+        );
         assert_eq!(child.job().code, 0);
         let first = request(&child.first());
         let mut repair = child.settled(&first);
         for round in 2..=4 {
             let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
-            let answer = repaired(ITEM, &head).replace("keeps both", "hides the door");
+            let answer =
+                repaired(ITEM, &head).replace("keeps both", &format!("hides door {round}"));
             let taken = child.answers(&repair.id, &answer).expect("taken");
             if round == 4 {
                 agreed(&taken, 3);
@@ -751,7 +799,7 @@ pub mod child_review_tests {
             }
             child.says(
                 "codex",
-                &format!("heads: {head}\n## {ITEM}. not done: the door is still open\nnew: 0"),
+                &format!("heads: {head}\n## {ITEM}. not done: {checked}\nnew: 0"),
             );
             assert_eq!(child.job().code, 0);
             repair = request(&child.first());
@@ -759,9 +807,24 @@ pub mod child_review_tests {
         agreed(&child.first(), 3);
         let said = said(&child, &pr);
         assert!(said.contains("Unchecked: "), "{said}");
-        for told in ["attacker", "the door", "login is", "logins"] {
+        for told in ["attacker", "door 4"] {
             assert!(!said.contains(told), "{told}: {said}");
         }
+        // The review of the whole epic reads the words here, and elsewhere that there are some.
+        let left = || {
+            let table = child.run.table().expect("table");
+            let forge: &dyn RunForge = &*child.looped.world.forge;
+            let step = table.get("s1").expect("a step");
+            let left = block_on(left_by(forge, &child.run, step)).expect("what is left");
+            serde_json::to_string(&left).expect("JSON")
+        };
+        assert!(left().contains("door 4"), "{}", left());
+        moves_away(&child);
+        let there = left();
+        assert!(
+            !there.contains("door 4") && there.contains("kept private"),
+            "{there}"
+        );
     }
 
     /// Acceptance 7: what the review says of security isn't on a PR that anyone reads,

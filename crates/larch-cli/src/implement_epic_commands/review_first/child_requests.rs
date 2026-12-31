@@ -31,7 +31,6 @@ use larch_core::{
         discussion::{Discussion, Seat},
         left::Cause,
         panel::{Level, Right},
-        posted::{Posted, bundle_comments},
         record::{RecordRef, write},
         repairs::{Answer, Due, Repairs, answered, asked, form, refusal},
         rounds::{Next, Round as Records},
@@ -107,7 +106,7 @@ impl Request {
             String::new()
         };
         let first = if self.repairs {
-            "once the repairs are pushed, "
+            "once the repairs are committed, "
         } else {
             ""
         };
@@ -420,9 +419,6 @@ impl Round<'_> {
         let place = (&wanted.place, revisions.as_slice());
         let repairs: Repairs =
             answered(place, &wanted.due, answer, &pushed).map_err(|faults| refusal(&faults))?;
-        let file = Posted::at("answer", write(&repairs)?);
-        bundle_comments(&self.place.unit, &[file])
-            .map_err(|why| format!("the answer can't be posted, so write it otherwise: {why}"))?;
         let runtime = larch_adapters::runtime::LarchRuntime::current_thread()
             .map_err(|error| error.to_string())?;
         let runner = programs();

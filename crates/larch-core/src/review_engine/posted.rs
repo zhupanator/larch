@@ -665,6 +665,21 @@ fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
             {
                 claims.insert(name);
             }
+            // The judge's word on a group, and the owner's on what was due, name nothing
+            // themselves.
+            let list = |name: &str| all.get(name).and_then(Value::as_array);
+            if let (Some(group), Some(outcome)) = (list("claims"), all.get("outcome"))
+                && is_sensitive(outcome)
+            {
+                let names = group.iter().filter_map(Value::as_str);
+                claims.extend(names.map(str::to_owned));
+            }
+            if let (Some(due), Some(answers)) = (list("due"), list("answers")) {
+                let told = due.iter().zip(answers).filter(|(_, it)| is_sensitive(it));
+                claims.extend(told.map(|(due, _)| {
+                    (due.as_object().and_then(told_of)).unwrap_or_else(|| "a repair".to_owned())
+                }));
+            }
             all.values().for_each(|it| private_in(it, claims));
         }
         _ => {}

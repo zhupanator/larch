@@ -10,7 +10,7 @@ use larch_test_support::{git, write_program};
 use std::{
     fs,
     io::Read as _,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread::sleep,
@@ -1151,13 +1151,19 @@ fn a_changed_tool_or_setting_ends_a_pass() {
     let sandbox = Sandbox::committed(PASS);
     let home = sandbox.path("home");
     let toolchain = home.join(".rustup/toolchains/own/bin");
-    fs::create_dir_all(&toolchain).expect("toolchain");
+    let (library, own) = (sandbox.path("shared/target/lib/libstd.rlib"), home.join(".rustup/toolchains/own"));
+    for directory in [&toolchain, &own.join("lib"), library.parent().expect("lib")] {
+        fs::create_dir_all(directory).expect("toolchain");
+    }
+    symlink(sandbox.path("shared"), own.join("lib/rustlib")).expect("a shared library");
+    symlink(&own, sandbox.path("shared/loop")).expect("a loop");
+    fs::write(&library, "std").expect("library");
     write_program(&toolchain.join("rustc"), "#!/bin/sh\nexit 0\n");
     let run = |more: &[(&str, &str)]| {
         let words = sandbox.command(&["--once", "cargo", "test"]);
         let mut command = sandbox.spawnable(&words);
         command.env("HOME", &home);
-        for key in ["RUSTUP_HOME", "CARGO_HOME", "XDG_CONFIG_HOME", "DISPLAY"] {
+        for key in ["RUSTUP_HOME", "CARGO_HOME", "XDG_CONFIG_HOME", "DISPLAY", "SSH_AUTH_SOCK"] {
             command.env_remove(key);
         }
         command.envs(more.iter().copied());
@@ -1167,6 +1173,7 @@ fn a_changed_tool_or_setting_ends_a_pass() {
     };
     assert!(!run(&[]));
     assert!(run(&[]));
+    assert!(!run(&[("SSH_AUTH_SOCK", "/one/session")]), "a check may need an agent");
     assert!(run(&[("SSH_AUTH_SOCK", "/another/session")]));
     assert!(!run(&[("DISPLAY", "")]), "set to nothing isn't absent");
     assert!(run(&[]));
@@ -1174,10 +1181,26 @@ fn a_changed_tool_or_setting_ends_a_pass() {
     fs::remove_file(&rustc).expect("rustc");
     fs::write(&rustc, "another").expect("rustc");
     assert!(!run(&[]), "a toolchain rebuilt in its place");
+    fs::write(&library, "another").expect("library");
+    assert!(!run(&[]), "a library deep in it");
     fs::create_dir_all(sandbox.path(".cargo")).expect("above");
     fs::write(sandbox.path(".cargo/config.toml"), "[build]\n").expect("config");
     assert!(!run(&[]), "Cargo's settings above the checkout");
     assert!(run(&[]));
+    // Settings that can't be read are no settings that are known.
+    fs::create_dir(sandbox.path("rust-toolchain")).expect("no file");
+    assert!(!run(&[]));
+    assert!(!run(&[]));
+    fs::remove_dir(sandbox.path("rust-toolchain")).expect("no file");
+    // So do settings in the checkout that Git ignores.
+    fs::write(sandbox.path("repo/.git/info/exclude"), ".cargo\n").expect("exclude");
+    fs::create_dir(sandbox.path("repo/.cargo")).expect("ignored");
+    fs::write(sandbox.path("repo/.cargo/config.toml"), "[net]\n").expect("config");
+    assert!(!run(&[]), "ignored settings");
+    assert!(run(&[]));
+    // The same text at another place may name another program.
+    fs::rename(sandbox.path(".cargo/config.toml"), sandbox.path(".cargo/config")).expect("config");
+    assert!(!run(&[]));
 }
 
 /// The same words choose other files once the commits they name are others.
@@ -1227,10 +1250,16 @@ fn a_damaged_record_brings_no_pass_back() {
     }
 }
 
-/// An empty run stays one, whatever else its output holds.
+/// An empty run stays one, whatever else its output holds, and so does one whose
+/// test failed before the output broke off.
 #[test]
-fn no_word_makes_an_empty_run_good() {
-    let sandbox = Sandbox::committed(&format!("{}echo 'odd line'\n", no_test()));
+fn no_word_makes_an_empty_or_failed_run_good() {
+    no_word_for(&format!("{}echo 'odd line'\n", no_test()));
+    no_word_for("printf '\\nrunning 1 test\\ntest a ... FAILED\\nodd line\\n'\n");
+}
+
+fn no_word_for(script: &str) {
+    let sandbox = Sandbox::committed(script);
     let (code, answer) = sandbox.run(&["cargo", "test"]);
     assert_eq!(code, Some(80), "{answer}");
     let larch = sandbox.command(&[])[0].clone();
@@ -1261,16 +1290,26 @@ fn a_make_target_below_the_top_is_vouched_for_by_hand() {
 /// What the owner writes reaches other agents.
 #[test]
 fn no_secret_of_the_owner_is_kept_or_shown() {
-    let secret = ["ghp_", &"a1B2".repeat(9)].concat();
-    let sandbox = Sandbox::committed(PASS);
-    let word = format!("TOKEN={secret}");
-    let (code, answer) = sandbox.other("vouch", &["--text", "fine", "--", "env", &word, "./test.sh"]);
-    assert_eq!(code, Some(1), "{answer}");
-    assert!(!answer.contains(&secret), "{answer}");
-    assert!(!sandbox.path("step/checks/1").exists(), "nothing is recorded");
-    let (code, answer) = sandbox.owed(&[&["env", &word, "./test.sh"]]);
-    assert_eq!(code, Some(8), "{answer}");
-    assert!(!answer.contains(&secret), "{answer}");
+    for secret in [["ghp_", &"a1B2".repeat(9)].concat(), ["glpat-", &"a1B2".repeat(5)].concat()] {
+        let sandbox = Sandbox::committed(PASS);
+        let word = format!("TOKEN={secret}");
+        let (code, answer) = sandbox.other("vouch", &["--text", "fine", "--", "env", &word, "./test.sh"]);
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+        assert!(!sandbox.path("step/checks/1").exists(), "nothing is recorded");
+        let (code, answer) = sandbox.owed(&[&["env", &word, "./test.sh"]]);
+        assert_eq!(code, Some(8), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+        let (code, answer) = sandbox.other("vouch", &["--text", &word, "--", "./test.sh"]);
+        assert_eq!(code, Some(0), "{answer}");
+        let kept = fs::read_to_string(sandbox.path("step/checks/1/vouched.json")).expect("word");
+        assert!(!kept.contains(&secret), "{kept}");
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [{"rule": word, "words": []}]});
+        fs::write(sandbox.path("bad.json"), list.to_string()).expect("list");
+        let (code, answer) = sandbox.other("owed", &["--demanded", &sandbox.path("bad.json").display().to_string()]);
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
+    }
 }
 
 /// The calls of `## Checks` in the brief of protocol 3's owner, filled in.

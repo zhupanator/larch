@@ -32,7 +32,7 @@ use larch_core::{
         Subject, Verdict, about, judge, one_line, page, render,
     },
     durable::flush,
-    private_key_line, redact_output_line, redact_secrets_streaming,
+    private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
     review_engine::checks::earlier_pass,
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
@@ -168,7 +168,7 @@ impl From<String> for Refusal {
 pub fn told(why: &str) -> String {
     redact(why, false).map_or_else(
         |_| "the reason holds a secret".to_owned(),
-        |(why, _)| one_line(&why, 1_000),
+        |(why, _)| one_line(redact_secrets(&why).text(), 1_000),
     )
 }
 

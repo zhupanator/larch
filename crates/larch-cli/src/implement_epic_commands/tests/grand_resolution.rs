@@ -604,6 +604,14 @@ mod grand_resolution_tests {
             checks: &[Verified],
         ) -> String {
             let run = &self.epic.world.run;
+            let finding = |number, defect: &str, first| Finding {
+                number,
+                defect: ItemId::new(defect).expect("item"),
+                first,
+                severity: Severity::Blocking,
+                private,
+                told: None,
+            };
             let found = Findings {
                 place: Place {
                     subject: run.epic(),
@@ -612,20 +620,18 @@ mod grand_resolution_tests {
                 },
                 project: project.to_owned(),
                 revisions: self.revisions(),
-                findings: vec![Finding {
-                    number: 1,
-                    defect: ItemId::new(defect).expect("item"),
-                    first: None,
-                    severity: Severity::Blocking,
-                    private,
-                    told: None,
-                }],
+                // The second is the same defect, found again.
+                findings: vec![
+                    finding(1, defect, None),
+                    finding(2, "C2-R1-B009", Some(ItemId::new(defect).expect("item"))),
+                ],
             };
             let table = run.table().expect("table");
             let ledger = ledger(run).expect("the ledger");
-            traced(&[found], &table, checks, &ledger)
-                .expect("traced")
-                .remove(0)
+            let mut lines = traced(&[found], &table, checks, &ledger).expect("traced");
+            let after = |line: &str| line.split_once("; then ").map(|(_, it)| it.to_owned());
+            assert_eq!(after(&lines[0]), after(&lines[1]));
+            lines.remove(0)
         }
 
         /// How often each kind of call was launched.
@@ -870,6 +876,12 @@ mod grand_resolution_tests {
             };
             assert_eq!(steps.len(), 2);
             assert_eq!(of(n.app).blocked_by, [of(n.lib).name]);
+            for (project, other) in [(n.app, n.lib), (n.lib, n.app)] {
+                let line = play.became(("late-1-R1-B001", project), false, &[]);
+                let (own, other) = (of(project).issue, of(other).issue);
+                assert!(line.contains(&own.expect("an issue")), "{line}");
+                assert!(!line.contains(&other.expect("an issue")), "{line}");
+            }
             for (name, body) in play.issues() {
                 let (is, other) = if name.starts_with(n.app) {
                     (&own, &below)

@@ -229,8 +229,12 @@ impl Operation<'_> {
             },
             CiVerdict::Red => {
                 let step = self.kept.transfer.step.clone();
-                let round =
-                    red_round::reserved(self.run, &step, (&pr, &head), &failed_in(&result.lines))?;
+                let round = red_round::reserved(
+                    self.run,
+                    &step,
+                    (&pr, &head),
+                    (&failed_in(&result.lines), false),
+                )?;
                 let dir = self.dir;
                 let red = Red::waited(&pr, &head, result.waited_out);
                 let outcome = with_forge(&self.run.epic(), async |forge, pace| {
@@ -570,7 +574,9 @@ fn ci_now(
         }
         return Ok(None);
     }
-    let jobs = red_round::own_failures(&checks);
+    let jobs = with_forge(&run.epic(), async |forge, _| {
+        red_round::own_failures(forge, (pr, head), &checks).await
+    })?;
     let failed = failed
         .iter()
         .map(|it| it.label())
@@ -582,7 +588,7 @@ fn ci_now(
             "ci {pr} {head}: {failed} failed for the infrastructure, which is no repair of yours"
         )));
     }
-    let round = red_round::reserved(run, step, (pr, head), &jobs)?;
+    let round = red_round::reserved(run, step, (pr, head), (&jobs, running > 0))?;
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
     })?;

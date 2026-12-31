@@ -1513,6 +1513,9 @@ pub trait RunForge: Send + Sync {
     /// bridges and its own state; on
     /// GitHub the check runs and statuses on `head`.
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
+    /// [`Self::gating_ci`] of a `head` that a push may have replaced since. Never
+    /// evidence that the change as it is now may land.
+    fn earlier_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
     /// What shows whether checks will come at the head of `change`, which has
     /// none (GitHub, #9771): what its target requires, the workflows that
     /// apply, and its earlier heads. It says which head it was read at.
@@ -1910,6 +1913,10 @@ macro_rules! impl_run_forge {
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
                 Box::pin(self.gating_ci(change, head))
+            }
+
+            fn earlier_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
+                Box::pin(self.earlier_ci(change, head))
             }
 
             fn ci_evidence<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::ci_absence::Evidence> {

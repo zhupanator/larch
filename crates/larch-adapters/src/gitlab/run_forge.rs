@@ -1355,9 +1355,20 @@ impl<'a> GitLabRunForge<'a> {
             Some(sha) if !sha.eq_ignore_ascii_case(head) => return Ok(HeadRead::Unresolved),
             Some(_) => {}
         }
-        let Some(mut pipeline) = request.head_pipeline.clone() else {
+        let Some(pipeline) = request.head_pipeline.clone() else {
             return Ok(HeadRead::Absent);
         };
+        self.pipeline_read(home, request, pipeline, head).await
+    }
+
+    /// Whether `pipeline` of `request` is `head`'s.
+    async fn pipeline_read(
+        &self,
+        home: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+        mut pipeline: GitLabPipeline,
+        head: &str,
+    ) -> Result<HeadRead, Failure> {
         let runs_in = self.pipeline_project(home, request, &pipeline).await?;
         if pipeline.sha.is_empty() {
             // The read only tells whose the pipeline is: the next poll asks again.
@@ -1409,11 +1420,50 @@ impl<'a> GitLabRunForge<'a> {
             HeadRead::Unresolved => return Ok(Gate::NotYet),
             HeadRead::Known(runs_in, pipeline) => (runs_in, pipeline),
         };
+        self.gated(&request, runs_in, &pipeline).await
+    }
+
+    /// [`Self::gate`] for a head that a later one may have replaced: by the newest of the
+    /// merge request's pipelines that is its own.
+    async fn earlier_gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        let (home, iid) = issue_parts(change)?;
+        let request = self
+            .client
+            .merge_request(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if (request.sha.as_deref())
+            .is_none_or(|sha| sha.is_empty() || sha.eq_ignore_ascii_case(head))
+        {
+            return self.gate(change, head).await;
+        }
+        let mut pipelines = self
+            .client
+            .merge_request_pipelines(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        pipelines.sort_by_key(|pipeline| std::cmp::Reverse(pipeline.id));
+        for pipeline in pipelines {
+            let read = self.pipeline_read(&home, &request, pipeline, head).await?;
+            if let HeadRead::Known(runs_in, pipeline) = read {
+                return self.gated(&request, runs_in, &pipeline).await;
+            }
+        }
+        Ok(Gate::Absent(Unshown::default()))
+    }
+
+    /// The gate that `pipeline` of `request` is, which runs in `runs_in`.
+    async fn gated(
+        &self,
+        request: &GitLabMergeRequest,
+        runs_in: GitLabProjectPath,
+        pipeline: &GitLabPipeline,
+    ) -> Result<Gate, Failure> {
         let project_id = pipeline.project_id.unwrap_or(request.project_id);
-        let (checks, notes) = self.gating_checks(&runs_in, project_id, &pipeline).await?;
+        let (checks, notes) = self.gating_checks(&runs_in, project_id, pipeline).await?;
         Ok(Gate::Ours {
             checks,
-            url: Some(self.pipeline_url(&runs_in, &pipeline)),
+            url: Some(self.pipeline_url(&runs_in, pipeline)),
             seconds: pipeline.duration,
             project: Some(runs_in.to_string()),
             notes,
@@ -3060,6 +3110,10 @@ impl GitLabRunForge<'_> {
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
         self.gate(change, head).await
+    }
+
+    async fn earlier_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        self.earlier_gate(change, head).await
     }
 
     /// GitLab's CI configuration decides ([`Self::ci_configured`]).

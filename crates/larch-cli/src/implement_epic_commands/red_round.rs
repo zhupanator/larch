@@ -12,9 +12,9 @@ use clap::Args;
 use larch_core::{
     UnreadStep, WorkflowLogArchive,
     implement_epic::{
-        ci::{self, Check, CheckState, Conclusion, HeadPipeline, NEEDS_FAILED, Producer},
+        ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
         conflict_round::Record,
-        forge::{ChangeRequest, ChangeState, Failure, Gate, RunForge, RunFuture},
+        forge::{ChangeRequest, ChangeState, Gate, RunForge},
         red_round::{End, Found, Log, Look, RedRound, Whole, wanted},
         table::project_of,
     },
@@ -164,32 +164,6 @@ impl Pipeline {
     }
 }
 
-/// The pipeline of the merge request `pr` that ran for its earlier `head`, with the
-/// commit that it ran on: the newest where there are more.
-async fn earlier_run(
-    forge: &dyn RunForge,
-    pr: &str,
-    head: &str,
-) -> Result<Option<(String, String)>, Failure> {
-    let (project, iid) = pr.rsplit_once('!').unwrap_or_default();
-    let mut all = forge.ci_pipelines(pr).await?;
-    all.sort_by_key(|it| std::cmp::Reverse(it.created));
-    for it in all {
-        let ours = match ci::head_pipeline(iid, head, &it.sha, &it.git_ref) {
-            HeadPipeline::Head => true,
-            HeadPipeline::MergedResults => {
-                let commit = forge.commit(project, &it.sha).await?;
-                ci::merge_commit_of(&commit.parents, head)
-            }
-            HeadPipeline::Other => false,
-        };
-        if ours {
-            return Ok(Some((it.id, it.sha)));
-        }
-    }
-    Ok(None)
-}
-
 /// The run of `pr` at `head` without the pipelines below it, `None` where the forge
 /// shows none. A head that a push replaced has its run still.
 async fn change_run(
@@ -201,7 +175,7 @@ async fn change_run(
     let notes = &mut Vec::new();
     let own = project_of(pr).unwrap_or_default();
     let what = format!("{pr}'s gating CI");
-    let gate = patient(pace, end, &what, notes, || forge.gating_ci(pr, head)).await?;
+    let gate = patient(pace, end, &what, notes, || forge.earlier_ci(pr, head)).await?;
     if let Gate::Ours {
         checks,
         url,
@@ -213,16 +187,7 @@ async fn change_run(
         let url = url.unwrap_or_else(|| change.url.clone());
         return Ok(Some(Pipeline::new(checks, project, url)));
     }
-    if change.head.eq_ignore_ascii_case(head) {
-        return Ok(None);
-    }
-    let ask = || -> RunFuture<'_, _> { Box::pin(earlier_run(forge, pr, head)) };
-    let Some((id, sha)) = patient(pace, end, &what, notes, ask).await? else {
-        return Ok(None);
-    };
-    let ask = || forge.default_ci(own, &sha, &change.base, Some(&id));
-    let run = patient(pace, end, &what, notes, ask).await?;
-    Ok(run.map(|it| Pipeline::new(it.checks, own.to_owned(), it.url)))
+    Ok(None)
 }
 
 impl Red<'_> {
@@ -468,30 +433,25 @@ pub(super) fn has_passed(dir: &Path, red: &RedRound) -> Result<bool, String> {
     Ok(rounds.any(|round| round.parse().is_ok_and(|last: u32| red.round <= last)))
 }
 
-/// The round of the red run of `subject` at `head` with the jobs `failed`, each its id
-/// and its page, where one has it.
+/// The newest round of the red run of `subject` at `head` with the jobs `failed`, each its
+/// id and its page, where one has it. One that ended isn't that of a run in which a job
+/// `runs` again.
 ///
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn round_of(
     dir: &Path,
     (subject, head): (&str, &str),
-    failed: &[(String, String)],
+    (failed, runs): (&[(String, String)], bool),
 ) -> Result<Option<u32>, String> {
-    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for name in names {
-        let round = name.strip_prefix("red-");
-        let round = round.and_then(|name| name.strip_suffix(".json")?.parse().ok());
-        if let Some(round) = round
-            && let Some(red) = read(dir, round)?
-            && red.subject == subject
-            && red.head == head
-            && (red.end == End::Open || red.has(failed))
-        {
-            return Ok(Some(round));
-        }
-    }
-    Ok(None)
+    let is = |red: &RedRound| match red.end {
+        _ if red.is_of(subject, head).is_err() => false,
+        End::Open => true,
+        End::All => !runs && red.has(failed),
+        End::Limit => red.has(failed),
+    };
+    let found = all(dir)?.into_iter().rev().find(is);
+    Ok(found.map(|red| red.round))
 }
 
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it
@@ -615,8 +575,7 @@ pub(super) fn answered(
         .collect())
 }
 
-/// The round of the red run of `pr` at `head` with the jobs `failed`, the one it has or
-/// a new one.
+/// [`round_of`], or a new one.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
@@ -624,7 +583,7 @@ pub(super) fn reserved(
     run: &Run,
     step: &str,
     subject: (&str, &str),
-    failed: &[(String, String)],
+    failed: (&[(String, String)], bool),
 ) -> Result<u32, String> {
     if let Some(round) = round_of(&run.step_dir(step)?, subject, failed)? {
         return Ok(round);
@@ -632,21 +591,31 @@ pub(super) fn reserved(
     round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
 }
 
-/// The id and the page of each of `checks` that failed. Empty where only the
-/// infrastructure did.
-pub(super) fn own_failures(checks: &[Check]) -> Vec<(String, String)> {
-    let failed: Vec<&Check> = checks.iter().filter(|it| it.failed()).collect();
-    if failed.iter().all(|it| it.infra.is_some()) {
-        return Vec::new();
+/// The id and the page of each of `checks` of `pr` at `head` that failed. Empty where
+/// only the infrastructure did, and the change can't have made it.
+///
+/// # Errors
+/// A change that can't be read.
+pub(super) async fn own_failures(
+    forge: &dyn RunForge,
+    (pr, head): (&str, &str),
+    checks: &[Check],
+) -> Result<Vec<(String, String)>, String> {
+    if ci::is_all_infra(checks) && checks.iter().any(Check::failed) {
+        let change = forge.read_change(pr).await;
+        let base = change.map_err(|error| error.to_string())?.base;
+        let own = project_of(pr).unwrap_or_default();
+        if !fetch_changed(forge, own, &base, head, checks).await {
+            return Ok(Vec::new());
+        }
     }
-    (failed.iter())
-        .map(|it| (it.job.clone(), it.url.clone()))
-        .collect()
+    let failed = checks.iter().filter(|it| it.failed());
+    Ok(failed.map(|it| (it.job.clone(), it.url.clone())).collect())
 }
 
 /// Read the red run of `pr` at `head`, which a repair replaces, to its end, whether or
-/// not anyone looked at it before. What became of the
-/// jobs that a push came too early for is returned.
+/// not anyone looked at it before. What became of the jobs that a push may have come too
+/// early for is returned.
 ///
 /// # Errors
 /// A run that has jobs still to end, naming them, and one that can't be read.
@@ -657,34 +626,57 @@ pub(super) async fn ended(
 ) -> Result<Option<String>, String> {
     let end = pace.now() + READ_SECONDS;
     let change = patient(pace, end, pr, &mut Vec::new(), || forge.read_change(pr)).await?;
-    let Some(now) = change_run(forge, (pace, end), (pr, head), &change).await? else {
-        return Ok(None);
-    };
-    let failed = own_failures(&now.checks);
-    if failed.is_empty() {
-        return Ok(None);
-    }
-    let dir = run.step_dir(step)?;
-    let round = reserved(run, step, (pr, head), &failed)?;
-    let of = Red {
-        replaced: true,
-        ..Red::waited(pr, head, false)
-    };
-    red(forge, pace, &dir, round, &of).await?;
-    let mut now = read(&dir, round)?.ok_or_else(|| format!("red round {round} is gone"))?;
-    let is_pushed = !change.head.eq_ignore_ascii_case(head);
-    if now.end == End::Open {
-        let first = if is_pushed {
-            now.pushed_over();
-            save(&dir, &now)?;
+    let replaced = !change.head.eq_ignore_ascii_case(head);
+    let waits = |names: &str| {
+        let first = if replaced {
             "the push came too early: answer again once they have ended"
         } else {
             "push nothing, and answer once they have ended"
         };
-        return Err(format!(
-            "{pr} at {head} has jobs still to end, {}: {first}",
-            now.still_to_end()
-        ));
+        Err(format!(
+            "{pr} at {head} has jobs still to end, {names}: {first}"
+        ))
+    };
+    let dir = run.step_dir(step)?;
+    let known = all(&dir)?.into_iter().rev();
+    let known = known
+        .filter(|it| it.end == End::Open)
+        .find(|it| it.is_of(pr, head).is_ok());
+    let now = change_run(forge, (pace, end), (pr, head), &change).await?;
+    let checks = now.map_or_else(Vec::new, |it| it.checks);
+    let failed = own_failures(forge, (pr, head), &checks).await?;
+    if failed.is_empty() {
+        // For a while the forge may not tell whose CI it shows, or show no job yet.
+        let has_ended = |name: &str| {
+            let own = checks.iter().find(|it| it.label() == name);
+            own.is_some_and(|it| !it.running())
+        };
+        return match known.filter(|it| it.is_waited(pace.now())) {
+            Some(open) if !open.running.iter().all(|it| has_ended(&it.name)) => {
+                waits(&open.still_to_end())
+            }
+            _ => Ok(None),
+        };
+    }
+    let running = checks.iter().filter(|it| it.running());
+    let mut unseen: BTreeSet<String> = running.map(Check::label).collect();
+    let round = reserved(run, step, (pr, head), (&failed, !unseen.is_empty()))?;
+    let of = Red {
+        replaced,
+        ..Red::waited(pr, head, false)
+    };
+    red(forge, pace, &dir, round, &of).await?;
+    let mut now = read(&dir, round)?.ok_or_else(|| format!("red round {round} is gone"))?;
+    if replaced {
+        let known = known.into_iter().flat_map(|it| it.running);
+        unseen.extend(known.map(|it| it.name));
+        if !unseen.is_subset(&now.early) {
+            now.early.append(&mut unseen);
+            save(&dir, &now)?;
+        }
+    }
+    if now.end == End::Open {
+        return waits(&now.still_to_end());
     }
     Ok(now.told_early())
 }

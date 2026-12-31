@@ -612,6 +612,13 @@ mod red_round_tests {
             (End::Open, "job-2".to_owned())
         );
         assert!(!open.went_on(NEXT));
+        // A wait that reached its limit shows no end of the run.
+        assert!(open.is_waited(0) && !open.is_waited(i64::MAX));
+        open.early.insert("job-2".to_owned());
+        open.end = End::Limit;
+        let told = open.told_early().expect("a note");
+        let end = "saw job-2 end: the wait for it is over, job-2 without a result";
+        assert!(told.ends_with(end), "{told}");
         let mut ended = round((1, HEAD), &checks[..1], &logs, &[]);
         assert!(!ended.went_on(HEAD) && ended.repair.is_none());
     }

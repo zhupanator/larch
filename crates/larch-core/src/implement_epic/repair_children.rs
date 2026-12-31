@@ -588,7 +588,7 @@ fn remedied(
         let names = repaired_by(step);
         if names
             .iter()
-            .any(|it| it.is_remedied() && it.round == last.number)
+            .any(|it| it.is_remedied() && it.round == last.number && it.project == project)
         {
             let _ = write!(text, ": {}", told_step(step));
         }
@@ -646,7 +646,7 @@ pub fn traced(
                 .steps
                 .iter()
                 .find(|it| repaired_by(it).contains(&name));
-            let of = (&finding.defect, name.project.as_str());
+            let of = (finding.known_as(), name.project.as_str());
             let mut after = remedied(of, finding.private, (resolution, &state), table);
             if left
                 .iter()

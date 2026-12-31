@@ -140,6 +140,13 @@ impl LiftPlace {
     }
 }
 
+/// Whether process `pid` is alive by what `ask` answers for it: only that there
+/// is no such process tells that it is gone.
+#[cfg(unix)]
+pub fn alive_by(pid: u32, ask: impl FnOnce(i32) -> nix::Result<()>) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| ask(pid) != Err(nix::errno::Errno::ESRCH))
+}
+
 /// Whether process `pid` is alive. A process of another user is alive.
 /// Whether the holder a lock's line names still runs is the adapters'
 /// `lift_holder`.
@@ -147,13 +154,9 @@ impl LiftPlace {
 pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let Ok(pid) = i32::try_from(pid) else {
-            return false;
-        };
-        !matches!(
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-            Err(nix::errno::Errno::ESRCH)
-        )
+        alive_by(pid, |pid| {
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+        })
     }
     #[cfg(not(unix))]
     {

@@ -18,7 +18,7 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    answers, blocks, brief, caps, chore, draft, elsewhere,
+    already_done, answers, blockers, blocks, brief, capped, caps, chore, draft, elsewhere,
     forge::{ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
@@ -29,7 +29,9 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread},
     ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step, step_panel,
+    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
+    split::{marked, split_issue_marker},
+    step_panel,
     sync::NotChild,
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
@@ -78,6 +80,19 @@ pub fn draft(args: &DraftArgs) -> Verb {
             return Ok(Outcome::with_code(lines, 1));
         }
         let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
+        let rows = args
+            .blockers
+            .as_deref()
+            .map_or_else(|| Ok(String::new()), read_file)?;
+        let native = forge
+            .epic_links(&epic)
+            .await
+            .map_err(|error| format!("can't read the blocking links of {epic}: {error}"))?;
+        let origins = blockers::check(&table, &rows, &native);
+        check.faults.extend_from_slice(&origins.faults);
+        check.warnings.extend_from_slice(&origins.warnings);
+        let unread = blockers::unread(&table, &rows, &children);
+        check.warnings.extend(unread);
         let pacing = draft::check_parallel(&body, &table);
         check.faults.extend(pacing.faults);
         check.warnings.extend(pacing.warnings);
@@ -111,6 +126,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
             run.write("no-skill-steps", "\n")?;
         }
         run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
+        lines.extend(noted_plan(&run, &table, &origins)?);
         lines.push(format!(
             "draft {} {}",
             table.steps.len(),
@@ -118,6 +134,35 @@ pub fn draft(args: &DraftArgs) -> Verb {
         ));
         Ok(Outcome::ok(lines))
     })
+}
+
+/// The accepted plan's figures and what its blockers' check found, also noted
+/// in the run's log, which takes them to the epic for the operator to read.
+fn noted_plan(
+    run: &Run,
+    table: &StateTable,
+    origins: &blockers::Checked,
+) -> Result<Vec<String>, String> {
+    let mut plan: Vec<String> = blockers::figures(table)
+        .into_iter()
+        .map(|(name, value)| {
+            let name = name.trim_start_matches("PLAN_").to_ascii_lowercase();
+            format!("{} {value}", name.replace('_', "-"))
+        })
+        .collect();
+    plan.extend(origins.changed.iter().map(|text| format!("changed {text}")));
+    let silent = origins.unexplained.iter();
+    plan.extend(silent.map(|text| format!("no-reason {text}")));
+    let log = run.read("log.md");
+    for line in &plan {
+        let note = format!("plan: {line}");
+        // A draft given again says the same.
+        let said = format!(" note: {note}");
+        if !log.lines().any(|had| had.ends_with(&said)) {
+            run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
+        }
+    }
+    Ok(plan)
 }
 
 /// The stderr line of `show` when the steps wait for each other in a cycle.
@@ -161,11 +206,17 @@ pub fn split(args: &SplitArgs) -> Verb {
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        named_step(&run.table()?, &args.step)?;
-        let issue = forge
-            .create_issue(&args.project, &args.title, &body, &[])
-            .await
-            .map_err(|error| error.to_string())?;
+        let recorded = named_step(&run.table()?, &args.step)?.issue.clone();
+        let marker = split_issue_marker(&epic, &args.step);
+        let earlier = split_before(forge, &args.project, recorded.as_deref(), &marker).await?;
+        let again = earlier.is_some();
+        let issue = match earlier {
+            Some(issue) => issue,
+            None => forge
+                .create_issue(&args.project, &args.title, &marked(&body, &marker), &[])
+                .await
+                .map_err(|error| error.to_string())?,
+        };
         // The issue is recorded first, so a failed add leaves no orphan for
         // a rerun to file again; child sync tries the add again.
         let lock = StateLock::take(&run, &args.step)?;
@@ -174,6 +225,14 @@ pub fn split(args: &SplitArgs) -> Verb {
         run.save_table(&table)?;
         drop(lock);
         let mut lines = vec![format!("split {} {issue}", args.step)];
+        if again {
+            lines.push(format!(
+                "kept {issue}: an earlier split of this step filed it"
+            ));
+            if finding::a_child(forge, &epic, &issue).await? {
+                return Ok(Outcome::ok(lines));
+            }
+        }
         if let Err(error) = forge.add_child(&epic, &issue).await {
             let Some(why) = NotChild::of(error.kind) else {
                 return Err(error.to_string());
@@ -183,6 +242,48 @@ pub fn split(args: &SplitArgs) -> Verb {
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// The issue an earlier `split` of the step filed under `marker`: the one the
+/// step has `recorded`, or an open one of `project` that no run recorded.
+///
+/// # Errors
+/// Fails on a forge error, and on two such issues.
+async fn split_before(
+    forge: &dyn RunForge,
+    project: &str,
+    recorded: Option<&str>,
+    marker: &str,
+) -> Result<Option<String>, String> {
+    let has = |body: &str| body.lines().any(|line| line.trim_end() == marker);
+    if let Some(issue) = recorded {
+        let read = forge
+            .read_issue(issue)
+            .await
+            .map_err(|error| error.to_string())?;
+        let home = project_of(issue).unwrap_or(project);
+        if has(&read.body) && !super::splitting::outsider(forge, home, &read).await? {
+            return Ok(Some(issue.to_owned()));
+        }
+    }
+    let open = forge
+        .open_issues(project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut found = Vec::new();
+    for issue in open.iter().filter(|issue| has(&issue.body)) {
+        if !super::splitting::outsider(forge, project, issue).await? {
+            found.push(issue.reference.clone());
+        }
+    }
+    match found.as_slice() {
+        [] => Ok(None),
+        [issue] => Ok(Some(issue.clone())),
+        several => Err(format!(
+            "{} are all marked as this step's split: nothing filed; close all but one",
+            several.join(", ")
+        )),
+    }
 }
 
 /// Write one child's status, reporting a refusal as a line.
@@ -236,6 +337,18 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         return done_op(forge, run, name, why).await;
     }
     let table = run.table()?;
+    let done_by = table
+        .get(name)
+        .filter(|step| step.state == StepState::Done)
+        .and_then(|step| already_done::of(&step.note));
+    let op = match (op, done_by) {
+        (Op::AlreadyDone(pr), Some(saved)) if !saved.eq_ignore_ascii_case(pr) => {
+            return Err(format!("`{name}` is done already, by {saved}, not {pr}"));
+        }
+        // As first given: the comment made again must be the same.
+        (Op::AlreadyDone(_), Some(saved)) => &Op::AlreadyDone(saved.to_owned()),
+        _ => op,
+    };
     let agreed = table.get(name).map(|step| step.state) == Some(StepState::Agreed);
     if *op == Op::Merged || *op == Op::Close && agreed {
         merged_now(forge, table.get(name)).await?;
@@ -261,10 +374,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     drop(lock);
     let mut lines = vec![line];
     if let (Some(text), Some(issue)) = (comment, issue) {
-        forge
-            .post_comment(&issue, &text)
-            .await
-            .map_err(|error| error.to_string())?;
+        post_comment_once(forge, &issue, &text).await?;
     }
     lines.extend(step_status(forge, effect).await);
     Ok(Outcome::ok(lines))
@@ -350,7 +460,12 @@ pub(super) fn step_local(
     } else {
         None
     };
-    let effect = if *op == Op::GiveUp {
+    let effect = if already_done::again(named_step(&table, name)?, op) {
+        // What the forge or the lists still lack is made up for (#9971).
+        ops::add(&mut lists.finished, name);
+        ops::remove(&mut lists.running, name);
+        ops::settled_effect(&table, name)
+    } else if *op == Op::GiveUp {
         let called = skill_agent_called(&run.dir.join("steps").join(name));
         give_up(&mut table, &mut lists, name, called)?
     } else {
@@ -665,7 +780,7 @@ pub fn next(run: &Run) -> Verb {
     let recovering: Vec<String> = recovering.into_iter().collect();
     let unstartable = super::session_requests::unstartable(run, &table)?;
     let repaired = super::session_requests::repaired(run, &table);
-    let mut lines = scheduler::next(scheduler::Inputs {
+    let (mut lines, held_back) = scheduler::pass(scheduler::Inputs {
         unstartable: &unstartable,
         repaired: &repaired,
         recovering: &recovering,
@@ -684,6 +799,9 @@ pub fn next(run: &Run) -> Verb {
             .as_ref()
             .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
     })?;
+    for note in capped::changes(&run.read("log.md"), &held_back) {
+        run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
+    }
     // The verdict stays last.
     let verdict = lines.len().saturating_sub(1);
     if unknown.is_some()
@@ -1121,29 +1239,35 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .map(|(path, _)| path)
         .or_else(|| panel.file.map(|file| dir.join(file)))
         .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
-    // Read before the brief is there, which alone makes the agent the newest.
-    let lists = matches!(role, brief::Role::Owner | brief::Role::Skill)
-        .then(|| run.lists())
+    let slot = matches!(role, brief::Role::Owner | brief::Role::Skill)
+        .then(|| StateLock::take(run, &args.step))
         .transpose()?;
+    // Read before the brief is there, which alone makes the agent the newest.
+    if slot.is_some() {
+        run.lists()?;
+    }
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
     }
-    if let Some(lists) = lists {
-        take_slot(run, &args.step, &dir, lists)?;
+    if let Some(lock) = slot {
+        take_slot(run, &lock, &args.step, &dir)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
     lines.extend(launch_lines(role).into_iter().chain(clone_note));
     Ok(Outcome::ok(lines))
 }
 
-/// The step now has an agent: it holds a slot until its hand-back.
+/// The step now has an agent: it holds a slot until its hand-back. The lists
+/// are read under `_lock`, so what another command just wrote to them stays
+/// (#9971).
 pub(super) fn take_slot(
     run: &Run,
+    _lock: &StateLock,
     step: &str,
     dir: &Path,
-    mut lists: ops::RunLists,
 ) -> Result<(), String> {
+    let mut lists = run.lists()?;
     let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
     ops::add(&mut lists.running, step);
     run.save_lists(&lists)
@@ -2307,7 +2431,8 @@ pub(super) fn keep_count(run: &Run, reference: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// Names a failed read or write, reads that contradict each other, and an
-/// issue under another epic than `to`.
+/// issue under another epic than `to`. An issue that `to` did not take goes
+/// back to `epic`; one whose parent that leaves unknown is said to be so.
 async fn reparent(
     forge: &dyn RunForge,
     epic: &str,
@@ -2322,10 +2447,9 @@ async fn reparent(
     };
     let now = parent(epic).await?;
     if now == Parent::This {
-        forge
-            .remove_child(epic, issue)
-            .await
-            .map_err(|error| error.to_string())?;
+        forge.remove_child(epic, issue).await.map_err(|error| {
+            format!("{error}: {issue} may still be {epic}'s child or not; run the same move again")
+        })?;
     } else {
         // GitHub says "no parent" with a 404, which an issue out of reach
         // gets too, and names a renamed epic as another one.
@@ -2357,10 +2481,28 @@ async fn reparent(
             ))
         };
     }
-    forge
-        .add_child(to, issue)
-        .await
-        .map_err(|error| error.to_string())
+    let Err(refused) = forge.add_child(to, issue).await else {
+        return Ok(());
+    };
+    // The write may have landed though its answer was lost, and GitLab's would
+    // take the issue from whoever has it by now: only a read tells (#9971).
+    let now_with = match parent(to).await {
+        Ok(Parent::This) => return Ok(()),
+        Ok(Parent::Other) => "it is another epic's child by now".to_owned(),
+        Ok(Parent::None) if now == Parent::This => match forge.add_child(epic, issue).await {
+            Ok(()) => format!("it is {epic}'s child again"),
+            Err(error) => format!(
+                "the move is unresolved: giving it back to {epic} failed too ({error}), so it may have no parent"
+            ),
+        },
+        Ok(Parent::None) => "it has no parent, as before".to_owned(),
+        Err(error) => {
+            format!("the move is unresolved: it may be {to}'s child or have no parent ({error})")
+        }
+    };
+    Err(format!(
+        "{to} did not take {issue}: {refused}; {now_with}. The step stays; run the same move again"
+    ))
 }
 
 pub fn move_out(args: &MoveArgs) -> Verb {

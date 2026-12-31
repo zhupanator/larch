@@ -34,7 +34,10 @@ use larch_core::{
     credential_names::is_credential,
     durable::flush,
     private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
-    review_engine::checks::{Demand, earlier_pass},
+    review_engine::{
+        checks::{Demand, earlier_pass},
+        confirmed::{Output, Tail},
+    },
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
@@ -56,8 +59,8 @@ pub use find::{find, last_of_each};
 pub mod records {
     pub use super::{
         Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
-        find::launches, open_file, redact, reserve, result_of, start_of, state_of, told,
-        write_json,
+        find::launches, open_file, output_end, redact, reserve, result_of, start_of, state_of,
+        told, write_json,
     };
 }
 
@@ -105,7 +108,7 @@ pub const RESULT_FILE: &str = "result.json";
 const LOCK_FILE: &str = "lock";
 const STDOUT_FILE: &str = "stdout.log";
 const STDERR_FILE: &str = "stderr.log";
-const VIEW_FILE: &str = "redacted.log";
+pub const VIEW_FILE: &str = "redacted.log";
 
 /// Arguments of `checks run`, and of `checks find`, which looks for the record
 /// of a `checks run` with the same ones.
@@ -1319,6 +1322,37 @@ impl LineSource for View {
     }
 }
 
+/// The last `most` lines of each stream that `checks run` kept in `directory`, without
+/// secrets; `None` when it kept nothing there, as of a run by hand.
+pub fn output_end(directory: &Path, most: u64) -> io::Result<Option<Output>> {
+    let file = directory.join(VIEW_FILE);
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let view = open_view(directory)?;
+    let (border, end) = (view.stdout_lines(), view.total_lines());
+    let tail = |name, from: u64, to: u64| -> io::Result<Tail> {
+        let first = to.saturating_sub(most).max(from);
+        let lines = if first == to {
+            Vec::new()
+        } else {
+            view.lines(first + 1, to)?
+        };
+        Ok(Tail {
+            name,
+            left_out: first - from,
+            lines,
+        })
+    };
+    Ok(Some(Output {
+        file: file.display().to_string(),
+        streams: vec![
+            tail("standard output", 0, border)?,
+            tail("standard error", border, end)?,
+        ],
+    }))
+}
+
 /// Open the view an earlier `checks run` finished in `directory`.
 fn open_view(directory: &Path) -> io::Result<View> {
     let real = check_directory(directory)?;
@@ -1330,6 +1364,12 @@ fn open_view(directory: &Path) -> io::Result<View> {
     };
     for line in BufReader::new(&file).lines() {
         shape.add(&line?);
+    }
+    if shape.stdout_lines > shape.lines {
+        return Err(io::Error::other(format!(
+            "{VIEW_FILE} has {} lines, and {} were written of standard output alone",
+            shape.lines, shape.stdout_lines
+        )));
     }
     Ok(View { file, shape })
 }

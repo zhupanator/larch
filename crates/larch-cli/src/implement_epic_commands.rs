@@ -28,7 +28,7 @@ pub mod bindings;
 mod carrying;
 mod checkpoint;
 mod checks;
-mod cleaning;
+pub mod cleaning;
 pub mod clone;
 mod cost_table;
 mod debugging;
@@ -138,6 +138,7 @@ mod tests;
 use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
+    already_done,
     ops::RunLists,
     owed_check,
     settings::Settings,
@@ -963,6 +964,11 @@ pub struct DraftArgs {
     run: PathBuf,
     #[arg(long)]
     file: PathBuf,
+    /// Where each blocker comes from, and why: `<step>`, `<blocker>`,
+    /// `stated|ordered|inferred|merge_after|dropped` and the reason or `-`,
+    /// tab-separated. The forge's blocking links are read and kept anyway.
+    #[arg(long)]
+    blockers: Option<PathBuf>,
     /// The operator declared no skill steps.
     #[arg(long)]
     no_skill_steps: bool,
@@ -2587,6 +2593,7 @@ impl Run {
             let had = saved.get(&step.name);
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
+            step.note = already_done::kept(had, step);
         }
         Ok(())
     }

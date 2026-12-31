@@ -34,6 +34,7 @@ use larch_core::{
             self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule,
             Protection, RuleKind, branch_matches,
         },
+        blockers::Link,
         blocks::parts::comment_number,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
@@ -2019,6 +2020,13 @@ fn public_comment(body: &str) -> Result<String, Failure> {
         .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))
 }
 
+/// Whether GitLab says that anyone can read the project's files: a public
+/// project can keep them to its members.
+fn public_files(project: &larch_core::gitlab::GitLabProject) -> bool {
+    project.visibility.as_deref() == Some("public")
+        && project.repository_access_level.as_deref() == Some("enabled")
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -2360,6 +2368,29 @@ impl GitLabRunForge<'_> {
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
         Ok(self.every_child(epic).await?.0)
+    }
+
+    async fn epic_links(&self, epic: &str) -> Result<Vec<Link>, Failure> {
+        use larch_core::epic_forge::ItemState::Open;
+        let (group, iid) = epic_parts(epic)?;
+        let children = GitLabEpicForge::new(self.client)
+            .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
+            .await
+            .map_err(other)?;
+        let open = children
+            .leaves
+            .into_iter()
+            .filter(|leaf| leaf.state == Open);
+        Ok(open
+            .flat_map(|leaf| {
+                let issue = leaf.reference.to_string();
+                leaf.blockers.into_iter().map(move |blocker| Link {
+                    issue: issue.clone(),
+                    blocker: blocker.reference.to_string(),
+                    open: blocker.state == Open,
+                })
+            })
+            .collect())
     }
 
     async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
@@ -3077,6 +3108,7 @@ impl GitLabRunForge<'_> {
             merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
             clone_url: format!("{}/{project_path}.git", self.origin()),
             squash: squash_policy(settings.squash_option.as_ref()),
+            public_files: public_files(&settings),
         })
     }
 

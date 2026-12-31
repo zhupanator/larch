@@ -72,9 +72,30 @@ pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
     }
 }
 
+/// `subject` with the tools of the last run of `demand` on it.
+///
+/// An update of a tool takes nothing from a check that passed before it, and
+/// a run after the update counts in its place. `launches` are in the order of their
+/// starts.
+#[must_use]
+pub fn as_last_run(demand: &Demand, subject: Subject, launches: &[Launch]) -> Subject {
+    let tools = launches.iter().rev().find_map(|launch| {
+        let ran = launch.subject()?;
+        let same = launch.state.start().command == demand.words
+            && (&ran.tree, &ran.directory, &ran.base)
+                == (&subject.tree, &subject.directory, &subject.base);
+        same.then(|| ran.tools.clone())
+    });
+    Subject {
+        tools: tools.unwrap_or(subject.tools),
+        ..subject
+    }
+}
+
 /// The last run of `command` on `subject`. `launches` are in the order of their
 /// starts. Beside a run that larch began, one by hand says nothing.
-fn last_run<'a>(
+#[must_use]
+pub fn last_run<'a>(
     command: &[String],
     subject: &Subject,
     launches: &'a [Launch],

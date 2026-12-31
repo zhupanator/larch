@@ -21,6 +21,7 @@ use larch_core::{
         approvals::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
+        blockers::Link,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer,
             RequiredCheck, github_action_build, github_cancelled_needs, github_checkout_error,
@@ -2945,6 +2946,35 @@ impl GitHubRunForge<'_> {
         Ok(children)
     }
 
+    async fn epic_links(&self, epic: &str) -> Result<Vec<Link>, Failure> {
+        let mut links = Vec::new();
+        for child in self.epic_children(epic).await? {
+            if !child.open {
+                continue;
+            }
+            let (repository, number) = parts(&child.reference)?;
+            let path = route(
+                &repository,
+                &format!("issues/{number}/dependencies/blocked_by"),
+            );
+            for blocker in self.pages_complete(&path, None).await? {
+                let blocker = issue_view(&blocker);
+                if parts(&blocker.reference).is_err() {
+                    return Err(failure(
+                        FailureKind::Other,
+                        format!("a blocker of {} has no readable reference", child.reference),
+                    ));
+                }
+                links.push(Link {
+                    issue: child.reference.clone(),
+                    blocker: blocker.reference,
+                    open: blocker.open,
+                });
+            }
+        }
+        Ok(links)
+    }
+
     /// An epic in an epic is an issue here.
     async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
         Ok((self.epic_children(epic).await?, Vec::new()))
@@ -3607,6 +3637,7 @@ impl GitHubRunForge<'_> {
             merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
+            public_files: value.get("private").and_then(Value::as_bool) == Some(false),
         })
     }
 

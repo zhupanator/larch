@@ -220,6 +220,21 @@ fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
     Ok(names)
 }
 
+/// The clones of `step` in this run and in every other session's run of the epic,
+/// and the places that can't be read: a successor goes on in the clone of the owner
+/// before it.
+pub(super) fn clones_of(run: &Run, step: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut clones, mut unread) = (Vec::new(), Vec::new());
+    for root in scratch_roots(run) {
+        match clones_under(&root, step) {
+            Ok(found) => clones.extend(found),
+            Err(kept) => unread.push(kept.trim_start_matches("kept ").to_owned()),
+        }
+    }
+    clones.retain(|path| !path.is_symlink());
+    (clones, unread)
+}
+
 /// Whether a cleaning of `step` can find anything in `roots`: a clone, or a
 /// place it can't look into. It only spares a step with none the reads of a
 /// cleaning, which makes each of them anew before it deletes.
@@ -638,13 +653,13 @@ fn untouched_since_cloned(clone: &Path) -> io::Result<bool> {
     Ok(!written_since(&clone.join(".git/objects"), cloned)?)
 }
 
-/// Whether the clone holds a change not committed. Git itself compares the
-/// tracked files with the index (#9973): the typed read refuses to where an
-/// attribute converts line endings, an encoding or a keyword, or a filter
-/// applies. No such conversion touches the staged and the untracked files,
-/// which that read tells. A change that it alone sees keeps the clone too: git
-/// compares whole seconds, and misses one of the same length and second after
-/// another program wrote the index (#10218). Both look at this clone alone, whatever the caller's
+/// Whether the clone holds a change not committed. The tracked files are compared
+/// with the index twice, and a change that either sees keeps the clone. Git itself
+/// does it (#9973), and the typed read, which converts as git does where an
+/// attribute asks for line endings, an encoding, a keyword or a filter. Git alone
+/// compares whole seconds, and misses a change of the same length and second after
+/// another program wrote the index (#10218). The typed read also tells the staged
+/// and the untracked files. Both look at this clone alone, whatever the caller's
 /// `GIT_*` variables name. A file git ignores is one as well, unless it is in a
 /// `target` that is build output through and through.
 ///

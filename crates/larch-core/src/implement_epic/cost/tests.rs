@@ -1620,7 +1620,8 @@ mod known_cost_tests {
         assert_eq!(sum(&members), Amount::Known((1 + 8) * DOLLAR));
         // The first session began before that turn, so the gap is named there.
         let first = session_members(&rows, 1, &[]);
-        assert_eq!(first.gaps, ["agent a.1 may be the session's"]);
+        let named = ["a.1", "x"].map(|id| format!("agent {id} may be the session's"));
+        assert_eq!(first.gaps, named);
     }
 
     /// B302 of #10543: what an owner spends after its metadata was lost is its

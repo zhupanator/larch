@@ -905,7 +905,7 @@ fn pytest_is_read_in_full_when_its_total_agrees() {
                 "test",
                 "tests/test_a.py::test_db",
                 "tests/conftest.py:9",
-                "ConnectionError: refused"
+                "(ERROR) ConnectionError: refused"
             ],
         ]
     );
@@ -944,7 +944,33 @@ FAILED test_inner.py::test_x - assert 0
     let outer = outer.split("===== short test summary info =====\nFAILED tests").next();
     let found = github(&format!("{}=== 1 failed in 1.20s ===", outer.unwrap_or_default()));
     assert_eq!(faults(&found), [[""; 4]; 0]);
-    assert!(why(&found).starts_with("1 tests failed, and 0 have a name"));
+    assert!(why(&found).starts_with("a run of pytest has no end"));
+}
+
+#[test]
+fn pytest_loses_no_failure_and_makes_none_up() {
+    // A test and its teardown.
+    let start = "===== test session starts =====\n";
+    let rows_of = "===== short test summary info =====\n";
+    let row = "test_a.py::test_x - AssertionError\n";
+    let found = github(&format!(
+        "{start}{rows_of}FAILED {row}ERROR {row}=== 1 failed, 1 error in 0.01s ==="
+    ));
+    assert_eq!(rows(&found).len(), 2);
+    // Two runs side by side.
+    let end = "=== 1 failed in 0.01s ===\n";
+    let found = github(&format!(
+        "{start}{start}{rows_of}FAILED {row}{end}{rows_of}FAILED test_b.py::test_y - x\n{end}"
+    ));
+    assert_eq!(why(&found), "the lines of two runs of pytest are mixed");
+    // What a green test printed.
+    let printed = "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\ta/b\t0.1s\n";
+    let found = github(&format!(
+        "{start}==== PASSES ====\n_____ test_x _____\n----- Captured stdout call -----\n\
+         {printed}{rows_of}PASSED test_a.py::test_x\n=== 1 passed in 0.01s ==="
+    ));
+    assert_eq!(faults(&found), [[""; 4]; 0]);
+    assert_eq!(why(&found), "no known form of a fault");
 }
 
 #[test]

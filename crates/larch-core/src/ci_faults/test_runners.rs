@@ -4,7 +4,7 @@
 //! were found. `go test` gives no total.
 
 use super::{FaultKind, Output, TRACEBACK, fault, pattern, said};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
 static PYTEST_START: LazyLock<Regex> = LazyLock::new(|| pattern(r"^=+ test session starts =+$"));
@@ -12,7 +12,8 @@ static PYTEST_ROWS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^=+ short test 
 static PYTEST_END: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^=+ (.+) in [\d.]+s(?: \([\d:]+\))? =+$"));
 static PYTEST_COUNT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(\d+) (?:failed|errors?)\b"));
-static PYTEST_ROW: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:FAILED|ERROR) (\S.*)$"));
+static PYTEST_ROW: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(FAILED|ERROR) (\S.*)$"));
+static PYTEST_CAPTURED: LazyLock<Regex> = LazyLock::new(|| pattern(r"^-+ Captured .+ -+$"));
 /// The title of one test's output, or a line of `=`.
 static PYTEST_TITLE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"^(?:_+ (?:ERROR (?:at \w+ of|collecting) )?([^\s_].*|_\S.*) _+|=+ .+ =+)$")
@@ -29,28 +30,37 @@ pub(super) fn test_runners(output: &mut Output<'_>) {
     go(output);
 }
 
-/// Read the runs of pytest. One within another is what a test of that one printed.
+/// Read the runs of pytest. One within the captured output of a test is what that test
+/// printed.
 fn pytest(output: &mut Output<'_>) {
     let mut runs = Vec::new();
-    let (mut depth, mut start, mut last) = (0, 0, None);
+    let (mut depth, mut start) = (0, 0);
+    let (mut captured, mut mixed) = (false, false);
     for (index, line) in output.free() {
         if PYTEST_START.is_match(line) {
             if depth == 0 {
-                (start, last) = (index, None);
+                (start, captured) = (index, false);
             }
+            mixed |= depth > 0 && !captured;
             depth += 1;
-        } else if depth > 0 && PYTEST_END.is_match(line) {
+        } else if depth == 1 && PYTEST_CAPTURED.is_match(line) {
+            captured = true;
+        } else if PYTEST_END.is_match(line) && (depth > 1 || depth == 1 && !captured) {
             depth -= 1;
-            last = Some(index);
             if depth == 0 {
                 runs.push(start..index);
             }
+        } else if depth == 1 && PYTEST_TITLE.is_match(line) {
+            captured = false;
         }
     }
     if depth > 0 {
         let why = "a run of pytest has no end, or one that isn't known";
         output.whys.push(why.to_owned());
-        runs.extend(last.map(|last| start..last));
+    }
+    if mixed {
+        let why = "the lines of two runs of pytest are mixed";
+        output.whys.push(why.to_owned());
     }
     for run in runs {
         pytest_run(output, run);
@@ -71,14 +81,11 @@ fn pytest_run(output: &mut Output<'_>, run: Range<usize>) {
     let rows = run.clone().rev().find(marks);
     let rows = rows.filter(|at| PYTEST_ROWS.is_match(lines[*at]));
     let rows = rows.map_or(run.end, |rows| rows + 1);
-    let failed = |at: usize| Some((at, PYTEST_ROW.captures(lines[at])?.get(1)?.as_str()));
-    let failed: Vec<(usize, &str)> = (rows..run.end).filter_map(failed).collect();
+    let failed = |at: usize| Some((at, PYTEST_ROW.captures(lines[at])?));
+    let failed: Vec<(usize, Captures<'_>)> = (rows..run.end).filter_map(failed).collect();
     let stopped = |at: &usize| PYTEST_STOPPED.captures(lines[*at]);
     if let Some(stopped) = run.clone().rev().take(3).find_map(|at| stopped(&at)) {
         output.whys.push(format!("pytest stopped: {}", &stopped[1]));
-    }
-    if count == 0 && failed.is_empty() {
-        return;
     }
     output.count(count, failed.len());
     let coverage = |at: usize| lines[at].starts_with("FAIL Required test coverage");
@@ -89,6 +96,9 @@ fn pytest_run(output: &mut Output<'_>, run: Range<usize>) {
     }
     let places = pytest_places(&lines[run.start..rows]);
     for (at, row) in failed {
+        // The test itself and its teardown can both fail, with the same words.
+        let outside = if &row[1] == "ERROR" { "(ERROR) " } else { "" };
+        let row = &row[2];
         // The parameters of a test can have a dash too.
         let is_name = |(end, _): &(usize, &str)| {
             let name = &row[..*end];
@@ -101,9 +111,15 @@ fn pytest_run(output: &mut Output<'_>, run: Range<usize>) {
         let title = test.split_once("::").map_or(test, |(_, title)| title);
         let place = places.get(&title.replace("::", "."));
         let place = place.map_or_default(Clone::clone);
-        output
-            .faults
-            .push((at, fault(FaultKind::Test, test, &place, message)));
+        output.faults.push((
+            at,
+            fault(
+                FaultKind::Test,
+                test,
+                &place,
+                &format!("{outside}{message}"),
+            ),
+        ));
     }
     output.take(run.start..run.end + 1);
 }
@@ -136,8 +152,7 @@ fn go(output: &mut Output<'_>) {
     let lines = output.lines;
     let mut tests: Vec<(usize, &str)> = Vec::new();
     let mut found = Vec::new();
-    let rows: Vec<(usize, &str)> = output.free().collect();
-    for (at, line) in rows {
+    for (at, line) in output.free() {
         if let Some(test) = GO_TEST.captures(line).and_then(|test| test.get(1)) {
             tests.push((at, test.as_str()));
         } else if let Some(package) = GO_PACKAGE.captures(line) {
@@ -176,9 +191,8 @@ fn go(output: &mut Output<'_>) {
             // A test with a failed one in it has failed because of that one.
             if !tests.iter().any(within) {
                 let said_by = &lines[at + 1..block.end];
-                let place = said_by.iter().rev();
-                let place = place.filter_map(|line| Some(GO_PLACE.captures(line)?[1].to_owned()));
-                let place = place.take(1).next().unwrap_or_default();
+                let place = |line: &&str| Some(GO_PLACE.captures(line)?[1].to_owned());
+                let place = said_by.iter().rev().find_map(place).unwrap_or_default();
                 let name = format!("{package} {test}");
                 let words = said(said_by).1;
                 output

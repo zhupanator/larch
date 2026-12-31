@@ -1124,7 +1124,7 @@ impl Driver<'_> {
             |file| format!("command continuation-read --run {run} --file {file}"),
         );
         let lines = vec![
-            "why an earlier session, or the operator, left it: do its First and Instructions"
+            "why an earlier session, or the operator, left it: act on each `entry` by its state"
                 .to_owned(),
             command,
         ];

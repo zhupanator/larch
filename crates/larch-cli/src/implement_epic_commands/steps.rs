@@ -2672,7 +2672,9 @@ pub fn continuation(args: &FileArgs) -> Verb {
     check_continuation_file(&run, &args.file, &text)?;
     super::progress::check_continuation(&run, &text)?;
     run.write("continue.md", &text)?;
-    Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+    let mut lines = vec!["continuation ok".to_owned()];
+    lines.extend(super::instructions::carry_over(&run, &text)?);
+    Ok(Outcome::ok(lines))
 }
 
 /// Check the continuation `text` of the file `file` as `continuation` does:

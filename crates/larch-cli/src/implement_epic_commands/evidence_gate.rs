@@ -800,8 +800,8 @@ fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
         };
         let start = record.start;
         let asked = |subject: &Subject| {
-            let mut own = demanded.iter();
-            own.any(|it| it.words == start.command && it.directory == subject.directory)
+            let ran = (&start.command, &subject.directory);
+            demanded.iter().any(|it| (&it.words, &it.directory) == ran)
         };
         let counts = start.subject.as_ref().is_some_and(asked) && is_full_sha(&start.head);
         let failed = matches!(

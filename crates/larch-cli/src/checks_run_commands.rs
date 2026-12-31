@@ -89,7 +89,7 @@ pub const RESULT_FILE: &str = "result.json";
 const LOCK_FILE: &str = "lock";
 const STDOUT_FILE: &str = "stdout.log";
 const STDERR_FILE: &str = "stderr.log";
-const VIEW_FILE: &str = "redacted.log";
+pub const VIEW_FILE: &str = "redacted.log";
 
 /// Arguments of `checks run`, and of `checks find`, which looks for the record
 /// of a `checks run` with the same ones.

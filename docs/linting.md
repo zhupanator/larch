@@ -184,7 +184,7 @@ of its commit for the Rust tests, and `contains-pins` uses the same one.
 `make validate` runs every check of this page and the tests on one commit, and
 publishes a receipt. `make validate-quick` runs the linters on the changed files,
 Clippy and the tests of the affected packages. Both leave the slowest tests to
-GitHub. Neither is required before a push, but `make push-check` is. See
+GitHub. No check is due before a push. `make push-check` goes right after it. See
 [Validation on the Mac](validate.md).
 
 ## Shellcheck Engine

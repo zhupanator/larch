@@ -1,14 +1,13 @@
-//! `make push-check`: what a free Mac finds in a short time, before a push. It takes no
-//! turn in the queue. CI judges everything before the merge.
+//! `make push-check`: what a Mac finds before CI does, after the push. It takes no turn in
+//! the queue. CI judges everything before the merge.
 
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::ScopedJoinHandle;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::checks::{KEPT, Places, linters};
@@ -18,7 +17,7 @@ use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::MEMORY_LIMIT_KIB;
 use crate::publish::closed;
-use crate::queue::try_lock;
+use crate::queue::{Queue, try_lock, write_whole};
 use crate::run::{End, Report, Run, tell};
 use crate::trees;
 
@@ -36,112 +35,182 @@ for one in "$@"; do
         && diff -rq "$from/$one" "$one" > /dev/null || exit 1
 done"#;
 
-/// Run the linters on the changed files, larch's own rules with a larch that is there
-/// already, and what compiles, all beside each other. Each part goes to its end, so that
-/// all faults are told together.
+/// How long the end of an older run may take.
+const HANDS_OVER: Duration = Duration::from_secs(60);
+
+/// Look at the commit that the clone is at, after its push and beside CI: always with the
+/// linters on the changed files and larch's own rules, and with Clippy and the fast tests of
+/// the change while the Mac has room. It has a checkout of its own, so whoever has pushed can
+/// go on in the clone. A later run in the clone ends it.
+///
+/// A fault of the first two ends all of it, since its repair is pushed at once.
 pub fn check(
     host: &(impl Host + Sync),
-    root: &Path,
+    clone: &Path,
     state: &Path,
-    wanted: &(impl Fn() -> bool + Sync),
+    asked: &(impl Fn() -> bool + Sync),
 ) -> Result<(), String> {
-    let directory = root.join("target/validate/push");
+    let git = Git::new(host, clone);
+    let commit = git.head()?;
+    let directory = clone.join("target/validate/push");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let alone = try_lock(&directory.join("lock"))?;
-    let _alone = alone.ok_or("another push-check runs in this clone")?;
+    let latest = directory.join("latest");
+    let mine = format!("{commit} {}", std::process::id());
+    write_whole(&latest, &mine)?;
+    let is_latest = || fs::read_to_string(&latest).is_ok_and(|latest| latest == mine);
+    let wanted = || asked() && is_latest();
+    let Some(_alone) = alone(host, &directory, asked, &is_latest)? else {
+        break_off(&commit);
+        return Ok(());
+    };
     // What one that was killed has left would hold Cargo's lock.
     for one in fs::read_dir(&directory).into_iter().flatten().flatten() {
         if one.path().is_dir() {
             children::stop(host, &one.path())?;
         }
     }
-    let parts = Parts {
-        host,
-        root,
-        directory: &directory,
-        wanted,
-        stuck: AtomicBool::new(false),
-        took: Mutex::new(Vec::new()),
+    tell(&format!("checking {commit}"));
+    // The look comes first, since the other parts keep the processors busy too.
+    let changed = git.changed_by(&commit)?;
+    let room = if changed.iter().any(|path| compile::is_code(path)) {
+        compile::room(host, clone, state)
+    } else {
+        Err("no crate has changed".to_owned())
     };
-    let began = Instant::now();
-    let plan = compile::plan(host, root, state);
-    let seen = match &plan {
-        Ok(plan) => plan.seen.clone(),
+    let seen = match &room {
+        Ok(room) => room.seen(),
         Err(why) => {
             tell(&format!("clippy and tests left out: {why}. CI runs them"));
             why.clone()
         }
     };
-    let plan = plan.ok();
-    let judges = larch(host, root, state).is_some_and(|(_, _, same)| same);
-    let builds = !judges
-        && plan
-            .as_ref()
-            .is_some_and(compile::Plan::has_room_for_builds);
-    let mut scanned = true;
-    let mut faults = std::thread::scope(|scope| {
+    let queue = Queue::open(state.to_owned())?;
+    let tree = trees::prepare_pushed(host, &queue, clone, &commit)?;
+    let plan = room.map(|room| compile::plan(&tree, &changed, room));
+    let plan = plan.ok().transpose()?;
+    let ends = AtomicBool::new(false);
+    let wanted = || wanted() && !ends.load(Ordering::Relaxed);
+    let limit = compile::limit(clone);
+    let parts = Parts::new(host, (&tree, clone), &directory, &wanted, limit);
+    let (faults, is_quick) = faults(&parts, state, plan, &ends);
+    let names = faults.iter().filter_map(|fault| fault.lines().next());
+    let names = names.collect::<Vec<_>>().join(", ");
+    let ended = if is_latest() {
+        ""
+    } else {
+        "ended by a later one"
+    };
+    parts.note(state, &commit, &seen, &names, ended);
+    compile::tidy(&parts);
+    if names.is_empty() {
+        if is_latest() {
+            tell(&format!(
+                "push-check has found nothing in {commit}. CI judges the rest"
+            ));
+        } else {
+            break_off(&commit);
+        }
+        return Ok(());
+    }
+    let then = if is_quick {
+        "Repair it and push at once"
+    } else {
+        "Repair it now, and push it with all that CI names"
+    };
+    Err(format!("{names} at {commit}. {then}"))
+}
+
+/// The lock of this clone's push-check, once an older one has given way. Nothing if a later
+/// one has begun.
+fn alone(
+    host: &impl Host,
+    directory: &Path,
+    asked: &impl Fn() -> bool,
+    is_latest: &impl Fn() -> bool,
+) -> Result<Option<fs::File>, String> {
+    let until = Instant::now() + HANDS_OVER;
+    loop {
+        let alone = try_lock(&directory.join("lock"))?;
+        if !is_latest() {
+            return Ok(None);
+        }
+        if alone.is_some() {
+            return Ok(alone);
+        }
+        if !asked() || Instant::now() > until {
+            return Err("another push-check of this clone doesn't end".to_owned());
+        }
+        host.sleep(Duration::from_millis(200));
+    }
+}
+
+/// Everything that was found, and whether the linters or the rules have found any of it.
+/// `ends` is set when they have.
+fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
+    parts: &Parts<'_, H, W>,
+    state: &Path,
+    plan: Option<compile::Plan>,
+    ends: &AtomicBool,
+) -> (Vec<String>, bool) {
+    let builds = plan
+        .as_ref()
+        .is_some_and(compile::Plan::has_room_for_builds)
+        && larch(parts, state).is_none_or(|(_, _, same)| !same);
+    let (mut faults, mut scanned) = std::thread::scope(|scope| {
         scope.spawn(|| {
-            if let Ok(Some(behind)) = Git::new(host, root).behind() {
+            if let Ok(Some(behind)) = Git::new(parts.host, parts.clone).behind() {
                 tell(&behind);
             }
         });
-        let scan = (!builds).then(|| scope.spawn(|| policy(&parts, state)));
-        let compile = scope.spawn(|| {
-            let faults = plan.as_ref().map(|plan| compile::faults(&parts, plan));
+        let compiled = scope.spawn(|| {
+            let faults = plan.as_ref().map(|plan| compile::faults(parts, plan));
             faults.unwrap_or_default()
         });
-        let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
-            part.join()
-                .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
-        };
-        let linted = lint(&parts);
-        let scan = scan.map_or_else(|| Some(Vec::new()), |scan| scan.join().ok().flatten());
-        scanned = scan.is_some();
-        [linted, scan.unwrap_or_default(), ended(compile)].concat()
+        let scan = (!builds).then(|| scope.spawn(|| policy(parts, state)));
+        let linted = lint(parts);
+        let scanned = scan.and_then(|scan| scan.join().ok().flatten());
+        if !linted.is_empty() || scanned.as_ref().is_some_and(|found| !found.is_empty()) {
+            ends.store(true, Ordering::Relaxed);
+        }
+        let compiled = compiled.join();
+        let compiled =
+            compiled.unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()]);
+        ([linted, compiled].concat(), scanned)
     });
-    if builds {
-        tell(
-            "larch is built for its own rules, since none on this Mac has the rules of this clone",
-        );
-        compile::larch(&parts);
-        let found = policy(&parts, state);
-        scanned = found.is_some();
-        faults.extend(found.unwrap_or_default());
+    if builds && !parts.has_fault() {
+        tell("larch is built for its own rules, since none on this Mac has those of this commit");
+        compile::larch(parts);
+        scanned = policy(parts, state);
     }
-    let names = faults.iter().filter_map(|fault| fault.lines().next());
-    let names = names.collect::<Vec<_>>().join(", ");
-    let took =
-        std::mem::take(&mut *parts.took.lock().map_err(|error| error.to_string())?).join(", ");
-    note(
-        state,
-        &[
-            &root.display().to_string(),
-            &seen,
-            &seconds(began),
-            &took,
-            &names,
-        ],
-    );
-    for fault in &faults {
-        tell(&format!("\nFAIL {fault}"));
-    }
-    compile::tidy(&parts);
-    if !scanned {
+    // The place is free for another.
+    drop(plan);
+    if scanned.is_none() {
         tell(
-            "\nlarch's own rules were NOT checked: no larch that has them gave a result. CI checks them",
+            "larch's own rules were NOT checked: no larch that has them gave a result. CI checks them",
         );
     }
-    if faults.is_empty() {
-        tell("push-check has found nothing against a push. CI judges the rest");
-        return Ok(());
-    }
-    Err(format!("repair all of this before the push: {names}"))
+    let is_quick =
+        ends.load(Ordering::Relaxed) || scanned.as_ref().is_some_and(|all| !all.is_empty());
+    faults.extend(scanned.unwrap_or_default());
+    (faults, is_quick)
+}
+
+fn break_off(commit: &str) {
+    tell(&format!("a later push-check has ended that of {commit}"));
 }
 
 /// What the parts of a check have in common.
 pub struct Parts<'a, H, W> {
     pub host: &'a H,
+    /// The files that are checked.
     pub root: &'a Path,
+    /// The clone, which has the builds.
+    pub clone: &'a Path,
+    /// When the last command has to end.
+    pub end: Instant,
+    began: Instant,
+    /// After how many seconds the first fault was told.
+    found: OnceLock<u64>,
     directory: &'a Path,
     wanted: &'a W,
     /// A program of ours couldn't be stopped, so no other may start.
@@ -154,19 +223,6 @@ fn seconds(since: Instant) -> String {
     format!("{} s", since.elapsed().as_secs())
 }
 
-/// A line for each run, over all clones: when it ended, where, what the look at the Mac has
-/// found or why nothing was compiled, how long all took and each command, and the faults.
-/// They tell whether this check is worth its time.
-fn note(state: &Path, fields: &[&str]) {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let now = now.map_or(0, |now| now.as_secs());
-    let line = format!("{now}\t{}\n", fields.join("\t").replace('\n', " "));
-    let file = state.join("push-checks.tsv");
-    let file = fs::File::options().create(true).append(true).open(file);
-    // Without it only a figure is missing.
-    let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
-}
-
 /// What came of a command. One without a result has neither passed nor a fault, and one that
 /// passed can have told of a fault.
 #[derive(Default)]
@@ -175,7 +231,72 @@ pub struct Ended {
     pub faults: Vec<String>,
 }
 
-impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
+impl<'a, H: Host, W: Fn() -> bool> Parts<'a, H, W> {
+    fn new(
+        host: &'a H,
+        (root, clone): (&'a Path, &'a Path),
+        directory: &'a Path,
+        wanted: &'a W,
+        limit: Duration,
+    ) -> Self {
+        let began = Instant::now();
+        Self {
+            host,
+            root,
+            clone,
+            end: began + limit,
+            began,
+            found: OnceLock::new(),
+            directory,
+            wanted,
+            stuck: AtomicBool::new(false),
+            took: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Tell of these faults at once: CI's end comes nearer.
+    pub fn told(&self, faults: Vec<String>) -> Vec<String> {
+        for fault in &faults {
+            self.found.get_or_init(|| self.began.elapsed().as_secs());
+            tell(&format!("\nFAIL {fault}"));
+        }
+        faults
+    }
+
+    pub fn has_fault(&self) -> bool {
+        self.found.get().is_some()
+    }
+
+    /// A line for each run, over all clones: when it ended, where, what the look at the Mac
+    /// has found or why nothing was compiled, how long all took and each command, the faults,
+    /// the commit, when the first fault was told, and whether a later run has ended this one.
+    /// They tell whether this check is worth its time.
+    fn note(&self, state: &Path, commit: &str, seen: &str, names: &str, ended: &str) {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_secs());
+        let took = self
+            .took
+            .lock()
+            .map_or_else(|_| String::new(), |took| took.join(", "));
+        let first = self.found.get().map(|after_s| format!("{after_s} s"));
+        let fields = [
+            &now.to_string(),
+            &self.clone.display().to_string(),
+            seen,
+            &seconds(self.began),
+            &took,
+            names,
+            commit,
+            &first.unwrap_or_default(),
+            ended,
+        ];
+        let line = format!("{}\n", fields.join("\t").replace('\n', " "));
+        let file = state.join("push-checks.tsv");
+        let file = fs::File::options().create(true).append(true).open(file);
+        // Without it only a figure is missing.
+        let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
+    }
+
     /// Whether somebody waits still, and nothing is left that couldn't be stopped.
     pub fn may_go_on(&self) -> bool {
         (self.wanted)() && !self.stuck.load(Ordering::Relaxed)
@@ -308,7 +429,7 @@ fn lint<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) -> Vec<String> {
         root: parts.root,
         request: parts.directory,
     };
-    parts.closed(&linters(&places, true), is_lint_fault).faults
+    parts.told(parts.closed(&linters(&places, true), is_lint_fault).faults)
 }
 
 /// 127 is a missing tool, which `make validate-tools` repairs. Above it a signal has ended a
@@ -324,7 +445,7 @@ fn is_lint_fault(code: Option<i32>, log: &str) -> bool {
 /// larch's own rules, or nothing if they weren't checked. Only a larch that has them judges.
 fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Option<Vec<String>> {
     let (host, root) = (parts.host, parts.root);
-    let (from, larch, chosen_as_same) = larch(host, root, state)?;
+    let (from, larch, chosen_as_same) = larch(parts, state)?;
     // With another code it has no reliable result.
     let ended = parts.closed(&scan(root, &larch), |code, _| code == Some(1));
     let faults = ended.faults;
@@ -334,11 +455,11 @@ fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Op
     // A validation can have replaced it since it was chosen.
     let judges = chosen_as_same && same_rules(host, root, &from, &larch);
     // The shared one can be replaced meanwhile, so each clone gives only its own.
-    for own in own(root) {
-        keep(host, root, state, &own);
+    for (from, own) in own(parts.clone, state) {
+        keep(host, &from, state, &own);
     }
     if judges {
-        return Some(faults);
+        return Some(parts.told(faults));
     }
     if faults.is_empty() {
         return None;
@@ -428,10 +549,11 @@ const OWN: &str = "target/debug/larch";
 
 /// The root of the files that a larch was built from, the larch, and whether it has the rules
 /// of this clone: the one of all clones if it has them, then the newest, else the newest of all.
-fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
+fn larch<H: Host, W>(parts: &Parts<'_, H, W>, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
+    let (host, root) = (parts.host, parts.root);
     let shared = state.join(SHARED);
     let mut found = vec![(shared.clone(), shared.join(OWN))];
-    found.extend(own(root).map(|larch| (root.to_owned(), larch)));
+    found.extend(own(parts.clone, state));
     found.extend(trees::all(state).into_iter().map(|tree| {
         let larch = tree.join(KEPT);
         (tree, larch)
@@ -447,9 +569,13 @@ fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBu
     Some((from, larch, first.is_some()))
 }
 
-/// Where this clone can have a larch.
-fn own(root: &Path) -> [PathBuf; 2] {
-    [root.join(OWN), root.join(TEST_BUILD).join("debug/larch")]
+/// Where this clone can have a larch, each with the root of the files it was built from.
+fn own(clone: &Path, state: &Path) -> [(PathBuf, PathBuf); 2] {
+    let pushed = clone.join(TEST_BUILD).join("debug/larch");
+    [
+        (clone.to_owned(), clone.join(OWN)),
+        (trees::pushed(state, clone), pushed),
+    ]
 }
 
 fn same_rules(host: &impl Host, root: &Path, from: &Path, larch: &Path) -> bool {
@@ -490,6 +616,25 @@ mod tests {
         }
     }
 
+    fn larch_of(host: &Machine, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
+        larch(
+            &Parts::new(host, (root, root), root, &|| true, LIMIT),
+            state,
+        )
+    }
+
+    fn git(host: &Machine, root: &Path, arguments: &[&str]) {
+        let who = ["user.name=a", "user.email=a", "commit.gpgsign=false"];
+        let who = who.iter().flat_map(|one| ["-c", one]);
+        let all: Vec<&str> = who.chain(arguments.iter().copied()).collect();
+        Git::new(host, root).git(&all).expect("git");
+    }
+
+    fn commit(host: &Machine, root: &Path) {
+        git(host, root, &["add", "."]);
+        git(host, root, &["commit", "--quiet", "--message", "a"]);
+    }
+
     /// A step closed off from the logins needs a sandbox, and a full validation of a Mac
     /// runs this in one, in which macOS starts no other.
     fn in_a_sandbox(host: &Machine) -> bool {
@@ -511,7 +656,7 @@ mod tests {
             rules(from);
         }
         let chosen = || {
-            let (from, _, same) = larch(&host, &root, &state)?;
+            let (from, _, same) = larch_of(&host, &root, &state)?;
             Some((from == tree, same))
         };
         assert_eq!(chosen(), None);
@@ -560,14 +705,8 @@ mod tests {
             answer_within: CALL,
         };
         let home = tempfile::tempdir().expect("home");
-        let parts = Parts {
-            host: &host,
-            root: home.path(),
-            directory: home.path(),
-            wanted: &|| true,
-            stuck: AtomicBool::new(false),
-            took: Mutex::new(Vec::new()),
-        };
+        let at = (home.path(), home.path());
+        let parts = Parts::new(&host, at, home.path(), &|| true, LIMIT);
         // The second test fails since the program that it has started is stopped.
         let faults = |first: &str| {
             let script = format!(
@@ -598,20 +737,10 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
         rules(&root);
-        let git = Git::new(&host, &root);
-        let git = |arguments: &[&str]| git.git(arguments).expect("git");
+        let git = |arguments: &[&str]| git(&host, &root, arguments);
         git(&["init", "--quiet"]);
         file(&root.join(".gitignore"), "target");
-        git(&["add", "."]);
-        let who = [
-            "-c",
-            "user.name=a",
-            "-c",
-            "user.email=a",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        git(&[&who[..], &["commit", "--quiet", "--message", "a"]].concat());
+        commit(&host, &root);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         let own = root.join(OWN);
         file(&own, "a larch");
@@ -619,14 +748,14 @@ mod tests {
         let rule = root.join("crates/larch-lint/rule");
         file(&rule, "changed here");
         keep(&host, &root, &state, &own);
-        assert!(larch(&host, &home.path().join("none"), &state).is_none());
+        assert!(larch_of(&host, &home.path().join("none"), &state).is_none());
         file(&rule, "a rule");
         file(&own, "a larch");
         keep(&host, &root, &state, &own);
 
         fs::remove_file(&own).expect("gone");
         let kept = || {
-            let (from, kept, same) = larch(&host, &root, &state).expect("the kept one");
+            let (from, kept, same) = larch_of(&host, &root, &state).expect("the kept one");
             assert!(same && from == state.join(SHARED));
             fs::read_to_string(kept).expect("a larch")
         };
@@ -638,8 +767,7 @@ mod tests {
         // The next version has the same rules.
         file(&root.join(SHARES[7]), "the next version");
         file(&own, "the next larch");
-        git(&["add", "."]);
-        git(&[&who[..], &["commit", "--quiet", "--message", "b"]].concat());
+        commit(&host, &root);
         keep(&host, &root, &state, &own);
         assert_eq!(kept(), "a larch", "main hasn't that version");
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -674,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fault_fails_and_an_advice_does_not() {
+    fn a_fault_of_the_pushed_commit_fails() {
         let _alone = starts();
         let host = Machine {
             own_groups: true,
@@ -687,26 +815,71 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
         rules(&root);
+        git(&host, &root, &["init", "--quiet"]);
+        file(&root.join(".gitignore"), "target");
         file(
             &root.join("Makefile"),
-            "validate-linters:\n\t@test ! -e fault\n",
+            "validate-linters:\n\t@test ! -e slow || { touch begun; sleep 50; }\n\t@test ! -e fault\n",
         );
+        commit(&host, &root);
+        git(
+            &host,
+            &root,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        // A larch of main's files would be kept for all.
+        file(&root.join(SHARES[7]), "the next version");
+        commit(&host, &root);
         let checked = || check(&host, &root, &state, &|| true).is_ok();
         assert!(checked(), "without a larch the scan is left out");
 
         let rule = root.join("crates/larch-lint/rule");
-        file(&root.join("target/debug/larch"), "#!/bin/sh\nexit 1\n");
+        let larch = root.join(OWN);
+        file(&larch, "#!/bin/sh\nexit 1\n");
         assert!(!checked(), "its larch judges");
         let rule = fs::File::options().write(true).open(rule).expect("a rule");
         let later = SystemTime::now() + Duration::from_secs(60);
         rule.set_modified(later).expect("its time");
         assert!(checked(), "a larch of other rules advises");
         // It is replaced by one of the same rules while it runs.
-        let touch = "#!/bin/sh\ntouch -t 209901010000 target/debug/larch\nexit 1\n";
-        file(&root.join("target/debug/larch"), touch);
+        let touch = format!(
+            "#!/bin/sh\ntouch -t 209901010000 '{}'\nexit 1\n",
+            larch.display()
+        );
+        file(&larch, &touch);
         assert!(checked(), "it still only advises");
-        fs::remove_file(root.join("target/debug/larch")).expect("gone");
+        fs::remove_file(&larch).expect("gone");
+
         file(&root.join("fault"), "");
+        assert!(checked(), "what isn't committed isn't pushed");
+        commit(&host, &root);
+        fs::remove_file(root.join("fault")).expect("gone");
         assert!(!checked(), "a fault of the linters fails");
+
+        file(&root.join("slow"), "");
+        commit(&host, &root);
+        let began = Instant::now();
+        let runs = || state.join("push-checks.tsv");
+        let lines = || {
+            fs::read_to_string(runs())
+                .expect("the runs")
+                .lines()
+                .count()
+        };
+        let before = lines();
+        std::thread::scope(|scope| {
+            let older = scope.spawn(checked);
+            let begun = trees::pushed(&state, &root).join("begun");
+            while !begun.exists() && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            git(&host, &root, &["rm", "--quiet", "slow"]);
+            file(&root.join("fault"), "");
+            commit(&host, &root);
+            assert!(!checked(), "the later one judges");
+            assert!(older.join().expect("an end"), "the older one has no fault");
+        });
+        assert!(began.elapsed() < Duration::from_secs(40), "it didn't wait");
+        assert_eq!(lines(), before + 2);
     }
 }

@@ -13,6 +13,7 @@ use super::{
         self, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log, lost,
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
+    epic_resolution,
     epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
@@ -58,6 +59,7 @@ use larch_core::{
         left::{Left, Open},
         material::{PrChange, revisions},
         panel::Panel,
+        remedies::Choice,
         subject::{Commit, LIMIT, Place, Revision, Unit},
     },
 };
@@ -356,9 +358,17 @@ impl Known {
         let owed = unrecorded(&table, &landed).into_iter();
         let all = landed.landings.iter();
         let all = all.map(|it| (it.step.clone(), it.pr.clone())).chain(owed);
+        // The check of an operation reads its children. A note has none, and its own
+        // review can end with a repair that nobody read.
+        let state = epic_resolution::ledger(run)?.state()?;
+        let all_series = state.series.iter().flatten();
+        let notes = all_series.flat_map(|it| &it.operations);
+        let notes = notes.filter(|it| it.choice == Choice::Document);
+        let notes: BTreeSet<u16> = notes.map(|it| it.number).collect();
+        let is_read = |one: &Reference| one.cycle > LIMIT && !notes.contains(&one.round);
         let is_remedy = |step: &str| {
             let step = table.get(step);
-            step.is_some_and(|it| repaired_by(it).iter().any(|one| one.cycle > LIMIT))
+            step.is_some_and(|it| repaired_by(it).iter().any(is_read))
         };
         let late =
             all.filter(|(step, pr)| last.is_some() && !seen.contains(pr) && !is_remedy(step));

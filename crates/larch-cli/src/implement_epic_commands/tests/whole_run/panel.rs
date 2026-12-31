@@ -60,9 +60,14 @@ pub enum Mode {
     LoggedOut,
 }
 
+/// The whole answer of a program to the call whose staging directory is given, or
+/// `None` where the call goes by its script.
+type Answers = Box<dyn FnMut(&str, &Path) -> Option<String> + Send>;
+
 /// What the panel's programs are told and did.
 #[derive(Default)]
 struct Told {
+    answers: Option<Answers>,
     scripts: BTreeMap<String, VecDeque<Scripted>>,
     modes: BTreeMap<String, Mode>,
     /// How many texts `Call::Says` gave.
@@ -158,6 +163,11 @@ impl FakePanel {
                 .or_default()
                 .push_back(Scripted { name, does });
         }
+    }
+
+    /// Have `answers` answer each review call that no script is left for.
+    pub fn answer_by(&self, answers: impl FnMut(&str, &Path) -> Option<String> + Send + 'static) {
+        self.told().answers = Some(Box::new(answers));
     }
 
     /// The time limits that calls ran out of, in order.
@@ -331,6 +341,13 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     // Claude is two reviewers: a call of a Sonnet model is `sonnet`'s.
     let sonnet = after(arguments, "--model").is_some_and(|m| m.starts_with("claude-sonnet-"));
     let program = if sonnet { "sonnet" } else { program };
+    let stage = stage_of(called);
+    let scripted = told
+        .scripts
+        .get(program)
+        .is_some_and(|calls| !calls.is_empty());
+    let answers = told.answers.as_mut().filter(|_| !scripted);
+    let whole = answers.and_then(|answers| answers(program, Path::new(&stage)));
     let step = told
         .scripts
         .get_mut(program)
@@ -345,7 +362,6 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     } else {
         after(arguments, "--resume")
     };
-    let stage = stage_of(called);
     told.reads.push(format!(
         "{program} {} {} {stage}",
         resumed.unwrap_or("new"),
@@ -360,6 +376,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
             return Reply::exits(1, &format!("error: no such session: {session}"));
         }
         (Does::Answer(Some(body)), _) => body,
+        (Does::Answer(None) | Does::Lose, _) if whole.is_some() => String::new(),
         (Does::Answer(None) | Does::Lose, _) => in_form(&stage),
     };
     let id = resumed.map_or_else(
@@ -373,7 +390,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
         },
         str::to_owned,
     );
-    let answer = marked(&stage, body);
+    let answer = whole.unwrap_or_else(|| marked(&stage, body));
     if program == "codex" {
         // A thread's usage is its running total: one turn's more at each call.
         let turns = next(told, &id);

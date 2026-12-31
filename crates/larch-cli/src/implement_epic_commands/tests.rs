@@ -134,6 +134,7 @@ mod trip_outcomes;
 mod tripwire_v2;
 mod waitlist_v2;
 mod whole_child;
+mod whole_epic;
 mod whole_run;
 mod work_outside;
 

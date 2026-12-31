@@ -71,7 +71,7 @@ mod scenario_i;
 #[cfg(test)]
 mod scenario_j;
 #[cfg(test)]
-mod scenario_k;
+pub mod scenario_k;
 #[cfg(test)]
 mod served;
 #[cfg(test)]

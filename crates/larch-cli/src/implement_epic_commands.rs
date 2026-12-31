@@ -33,9 +33,18 @@ pub mod clone;
 mod cost_table;
 mod debugging;
 mod deciding;
+mod epic_snapshot;
 mod finding;
 mod fixing;
 mod gating;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+mod grand_findings;
 mod granting;
 pub mod handles;
 pub mod installation;
@@ -115,6 +124,7 @@ mod waitlist;
 pub mod watching;
 mod work;
 
+pub use epic_snapshot::{EpicMapArgs, EpicSnapshotArgs};
 pub use ledger::suffix as id_suffix;
 pub use merge_target::MergeTargetArgs;
 pub use resolving::ResolutionArgs;
@@ -341,6 +351,15 @@ pub enum ImplementEpicCommand {
     /// Protocol 3: read again from the forge what the epic landed, and print it
     /// (section 6, What landed).
     Landed(RunArgs),
+    /// Protocol 3: freeze what a cycle of the epic's review reads, or make the
+    /// frozen trees of a saved snapshot again (section 6, The epic's snapshot
+    /// and map).
+    #[command(name = "epic-snapshot")]
+    EpicSnapshot(EpicSnapshotArgs),
+    /// Protocol 3: check the map of a snapshot (section 6, The epic's snapshot
+    /// and map).
+    #[command(name = "epic-map")]
+    EpicMap(EpicMapArgs),
     /// Delete a merged step's clones and their build output.
     Clean(CleanArgs),
     /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).
@@ -2175,6 +2194,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Show(RunArgs { run, .. })
         | C::Next(RunArgs { run, .. })
         | C::Landed(RunArgs { run, .. })
+        | C::EpicSnapshot(EpicSnapshotArgs { run, .. })
+        | C::EpicMap(EpicMapArgs { run, .. })
         | C::Sync(RunArgs { run, .. })
         | C::WaitingCheck(RunArgs { run, .. })
         | C::WaitingShow(RunArgs { run, .. })
@@ -2275,6 +2296,7 @@ fn next_steps(run: &Run) -> Verb {
     red_main::before_steps(run, steps::next(run)?, &enter_for_epic)
 }
 
+#[allow(clippy::too_many_lines)] // One table, a line for each verb.
 fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
     use ImplementEpicCommand as C;
     match command {
@@ -2321,6 +2343,8 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
         C::Landed(args) => landed::landed(&args),
+        C::EpicSnapshot(args) => epic_snapshot::snapshot_verb(&args),
+        C::EpicMap(args) => epic_snapshot::map_verb(&args),
         C::Clean(args) => cleaning::clean(&args),
         C::PostMerge(args) => landing::post_merge_verb(&args),
         C::ReformatDo(args) => scripted::reformat_do(&args),

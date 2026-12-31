@@ -63,6 +63,19 @@ pub fn read_block(body: &str, name: &str) -> Option<String> {
     Some(lines[start + 1..stop].concat())
 }
 
+/// `body` as its authors wrote it: without the blocks that larch keeps in it.
+#[must_use]
+pub fn without_blocks(body: &str) -> String {
+    let mut text = body.to_owned();
+    for name in BODY_BLOCKS {
+        let lines = crate::text::split_lines_keep_ends(&text);
+        if let Some((start, stop)) = span(&lines, name) {
+            text = [lines[..start].concat(), lines[stop + 1..].concat()].concat();
+        }
+    }
+    text
+}
+
 /// Replace, insert, or (with `None`) remove one block.
 ///
 /// Every other byte of the body is kept.

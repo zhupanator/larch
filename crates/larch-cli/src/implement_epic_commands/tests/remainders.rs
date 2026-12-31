@@ -175,6 +175,26 @@ mod remainders_tests {
         }
     }
 
+    /// The epic's repository moved since: the file on the PR still names the old one.
+    #[test]
+    fn what_was_left_before_a_move_is_read() {
+        let child = Child::new(ForgeKind::GitHub);
+        child.publish(&child.left).expect("published");
+        let run = &child.world.run;
+        let epic = run.epic();
+        let (old, number) = epic.split_once('#').expect("an issue");
+        fs::write(run.path("epic"), format!("new/home#{number}\n")).expect("epic");
+        child.read().expect_err("no move is on record");
+        let shared = child.world.scratch().join("loop");
+        fs::create_dir_all(&shared).expect("folder");
+        let line = format!("/loops/old\t{old}\tnew/home\t7\tdone\n");
+        fs::write(shared.join("relocations.tsv"), line).expect("a move");
+        let another = child.world.scratch().join("another");
+        let of_loop = format!("loop\t{}\n", shared.display());
+        fs::write(another.join("run.tsv"), of_loop).expect("run");
+        assert_eq!(child.read(), Ok(Some(child.left.clone())));
+    }
+
     /// The step names a file only once its PR shows it.
     #[test]
     fn a_remainder_of_something_else_is_not_published() {

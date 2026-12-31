@@ -2359,6 +2359,10 @@ impl GitLabRunForge<'_> {
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
+        Ok(self.every_child(epic).await?.0)
+    }
+
+    async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
         let (group, iid) = epic_parts(epic)?;
         let children = GitLabEpicForge::new(self.client)
             .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
@@ -2368,7 +2372,8 @@ impl GitLabRunForge<'_> {
         for leaf in children.leaves {
             issues.push(self.read_issue(&leaf.reference.to_string()).await?);
         }
-        Ok(issues)
+        let nested = children.nested_epics.iter().map(ToString::to_string);
+        Ok((issues, nested.collect()))
     }
 
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {

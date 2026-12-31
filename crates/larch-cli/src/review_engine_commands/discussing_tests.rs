@@ -5,6 +5,7 @@ mod review_engine_discussing_tests {
         driving::Brought,
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
+        local_findings::Told,
     };
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
@@ -29,7 +30,11 @@ mod review_engine_discussing_tests {
         },
     };
     use larch_test_support::{FakeRunForge, RunFolder};
-    use std::{cell::RefCell, fs, path::Path};
+    use std::{
+        cell::RefCell,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const ASTRA: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
@@ -738,56 +743,84 @@ mod review_engine_discussing_tests {
         });
     }
 
-    /// The driver's choice is asked for once, frozen, and kept over a stop.
-    #[test]
-    fn the_driver_is_asked_for_a_repair_that_no_two_want() {
-        let folder = RunFolder::new();
-        let unit = Unit::Epic { cycle: 1 };
-        let mut inventory = inventory(1);
-        let place = Place {
-            unit: unit.clone(),
-            ..inventory.place.clone()
-        };
-        inventory.place = place.clone();
-        inventory.answered[0].place = place.clone();
-        inventory.claims[0].from[0].place = place.clone();
-        if let Sorting::Ended { calls, .. } = &mut inventory.sorting {
-            calls[0].place = place;
+    /// A round of an epic's discussion on disk.
+    struct Grand {
+        folder: RunFolder,
+        dir: PathBuf,
+        inventory: Inventory,
+        roles: [Party; 2],
+    }
+
+    impl Grand {
+        /// One kept claim on the trees `of`.
+        fn new(of: &[&str]) -> Self {
+            let folder = RunFolder::new();
+            let mut inventory = inventory(1);
+            let place = Place {
+                unit: Unit::Epic { cycle: 1 },
+                ..inventory.place.clone()
+            };
+            inventory.answered[0].place = place.clone();
+            inventory.claims[0].from[0].place = place.clone();
+            if let Sorting::Ended { calls, .. } = &mut inventory.sorting {
+                calls[0].place = place.clone();
+            }
+            let revision = inventory.revisions[0].clone();
+            let on = |of: &&str| Revision {
+                of: (*of).to_owned(),
+                ..revision.clone()
+            };
+            inventory.revisions = of.iter().map(on).collect();
+            let dir = Self::keeper(&folder, &place.unit).discussion(1);
+            fs::create_dir_all(&dir).expect("directory");
+            inventory.place = place;
+            Self {
+                folder,
+                dir,
+                inventory,
+                roles: [party("epic-generic"), party("epic-peer")],
+            }
         }
-        let keeper = Keeper {
-            root: folder.path(),
-            subject: "acme/widgets#7",
-            unit: &unit,
-        };
-        let dir = keeper.discussion(1);
-        fs::create_dir_all(&dir).expect("directory");
-        let roles = [party("epic-generic"), party("epic-peer")];
-        let open = || {
-            let claims = RecordRef::of(&inventory, &write(&inventory).expect("claims"));
-            let seats = roles.clone().map(|role| Seat {
+
+        fn keeper<'a>(folder: &'a RunFolder, unit: &'a Unit) -> Keeper<'a> {
+            Keeper {
+                root: folder.path(),
+                subject: "acme/widgets#7",
+                unit,
+            }
+        }
+
+        fn open(&self) -> Held<'_> {
+            let text = write(&self.inventory).expect("claims");
+            let claims = RecordRef::of(&self.inventory, &text);
+            let seats = self.roles.clone().map(|role| Seat {
                 role,
                 stand_in: None,
             });
             let discussion = Discussion::new(claims, party("driver"), seats.into());
-            Held::open(&dir, discussion.expect("discussion"), &inventory).expect("open")
-        };
-        let says = |request: &str, way: &str| {
-            let item = "## C1-R1-B001. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n";
-            answer(request, &format!("{item}repair: way {way}\n"))
-        };
-        for exchange in [1, 2] {
+            Held::open(&self.dir, discussion.expect("discussion"), &self.inventory).expect("open")
+        }
+
+        /// Everyone answers `exchange`, each wanting its own of the repairs `ways`.
+        fn exchange(&self, exchange: u8, ways: [&str; 3]) {
+            let says = |request: &str, way: &str| {
+                let item = "## C1-R1-B001. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n";
+                answer(request, &format!("{item}repair: way {way}\n"))
+            };
             let Ok(Step::Ask {
                 lead: Some(file), ..
-            }) = open().next()
+            }) = self.open().next()
             else {
                 panic!("the driver is asked");
             };
             let request = fs::read_to_string(file).expect("request");
-            (open().lead_answers(exchange, &says(&request, "a"))).expect("taken");
-            for role in &roles {
+            let taken = (self.open()).lead_answers(exchange, &says(&request, ways[0]));
+            taken.expect("taken");
+            let keeper = Self::keeper(&self.folder, &self.inventory.place.unit);
+            for (role, way) in self.roles.iter().zip(&ways[1..]) {
                 let conversation = keeper.conversation(role, &whole());
                 fs::create_dir_all(&conversation).expect("directory");
-                let ended = open().negotiate(
+                let ended = self.open().negotiate(
                     &Negotiator {
                         role,
                         conversation: &conversation,
@@ -801,32 +834,95 @@ mod review_engine_discussing_tests {
                     },
                     &mut |_, _, stage| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                        Ok(brought(says(&request, role.as_str())))
+                        Ok(brought(says(&request, way)))
                     },
                 );
                 assert_eq!(ended, Ok(Negotiated::Answered));
             }
         }
-        let Ok(Step::Choose(file)) = open().next() else {
+    }
+
+    /// The driver's choice is asked for once, frozen, and kept over a stop.
+    #[test]
+    fn the_driver_is_asked_for_a_repair_that_no_two_want() {
+        let grand = Grand::new(&["acme~widgets@main"]);
+        for exchange in [1, 2] {
+            grand.exchange(exchange, ["a", "b", "c"]);
+        }
+        let Ok(Step::Choose(file)) = grand.open().next() else {
             panic!("a choice is asked for");
         };
         let request = fs::read_to_string(&file).expect("request");
         let choice = answer(&request, "## C1-R1-B001. as 2\n");
         fs::write(&file, "changed").expect("changed");
-        assert!(open().next().is_err() && open().lead_chooses(&choice).is_err());
+        assert!(grand.open().next().is_err() && grand.open().lead_chooses(&choice).is_err());
         fs::write(&file, &request).expect("restored");
-        let chosen = open().lead_chooses(&choice).expect("chosen");
-        assert_eq!(open().lead_chooses(&choice).as_ref(), Ok(&chosen));
+        let chosen = grand.open().lead_chooses(&choice).expect("chosen");
+        assert_eq!(grand.open().lead_chooses(&choice).as_ref(), Ok(&chosen));
         let other = answer(&request, "## C1-R1-B001. as 1\n");
-        assert!(open().lead_chooses(&other).is_err(), "chosen once");
-        let Ok(Step::Settled(settled)) = open().next() else {
+        assert!(grand.open().lead_chooses(&other).is_err(), "chosen once");
+        let Ok(Step::Settled(settled)) = grand.open().next() else {
             panic!("settled");
         };
         assert!(settled.choices.is_some());
         // Another machine takes it back beside the positions.
-        fs::remove_file(dir.join("choices.json")).expect("lost");
-        fs::remove_file(dir.join("settlement.json")).expect("lost");
-        open().keep_choices(&chosen).expect("restored");
-        assert_eq!(open().next(), Ok(Step::Settled(settled)));
+        fs::remove_file(grand.dir.join("choices.json")).expect("lost");
+        fs::remove_file(grand.dir.join("settlement.json")).expect("lost");
+        grand.open().keep_choices(&chosen).expect("restored");
+        assert_eq!(grand.open().next(), Ok(Step::Settled(settled)));
+    }
+    /// Acceptance 6 of #9565 on this side: a settled round has its findings on
+    /// disk, and the driver words them where the epic landed in two projects.
+    #[test]
+    fn a_settled_epic_has_its_findings_for_each_project() {
+        let one = Grand::new(&["acme~widgets@main"]);
+        assert!(one.open().told().is_err(), "not settled");
+        one.exchange(1, ["a", "a", "a"]);
+        let Ok(Told::Findings(all)) = one.open().told() else {
+            panic!("one project needs no words");
+        };
+        assert_eq!((all.len(), all[0].findings.len()), (1, 1));
+        assert!(one.open().lead_words("").is_err(), "nothing was asked");
+
+        let two = Grand::new(&["acme~widgets@main", "acme~store@main"]);
+        two.exchange(1, ["a", "a", "a"]);
+        let Ok(Told::Word(file)) = two.open().told() else {
+            panic!("the driver words them");
+        };
+        assert_eq!(two.open().told(), Ok(Told::Word(file.clone())));
+        let request = fs::read_to_string(&file).expect("request");
+        let of = |project: &str, failure: &str| {
+            let tree = project.replace('/', "~");
+            format!(
+                "## C1-R1-B001 in {project}\ntitle: It is lost\nfailure: {failure}\nrequired: it is kept\nproof: cut it\nevidence: code {tree}@main/src/a.rs:3: it drops it\nrepair: keep it\n"
+            )
+        };
+        let both = of("acme/widgets", "it forgets") + &of("acme/store", "it is late");
+        let words = answer(&request, &both);
+        fs::write(&file, "changed").expect("changed");
+        assert!(two.open().lead_words(&words).is_err());
+        fs::write(&file, &request).expect("restored");
+        let crossed = both.replace("it is late", "acme/widgets is late");
+        assert!((two.open().lead_words(&answer(&request, &crossed))).is_err());
+        let locals = two.open().lead_words(&words).expect("worded");
+        assert_eq!(two.open().lead_words(&words), Ok(locals));
+        let other = answer(&request, &of("acme/store", "it is late"));
+        assert!(two.open().lead_words(&other).is_err(), "worded once");
+        let told = two.open().told().expect("findings");
+        assert_eq!(two.open().told().as_ref(), Ok(&told), "the same again");
+        let Told::Findings(all) = told else {
+            panic!("worded");
+        };
+        assert_eq!(all.len(), 2);
+        let kept = two.dir.join("findings-acme~store.json");
+        let text = fs::read_to_string(&kept).expect("on disk");
+        assert!(text.contains("it is late") && !text.contains("it forgets"));
+        fs::write(&kept, text.replace("it is late", "it is slow")).expect("changed");
+        assert!(
+            two.open()
+                .told()
+                .expect_err("changed")
+                .contains("aren't what")
+        );
     }
 }

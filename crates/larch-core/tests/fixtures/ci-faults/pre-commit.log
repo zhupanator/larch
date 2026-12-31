@@ -1,0 +1,22 @@
+2026-12-30T22:40:34.9499198Z ##[group]Run set -euo pipefail
+2026-12-30T22:40:34.9499594Z [36;1mset -euo pipefail[0m
+2026-12-30T22:40:34.9499858Z [36;1mlog="$(mktemp)"[0m
+2026-12-30T22:40:34.9569142Z ##[endgroup]
+2026-12-30T22:40:34.9692971Z pre-commit run --all-files
+2026-12-30T22:40:35.5860965Z shellcheck (parallel, pinned binary)....................................Skipped
+2026-12-30T22:40:39.9530091Z markdownlint.............................................................Failed
+2026-12-30T22:40:39.9531377Z - hook id: markdownlint
+2026-12-30T22:40:39.9531859Z - exit code: 1
+2026-12-30T22:40:39.9532086Z
+2026-12-30T22:40:39.9533186Z docs/implement-epic.md:590:682 error MD051/link-fragments Link fragments should be valid [Context: "[Moving a protocol-1 epic to protocol 2](#moving-a-protocol-1-epic-to-protocol-2)"]
+2026-12-30T22:40:39.9535150Z docs/implement-epic.md:2754:268 error MD038/no-space-in-code Spaces inside code span elements [Context: "...s <file> shows, and lost its `"]
+2026-12-30T22:40:39.9536119Z
+2026-12-30T22:40:40.8869859Z Validate JSON files......................................................Passed
+2026-12-30T22:40:40.8889488Z Rust format check.......................................................Skipped
+2026-12-30T22:40:40.8909110Z changed-path Rust Clippy lint...........................................Skipped
+2026-12-30T22:40:40.8909798Z - hook id: cargo-clippy
+2026-12-30T22:40:42.3616436Z Lint GitHub Actions workflow files.......................................Passed
+2026-12-30T22:40:42.3620290Z bash syntax check (-n)..................................................Skipped
+2026-12-30T22:40:42.3802428Z make: *** [Makefile:185: lint-only] Error 1
+2026-12-30T22:40:42.3841065Z ##[error]Process completed with exit code 2.
+2026-12-30T22:40:42.6226384Z Cleaning up orphan processes

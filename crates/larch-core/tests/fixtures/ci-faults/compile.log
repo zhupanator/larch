@@ -1,0 +1,126 @@
+2026-12-30T08:42:02.9307227Z ##[start-action display=Check the formatting and run Clippy;id=__self_4.__run]
+2026-12-30T08:42:02.9327719Z ##[group]Run set -euo pipefail
+2026-12-30T08:42:02.9328133Z [36;1mset -euo pipefail[0m
+2026-12-30T08:42:02.9328491Z [36;1munset CARGO_PROFILE_TEST_OPT_LEVEL[0m
+2026-12-30T08:42:02.9401280Z ##[endgroup]
+2026-12-30T08:42:13.3482970Z warning: failed to connect to jobserver from environment variable `MAKEFLAGS="k -j2 -Otarget --jobserver-auth=3,4"`: cannot open file descriptor 3 from the jobserver environment variable value: Bad file descriptor (os error 9)
+2026-12-30T08:42:13.3490599Z cargo fmt --all -- --check
+2026-12-30T08:43:39.0561564Z warning: failed to connect to jobserver from environment variable `MAKEFLAGS="k -j2 -Otarget --jobserver-auth=3,4"`: cannot open file descriptor 3 from the jobserver environment variable value: Bad file descriptor (os error 9)
+2026-12-30T08:43:39.0562675Z cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+2026-12-30T08:43:39.0687147Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:43:39.0687468Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:932:5
+2026-12-30T08:43:39.0687727Z     |
+2026-12-30T08:43:39.0687945Z 932 |     executable(&driver, "#!/bin/bash\nprintf '%s\\n' \"$@\"\n");
+2026-12-30T08:43:39.0688226Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:43:39.0688438Z     |
+2026-12-30T08:43:39.0688732Z note: these functions exist but are inaccessible
+2026-12-30T08:43:39.0689004Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:43:39.0689237Z     |
+2026-12-30T08:43:39.0689410Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0694793Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:43:39.0695115Z     |
+2026-12-30T08:43:39.0695354Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:43:39.0695617Z     |
+2026-12-30T08:43:39.0695802Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0696161Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:43:39.0696406Z
+2026-12-30T08:43:39.0696545Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:43:39.0696860Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:934:5
+2026-12-30T08:43:39.0697114Z     |
+2026-12-30T08:43:39.0697363Z 934 |     executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+2026-12-30T08:43:39.0697673Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:43:39.0697881Z     |
+2026-12-30T08:43:39.0698074Z note: these functions exist but are inaccessible
+2026-12-30T08:43:39.0698339Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:43:39.0698572Z     |
+2026-12-30T08:43:39.0698743Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0699056Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:43:39.0699345Z     |
+2026-12-30T08:43:39.0699561Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:43:39.0699815Z     |
+2026-12-30T08:43:39.0699979Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0700496Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:43:39.0700736Z
+2026-12-30T08:43:39.0700881Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:43:39.0701191Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:942:5
+2026-12-30T08:43:39.0701440Z     |
+2026-12-30T08:43:39.0701633Z 942 |     executable(&root.path().join("clippy"), clippy);
+2026-12-30T08:43:39.0701888Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:43:39.0702091Z     |
+2026-12-30T08:43:39.0702270Z note: these functions exist but are inaccessible
+2026-12-30T08:43:39.0702536Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:43:39.0702763Z     |
+2026-12-30T08:43:39.0702932Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0703239Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:43:39.0703518Z     |
+2026-12-30T08:43:39.0703726Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:43:39.0703978Z     |
+2026-12-30T08:43:39.0704141Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:43:39.0704470Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:43:39.0704881Z
+2026-12-30T08:43:39.0705037Z For more information about this error, try `rustc --explain E0425`.
+2026-12-30T08:43:39.0705410Z error: could not compile `larch-cli` (test "integration") due to 3 previous errors
+2026-12-30T08:43:39.0705764Z warning: build failed, waiting for other jobs to finish...
+2026-12-30T08:43:39.0706038Z make: *** [Makefile:122: rust-clippy] Error 101
+2026-12-30T08:43:39.0721506Z ##[warning]a check failed; checking again without the compile state of main and the parallel front end
+2026-12-30T08:43:39.2439400Z      Removed 417 files, 88.9MiB total
+2026-12-30T08:43:48.3235750Z cargo fmt --all -- --check
+2026-12-30T08:45:28.6650453Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:45:28.6650934Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:932:5
+2026-12-30T08:45:28.6651285Z     |
+2026-12-30T08:45:28.6651615Z 932 |     executable(&driver, "#!/bin/bash\nprintf '%s\\n' \"$@\"\n");
+2026-12-30T08:45:28.6652034Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:45:28.6652349Z     |
+2026-12-30T08:45:28.6652539Z note: these functions exist but are inaccessible
+2026-12-30T08:45:28.6652944Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:45:28.6653265Z     |
+2026-12-30T08:45:28.6653521Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6653902Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:45:28.6654236Z     |
+2026-12-30T08:45:28.6654562Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:45:28.6654889Z     |
+2026-12-30T08:45:28.6655128Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6655593Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:45:28.6655933Z
+2026-12-30T08:45:28.6656107Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:45:28.6656512Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:934:5
+2026-12-30T08:45:28.6656844Z     |
+2026-12-30T08:45:28.6657215Z cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+2026-12-30T08:45:28.6657798Z 934 |     executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+2026-12-30T08:45:28.6658565Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:45:28.6658839Z     |
+2026-12-30T08:45:28.6659107Z note: these functions exist but are inaccessible
+2026-12-30T08:45:28.6659512Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:45:28.6659848Z     |
+2026-12-30T08:45:28.6660094Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6660803Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:45:28.6661202Z     |
+2026-12-30T08:45:28.6661492Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:45:28.6661846Z     |
+2026-12-30T08:45:28.6662080Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6662529Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:45:28.6663150Z
+2026-12-30T08:45:28.6663338Z error[E0425]: cannot find function `executable` in this scope
+2026-12-30T08:45:28.6663787Z    --> crates/larch-cli/tests/ci_workflow_contract.rs:942:5
+2026-12-30T08:45:28.6664152Z     |
+2026-12-30T08:45:28.6664440Z 942 |     executable(&root.path().join("clippy"), clippy);
+2026-12-30T08:45:28.6664814Z     |     ^^^^^^^^^^ not found in this scope
+2026-12-30T08:45:28.6665111Z     |
+2026-12-30T08:45:28.6665386Z note: these functions exist but are inaccessible
+2026-12-30T08:45:28.6665793Z    --> crates/larch-cli/tests/account_launchers.rs:91:1
+2026-12-30T08:45:28.6666152Z     |
+2026-12-30T08:45:28.6666406Z  91 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6666883Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::account_launchers::executable`: not accessible
+2026-12-30T08:45:28.6667306Z     |
+2026-12-30T08:45:28.6667623Z    ::: crates/larch-cli/tests/implement_epic_installation.rs:69:1
+2026-12-30T08:45:28.6668001Z     |
+2026-12-30T08:45:28.6668280Z  69 | fn executable(path: &Path, script: &str) {
+2026-12-30T08:45:28.6668788Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `crate::implement_epic_installation::executable`: not accessible
+2026-12-30T08:45:28.6669175Z
+2026-12-30T08:45:28.6669323Z For more information about this error, try `rustc --explain E0425`.
+2026-12-30T08:45:28.6669703Z error: could not compile `larch-cli` (test "integration") due to 3 previous errors
+2026-12-30T08:45:28.6670061Z warning: build failed, waiting for other jobs to finish...
+2026-12-30T08:45:28.6670556Z make: *** [Makefile:122: rust-clippy] Error 101
+2026-12-30T08:45:28.6673533Z ##[error]Process completed with exit code 2.
+2026-12-30T08:45:28.6679967Z ##[end-action id=__self_4.__run;outcome=failure;conclusion=failure;duration_ms=205737]
+2026-12-30T08:45:28.8688679Z Cleaning up orphan processes

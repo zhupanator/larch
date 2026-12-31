@@ -283,13 +283,13 @@ pub fn quick_test(root: &Path, argv: &[&str]) -> Option<Step> {
 
 /// How much compiler state of the build of the tests is kept, in MiB, before a build
 /// adds its own. One build of larch has 4,800.
-const COMPILER_STATE_MIB: u64 = 10_000;
+pub const COMPILER_STATE_MIB: u64 = 10_000;
 
-/// Removes compiler state beyond `mebibytes`. What was written last is kept. The
+/// Removes compiler state of the folder `build` beyond `mebibytes`. What was written last is kept. The
 /// compiler replaces the state of a crate when it compiles it again, but a new
 /// version of larch or of a dependency gives crates new names, and the old ones
 /// stay. Trouble says nothing about the code, so it ends with 126.
-fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
+pub fn old_compiler_state(root: &Path, build: &str, mebibytes: u64) -> Step {
     let script = "state=\"./$2/debug/incremental\"
          mkdir -p \"$state\" && cd \"$state\" && crates=\"$(ls -t)\" || exit 126
          printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
@@ -302,7 +302,7 @@ fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
     Step::new(
         "old-compiler-state",
         root,
-        &["sh", "-ec", script, "state", &kibibytes, BUILD],
+        &["sh", "-ec", script, "state", &kibibytes, build],
     )
 }
 
@@ -335,6 +335,9 @@ const FIRST_STARTS: &str = r#"set -f; IFS='
         done
     done"#;
 
+/// The larch that a validation keeps, below the root of its files.
+pub const KEPT: &str = "target/validate/built/larch";
+
 /// Everything that uses the one build of the tests, with that build.
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
@@ -344,7 +347,7 @@ const FIRST_STARTS: &str = r#"set -f; IFS='
 /// replaces it by a new file, since macOS ends a program whose file was written over.
 fn built(places: &Places) -> Vec<Step> {
     let root = places.root;
-    let larch = root.join("target/validate/built/larch");
+    let larch = root.join(KEPT);
     let larch = larch.display().to_string();
     // Cargo names the programs of this build in `$2`, for the first starts,
     // which look for the same end.
@@ -380,7 +383,7 @@ fn built(places: &Places) -> Vec<Step> {
         // Thousands of folders of ended test runs can take over a minute to
         // delete. It starts beside the build, and no test waits for it.
         Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
-        old_compiler_state(root, COMPILER_STATE_MIB),
+        old_compiler_state(root, BUILD, COMPILER_STATE_MIB),
         from_build("build", root, &compile)
             .after(&SCANS)
             .after(&FETCHES[..1])
@@ -538,7 +541,7 @@ mod tests {
             let step = steps.find(|step| step.name == name).expect("a step");
             assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(0));
         };
-        let kept = root.join("target/validate/built/larch");
+        let kept = root.join(KEPT);
         // What the tests start: its text, and whether it is the kept file.
         let started = || {
             let file = |path: &Path| fs::metadata(path).expect("a larch").ino();
@@ -706,7 +709,7 @@ mod tests {
         let other = home.path().join("other");
         let keep = |mebibytes| {
             let other = pair("CDPATH", other.display().to_string());
-            ended(&old_compiler_state(home.path(), mebibytes).with_env(&[other]))
+            ended(&old_compiler_state(home.path(), BUILD, mebibytes).with_env(&[other]))
         };
         let below = "target/all-features/debug/incremental";
         let state = home.path().join(below);

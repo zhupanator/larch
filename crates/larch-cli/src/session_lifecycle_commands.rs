@@ -203,15 +203,11 @@ fn invoking_command_name() -> String {
     let Ok(runtime) = LarchRuntime::current_thread() else {
         return UNKNOWN.to_owned();
     };
-    let Ok(working_directory) = env::current_dir() else {
-        return UNKNOWN.to_owned();
-    };
     let runner = programs();
     runtime
         .block_on(probe_process_command_name(
             &runner,
             parent_process_id(),
-            &working_directory,
             &Cancellation::new(),
         ))
         .unwrap_or_else(|| UNKNOWN.to_owned())

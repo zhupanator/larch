@@ -241,6 +241,32 @@ fn wait_for_look(mark: &Path, entry: &RegistryEntry) {
     }
 }
 
+/// The worktree that the job was started in is removed while it runs (#9944). Its
+/// daemon still tells its worker by `ps`, ends it at its budget and proves the end.
+#[test]
+fn a_job_whose_worktree_is_gone_is_still_ended_at_its_budget() {
+    let sandbox = Sandbox::new();
+    let step = "worktree-gone";
+    let tmpdir = sandbox.session(step);
+    let barriers = sandbox.session("barriers");
+    let worktree = sandbox.session("worktree");
+    arm(&barriers, "before-worker-reap");
+    let mut start = start_script(&sandbox, step, &tmpdir, "1", own_pid(), "sleep 600");
+    start
+        .current_dir(&worktree)
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
+    assert_started(start);
+    let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
+    let _end = EndOf(entry.clone());
+    wait_for_look(&barriers.join("before-worker-reap.reached"), &entry);
+    fs::remove_dir_all(&worktree).expect("the worktree's end");
+    release(&barriers, "before-worker-reap");
+    let ended = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(ended.contains("BGJOB_RC=timeout\n"), "{ended:?}");
+    assert_group_gone(entry.child.pgid, "a job past its budget");
+}
+
 /// The disk of the registry takes no write for a while. The job goes on under its
 /// daemon, which says so once, renews its row when it can again, and still ends
 /// the job at its budget.

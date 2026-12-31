@@ -1,7 +1,7 @@
 //! Tokio-backed execution for the closed external-process port.
 
 #[cfg(unix)]
-use crate::process_identity::OwnedProcessTree;
+use crate::process_identity::{OwnedProcessTree, process_utility_request};
 use crate::runtime::{Cancellation, ChildProcess, ChildWait, shutdown_child};
 use crate::{
     SecureTempDir, TemporaryRoot,
@@ -687,18 +687,11 @@ pub enum OpenFileHolderStatus {
 pub async fn probe_process_command_name<R: ExternalProcessRunner>(
     runner: &R,
     process_id: u32,
-    working_directory: &Path,
     cancellation: &dyn ProcessCancellation,
 ) -> Option<String> {
-    let request = ProcessRequest::new(
-        ExternalProgram::HostUtility(HostUtilityProgram::Ps),
-        [
-            OsString::from("-o"),
-            OsString::from("comm="),
-            OsString::from("-p"),
-            OsString::from(process_id.to_string()),
-        ],
-        working_directory.to_path_buf(),
+    let request = process_utility_request(
+        HostUtilityProgram::Ps,
+        ["-o", "comm=", "-p", &process_id.to_string()],
         Duration::from_secs(3),
         Duration::from_secs(1),
         NonZeroUsize::new(16 * 1024).unwrap_or(NonZeroUsize::MIN),

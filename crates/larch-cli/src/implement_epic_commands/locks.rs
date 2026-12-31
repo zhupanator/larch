@@ -448,7 +448,8 @@ impl SystemProcesses {
 
     fn ask(&self, pid: u32) -> Option<(String, String)> {
         let pid = i32::try_from(pid).ok()?;
-        let IdentityProbeOutput::Stdout(stdout) = self.host.probe_ps_identity(pid) else {
+        let IdentityProbeOutput::Stdout(stdout) = self.host.probe_ps_identity_in_system_zone(pid)
+        else {
             return None;
         };
         let identity = parse_ps_identity(pid, 0, &stdout, "")?;

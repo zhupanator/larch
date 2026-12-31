@@ -149,14 +149,19 @@ fn pointer_sessions_root() -> PathBuf {
 }
 
 fn temporary_roots() -> Vec<PathBuf> {
-    if let Some(root) = env::var_os("LARCH_TEST_TMP_ROOT").filter(|value| !value.is_empty()) {
+    temporary_roots_of(env::var_os("LARCH_TEST_TMP_ROOT"), env::var_os("TMPDIR"))
+}
+
+/// The temporary directory and `/tmp`, or a test's root alone.
+fn temporary_roots_of(test_root: Option<OsString>, tmpdir: Option<OsString>) -> Vec<PathBuf> {
+    if let Some(root) = test_root.filter(|value| !value.is_empty()) {
         return canonical_directory(&PathBuf::from(root))
             .into_iter()
             .collect();
     }
     let mut roots = BTreeSet::new();
     for raw in [
-        env::var_os("TMPDIR").filter(|value| !value.is_empty()),
+        tmpdir.filter(|value| !value.is_empty()),
         Some(OsString::from(TMP_FALLBACK)),
     ]
     .into_iter()
@@ -657,12 +662,32 @@ mod tests {
     use super::{
         ActiveSessions, active_session_directories, matches_temporary_pattern, read_env_key,
         reap_design_links, reap_implement_pointers, sweep_cache_root, sweep_temporary_root,
-        wildcard_match,
+        temporary_roots_of, wildcard_match,
     };
     use std::{
         fs,
         time::{Duration, SystemTime},
     };
+
+    /// What the tests that run a cleanup rely on: it reaches the real `/tmp` only
+    /// without a root of theirs (#9944). Nothing is swept here.
+    #[test]
+    fn a_tests_root_replaces_every_temporary_root() {
+        let directory = tempfile::tempdir().expect("roots");
+        let path = fs::canonicalize(directory.path()).expect("roots");
+        let (test, tmpdir) = (path.join("test"), path.join("tmp"));
+        for path in [&test, &tmpdir] {
+            fs::create_dir(path).expect("root");
+        }
+        let given = |path: &std::path::Path| Some(path.as_os_str().to_owned());
+        assert_eq!(
+            temporary_roots_of(given(&test), given(&tmpdir)),
+            [test.as_path()]
+        );
+        // One that isn't there stands for no other.
+        assert!(temporary_roots_of(given(&path.join("none")), given(&tmpdir)).is_empty());
+        assert!(temporary_roots_of(None, given(&tmpdir)).contains(&tmpdir));
+    }
 
     fn age(path: &std::path::Path) {
         let old = SystemTime::now()

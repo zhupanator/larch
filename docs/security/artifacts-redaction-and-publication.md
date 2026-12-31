@@ -240,7 +240,8 @@ private directory, even if it arrived while the envelope writer was active. A
 signal after transfer does not retract a session whose complete envelope the
 caller can already own. Setup then writes the confined keepalive, persists the
 directory, and removes the marker. The marker binds `OWNER_PID` to the
-normalized process start time. Recovery retains an unverifiable or matching
+normalized process start time and its kernel birth identity, which alone tells
+whether a live PID is still the owner. Recovery retains an unverifiable or matching
 live owner, reclaims a missing or mismatched upgraded owner, and treats a
 legacy PID-only marker as stale only when a newer process start proves PID
 reuse. An uncatchable termination before transfer leaves that confined marker

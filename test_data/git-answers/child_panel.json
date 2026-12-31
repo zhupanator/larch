@@ -8,6 +8,19 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "37129655bde424b8eb53fbde68f736b49b6f8b2b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tsrc/more.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e"
       ],
       "code": 0,
@@ -83,6 +96,16 @@
         "diff",
         "--no-ext-diff",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "37129655bde424b8eb53fbde68f736b49b6f8b2b"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/more.rs b/src/more.rs\nnew file mode 100644\nindex 0000000..c13468e\n--- /dev/null\n+++ b/src/more.rs\n@@ -0,0 +1 @@\n+fn more() {}\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
       ],
       "code": 0,
@@ -152,6 +175,19 @@
       "files": {
         "AGENTS.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
         "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
+      }
+    },
+    "37129655bde424b8eb53fbde68f736b49b6f8b2b": {
+      "parents": [
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "One more\n",
+      "files": {
+        "AGENTS.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78",
+        "src/more.rs": "100644 c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa"
       }
     },
     "48f2b4197b58b241d9e9a4ace2ba3fe593add02f": {

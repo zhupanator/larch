@@ -267,18 +267,23 @@ pub(super) async fn unconfirmed(
         Ok(agreed) => agreed,
         Err(why) => return Ok(Err(why)),
     };
+    // Where the PRs are now: a push since the review is to be accounted for.
     let left = agreed.left.revisions.iter();
-    let (prs, heads): (Vec<_>, Vec<_>) =
-        left.map(|it| (it.of.clone(), it.head.to_string())).unzip();
-    let now = Now::read(forge, &prs, &heads).await?;
+    let prs: Vec<String> = left.map(|it| it.of.clone()).collect();
+    let now = Now::read(forge, &prs, &vec!["-".to_owned(); prs.len()]).await?;
     let repaired = match accounted(forge, &dir, &agreed, &now).await? {
         Ok((_, repaired)) => repaired,
         Err(why) => return Ok(Err(why)),
     };
-    Ok(demands_of(run, step, &agreed, &repaired).map(|demands| {
-        let open = |it: &Demands| confirming::confirmed(&dir, agreed.place(), it).is_err();
-        demands.filter(open)
-    }))
+    let demands = match demands_of(run, step, &agreed, &repaired) {
+        Ok(Some(demands)) => demands,
+        none => return Ok(none),
+    };
+    if let Some(why) = not_green(forge, &now, &demands.left, When::Agreed).await? {
+        return Ok(Err(why));
+    }
+    let open = confirming::confirmed(&dir, agreed.place(), &demands).is_err();
+    Ok(Ok(open.then_some(demands)))
 }
 
 /// When the CI checks are asked for that judge what was left to them.
@@ -352,10 +357,13 @@ async fn not_green(
         if matches!(when, When::Merges(pr) if pr != of) && change.is_some_and(is_open) {
             continue;
         }
+        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
         let gate = forge.gating_ci(of, head).await;
         let checks = match gate.map_err(|failure| failure.to_string())? {
             Gate::Ours { checks, .. } => checks,
             Gate::Absent(_) => Vec::new(),
+            // As one that runs: the review can end soon after a push.
+            Gate::NotYet if may_run => continue,
             Gate::NotYet | Gate::NoHead => return Err(format!("{of} shows no CI of {head} yet")),
         };
         // One that is required and that nobody gave yet isn't there.
@@ -380,7 +388,6 @@ async fn not_green(
             )));
         }
         let is_green = !named.is_empty() && named.iter().all(ended);
-        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
         if !is_green && !may_run {
             return Err(format!("the CI check `{by}` has yet to end at {head}"));
         }
@@ -924,19 +931,14 @@ pub(super) struct Fault {
     pub url: String,
 }
 
-/// What larch saw fail at one of `heads`, each once by its newest record: the jobs of
-/// a red CI that has ended, and the demanded checks. An infrastructure failure is
-/// none, and neither is a check that passed there since.
+/// What larch saw fail at one of `heads`, each of its records: the jobs of a red CI
+/// that has ended, and the demanded checks by their newest run. An infrastructure
+/// failure is none, and neither is a check that passed there since.
 ///
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String> {
     let mut found: Vec<Fault> = Vec::new();
-    let mut add = |one: Fault| {
-        if found.iter().all(|it| it.name != one.name) {
-            found.push(one);
-        }
-    };
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
@@ -946,7 +948,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             continue;
         }
         for job in round.jobs {
-            add(Fault {
+            found.push(Fault {
                 name: job.name,
                 head: round.head.clone(),
                 told: format!(
@@ -963,7 +965,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             .iter()
             .filter(|_| heads.contains(&red.head.as_str()))
         {
-            add(Fault {
+            found.push(Fault {
                 name: name.clone(),
                 head: red.head.clone(),
                 told: format!("a landing met it, and `findings-{number}.md` tells of it"),
@@ -992,10 +994,16 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             record.verdict,
             CheckVerdict::Failed | CheckVerdict::Contradictory
         ) {
-            add(Fault {
+            let directory = match subject.directory.as_str() {
+                "" => "at the top".to_owned(),
+                below => format!("in `{below}`"),
+            };
+            found.push(Fault {
                 name: record.start.command.join(" "),
                 head: record.start.head.clone(),
-                told: "it is a check that the repository demands, and its record is in the step's `checks`".to_owned(),
+                told: format!(
+                    "it is a check that the repository demands, run {directory}, and its record is in the step's `checks`"
+                ),
                 url: String::new(),
             });
         }

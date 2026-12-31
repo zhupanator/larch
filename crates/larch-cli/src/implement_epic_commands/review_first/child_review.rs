@@ -630,12 +630,22 @@ fn is_description(name: &str) -> bool {
     name.starts_with("pr-")
 }
 
-/// Whether the sentences of the file `name` say what is required.
+/// Whether a sentence of the file `name` can show that a claim is false (contract 7).
 fn is_requirement(name: &str) -> bool {
-    ["issue", "epic.md", "rules/"]
-        .iter()
-        .any(|it| name.starts_with(it))
+    matches!(name, "issue.md" | "epic.md")
 }
 
 /// What a judge is told of the texts beside its brief.
 const SCOPE: &str = "The change carries out the issue in `issue.md`, by the rules below `rules/`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, and what the repairs changed.";
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::is_requirement;
+
+    #[test]
+    fn a_quote_counts_from_the_issue_and_the_epic_alone() {
+        assert!(["issue.md", "epic.md"].into_iter().all(is_requirement));
+        let others = ["issue-1.md", "issues", "rules/AGENTS.md", "pr-1.md"];
+        assert!(!others.into_iter().any(is_requirement));
+    }
+}

@@ -77,6 +77,8 @@ pub mod child_panel_tests {
         pub run: Run,
         pub machine: Arc<Machine>,
         pub own: PathBuf,
+        /// The clones of the step's other changes.
+        pub others: Vec<PathBuf>,
         /// The words of each job that was started.
         pub jobs: RefCell<Vec<Vec<String>>>,
     }
@@ -164,6 +166,7 @@ pub mod child_panel_tests {
                 run,
                 machine,
                 own,
+                others: Vec::new(),
                 jobs,
             }
         }
@@ -192,7 +195,7 @@ pub mod child_panel_tests {
                 add: Vec::new(),
                 context_file: None,
                 spent: Vec::new(),
-                clone: vec![self.own.clone()],
+                clone: [std::slice::from_ref(&self.own), &self.others].concat(),
                 pr_text: vec![self.own.with_file_name("pr.md")],
                 target: Vec::new(),
                 request: None,
@@ -281,7 +284,7 @@ pub mod child_panel_tests {
                 .forge
                 .add_change(&pr, "keep", &self.head());
             self.reword(&pr, text);
-            self.stands(&pr);
+            self.stands(&self.own, &pr);
             pr
         }
 
@@ -295,11 +298,11 @@ pub mod child_panel_tests {
             drop(state);
         }
 
-        /// The forge has the PR at the head of the owner's clone, which left `main`
-        /// where that clone has it.
-        fn stands(&self, pr: &str) {
-            let base = git(&self.own, &["rev-parse", "origin/main"]);
-            let head = self.head();
+        /// The forge has the PR at the head of its clone `own`, which left `main` where
+        /// that clone has it.
+        pub fn stands(&self, own: &Path, pr: &str) {
+            let base = git(own, &["rev-parse", "origin/main"]);
+            let head = git(own, &["rev-parse", "HEAD"]);
             let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(pr).expect("pr");
             change.head.clone_from(&head);
@@ -332,7 +335,7 @@ pub mod child_panel_tests {
             write(&self.own, "src/auth.rs", text);
             commit(&self.own, "Repair it");
             self.served();
-            self.stands(pr);
+            self.stands(&self.own, pr);
             self.head()
         }
     }

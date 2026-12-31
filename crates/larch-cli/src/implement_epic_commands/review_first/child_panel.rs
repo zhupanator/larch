@@ -104,13 +104,7 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     if args.in_job {
         return round.conduct();
     }
-    let known = Inputs::of(&round.dir, &round.place)?;
-    let mut lines = Vec::new();
-    if let (Some(id), Some(answer)) = (&args.request, &args.answer) {
-        let inputs = known.as_ref().ok_or("the review has asked nothing yet")?;
-        round.accept(args, inputs, (id, answer))?;
-        lines.push(format!("accepted {id}"));
-    }
+    let (known, mut lines) = round.taken(args, effects)?;
     let waits = under_way(run, &args.step, &round.dir, effects)?;
     if !waits.is_empty() {
         lines.extend(round.held_up(waits)?);
@@ -239,6 +233,39 @@ impl<'a> Round<'a> {
         lines
     }
 
+    /// Take over what an earlier run has of the review, unless it is here.
+    fn adopted(&self, effects: &Effects<'_>) -> Result<(), String> {
+        if let Some((from, to)) = adopt(self.run, self.step, &self.place, effects)? {
+            removed(&to)?;
+            let runtime = larch_adapters::runtime::LarchRuntime::current_thread();
+            let runtime = runtime.map_err(|error| error.to_string())?;
+            runtime.block_on(cloned(&from, &to, self.step))?;
+        }
+        Ok(())
+    }
+
+    /// Take the answer that `args` has, and give the inputs that the round has before
+    /// this call fixes any.
+    fn taken(
+        &self,
+        args: &ReviewFirstArgs,
+        effects: &Effects<'_>,
+    ) -> Result<(Option<Inputs>, Vec<String>), String> {
+        let mut known = Inputs::of(&self.dir, &self.place)?;
+        let (Some(id), Some(answer)) = (&args.request, &args.answer) else {
+            return Ok((known, Vec::new()));
+        };
+        if known.as_ref().is_none_or(|it| !it.commits.is_dir()) {
+            // It may be the first call of a run, to what the one before it asked.
+            let _held = self.held()?;
+            self.adopted(effects)?;
+            known = Inputs::of(&self.dir, &self.place)?;
+        }
+        let inputs = known.as_ref().ok_or("the review has asked nothing yet")?;
+        self.accept(args, inputs, (id, answer))?;
+        Ok((known, vec![format!("accepted {id}")]))
+    }
+
     /// The round's inputs, fixed now if they weren't, a line for each PR that
     /// isn't as it was reviewed, and whether the answers count for all of them.
     fn inputs(
@@ -247,19 +274,13 @@ impl<'a> Round<'a> {
         effects: &Effects<'_>,
     ) -> Result<(Inputs, Vec<String>, bool), String> {
         let _held = self.held()?;
+        self.adopted(effects)?;
         with_forge(&self.run.epic(), async |forge, _| {
-            if let Some((from, to)) = adopt(self.run, self.step, &self.place, effects)? {
-                removed(&to)?;
-                cloned(&from, &to, self.step).await?;
-            }
             let Some(mut inputs) = Inputs::of(&self.dir, &self.place)? else {
                 let fixed = fix(forge, self.run, args, &self.place).await?;
                 return Ok((fixed, Vec::new(), true));
             };
-            let known: Vec<_> = (inputs.fixed.changes.iter())
-                .filter_map(|it| it.pr.clone())
-                .collect();
-            let now = opened(forge, self.run, args, &known).await?;
+            let now = opened(forge, self.run, args, &inputs.fixed.prs()).await?;
             let now: Vec<_> = now.into_iter().map(|(opened, _)| opened).collect();
             // Its owner may write there what the review changed.
             let mut told = inputs.fixed.described_anew(&now);

@@ -11,7 +11,10 @@ use super::{
 };
 use crate::{
     implement_epic_commands::{
-        binding::with_forge, evidence_gate::failures, programs::programs, read_file,
+        binding::with_forge,
+        evidence_gate::{Fault, failures},
+        programs::programs,
+        read_file,
         review_cli::ReviewClone,
     },
     review_engine_commands::{
@@ -29,13 +32,14 @@ use larch_core::{
         left::Cause,
         panel::{Level, Right},
         record::{RecordRef, write},
-        repairs::{Due, Repairs, answered, asked, form, refusal},
+        repairs::{Answer, Due, Repairs, answered, asked, form, refusal},
         rounds::{Next, Round as Records},
         subject::{Commit, Digest, Evidence, EvidenceKind, Party, Place, Revision, Severity},
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -177,22 +181,25 @@ impl Round<'_> {
             return Ok(Vec::new());
         };
         let heads: Vec<&str> = stand.iter().map(|it| it.head.as_str()).collect();
-        let mut due = Vec::new();
-        for one in failures(&self.dir, &heads)? {
+        let mut due: Vec<Due> = Vec::new();
+        for one in self.unanswered(child, &heads)? {
             let cause = Cause::job(&one.name);
-            if answered_there(child.rounds(), &cause, &one.head) {
-                continue;
-            }
             let shows = format!("it failed at {}", one.head);
             let evidence = (!one.url.trim().is_empty()).then(|| Evidence {
                 kind: EvidenceKind::Run,
                 reference: one.url.clone(),
                 shows,
             });
+            // An answer goes by the name, so one of that name is asked with it.
+            if let Some(same) = due.iter_mut().find(|it| it.cause == cause) {
+                let _ = write!(same.failure, "; {}", seen(&one));
+                same.evidence.extend(evidence);
+                continue;
+            }
             due.push(Due {
                 cause,
                 severity: Severity::Blocking,
-                failure: format!("it failed at {}: {}", one.head, one.told),
+                failure: seen(&one),
                 required:
                     "it passes at the head with the repair, or the answer says why it is left"
                         .to_owned(),
@@ -202,6 +209,23 @@ impl Round<'_> {
             });
         }
         Ok(due)
+    }
+
+    /// The failures at `heads` that no answer of the newest round leaves as they are.
+    fn unanswered(&self, child: &Child, heads: &[&str]) -> Result<Vec<Fault>, String> {
+        let last = child.rounds().last();
+        let left = |one: &Fault| {
+            last.is_some_and(|round| {
+                (round.repairs.iter()).any(|push| {
+                    (push.repairs.due.iter().zip(&push.repairs.answers)).any(|(due, answer)| {
+                        tells(due, one) && matches!(answer, Answer::Left { .. })
+                    })
+                })
+            })
+        };
+        let mut found = failures(&self.dir, heads)?;
+        found.retain(|one| !left(one));
+        Ok(found)
     }
 
     /// Ask for the repair of `due`, where the PRs stand.
@@ -230,7 +254,7 @@ impl Round<'_> {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
             }
             asks.push_str("\n# The form of the answer\n\n");
-            asks.push_str("Every heading once. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
+            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -338,19 +362,23 @@ impl Round<'_> {
                 "{id} isn't open any more: call without --request for what is"
             ));
         }
-        let more: Vec<String> = (open.iter())
-            .filter(|it| !wanted.due.contains(it))
-            .map(|it| it.cause.to_string())
-            .collect();
         let revisions = with_forge(&self.run.epic(), async |forge, _| {
             heads_of(forge, self.run, args, inputs, &wanted.revisions).await
         })?;
         // What failed at a head that was pushed over is evidence of that head alone.
-        if !more.is_empty() && revisions == wanted.revisions {
+        let still: Vec<&str> = (wanted.revisions.iter().zip(&revisions))
+            .filter(|(before, now)| before.head == now.head)
+            .map(|(before, _)| before.head.as_str())
+            .collect();
+        let more: BTreeSet<String> = (self.unanswered(child, &still)?.iter())
+            .filter(|one| !wanted.due.iter().any(|due| tells(due, one)))
+            .map(|one| Cause::job(&one.name).to_string())
+            .collect();
+        if !more.is_empty() {
             let request = self.wanted(child, round, open)?;
             return Err(format!(
-                "since then {} failed there too, and nothing was pushed: answer {} instead, in {}",
-                more.join(", "),
+                "since then {} failed, at a head that is still there: answer {} instead, in {}",
+                more.into_iter().collect::<Vec<_>>().join(", "),
                 request.id,
                 request.evidence.display()
             ));
@@ -376,18 +404,14 @@ pub(super) fn stands(of: &Records, push: usize) -> Option<&Vec<Revision>> {
     )
 }
 
-/// Whether the newest push answered `cause` and left the PR at `head`, where it
-/// had failed.
-fn answered_there(rounds: &[Records], cause: &Cause, head: &str) -> bool {
-    let Some(last) = rounds.last() else {
-        return false;
-    };
-    let at = |all: &[Revision]| all.iter().any(|it| it.head.as_str() == head);
-    (last.repairs.iter().enumerate()).any(|(number, push)| {
-        push.repairs.due.iter().any(|it| it.cause == *cause)
-            && at(&push.repairs.revisions)
-            && stands(last, number).is_some_and(|before| at(before))
-    })
+/// The failure as a request tells it.
+fn seen(one: &Fault) -> String {
+    format!("it failed at {}: {}", one.head, one.told)
+}
+
+/// Whether `due` told its owner of this failure, by its head and its record.
+fn tells(due: &Due, one: &Fault) -> bool {
+    due.cause == Cause::job(&one.name) && due.failure.contains(&seen(one))
 }
 
 /// The commits of the review.

@@ -3,17 +3,24 @@
 #[cfg(test)]
 mod child_review_tests {
     use super::super::{
-        child_panel::child_panel_tests::{Child, TEXT, has},
+        check,
+        child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb, review_cli::sorting::UNCERTAIN_EXIT,
+        Outcome, ReviewFirstArgs, Verb, evidence_gate::TEST_DEMANDS,
+        review_cli::sorting::UNCERTAIN_EXIT,
     };
+    use larch_core::{
+        implement_epic::ci::{Check, CheckState, Conclusion},
+        review_engine::confirmed::{Demands, LeftToCi},
+    };
+    use larch_test_support::git;
     use std::{
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
         path::PathBuf,
-        sync::atomic::Ordering,
+        sync::{Arc, atomic::Ordering},
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
@@ -65,8 +72,12 @@ mod child_review_tests {
 
     /// The CI of `head` ended with `job` failed.
     fn red(child: &Child, round: u32, head: &str, job: &str) {
+        red_of(child, "a/app#10", round, head, job);
+    }
+
+    fn red_of(child: &Child, pr: &str, round: u32, head: &str, job: &str) {
         let record = serde_json::json!({
-            "version": 1, "round": round, "subject": "a/app#10", "head": head,
+            "version": 1, "round": round, "subject": pr, "head": head,
             "url": "", "first_read": 0, "end": "all", "repeats": [], "running": [],
             "unchecked": [], "repair": null,
             "jobs": [{
@@ -128,9 +139,14 @@ mod child_review_tests {
         /// Both hold that the finding is to be repaired: the request for that.
         fn settled(&self, first: &Request) -> Request {
             let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-            self.says("codex", &item);
-            let taken = self.answers(&first.id, &ours(first, &item)).expect("taken");
+            self.holds(first, &item, &item)
+        }
+
+        /// The owner gives `items` to `asks`, and then the negotiator `other`.
+        fn holds(&self, asks: &Request, items: &str, other: &str) -> Request {
+            let taken = self.answers(&asks.id, &ours(asks, items)).expect("taken");
             assert!(has(&taken, "accepted "), "{:?}", taken.lines);
+            self.says("codex", other);
             let job = self.job();
             assert_eq!(job.code, 0, "{:?}", job.lines);
             request(&self.first())
@@ -175,13 +191,27 @@ mod child_review_tests {
         // The owner and the negotiator are asked at the same time.
         assert!(has(&asks, "STARTED first-1-"), "{:?}", asks.lines);
         assert_eq!(request(&child.first()).id, first.id);
-        let repair = child.settled(&first);
+        // The first call of the next session has the answer already.
+        child.next_session();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        let refuted = format!(
+            "## {ITEM}. no defect\nrefuted: contract AGENTS.md:1: the second login is dropped\njudgment: it is to be lost\n"
+        );
+        let second = child.holds(&first, &item, &refuted);
+        assert!(second.id.starts_with("position-1-2-"), "{}", second.id);
+        let text = fs::read_to_string(&second.evidence).expect("the request");
+        assert!(text.contains("it is to be lost"), "{text}");
+        child.next_session();
+        let against =
+            "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
+        let changed = "changed by: code src/auth.rs:1: keep() has room for one\n";
+        let repair = child.holds(&second, &(item.clone() + against), &(item + changed));
+        assert_eq!(child.machine.panel.reads().len(), 5);
 
         // The repair is asked for once, by the settled condition.
         let text = fs::read_to_string(&repair.evidence).expect("the request");
         assert!(text.contains("both logins are kept"), "{text}");
         child.next_session();
-        assert_eq!(request(&child.first()).id, repair.id);
         let early = child.answers(&repair.id, &repaired(ITEM, &child.head()));
         assert!(early.is_err_and(|why| why.contains("no commit since the reviewed head")));
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
@@ -227,6 +257,156 @@ mod child_review_tests {
         let left = "## job docs. left: target: main has the same failure\n";
         let after = child.answers(&last.id, left).expect("taken");
         agreed(&after, 2);
+    }
+
+    /// Acceptance 4: an agreement holds for the commits that were read. A push that
+    /// nothing accounts for ends it, though what the review left is posted.
+    #[test]
+    fn a_push_after_the_agreement_is_no_agreement() {
+        let (child, pr) = Child::begun();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &child.head());
+        }
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        child.pushes(&pr, "fn login() { other() }\n");
+        let after = child.first();
+        assert!(
+            after.code != 0 && has(&after, "blocked "),
+            "{:?}",
+            after.lines
+        );
+        assert!(!has(&after, "agreed "), "{:?}", after.lines);
+    }
+
+    /// Acceptance 4: what was left to CI has to be green or still to come, before the
+    /// reviewer is asked to confirm it and after.
+    #[test]
+    fn a_check_left_to_ci_that_failed_is_no_agreement() {
+        let (child, pr) = Child::begun();
+        let head = child.head();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &head);
+        }
+        let revisions = child.fixed().revisions();
+        TEST_DEMANDS.set(Some(Arc::new(move |_| {
+            Ok(Demands {
+                lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+                words: Vec::new(),
+                left: vec![LeftToCi {
+                    of: pr.clone(),
+                    check: "`make test`".to_owned(),
+                    by: "tests".to_owned(),
+                    why: "the machine is busy".to_owned(),
+                }],
+                repaired: Vec::new(),
+                revisions: revisions.clone(),
+            })
+        })));
+        let shows = |state: CheckState| {
+            let check = Check {
+                state,
+                required: false,
+                ..check("tests", Conclusion::Success)
+            };
+            let forge = &child.looped.world.forge;
+            forge.script_checks("a/app", &head, vec![vec![check]]);
+        };
+        let blocked = || {
+            let after = child.first();
+            assert_eq!(after.code, 1, "{:?}", after.lines);
+            assert!(
+                after.lines.iter().any(|it| it.contains("isn't green at")),
+                "{:?}",
+                after.lines
+            );
+        };
+        shows(CheckState::Done(Conclusion::Skipped));
+        child.job();
+        assert_eq!(child.machine.panel.reads().len(), 2);
+        blocked();
+        shows(CheckState::Running);
+        assert!(has(&child.first(), "STARTED first-1-"));
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## lists. holds: AGENTS.md:1 asks for no other"),
+        );
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        assert_eq!(child.machine.panel.reads().len(), 3);
+        shows(CheckState::Done(Conclusion::Failure));
+        blocked();
+        TEST_DEMANDS.set(None);
+    }
+
+    /// Acceptance 5, with two PRs: each failure of one name is told and stays due where
+    /// its head is, and a push to one PR excuses nothing on the other. The state names
+    /// neither PR yet.
+    #[test]
+    fn a_failure_on_one_pr_is_not_repaired_on_another() {
+        let mut child = Child::new();
+        let pr = child.open(TEXT);
+        child.served();
+        let at = child.own.parent().expect("a folder").to_path_buf();
+        let served = at.join("served.git").display().to_string();
+        git(&at, &["clone", "-q", &served, "more"]);
+        let more = at.join("more");
+        git(&more, &["checkout", "-q", "-b", "more"]);
+        write(&more, "src/more.rs", "fn more() {}\n");
+        commit(&more, "One more");
+        for to in ["more", "more:refs/pull/11/head"] {
+            git(&more, &["push", "-q", "origin", to]);
+        }
+        let other = "a/app#11".to_owned();
+        let there = git(&more, &["rev-parse", "HEAD"]);
+        (child.looped.world.forge).add_change(&other, "more", &there);
+        child.stands(&more, &other);
+        child.others.push(more);
+        let args = ReviewFirstArgs {
+            prs: vec![pr.clone(), other.clone()],
+            ..child.args()
+        };
+        let first = child.first_by(&args, &[]).expect("begun");
+        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
+
+        let here = child.head();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &format!("{here},{there}"));
+        }
+        red(&child, 1, &here, "build");
+        red_of(&child, &other, 2, &there, "build");
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        let build = request(&child.first());
+        let text = fs::read_to_string(&build.evidence).expect("the request");
+        assert_eq!(text.matches("## job build").count(), 2, "{text}");
+        for head in [&here, &there] {
+            assert!(text.contains(&format!("it failed at {head}: ")), "{text}");
+        }
+
+        red_of(&child, &other, 3, &there, "docs");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let fixed = repaired("job build", &head);
+        let stale = child.answers(&build.id, &fixed);
+        assert!(stale.is_err_and(|why| why.contains("job docs")));
+        let both = request(&child.first());
+        assert_ne!(both.id, build.id);
+        let left = "## job docs. left: target: main has the same failure\n";
+        let taken = child.answers(&both.id, &(fixed + left)).expect("taken");
+        assert!(!has(&taken, "agreed "), "{:?}", taken.lines);
+        child.says(
+            "codex",
+            &format!("heads: {head},{there}\n## job build. done: it is\nnew: 0"),
+        );
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        let still = request(&child.first());
+        let text = fs::read_to_string(&still.evidence).expect("the request");
+        assert!(
+            text.contains("## job build") && text.contains(&there),
+            "{text}"
+        );
+        assert!(!text.contains(&format!("it failed at {here}")), "{text}");
     }
 
     /// Acceptance 3: a call that was cut off at any stage is counted once by hand, and

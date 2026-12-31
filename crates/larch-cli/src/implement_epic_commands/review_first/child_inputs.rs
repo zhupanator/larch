@@ -212,16 +212,18 @@ fn prepared(text: &str) -> (String, String) {
     (title.to_owned(), description.trim().to_owned())
 }
 
-/// The changes in the owner's clones that `args` names.
+/// The changes in the owner's clones that `args` names, whose PRs it, the state or
+/// `known` names.
 async fn changes(
     forge: &dyn RunForge,
     run: &Run,
     args: &ReviewFirstArgs,
+    known: &[String],
 ) -> Result<Vec<Own>, String> {
     if args.clone.is_empty() {
         return Err("the review has no inputs yet: name the owner's clone with --clone".to_owned());
     }
-    let prs = opened(forge, run, args, &[]).await?;
+    let prs = opened(forge, run, args, known).await?;
     let table = run.table()?;
     let mut projects: BTreeSet<String> = (table.steps.iter())
         .filter_map(|step| step.issue.as_deref().and_then(project_of))
@@ -348,7 +350,7 @@ pub async fn heads_of(
             "name the clone that has the repairs with --clone, one for each change".to_owned(),
         );
     }
-    let mut all = changes(forge, run, args).await?;
+    let mut all = changes(forge, run, args, &inputs.fixed.prs()).await?;
     let git = Git::new(&inputs.commits);
     let mut now = Vec::new();
     for old in before {
@@ -428,7 +430,7 @@ pub async fn fix(
     place: &Place,
 ) -> Result<Inputs, String> {
     let step_dir = run.step_dir(&args.step)?;
-    let all = changes(forge, run, args).await?;
+    let all = changes(forge, run, args, &[]).await?;
     let table = run.table()?;
     let row = (table.get(&args.step)).ok_or_else(|| format!("no step `{}`", args.step))?;
     let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;

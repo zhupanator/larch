@@ -840,7 +840,8 @@ fn take_head(
         }
     }
     // Beside a failure of its run a cancelled check is only what that kept from running.
-    cancelled.retain(|check| !failed.iter().any(|other| other.run_id == check.run_id));
+    let explained = |run: Option<u64>| run.is_some() && failed.iter().any(|it| it.run_id == run);
+    cancelled.retain(|check| !explained(check.run_id));
     failed.extend(cancelled);
     failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
     status.failing = failed.iter().map(|check| check.name.clone()).collect();
@@ -855,9 +856,7 @@ fn take_head(
     } else if any {
         status.kind = CiStatusKind::Pending;
     }
-    if any || last || status.kind == CiStatusKind::NoChecks {
-        status.open_checks = Some(ci_line(&sanitize_diagnostic_line(&gate.why)));
-    }
+    status.open_checks = Some(ci_line(&sanitize_diagnostic_line(&gate.why)));
     let run = failed.iter().find_map(|check| check.run_id);
     status.failed_run_id = run.filter(|_| red).map(|run| run.to_string());
     status.failed = failed;
@@ -1010,7 +1009,7 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
 /// How long to wait for the next look, with `left` of the time.
 fn pause(status: &CiStatus, left: Duration) -> Duration {
     let interval = Duration::from_secs(CI_POLL_INTERVAL_SECONDS);
-    if status.open_checks.is_none() {
+    if status.checks_empty || status.open_checks.is_none() {
         return interval;
     }
     // The look at what the target requires takes a dozen requests or more. But the last
@@ -1175,7 +1174,12 @@ fn answer(result: &WaitResult, query: &WaitArguments) -> String {
 /// and how many others there are.
 fn red_output(report: &CiReport, query: &WaitArguments) -> String {
     let mut text = String::new();
-    let file = write_failures(query, report);
+    // A fixer takes the file for work, so there is none without a failure.
+    let file = if report.failures.is_empty() {
+        String::new()
+    } else {
+        write_failures(query, report)
+    };
     let mut field = |key: &str, value: &str| {
         let value = if value.len() > VALUE_BYTES {
             let end = value.floor_char_boundary(VALUE_BYTES);
@@ -1600,14 +1604,16 @@ mod tests {
         let mut linked = open("status/b", "9/job/8", Done(Failure));
         linked.link = true;
         let timed_out = open("Slow/e2e", "5/job/2", Done(Cancelled));
-        let status = look(vec![linked, timed_out], None, false);
+        let mut other = open("app/scan", "", Done(Cancelled));
+        other.url = "https://ci.example/3".to_owned();
+        let status = look(vec![linked, timed_out, other], None, false);
         let failed = status
             .failed
             .iter()
             .map(|check| (check.run_id, check.job_id));
         assert_eq!(
             failed.collect::<Vec<_>>(),
-            [(Some(5), Some(2)), (None, None)]
+            [(Some(5), Some(2)), (None, None), (None, None)]
         );
         // The answer waits for what goes on, but not for ever.
         for state in [Running, WaitingApproval] {
@@ -1659,10 +1665,11 @@ mod tests {
             Ok(refusal("required check lint: missing", None)),
         );
         *one.open.lock().unwrap() = [vec![open("lint", "", CheckState::Missing)]].into();
-        let (result, fields, _) = wait_on(one, &[], 10).await;
+        let (result, fields, file) = wait_on(one, &[], 10).await;
         assert_eq!(result.decision.action, "bail");
         assert_eq!(fields["WITHOUT_RESULT_1"], "lint");
         assert_eq!(fields["OPEN_CHECKS"], "required check lint: missing");
+        assert!(fields["FAILURES_FILE"].is_empty() && file.is_empty());
         // Passed is passed, whatever a poll showed.
         for checks in [vec![lint()], vec![slow()], Vec::new()] {
             let (result, ..) = wait_on(gone(checks, passed()), &[], 10).await;

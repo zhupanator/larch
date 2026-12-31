@@ -320,9 +320,8 @@ elsewhere: every caller of `read`: none other took a short read
         let due = Due::of(&settled("7b-1"), &known).expect("resolved");
         let due = due.expect("a repair");
         assert_eq!(due.required, "refuse it by name");
-        let text = asked(&[due]);
         let evidence = "settled on: run crash_run: the tail is gone\n  ## for good\n";
-        assert!(text.contains(evidence), "{text}");
+        assert!(asked(&[due]).contains(evidence));
         let wrong = Due::of(&settled("7b-2"), &known).expect_err("no such item");
         assert!(wrong.contains("7b-1's condition"), "{wrong}");
         let gone = |_: &RecordRef| {

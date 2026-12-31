@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use larch_core::shell_quote;
 #[cfg(unix)]
-use larch_test_support::{git, program_text, write_program};
+use larch_test_support::{CLEANUP_TMP_ROOT, assert_cleanup_stays_in, git, program_text, write_program};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -5332,6 +5332,20 @@ fn tracking_issue_body(base_sha: &str) -> String {
     )
 }
 
+/// The directory that holds everything of the fixture.
+fn fixture_root(fixture: &CleanInstallFixture) -> &Path {
+    fixture.home.parent().expect("fixture root")
+}
+
+/// The matrix runs `cleanup run` too, and the fixture's `HOME` hides the pointers
+/// of a developer's live sessions in the real `/tmp` (#9944).
+#[test]
+fn a_cleanup_of_the_fixture_reaches_no_other_directory() {
+    let fixture = clean_install_fixture();
+    let command = clean_install_command(&fixture, CLEAN_INSTALL_CASES[0], None);
+    assert_cleanup_stays_in(&command, fixture_root(&fixture));
+}
+
 /// The public command must preserve the live session named by its environment,
 /// even when the age gate would otherwise remove it from the cache root.
 #[cfg(unix)]
@@ -5348,21 +5362,23 @@ fn cleanup_run_preserves_live_session_directory() {
         .set_times(fs::FileTimes::new().set_modified(old))
         .expect("age live session");
 
-    let output = Command::new("/bin/bash")
+    let mut cleanup = Command::new("/bin/bash");
+    cleanup
         .arg(fixture.root.join("scripts/larch.sh"))
         .args(["cleanup", "run"])
         .env("HOME", &fixture.home)
         .env_remove("XDG_CACHE_HOME")
         .env("TMPDIR", &fixture.session)
+        .env(CLEANUP_TMP_ROOT, &fixture.session)
         .env("IMPLEMENT_TMPDIR", &live)
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .env("LARCH_BINARY", &fixture.wrapper)
         .env("REAL_LARCH", &fixture.binary)
         .env("CLEAN_INSTALL_EVENTS", &fixture.events)
-        .env("CLEAN_INSTALL_FAILURE", "")
-        .output()
-        .expect("run cleanup");
+        .env("CLEAN_INSTALL_FAILURE", "");
+    assert_cleanup_stays_in(&cleanup, fixture_root(&fixture));
+    let output = cleanup.output().expect("run cleanup");
 
     assert!(output.status.success(), "{output:?}");
     assert!(live.is_dir(), "cleanup removed a live session");
@@ -5982,6 +5998,7 @@ fn clean_install_command(
         .args(clean_install_arguments(fixture, case))
         .env("HOME", &fixture.home)
         .env("TMPDIR", &fixture.session)
+        .env(CLEANUP_TMP_ROOT, &fixture.session)
         .env_remove("XDG_CACHE_HOME")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .env("LARCH_BINARY", &fixture.wrapper)
@@ -5996,6 +6013,9 @@ fn clean_install_command(
         .env("CLEAN_INSTALL_FAILURE", failure.unwrap_or_default());
     if let Some(root) = manifest_root {
         command.env("IMPLEMENT_TMPDIR", root);
+    }
+    if case.domain == "cleanup" {
+        assert_cleanup_stays_in(&command, fixture_root(fixture));
     }
     command
 }

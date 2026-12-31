@@ -3,6 +3,7 @@
 
 use super::*;
 use larch_core::{LaunchGate, SlotLock};
+use larch_test_support::{CLEANUP_TMP_ROOT, assert_cleanup_stays_in};
 use std::os::unix::process::CommandExt as _;
 use std::process::Output;
 
@@ -680,14 +681,16 @@ fn the_age_sweep_keeps_a_directory_that_an_unresolved_row_needs() {
             .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(old)))
             .expect("age the session");
     }
-    let output = raw_larch(&sandbox)
+    let mut cleanup = raw_larch(&sandbox);
+    cleanup
         .env("XDG_CACHE_HOME", sandbox.root.path().join("cache"))
         .env("HOME", sandbox.session("home"))
         .env("TMPDIR", sandbox.session("tmp"))
+        .env(CLEANUP_TMP_ROOT, sandbox.session("tmp"))
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
-        .args(["cleanup", "run"])
-        .output()
-        .expect("cleanup run");
+        .args(["cleanup", "run"]);
+    assert_cleanup_stays_in(&cleanup, sandbox.root.path());
+    let output = cleanup.output().expect("cleanup run");
     assert!(needed.join("bgjob").is_dir(), "{output:?}");
     assert!(read_entry(&row).is_some(), "the row became unreadable");
     assert!(runs(live));

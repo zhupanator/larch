@@ -58,6 +58,22 @@ impl Runs {
         )
     }
 
+    /// The protocol of `what`, which `named` gives where a record names it.
+    /// Without one it can only be the single protocol that this larch runs.
+    ///
+    /// # Errors
+    /// Refuses to choose among several.
+    pub fn settled(&self, what: &str, named: Option<u8>) -> Result<u8, String> {
+        match named {
+            Some(protocol) => Ok(protocol),
+            None if self.newest == OLDEST => Ok(OLDEST),
+            None => Err(format!(
+                "nothing names the protocol of {what}, and this larch, {}, runs protocols {OLDEST} to {}: neither the epic's state nor a loop directory on this machine does. Put the loop directory back",
+                self.version, self.newest
+            )),
+        }
+    }
+
     /// The one protocol that `records` name, each by what it is, where any
     /// names one. An epic, its loop and its run never differ.
     ///
@@ -103,6 +119,13 @@ pub const fn keeps_landings(protocol: u8) -> bool {
 /// itself hold its protocol.
 #[must_use]
 pub const fn needs_first_checkpoint(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
+/// Whether a reviewer has an id of its own, apart from the CLI it runs on, and
+/// the panel and its prices come from the tables of [`crate::review_engine::panel`].
+#[must_use]
+pub const fn names_reviewers(protocol: u8) -> bool {
     since_three(protocol)
 }
 

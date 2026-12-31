@@ -2,6 +2,7 @@
 
 use crate::checked_run::CheckProgram;
 use crate::{SafeText, env};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     error::Error,
@@ -15,7 +16,8 @@ use std::{
 };
 
 /// A true external vendor product that larch may invoke.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VendorProgram {
     /// Anthropic's Claude Code executable.
     Claude,
@@ -524,6 +526,8 @@ pub enum ChildEnvironment {
     Lang,
     LcAll,
     LcCtype,
+    /// The time zone a child renders times in. Never inherited.
+    TimeZone,
     Term,
     ColorTerm,
     NoColor,
@@ -752,6 +756,7 @@ impl ChildEnvironment {
             Self::Lang => "LANG",
             Self::LcAll => "LC_ALL",
             Self::LcCtype => "LC_CTYPE",
+            Self::TimeZone => "TZ",
             Self::Term => "TERM",
             Self::ColorTerm => "COLORTERM",
             Self::NoColor => "NO_COLOR",

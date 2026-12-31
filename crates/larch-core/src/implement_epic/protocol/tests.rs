@@ -50,6 +50,7 @@ mod protocol_tests {
             ("keeps_phases", keeps_phases),
             ("keeps_landings", keeps_landings),
             ("needs_first_checkpoint", needs_first_checkpoint),
+            ("names_reviewers", names_reviewers),
         ];
         for (name, question) in brought_by_three {
             assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");

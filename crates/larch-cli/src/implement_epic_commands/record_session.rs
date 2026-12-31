@@ -5,19 +5,22 @@
 use super::{
     Outcome, RecordSessionArgs, Run, Verb,
     binding::{normalize_epic, with_forge},
-    bindings::read_binding,
+    bindings::{read_binding, runs},
+    check_pin,
     checkpoint::{update_from, write_comments},
+    installation::loop_dirs,
+    ledger::ledger,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
     watching::{
-        agent_files, check_transcript, cli_costs, price_table, recorded_agents, session_dir_of,
+        agent_files, check_transcript, cli_costs, prices_of, recorded_agents, session_dir_of,
         step_names,
     },
 };
 use larch_core::implement_epic::{
     authority::session_comments,
     bindings::transcript_id,
-    blocks::parts,
+    blocks::{self, parts},
     cost::{
         AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
         check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,
@@ -30,7 +33,11 @@ use larch_core::implement_epic::{
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// The six step and average columns of the session row, in order.
 const FIGURES: [&str; 6] = [
@@ -251,26 +258,81 @@ fn patch_of(
     }
 }
 
-/// The step names of the state table the run kept in the epic's body,
-/// none when it has no state block: with no run directory, they keep a
-/// step's agent from being charged to a work (#9184).
+/// The loop directories that this machine's records name for the session `key`
+/// of `epic`: its binding's or, without one, each whose ledger holds the
+/// session. The same reference on another host is another epic, whose damaged
+/// ledger says nothing of a session that is bound.
 ///
 /// # Errors
-/// Fails on a forge error, and on a state block that cannot be read.
-async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>, String> {
+/// Fails on a record that can't be read.
+fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
+    if let Some(binding) = read_binding(key, epic)? {
+        return Ok(vec![PathBuf::from(binding.loop_dir)]);
+    }
+    let mut dirs = Vec::new();
+    for dir in loop_dirs(epic)? {
+        if ledger(&dir)?.iter().any(|row| row.id == key) {
+            dirs.push(dir);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The protocol of the session `key` of `epic` whose run directory is gone,
+/// which its prices go by (#9549): what `state`, the epic's own record, and
+/// the session's loop name.
+///
+/// # Errors
+/// Refuses two that differ, a loop directory that is there and has lost its
+/// pin, and a session whose protocol nothing names, as when its loop directory
+/// was cleaned away before the epic had a state.
+pub fn protocol_of(epic: &str, key: &str, state: Option<u8>) -> Result<u8, String> {
+    let mut records = vec![("the epic's state block".to_owned(), state)];
+    for dir in loops_of(epic, key)? {
+        match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => records.push((dir.display().to_string(), Some(check_pin(&dir)?))),
+        }
+    }
+    let records: Vec<(&str, Option<u8>)> = records
+        .iter()
+        .map(|(what, protocol)| (what.as_str(), *protocol))
+        .collect();
+    let runs = runs();
+    let named = runs.agreed(&records)?;
+    runs.settled(&format!("session {key}"), named)
+}
+
+/// The protocol of the session `key` and the names of its steps, which keep a
+/// step's agent from being charged to a work (#9184): its run's or, with the
+/// run directory gone, those of the state block in the epic's body.
+/// `Ok(Err(why))` is a session whose protocol can't be told.
+///
+/// # Errors
+/// Fails on a forge error, and on a record that cannot be read.
+async fn protocol_and_steps(
+    forge: &dyn RunForge,
+    run: Option<&Run>,
+    epic: &str,
+    key: &str,
+) -> Result<Result<(u8, Vec<String>), String>, String> {
+    if let Some(run) = run {
+        return Ok(Ok((run.protocol()?, step_names(run)?)));
+    }
     let view = forge
         .read_epic(epic)
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    super::ledger::steps_in(&body)
+    let state = blocks::check_protocol(&body, &runs())?;
+    let steps = super::ledger::steps_in(&body)?;
+    Ok(protocol_of(epic, key, state).map(|protocol| (protocol, steps)))
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel
 /// CLI calls as a checkpoint prices them (#9183); `Ok(Err(why))` names an
 /// unpriced model. A work agent's description a step's could also have
-/// stays the step's: the run's state table names the steps, else the
-/// state table the run kept in the epic (#9184).
+/// stays the step's: `steps` names them (#9184).
 ///
 /// `earlier`, the session's last costs comment, shows that the session
 /// started and keeps what it recorded, and with no run directory the panel's
@@ -278,23 +340,17 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
 /// (#9526, #9794).
 ///
 /// # Errors
-/// Fails on a state table that cannot be read, and when no agent is
-/// described `session <session>` in `transcript`'s session and no costs
-/// comment is there.
-async fn price_session(
-    forge: &dyn RunForge,
+/// Fails when no agent is described `session <session>` in `transcript`'s
+/// session and no costs comment is there.
+fn price_session(
     run: Option<&Run>,
-    epic: &str,
+    steps: &[String],
     files: &[AgentFile],
     pricing: &Pricing,
     (session, recorded, earlier): (u32, &[String], Option<&Costs>),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
-    let steps = match run {
-        Some(run) => step_names(run)?,
-        None => epic_step_names(forge, epic).await?,
-    };
-    let all = read_agents_in(files, pricing, &steps);
+    let all = read_agents_in(files, pricing, steps);
     let rows = earlier.map_or(&[][..], |costs| &costs.rows);
     let mut members = session_kept(&all, session, recorded, rows, run.is_none());
     if let Err(why) = check_priced(&members.rows) {
@@ -381,9 +437,6 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .flatten();
     let draining = run.as_ref().map_or_default(|run| run.read("draining"));
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
-    let table = price_table(&Run::settings()?)?;
-    let read_date = table.read_date().to_owned();
-    let pricing = Pricing::Table(table);
     let (files, mut gaps) = agent_files(&session_dir_of(&transcript));
     let recorded = recorded_agents(&key, &epic, &mut gaps);
     let transcript_id = transcript
@@ -392,20 +445,25 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
+        let told = protocol_and_steps(forge, run.as_ref(), &epic, &key).await?;
+        let (protocol, steps) = match told {
+            Ok(told) => told,
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        };
+        let table = prices_of(protocol, &Run::settings()?)?;
+        let read_date = table.read_date().to_owned();
+        let pricing = Pricing::Table(table);
         let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         let kept = earlier.as_ref().map(|(costs, _)| costs);
         let mut members = match price_session(
-            forge,
             run.as_ref(),
-            &epic,
+            &steps,
             &files,
             &pricing,
             (args.session, &recorded, kept),
             &transcript,
-        )
-        .await?
-        {
+        )? {
             Ok(members) => members,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };

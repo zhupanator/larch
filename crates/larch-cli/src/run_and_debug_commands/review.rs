@@ -125,13 +125,6 @@ pub fn held(dir: &Path) -> Result<HeldFile, String> {
 ///
 /// # Errors
 /// The lock's file can't be opened or locked.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub fn held_in_turn(dir: &Path) -> Result<HeldFile, String> {
     let (file, path) = lock_file(dir)?;
     HeldFile::lock(file).map_err(|error| format!("{}: {error}", path.display()))

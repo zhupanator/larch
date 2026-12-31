@@ -91,6 +91,11 @@ mod review_engine_confirmed_tests {
         ] {
             let refused = refused(&said("child-generic", &body), &demands());
             assert!(refused.contains(why), "{refused}");
+            // `--once` would count on the run whose word was just refused.
+            assert_eq!(
+                refused.contains("without `--once`"),
+                why.starts_with("word")
+            );
         }
         let other = said("child-proposer", HOLDS);
         assert!(refused(&other, &demands()).contains("may check"));

@@ -1,0 +1,613 @@
+//! Fixes what a child's first round is about (#9552): the texts, the rules, and
+//! a copy of the commits, all in the step's own directory. A later run of the
+//! loop takes them over with the answers.
+//!
+//! The commits come from the owner's clone, since the first review may start
+//! before they are pushed. From then on nothing of that clone is read: its
+//! branch may move, and it may be gone.
+
+use super::{
+    super::{
+        ReviewFirstArgs, Run,
+        cleaning::clones_dir,
+        clone::Git,
+        read_file,
+        recovering::earlier_dirs,
+        review_cli::{ReviewClone, context},
+        round_files::write_durable,
+    },
+    dispatch::{Effects, LOCK, under_way},
+};
+use crate::review_engine_commands::{
+    child_rounds::folder,
+    driving::{load, save, text},
+    keeping::REVIEWS,
+    searching::rule_files,
+};
+use larch_adapters::GixRepository;
+use larch_core::{
+    Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
+    implement_epic::{
+        forge::{ChangeRequest, ChangeState, RunForge},
+        staging::{issue_text, listed_paths},
+        table::project_of,
+    },
+    review_engine::{
+        fixed::{Fixed, FixedChange, FixedText, Opened},
+        subject::{Commit, Digest, Place, Revision},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+/// The record of the inputs, in the round's directory. It is written last.
+const INPUTS: &str = "inputs.json";
+/// The texts, and below `rules/` the rule files.
+const TEXTS: &str = "inputs";
+const RULES: &str = "rules";
+
+/// The clone that holds every commit of the round `place`, among the step's
+/// clones: its cleaning removes it, and no later run copies it as a record.
+fn commits(step_dir: &Path, place: &Place) -> Result<PathBuf, String> {
+    Ok(clones_dir(step_dir)?.join(format!("review-commits-{}", place.round)))
+}
+
+/// A round's inputs and where they are.
+pub struct Inputs {
+    dir: PathBuf,
+    /// The clone of [`commits`].
+    pub commits: PathBuf,
+    pub fixed: Fixed,
+}
+
+impl Inputs {
+    /// Those of the round `place` of the step in `step_dir`, `None` before they
+    /// are fixed.
+    ///
+    /// # Errors
+    /// A record that can't be read.
+    pub fn of(step_dir: &Path, place: &Place) -> Result<Option<Self>, String> {
+        let dir = folder(step_dir, place.round);
+        let Some(fixed) = load::<Fixed>(&dir, INPUTS, place)? else {
+            return Ok(None);
+        };
+        let commits = commits(step_dir, place)?;
+        Ok(Some(Self {
+            dir,
+            commits,
+            fixed,
+        }))
+    }
+
+    /// The texts and the rules, each as it was fixed.
+    ///
+    /// # Errors
+    /// One that is gone or was changed.
+    pub fn texts(&self) -> Result<[Vec<(String, String)>; 2], String> {
+        let texts = self.dir.join(TEXTS);
+        let read = |dir: PathBuf, all: &[FixedText]| {
+            let one = |it: &FixedText| match text(&dir.join(&it.name))? {
+                Some(text) if Digest::of(&text) == it.digest => Ok((it.name.clone(), text)),
+                _ => Err(format!(
+                    "{}: it isn't the text that the round was given",
+                    dir.join(&it.name).display()
+                )),
+            };
+            all.iter().map(one).collect::<Result<Vec<_>, String>>()
+        };
+        Ok([
+            read(texts.clone(), &self.fixed.texts)?,
+            read(texts.join(RULES), &self.fixed.rules)?,
+        ])
+    }
+
+    /// Record `fixed` in place of what is there.
+    ///
+    /// # Errors
+    /// It can't be written.
+    pub fn replace(&mut self, fixed: Fixed) -> Result<(), String> {
+        save(&self.dir, INPUTS, &fixed)?;
+        self.fixed = fixed;
+        Ok(())
+    }
+}
+
+/// The open PRs of the step, by those that the call or the state names, and
+/// `known`.
+///
+/// # Errors
+/// One that can't be read.
+pub async fn opened(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &ReviewFirstArgs,
+    known: &[String],
+) -> Result<Vec<(Opened, ChangeRequest)>, String> {
+    let table = run.table()?;
+    let mut prs = table
+        .get(&args.step)
+        .map_or_else(Vec::new, |step| step.mr.clone());
+    for pr in args.prs.iter().chain(known) {
+        if !prs.contains(pr) {
+            prs.push(pr.clone());
+        }
+    }
+    let mut found = Vec::new();
+    for pr in prs {
+        let change = forge.read_change(&pr).await;
+        let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        if change.state != ChangeState::Open {
+            continue;
+        }
+        let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
+        let opened = Opened {
+            project: project.to_owned(),
+            source: (change.source_project.clone())
+                .ok_or_else(|| format!("the forge names no source project of {pr}"))?,
+            branch: change.branch.clone(),
+            target: change.base.clone(),
+            description: FixedChange::described(&change.title, &change.description),
+            pr,
+        };
+        found.push((opened, change));
+    }
+    Ok(found)
+}
+
+/// One of the owner's clones, with the change that is checked out there.
+struct Own {
+    dir: PathBuf,
+    /// Where it goes, and where its branch is.
+    project: String,
+    source: String,
+    branch: String,
+    target: String,
+    pr: Option<String>,
+    title: String,
+    description: String,
+    /// Where the forge has it leave its target, and the head it says that for.
+    left: Option<(String, String)>,
+}
+
+/// The project whose clone is at `dir`, by its `origin`, and the branch there.
+async fn origin(
+    forge: &dyn RunForge,
+    projects: &BTreeSet<String>,
+    dir: &Path,
+) -> Result<(String, String, String), String> {
+    let failed = |why: &str| format!("{}: {why}", dir.display());
+    let repository = GixRepository::open(dir).map_err(|error| failed(&error.to_string()))?;
+    let Head::Symbolic { name, .. } =
+        (repository.head()).map_err(|error| failed(&error.to_string()))?
+    else {
+        return Err(failed("it is on no branch with a commit"));
+    };
+    let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+    let branch = name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned();
+    let remotes = repository
+        .remotes()
+        .map_err(|error| failed(&error.to_string()))?;
+    let url = (remotes.into_iter().find(|it| it.name == b"origin")).and_then(|it| it.fetch_url);
+    for project in projects {
+        let settings = (forge.settings(project).await)
+            .map_err(|error| format!("cannot read {project}'s settings: {error}"))?;
+        if url.as_deref() == Some(settings.clone_url.as_bytes()) {
+            return Ok((project.clone(), branch, settings.default_branch));
+        }
+    }
+    Err(failed("its `origin` is no project of this run"))
+}
+
+/// The title and the description in a prepared text, the title in its first line.
+fn prepared(text: &str) -> (String, String) {
+    let (title, description) = text.trim_start().split_once('\n').unwrap_or((text, ""));
+    let title = title.trim().trim_start_matches("# ").trim();
+    (title.to_owned(), description.trim().to_owned())
+}
+
+/// The changes in the owner's clones that `args` names.
+async fn changes(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &ReviewFirstArgs,
+) -> Result<Vec<Own>, String> {
+    if args.clone.is_empty() {
+        return Err("the review has no inputs yet: name the owner's clone with --clone".to_owned());
+    }
+    let prs = opened(forge, run, args, &[]).await?;
+    let table = run.table()?;
+    let mut projects: BTreeSet<String> = (table.steps.iter())
+        .filter_map(|step| step.issue.as_deref().and_then(project_of))
+        .map(str::to_owned)
+        .collect();
+    projects.extend(prs.iter().map(|(opened, _)| opened.source.clone()));
+    let (mut texts, mut targets) = (args.pr_text.iter(), args.target.iter());
+    let mut all = Vec::new();
+    for dir in &args.clone {
+        let (source, branch, default) = origin(forge, &projects, dir).await?;
+        let own = |(it, _): &&(Opened, ChangeRequest)| it.source == source && it.branch == branch;
+        let dir = super::super::real_dir(dir)?;
+        if let Some((opened, change)) = prs.iter().find(own) {
+            all.push(Own {
+                dir,
+                project: opened.project.clone(),
+                source,
+                branch,
+                target: opened.target.clone(),
+                pr: Some(opened.pr.clone()),
+                title: change.title.clone(),
+                description: change.description.clone(),
+                left: change
+                    .merge_base
+                    .clone()
+                    .zip(change.merge_base_head.clone()),
+            });
+        } else {
+            let file = texts.next().ok_or_else(|| {
+                format!(
+                    "{branch} of {source} has no PR: give the text it is to have with --pr-text"
+                )
+            })?;
+            let (title, description) = prepared(&read_file(file)?);
+            if title.is_empty() {
+                return Err(format!("{}: its first line is the title", file.display()));
+            }
+            all.push(Own {
+                dir,
+                project: source.clone(),
+                source,
+                branch,
+                target: targets.next().cloned().unwrap_or(default),
+                pr: None,
+                title,
+                description,
+                left: None,
+            });
+        }
+    }
+    if let Some((left, _)) =
+        (prs.iter()).find(|(it, _)| all.iter().all(|own| own.pr.as_ref() != Some(&it.pr)))
+    {
+        return Err(format!("--clone names no clone of {}", left.pr));
+    }
+    Ok(all)
+}
+
+/// Remove what a call that was cut off left at `path`.
+pub(super) fn removed(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("{}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Clone `from`, of `project`, to `path`, which is there only once it is whole.
+pub(super) async fn cloned(from: &Path, path: &Path, project: &str) -> Result<(), String> {
+    let new = path.with_extension("new");
+    removed(&new)?;
+    let (parent, name) = (path.parent().unwrap_or(path), new.file_name());
+    let name = name.unwrap_or_default().to_string_lossy();
+    (Git::new(parent).clone_into(&from.to_string_lossy(), &name, project, None)).await?;
+    fs::rename(&new, path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Copy the commits of `all` into the clone `copy`, on the last one's, and give
+/// each change's, in order.
+async fn copied(copy: &Path, all: &[Own]) -> Result<Vec<Revision>, String> {
+    let (last, others) = all.split_last().ok_or("nothing is to be reviewed")?;
+    removed(copy)?;
+    cloned(&last.dir, copy, &last.source).await?;
+    let git = Git::new(copy);
+    for (number, own) in (1..).zip(others) {
+        git.bring(number, &own.dir, &own.branch).await?;
+    }
+    let mut revisions = Vec::new();
+    for (number, own) in (1..).zip(all) {
+        let head = if number <= others.len() {
+            format!("refs/heads/change-{number}")
+        } else {
+            "HEAD".to_owned()
+        };
+        let head = commit(copy, &head)?;
+        revisions.push(Revision {
+            of: (own.pr.clone())
+                .unwrap_or_else(|| FixedChange::unopened(&own.project, &own.branch)),
+            base: left_at(own, &head)?,
+            head,
+        });
+    }
+    Ok(revisions)
+}
+
+fn commit(dir: &Path, name: &str) -> Result<Commit, String> {
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {name}: {error}", dir.display());
+    let repository = GixRepository::open(dir).map_err(|error| failed(&error))?;
+    let id =
+        (repository.resolve_revision(&GitRevision::new(name))).map_err(|error| failed(&error))?;
+    Commit::new(&id.to_hex())
+}
+
+/// Where `head` left the branch that `own` goes to, as the owner's clone knows
+/// it. The clone of a fork doesn't have that branch, so the forge says it there.
+fn left_at(own: &Own, head: &Commit) -> Result<Commit, String> {
+    let (dir, target) = (own.dir.as_path(), &own.target);
+    let there = if own.source == own.project {
+        commit(dir, &format!("refs/remotes/origin/{target}"))
+            .or_else(|_| commit(dir, &format!("refs/heads/{target}")))?
+    } else {
+        // Just after a push it may still say that of the head before.
+        let left = (own.left.as_ref()).filter(|(_, of)| of == head.as_str());
+        let (left, _) = left.ok_or_else(|| {
+            format!(
+                "the forge doesn't say yet where {head} left `{target}`: push it, or call again in a minute"
+            )
+        })?;
+        commit(dir, left)?
+    };
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", dir.display());
+    let repository = GixRepository::open(dir).map_err(|error| failed(&error))?;
+    let id = |it: &Commit| repository.resolve_revision(&GitRevision::new(it.as_str()));
+    let (there, head) = (
+        id(&there).map_err(|error| failed(&error))?,
+        id(head).map_err(|error| failed(&error))?,
+    );
+    let base = (repository.merge_base(&there, &head)).map_err(|error| failed(&error))?;
+    Commit::new(&base.to_hex())
+}
+
+/// Fix the inputs of the round `place`, of what is checked out in the owner's
+/// clones now. Nothing of the round is asked before.
+///
+/// # Errors
+/// What `args` lacks, and what can't be read, copied or written.
+pub async fn fix(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &ReviewFirstArgs,
+    place: &Place,
+) -> Result<Inputs, String> {
+    let step_dir = run.step_dir(&args.step)?;
+    let all = changes(forge, run, args).await?;
+    let table = run.table()?;
+    let row = (table.get(&args.step)).ok_or_else(|| format!("no step `{}`", args.step))?;
+    let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;
+    let failed = |error| format!("cannot read {issue}: {error}");
+    let read = forge.read_issue(issue).await.map_err(failed)?;
+    let comments = forge.comments(issue).await.map_err(failed)?;
+    let mut texts = vec![(
+        "issue.md".to_owned(),
+        issue_text(&read.url, &read.title, &read.body, &comments),
+    )];
+    let round = (args.step.as_str(), u32::from(place.round));
+    texts.extend(context::of_round(forge, run, round, (&read, &comments)).await?);
+
+    let dir = folder(&step_dir, place.round);
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let commits = commits(&step_dir, place)?;
+    let revisions = copied(&commits, &all).await?;
+    let runner = super::super::programs::programs();
+    let copy = ReviewClone::new(&commits, &runner);
+    let (mut changes, mut rules, mut accepted) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
+        let (base, head) = (revision.base.as_str(), revision.head.as_str());
+        let diff = copy.diff(base, head, &[], false).await?;
+        let diff = String::from_utf8_lossy(&diff).into_owned();
+        texts.push((format!("diff-{number}.patch"), diff));
+        let text = format!("# {}\n\n{}\n", own.title.trim(), own.description.trim());
+        texts.push((format!("pr-{number}.md"), text));
+        let listed = copy.diff(base, head, &[], true).await?;
+        let paths = listed_paths(&listed)?;
+        let touched = (paths.iter())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        // A change on another one goes where that one goes, by the rules there.
+        let below = accepted.get(&(own.project.as_str(), own.target.as_str()));
+        let stood = Revision {
+            base: below.unwrap_or(&revision.base).clone(),
+            ..revision.clone()
+        };
+        let own_rules = rule_files(&copy, &stood, &touched)?;
+        let its = (own.source.as_str(), own.branch.as_str());
+        accepted.insert(its, stood.base);
+        rules.push(own_rules);
+        changes.push(FixedChange {
+            project: own.project.clone(),
+            source: own.source.clone(),
+            branch: own.branch.clone(),
+            target: own.target.clone(),
+            pr: own.pr.clone(),
+            revision,
+            description: FixedChange::described(&own.title, &own.description),
+        });
+    }
+    let texts_dir = dir.join(TEXTS);
+    let fixed = Fixed {
+        place: place.clone(),
+        changes,
+        texts: kept(&texts_dir, &texts)?,
+        rules: kept(&texts_dir.join(RULES), &named(rules))?,
+    };
+    save(&dir, INPUTS, &fixed)?;
+    Ok(Inputs {
+        dir,
+        commits,
+        fixed,
+    })
+}
+
+/// The rules of each change under names of their own: by their paths, or, where
+/// the changes don't have the same ones, all of them by their changes too.
+fn named(rules: Vec<Vec<(String, String)>>) -> Vec<(String, String)> {
+    if rules.iter().all(|own| *own == rules[0]) {
+        return rules.into_iter().next().unwrap_or_default();
+    }
+    let by_change = |(number, own): (usize, Vec<(String, String)>)| {
+        let under = move |(path, text)| (format!("change-{number}/{path}"), text);
+        own.into_iter().map(under)
+    };
+    (1..).zip(rules).flat_map(by_change).collect()
+}
+
+/// Take over what an earlier run of the loop has of the round `place`: its
+/// answers and its inputs. Gives the clone with its commits and where to clone
+/// it. Cut off before that, the next call goes on.
+///
+/// # Errors
+/// An earlier run whose reviewers may still be at work, and what can't be read
+/// or copied.
+pub fn adopt(
+    run: &Run,
+    step: &str,
+    place: &Place,
+    effects: &Effects<'_>,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let step_dir = run.step_dir(step)?;
+    let own = Inputs::of(&step_dir, place)?;
+    let to = commits(&step_dir, place)?;
+    if own.is_some() && to.is_dir() {
+        return Ok(None);
+    }
+    // `<run>/steps/<step>` has its answers in `<run>/reviews/<step>`.
+    let answers = |step_dir: &Path| {
+        let run = step_dir.ancestors().nth(2).unwrap_or(step_dir);
+        run.join(REVIEWS).join(step)
+    };
+    let read = |fixed: &Fixed| -> Vec<(Commit, Commit)> {
+        (fixed.revisions().into_iter())
+            .map(|it| (it.base, it.head))
+            .collect()
+    };
+    let (mut found, mut has_them) = (None::<(PathBuf, Inputs)>, None);
+    // No further back than needed: an older record may be damaged.
+    for dir in earlier_dirs(run, step)?.into_iter().rev() {
+        let Some(inputs) = Inputs::of(&dir, place)? else {
+            continue;
+        };
+        let commits = inputs.commits.clone();
+        let of = read(&inputs.fixed);
+        // A run between may have carried the inputs alone, and called nobody.
+        if found.is_none() && (commits.is_dir() || answers(&dir).is_dir()) {
+            found = Some((dir, inputs));
+        }
+        if commits.is_dir() && (found.as_ref()).is_some_and(|(_, it)| read(&it.fixed) == of) {
+            has_them = Some(commits);
+            break;
+        }
+    }
+    let Some((dir, theirs)) = found else {
+        return Ok(None);
+    };
+    if own.is_some_and(|own| own.fixed != theirs.fixed) {
+        return Ok(None);
+    }
+    let _held = still(&dir)?;
+    // A job that was started and hasn't got the lock yet.
+    if !under_way(run, step, &dir, effects)?.is_empty() {
+        return Err(at_work(&dir));
+    }
+    let (from, into) = (answers(&dir), answers(&step_dir));
+    if from.is_dir() && !into.exists() {
+        let new = run.dir.join(REVIEWS).join(format!(".{step}.new"));
+        removed(&new)?;
+        copy_files(&from, &new)?;
+        fs::rename(&new, &into).map_err(|error| format!("{}: {error}", into.display()))?;
+    }
+    let ours = folder(&step_dir, place.round);
+    copy_files(&theirs.dir.join(TEXTS), &ours.join(TEXTS))?;
+    save(&ours, INPUTS, &theirs.fixed)?;
+    Ok(has_them.map(|from| (from, to)))
+}
+
+/// Hold the first review of the step in `dir`, of an earlier run, so that none
+/// of its calls ends while it is copied.
+fn still(dir: &Path) -> Result<HeldFile, String> {
+    HeldFile::try_lock(lock_file(dir)?).map_err(|(_, error)| match error {
+        TryLockError::WouldBlock => at_work(dir),
+        TryLockError::Error(error) => format!("{}: {error}", dir.join(LOCK).display()),
+    })
+}
+
+fn at_work(dir: &Path) -> String {
+    format!(
+        "{}: the first review that an earlier run started still runs. Call again once it has ended",
+        dir.display()
+    )
+}
+
+/// The file of the lock that a step's first review holds.
+///
+/// # Errors
+/// It can't be opened.
+pub fn lock_file(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join(LOCK);
+    let file = (fs::File::options().create(true).truncate(false).write(true)).open(&path);
+    file.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Copy each file below `from` to its place below `to`.
+fn copy_files(from: &Path, to: &Path) -> Result<(), String> {
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    fs::create_dir_all(to).map_err(|error| failed(to, error))?;
+    for entry in fs::read_dir(from).map_err(|error| failed(from, error))? {
+        let entry = entry.map_err(|error| failed(from, error))?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let kind = entry.file_type().map_err(|error| failed(&path, error))?;
+        if kind.is_dir() {
+            copy_files(&path, &to.join(name))?;
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).map_err(|error| failed(&path, error))?;
+            write_durable(to, &name.to_string_lossy(), &bytes, None)?;
+        } else {
+            return Err(format!("{}: it is no file", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Why one of the PRs `goes`, each with the branch it goes to, isn't what the
+/// newest round up to `last` was given. Without such a round nothing shows it.
+///
+/// # Errors
+/// A round's inputs that can't be read.
+pub fn goes_elsewhere(
+    step_dir: &Path,
+    last: &Place,
+    goes: &[(&str, &str)],
+) -> Result<Option<String>, String> {
+    for round in (1..=last.round).rev() {
+        let place = Place {
+            round,
+            ..last.clone()
+        };
+        if let Some(fixed) = load::<Fixed>(&folder(step_dir, round), INPUTS, &place)? {
+            let elsewhere = |(pr, target): &(&str, &str)| {
+                (fixed.elsewhere(pr, target)).map(|why| format!("{pr}: {why}"))
+            };
+            return Ok(goes.iter().find_map(elsewhere));
+        }
+    }
+    let unknown = |(pr, _): &(&str, &str)| {
+        format!("{pr}: no round has on record which branch it was reviewed for")
+    };
+    Ok(goes.first().map(unknown))
+}
+
+/// Write `texts` below `dir`.
+fn kept(dir: &Path, texts: &[(String, String)]) -> Result<Vec<FixedText>, String> {
+    let one = |(name, text): &(String, String)| {
+        let path = dir.join(name);
+        let parent = path.parent().unwrap_or(dir);
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        let file = (path.file_name().and_then(|it| it.to_str()))
+            .ok_or_else(|| format!("`{name}` is no file's name"))?;
+        write_durable(parent, file, text.as_bytes(), None)?;
+        Ok(FixedText::of(name, text))
+    };
+    texts.iter().map(one).collect()
+}

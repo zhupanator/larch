@@ -470,7 +470,7 @@ pub(super) fn begun_for(dir: &Path, call: &CallId, bound: &str) -> Result<Option
     Ok(text(&dir.join(asked(call)))?.map(|before| before == bound))
 }
 
-fn asked(call: &CallId) -> String {
+pub(super) fn asked(call: &CallId) -> String {
     format!("{}/asked.json", below(call))
 }
 
@@ -504,7 +504,7 @@ fn stage(dir: &Path, id: &CallId, files: &[(String, String)]) -> Result<PathBuf,
     Ok(stage)
 }
 
-pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
+pub fn text(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

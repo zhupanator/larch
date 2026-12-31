@@ -216,6 +216,7 @@ mod review_engine_sorting_tests {
                     scope: "`issue.md` is the issue.",
                     files: &self.material,
                     spec: &["issue.md"],
+                    known_as: &[],
                 },
                 lines: &|name| Ok(usize::from(name == "src/a.rs")),
                 limit: self.limit,

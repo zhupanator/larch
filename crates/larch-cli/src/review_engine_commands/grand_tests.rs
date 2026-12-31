@@ -756,7 +756,10 @@ mod review_engine_grand_tests {
             if call.duty == Duty::Search {
                 let whole = read("carried.json").expect("whole");
                 assert!(whole.contains("child-generic"), "{whole}");
-                return finds(stage, true);
+                let found = finds(stage, true);
+                let cited = "Situation: a stop, see s1.gap.child-generic.whole";
+                let answer = found.answer.replace("Situation: a stop", cited);
+                return Brought { answer, ..found };
             }
             assert!(read("carried.json").is_err());
             let facts = read("carried.md").expect("facts");
@@ -766,7 +769,9 @@ mod review_engine_grand_tests {
             );
             let map = read("map.json").expect("map");
             assert!(map.contains("\"carried-1\""), "{map}");
-            for text in [facts, map] {
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            assert!(brief.contains("a stop, see carried-1"), "{brief}");
+            for text in [facts, map, brief] {
                 assert!(!text.contains("child-generic"), "{text}");
             }
             brought(

@@ -246,6 +246,7 @@ mod review_engine_searching_tests {
                     scope: "`issue.md` is the issue.",
                     files: &[],
                     spec: &[],
+                    known_as: &[],
                 },
                 lines: &|_| Ok(9),
                 limit: judging::PART_TOKENS,

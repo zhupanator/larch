@@ -821,12 +821,25 @@ impl Handed {
                 facts.extend(due.cases.iter().map(|case| format!("case: {case}")));
                 facts.push(format!("changed since: {}", repair.fix.change));
                 facts.extend(due.evidence.iter().map(shown));
+                facts.extend(repair.fix.evidence().iter().map(shown));
                 facts
             }
             Self::Disagreement(one) => {
                 let views = one.disagreement.views.iter();
-                let evidence = views.flat_map(|view| view.evidence.iter().map(shown));
-                one.about.iter().cloned().chain(evidence).collect()
+                let evidence = views.flat_map(|view| {
+                    let refuted = view.refutations.iter().map(|it| &it.evidence);
+                    let against = view.against.iter().map(|it| &it.evidence);
+                    let own = view.evidence.iter().chain(&view.changed);
+                    own.chain(refuted).chain(against)
+                });
+                let decided = one.disagreement.refuted_by.iter().map(|it| &it.evidence);
+                let mut facts = one.about.clone();
+                for fact in evidence.chain(decided).map(shown) {
+                    if !facts.contains(&fact) {
+                        facts.push(fact);
+                    }
+                }
+                facts
             }
             Self::Open(open) => vec![open.why.clone()],
             Self::Gap(gap) => vec![match &gap.what {

@@ -5,10 +5,14 @@
 //! forge, and one to `merged` only reads the step's PRs; and protocol 1 records as version 58 did.
 #[cfg(test)]
 mod record_once_tests {
-    use super::super::{World, block_on, lines, names};
+    use super::super::{World, block_on, lines, names, no_receipt};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs, checkpoint::checkpoint_with,
-        cleaning::clean_step, steps, unfinished::admit,
+        ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs,
+        carrying::{left_handback, own_waits, was_read},
+        checkpoint::checkpoint_with,
+        cleaning::clean_step,
+        steps,
+        unfinished::admit,
     };
     use crate::launcher_support::unread_stays;
     use clap::Parser;
@@ -534,9 +538,9 @@ mod record_once_tests {
         let receipt = dir(world, step).join("recorded.tsv");
         let earlier = fs::read(&receipt).ok();
         let _ = fs::remove_file(&receipt);
-        fs::create_dir(&receipt).expect("no receipt");
+        no_receipt(&receipt);
         record(world, step).expect_err("no receipt");
-        fs::remove_dir(&receipt).expect("receipt");
+        fs::remove_file(&receipt).expect("receipt");
         if let Some(bytes) = earlier {
             fs::write(&receipt, bytes).expect("receipt");
         }
@@ -588,6 +592,54 @@ mod record_once_tests {
             interrupted(&world, "s3");
             assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
             assert_eq!(row(&world, "s3").red_after, 3);
+        }
+    }
+
+    /// #10483: whether a hand-back was recorded is unknown while its receipt can't be
+    /// read, so nothing takes it for a new one. Only a receipt that isn't there says that
+    /// it never was.
+    #[test]
+    fn an_unreadable_receipt_stops_every_reader_on_both_forges() {
+        for kind in KINDS {
+            let world = world(kind);
+            let text = form(kind, "s3", "agreed", &[("red_after", "1")]);
+            write(&world, "s3", &text);
+            assert_eq!(own_waits(&world.run, "s3"), Ok(true));
+            assert_eq!(was_read(&world.run, "s3"), Ok(false));
+            assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+            let receipt = dir(&world, "s3").join("recorded.tsv");
+            let whole = fs::read(&receipt).expect("receipt");
+            let bad = [&whole[..], b"\xff\n"].concat();
+            fs::write(&receipt, &bad).expect("damaged");
+            // As an owner that is asked again leaves the step.
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s3").expect("s3").state = StepState::Review;
+            world.run.save_table(&table).expect("save");
+            let state = || (world.run.read("state.tsv"), world.run.read("waiting.tsv"));
+            let before = state();
+            let named = |why: String| assert!(why.contains("recorded.tsv: "), "{why}");
+            let again = record(&world, "s3").map(drop);
+            assert_eq!(row(&world, "s3").red_after, 1, "recorded twice");
+            named(again.expect_err("record"));
+            named(own_waits(&world.run, "s3").expect_err("ahead"));
+            named(was_read(&world.run, "s3").expect_err("accounted"));
+            let left = left_handback(&world.run, &world.run, &[], "s3");
+            named(left.expect_err("a recovery"));
+            // As a run of an earlier larch, whose recordings kept no file of their own.
+            fs::remove_file(world.run.dir.join("recordings-kept")).expect("mark");
+            named(world.run.table().map(drop).expect_err("partial"));
+            world.run.write("recordings-kept", "1\n").expect("kept");
+            assert_eq!(state(), before);
+            assert_eq!(fs::read(&receipt).expect("receipt"), bad);
+            assert_eq!(row(&world, "s3").red_after, 1);
+
+            // A recording begun, whose receipt would say that it has ended.
+            fs::write(&receipt, &whole).expect("mended");
+            fs::write(dir(&world, "s3").join("brief-own-2.md"), "x").expect("brief");
+            write(&world, "s3", &text);
+            interrupted(&world, "s3");
+            fs::write(&receipt, &bad).expect("damaged");
+            named(world.run.table().map(drop).expect_err("a recording"));
         }
     }
 

@@ -7,7 +7,7 @@ pub(super) mod continuation_replay_tests {
     use super::super::{
         block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
-        names,
+        names, no_receipt,
     };
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StepArgs, StepOnlyArgs, carrying,
@@ -183,14 +183,14 @@ pub(super) mod continuation_replay_tests {
         fs::write(&handback, text.replace("red_after: 0", "red_after: 1")).expect("reds");
         fs::write(dir.join("brief-own.md"), "x").expect("brief");
         let receipt = dir.join("recorded.tsv");
-        fs::create_dir(&receipt).expect("no receipt");
+        no_receipt(&receipt);
         steps::record(&StepOnlyArgs {
             run: r1.dir.clone(),
             step: "s3".to_owned(),
         })
         .map(drop)
         .expect_err("no receipt");
-        fs::remove_dir(&receipt).expect("receipt");
+        fs::remove_file(&receipt).expect("receipt");
         change(&looped, &r1);
         let checkpoint = checkpoint(&looped, &r1).expect("checkpoint");
         assert!(
@@ -352,9 +352,9 @@ pub(super) mod continuation_replay_tests {
             let receipt = dir.join("recorded.tsv");
             let earlier = fs::read(&receipt).expect("receipt");
             fs::remove_file(&receipt).expect("receipt");
-            fs::create_dir(&receipt).expect("no receipt");
+            no_receipt(&receipt);
             recorded(r1).expect_err("no receipt");
-            fs::remove_dir(&receipt).expect("receipt");
+            fs::remove_file(&receipt).expect("receipt");
             fs::write(&receipt, earlier).expect("receipt");
         });
         let dir = run.step_dir("s3").expect("dir");

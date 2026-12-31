@@ -321,12 +321,10 @@ impl<'a> Held<'a> {
                     read: &|reply| {
                         let by = &reply.of.call;
                         let stands_for = out.clone().filter(|_| by.stands_for.is_some());
-                        let positions =
+                        let mut positions =
                             table.take(&request, (&by.reviewer, stands_for), &reply.answer)?;
-                        Ok(Positions {
-                            calls: vec![by.clone()],
-                            ..positions
-                        })
+                        positions.calls = vec![by.clone()];
+                        Ok(positions)
                     },
                     lost: with.lost,
                     holds: with.holds,

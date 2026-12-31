@@ -193,6 +193,30 @@ pub fn drive<T>(
     }
 }
 
+/// Have work answered by `drive`, with each launch of `lost` counted that it
+/// meets. Whoever the work is asked of, the open launch may be another
+/// reviewer's at the same work.
+///
+/// # Errors
+/// Those of `drive`.
+pub fn counting<T>(
+    lost: &[Launched],
+    mut drive: impl FnMut(Option<&Launched>) -> Result<Ended<T>, String>,
+) -> Result<Ended<T>, String> {
+    let mut counted = None;
+    loop {
+        let ended = drive(counted)?;
+        let next = match &ended {
+            Ended::Uncertain(open) => lost.iter().find(|it| **it == **open),
+            _ => None,
+        };
+        if next.is_none() || next == counted {
+            return Ok(ended);
+        }
+        counted = next;
+    }
+}
+
 /// Record in the conversation in `dir` that the reviewer of `call` is out at
 /// that work, and `why`.
 ///

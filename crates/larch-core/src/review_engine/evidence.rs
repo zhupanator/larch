@@ -180,7 +180,15 @@ pub struct Findings {
     pub brief: String,
     /// What it read, one for each PR or project.
     pub revisions: Vec<Revision>,
+    /// The files it says it read completely.
+    pub read: Vec<String>,
     pub findings: Vec<Finding>,
+}
+
+impl AsRef<CallId> for Findings {
+    fn as_ref(&self) -> &CallId {
+        &self.call
+    }
 }
 
 /// One finding in its finder's words.
@@ -190,6 +198,10 @@ pub struct Finding {
     /// Its number in the assignment, over all rounds of the review.
     pub number: u32,
     pub title: String,
+    /// `file:line`, or the unmet requirement.
+    pub at: String,
+    /// How its finder knows that the defect is older than the change.
+    pub older: Option<String>,
     pub text: String,
 }
 
@@ -206,7 +218,12 @@ impl Findings {
     /// and quoting nothing.
     fn no_key_mark(&self) -> Result<(), String> {
         for one in &self.findings {
-            for (part, text) in [("title", &one.title), ("text", &one.text)] {
+            for (part, text) in [
+                ("title", &one.title),
+                ("place", &one.at),
+                ("evidence of its age", one.older.as_ref().unwrap_or(&one.at)),
+                ("text", &one.text),
+            ] {
                 if let Some(line) = private_key_line(text) {
                     let number = one.number;
                     return Err(format!("finding {number}: its {part}'s {}", key_mark(line)));
@@ -239,7 +256,11 @@ impl Record for Findings {
                 return Err("a finding's number counts from 1".to_owned());
             }
             filled(&what, "title", &one.title)?;
+            filled(&what, "place", &one.at)?;
             filled(&what, "text", &one.text)?;
+            if let Some(older) = &one.older {
+                filled(&what, "evidence of its age", older)?;
+            }
         }
         self.no_key_mark()?;
         distinct("a finding", self.findings.iter().map(|one| one.number))

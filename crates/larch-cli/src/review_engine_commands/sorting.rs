@@ -9,7 +9,7 @@ use super::driving::{
     Brought, CONVERSATION, Ended, Ledger, Out, Work, attempted, counting, drive, keep, load, miss,
     missed, save,
 };
-use crate::run_and_debug_commands::review::held;
+use crate::{implement_epic_commands::programs::handed_on, run_and_debug_commands::review::held};
 use larch_adapters::GixRepository;
 use larch_core::{
     GitPath, HeldFile, ObjectId, RepositoryRead as _, Revision as GitRevision,
@@ -188,7 +188,7 @@ pub fn at_once<I: Sync, T: Send>(
     std::thread::scope(|scope| {
         let mut threads = Vec::new();
         for one in all {
-            threads.push(scope.spawn(move || call(one)));
+            threads.push(scope.spawn(handed_on(move || call(one))));
         }
         let ended = threads.into_iter().map(|thread| {
             let ended = thread.join();
@@ -451,10 +451,10 @@ fn ask<T>(
                 holds: asked.holds,
                 ledger: asked.ledger,
             };
-            drive(&work, &mut |chosen, stage| {
+            drive(&work, &mut |call, chosen, stage| {
                 launch.map_or_else(
                     || Err("nobody is called again".to_owned()),
-                    |launch| launch(&call, chosen, stage),
+                    |launch| launch(call, chosen, stage),
                 )
             })
         })?;

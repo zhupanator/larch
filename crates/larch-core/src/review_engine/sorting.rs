@@ -178,7 +178,7 @@ static PLACE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([\w@+./-]*[\w@+-]):(\d+)").expect("a static expression"));
 
 /// The files that `text` names with a line.
-fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {
+pub(crate) fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {
     PLACE.captures_iter(text).filter_map(|found| {
         let path = found.get(1)?.as_str().trim_start_matches("./");
         Some((path, found.get(2)?.as_str().parse().ok()?))

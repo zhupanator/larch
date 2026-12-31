@@ -61,12 +61,12 @@ pub fn head_checks(gate: &Gate) -> HeadChecks {
     let mut head = HeadChecks {
         gate: merge_gate(gate),
         open: Vec::new(),
-        unread: None,
+        unread: match gate {
+            Gate::Ours { unshown, .. } | Gate::Absent(unshown) => unshown.stops(true).cloned(),
+            _ => None,
+        },
     };
-    if let Gate::Ours {
-        checks, unshown, ..
-    } = gate
-    {
+    if let Gate::Ours { checks, .. } = gate {
         let done = CheckState::Done(Conclusion::Skipped);
         let open = checks.iter().filter(|it| !passed(it) || it.state == done);
         head.open = open
@@ -82,7 +82,6 @@ pub fn head_checks(gate: &Gate) -> HeadChecks {
                 state: check.state,
             })
             .collect();
-        head.unread = unshown.stops(true).cloned();
     }
     head
 }
@@ -264,6 +263,13 @@ mod tests {
         let names: Vec<_> = head.open.iter().map(|check| &check.name).collect();
         assert_eq!(names, ["CI/not now", "CI/slow"]);
         assert_eq!(head.open[1].told, "check CI/slow: has not ended");
+        assert!(matches!(head.gate, MergeGate::Open(_)));
+        // A head without a check names too what could not be read.
+        let head = head_checks(&Gate::Absent(Unshown {
+            unread: Some("rules".to_owned()),
+            refused: None,
+        }));
+        assert_eq!(head.unread.as_deref(), Some("rules"));
         assert!(matches!(head.gate, MergeGate::Open(_)));
     }
 

@@ -15,7 +15,7 @@ use super::{
 use larch_core::{
     implement_epic::{
         brief::Role,
-        grand_driver::cycle_of,
+        grand_driver::{self, cycle_of},
         protocol,
         requests::{
             Back, Channel, How, OPERATION_FILE, Operation, Request, Seen, Turn, counts,
@@ -256,6 +256,9 @@ fn has_begun(request: &Request, agent: &SessionAgent) -> bool {
 /// # Errors
 /// Names a hand-back that can't be read.
 pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, String> {
+    if cycle_of(&request.step).is_some() {
+        return epic_driver::back(dir, request);
+    }
     let written = mtime(&dir.join(&request.expects));
     let own = written
         .zip(request.given)
@@ -352,12 +355,14 @@ pub(super) fn unused_briefs(dir: &Path, request: &Request) -> Result<Vec<String>
         .filter_map(|other| other.launch)
         .filter_map(|launch| Some(Path::new(&launch.brief).file_name()?.to_str()?.to_owned()))
         .collect();
-    let role = if request.role == SKILL {
-        Role::Skill
+    let role = if cycle_of(&request.step).is_some() {
+        grand_driver::ROLE
+    } else if request.role == SKILL {
+        Role::Skill.word()
     } else {
-        Role::Owner
+        Role::Owner.word()
     };
-    let start = format!("brief-{}", role.word());
+    let start = format!("brief-{role}");
     Ok(names
         .into_iter()
         .filter(|name| name.starts_with(&start) && !others.contains(name))

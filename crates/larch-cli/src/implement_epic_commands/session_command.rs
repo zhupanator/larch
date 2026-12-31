@@ -24,8 +24,8 @@ use super::{
     review_first::dispatch::{job_files, start_step_job},
     revision::SUPERSEDED,
     session_requests::{
-        Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, of_any, operation_of,
-        red_dir, red_project, repaired, requests_of, save, save_operation, unused_briefs,
+        Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, dir_of, of_any, operation_of,
+        red_project, repaired, requests_of, save, save_operation, unused_briefs,
     },
     steps,
     watching::{self, AgentEnd, mtime, price_now},
@@ -33,6 +33,7 @@ use super::{
 use clap::Parser;
 use larch_core::implement_epic::{
     brief::Role,
+    grand_driver::cycle_of,
     handback::{Verdict, recording::last_record, v2::parse_owner_v2},
     is_token,
     one_owner::{Mode, Owner, owner, still_counts, unanswered},
@@ -60,6 +61,7 @@ const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
 mod ending;
+mod grand;
 pub(super) mod results;
 use ending::Ending;
 use results::Of;
@@ -334,10 +336,7 @@ impl Driver<'_> {
     }
 
     fn dir(&self, step: &str) -> PathBuf {
-        if step == RED {
-            return red_dir(self.run);
-        }
-        self.run.dir.join("steps").join(step)
+        dir_of(self.run, step)
     }
 
     /// Whether nothing new may begin: the tripwire, or a session winding down.
@@ -362,7 +361,7 @@ impl Driver<'_> {
         };
         let missing = || format!("no request `{name}` was made: nothing was changed");
         let (step, number) = Request::named(name)
-            .filter(|(step, _)| is_token(step) || *step == RED)
+            .filter(|(step, _)| is_token(step) || *step == RED || cycle_of(step).is_some())
             .ok_or_else(missing)?;
         let dir = self.dir(step);
         let mut request = requests_of(&dir)?
@@ -432,7 +431,7 @@ impl Driver<'_> {
             .split_once(':')
             .map(|(step, _)| step)
             .or_else(|| Request::named(result).map(|(step, _)| step))
-            .filter(|step| is_token(step))
+            .filter(|step| is_token(step) || cycle_of(step).is_some())
             .ok_or_else(|| {
                 format!("`{name}` is no result, `<step>:<job>` or `<step>.<request>`")
             })?;
@@ -618,6 +617,7 @@ impl Driver<'_> {
         if let Err(why) = self.repairs(&evidence, &mut view) {
             view.acts.push(Act::judge("red-main", &why));
         }
+        self.review_looked(&evidence, &mut view);
         view.barred = self.barrier(&view)?.is_some();
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -629,7 +629,7 @@ impl Driver<'_> {
                     // Nothing else of the step goes on before the session acted.
                     return Ok(());
                 }
-                self.request(step, &dir, &evidence, &mut view)?;
+                self.request(&step.name, &dir, &evidence, &mut view)?;
                 self.operation(step, &dir, &evidence, &mut view)
             });
             if let Err(why) = looked {
@@ -695,7 +695,7 @@ impl Driver<'_> {
 
     fn request(
         &self,
-        step: &Step,
+        step: &str,
         dir: &Path,
         evidence: &Evidence,
         view: &mut View,
@@ -705,7 +705,7 @@ impl Driver<'_> {
         if failed_starts(&requests, session) >= FAILED_STARTS
             && let Some(end) = requests.last().and_then(|last| last.ended.as_ref())
         {
-            view.broken.insert(step.name.clone(), end.why.clone());
+            view.broken.insert(step.to_owned(), end.why.clone());
         }
         let Some(request) = requests.iter_mut().rev().find(|request| request.is_open()) else {
             return Ok(());
@@ -741,8 +741,8 @@ impl Driver<'_> {
             Stands::Returned => {
                 let run = self.run_dir();
                 let verb = results::record_verb(&request.role);
-                let words = [verb, "--run", &run, "--step", &step.name];
-                return self.record_result((&step.name, &name, Of::Agent), &words, view);
+                let words = [verb, "--run", &run, "--step", step];
+                return self.record_result((step, &name, Of::Agent), &words, view);
             }
             Stands::Live | Stands::Uncertain(_) | Stands::Leaving => {
                 self.overtime(request, dir, stands == Stands::Leaving)?;
@@ -756,9 +756,9 @@ impl Driver<'_> {
                 if let Some((why, act)) = self.lost(request, dir, evidence, back)? {
                     let why = format!("{name} {why}");
                     if act.is_some() {
-                        view.stop(&step.name, &why);
+                        view.stop(step, &why);
                     } else {
-                        view.hold(&step.name, &why);
+                        view.hold(step, &why);
                     }
                     view.acts.extend(act);
                 }
@@ -767,14 +767,14 @@ impl Driver<'_> {
         }
         match stands {
             Stands::Ready if request.channel != Channel::Serve => {
-                view.stop(&step.name, &format!("{name} ready"));
+                view.stop(step, &format!("{name} ready"));
             }
-            Stands::Unconfirmed => view.stop(&step.name, &format!("{name} unconfirmed")),
+            Stands::Unconfirmed => view.stop(step, &format!("{name} unconfirmed")),
             Stands::Leaving => {
-                view.hold(&step.name, &format!("{name} handed back, and not ended"));
+                view.hold(step, &format!("{name} handed back, and not ended"));
             }
-            Stands::Uncertain(why) => view.hold(&step.name, &format!("{name} uncertain: {why}")),
-            _ => view.hold(&step.name, &format!("{name} running")),
+            Stands::Uncertain(why) => view.hold(step, &format!("{name} uncertain: {why}")),
+            _ => view.hold(step, &format!("{name} running")),
         }
         Ok(())
     }
@@ -805,6 +805,9 @@ impl Driver<'_> {
         back: Back,
     ) -> Result<Option<(String, Option<Act>)>, String> {
         let step = request.step.clone();
+        if cycle_of(&step).is_some() {
+            return self.driver_lost(request, dir);
+        }
         if evidence.is_own(request) && back == Back::Nothing && !request.reply_asked {
             // Its reply may be the hand-back.
             let reply = self.run.dir.join(format!("reply-{step}.md"));
@@ -1035,7 +1038,12 @@ impl Driver<'_> {
         } else {
             let log = super::read_optional_file(&dir.join("log.md"))?;
             let last = log.lines().last().unwrap_or("-");
-            format!("stop: past your deadline, your log's last line {last}: hand back more now")
+            let then = if cycle_of(&request.step).is_some() {
+                "answer what is asked now, and end your turn"
+            } else {
+                "hand back more now"
+            };
+            format!("stop: past your deadline, your log's last line {last}: {then}")
         };
         Ok(Some(Act::new(
             Kind::Stop,
@@ -1083,6 +1091,14 @@ impl Driver<'_> {
         let Some(agent) = &request.agent else {
             return launched(request);
         };
+        if cycle_of(&request.step).is_some() {
+            // A handle is of one session, and this one may be another.
+            let command = self.driver_turn(&request.step, request.attempt);
+            let command = command.unwrap_or_else(|why| format!("nothing: {why}"));
+            let name = request.name();
+            let say = format!("Request {name} is due. From now on your command is: {command}");
+            return vec![format!("agent {agent}"), format!("say {say}")];
+        }
         let say = format!(
             "Request {} is due. Do what this prints: \"{}/scripts/larch.sh\" implement-epic owner-turn --run {} --step {}",
             request.name(),
@@ -1146,6 +1162,8 @@ struct Pass {
     barred: bool,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
+    /// What the present round of the epic's review handed back, in a line.
+    handback: Option<String>,
 }
 
 impl Driver<'_> {
@@ -1216,6 +1234,7 @@ impl Driver<'_> {
                 .verdict
                 .strip_prefix("drain ")
                 .is_some_and(|left| left != "0");
+        self.review_pass(&mut pass, view)?;
         Ok(pass)
     }
 
@@ -1602,6 +1621,10 @@ impl Driver<'_> {
         if !left.is_empty() {
             return Ok(Way::Hold(format!("uncertain: {}", left.join("; "))));
         }
+        if cycle_of(step).is_some() {
+            // It starts no job.
+            return Ok(Way::Start(Some(why)));
+        }
         let run = self.run_dir();
         let stopped = self.verb(&["stop-jobs", "--run", &run, "--step", step])?;
         let unanswered = |line: &&String| line.starts_with("unanswered ");
@@ -1743,31 +1766,51 @@ impl Driver<'_> {
             }
             _ => 7500,
         };
-        if verb != "advance" {
-            if verb == "reformat-do"
-                && row.state == StepState::Todo
-                && let Err(why) = self.move_step("start", step)
-            {
-                view.acts.push(Act::judge(step, &why));
-                return Ok(false);
-            }
-            let (_, key) = self.run.session();
-            let operation = Operation::new(&key, (step, verb, &job), self.pace.now());
-            super::outcomes::forget(&dir, &operation.name())?;
-            save_operation(&dir, &operation)?;
-        }
-        if let Err(why) = (self.ports.start)(&dir, &job, &words, budget)
-            && job_state(&dir, &job).is_none()
+        if verb == "reformat-do"
+            && row.state == StepState::Todo
+            && let Err(why) = self.move_step("start", step)
         {
-            if verb != "advance" {
-                larch_adapters::remove_file_if_present(&dir.join(OPERATION_FILE))?;
-            }
+            view.acts.push(Act::judge(step, &why));
+            return Ok(false);
+        }
+        let failed = if verb == "advance" {
+            self.start_job(&dir, &job, &words, budget)
+        } else {
+            self.operate((step, &dir), (verb, &job), &words, budget)?
+        };
+        if let Some(why) = failed {
             let why = format!("{job} of {step} could not be started: {why}");
             view.acts.push(Act::judge(step, &why));
             return Ok(false);
         }
         view.hold(step, &format!("{job} running"));
         Ok(true)
+    }
+
+    /// Start `job` of `dir`: why it doesn't run.
+    fn start_job(&self, dir: &Path, job: &str, words: &[String], budget: u32) -> Option<String> {
+        let started = (self.ports.start)(dir, job, words, budget);
+        started.err().filter(|_| job_state(dir, job).is_none())
+    }
+
+    /// [`Self::start_job`], as the one operation of `step`, whose directory is
+    /// `dir`.
+    fn operate(
+        &self,
+        (step, dir): (&str, &Path),
+        (verb, job): (&str, &str),
+        words: &[String],
+        budget: u32,
+    ) -> Result<Option<String>, String> {
+        let (_, key) = self.run.session();
+        let operation = Operation::new(&key, (step, verb, job), self.pace.now());
+        super::outcomes::forget(dir, &operation.name())?;
+        save_operation(dir, &operation)?;
+        let failed = self.start_job(dir, job, words, budget);
+        if failed.is_some() {
+            larch_adapters::remove_file_if_present(&dir.join(OPERATION_FILE))?;
+        }
+        Ok(failed)
     }
 
     /// Go on with the owed CI check of a landed commit (#9792): start its job
@@ -1928,7 +1971,9 @@ impl Driver<'_> {
         let (dir, mut request) = self.named(name)?;
         // An answer to the request before is none to this one.
         let last = mtime(&dir.join(&request.expects)).map_or(0, |last| last + 1);
-        if request.channel != Channel::Start {
+        if cycle_of(&request.step).is_some() {
+            self.driver_given(&request, &dir)?;
+        } else if request.channel != Channel::Start {
             // Again: its preparation may have been cut off before.
             self.take_slot(&request.step, &dir)?;
             // The time on record was that of the last request.
@@ -1938,7 +1983,7 @@ impl Driver<'_> {
             let note = timeline::line(&utc_now(), "note", &note);
             self.run.log(&request.step, &note)?;
         }
-        if request.step != RED {
+        if request.step != RED && cycle_of(&request.step).is_none() {
             self.of_step("deadline", &request.step, &["--ci"])?;
         }
         request.given = Some(self.pace.now().max(last));
@@ -1964,6 +2009,13 @@ impl Driver<'_> {
             (
                 "limit",
                 format!("the run's limit of {rest} steps is reached"),
+            )
+        } else if word == "held" {
+            ("operator", rest.to_owned())
+        } else if let Some(line) = pass.handback.as_ref().filter(|_| word == "done") {
+            (
+                "phase-done",
+                format!("a round of the review is done: {line}"),
             )
         } else if word == "done" {
             let progress = progress::of_run(self.run)?;

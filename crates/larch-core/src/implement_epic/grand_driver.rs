@@ -8,6 +8,7 @@ use super::{
     requests::{Cause, Due},
 };
 use crate::review_engine::{
+    conversation::Launched,
     evidence::{parse_unit, unit_name},
     subject::{Digest, Unit},
 };
@@ -86,9 +87,11 @@ pub struct Standing {
     pub questions: Vec<Asked>,
     /// Why it can't go on before somebody else acts.
     pub held: Option<String>,
-    /// The launches that hold it, whose end nobody knows, by their names.
-    pub uncertain: Vec<String>,
+    /// The launches that hold it, whose end nobody knows.
+    pub uncertain: Vec<Launched>,
     pub done: bool,
+    /// What the session is to be told of, all of it since the work began.
+    pub lines: Vec<String>,
 }
 
 impl Standing {
@@ -104,7 +107,7 @@ impl Standing {
 
     /// `why` keeps it, with the launches that are `uncertain`.
     #[must_use]
-    pub fn held(why: &str, uncertain: Vec<String>) -> Self {
+    pub fn held(why: &str, uncertain: Vec<Launched>) -> Self {
         Self {
             held: Some(why.to_owned()),
             uncertain,
@@ -118,6 +121,12 @@ impl Standing {
             done: true,
             ..Self::asking(Vec::new())
         }
+    }
+
+    /// It with `lines` for the session.
+    #[must_use]
+    pub fn telling(self, lines: Vec<String>) -> Self {
+        Self { lines, ..self }
     }
 
     /// # Errors

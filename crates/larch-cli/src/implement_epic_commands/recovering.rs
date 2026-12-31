@@ -14,6 +14,7 @@ use super::{
         CONTINUED, EPIC_CONTINUATION, carry_step, has_files, is_past, left_handback, own_waits,
         was_read,
     },
+    epic_driver,
     late_costs::{self, carry_ended},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
@@ -21,7 +22,7 @@ use super::{
     operator_answers::pending,
     replying::{modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::{last_request, never_given},
+    session_requests::{dir_of, last_request, never_given, requests_of},
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
@@ -35,9 +36,10 @@ use larch_core::implement_epic::{
     cost::owner_step,
     evidence::Evidence,
     forge::RunForge,
-    holder,
+    grand_driver, holder,
     ledger::{BROKEN, LedgerRow},
     operator_answers::{Answered, Occurrence},
+    requests::{Channel, Ended, How},
     table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line},
 };
 use std::{

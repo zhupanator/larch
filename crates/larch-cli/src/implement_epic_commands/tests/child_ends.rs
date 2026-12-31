@@ -1,0 +1,240 @@
+//! What the `session` command does by itself about a child of protocol 3 (#9558):
+//! a rule in its way, a clone that is left, a skill that isn't done, and an agent
+//! that runs on another model than its own.
+#[cfg(test)]
+mod child_ends_tests {
+    use super::super::{
+        names,
+        recovering::recovering_tests::Says,
+        session_command::session_command_tests::{Host, KINDS},
+    };
+    use larch_core::implement_epic::{
+        brief::lint_filled,
+        forge::ForgeKind,
+        table::{Step, StepKind, WaitingKind},
+    };
+    use std::{fs, path::Path};
+
+    const RULE: &str = "Allow a second login\n\nCONTRIBUTING.md:12 allows one login. It cost a table here.\nIt should say: one login for each device.\n";
+
+    /// A host whose `steps` have each its owner at work.
+    fn at_work(kind: ForgeKind, steps: &[&str]) -> Host {
+        let rows: Vec<(&str, &str)> = steps.iter().map(|step| (*step, "")).collect();
+        let host = Host::new(kind, &rows).begun();
+        let mut next = host.next();
+        for step in steps {
+            assert_eq!(next, format!("start {step}.1"));
+            let (id, own) = (format!("id-{step}"), format!("{step} own"));
+            next = host.started(&format!("{step}.1"), &id, &own);
+        }
+        assert_eq!(next, "wait -");
+        host
+    }
+
+    /// The owner of `step` answers with `verdict`, `line` in its hand-back.
+    fn answers(host: &Host, step: &str, verdict: &str, line: &str) {
+        let next = if verdict == "more" {
+            "implement the rest"
+        } else {
+            "-"
+        };
+        host.hand_back(step, verdict, next, None);
+        let file = host.step_dir(step).join("handback.md");
+        let text = fs::read_to_string(&file).expect("hand-back");
+        let text = text.replace("end: handback", &format!("{line}\nend: handback"));
+        fs::write(&file, text).expect("hand-back");
+        host.after_given(step, &file);
+        host.agent(&format!("id-{step}"), &format!("{step} own"), Says::Ended);
+    }
+
+    fn rule(host: &Host) -> String {
+        let file = host.step_dir("a").join("rule.md");
+        fs::write(&file, RULE).expect("the rule");
+        file.display().to_string()
+    }
+
+    /// Acceptance 3: the change that an owner would want to a rule is an issue
+    /// outside the epic, filed once, and holds nothing.
+    #[test]
+    fn a_rule_that_can_be_met_is_filed_outside_the_epic() {
+        for kind in KINDS {
+            let app = names(kind).app;
+            let host = at_work(kind, &["a"]);
+            let line = format!("found: rule {app} {}", rule(&host));
+            answers(&host, "a", "more", &line);
+            assert_eq!(host.next(), "wake a.2");
+            let filed = || {
+                let state = host.looped.world.forge.state();
+                let new = state.issues.values();
+                let new = new.filter(|issue| issue.title == "Allow a second login");
+                let new: Vec<_> = new.cloned().collect();
+                new
+            };
+            let [issue] = &filed()[..] else {
+                panic!("{:?}", filed());
+            };
+            assert_eq!(issue.parent, None);
+            assert!(
+                issue.body.contains("one login for each device"),
+                "{}",
+                issue.body
+            );
+            assert_eq!(host.run.waiting().expect("rows"), []);
+            assert_eq!(host.run.table().expect("table").steps.len(), 1);
+            // Its next turn names it again, as a hand-back does until it is empty.
+            host.started("a.2", "id-a", "a own");
+            answers(&host, "a", "more", &line);
+            assert_eq!(host.next(), "wake a.3");
+            assert_eq!(filed().len(), 1);
+        }
+    }
+
+    /// Acceptance 3: a step whose purpose is the rule's change asks the operator, and
+    /// two others go on.
+    #[test]
+    fn a_rule_that_cannot_be_met_holds_its_step_alone() {
+        for kind in KINDS {
+            let host = at_work(kind, &["a", "b", "c"]);
+            let line = format!("escalate: rule {}", rule(&host));
+            answers(&host, "a", "escalate", &line);
+            answers(&host, "b", "more", "left: none");
+            assert_eq!(host.next(), "wake b.2");
+            assert_eq!(host.started("b.2", "id-b", "b own"), "wait -");
+            let rows = host.run.waiting().expect("rows");
+            let [row] = &rows[..] else {
+                panic!("{rows:?}");
+            };
+            assert_eq!(
+                (row.kind, &row.holds),
+                (WaitingKind::Question, &vec!["a".to_owned()])
+            );
+            assert!(row.why.contains("Allow a second login"), "{}", row.why);
+            answers(&host, "c", "more", "left: none");
+            assert_eq!(host.next(), "wake c.2");
+        }
+    }
+
+    /// What the command can't file stays the session's, with why.
+    #[test]
+    fn a_rule_without_its_file_is_the_sessions() {
+        let host = at_work(ForgeKind::GitHub, &["a"]);
+        answers(&host, "a", "more", "found: rule a/app /etc/hosts");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge a.1");
+        let line = lines.iter().find(|line| line.contains("not dealt with"));
+        assert!(
+            line.is_some_and(|it| it.contains("isn't in the step's directory")),
+            "{lines:?}"
+        );
+    }
+
+    /// The clones of a step that is over are deleted by one job, which nothing
+    /// waits for.
+    #[test]
+    fn a_step_that_is_over_is_cleaned_once() {
+        let host = at_work(ForgeKind::GitHub, &["a", "b"]);
+        fs::create_dir_all(host.step_dir("a").join("clones/own")).expect("clone");
+        host.hand_back_read("a");
+        host.agent("id-a", "a own", Says::Ended);
+        host.finish("a");
+        for _ in 0..2 {
+            host.next();
+            let jobs = host.live_jobs();
+            let [(name, words)] = &jobs[..] else {
+                panic!("{jobs:?}");
+            };
+            assert_eq!(name, "a:clean-1");
+            assert_eq!(words[2], "clean");
+        }
+    }
+
+    /// Acceptance 4 and 8: what the session and the owner really get is short and
+    /// filled, and asks for nothing that protocol 3 has no more.
+    #[test]
+    fn the_filled_briefs_are_short_and_name_nothing_gone() {
+        let shipped = |name: &str| {
+            let of = format!("../../skills/implement-epic/references/v3/{name}.md");
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).expect("a brief")
+        };
+        let host = at_work(ForgeKind::GitLab, &["a"]);
+        let owner = fs::read_to_string(host.step_dir("a").join("brief-own.md")).expect("brief");
+        assert_eq!(lint_filled(&owner), [""; 0]);
+        println!("owner {} session {}", owner.len(), shipped("session").len());
+        assert!(owner.len() <= 16_000, "{}", owner.len());
+        assert!(shipped("session").len() <= 29_000);
+        for name in ["owner", "session", "skill-step"] {
+            let text = shipped(name).to_lowercase();
+            for gone in [
+                " vote",
+                "ballot",
+                "fixer",
+                "250,000",
+                "tokens",
+                "decided alone",
+                "human review",
+                "a person's review",
+                "cargo",
+                "clippy",
+                "larch-lint",
+                "make validate",
+            ] {
+                assert!(!text.contains(gone), "{name}: {gone}");
+            }
+        }
+    }
+
+    /// A skill whose agent ended with work left gets another agent.
+    #[test]
+    fn a_skill_that_is_not_done_gets_a_finish_agent() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            host.started("k.1", "id-k", "k skill");
+            let text = "handback: 3\nrequest: k.1\nstep: k\nfinished: no\nwaiting for: one target\nend: handback\n";
+            fs::write(host.step_dir("k").join("handback.md"), text).expect("hand-back");
+            host.agent("id-k", "k skill", Says::Ended);
+            assert_eq!(host.next(), "start k.2");
+            assert!(host.step_dir("k").join("brief-skill-2.md").exists());
+        }
+    }
+
+    /// Acceptance 7: an agent that the host runs on another model than its own is
+    /// told once, and stops nothing.
+    #[test]
+    fn another_model_than_the_assigned_one_is_told_once() {
+        let host = at_work(ForgeKind::GitHub, &["a"]);
+        let runs_on = |model: &str| {
+            let dir = host.looped.transcript.with_extension("");
+            let line = serde_json::json!({
+                "type": "assistant", "message": {"model": model}, "timestamp": "2026-01-01T00:00:00Z",
+            });
+            let file = dir.join("subagents/agent-id-a.jsonl");
+            fs::write(file, format!("{line}\n")).expect("transcript");
+        };
+        let notes = || {
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action wait -");
+            let notes = lines
+                .into_iter()
+                .filter(|line| line.starts_with("note model "));
+            notes.collect::<Vec<_>>()
+        };
+        runs_on("claude-opus-5-6-20261101");
+        assert_eq!(notes(), Vec::<String>::new());
+        runs_on("claude-opus-5-5");
+        assert_eq!(
+            notes(),
+            [
+                "note model step-owner id-a runs on claude-opus-5-5, not on claude-opus-5-6, which it is assigned"
+            ]
+        );
+        assert_eq!(notes(), Vec::<String>::new());
+    }
+}

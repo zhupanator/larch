@@ -980,10 +980,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         looped.set_body(&body);
 
         // Refused after they moved: a brief that does not fill.
-        let brief = looped
-            .root
-            .path()
-            .join("skills/implement-epic/references");
+        let brief = looped.root.path().join("skills/implement-epic/references");
         let briefs = ["v2", "v3"].map(|of| brief.join(of).join("session.md"));
         let template = fs::read_to_string(&briefs[0]).expect("template");
         for brief in &briefs {

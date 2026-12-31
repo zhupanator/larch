@@ -16,6 +16,7 @@ mod call_forms;
 mod caps;
 mod checks;
 mod checks_after;
+mod child_ends;
 mod child_issues;
 mod child_panel;
 mod child_review;

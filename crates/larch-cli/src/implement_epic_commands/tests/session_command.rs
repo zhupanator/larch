@@ -348,7 +348,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// A hand-back of `step`, whose end the test wrote itself, as recorded.
-        fn hand_back_read(&self, step: &str) {
+        pub fn hand_back_read(&self, step: &str) {
             self.hand_back(step, "already-done", "-", None);
             let file = self.step_dir(step).join("handback.md");
             let line = RecordLine {

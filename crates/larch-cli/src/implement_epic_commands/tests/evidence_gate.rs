@@ -1394,6 +1394,13 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                     step: "s1".to_owned(),
                 })
             };
+            // Its counts are those of the evidence (#9558).
+            let file = step.dir().join("handback.md");
+            let text = fs::read_to_string(&file).expect("hand-back");
+            fs::write(&file, text.replace("rounds: 1", "rounds: 1\ncontested: 2")).expect("wrong");
+            let wrong = record().map(drop).expect_err("refused");
+            assert!(wrong.contains("`contested` isn't what"), "{wrong}");
+            fs::write(&file, text).expect("hand-back");
             let blocked = record().map(drop).expect_err("blocked");
             assert!(blocked.starts_with("blocked"), "{blocked}");
             assert!(step.owed()[0].contains("isn't on record"));

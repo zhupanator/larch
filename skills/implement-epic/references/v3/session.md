@@ -70,7 +70,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - `approval <PR>`: *A missing approval*.
 - `landing blocked … moved …`, `left-lifted …`: nothing. The session ends `blocked`.
 - `blocked <step> … merged at <head>, not at <head>`, `<PR> is queued at …`, `… can't be read …`: a question row that holds the step, unless one is there.
-- `fixer …`, `unanswered <step> <job> <pid>`: a job that may still run. Log an `anomaly` that names it, and run `stop-jobs --handle <handle> --step <step>`.
+- `unanswered <step> <job> <pid>`: a job that may still run. Log an `anomaly` that names it, and run `stop-jobs --handle <handle> --step <step>`.
 - `refused <why>`, a name that ends in `:refused`: the result changed nothing. Repair what only you can, such as a question whose answer it waits for. The owner is asked again, or the job made again, after `--done`.
 
 **`<step>`, a line of the scheduler:**

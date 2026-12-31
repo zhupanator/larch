@@ -303,6 +303,8 @@ pub struct FakeState {
     pub updates: BTreeMap<String, VecDeque<UpdateResult>>,
     /// Scripted merge results per change; empty means merged.
     pub merges: BTreeMap<String, VecDeque<MergeResult>>,
+    /// The commit that a change's merge gives, where a repository has it.
+    pub merge_commits: BTreeMap<String, String>,
     /// Changes whose next merge happens but whose answer is lost.
     pub lost_merges: BTreeSet<String>,
     /// Changes in the merge queue or set to auto-merge.
@@ -1086,7 +1088,8 @@ impl FakeRunForge {
             }
         };
         // A full commit id, as a real forge reports a merge.
-        let commit = format!("{:040x}", 0x0a00_0000 + state.calls.len());
+        let commit = state.merge_commits.get(change).cloned();
+        let commit = commit.unwrap_or_else(|| format!("{:040x}", 0x0a00_0000 + state.calls.len()));
         let item = state
             .changes
             .get_mut(change)

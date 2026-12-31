@@ -75,7 +75,8 @@ pub fn larch<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
         &of,
         &[],
     );
-    let end = Instant::now() + Duration::from_secs(LIMIT_S);
+    // The dependencies can be missing yet. What is done by then stays for the next push.
+    let end = Instant::now() + Duration::from_secs(FIRST_LIMIT_S);
     parts.run(&step, end, |_, _| false);
 }
 

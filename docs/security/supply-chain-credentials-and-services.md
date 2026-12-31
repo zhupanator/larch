@@ -370,7 +370,8 @@ tree. The tagged projection adds only the generated `plugin/`, which these tests
 don't see. A receipt of all tests for the same tree counts as a run. The record guards
 against forgetting, not against forging: who can write the user's cache can
 make one. On another system than macOS nothing is run or required, and `/release`
-tells the operator so before it cuts the release.
+tells the operator so before it cuts the release. See
+"What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes

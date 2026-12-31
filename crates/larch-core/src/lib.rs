@@ -48,6 +48,7 @@ pub mod mermaid;
 mod message_error;
 mod migration_governance;
 mod object_store;
+mod optional_read;
 mod ordered_json;
 mod outcome;
 mod plan_scope;
@@ -66,6 +67,7 @@ mod retry;
 /// Review-domain contracts shared by Rust-owned selectors and migration consumers.
 pub mod review;
 mod review_dispatch;
+pub mod review_engine;
 pub mod run_and_debug;
 mod run_log;
 mod session_env;
@@ -475,6 +477,7 @@ pub use migration_governance::{
 pub use object_store::{
     ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
 };
+pub use optional_read::{read_optional_bytes, read_optional_lossy, read_optional_text};
 pub use ordered_json::{OrderedJson, ordered_field, ordered_insert, ordered_value_is_truthy};
 pub use outcome::{ExitCode, WorkflowOutcome};
 pub use plan_scope::{SCOPE_PATH_FALLBACK, extract_firm_scope_paths, extract_scope_paths};

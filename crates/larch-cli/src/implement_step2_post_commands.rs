@@ -13,6 +13,7 @@ use std::{
     process::ExitCode,
 };
 
+use crate::launcher_support::read_to_rewrite;
 use larch_adapters::GixRepository;
 use larch_core::{ChildEnvironment, Head, RepositoryRead as _, emit_kv};
 
@@ -155,7 +156,9 @@ fn head_short_sha() -> Option<String> {
 /// Step 0 owns run flags in the same file, so only absent-or-empty keys are
 /// written.
 fn persist_ship_seed_context(tmpdir: &Path) {
-    let lines = read_seed_lines(tmpdir);
+    let Some(lines) = read_seed_lines(tmpdir) else {
+        return;
+    };
     let mut updates = Vec::new();
     if !seed_value_nonempty(&lines, "MANIFEST_PATH") {
         updates.push(("MANIFEST_PATH", resolved_manifest_path(tmpdir)));
@@ -191,19 +194,14 @@ fn tool_label(tmpdir: &Path) -> String {
     .to_owned()
 }
 
-fn read_seed_lines(tmpdir: &Path) -> Vec<String> {
+/// The rows of the ship seed, `None` when the file is there and can't be read.
+fn read_seed_lines(tmpdir: &Path) -> Option<Vec<String>> {
     let path = tmpdir.join(SEED_FILE);
-    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-        return Vec::new();
-    };
-    if metadata.is_symlink() || !metadata.is_file() {
-        return Vec::new();
+    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Some(Vec::new());
     }
-    let bytes = std::fs::read(&path).unwrap_or_default();
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    let text = read_to_rewrite(&path)?;
+    Some(text.lines().map(str::to_owned).collect())
 }
 
 fn seed_value_nonempty(lines: &[String], key: &str) -> bool {
@@ -219,7 +217,9 @@ fn upsert_seed_keys(tmpdir: &Path, updates: &[(&str, String)]) {
     if updates.is_empty() {
         return;
     }
-    let mut lines = read_seed_lines(tmpdir);
+    let Some(mut lines) = read_seed_lines(tmpdir) else {
+        return;
+    };
     for (key, value) in updates {
         let prefix = format!("{key}=");
         let row = format!("{prefix}{value}");
@@ -350,8 +350,22 @@ mod tests {
         std::os::unix::fs::symlink(&target, temporary.path().join(SEED_FILE)).expect("symlink");
         #[cfg(unix)]
         assert_eq!(
-            read_seed_lines(temporary.path()),
+            read_seed_lines(temporary.path()).expect("seed"),
             [] as [std::string::String; 0]
         );
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_seed_rows() {
+        let temporary = tempfile::tempdir().expect("temporary dir");
+        let seed = temporary.path().join(SEED_FILE);
+        fs::write(&seed, "RUN_FLAG=keep\nMANIFEST_PATH=\n").expect("seed file");
+        crate::launcher_support::unreadable_stays(&seed, || {
+            upsert_seed_keys(
+                temporary.path(),
+                &[("DISPATCHER_COMMITTED", "true".to_owned())],
+            );
+            persist_ship_seed_context(temporary.path());
+        });
     }
 }

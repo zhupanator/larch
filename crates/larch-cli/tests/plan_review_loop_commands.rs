@@ -104,6 +104,46 @@ fn argument_errors_and_known_argument_compatibility_are_exact() {
     let invalid_drift=run(None,"drift-baseline",&["write-once","--design-tmpdir",root.to_str().expect("root"),"--plan-lines","x","--diff-lines","1"],&[]); assert_eq!(invalid_drift.status.code(),Some(1)); assert_eq!(out(&invalid_drift), ""); assert_eq!(err(&invalid_drift), "");
 }
 
+/// The ledgers and result envs are changed and written back: one that can't be read stays, and the command names it.
+#[cfg(unix)]
+#[test]
+fn commands_refuse_state_that_they_cannot_read() {
+    let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox).canonicalize().expect("canonical design"); let retally=root.join("retally.env");
+    fs::write(&retally,"ACCEPTED_COUNT=2\n").expect("retally"); fs::write(root.join("review-round-count.txt"),"1\n").expect("count"); fs::write(root.join("plan.txt"),"# Plan\n\ndiff_lines: 1\n").expect("plan");
+    let continuation=["--approve-requested","false"]; let persist=["--retally-stdout-file",retally.to_str().expect("path"),"--retally-input-anchor","unused","--tally-plan-review-status","ok","--loop-status","complete"];
+    for (name,verb,extra) in [(".step3-applied-finding-keys.tsv","continuation",&continuation[..]),(".step3-already-addressed-finding-keys.tsv","continuation",&continuation[..]),("review-round-count.txt","continuation",&continuation[..]),(".step3-plan-review-result.env","persist-retally-env",&persist[..]),(".step3-review-result.env","persist-retally-env",&persist[..])] {
+        let path=root.join(name); fs::write(&path,"1\n").expect("state"); fs::set_permissions(&path,fs::Permissions::from_mode(0o200)).expect("mode");
+        let refused=run(Some(&root),verb,extra,&[]); fs::set_permissions(&path,fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(refused.status.code(),Some(1),"{name}"); assert!(err(&refused).contains(name),"{}",err(&refused)); assert_eq!(text(&path),"1\n"); if name!="review-round-count.txt" { fs::remove_file(&path).expect("removed"); }
+    }
+}
+
+#[test]
+fn a_failed_panel_with_an_unreadable_count_does_not_end_the_step() {
+    let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox).canonicalize().expect("canonical design"); fs::write(root.join("plan.txt"),"# Plan\n\ndiff_lines: 1\n").expect("plan"); let count=root.join("review-round-count.txt");
+    let terminal=sandbox.path().join("terminal.sh"); script(&terminal,&format!("printf 'two\\n' >'{}'; printf '%s\\n' 'LOOP_STATUS=panel-failed' 'TALLY_PLAN_REVIEW_STATUS=panel-failed' 'AGGREGATOR_STATUS=skipped' 'DEGRADED_PANEL=1'; exit 1",count.display()));
+    let refused=run(Some(&root),"run",&["--mode","loop","--no-preview"],&[("RUN_STEP3_PLAN_REVIEW_LOOP_SH",&terminal)]);
+    assert_eq!(refused.status.code(),Some(3),"{}",out(&refused)); assert!(err(&refused).contains("review-round-count.txt"),"{}",err(&refused)); assert_eq!(text(&count),"two\n"); assert!(!root.join(".completed/step-3").exists()); assert!(!out(&refused).contains("NEXT_ACTION="),"{}",out(&refused));
+}
+
+#[test]
+fn a_loop_that_cannot_read_its_state_does_not_end_as_complete() {
+    let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox).canonicalize().expect("canonical design"); fs::write(root.join("plan.txt"),"# Plan\n\ndiff_lines: 1\n").expect("plan");
+    let phase=root.join(".step3-round-1.phase"); fs::write(&phase,"awaiting-continuation\n").expect("phase");
+    for (name,body,mode) in [(".step3-applied-finding-keys.tsv","1\tkey\n",0o200),("review-round-count.txt","1\n",0o200),("review-round-count.txt","two\n",0o600)] {
+        let path=root.join(name); fs::write(&path,body).expect("state"); fs::set_permissions(&path,fs::Permissions::from_mode(mode)).expect("mode");
+        let refused=run(Some(&root),"run",&["--mode","loop","--starting-round","1","--no-preview"],&[]); fs::set_permissions(&path,fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(refused.status.code(),Some(3),"{name}: {}",out(&refused)); assert!(err(&refused).contains(name),"{}",err(&refused)); assert_eq!(text(&path),body); assert_eq!(text(&phase),"awaiting-continuation\n"); assert!(!root.join(".completed/step-3").exists()); fs::remove_file(&path).expect("removed");
+    }
+
+    let legacy=root.join(".step3-review-result.env"); fs::write(&legacy,"LOOP_STATUS=complete\n").expect("result"); fs::create_dir(root.join("bgjob")).expect("bgjob");
+    for primary in [None,Some("BGJOB_RC=0\nSTEP3_REVIEW_LOOP_STATUS=panel-failed\n")] {
+        if let Some(body)=primary { fs::write(root.join("bgjob/design-step3-review.result.env"),body).expect("bgjob result"); }
+        fs::set_permissions(&legacy,fs::Permissions::from_mode(0o200)).expect("mode"); let refused=run(Some(&root),"normalize-status",&["--stdout-file","missing","--loop-rc","0"],&[]); fs::set_permissions(&legacy,fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(refused.status.code(),Some(1),"{}",out(&refused)); assert!(err(&refused).contains(".step3-review-result.env"),"{}",err(&refused)); assert_eq!(text(&legacy),"LOOP_STATUS=complete\n"); assert!(!root.join(".completed/step-3").exists());
+    }
+}
+
 #[test]
 fn step3_state_and_continuation_round_trip() {
     let sandbox=TempDir::new().expect("sandbox"); let root=design(&sandbox); fs::create_dir(root.join(".completed")).expect("completed");

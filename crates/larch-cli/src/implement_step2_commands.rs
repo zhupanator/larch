@@ -39,8 +39,8 @@ use larch_core::{
         require_architectural_acknowledgment, sanitize_bail_reason, sanitize_manifest_obj,
         step2_token_mark_eligible, submodule_status_dirty, validate_manifest_paths,
     },
-    is_quota_failure, normalize_tier, read_architectural_knowledge, redact_secrets_only,
-    tier_valid, write_bytes_atomic,
+    is_quota_failure, normalize_tier, read_architectural_knowledge, read_optional_text,
+    redact_secrets_only, tier_valid, write_bytes_atomic,
 };
 use serde_json::{Map, Value};
 
@@ -58,6 +58,7 @@ use crate::{
     implement_preflight_commands::{
         GovernanceGateOutcome, governance_gate_argv, parse_governance_gate_output,
     },
+    launcher_support::append_in_place,
     runtime_entrypoint::publish_session_environment,
 };
 
@@ -203,7 +204,13 @@ pub fn run_dispatch(arguments: &[OsString]) -> ExitCode {
     };
     let stdout = String::from_utf8_lossy(result.stdout()).into_owned();
     if child_stdout_is_claude_fallback(&stdout) {
-        clear_external_dispatch_seed(&tmpdir);
+        if let Err(error) = clear_external_dispatch_seed(&tmpdir) {
+            drop(lock);
+            eprintln!(
+                "implement run-dispatch: the seed still names the external dispatch: {error}"
+            );
+            return ExitCode::from(2);
+        }
         let rc = capture_prelaunch_porcelain(&repo_root, &tmpdir);
         if rc != 0 {
             drop(lock);

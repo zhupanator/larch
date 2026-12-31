@@ -2010,7 +2010,7 @@ fn merge_ship_seed_input(
 ) -> Result<(), String> {
     let path = Path::new(tmpdir).join("ship-seed-input.env");
     let mut data = if regular_file(&path) {
-        parse_kv(&read_regular_lossy(&path))
+        parse_kv(&read_regular_text(&path)?)
     } else {
         BTreeMap::new()
     };
@@ -2242,8 +2242,8 @@ fn resolve_repo_root() -> Option<PathBuf> {
 mod tests {
     use super::{
         ContinuationFailure, append_force_bypass, bootstrap_next, coder_order_for_tier,
-        emit_failure, needs_coder_selection, normalize_1r_probe_output, phase_coder,
-        read_regular_text, strip_plan_provenance_headers, valid_receipt_scope_drift,
+        emit_failure, merge_ship_seed_input, needs_coder_selection, normalize_1r_probe_output,
+        phase_coder, read_regular_text, strip_plan_provenance_headers, valid_receipt_scope_drift,
     };
     use crate::bootstrap_commands::{BootstrapOptions, BootstrapState, InvokeMode};
     use larch_core::ReceiptRefreshStage;
@@ -2568,5 +2568,25 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).expect("create symlink");
 
         assert!(read_regular_text(&link).is_err());
+    }
+
+    #[test]
+    fn a_ship_seed_that_cannot_be_read_is_refused_by_name() {
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("root");
+        let seed = root.join("ship-seed-input.env");
+        fs::write(&seed, "MERGE=true\nMANIFEST_PATH=/tmp/m.json\n").expect("seed");
+        let refused = crate::launcher_support::unreadable_stays(&seed, || {
+            merge_ship_seed_input(
+                &root.display().to_string(),
+                &test_options(),
+                &BTreeMap::new(),
+            )
+        });
+        assert!(
+            refused
+                .expect_err("refused")
+                .contains("ship-seed-input.env")
+        );
     }
 }

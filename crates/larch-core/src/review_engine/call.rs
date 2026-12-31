@@ -1,0 +1,93 @@
+//! The identity of one reviewer call.
+
+use super::{
+    record::Record,
+    subject::{Assignment, Party, Place},
+};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// What a call is asked for. A reviewer may be asked for several in one round,
+/// in the one conversation of its assignment.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Duty {
+    Search,
+    /// Decide the round's new claims.
+    Sort,
+    /// Name the duplicates across the parts of a split inventory.
+    Join,
+    /// The first exchange: positions unseen by the others.
+    Position,
+    /// The second exchange, over what differs.
+    Discuss,
+    /// Check repairs.
+    Check,
+}
+
+/// One attempt of one reviewer at one duty of one assignment.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallId {
+    pub place: Place,
+    pub reviewer: Party,
+    /// The reviewer whose duty a stand-in or substitute has taken over.
+    pub stands_for: Option<Party>,
+    pub assignment: Assignment,
+    pub duty: Duty,
+    /// The part of a brief too long for one call, from 1.
+    pub part: u32,
+    /// From 1.
+    pub attempt: u32,
+}
+
+impl AsRef<Place> for CallId {
+    fn as_ref(&self) -> &Place {
+        &self.place
+    }
+}
+
+impl CallId {
+    /// Refuse a part or an attempt 0, and one that stands for itself.
+    ///
+    /// # Errors
+    /// Names what is wrong.
+    pub fn check(&self) -> Result<(), String> {
+        self.place.check()?;
+        if self.part == 0 || self.attempt == 0 {
+            return Err("a call's part and attempt count from 1".to_owned());
+        }
+        if self.stands_for.as_ref() == Some(&self.reviewer) {
+            return Err(format!("{} stands for itself", self.reviewer));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for CallId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the {:?} call of {}", self.duty, self.reviewer)?;
+        if let Some(other) = &self.stands_for {
+            write!(f, " for {other}")?;
+        }
+        write!(
+            f,
+            " on {}, part {}, attempt {}, {}",
+            self.assignment, self.part, self.attempt, self.place
+        )
+    }
+}
+
+impl Record for CallId {
+    const KIND: &'static str = "review-call";
+    const VERSION: u32 = 1;
+    type Id = Self;
+
+    fn id(&self) -> Self {
+        self.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Self::check(self)
+    }
+}

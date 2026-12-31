@@ -93,8 +93,8 @@ fn start_run_refuses_a_limit_under_protocol_one_once() {
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
         stderr.starts_with(
-            "refused a run started without `--protocol 2` is of protocol 1, larch 58's,"
-        ) && stderr.contains(" larch 61.4.0 is the last version that can finish or migrate it: ")
+            "refused the run asked for is of protocol 1, and this larch, "
+        ) && stderr.contains("larch 61.4.0 is the last that does: ")
             && stderr.lines().count() == 1,
         "{stderr}"
     );
@@ -136,7 +136,7 @@ fn a_loop_of_no_protocol_is_refused_once_and_left() {
         (Some(1), "terminal\tlifecycle-failure\n")
     );
     assert!(
-        stderr.starts_with(&format!("refused {dir}: its `protocol` file is missing, and this larch runs protocol 2 alone: nothing was changed."))
+        stderr.starts_with(&format!("refused {dir}: its `protocol` file is missing: nothing was changed by this larch, "))
             && stderr.lines().count() == 1,
         "{stderr}"
     );

@@ -759,22 +759,23 @@ pub fn check(args: &super::MoveCheckArgs) -> super::Verb {
 
 fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
     let rows = ledger(dir)?;
-    protocol_two_state(epic, body)?;
+    let protocol = protocol_two_state(epic, body)?;
     ledger::choose_continuation(dir, epic, None, &rows, body)?;
     looping::read_template(
         &looping::session_template(
             Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
-            2,
+            protocol,
         )?,
         Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
     )
     .map(|_| ())
 }
 
-/// Refuse a description whose state is missing or not protocol 2's.
-fn protocol_two_state(epic: &str, body: &str) -> Result<(), String> {
-    blocks::read_state(body)?
-        .map(drop)
+/// The protocol of a description's state. Refuses one that is missing or that
+/// this larch doesn't run.
+fn protocol_two_state(epic: &str, body: &str) -> Result<u8, String> {
+    blocks::read_state(body, &super::bindings::runs())?
+        .map(|state| state.table.protocol)
         .ok_or_else(|| format!("{epic} holds no state"))
 }
 

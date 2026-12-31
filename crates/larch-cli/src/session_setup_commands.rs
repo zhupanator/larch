@@ -1500,8 +1500,8 @@ mod tests {
         let installed = tempfile::tempdir().expect("installed"); // lint-tempfile-dir: ok a disposable plugin root
         let tree = tempfile::tempdir().expect("tree"); // lint-tempfile-dir: ok a disposable dev clone
         larch_test_support::git(tree.path(), &["init", "--quiet"]);
-        fs::create_dir_all(tree.path().join("skills/implement")).expect("skills");
-        fs::write(tree.path().join("skills/implement/SKILL.md"), "x\n").expect("skill");
+        fs::create_dir_all(tree.path().join("crates/larch-core")).expect("crate");
+        fs::write(tree.path().join("crates/larch-core/Cargo.toml"), "x\n").expect("marker");
         let work = tree.path().join("work");
         fs::create_dir_all(&work).expect("work dir");
         let notice = |working: &str, installed_version: &str| {

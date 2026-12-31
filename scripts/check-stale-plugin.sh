@@ -12,7 +12,7 @@
 #                                   Default: $(git rev-parse --show-toplevel)
 #
 # Larch dev-clone detection: the working-tree root must contain
-# skills/implement/SKILL.md. Without this marker the script emits
+# crates/larch-core/Cargo.toml. Without this marker the script emits
 # STALE_PLUGIN_CHECK=not-a-dev-clone and exits 0.
 #
 # Output (stdout, KEY=value, exits 0 for detection outcomes):
@@ -32,7 +32,7 @@ is_larch_dev_clone() {
     local root=${1:-}
     [ -n "$root" ] || root=$(git rev-parse --show-toplevel 2>/dev/null || true)
     [ -n "$root" ] || return 1
-    [ -f "$root/skills/implement/SKILL.md" ]
+    [ -f "$root/crates/larch-core/Cargo.toml" ]
 }
 
 INSTALLED_PLUGIN_JSON=""

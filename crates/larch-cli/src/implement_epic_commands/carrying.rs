@@ -508,7 +508,8 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         Some(_) => None,
         None => super::recovering::stale_continuation(&run)?,
     };
-    let text = match file.or_else(|| stale.as_ref()?.file()) {
+    let given = file.or_else(|| stale.as_ref()?.file());
+    let text = match given {
         Some(path) => read_file(path)?,
         None if run.exists(EPIC_CONTINUATION) => run.read(EPIC_CONTINUATION),
         None => {
@@ -523,6 +524,11 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         "continuation {}",
         run.dir.join(CONTINUED).display()
     )];
+    // The start of the run compared the epic's own.
+    if given.is_some() {
+        let whose = "the continuation read in place of the epic's";
+        lines.extend(super::progress::note_contradiction(&run, &text, whose)?);
+    }
     lines.extend(stale.map(|stale| stale.line()));
     let root = run
         .dir

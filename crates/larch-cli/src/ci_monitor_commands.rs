@@ -14,14 +14,17 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime, ShutdownSignal, wait_for_shutdown_signal},
 };
 use larch_core::{
-    CI_POLL_INTERVAL_SECONDS, CheckRun, CiCounters, CiDecision, CiStatus, CiStatusKind,
-    ExternalProcessRunner, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService,
-    GitHubRepositoryRef, ProcessCancellation, ProcessErrorKind, PullRequestCiState,
-    PullRequestMergeState, StatusFailureState, ci_decide, ci_merge_state_conflicted,
-    classify_checks, private_atomic_write,
+    CI_POLL_INTERVAL_SECONDS, CheckObservation, CheckRun, CiCounters, CiDecision, CiFailure,
+    CiReport, CiStatus, CiStatusKind, ExternalProcessRunner, GitHubActionsError,
+    GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, ProcessCancellation,
+    ProcessErrorKind, PullRequestCiState, PullRequestMergeState, StatusFailureState, WorkflowRun,
+    ci_decide, ci_merge_state_conflicted, classify_checks, private_atomic_write, read_job_faults,
+    redact,
 };
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -31,7 +34,7 @@ use std::{
 #[rustfmt::skip]
 const STATUS_OPTIONS: &[&str] = &["--pr", "--repo", "--base-remote", "--base-ref", "--empty-checks-grace"];
 #[rustfmt::skip]
-const WAIT_OPTIONS: &[&str] = &["--pr", "--repo", "--base-remote", "--base-ref", "--empty-checks-grace", "--empty-checks-startup-deadline", "--iteration", "--rebase-count", "--fix-attempts", "--timeout", "--output-file"];
+const WAIT_OPTIONS: &[&str] = &["--pr", "--repo", "--base-remote", "--base-ref", "--empty-checks-grace", "--empty-checks-startup-deadline", "--iteration", "--rebase-count", "--fix-attempts", "--timeout", "--output-file", "--failures-file"];
 #[rustfmt::skip]
 const DECIDE_OPTIONS: &[&str] = &["--ci-status", "--status", "--behind-count", "--behind", "--failed-run-id", "--conflicted", "--iteration", "--rebase-count", "--fix-attempts"];
 const STATUS_QUERY_TIMEOUT_SECONDS: u64 = 120;
@@ -46,7 +49,8 @@ const WAIT_USAGE: &str = concat!(
     "                      [--empty-checks-grace EMPTY_CHECKS_GRACE]\n",
     "                      [--iteration ITERATION] [--rebase-count REBASE_COUNT]\n",
     "                      [--fix-attempts FIX_ATTEMPTS] [--timeout TIMEOUT]\n",
-    "                      [--output-file OUTPUT_FILE]",
+    "                      [--output-file OUTPUT_FILE]\n",
+    "                      [--failures-file FAILURES_FILE]",
 );
 const DECIDE_USAGE: &str = concat!(
     "usage: cli.py ci decide [-h] --ci-status CI_STATUS --behind-count BEHIND_COUNT\n",
@@ -56,7 +60,7 @@ const DECIDE_USAGE: &str = concat!(
     "                        [--fix-attempts FIX_ATTEMPTS]",
 );
 const STATUS_HELP_OPTIONS: &str = "options:\n  -h, --help            show this help message and exit\n  --pr PR\n  --repo REPO\n  --base-remote BASE_REMOTE\n  --base-ref BASE_REF\n  --empty-checks-grace EMPTY_CHECKS_GRACE";
-const WAIT_HELP_OPTIONS: &str = "options:\n  -h, --help            show this help message and exit\n  --pr PR\n  --repo REPO\n  --base-remote BASE_REMOTE\n  --base-ref BASE_REF\n  --empty-checks-grace EMPTY_CHECKS_GRACE\n  --iteration ITERATION\n  --rebase-count REBASE_COUNT\n  --fix-attempts FIX_ATTEMPTS\n  --timeout TIMEOUT\n  --output-file OUTPUT_FILE";
+const WAIT_HELP_OPTIONS: &str = "options:\n  -h, --help            show this help message and exit\n  --pr PR\n  --repo REPO\n  --base-remote BASE_REMOTE\n  --base-ref BASE_REF\n  --empty-checks-grace EMPTY_CHECKS_GRACE\n  --iteration ITERATION\n  --rebase-count REBASE_COUNT\n  --fix-attempts FIX_ATTEMPTS\n  --timeout TIMEOUT\n  --output-file OUTPUT_FILE\n  --failures-file FAILURES_FILE";
 const DECIDE_HELP_OPTIONS: &str = "options:\n  -h, --help            show this help message and exit\n  --ci-status CI_STATUS, --status CI_STATUS\n  --behind-count BEHIND_COUNT, --behind BEHIND_COUNT\n  --failed-run-id FAILED_RUN_ID\n  --conflicted CONFLICTED\n  --iteration ITERATION\n  --rebase-count REBASE_COUNT\n  --fix-attempts FIX_ATTEMPTS";
 
 #[derive(Args)]
@@ -82,6 +86,7 @@ struct WaitArguments {
     timeout: u64,
     startup_deadline: u64,
     output_file: Option<PathBuf>,
+    failures_file: Option<PathBuf>,
 }
 
 trait CiStatusService: Sync {
@@ -97,6 +102,24 @@ trait CiStatusService: Sync {
         git_reference: &str,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<CheckRun>, GitHubActionsError>;
+    async fn read_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<WorkflowRun, GitHubActionsError>;
+    async fn read_job_log(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitHubActionsError>;
+    async fn read_steps_not_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<String>, GitHubActionsError>;
 }
 
 impl CiStatusService for OctocrabGitHubService {
@@ -119,6 +142,34 @@ impl CiStatusService for OctocrabGitHubService {
         self.check_runs(repository, git_reference, cancellation)
             .await
     }
+
+    async fn read_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<WorkflowRun, GitHubActionsError> {
+        self.workflow_run(repository, run_id, cancellation).await
+    }
+
+    async fn read_job_log(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitHubActionsError> {
+        self.download_job_log(repository, job_id, cancellation)
+            .await
+    }
+
+    async fn read_steps_not_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<String>, GitHubActionsError> {
+        self.steps_not_run(repository, job_id, cancellation).await
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -126,10 +177,12 @@ struct WaitResult {
     status: CiStatus,
     decision: CiDecision,
     elapsed: u64,
+    /// Of a red alone.
+    report: Option<CiReport>,
 }
 
 enum WaitCompletion {
-    Complete(WaitResult),
+    Complete(Box<WaitResult>),
     Signaled(ShutdownSignal, u64),
 }
 
@@ -192,6 +245,9 @@ pub fn decide(arguments: &Arguments) -> ExitCode {
             kind,
             behind_count: usize::try_from(behind).unwrap_or(usize::MAX),
             failed_run_id: optional_text(&parsed, "--failed-run-id"),
+            failed: Vec::new(),
+            unfinished: Vec::new(),
+            unchecked: Vec::new(),
             conflicted: conflicted_text.eq_ignore_ascii_case("true"),
             checks_empty: false,
             checks_observed: true,
@@ -256,9 +312,7 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
         Err(error) => {
             if let Some(path) = &query.output_file {
                 let fallback = unexpected_wait_result(0);
-                if publish_wait_files(path, &wait_output(&fallback, query.counters.iteration), 1)
-                    .is_err()
-                {
+                if publish_wait_files(path, &wait_output(&fallback, &query), 1).is_err() {
                     return ExitCode::from(1);
                 }
                 return ExitCode::SUCCESS;
@@ -273,8 +327,7 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
             let result = unexpected_wait_result(elapsed);
             let code = signal_exit_code(signal);
             if let Some(path) = &query.output_file
-                && publish_wait_files(path, &wait_output(&result, query.counters.iteration), code)
-                    .is_err()
+                && publish_wait_files(path, &wait_output(&result, &query), code).is_err()
             {
                 return ExitCode::from(1);
             }
@@ -282,12 +335,12 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
         }
     };
     if let Some(path) = &query.output_file {
-        let text = wait_output(&result, query.counters.iteration);
+        let text = wait_output(&result, &query);
         if publish_wait_files(path, &text, 0).is_err() {
             return ExitCode::from(1);
         }
     } else {
-        print!("{}", wait_output(&result, query.counters.iteration));
+        print!("{}", wait_output(&result, &query));
     }
     ExitCode::SUCCESS
 }
@@ -436,6 +489,7 @@ fn wait_arguments(parsed: &ParsedCommandLine) -> Result<WaitArguments, ExitCode>
         timeout: timeout.cast_unsigned(),
         startup_deadline: startup_deadline.cast_unsigned(),
         output_file: optional_text(parsed, "--output-file").map(PathBuf::from),
+        failures_file: optional_text(parsed, "--failures-file").map(PathBuf::from),
     })
 }
 
@@ -506,7 +560,7 @@ fn live_wait(arguments: &WaitArguments) -> Result<WaitCompletion, String> {
                 .map_err(|error| error.to_string())?;
             poll_ci(&service, &runner, &cancellation, &cwd, arguments)
                 .await
-                .map(WaitCompletion::Complete)
+                .map(|result| WaitCompletion::Complete(Box::new(result)))
         };
         if arguments.output_file.is_some() {
             let started = Instant::now();
@@ -549,11 +603,7 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     if pull.as_ref().is_ok_and(|state| state.merged) {
         return Ok(CiStatus {
             kind: CiStatusKind::Merged,
-            behind_count: 0,
-            failed_run_id: None,
-            conflicted: false,
-            checks_empty: false,
-            checks_observed: false,
+            ..CiStatus::pending()
         });
     }
     let head_reference = format!("pull/{number}/head");
@@ -600,24 +650,136 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         tokio::time::sleep(Duration::from_secs(arguments.empty_checks_grace)).await;
         checks = check_runs(service, arguments, &head_reference, cancellation).await?;
     }
-    let observation = classify_checks(&checks, arguments.empty_checks_grace);
+    let mut observation = classify_checks(&checks, arguments.empty_checks_grace);
     let (behind_count, squash_merged) = behind_state(cwd, arguments).unwrap_or((0, false));
+    if squash_merged {
+        return Ok(CiStatus {
+            kind: CiStatusKind::Merged,
+            checks_empty: observation.empty,
+            checks_observed: true,
+            ..CiStatus::pending()
+        });
+    }
+    settle(service, arguments, &mut observation, cancellation).await;
+    let red = observation.kind == CiStatusKind::Fail;
+    let run = observation.failed.iter().find_map(|check| check.run_id);
     Ok(CiStatus {
-        kind: if squash_merged {
-            CiStatusKind::Merged
-        } else {
-            observation.kind
-        },
-        behind_count: if squash_merged { 0 } else { behind_count },
-        failed_run_id: if squash_merged {
-            None
-        } else {
-            observation.failed_run_id
-        },
-        conflicted: if squash_merged { false } else { conflicted },
+        kind: observation.kind,
+        behind_count,
+        failed_run_id: run.filter(|_| red).map(|run| run.to_string()),
+        failed: observation.failed,
+        unfinished: observation.unfinished,
+        unchecked: observation.unchecked,
+        conflicted,
         checks_empty: observation.empty,
         checks_observed: true,
     })
+}
+
+/// Look at the runs of the failed checks. A job shows no check before the jobs that it
+/// needs have ended, so only its run says that more is to come. And while a run is
+/// tried again, the failures of the try before can still show: they don't count.
+async fn settle(
+    service: &(impl CiStatusService + ?Sized),
+    arguments: &StatusArguments,
+    observation: &mut CheckObservation,
+    cancellation: &dyn ProcessCancellation,
+) {
+    let runs: BTreeSet<u64> = observation
+        .failed
+        .iter()
+        .filter_map(|check| check.run_id)
+        .collect();
+    for id in runs {
+        let run = service
+            .read_run(&arguments.repository, id, cancellation)
+            .await;
+        if let Ok(run) = run
+            && run.status != "completed"
+        {
+            if run.attempt > 1 {
+                observation.failed.retain(|check| check.run_id != Some(id));
+            }
+            observation.unfinished.push(format!("run {id}"));
+            observation.kind = CiStatusKind::Pending;
+        }
+    }
+}
+
+/// How long the wait goes on after the first failed check. Nine of ten red runs of
+/// larch's own CI end within half of it.
+const RED_LIMIT: Duration = Duration::from_secs(300);
+/// How long the logs of a red may take in all.
+const LOGS_TIME: Duration = Duration::from_secs(120);
+
+/// The failures while other checks go on.
+#[derive(Default)]
+struct Red {
+    since: Option<tokio::time::Instant>,
+    told: String,
+}
+
+impl Red {
+    /// Say what has failed so far, and end the wait when it has lasted long enough or
+    /// this is its last look, whose end must not hide what is known.
+    fn look(&mut self, status: &mut CiStatus, last: bool) {
+        if status.kind != CiStatusKind::Pending || status.failed.is_empty() {
+            self.since = None;
+            return;
+        }
+        let since = *self.since.get_or_insert_with(tokio::time::Instant::now);
+        let names: Vec<_> = status.failed.iter().map(|check| &*check.name).collect();
+        let names = redact(&names.join(", ")).text().to_owned();
+        if names != self.told {
+            eprintln!(
+                "ci_monitor: failed so far: {names}; this list is not complete, the wait goes on for at most {}s after the first failure",
+                RED_LIMIT.as_secs()
+            );
+            self.told = names;
+        }
+        if last || since.elapsed() >= RED_LIMIT {
+            status.kind = CiStatusKind::Fail;
+            let run = status.failed.iter().find_map(|check| check.run_id);
+            status.failed_run_id = run.map(|run| run.to_string());
+        }
+    }
+}
+
+/// Read what each failed check says of its failure.
+async fn read_report(
+    service: &(impl CiStatusService + ?Sized),
+    repository: &GitHubRepositoryRef,
+    status: &CiStatus,
+    cancellation: &dyn ProcessCancellation,
+) -> CiReport {
+    let end = tokio::time::Instant::now() + LOGS_TIME;
+    let mut failures = Vec::new();
+    for check in &status.failed {
+        let read = async {
+            let job = check.job_id?;
+            let steps = service.read_steps_not_run(repository, job, cancellation);
+            let steps = steps.await.unwrap_or_default();
+            let mut log = service.read_job_log(repository, job, cancellation).await;
+            if log.is_err() {
+                // GitHub can need a moment to store the log of a job that just ended.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                log = service.read_job_log(repository, job, cancellation).await;
+            }
+            Some((log.ok().map(|log| read_job_faults(&log)), steps))
+        };
+        let read = tokio::time::timeout_at(end, read).await;
+        let (faults, steps_not_run) = read.ok().flatten().unwrap_or_default();
+        failures.push(CiFailure {
+            check: check.clone(),
+            faults,
+            steps_not_run,
+        });
+    }
+    CiReport {
+        failures,
+        unfinished: status.unfinished.clone(),
+        unchecked: status.unchecked.clone(),
+    }
 }
 
 async fn check_runs(
@@ -670,6 +832,7 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     let mut last_status = CiStatus::pending();
     let mut startup_empty_since = None;
     let mut startup_active = arguments.startup_deadline > 0;
+    let mut red = Red::default();
     loop {
         if polls >= max_polls {
             return Ok(terminal(
@@ -686,10 +849,11 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         let raw = gather_status(service, runner, cancellation, cwd, &arguments.status)
             .await
             .unwrap_or_else(|_| CiStatus::error());
-        let status = match failures.observe(raw) {
+        let mut status = match failures.observe(raw) {
             Ok(status) => status,
             Err(decision) => return Ok(terminal(CiStatus::error(), decision, started)),
         };
+        red.look(&mut status, polls + 1 >= max_polls);
         last_status = status.clone();
         if status.kind == CiStatusKind::NoChecks {
             return Ok(terminal(
@@ -700,7 +864,16 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         }
         let decision = ci_decide(&status, arguments.counters);
         if decision.action != "wait" {
-            return Ok(terminal(status, decision, started));
+            let report = if status.kind == CiStatusKind::Fail {
+                let repository = &arguments.status.repository;
+                Some(read_report(service, repository, &status, cancellation).await)
+            } else {
+                None
+            };
+            return Ok(WaitResult {
+                report,
+                ..terminal(status, decision, started)
+            });
         }
         if startup_active && status.checks_observed {
             if status.checks_empty {
@@ -752,6 +925,7 @@ fn terminal(status: CiStatus, decision: CiDecision, started: Instant) -> WaitRes
         status,
         decision,
         elapsed: started.elapsed().as_secs(),
+        report: None,
     }
 }
 
@@ -760,6 +934,7 @@ const fn unexpected_wait_result(elapsed: u64) -> WaitResult {
         status: CiStatus::pending(),
         decision: CiDecision::bail("ci-wait-unexpected-exit"),
         elapsed,
+        report: None,
     }
 }
 
@@ -786,8 +961,13 @@ fn emit_decision(decision: CiDecision) {
     println!("BAIL_REASON={}", decision.bail_reason.unwrap_or_default());
 }
 
-fn wait_output(result: &WaitResult, iteration: u64) -> String {
-    format!(
+/// How many faults the result itself shows. Its file has them all.
+const FAULTS_SHOWN: usize = 30;
+
+/// The result. A red has more fields: every failed check, the first faults, how many
+/// others there are, and the file that has them all.
+fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
+    let mut text = format!(
         "ACTION={}\nCI_STATUS={}\nBEHIND_COUNT={}\nCONFLICTED={}\nFAILED_RUN_ID={}\nBAIL_REASON={}\nITERATION={}\nELAPSED={}\n",
         result.decision.action,
         result.status.kind.as_str(),
@@ -795,9 +975,58 @@ fn wait_output(result: &WaitResult, iteration: u64) -> String {
         result.status.conflicted,
         result.status.failed_run_id.as_deref().unwrap_or_default(),
         result.decision.bail_reason.unwrap_or_default(),
-        iteration,
+        query.counters.iteration,
         result.elapsed,
-    )
+    );
+    let Some(report) = &result.report else {
+        return text;
+    };
+    let file = failures_file(query);
+    let written = atomic_output_write(&file, &report.render());
+    let lines = report.lines();
+    let shown = match &written {
+        Ok(()) => lines.len().min(FAULTS_SHOWN),
+        Err(error) => {
+            eprintln!("ci_monitor: the list of all failures could not be written: {error}");
+            lines.len()
+        }
+    };
+    let mut field = |key: &str, value: &str| {
+        let _ = writeln!(text, "{key}={value}");
+    };
+    let runs: Vec<String> = report.run_ids().iter().map(u64::to_string).collect();
+    field("FAILED_RUN_IDS", &runs.join(","));
+    field("FAILED_CHECKS", &report.failures.len().to_string());
+    for (index, check) in report.checks().iter().enumerate() {
+        field(&format!("FAILED_CHECK_{}", index + 1), check);
+    }
+    field("FAULTS", &lines.len().to_string());
+    for (index, line) in lines[..shown].iter().enumerate() {
+        field(&format!("FAULT_{}", index + 1), line);
+    }
+    field("FAULTS_NOT_SHOWN", &(lines.len() - shown).to_string());
+    field("WITHOUT_RESULT", &report.without_result().join(", "));
+    field("NOT_CHECKED", &report.not_checked().join(", "));
+    let file = written.map_or_default(|()| file.display().to_string());
+    field("FAILURES_FILE", &file);
+    text
+}
+
+/// The file with every failure: as asked, else beside the output file, else a new one
+/// in the folder for temporary files.
+fn failures_file(query: &WaitArguments) -> PathBuf {
+    let beside = || Some(appended(query.output_file.as_deref()?, ".failures.md"));
+    query
+        .failures_file
+        .clone()
+        .or_else(beside)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "larch-ci-failures-{}-{}.md",
+                query.status.pr,
+                std::process::id()
+            ))
+        })
 }
 
 fn clean_wait_files(path: &Path) -> Result<(), String> {
@@ -805,6 +1034,7 @@ fn clean_wait_files(path: &Path) -> Result<(), String> {
         path.to_path_buf(),
         appended(path, ".done"),
         appended(path, ".tmp"),
+        appended(path, ".failures.md"),
     ] {
         if let Err(error) = fs::remove_file(&candidate)
             && error.kind() != std::io::ErrorKind::NotFound
@@ -843,22 +1073,38 @@ fn appended(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larch_core::{CheckBucket, GitHubActionsError, ProcessError};
+    use larch_core::{CheckBucket, DuplicatePolicy, GitHubActionsError, KvDocument, ParseOptions, ProcessError};
     use larch_test_support::{
         FakeProcessRunner, GitFixture, GitRepository, NeverCancelled, ProcessOutputBuilder,
     };
-    use std::{collections::VecDeque, sync::Mutex};
+    use std::{
+        collections::{BTreeMap, VecDeque},
+        sync::Mutex,
+    };
 
-    #[rustfmt::skip]
+    type Checks = Result<Vec<CheckRun>, GitHubActionsError>;
+
+    #[derive(Default)]
     struct FakeCiService {
         pulls: Mutex<VecDeque<Result<PullRequestCiState, GitHubActionsError>>>,
-        checks: Mutex<VecDeque<Result<Vec<CheckRun>, GitHubActionsError>>>,
+        checks: Mutex<VecDeque<Checks>>,
+        /// Status and attempt of the runs that can be read, a poll after the other. The
+        /// last one stays.
+        runs: Mutex<BTreeMap<u64, VecDeque<(&'static str, u32)>>>,
+        /// The answers for the log of each job.
+        logs: Mutex<BTreeMap<u64, VecDeque<String>>>,
     }
 
-    #[rustfmt::skip]
     impl FakeCiService {
-        fn new(pulls: impl IntoIterator<Item = Result<PullRequestCiState, GitHubActionsError>>, checks: impl IntoIterator<Item = Result<Vec<CheckRun>, GitHubActionsError>>) -> Self {
-            Self { pulls: Mutex::new(pulls.into_iter().collect()), checks: Mutex::new(checks.into_iter().collect()) }
+        fn new(
+            pulls: impl IntoIterator<Item = Result<PullRequestCiState, GitHubActionsError>>,
+            checks: impl IntoIterator<Item = Checks>,
+        ) -> Self {
+            Self {
+                pulls: Mutex::new(pulls.into_iter().collect()),
+                checks: Mutex::new(checks.into_iter().collect()),
+                ..Self::default()
+            }
         }
     }
 
@@ -867,9 +1113,172 @@ mod tests {
         fn read_pull_state(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<PullRequestCiState, GitHubActionsError>> {
             std::future::ready(self.pulls.lock().unwrap().pop_front().unwrap())
         }
-        fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<Vec<CheckRun>, GitHubActionsError>> {
+        fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Checks> {
             std::future::ready(self.checks.lock().unwrap().pop_front().unwrap())
         }
+        fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
+            let run = self.runs.lock().unwrap().get_mut(&run_id).and_then(|run| if run.len() > 1 { run.pop_front() } else { run.front().copied() });
+            std::future::ready(run.ok_or_else(offline).map(|(status, attempt)| WorkflowRun { database_id: run_id, status: status.to_owned(), conclusion: None, head_sha: String::new(), event: String::new(), workflow_name: String::new(), attempt }))
+        }
+        fn read_job_log(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<String, GitHubActionsError>> {
+            let log = self.logs.lock().unwrap().get_mut(&job_id).and_then(VecDeque::pop_front);
+            std::future::ready(log.filter(|log| !log.is_empty()).ok_or_else(offline))
+        }
+        fn read_steps_not_run(&self, _repository: &GitHubRepositoryRef, job_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<Vec<String>, GitHubActionsError>> {
+            std::future::ready(if job_id == 4 { Ok(vec!["scan".to_owned()]) } else { Err(offline()) })
+        }
+    }
+
+    fn offline() -> GitHubActionsError {
+        GitHubActionsError::new(GitHubActionsErrorKind::Transport, "offline")
+    }
+
+    fn job(run: u64, job: u64, name: &str, bucket: CheckBucket) -> CheckRun {
+        CheckRun {
+            name: name.to_owned(),
+            details_url: Some(format!(
+                "https://github.com/o/r/actions/runs/{run}/job/{job}"
+            )),
+            bucket,
+            ..pass_check()
+        }
+    }
+
+    fn log(output: &str) -> String {
+        format!(
+            "{output}\n##[error]Process completed with exit code 1.\nCleaning up orphan processes\n"
+        )
+    }
+
+    /// Wait for these checks, a poll after the other, and give the result, its fields and
+    /// the file of the failures.
+    async fn wait_for(
+        polls: Vec<Vec<CheckRun>>,
+        runs: &[(u64, &[(&'static str, u32)])],
+        logs: &[(u64, &[String])],
+        timeout: u64,
+    ) -> (WaitResult, BTreeMap<String, String>, String) {
+        let count = polls.len();
+        let clean = || Ok(pull(false, PullRequestMergeState::Clean));
+        let mut service = FakeCiService::new(
+            std::iter::repeat_with(clean).take(count),
+            polls.into_iter().map(Ok),
+        );
+        let runs = runs
+            .iter()
+            .map(|(id, run)| (*id, run.iter().copied().collect()));
+        service.runs = Mutex::new(runs.collect());
+        let logs = logs
+            .iter()
+            .map(|(id, logs)| (*id, logs.iter().cloned().collect()));
+        service.logs = Mutex::new(logs.collect());
+        let fetch = || Ok(ProcessOutputBuilder::success().build());
+        let runner = FakeProcessRunner::new(std::iter::repeat_with(fetch).take(count));
+        let root = tempfile::tempdir().unwrap();
+        let mut query = wait_query(timeout, 0, 0);
+        query.failures_file = Some(root.path().join("failures.md"));
+        let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
+            .await
+            .unwrap();
+        assert!(service.checks.lock().unwrap().is_empty(), "polls are left");
+        let output = wait_output(&result, &query);
+        let fields = KvDocument::parse(&output, ParseOptions::legacy()).unwrap();
+        let fields = fields.select(DuplicatePolicy::Last);
+        let file = fs::read_to_string(root.path().join("failures.md"));
+        (result, fields, file.unwrap_or_default())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_red_names_every_fault_of_every_job_once_all_have_ended() {
+        use CheckBucket::{Fail, Pass, Pending, Skipping};
+        let checks = |slow, late: &[CheckRun]| {
+            let mut checks = vec![
+                job(9, 4, "lint", Fail),
+                job(9, 5, "tests", slow),
+                job(9, 6, "docs", Pass),
+            ];
+            checks.extend_from_slice(late);
+            checks
+        };
+        let late = [job(9, 7, "gate", Fail), job(9, 8, "publish", Skipping)];
+        let many: String = (0..400).fold(String::new(), |rows, row| {
+            rows + "docs/a.md:" + &row.to_string() + ": no owner\n"
+        });
+        // After the second poll every check has ended, and the gate has none yet.
+        let polls = vec![checks(Pending, &[]), checks(Fail, &[]), checks(Fail, &late)];
+        let (result, fields, file) = wait_for(
+            polls,
+            &[(9, &[("completed", 1), ("in_progress", 1), ("completed", 1)])],
+            &[
+                // The log comes a moment after the job's end.
+                (4, &[String::new(), log("a.rs:1: x")]),
+                (5, &[log(&many)]),
+                (
+                    7,
+                    &["##[error]tests result=failure\nCleaning up orphan processes".to_owned()],
+                ),
+            ],
+            600,
+        )
+        .await;
+        assert_eq!(result.decision.action, "evaluate_failure");
+        for (key, value) in [
+            ("FAILED_RUN_ID", "9"),
+            ("FAILED_RUN_IDS", "9"),
+            ("FAILED_CHECKS", "3"),
+            (
+                "FAILED_CHECK_1",
+                "lint https://github.com/o/r/actions/runs/9/job/4",
+            ),
+            ("FAULTS", "402"),
+            ("FAULT_1", "lint: lint at a.rs:1: x"),
+            ("FAULT_30", "tests: lint at docs/a.md:28: no owner"),
+            ("FAULTS_NOT_SHOWN", "372"),
+            ("WITHOUT_RESULT", ""),
+            ("NOT_CHECKED", "lint / scan, publish"),
+        ] {
+            assert_eq!(fields[key], value, "{key}");
+        }
+        assert!(!fields.contains_key("FAULT_31"));
+        assert!(fields["FAILURES_FILE"].ends_with("failures.md"));
+        assert_eq!(file.matches("- lint at docs/a.md:").count(), 400);
+        assert!(file.contains("- gate tests: tests result=failure"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_does_not_end_is_named_after_the_limit() {
+        use CheckBucket::{Fail, Pending};
+        let checks = || vec![job(9, 4, "lint", Fail), job(8, 5, "slow", Pending)];
+        let polls = |count| std::iter::repeat_with(checks).take(count).collect();
+        for (count, timeout) in [(31, 1800), (3, 30)] {
+            let logs = [(4, &[log("a.rs:1: x")][..])];
+            let (result, fields, file) =
+                wait_for(polls(count), &[(9, &[("completed", 1)])], &logs, timeout).await;
+            assert_eq!(result.decision.action, "evaluate_failure");
+            assert_eq!(fields["WITHOUT_RESULT"], "slow");
+            assert_eq!(fields["FAULTS"], "1");
+            assert!(file.contains("## Without a result yet\n\n- slow\n"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_failures_of_an_earlier_try_do_not_count() {
+        use CheckBucket::Fail;
+        let polls = vec![vec![job(9, 4, "lint", Fail)], vec![pass_check()]];
+        let (result, ..) = wait_for(polls, &[(9, &[("queued", 2)])], &[], 1800).await;
+        assert_eq!(result.decision.action, "merge");
+        assert_eq!(result.report, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_without_a_log_is_no_check_without_a_fault() {
+        let mut other = job(1, 1, "scan", CheckBucket::Fail);
+        other.details_url = Some("https://ci.example/7".to_owned());
+        let jobs = vec![job(9, 4, "lint", CheckBucket::Fail), other];
+        let (_, fields, _) = wait_for(vec![jobs], &[], &[], 1800).await;
+        assert_eq!(fields["FAULTS"], "2");
+        assert_eq!(fields["FAULT_1"], "lint: no log could be read");
+        assert_eq!(fields["FAULT_2"], "scan: no log could be read");
     }
 
     #[rustfmt::skip]
@@ -894,7 +1303,7 @@ mod tests {
     #[rustfmt::skip]
     fn wait_query(timeout: u64, startup_deadline: u64, empty_checks_grace: u64) -> WaitArguments {
         let mut status=query(); status.empty_checks_grace=empty_checks_grace;
-        WaitArguments { status, counters: CiCounters { iteration: 0, rebase_count: 0, fix_attempts: 0 }, timeout, startup_deadline, output_file: None }
+        WaitArguments { status, counters: CiCounters { iteration: 0, rebase_count: 0, fix_attempts: 0 }, timeout, startup_deadline, output_file: None, failures_file: None }
     }
 
     #[rustfmt::skip]
@@ -919,8 +1328,8 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn output_file_contract_keeps_order_and_done_marker() {
-        let root=tempfile::tempdir().unwrap(); let path=root.path().join("wait.env"); let result=WaitResult { status: CiStatus::pending(), decision: CiDecision::bail("poll-budget-exhausted"), elapsed: 12 };
-        publish_wait_files(&path,&wait_output(&result,3),0).unwrap();
+        let root=tempfile::tempdir().unwrap(); let path=root.path().join("wait.env"); let result=WaitResult { status: CiStatus::pending(), decision: CiDecision::bail("poll-budget-exhausted"), elapsed: 12, report: None }; let mut query=wait_query(1,0,0); query.counters.iteration=3;
+        publish_wait_files(&path,&wait_output(&result,&query),0).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(),"ACTION=bail\nCI_STATUS=pending\nBEHIND_COUNT=0\nCONFLICTED=false\nFAILED_RUN_ID=\nBAIL_REASON=poll-budget-exhausted\nITERATION=3\nELAPSED=12\n"); assert_eq!(fs::read_to_string(root.path().join("wait.env.done")).unwrap(),"0\n");
     }
 

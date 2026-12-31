@@ -80,6 +80,29 @@ struct JobDto {
     completed_at: Option<Timestamp>,
 }
 
+#[derive(Deserialize)]
+struct JobSteps {
+    steps: Vec<StepDto>,
+}
+
+#[derive(Deserialize)]
+struct StepDto {
+    name: String,
+    conclusion: Option<String>,
+}
+
+impl JobSteps {
+    fn not_run(self) -> Vec<String> {
+        let is = |step: &StepDto, conclusion| step.conclusion.as_deref() == Some(conclusion);
+        self.steps
+            .into_iter()
+            .skip_while(|step| !is(step, "failure"))
+            .filter(|step| is(step, "skipped") || is(step, "cancelled"))
+            .map(|step| step.name)
+            .collect()
+    }
+}
+
 /// Deserialize an optional GitHub timestamp with the relaxed RFC 3339 grammar
 /// `chrono`'s `DateTime<Utc>` serde support accepted.
 fn optional_timestamp<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
@@ -758,9 +781,31 @@ impl OctocrabGitHubService {
             .map(WorkflowLogArchive::new)
     }
 
+    /// The steps of a failed job that didn't run after the one that failed.
+    ///
+    /// # Errors
+    /// Returns an error when GitHub doesn't give the job.
+    pub async fn steps_not_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<String>, GitHubActionsError> {
+        self.with_cancellation(cancellation, async move {
+            require_positive_id(job_id)?;
+            let route = format!("{}/actions/jobs/{job_id}", repository_route(repository));
+            let job: JobSteps = self.read_json(&route).await?;
+            Ok(job.not_run())
+        })
+        .await
+    }
+
     /// One Actions job's plain-text log, its redirect followed only to an
     /// approved log host, within the workflow log's byte and time limits.
-    pub(crate) async fn download_job_log(
+    ///
+    /// # Errors
+    /// Returns an error when the log is absent, unsafe, or too large.
+    pub async fn download_job_log(
         &self,
         repository: &GitHubRepositoryRef,
         job_id: u64,
@@ -1750,6 +1795,16 @@ mod tests {
                 .expect("conservative CI state");
             assert_eq!(state.merge_state, PullRequestMergeState::Unknown);
         });
+    }
+
+    #[test]
+    fn the_steps_after_the_failed_one_that_did_not_run_are_named() {
+        let job: JobSteps = serde_json::from_str(
+            r#"{"steps":[{"name":"again","conclusion":"skipped"},{"name":"lint","conclusion":"failure"},
+                {"name":"scan","conclusion":"skipped"},{"name":"always","conclusion":"success"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(job.not_run(), ["scan"]);
     }
 
     #[test]

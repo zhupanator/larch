@@ -1692,8 +1692,15 @@ non-timeout pull-request-state failure retains the legacy conservative
 `UNKNOWN` conflict state and queries the fixed `pull/<number>/head` selector,
 so the monitor can still consume independently validated check data; a deadline
 remains a status failure. The commands are read-only and have no `gh api` or
-alternate implementation fallback. `ci wait --output-file` publishes its bounded `KEY=value`
+alternate implementation fallback. `ci wait --output-file` publishes its `KEY=value`
 result and completion marker through the shared private atomic wire writer.
+After a failure `ci wait` also reads the state of each failed run and, for each
+failed job of GitHub Actions, its steps and its log, within the limits of a log
+below and two minutes in all. Only an address on `github.com` names a run or a
+job. Each log is redacted as a whole before its faults are read, and so are the
+names of the checks. The list of all failures goes through the same writer to
+`--failures-file`, else beside the output file or to the directory for temporary
+files. Its text is untrusted evidence and says so.
 
 The Rust-owned `merge pr` and `merge wait` commands use the same credential and
 typed service boundary. Fixed GraphQL documents expose review state and merge

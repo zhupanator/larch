@@ -1,0 +1,25 @@
+2026-12-30T06:52:01.4500615Z ##[group]Run set -euo pipefail
+2026-12-30T06:52:01.4500902Z [36;1mset -euo pipefail[0m
+2026-12-30T06:52:01.4501142Z [36;1mmax_parallel="$(nproc 2>/dev/null || echo 1)"[0m
+2026-12-30T06:52:01.4539453Z ##[endgroup]
+2026-12-30T06:52:01.4660401Z info: syncing channel updates for 1.100.1-x86_64-unknown-linux-gnu
+2026-12-30T06:52:01.6922359Z info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+2026-12-30T06:52:01.6923785Z info: downloading 5 components
+2026-12-30T06:52:09.0669267Z warn: the missing active toolchain `1.100.1-x86_64-unknown-linux-gnu` has been auto-installed
+2026-12-30T06:52:09.0669810Z warn: this might cause rustup commands to take longer time to finish than expected
+2026-12-30T06:52:09.0670250Z info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
+2026-12-30T06:52:09.5566333Z
+2026-12-30T06:52:09.5598865Z In crates/larch-test-support/isolation/run-test.sh line 178:
+2026-12-30T06:52:09.5617381Z ended=""
+2026-12-30T06:52:09.5639540Z ^---^ SC2178 (warning): Variable was used as an array but is now assigned a string.
+2026-12-30T06:52:09.5675893Z
+2026-12-30T06:52:09.5716021Z
+2026-12-30T06:52:09.5736590Z In crates/larch-test-support/isolation/run-test.sh line 184:
+2026-12-30T06:52:09.5766380Z     [ -z "$ended" ] || refuse "it goes on after its end"
+2026-12-30T06:52:09.5796358Z           ^----^ SC2128 (warning): Expanding an array without an index only gives the first element.
+2026-12-30T06:52:09.5825866Z
+2026-12-30T06:52:09.5880770Z For more information:
+2026-12-30T06:52:09.5906643Z   https://www.shellcheck.net/wiki/SC2128 -- Expanding an array without an ind...
+2026-12-30T06:52:09.5936336Z   https://www.shellcheck.net/wiki/SC2178 -- Variable was used as an array but...
+2026-12-30T06:52:12.1208361Z ##[error]Process completed with exit code 123.
+2026-12-30T06:52:12.3152719Z Cleaning up orphan processes

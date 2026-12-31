@@ -10,7 +10,9 @@ mod bgjob;
 mod bgjob_daemon;
 pub mod checked_run;
 mod ci_failure;
+mod ci_faults;
 mod ci_monitor;
+mod ci_report;
 mod ci_timing;
 mod config;
 mod context;
@@ -202,12 +204,14 @@ pub use ci_failure::{
     main_health_flap_status, main_health_wait_step, main_health_without_run, render_failed_job_log,
     sanitize_job_list,
 };
+pub use ci_faults::{Fault, FaultKind, JobFaults, UnreadStep, read_job_faults};
 pub use ci_monitor::{
     CI_MAX_FIX_ATTEMPTS, CI_MAX_ITERATIONS, CI_MAX_REBASES, CI_POLL_INTERVAL_SECONDS,
     CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiStatus, CiStatusKind,
-    StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
+    FailedCheck, StatusFailureState, classify_checks, conflicted as ci_merge_state_conflicted,
     decide as ci_decide,
 };
+pub use ci_report::{CiFailure, CiReport};
 pub use context::{RunId, RunIdError, RunIdErrorKind, RuntimeContext};
 pub use design::{
     AssessmentCompleteness, BLOCKED_REVIEW_STATUSES, PUBLISH_RESULT_ENV_ALLOW, ReviewProvenance,

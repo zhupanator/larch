@@ -50,6 +50,10 @@ pub struct CiStatus {
     pub kind: CiStatusKind,
     pub behind_count: usize,
     pub failed_run_id: Option<String>,
+    /// The failed checks so far, also while others go on.
+    pub failed: Vec<FailedCheck>,
+    pub unfinished: Vec<String>,
+    pub unchecked: Vec<String>,
     pub conflicted: bool,
     pub checks_empty: bool,
     pub checks_observed: bool,
@@ -62,6 +66,9 @@ impl CiStatus {
             kind: CiStatusKind::Pending,
             behind_count: 0,
             failed_run_id: None,
+            failed: Vec::new(),
+            unfinished: Vec::new(),
+            unchecked: Vec::new(),
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -74,6 +81,9 @@ impl CiStatus {
             kind: CiStatusKind::Error,
             behind_count: 0,
             failed_run_id: None,
+            failed: Vec::new(),
+            unfinished: Vec::new(),
+            unchecked: Vec::new(),
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -143,73 +153,78 @@ pub const fn decide(status: &CiStatus, counters: CiCounters) -> CiDecision {
     }
 }
 
+/// One failed check. The ids are those of GitHub Actions, if the check is of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailedCheck {
+    pub name: String,
+    pub url: String,
+    pub run_id: Option<u64>,
+    pub job_id: Option<u64>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckObservation {
+    /// `Fail` or `Pass` only when every check has ended.
     pub kind: CiStatusKind,
-    pub failed_run_id: Option<String>,
+    pub failed: Vec<FailedCheck>,
+    /// The checks without a result.
+    pub unfinished: Vec<String>,
+    /// The checks that were skipped or cancelled.
+    pub unchecked: Vec<String>,
     pub empty: bool,
 }
 
 #[must_use]
 pub fn classify_checks(checks: &[CheckRun], empty_checks_grace: u64) -> CheckObservation {
-    if checks.is_empty() {
-        return CheckObservation {
-            kind: if empty_checks_grace == 0 {
-                CiStatusKind::Pending
-            } else {
-                CiStatusKind::NoChecks
-            },
-            failed_run_id: None,
-            empty: true,
-        };
-    }
-    if let Some(check) = checks
-        .iter()
-        .find(|check| check.bucket == CheckBucket::Fail)
-    {
-        let failed_run_id = check.details_url.as_deref().and_then(run_id_from_url);
-        // Failed logs become distillable only after every check in their run settles.
-        let run_still_pending = failed_run_id.as_deref().is_some_and(|run_id| {
-            checks.iter().any(|candidate| {
-                candidate.bucket == CheckBucket::Pending
-                    && candidate
-                        .details_url
-                        .as_deref()
-                        .and_then(run_id_from_url)
-                        .is_some_and(|candidate_run_id| candidate_run_id == run_id)
-            })
-        });
-        if run_still_pending {
-            return CheckObservation {
-                kind: CiStatusKind::Pending,
-                failed_run_id: None,
-                empty: false,
-            };
-        }
-        return CheckObservation {
-            kind: CiStatusKind::Fail,
-            failed_run_id,
-            empty: false,
-        };
-    }
-    CheckObservation {
-        kind: if checks
+    let names = |buckets: &[CheckBucket]| {
+        let of = checks
             .iter()
-            .any(|check| check.bucket == CheckBucket::Pending)
-        {
+            .filter(|check| buckets.contains(&check.bucket));
+        of.map(|check| check.name.clone()).collect::<Vec<_>>()
+    };
+    let failed = checks
+        .iter()
+        .filter(|check| check.bucket == CheckBucket::Fail);
+    let mut failed: Vec<FailedCheck> = failed.map(FailedCheck::new).collect();
+    // A gate gets its id after the jobs that it waits for.
+    failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
+    let unfinished = names(&[CheckBucket::Pending]);
+    CheckObservation {
+        kind: if checks.is_empty() && empty_checks_grace > 0 {
+            CiStatusKind::NoChecks
+        } else if checks.is_empty() || !unfinished.is_empty() {
             CiStatusKind::Pending
-        } else {
+        } else if failed.is_empty() {
             CiStatusKind::Pass
+        } else {
+            CiStatusKind::Fail
         },
-        failed_run_id: None,
-        empty: false,
+        failed,
+        unfinished,
+        unchecked: names(&[CheckBucket::Cancel, CheckBucket::Skipping]),
+        empty: checks.is_empty(),
     }
 }
 
-fn run_id_from_url(url: &str) -> Option<String> {
-    let tail = url.split("/actions/runs/").nth(1)?;
-    let id: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    (!id.is_empty()).then_some(id)
+impl FailedCheck {
+    fn new(check: &CheckRun) -> Self {
+        let url = check.details_url.as_deref().unwrap_or_default();
+        // Another service can have an address of the same form.
+        let id_after = |marker: &str| {
+            let (_, tail) = url
+                .strip_prefix("https://github.com/")?
+                .split_once(marker)?;
+            let end = tail.find(|character: char| !character.is_ascii_digit());
+            tail[..end.unwrap_or(tail.len())].parse().ok()
+        };
+        let run_id = id_after("/actions/runs/");
+        Self {
+            name: check.name.clone(),
+            url: url.to_owned(),
+            run_id,
+            job_id: run_id.and_then(|_| id_after("/job/")),
+        }
+    }
 }
 
 #[must_use]
@@ -250,7 +265,7 @@ mod tests {
     use super::*;
 
     #[rustfmt::skip]
-    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, conflicted, checks_empty: false, checks_observed: true } }
+    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
 
     #[test]
     #[rustfmt::skip]
@@ -274,31 +289,52 @@ mod tests {
         assert_eq!(decide(&status(CiStatusKind::Pending, 0, false), counters).bail_reason, Some("ci-timeout"));
     }
 
-    #[test]
     #[rustfmt::skip]
-    fn failed_check_yields_the_first_actions_run_id() {
-        let checks=[CheckRun { name: "test".to_owned(), status: "completed".to_owned(), conclusion: Some("failure".to_owned()), details_url: Some("https://github.com/o/r/actions/runs/123/job/4".to_owned()), description: None, wall_clock_seconds: None, bucket: CheckBucket::Fail }];
-        let observed=classify_checks(&checks,0); assert_eq!(observed.kind,CiStatusKind::Fail); assert_eq!(observed.failed_run_id.as_deref(),Some("123"));
-    }
+    fn check(name: &str, url: &str, bucket: CheckBucket) -> CheckRun { CheckRun { name: name.to_owned(), status: String::new(), conclusion: None, details_url: Some(url.to_owned()), description: None, wall_clock_seconds: None, bucket } }
 
     #[test]
-    #[rustfmt::skip]
-    fn failed_check_waits_for_pending_sibling_in_the_same_actions_run() {
-        let checks=[
-            CheckRun { name: "fast".to_owned(), status: "completed".to_owned(), conclusion: Some("failure".to_owned()), details_url: Some("https://github.com/o/r/actions/runs/123/job/4".to_owned()), description: None, wall_clock_seconds: None, bucket: CheckBucket::Fail },
-            CheckRun { name: "slow".to_owned(), status: "in_progress".to_owned(), conclusion: None, details_url: Some("https://github.com/o/r/actions/runs/123/job/5".to_owned()), description: None, wall_clock_seconds: None, bucket: CheckBucket::Pending },
+    fn a_red_counts_when_every_check_has_ended() {
+        use CheckBucket::{Cancel, Fail, Pass, Pending, Skipping};
+        let mut checks = vec![
+            check(
+                "gate",
+                "https://github.com/o/r/actions/runs/123/job/9",
+                Fail,
+            ),
+            check("other", "https://ci.example/actions/runs/1/job/7", Fail),
+            check(
+                "lint",
+                "https://github.com/o/r/actions/runs/123/job/4",
+                Fail,
+            ),
+            check(
+                "slow",
+                "https://github.com/o/r/actions/runs/7/job/5",
+                Pending,
+            ),
+            check("later", "", Skipping),
+            check("stopped", "", Cancel),
+            check("good", "", Pass),
         ];
-        let observed=classify_checks(&checks,0); assert_eq!(observed.kind,CiStatusKind::Pending); assert_eq!(observed.failed_run_id,None);
-    }
-
-    #[test]
-    #[rustfmt::skip]
-    fn failed_check_does_not_wait_for_pending_check_in_another_actions_run() {
-        let checks=[
-            CheckRun { name: "fast".to_owned(), status: "completed".to_owned(), conclusion: Some("failure".to_owned()), details_url: Some("https://github.com/o/r/actions/runs/123/job/4".to_owned()), description: None, wall_clock_seconds: None, bucket: CheckBucket::Fail },
-            CheckRun { name: "other".to_owned(), status: "in_progress".to_owned(), conclusion: None, details_url: Some("https://github.com/o/r/actions/runs/456/job/5".to_owned()), description: None, wall_clock_seconds: None, bucket: CheckBucket::Pending },
-        ];
-        let observed=classify_checks(&checks,0); assert_eq!(observed.kind,CiStatusKind::Fail); assert_eq!(observed.failed_run_id.as_deref(),Some("123"));
+        let observed = classify_checks(&checks, 0);
+        assert_eq!(observed.kind, CiStatusKind::Pending);
+        assert_eq!(observed.unfinished, ["slow"]);
+        assert_eq!(observed.unchecked, ["later", "stopped"]);
+        let failed = observed.failed.iter();
+        let failed: Vec<_> = failed
+            .map(|check| (&*check.name, check.run_id, check.job_id))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("lint", Some(123), Some(4)),
+                ("gate", Some(123), Some(9)),
+                ("other", None, None),
+            ]
+        );
+        checks[3].bucket = Pass;
+        assert_eq!(classify_checks(&checks, 0).kind, CiStatusKind::Fail);
+        assert_eq!(classify_checks(&checks[5..], 0).kind, CiStatusKind::Pass);
     }
 
     #[test]

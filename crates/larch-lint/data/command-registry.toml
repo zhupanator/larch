@@ -7732,7 +7732,7 @@ rust = ["checks run-relevant", "redact secrets"]
 [[callers]]
 path = "agents/ci-fixer.md"
 kind = "agent"
-rust = ["ci distill-log", "git checkout-ours", "git conflict-files", "git rebase-abort", "git rebase-skip", "git show-stage", "git stage", "push branch", "push rebase"]
+rust = ["ci distill-log", "ci wait", "git checkout-ours", "git conflict-files", "git rebase-abort", "git rebase-skip", "git show-stage", "git stage", "push branch", "push rebase"]
 
 [[callers]]
 path = "agents/claude-implementer.md"

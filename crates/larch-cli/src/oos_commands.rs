@@ -33,6 +33,7 @@ use std::{
     process::ExitCode,
 };
 
+use crate::launcher_support::read_to_rewrite;
 use larch_adapters::git::GixRepository;
 use larch_core::{
     ACCEPTED_OOS_FILENAMES, AcceptedSource, DispositionCounters, DispositionState, DuplicatePolicy,
@@ -42,8 +43,9 @@ use larch_core::{
     count_filed_urls_union_files, count_inline_triage_occurrences, count_non_security_oos_blocks,
     count_rejected_oos_markers_from_ndjson, existing_oos_identities, has_unclosed_fence,
     next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
-    parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
-    render_deps_tsv, review::read_finding_text, serialize_accepted_oos, universal_newlines,
+    parse_issue_input, plan_file_conflict_deps, python_str, read_optional_lossy,
+    read_universal_newlines, render_deps_tsv, review::read_finding_text, serialize_accepted_oos,
+    universal_newlines,
 };
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -158,8 +160,10 @@ pub fn append_failure_log(log: &Path, site: &str, tool: &str, rc: i32, output: &
             return;
         }
     };
-    let existing = read_universal_newlines(log).unwrap_or_default();
-    let _written = fs::write(log, existing + &entry);
+    let Some(existing) = read_to_rewrite(log) else {
+        return;
+    };
+    let _written = fs::write(log, universal_newlines(&existing).into_owned() + &entry);
 }
 
 /// Record one materialization warning through the one ledger owner.
@@ -262,7 +266,8 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
     if !public.exists() {
         fs::write(&public, "").map_err(|error| error.to_string())?;
     }
-    let existing = read_universal_newlines(&public).unwrap_or_default();
+    let existing = read_optional_lossy(&public)?.unwrap_or_default();
+    let existing = universal_newlines(&existing).into_owned();
     let mut written: HashMap<String, usize> = HashMap::new();
     for identity in existing_oos_identities(&existing) {
         *written.entry(identity).or_insert(0) += 1;
@@ -2011,6 +2016,39 @@ mod tests {
                 "/nonexistent/block.md"
             ])),
             ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_ledger_and_the_observations() {
+        let root = tempdir().expect("root");
+        let ledger = root.path().join(super::EXECUTION_ISSUES_FILE);
+        fs::write(&ledger, "### Warnings\n- first\n").expect("ledger");
+        crate::launcher_support::unreadable_stays(&ledger, || {
+            super::append_failure_log(&ledger, "step", "tool", 1, "output");
+        });
+
+        let manifest = root.path().join("manifest.json");
+        fs::write(
+            &manifest,
+            r#"{"oos_observations":[{"title":"New one","description":"It is new.","phase":"implement"}]}"#,
+        )
+        .expect("manifest");
+        let public = root.path().join(super::MAIN_AGENT_FILE);
+        fs::write(&public, "### OOS_1: Earlier\n- **Description**: kept\n").expect("public");
+        let refused = crate::launcher_support::unreadable_stays(&public, || {
+            super::materialize(&manifest, root.path(), false)
+        });
+        assert!(
+            refused
+                .expect_err("refused")
+                .contains(super::MAIN_AGENT_FILE)
+        );
+        assert_eq!(super::materialize(&manifest, root.path(), false), Ok(1));
+        assert!(
+            fs::read_to_string(&public)
+                .expect("public")
+                .contains("Earlier")
         );
     }
 }

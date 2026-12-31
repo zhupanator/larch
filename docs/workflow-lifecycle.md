@@ -178,6 +178,12 @@ After the merge, Step 8 waits for the run of the merge commit. If it is red, the
 
 Repository tests or lints that fail and then pass without an authored fix are nondeterminism defects, not harmless transients. In a pull request they route as `flaky-defect-unfixed` to CI-fix. In this repository each push to `main` runs [every check](rust-testing.md#after-each-merge).
 
+## State that can't be read
+
+Larch changes many of its state files by reading them, changing the text and writing it back. A file that isn't there starts empty. A file that is there and can't be read is not written: the command fails and names the file, or, where the write is only a note beside the work, larch says that it left the file alone and goes on. An operator then repairs or removes the file. The step around the command stops too: a plan review whose decision to go on failed keeps its phase, and a review round of `/implement` whose escalation could not be written stalls with `escalation-not-recorded`.
+
+The same holds for a counter that keeps a limit: the launched plan-review rounds, the transient retries and the governance refreshes of Step 8. An unreadable or malformed count stops the command, since a new start from zero would lift the limit. The readers are `read_optional_text`, `read_optional_lossy` and `read_optional_bytes` of `larch-core`.
+
 ## Shared-owner admission and implementation leases
 
 Migration plans that create or reuse a shared launcher, adapter, registry, resolver, client, or state machine include one canonical `larch:owners` block. Preflight validates its sorted rows, safe targets, `REUSE` source receipts, and native blocker edges. It scans open `[IMPLEMENTING]` issues and blocks a duplicate `CREATE` with `active-owner-conflict owner=<key> issue=#N` before lifecycle adoption.

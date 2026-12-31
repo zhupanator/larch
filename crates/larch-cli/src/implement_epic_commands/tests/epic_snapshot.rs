@@ -504,6 +504,13 @@ mod epic_snapshot_tests {
         assert_eq!(fs::read_to_string(of("map.json")).expect("map"), map);
         fs::write(of("map-read.json"), "{}").expect("the copy");
         assert!(review.epic.verb(&again).is_err(), "a damaged copy");
+        // A round began, and nothing says what its reviewers read.
+        fs::remove_file(of("map-read.json")).expect("removed");
+        fs::create_dir(of("round-1")).expect("a round");
+        for words in [again.as_str(), "epic-snapshot --cycle 2"] {
+            let why = review.epic.verb(words).expect_err("no copy");
+            assert!(why.contains("map-read.json is gone"), "{words}: {why}");
+        }
     }
 
     /// Acceptance 3: the second cycle reads the repairs, what they touch, and

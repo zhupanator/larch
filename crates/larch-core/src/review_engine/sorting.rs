@@ -54,6 +54,30 @@ pub struct Material<'a> {
     /// The files among them whose sentences are requirements or decisions, so
     /// that a quoted one shows that a claim is false.
     pub spec: &'a [&'a str],
+    /// What the judge is to read in the claims in place of a name that tells of an
+    /// earlier judgment.
+    pub known_as: &'a [(String, String)],
+}
+
+/// `text` with each whole name of `known_as` replaced.
+fn known_as(text: &str, known_as: &[(String, String)]) -> String {
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let mut all = text.to_owned();
+    for (name, other) in known_as {
+        let mut done = String::new();
+        let mut rest = all.as_str();
+        while let Some((before, after)) = rest.split_once(name.as_str()) {
+            let begins = !before.ends_with(|c| named(c) || c == '.');
+            let more = after.strip_prefix('.').unwrap_or(after);
+            let ends = !after.starts_with(named) && (more == after || !more.starts_with(named));
+            done.push_str(before);
+            done.push_str(if begins && ends { other } else { name });
+            rest = after;
+        }
+        done.push_str(rest);
+        all = done;
+    }
+    all
 }
 
 /// How a claim that is `false` is looked up.
@@ -179,16 +203,24 @@ static PLACE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a static expression")
 });
 
+/// Whether a path can begin after `before`. A mark such as a comma can be part of a
+/// name, so it ends one only after a space, a line's number or a link's text.
+fn begins(before: &str) -> bool {
+    let rest = before.trim_end_matches(|c| "([{<\"'`,;|*\u{201c}\u{2018}".contains(c));
+    let place = rest.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+    let marked = rest.len() < before.len();
+    rest.is_empty()
+        || rest.ends_with(|c: char| c.is_whitespace() || matches!(c, '\u{2013}' | '\u{2014}'))
+        || marked && place.len() < rest.len() && place.ends_with(':')
+        || before.ends_with("](")
+}
+
 /// The files that `text` names with a line. The rest of a path that can't be read
 /// whole names none: it may be the path of another file.
 pub(crate) fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {
     PLACE.captures_iter(text).filter_map(move |found| {
         let path = found.get(1)?;
-        let before = text[..path.start()].chars().next_back();
-        let opens = |c: char| {
-            c.is_whitespace() || "([{<\"'`,;:|*=>\u{201c}\u{2018}\u{2013}\u{2014}".contains(c)
-        };
-        let whole = before.is_none_or(opens);
+        let whole = begins(&text[..path.start()]);
         let path = path.as_str().trim_start_matches("./");
         whole.then_some((path, found.get(2)?.as_str().parse().ok()?))
     })
@@ -330,7 +362,12 @@ pub fn part_files(
         .collect();
     let subject = subject(inventory, material.scope);
     files(
-        brief(&instruction, &subject, &claims.join("\n"), refused),
+        brief(
+            &instruction,
+            &subject,
+            &known_as(&claims.join("\n"), material.known_as),
+            refused,
+        ),
         material,
     )
 }
@@ -372,7 +409,12 @@ pub fn join_files(
     }
     let subject = subject(inventory, material.scope);
     files(
-        brief(shared_text(JOIN), &subject, &claims, refused),
+        brief(
+            shared_text(JOIN),
+            &subject,
+            &known_as(&claims, material.known_as),
+            refused,
+        ),
         material,
     )
 }

@@ -38,15 +38,23 @@ use larch_core::{
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
         sorting::{Material, PART_TOKENS},
-        subject::{Assignment, Commit, Digest, LIMIT, Party, Place, Revision, Unit},
+        subject::{Assignment, Commit, Digest, ItemId, LIMIT, Party, Place, Revision, Unit},
     },
 };
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
+
+/// Texts by the paths that a reviewer reads them at.
+type Files = Vec<(String, String)>;
+
+/// In every reviewer's material: the map, and what was handed on, whole.
+const MAP_READ: &str = "epic/map.json";
+const CARRIED: &str = "epic/carried.json";
 
 /// A cycle's checked map, in the folder of its snapshot.
 pub const MAP: &str = "map.json";
@@ -210,7 +218,7 @@ impl Review<'_> {
             Ok(found) => found,
             Err(stand) => return Ok(stand),
         };
-        let sorted = match self.sorted(&found, material.clone(), calls)? {
+        let sorted = match self.sorted((&map, &found), material.clone(), calls)? {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(stand),
         };
@@ -356,15 +364,8 @@ impl Review<'_> {
     /// Keep the map that the cycle's reviewers read from now on: their answers are
     /// about no other.
     fn hold_map(&self, map: &Map) -> Result<(), String> {
-        let read = self.cycle().join(READ_MAP);
-        if read.exists() {
+        if self.cycle().join(READ_MAP).exists() {
             return Ok(());
-        }
-        if self.cycle().join(round_dir(1)).exists() {
-            return Err(format!(
-                "{} is gone, and nothing else says which map the cycle's reviewers read",
-                read.display()
-            ));
         }
         save(&self.cycle(), READ_MAP, map)
     }
@@ -373,6 +374,7 @@ impl Review<'_> {
         let trees = self.cycle().join("trees");
         let map = judged_map(answer, self.snapshot, self.id, &trees)?;
         nothing_blocked(&map)?;
+        as_read(&self.cycle(), &map)?;
         match self.map()? {
             Some(before) if before == map => Ok(()),
             Some(_) => Err("the map is judged otherwise already".to_owned()),
@@ -560,7 +562,7 @@ impl Review<'_> {
     /// The same claims, decided by the judge.
     fn sorted(
         &self,
-        found: &Inventory,
+        (map, found): (&Map, &Inventory),
         material: Vec<(String, String)>,
         calls: &Calls<'_>,
     ) -> Result<Result<Inventory, Stand>, String> {
@@ -570,7 +572,7 @@ impl Review<'_> {
         let spec = spec(self.snapshot);
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees()?;
-        let material = judges(self.snapshot, material);
+        let (material, known_as) = judges(self.snapshot, map, material)?;
         let asked = sorting::Asked {
             dir: &dir,
             conversation: &conversation,
@@ -583,6 +585,7 @@ impl Review<'_> {
                 scope: JUDGES_SCOPE,
                 files: &material,
                 spec: &spec,
+                known_as: &known_as,
             },
             lines: &|name| lines(&trees, name),
             limit: PART_TOKENS,
@@ -770,7 +773,8 @@ pub fn judged_map(
 }
 
 /// Refuse `map` as that of the cycle in `dir` when the cycle's reviewers read
-/// another one: their answers are about that.
+/// another one, or when a round began and what they read is gone: their answers
+/// are about that.
 ///
 /// # Errors
 /// That refusal, and a copy that can't be read.
@@ -784,6 +788,10 @@ pub fn as_read(dir: &Path, map: &Map) -> Result<(), String> {
                 read.display()
             ))
         }
+        None if dir.join(round_dir(1)).exists() => Err(format!(
+            "{} is gone, and nothing else says which map the cycle's reviewers read",
+            dir.join(READ_MAP).display()
+        )),
         _ => Ok(()),
     }
 }
@@ -852,27 +860,38 @@ cycle handed on. None of it is settled for you."
 
 /// `material` for the judge: of what was handed on it has the facts alone, by
 /// [`Handed::facts`]. An item's id tells how it was judged and by whom, so the
-/// items have numbers here.
+/// items have numbers here. The second part has these names, by the ids, for the
+/// claims that cite them.
 ///
 /// [`Handed::facts`]: larch_core::implement_epic::epic_snapshot::Handed::facts
-fn judges(snapshot: &Snapshot, mut material: Vec<(String, String)>) -> Vec<(String, String)> {
+fn judges(
+    snapshot: &Snapshot,
+    map: &Map,
+    mut material: Vec<(String, String)>,
+) -> Result<(Files, Files), String> {
     let mut handed = String::from("# Handed on\n");
+    let mut names = BTreeMap::new();
     for (number, one) in (1..).zip(&snapshot.gathered.carried) {
+        let name = format!("carried-{number}");
         let from = one.step.as_deref().unwrap_or("the last cycle");
-        let _ = writeln!(handed, "\n## carried-{number}, from {from}\n");
+        let _ = writeln!(handed, "\n## {name}, from {from}\n");
         for fact in one.what.facts() {
             let _ = writeln!(handed, "- {}", fact.replace('\n', "\n  "));
         }
-        for (_, text) in material
-            .iter_mut()
-            .filter(|(name, _)| name == "epic/map.json")
-        {
-            *text = text.replace(&format!("\"{}\"", one.id), &format!("\"carried-{number}\""));
-        }
+        names.insert(one.id.clone(), ItemId::new(&name)?);
     }
-    material.retain(|(name, _)| name != "epic/carried.json");
+    material.retain(|(name, _)| !matches!(&**name, CARRIED | MAP_READ));
     material.push(("epic/carried.md".to_owned(), handed));
-    material
+    let own = map.clone().with_items(&names);
+    material.push((MAP_READ.to_owned(), write(&own)?));
+    // A requirement can have the name of an item, and keeps it.
+    let is_other = |id: &ItemId| {
+        let mut obligations = map.ledger.obligations.iter();
+        obligations.any(|it| it.id == id.as_str())
+    };
+    let known_as = names.iter().filter(|(id, _)| !is_other(id));
+    let known_as = known_as.map(|(id, name)| (id.to_string(), name.to_string()));
+    Ok((material, known_as.collect()))
 }
 
 /// What every reviewer of the epic reads: paths beside its brief, and texts.
@@ -886,10 +905,10 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
             (source_file(it), text)
         })
         .collect();
-    files.push(("epic/map.json".to_owned(), write(map)?));
+    files.push((MAP_READ.to_owned(), write(map)?));
     let carried = serde_json::to_string_pretty(&snapshot.gathered.carried);
     let carried = carried.map_err(|error| error.to_string())?;
-    files.push(("epic/carried.json".to_owned(), format!("{carried}\n")));
+    files.push((CARRIED.to_owned(), format!("{carried}\n")));
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();

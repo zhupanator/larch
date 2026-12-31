@@ -75,6 +75,7 @@ mod review_engine_sorting_tests {
         scope: "`issue.md` is the issue.",
         files: &[],
         spec: &["issue.md"],
+        known_as: &[],
     };
 
     fn planned(inventory: &Inventory, limit: usize) -> Plan {
@@ -170,12 +171,36 @@ mod review_engine_sorting_tests {
             ),
             ("[src/a.rs:40](x)", "src/a.rs"),
             ("see ./Makefile:40", "Makefile"),
+            ("\u{201c}src/a.rs:40\u{201d}", "src/a.rs"),
         ] {
             assert_eq!(places(text).collect::<Vec<_>>(), [(there, 40)], "{text}");
         }
-        for text in ["a~app@main/$id/page.tsx:40", "a~app@main/[a b]/page.tsx:40"] {
+        let two = places("src/a.rs:3-5,src/b.rs:4").map(|(path, _)| path);
+        assert_eq!(two.collect::<Vec<_>>(), ["src/a.rs", "src/b.rs"]);
+        for text in [
+            "a~app@main/$id/page.tsx:40",
+            "a~app@main/[a b]/page.tsx:40",
+            "a~app@main/src/key=page.tsx:40",
+            "a~app@main/src/a,page.tsx:40",
+            "a~app@main/src/a(page.tsx:40",
+        ] {
             assert_eq!(places(text).count(), 0, "{text}");
         }
+    }
+
+    /// A name is replaced whole, and not as a part of another.
+    #[test]
+    fn a_claim_names_no_earlier_judgment() {
+        let text = "Situation: s1.gap.x and s1.gap.x.2, as s1.gap.x. It fails";
+        let inventory = collect(vec![proposal("child-generic", 1, "src/a.rs:3", text)]);
+        let known_as = [("s1.gap.x".to_owned(), "carried-1".to_owned())];
+        let material = Material {
+            known_as: &known_as,
+            ..MATERIAL
+        };
+        let brief = &part_files(&inventory, &[id(1)], &material, None)[0].1;
+        let own = "Situation: carried-1 and s1.gap.x.2, as carried-1. It fails";
+        assert!(brief.contains(own), "{brief}");
     }
 
     fn read(count: usize, answer: &str) -> Result<Vec<Line>, String> {

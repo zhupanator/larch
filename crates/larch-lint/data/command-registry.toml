@@ -7031,6 +7031,15 @@ clean_install_test = "clean-install-implement-epic-view"
 
 [[commands]]
 domain = "implement-epic"
+verb = "file-older"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9738
+migration_issue = 9738
+clean_install_test = "clean-install-implement-epic-file-older"
+
+[[commands]]
+domain = "implement-epic"
 verb = "review-first"
 machine_stdout = false
 owner = "rust"

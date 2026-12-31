@@ -2,7 +2,7 @@
 
 **Consumer**: larch contributors who lower the number of programs the tests start.
 
-**Contract**: How to count the starts, what the count misses, and the checked-in baseline.
+**Contract**: How to count the starts, and what the count misses.
 
 **When to load**: Before you count program starts, or change `crates/larch-test-support/starts/`.
 
@@ -51,22 +51,3 @@ of the recorder: `DYLD_INSERT_LIBRARIES` and `LARCH_STARTS_TEST`.
 
 `crates/larch-test-support/tests/count_starts.rs` checks the counter against a
 known tree of processes.
-
-## The baseline
-
-`crates/larch-test-support/starts/baseline.tsv` holds the last recorded full run.
-A change that removes starts records it again. The numbers only go down.
-"Tests" are the test programs, with the code of larch that they call without
-starting `larch`. The first baseline is higher than the 36,000 starts measured
-for epic #10056: that recorder lost what shells start, and each program that was started
-with an environment of its own.
-
-## The waits
-
-`crates/larch-test-support/starts/waits.tsv` is the first list of the waits in
-the tests, their helpers and their scripts, for #10064: sleeps, polling, time
-limits, locks, waits for a child, and checks of how long something took. A change
-that converts a family of tests says what became of the waits of that family, and
-removes the rows of those that are gone. The list comes from a search for the
-calls that wait, so a wait behind a helper's name shows once, at the helper.
-It includes the waits in larch's own code that only a test switches on.

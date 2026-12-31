@@ -18,7 +18,7 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{ASSIGNED, ROLE, description},
+    grand_driver::{ASSIGNED, ROLE, Standing, description},
     phases::{Phase, Position},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
@@ -148,8 +148,9 @@ impl Driver<'_> {
         };
         // The scheduler knows only steps, and those of the cycle can be done.
         if pass.verdict == "done" && pass.handback.is_none() {
+            let going = if self.stopping() { "drain" } else { "go" };
             pass.verdict = held.map_or_else(
-                || "go".to_owned(),
+                || going.to_owned(),
                 |why| format!("held the review can't go on: {}", one_line(&why)),
             );
         }
@@ -315,26 +316,32 @@ impl Driver<'_> {
         view: &mut View,
     ) -> Result<Option<String>, String> {
         let of = epic_driver::round_work(at.round);
-        let stand = standing(dir, &of)?.unwrap_or_default();
-        for line in &stand.lines {
-            // Each is told once.
-            let act = Act::new(
-                Kind::Judge,
-                key,
-                line,
-                vec![format!("why {}", one_line(line))],
-            );
-            view.acts.push(act);
-        }
+        work_told(key, &standing(dir, &of)?.unwrap_or_default(), view);
         if let Some(handback) = epic_driver::handed_back(self.run, at)? {
             pass.handback = Some(handback.line());
             return Ok(None);
         }
+        self.work_job(at.cycle, (key, dir), (VERB, &of), pass, view)
+    }
+
+    /// Start `verb` as the one job of the cycle's folder, which takes the work `of`
+    /// as far as it goes, unless it runs, a question is open or something holds
+    /// it. Why nothing of it goes on, when that is so.
+    fn work_job(
+        &self,
+        cycle: u8,
+        (key, dir): (&str, &Path),
+        (verb, of): (&str, &str),
+        pass: &mut Pass,
+        view: &mut View,
+    ) -> Result<Option<String>, String> {
+        let stand = standing(dir, of)?.unwrap_or_default();
         if let Some(operation) = operation_of(dir)? {
-            if view.holds.contains_key(&operation.name()) {
+            // What a stop held goes on in the next session.
+            if self.stopping() || view.holds.contains_key(&operation.name()) {
                 return Ok(None);
             }
-            let written = mtime(&dir.join(epic_driver::stand_file(&of)));
+            let written = mtime(&dir.join(epic_driver::stand_file(of)));
             let held = stand.held.as_ref();
             let held = held.filter(|_| written >= Some(operation.started));
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
@@ -350,25 +357,25 @@ impl Driver<'_> {
         if !epic_driver::open(dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
-        if epic_snapshot::of_cycle(self.run, at.cycle)?.is_none() {
-            let why = format!("cycle {} of the review has no complete snapshot", at.cycle);
+        if epic_snapshot::of_cycle(self.run, cycle)?.is_none() {
+            let why = format!("cycle {cycle} of the review has no complete snapshot");
             let run = self.run_dir();
-            let command = format!("command epic-snapshot --run {run} --cycle {}", at.cycle);
+            let command = format!("command epic-snapshot --run {run} --cycle {cycle}");
             let lines = vec![format!("why {why}"), command];
             view.acts
                 .push(Act::new(Kind::Judge, key, "snapshot", lines));
             return Ok(Some(why));
         }
-        let job = format!("{VERB}-{}", next_job(dir, VERB)?);
+        let job = format!("{verb}-{}", next_job(dir, verb)?);
         let words = [
             &format!("{}/scripts/larch.sh", self.ports.root),
             "implement-epic",
-            VERB,
+            verb,
             "--run",
             &self.run_dir(),
         ]
         .map(str::to_owned);
-        if let Some(why) = self.operate((key, dir), (VERB, &job), &words, BUDGET_SECONDS)? {
+        if let Some(why) = self.operate((key, dir), (verb, &job), &words, BUDGET_SECONDS)? {
             return Err(format!("{job} could not be started: {why}"));
         }
         view.hold(&format!("{key}:{job}"), "running, 0 question(s) open");
@@ -384,11 +391,11 @@ impl Driver<'_> {
         why: &str,
         uncertain: &[larch_core::review_engine::conversation::Launched],
     ) -> Act {
-        let (run, name) = (self.run_dir(), operation.name());
-        let mut lines = vec![format!("why the review's round is held: {}", one_line(why))];
+        let (run, name, verb) = (self.run_dir(), operation.name(), &operation.verb);
+        let mut lines = vec![format!("why the review is held: {}", one_line(why))];
         lines.extend(uncertain.iter().map(|one| {
             format!(
-                "command {VERB} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
+                "command {verb} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
             )
         }));
         for end in ["stdout.log", "stderr.log"] {
@@ -433,5 +440,18 @@ impl Driver<'_> {
             "-",
             &format!("{} {text}", larch_core::implement_epic::utc_now()),
         )
+    }
+}
+
+/// Tell the session the lines of a work, each once.
+fn work_told(key: &str, stand: &Standing, view: &mut View) {
+    for line in &stand.lines {
+        let act = Act::new(
+            Kind::Judge,
+            key,
+            line,
+            vec![format!("why {}", one_line(line))],
+        );
+        view.acts.push(act);
     }
 }

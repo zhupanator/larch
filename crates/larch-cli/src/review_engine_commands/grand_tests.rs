@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod review_engine_grand_tests {
+pub mod review_engine_grand_tests {
     use super::super::{
         driving::{Brought, Ledger, Out, written},
         grand::{
@@ -8,6 +8,7 @@ mod review_engine_grand_tests {
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
         searching::{Asked, Searched, search, together},
+        sorting::Begin,
     };
     use larch_core::{
         implement_epic::{
@@ -71,12 +72,18 @@ mod review_engine_grand_tests {
     }
 
     /// The answer to a request of the discussion.
-    fn positions(request: &str, items: &str) -> String {
+    pub fn positions(request: &str, items: &str) -> String {
         let binding = request.lines().next().expect("binding");
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
-    fn wants(way: &str) -> String {
+    /// The judge keeps the one claim.
+    fn kept() -> Brought {
+        let line = "B001 | KEEP | harm | src/a.rs:1 loses it";
+        brought(Ran::Answered, line.to_owned())
+    }
+
+    pub fn wants(way: &str) -> String {
         format!(
             "## C1-R1-B001. repair critical\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code {TREE}/src/a.rs:1: it drops the tail\nrepair: way {way}\n"
         )
@@ -103,20 +110,7 @@ mod review_engine_grand_tests {
     impl Epic {
         fn new() -> Self {
             let folder = RunFolder::new();
-            let tree = folder.path().join("cycle-1/trees").join(TREE);
-            fs::create_dir_all(tree.join("src")).expect("tree");
-            git(&tree, &["init", "-q", "-b", "main"]);
-            let commit = |text: &str| {
-                fs::write(tree.join("src/a.rs"), text).expect("file");
-                git(&tree, &["add", "-A"]);
-                git(&tree, &["commit", "-q", "-m", "x"]);
-                Commit::new(&git(&tree, &["rev-parse", "HEAD"])).expect("commit")
-            };
-            let (start, head) = (commit("one\n"), commit("two\n"));
-            let snapshot = snapshot(start, head);
-            let id = Digest::of(&write(&snapshot).expect("snapshot"));
-            let open = serde_json::to_string(&Judged::open(&snapshot, &id)).expect("questions");
-            fs::write(folder.path().join("cycle-1").join(TO_JUDGE), open).expect("questions");
+            let (snapshot, id) = frozen(folder.path());
             Self {
                 folder,
                 snapshot,
@@ -171,51 +165,7 @@ mod review_engine_grand_tests {
 
         /// The map that the driver judges, each obligation being `status`.
         fn judged(&self, status: Status) -> String {
-            let mut judged = Judged::open(&self.snapshot, &self.id);
-            let ledger = &mut judged.ledger;
-            for entry in &mut ledger.obligations {
-                entry.status = status;
-                entry.read_at = Answer::Found(vec![At {
-                    project: "a/app".to_owned(),
-                    revision: self.snapshot.revisions[0].head.to_string(),
-                }]);
-                if status == Status::Blocked {
-                    "nobody could look".clone_into(&mut entry.reason);
-                    continue;
-                }
-                entry.code_evidence = Answer::Found(vec![format!("{TREE}/src/a.rs:1")]);
-                entry.test_evidence = entry.code_evidence.clone();
-                entry.reason = if status == Status::Gap {
-                    "half of it is missing".to_owned()
-                } else {
-                    String::new()
-                };
-            }
-            for item in inventory(&self.snapshot, self.id.as_str()).items() {
-                if !ledger.coverage.iter().any(|it| it.items == item.id) {
-                    ledger.coverage.push(Covered {
-                        items: item.id.clone(),
-                        obligations: Vec::new(),
-                        excluded: Some(Excluded {
-                            kind: Why::Context,
-                            reason: "it explains".to_owned(),
-                        }),
-                    });
-                }
-            }
-            let at = || {
-                Answer::Found(vec![
-                    TreePath::new(&format!("{TREE}/src/a.rs")).expect("path"),
-                ])
-            };
-            judged.interfaces = Answer::Found(vec![Interface {
-                name: "run".to_owned(),
-                kind: Kind::Command,
-                producers: at(),
-                consumers: at(),
-                said: Vec::new(),
-            }]);
-            serde_json::to_string(&judged).expect("judged")
+            judged(&self.snapshot, &self.id, status)
         }
 
         fn mapped() -> Self {
@@ -267,6 +217,104 @@ mod review_engine_grand_tests {
             all.sort();
             all
         }
+    }
+
+    /// Freeze cycle 1 of the epic in `folder`: its tree and its open questions.
+    pub fn frozen(folder: &Path) -> (Snapshot, Digest) {
+        let tree = folder.join("cycle-1/trees").join(TREE);
+        fs::create_dir_all(tree.join("src")).expect("tree");
+        git(&tree, &["init", "-q", "-b", "main"]);
+        let commit = |text: &str| {
+            fs::write(tree.join("src/a.rs"), text).expect("file");
+            git(&tree, &["add", "-A"]);
+            git(&tree, &["commit", "-q", "-m", "x"]);
+            Commit::new(&git(&tree, &["rev-parse", "HEAD"])).expect("commit")
+        };
+        let (start, head) = (commit("one\n"), commit("two\n"));
+        let snapshot = snapshot(start, head);
+        let id = Digest::of(&write(&snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&snapshot, &id)).expect("questions");
+        fs::write(folder.join("cycle-1").join(TO_JUDGE), open).expect("questions");
+        (snapshot, id)
+    }
+
+    /// The map of `snapshot` that a driver judges, each obligation being `status`.
+    pub fn judged(snapshot: &Snapshot, id: &Digest, status: Status) -> String {
+        let mut judged = Judged::open(snapshot, id);
+        let ledger = &mut judged.ledger;
+        for entry in &mut ledger.obligations {
+            entry.status = status;
+            entry.read_at = Answer::Found(vec![At {
+                project: "a/app".to_owned(),
+                revision: snapshot.revisions[0].head.to_string(),
+            }]);
+            if status == Status::Blocked {
+                "nobody could look".clone_into(&mut entry.reason);
+                continue;
+            }
+            entry.code_evidence = Answer::Found(vec![format!("{TREE}/src/a.rs:1")]);
+            entry.test_evidence = entry.code_evidence.clone();
+            entry.reason = if status == Status::Gap {
+                "half of it is missing".to_owned()
+            } else {
+                String::new()
+            };
+        }
+        for item in inventory(snapshot, id.as_str()).items() {
+            if !ledger.coverage.iter().any(|it| it.items == item.id) {
+                ledger.coverage.push(Covered {
+                    items: item.id.clone(),
+                    obligations: Vec::new(),
+                    excluded: Some(Excluded {
+                        kind: Why::Context,
+                        reason: "it explains".to_owned(),
+                    }),
+                });
+            }
+        }
+        let at = || {
+            Answer::Found(vec![
+                TreePath::new(&format!("{TREE}/src/a.rs")).expect("path"),
+            ])
+        };
+        judged.interfaces = Answer::Found(vec![Interface {
+            name: "run".to_owned(),
+            kind: Kind::Command,
+            producers: at(),
+            consumers: at(),
+            said: Vec::new(),
+        }]);
+        serde_json::to_string(&judged).expect("judged")
+    }
+
+    /// Take `review` on with a panel of the generic reviewer alone, which finds
+    /// something in a round that `finds_one`, and note each call in `launched`.
+    pub fn a_round(
+        review: &Review<'_>,
+        (begin, lost): (&Begin<'_>, &[Launched]),
+        tell: &dyn Fn(&[Question]) -> Result<(), String>,
+        (launched, finds_one): (&Mutex<Vec<String>>, bool),
+    ) -> Result<Stand, String> {
+        let calls = Calls {
+            runs_on: &runs_on,
+            holds: &|_| Ok(true),
+            ledger: ledger(),
+            lost,
+            begin,
+            launch: &|call, _, stage| {
+                launched.lock().expect("launched").push(call.to_string());
+                Ok(match call.duty {
+                    Duty::Search => finds(stage, finds_one),
+                    Duty::Sort => kept(),
+                    _ => {
+                        let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                        let own = positions(&request, &wants(call.reviewer.as_str()));
+                        brought(Ran::Answered, own)
+                    }
+                })
+            },
+        };
+        review.go_on(&calls, &alone, tell)
     }
 
     fn snapshot(start: Commit, head: Commit) -> Snapshot {
@@ -364,7 +412,9 @@ mod review_engine_grand_tests {
                 attempt: 1,
             })
             .collect();
-        assert_eq!((given.calls.begin)(&batch), Ok(None));
+        if let Some(why) = (given.calls.begin)(&batch)? {
+            return Ok(Discovered::Held(Held::Refused(why)));
+        }
         let asked = Asked {
             keeper: given.keeper,
             place: given.place,
@@ -468,10 +518,7 @@ mod review_engine_grand_tests {
     ) -> Brought {
         match call.duty {
             Duty::Search => finds(stage, true),
-            Duty::Sort => brought(
-                Ran::Answered,
-                "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
-            ),
+            Duty::Sort => kept(),
             Duty::Position | Duty::Discuss => {
                 *begun.lock().expect("begun") += 1;
                 more.notify_all();
@@ -801,10 +848,7 @@ mod review_engine_grand_tests {
             launch: &|call, _, stage| {
                 Ok(match call.duty {
                     Duty::Search => finds(stage, true),
-                    Duty::Sort => brought(
-                        Ran::Answered,
-                        "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
-                    ),
+                    Duty::Sort => kept(),
                     _ => panic!("{call}"),
                 })
             },

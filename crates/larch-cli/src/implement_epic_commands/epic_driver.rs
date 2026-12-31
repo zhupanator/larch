@@ -562,9 +562,25 @@ fn called(
     (begin, lost): (&Begin<'_>, &[Launched]),
     tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
+    let of = (review.snapshot.cycle(), review.panel);
+    with_calls(run, of, (begin, lost), |calls| {
+        review.go_on(calls, &searched, tell)
+    })
+}
+
+/// Let `act` call the reviewers of `panel` for the epic's review in `cycle`.
+///
+/// # Errors
+/// What can't be read of the account or the settings, and what `act` refuses.
+fn with_calls<T>(
+    run: &Run,
+    (cycle, panel): (u8, &Panel),
+    (begin, lost): (&Begin<'_>, &[Launched]),
+    act: impl FnOnce(&Calls<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     let account = EpicAccount::of(run)?;
     let mut setups = Vec::new();
-    for one in review.panel.reviewers() {
+    for one in panel.reviewers() {
         if !setups.contains(&one.setup) {
             setups.push(one.setup.clone());
         }
@@ -572,7 +588,6 @@ fn called(
     let probing = probe_limits(bindings::env)?;
     let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
     let (limits, given) = (cli_limits(bindings::env)?, call_environment());
-    let cycle = review.snapshot.cycle();
     let trees = epic_snapshot::cycle_dir(run, cycle).join(TREES);
     if !trees.join(".git").exists() {
         // Its calls keep their files there, and one CLI works in no other folder.
@@ -601,7 +616,7 @@ fn called(
             begin,
             launch: &|call, launch, stage| launching.launch(call, launch, stage),
         };
-        review.go_on(&calls, &searched, tell)
+        act(&calls)
     })?
 }
 

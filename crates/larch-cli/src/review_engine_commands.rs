@@ -41,7 +41,7 @@ pub mod driving;
 )]
 pub mod grand;
 #[cfg(test)]
-mod grand_tests;
+pub mod grand_tests;
 #[cfg_attr(
     not(test),
     expect(

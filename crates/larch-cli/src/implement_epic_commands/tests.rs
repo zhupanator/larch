@@ -15,6 +15,7 @@ mod caps;
 mod checks;
 mod checks_after;
 mod child_issues;
+mod child_panel;
 mod chore_recovery;
 mod cleanup;
 mod clone;

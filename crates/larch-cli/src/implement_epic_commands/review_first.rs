@@ -37,6 +37,8 @@ use larch_core::implement_epic::{
 };
 use std::path::{Path, PathBuf};
 
+mod child_inputs;
+mod child_panel;
 pub(super) mod clean;
 pub mod dispatch;
 mod finish;
@@ -552,6 +554,13 @@ fn added(args: &ReviewFirstArgs) -> Result<Vec<Cli>, String> {
 pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Effects<'_>) -> Verb {
     round_files::lock_seconds()?;
     let root = root.ok_or("CLAUDE_PLUGIN_ROOT is unset")?;
+    let run = Run::open(&args.run)?;
+    if protocol::names_reviewers(run.protocol()?) {
+        return child_panel::child_panel(&run, args, root, effects);
+    }
+    if !args.clone.is_empty() || !args.pr_text.is_empty() || args.target.is_some() {
+        return Err("--clone, --pr-text and --target are protocol 3's".to_owned());
+    }
     let added = added(args)?;
     let (run, mut context) = opened(args)?;
     let (owner, _) = newest_owner(&context.dir, &args.step)

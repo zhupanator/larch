@@ -9,13 +9,6 @@
 
 pub mod account;
 mod addressing;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
-    )
-)]
 pub mod admission;
 mod advancing;
 mod allowance;
@@ -1262,6 +1255,18 @@ pub struct ReviewFirstArgs {
     /// call as a failed attempt, as the `uncertain` line says; repeatable.
     #[arg(long)]
     spent: Vec<String>,
+    /// Protocol 3: the owner's clone, on the branch of the change; once for each
+    /// change, the lowest of a stack first. Only the first call needs it.
+    #[arg(long)]
+    clone: Vec<PathBuf>,
+    /// Protocol 3: a file with the title, in its first line, and the description
+    /// that the PR of a change is to have; once for each change without a PR.
+    #[arg(long)]
+    pr_text: Vec<PathBuf>,
+    /// Protocol 3: the branch that a change without a PR goes to, when it isn't
+    /// the project's default branch.
+    #[arg(long)]
+    target: Option<String>,
     /// Run the panel here: what the job that `review-first` starts is given.
     #[arg(long, hide = true)]
     in_job: bool,

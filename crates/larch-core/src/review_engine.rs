@@ -62,6 +62,7 @@ pub mod evidence;
 #[cfg(test)]
 mod evidence_tests;
 pub mod figures;
+pub mod fixed;
 pub mod gate;
 #[cfg(test)]
 mod gate_tests;

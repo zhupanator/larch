@@ -9,13 +9,13 @@
 use super::{
     discussing::positions_file,
     driving::{
-        CONVERSATION, Ended, Launcher, Work, drive, is_bound, keep, load, replied, restored_file,
-        save, text,
+        CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
+        restored_file, save, text,
     },
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
-    run_and_debug_commands::review::held_in_turn,
+    run_and_debug_commands::review::{held, held_in_turn},
 };
 use larch_core::{
     implement_epic::{
@@ -159,6 +159,35 @@ impl Keeper<'_> {
             self.keep(answer)?;
         }
         Ok(ended)
+    }
+
+    /// Have the answers to the work of `calls`, one role's first and its
+    /// stand-in's, read again from their replies as answers about `bound`. What
+    /// it was bound to before has to be the same work under another name.
+    /// Nobody is called for it.
+    ///
+    /// # Errors
+    /// A call of it runs, or a record can't be changed.
+    pub fn read_anew(&self, calls: &[CallId], bound: &str) -> Result<(), String> {
+        let Some(first) = calls.first() else {
+            return Ok(());
+        };
+        let dir = directory(self.root, &ConversationId::of(first));
+        if text(&dir.join(asked(first)))?.is_none() {
+            return Ok(());
+        }
+        let _held = held(&dir)?;
+        for file in calls.iter().filter_map(answer_file) {
+            let (answers, name) = self.at(&file);
+            let path = answers.join(name);
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", path.display()));
+                }
+                _ => {}
+            }
+        }
+        keep(&dir, &asked(first), bound.as_bytes())
     }
 
     /// Refuse what is of another review.

@@ -19,7 +19,7 @@ use super::{
     write_atomic,
 };
 use crate::{
-    bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under},
+    bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under_but},
     programs::{handed_on, joined},
 };
 use larch_core::implement_epic::{
@@ -352,15 +352,29 @@ pub(super) fn stop_step_jobs(
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
+    stop_step_jobs_but(run, steps, reason, |_| false)
+}
+
+/// [`stop_step_jobs`], but for the jobs that `spares` names.
+///
+/// # Errors
+/// As [`stop_step_jobs`].
+pub(super) fn stop_step_jobs_but(
+    run: &Run,
+    steps: &[(String, PathBuf)],
+    reason: &str,
+    spares: fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
-        Ok(stop_jobs_under(
+        let of = ("implement-epic", reason);
+        Ok(stop_jobs_under_but(
             dir,
             &registry,
             Some(grace),
-            "implement-epic",
-            reason,
+            of,
+            &spares,
         ))
     })
 }

@@ -1,7 +1,7 @@
 //! A child's review from its search to its agreement by one command (#9738), its
 //! owner and its reviewers scripted.
 #[cfg(test)]
-mod child_review_tests {
+pub mod child_review_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
@@ -24,15 +24,15 @@ mod child_review_tests {
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
-    const REPAIR: &str = "failure: the second login is dropped\nrequired: both logins are kept\nproof: log in twice\nevidence: code src/auth.rs:1: keep() takes one\n";
+    pub const REPAIR: &str = "failure: the second login is dropped\nrequired: both logins are kept\nproof: log in twice\nevidence: code src/auth.rs:1: keep() takes one\n";
 
     /// A request as the command printed it.
-    struct Request {
-        id: String,
-        evidence: PathBuf,
+    pub struct Request {
+        pub id: String,
+        pub evidence: PathBuf,
     }
 
-    fn request(outcome: &Outcome) -> Request {
+    pub fn request(outcome: &Outcome) -> Request {
         let of = |label: &str| {
             let line = outcome.lines.iter().find_map(|it| it.strip_prefix(label));
             line.unwrap_or_else(|| panic!("no {label}in {:?}", outcome.lines))
@@ -46,16 +46,16 @@ mod child_review_tests {
     }
 
     /// The name of the item that the one finding becomes.
-    const ITEM: &str = "R1-B001";
+    pub const ITEM: &str = "R1-B001";
 
     /// `items` as the owner's answer to `asks`.
-    fn ours(asks: &Request, items: &str) -> String {
+    pub fn ours(asks: &Request, items: &str) -> String {
         let text = fs::read_to_string(&asks.evidence).expect("the request");
         let binding = text.lines().next().expect("binding");
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
-    fn repaired(cause: &str, commit: &str) -> String {
+    pub fn repaired(cause: &str, commit: &str) -> String {
         format!(
             "## {cause}. fixed in {commit}\nchange: keep() keeps both\nfailed: run two logins: one was gone\ncase 1: test keeps_both: both are there\nnearby: code src/auth.rs:1: nothing else keeps\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n"
         )
@@ -92,7 +92,7 @@ mod child_review_tests {
 
     impl Child {
         /// A child whose PR is open and pushed, and whose review was begun.
-        fn begun() -> (Self, String) {
+        pub fn begun() -> (Self, String) {
             let child = Self::new();
             let pr = child.open(TEXT);
             child.served();
@@ -102,7 +102,7 @@ mod child_review_tests {
             (child, pr)
         }
 
-        fn answers(&self, id: &str, answer: &str) -> Verb {
+        pub fn answers(&self, id: &str, answer: &str) -> Verb {
             let file = self.own.with_file_name("answer.md");
             fs::write(&file, answer).expect("the answer");
             let args = ReviewFirstArgs {
@@ -113,12 +113,12 @@ mod child_review_tests {
             self.first_by(&args, &[])
         }
 
-        fn says(&self, program: &str, body: &str) {
+        pub fn says(&self, program: &str, body: &str) {
             self.machine.panel.script(program, &[Call::Says(body)]);
         }
 
         /// One finding, which the judge keeps, on the open PR `pr`.
-        fn found(&self) {
+        pub fn found(&self) {
             let head = self.head();
             self.says("codex", &format!("heads: {head}\n{FINDING}"));
             self.finds_nothing("sonnet", &head);

@@ -193,7 +193,7 @@ async fn on_the_pr(
 }
 
 /// The place of round `round` of the review of `step`, whose subject is the epic.
-fn place(run: &Run, step: &str, round: u8) -> Place {
+pub(super) fn place(run: &Run, step: &str, round: u8) -> Place {
     Place {
         subject: run.epic(),
         unit: Unit::Child {

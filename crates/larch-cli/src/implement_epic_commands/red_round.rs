@@ -374,6 +374,26 @@ fn write_findings(dir: &Path, round: u32, short: &str) -> Result<&'static str, S
     Ok("wrote")
 }
 
+/// The round of the red run of `subject` at `head`, where one has it.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn round_of(dir: &Path, subject: &str, head: &str) -> Result<Option<u32>, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for name in names {
+        let round = name.strip_prefix("red-");
+        let round = round.and_then(|name| name.strip_suffix(".json")?.parse().ok());
+        if let Some(round) = round
+            && let Some(red) = read(dir, round)?
+            && red.subject == subject
+            && red.head == head
+        {
+            return Ok(Some(round));
+        }
+    }
+    Ok(None)
+}
+
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it
 /// as `red-<n>.json` and `red-<n>.md`, and write the round's findings once no job
 /// can fail any more.
@@ -452,12 +472,6 @@ pub(super) async fn red(
 fn incomplete(round: &RedRound) -> Option<String> {
     let unread = round.unread();
     (unread > 0).then(|| format!("not complete: {unread} not read in full"))
-}
-
-/// Whether the findings of `round` in `dir` are the ones that [`red`] wrote for `red`.
-pub(super) fn wrote(dir: &Path, round: u32, red: &Red<'_>) -> Result<bool, String> {
-    let there = read(dir, round)?;
-    Ok(there.is_some_and(|there| there.is_of(&red.subject(), red.head).is_ok()))
 }
 
 /// `checks repair`: take a commit as the one push that repairs a red round, or say

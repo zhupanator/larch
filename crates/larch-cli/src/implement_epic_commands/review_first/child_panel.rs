@@ -8,6 +8,7 @@
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
+    child_requests::Request,
     child_review::{Books, Hands, Stand, repairs_before},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
@@ -88,32 +89,88 @@ pub(super) struct Round<'a> {
     pub finders: Vec<(Party, Assignment)>,
 }
 
-/// Go on with the step's first round, in its job or before it.
+/// Where one look left the review.
+pub struct Looked {
+    pub outcome: Outcome,
+    /// What the owner is asked now, beside a job too.
+    pub request: Option<Request>,
+    /// Why the review can't go on by itself, `None` while a job of it works.
+    pub stand: Option<Stand>,
+}
+
+impl Looked {
+    const fn works(outcome: Outcome, request: Option<Request>) -> Self {
+        Self {
+            outcome,
+            request,
+            stand: None,
+        }
+    }
+
+    const fn over(outcome: Outcome, stand: Stand) -> Self {
+        Self {
+            outcome,
+            request: None,
+            stand: Some(stand),
+        }
+    }
+}
+
+/// Go on with the step's review, in its job or before it.
 ///
 /// # Errors
-/// What `args` lacks or a round of protocol 3 doesn't have, and a record, a
-/// forge or a clone that can't be read or written.
+/// As [`look`].
 pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effects<'_>) -> Verb {
+    if args.in_job {
+        refuse_added(args)?;
+        return Round::of(run, &args.step)?.conduct();
+    }
+    look(run, args, root, effects).map(|looked| looked.outcome)
+}
+
+/// Whether the review of `step` has fixed what it is about.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn is_begun(run: &Run, step: &str) -> Result<bool, String> {
+    let round = Round::of(run, step)?;
+    Ok(Inputs::of(&round.dir, &round.place)?.is_some())
+}
+
+fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
     if !args.add.is_empty() || args.context_file.is_some() {
         return Err(
             "protocol 3's reviewers and their briefs are the same for every child: give no --add and no --context-file"
                 .to_owned(),
         );
     }
+    Ok(())
+}
+
+/// Go on with the step's review outside of its job: take the answer that `args`
+/// has, start the next job, and say what the owner is asked.
+///
+/// # Errors
+/// What `args` lacks or a round of protocol 3 doesn't have, and a record, a
+/// forge or a clone that can't be read or written.
+pub fn look(
+    run: &Run,
+    args: &ReviewFirstArgs,
+    root: &str,
+    effects: &Effects<'_>,
+) -> Result<Looked, String> {
+    refuse_added(args)?;
     let round = Round::of(run, &args.step)?;
-    if args.in_job {
-        return round.conduct();
-    }
     let (known, mut lines) = round.taken(args, effects)?;
     let waits = under_way(run, &args.step, &round.dir, effects)?;
     if !waits.is_empty() {
         lines.extend(round.held_up(waits)?);
-        if let Some(inputs) = &known
-            && let Some(request) = round.asks_meanwhile()?
-        {
-            lines.extend(request.lines(args, inputs));
+        let mut request = None;
+        if let Some(inputs) = &known {
+            request = round.asks_meanwhile()?;
+            lines.extend(request.iter().flat_map(|it| it.lines(args, inputs)));
         }
-        return Ok(Outcome::ok(lines));
+        return Ok(Looked::works(Outcome::ok(lines), request));
     }
     let (inputs, told, counts) = round.inputs(args, effects)?;
     lines.extend(round.panel_lines());
@@ -131,7 +188,8 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     let begun = child.rounds().first().is_some_and(|it| it.claims.is_some());
     if begun && !counts {
         // What was reviewed isn't what is there, so nothing more is paid for.
-        return Ok(Outcome::with_code(lines, REFUSED_EXIT));
+        let outcome = Outcome::with_code(lines, REFUSED_EXIT);
+        return Ok(Looked::over(outcome, Stand::Unopened));
     }
     if begun && child.rounds().len() == 1 {
         said = ended(
@@ -144,10 +202,15 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
     if let Some(request) = &stood.request {
         lines.extend(request.lines(args, &inputs));
     }
-    let code = match stood.stand {
+    let code = match &stood.stand {
         // The next look tells whether somebody has to be called.
         Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) => {
-            return round.start(args, root, effects, lines);
+            let (outcome, started) = round.start(args, root, effects, lines)?;
+            return Ok(Looked {
+                outcome,
+                request: stood.request,
+                stand: (!started).then_some(stood.stand),
+            });
         }
         Stand::Uncertain(open) => {
             lines.extend(open.iter().map(|it| {
@@ -159,7 +222,7 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
             UNCERTAIN_EXIT
         }
         Stand::NoReviewer(why) => {
-            lines.push(format!("no review: {}", one_line(&why)));
+            lines.push(format!("no review: {}", one_line(why)));
             UNANSWERED_EXIT
         }
         Stand::Unopened => {
@@ -173,7 +236,7 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
         }
         Stand::Asks => 0,
         Stand::Blocked(why) => {
-            lines.push(format!("blocked {}", one_line(&why)));
+            lines.push(format!("blocked {}", one_line(why)));
             REFUSED_EXIT
         }
         Stand::Agreed(round) => {
@@ -184,13 +247,18 @@ pub fn child_panel(run: &Run, args: &ReviewFirstArgs, root: &str, effects: &Effe
                 put_on_record(forge, run, step).await
             }) {
                 lines.push(format!("blocked {}", one_line(&why)));
-                return Ok(Outcome::with_code(lines, REFUSED_EXIT));
+                let outcome = Outcome::with_code(lines, REFUSED_EXIT);
+                return Ok(Looked::over(outcome, Stand::Blocked(why)));
             }
             lines.push(format!("agreed round {round}"));
             0
         }
     };
-    Ok(Outcome::with_code(lines, code))
+    Ok(Looked {
+        outcome: Outcome::with_code(lines, code),
+        request: stood.request,
+        stand: Some(stood.stand),
+    })
 }
 
 impl<'a> Round<'a> {
@@ -455,14 +523,15 @@ impl<'a> Round<'a> {
         ))
     }
 
-    /// Start the round's job, or tell first how the last one ended.
+    /// Start the round's job, or tell first how the last one ended. Whether one
+    /// started.
     fn start(
         &self,
         args: &ReviewFirstArgs,
         root: &str,
         effects: &Effects<'_>,
         mut lines: Vec<String>,
-    ) -> Verb {
+    ) -> Result<(Outcome, bool), String> {
         let round = u32::from(self.place.round);
         let newest = newest_job(&self.dir, round)?;
         if args.spent.is_empty()
@@ -473,7 +542,7 @@ impl<'a> Round<'a> {
         {
             lines.extend(told.lines);
             lines.push("again: run the same review-first once what the lines above say is put right: it calls only who still owes an answer".to_owned());
-            return Ok(Outcome::with_code(lines, told.code));
+            return Ok((Outcome::with_code(lines, told.code), false));
         }
         let job = format!("first-{round}-{}", newest.map_or(1, |number| number + 1));
         let run = self.run.dir.display().to_string();
@@ -491,7 +560,7 @@ impl<'a> Round<'a> {
         let started = (effects.start)(&self.dir, &job, &words, BUDGET_SECONDS)?;
         lines.push(started.trim_end().to_owned());
         lines.push(wait_line(self.run, self.step, &job));
-        Ok(Outcome::ok(lines))
+        Ok((Outcome::ok(lines), true))
     }
 
     /// Call who still owes an answer, and end with one line a reviewer.

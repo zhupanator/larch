@@ -2224,6 +2224,17 @@ Inactive (#9738). The same `review-first` takes a child's review from its search
 - **How it ends.** `agreed round <n>` with exit 0. The PRs are then where the review left them, or proven the same change. The reviewer has confirmed [the demanded checks](#protocol-3s-landing-gate), none that was left to CI failed there, and what the review left is on the PR. Each call looks again. `blocked <why>` with exit 1 is a review that ended and can't be landed on yet, for what the landing gate would say. `no review: <why>` with exit 2 has no independent reviewer's answer. It is no disagreement.
 - **After a restart.** The same call goes on, also in the next session: it takes over every round, and the discussion, also where the first call has an answer. No answer on record is paid for again. A launch whose end nobody knows is `uncertain`, whichever call it was, and only `--spent` makes it again.
 
+#### The review beside CI under protocol 3
+
+Inactive (#9738). The code is `advancing/beside.rs`. Under protocol 3 `advance` starts the review at the push, and waits for CI at the same time.
+
+- **When it is due.** The recorded hand-back says `more` with `next: first review` or `next: round <n> check`: the owner has pushed, or answered what the review asked. `owner-turn --account` writes `transfer.json` itself, from the hand-back and the account, once each PR is open at the head that the hand-back names.
+- **What it does.** Every 5 s it looks whether a job of the review still works, and calls `review-first` when none does. Each PR's CI is waited for beside that, a red one until none of its jobs runs. A red run is read whole and posted, and a conflict is kept with the target's commit in `conflict-<n>.json`. Both are on record before the review asks for a repair, so one request has them all.
+- **Slow jobs.** Those that CI names go into the note of the next check of repairs. No search starts again for them.
+- **How it ends.** When the owner is to answer, it hands back `more` with `next: round <n> triage: <request>` or `next: round <n> fix: <request>` and owes the request, though CI may still run. When the review has ended and CI is green, it hands back `agreed`. An infrastructure failure and a job that waits for a person let the review finish first, and then end it in place of `agreed`. `agreed` has the figures of the review's records: its rounds, who answered, the items repaired and the others. No independent reviewer is `stuck no-reviewer`, and a missing login is `infra`.
+- **The jobs go on.** The negotiator is called while the owner writes its positions. So a recorded `more` stops every job of the step but those of the review, whose names begin with `first-`.
+- **At the owner's turn.** `owner-turn` looks at CI once and at the review, and starts no job. `ci <pr> <head>: …` tells of a red run, or of jobs still to end, and says when a push has to wait for them. The lines `review request`, `review evidence`, `review answer` and `review accepts` are those of `review-first`. The owner runs it before each push, so a red that comes while it repairs is in the same push.
+
 ### Protocol 3's reviewers
 
 Inactive: protocol 3 can't be chosen yet, and protocol 2 reads neither of its two tables.

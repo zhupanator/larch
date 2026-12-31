@@ -90,6 +90,8 @@ Draft the plan as wide as the work allows:
 - If the two only touch the same place, or read better in one order, give no row. When the order of merging matters, say in the later leaf's body which leaf it merges after and why.
 - When a leaf only needs to know how another's part will look, agree on that interface now: write it into both leaves and give no row.
 - Keep every blocker that the source issue states or the operator ordered.
+- End each leaf with an `## Acceptance` list: numbered items, each one a result that a test or a look can show. `/implement-epic` checks each item in the epic's final review. A leaf without the list counts as one item as a whole.
+- For a new epic from verbal input, put the same kind of list under `## Exit` into the text you give `/issue`: what holds once all leaves are done.
 - Write no `Depends on` or `Blocked by` section yourself: the composer adds the rows and their reasons to each blocked leaf as `## Blocked by`.
 - Write a `Parallel: <project> <n>` line only for a reason you name beside it, such as a small CI.
 

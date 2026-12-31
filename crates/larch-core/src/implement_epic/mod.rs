@@ -28,6 +28,7 @@
 //! * [`reformat`] and [`chore`]: script-only steps (section 3, Reformat steps and Chore steps).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
 //! * [`going_on`]: whether an epic's final review goes on (#9567).
+//! * [`start_texts`]: what an installation must hold before an epic starts on it (#9577).
 //! * [`staging`]: what `review-cli` stages for one reviewer call (#9179).
 //! * [`panel_answer`]: a reviewer's answer, its grammars and the file it is
 //!   written as (#9180).
@@ -164,6 +165,7 @@ pub mod skill_step;
 pub mod sorting;
 pub mod split;
 pub mod staging;
+pub mod start_texts;
 pub mod step_panel;
 pub mod sync;
 pub mod table;

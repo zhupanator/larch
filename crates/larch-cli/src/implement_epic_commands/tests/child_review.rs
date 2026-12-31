@@ -5,16 +5,20 @@ pub mod child_review_tests {
     use super::super::{
         block_on, check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
+        evidence_gate::evidence_gate_tests::lint_fails,
+        names,
+        session_command::session_command_tests::{KINDS, verb},
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb, epic_snapshot::left_by, evidence_gate::TEST_DEMANDS,
-        review_cli::sorting::UNCERTAIN_EXIT,
+        Outcome, ReviewFirstArgs, Verb, bindings::set_test_var, epic_snapshot::left_by,
+        evidence_gate::TEST_DEMANDS, review_cli::sorting::UNCERTAIN_EXIT,
+        review_first::older_waiting,
     };
     use larch_core::{
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
-            forge::{ChangeState, RunForge},
+            forge::{ChangeState, ForgeKind, RunForge},
         },
         review_engine::confirmed::{Demands, LeftToCi},
     };
@@ -128,7 +132,11 @@ pub mod child_review_tests {
     impl Child {
         /// A child whose PR is open and pushed, and whose review was begun.
         pub fn begun() -> (Self, String) {
-            let child = Self::new();
+            Self::begun_on(ForgeKind::GitHub)
+        }
+
+        fn begun_on(kind: ForgeKind) -> (Self, String) {
+            let child = Self::on(kind);
             let pr = child.open(TEXT);
             child.served();
             child.listed(&pr);
@@ -981,5 +989,91 @@ pub mod child_review_tests {
         assert_eq!(issues(), before + 1);
         agreed(&child.first(), 1);
         assert_eq!(issues(), before + 1);
+    }
+
+    /// The session's answer to a step's filing that waits goes by the command that the
+    /// `session` command prints.
+    #[test]
+    fn file_older_takes_the_answer_for_a_step() {
+        for kind in KINDS {
+            let (child, _) = Child::begun_on(kind);
+            // The loop as the command itself finds it.
+            fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
+            let root = child.looped.root().display().to_string();
+            set_test_var("CLAUDE_PLUGIN_ROOT", &root);
+            let head = child.head();
+            let forge = &child.looped.world.forge;
+            let like = format!("{}#8", names(kind).app);
+            forge.add_issue(&like, "The login is slow", "See src/auth.rs.");
+            child.says("codex", &format!("heads: {head}\n{FINDING}"));
+            child.finds_nothing("sonnet", &head);
+            child.says(
+                "claude",
+                "B001 | FILE | older | src/auth.rs:1 lost it before too",
+            );
+            child.job();
+            let before = forge.state().issues.len();
+            let after = child.first();
+            agreed(&after, 1);
+            assert!(has(&after, "look 1 B001"), "{:?}", after.lines);
+            let run = child.run.dir.display().to_string();
+            let own = ["file-older", "--run", &run, "--step", "s1"];
+            let waits = verb(&own).expect("file-older").lines;
+            assert_eq!(waits, older_waiting(&child.step_dir()).expect("waits"));
+            assert!(
+                waits[1].starts_with(&format!("maybe 1 B001 {like} ")),
+                "{waits:?}"
+            );
+            assert_eq!(forge.state().issues.len(), before);
+
+            let file = child.own.with_file_name("looked.md");
+            let looked = [&own[..], &["--looked", file.to_str().expect("a path")]].concat();
+            fs::write(&file, "## 1 B009\nat: a/app#8\n").expect("looked");
+            let why = verb(&looked).expect_err("no such claim");
+            assert!(why.contains("sends no such defect"), "{why}");
+            fs::write(&file, format!("## 1 B001\nat: {like}\n")).expect("looked");
+            let filed = verb(&looked).expect("filed").lines;
+            assert!(
+                filed.len() == 1 && filed[0].starts_with("filed\t"),
+                "{filed:?}"
+            );
+            assert_eq!(forge.state().issues.len(), before + 1);
+            assert_eq!(older_waiting(&child.step_dir()), Ok(Vec::new()));
+            let kept = verb(&own).expect("file-older").lines;
+            assert!(
+                kept.len() == 1 && kept[0].starts_with("kept 1 B001 "),
+                "{kept:?}"
+            );
+            assert_eq!(forge.state().issues.len(), before + 1);
+        }
+    }
+
+    /// Contract 11: a check that the repository demands before the push fails on what a
+    /// clean search read. Its repair, which the first push has already, is still checked.
+    #[test]
+    fn a_repair_before_the_first_push_is_checked() {
+        let child = Child::new();
+        let reviewed = child.head();
+        child.first();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &reviewed);
+        }
+        child.job();
+        lint_fails(&child.step_dir(), &[("", &reviewed)]);
+        write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+        commit(&child.own, "Repair it");
+        let pr = child.open(TEXT);
+        child.served();
+        child.listed(&pr);
+        let asks = child.first();
+        assert!(!has(&asks, "agreed "), "{:?}", asks.lines);
+        let repair = request(&asks);
+        let text = fs::read_to_string(&repair.evidence).expect("the request");
+        assert!(text.contains("## job make lint"), "{text}");
+        let head = child.head();
+        let answer = repaired("job make lint", &head);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.checked(&head, "job make lint");
+        agreed(&child.first(), 2);
     }
 }

@@ -59,7 +59,9 @@ use std::{
 const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
+mod ending;
 mod results;
+use ending::Ending;
 use results::Of;
 
 /// The keys of the actions given and still open, a line each, so that one that
@@ -498,6 +500,11 @@ impl Driver<'_> {
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
         let mut notes = Vec::new();
+        if let Some(ending) = Ending::begun(self.run)?
+            && results::superseded(self.run)?.is_none()
+        {
+            return self.give(&self.conclude(ending)?, &notes);
+        }
         // The forge may have settled what a step waits for. A record that can't
         // be kept is told of in the pass.
         self.keep_holds().ok();
@@ -1857,14 +1864,9 @@ impl Driver<'_> {
 
     /// Why the session ends: nothing is ready and nothing is under way.
     fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
-        let trip = self.run.read_kept("tripped")?;
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
-        let approvals = approvals_left(self.run);
-        let (cause, why) = if !approvals.is_empty() {
-            // A merge gate may still be open: this comes before the tripwire.
-            ("blocked", format!("failed: {}", one_line(&approvals)))
-        } else if self.run.exists("tripped") {
-            ("tripwire", one_line(trip.lines().next().unwrap_or("-")))
+        let (cause, why) = if let Some(forced) = self.forced()? {
+            forced
         } else if word == "drain" {
             (
                 "wind-down",
@@ -1893,9 +1895,11 @@ impl Driver<'_> {
                 "only the operator, or what a row names, can free a step".to_owned(),
             )
         };
-        let mut lines = vec![format!("why {why}")];
-        lines.extend(view.left(pass));
-        Ok(Act::new(Kind::End, cause, "-", lines))
+        self.conclude(Ending {
+            cause: cause.to_owned(),
+            why,
+            left: view.left(pass),
+        })
     }
 }
 

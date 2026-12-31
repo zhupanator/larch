@@ -68,16 +68,17 @@ mod one_owner_tests {
         assert_eq!(again.len(), 1);
     }
 
-    /// Acceptance 3: the red of a head that was left is no round of its own.
+    /// Acceptance 3: a red or a conflict of a head that was left is no round of
+    /// its own.
     #[test]
-    fn a_red_counts_only_while_its_head_is_the_steps() {
+    fn a_red_or_a_conflict_counts_only_while_its_head_is_the_steps() {
         let red = |cause| Due {
             head: Some("aa".to_owned()),
             ..Due::new(cause, Vec::new())
         };
         let heads = ["bb".to_owned()];
         assert!(!still_counts(&red(Cause::Red), &heads));
-        assert!(still_counts(&red(Cause::Conflict), &heads));
+        assert!(!still_counts(&red(Cause::Conflict), &heads));
         assert!(still_counts(&red(Cause::Red), &["aa".to_owned()]));
         assert!(still_counts(&red(Cause::Red), &[]));
         assert_eq!(red(Cause::Red).line(), "due red at aa");

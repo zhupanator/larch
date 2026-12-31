@@ -453,6 +453,24 @@ mod one_owner_tests {
         assert_eq!(host.next(), "wake a.x.3");
     }
 
+    /// The findings of a review stay due, though the owner pushed past the
+    /// heads that they name.
+    #[test]
+    fn a_review_stays_due_after_a_push() {
+        let kind = ForgeKind::GitHub;
+        let (old, new) = ("b".repeat(40), "c".repeat(40));
+        let host = begun(kind, "wakes");
+        pushed(&host, kind, &old, &new);
+        let text = format!("heads: {old}\n## 1. blocking: wrong\n");
+        let path = findings(&host, 1, &text);
+        answer(&host, "wakes", "round 1 fix");
+        assert_eq!(host.next(), "wake a.2");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(1);
+        assert_eq!(last.due, [Due::new(Cause::Repair, vec![path])]);
+    }
+
     /// Acceptance 5: what was owed and not yet taken when its session broke off
     /// is due once, from the files of the new one.
     #[test]

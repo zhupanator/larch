@@ -227,16 +227,20 @@ pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, Stri
     // Whoever finds a red or a conflict owes it: its findings may quote one.
     let record = Record::parse(&read_optional_file(&path)?);
     let red = red_round::read(dir, round)?;
-    let merged = record.as_ref().is_some_and(|own| own.target.is_some());
-    let of = match &red {
-        Some(red) => vec![red.head.clone()],
-        None => record.map_or_else(Vec::new, |own| own.heads),
-    };
-    if work == RoundWork::Fix
-        && !of.is_empty()
-        && !heads.is_empty()
-        && !of.iter().any(|head| heads.contains(head))
-    {
+    let merged = record.is_some_and(|own| own.target.is_some());
+    let evidence = path.exists().then(|| path.display().to_string());
+    let mut of: Vec<String> = red.iter().map(|red| red.head.clone()).collect();
+    let names = all_file_names(dir).map_err(|error| unread(dir, &error))?;
+    for name in names.iter().filter(|name| name.starts_with("owed-")) {
+        // Taken or put aside, it still says whose head the round is of.
+        let due = read_due(dir, name)?;
+        of.extend(
+            due.head
+                .filter(|_| due.evidence.first() == evidence.as_ref()),
+        );
+    }
+    let left = |head: &String| !heads.is_empty() && !heads.contains(head);
+    if work == RoundWork::Fix && !of.is_empty() && of.iter().all(left) {
         return Ok(None);
     }
     let cause = match work {
@@ -246,7 +250,6 @@ pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, Stri
         RoundWork::Fix if red.is_some() => Cause::Red,
         RoundWork::Fix => Cause::Repair,
     };
-    let evidence = path.exists().then(|| path.display().to_string());
     Ok(Some(Due::new(cause, evidence.into_iter().collect())))
 }
 

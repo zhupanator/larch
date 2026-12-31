@@ -8,7 +8,7 @@ use super::{
     ledger::session_runs,
     lifting::loop_dir,
     record_session::{Late, record},
-    recovering::{COSTS, run_gone, settle, still_acting, uncounted},
+    recovering::{COSTS, settle, still_acting, uncounted},
 };
 use larch_core::implement_epic::{
     cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, table::one_line,
@@ -98,13 +98,12 @@ async fn record_one(
         return Ok(One::Nothing);
     }
     let mut runs = session_runs(dir, &run.epic(), row.session, &row.id)?;
-    let run_gone = run_gone(dir, row, &runs)?;
     let late = Late {
         epic: run.epic(),
         session: row.session,
         key: row.id.clone(),
         run: runs.pop().map(|dir| Run { dir }),
-        run_gone,
+        loop_dir: Some(dir.to_path_buf()),
         transcript: None,
         note: NOTE.to_owned(),
         keeps_note: true,
@@ -146,9 +145,10 @@ pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
         return Ok(Vec::new());
     }
     let (_, key) = run.session();
-    let before = run.read_kept(CARRIED_PARTIAL_FILE)?;
+    // One that can't be read is written anew.
+    let before = run.read_kept(CARRIED_PARTIAL_FILE).ok();
     let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
-    let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE)? == before
+    let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
         && !lines.iter().any(|line| line.starts_with("recorded "));
     Ok(if nothing_new { Vec::new() } else { lines })
 }

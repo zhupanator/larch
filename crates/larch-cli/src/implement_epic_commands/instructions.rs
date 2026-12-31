@@ -10,8 +10,11 @@ use super::{
     recovering::{Readers, loop_of, readers},
     write_atomic,
 };
-use larch_core::implement_epic::{
-    continuation::entries, handback::recording::digest, table::one_line, utc_now,
+use larch_core::{
+    implement_epic::{
+        continuation::entries, handback::recording::digest, table::one_line, utc_now,
+    },
+    redact_issue_description_outbound,
 };
 use std::{
     fmt::Write as _,
@@ -104,24 +107,35 @@ fn name_of(dir: &Path) -> String {
         .into_owned()
 }
 
+/// What the marks know the continuation `text` by: its public form, which a
+/// checkpoint publishes and the next session reads.
 fn key_of(text: &str) -> String {
-    digest(text.trim().as_bytes())
+    let public = redact_issue_description_outbound(text.trim());
+    digest(public.as_deref().unwrap_or(text).trim().as_bytes())
 }
 
 /// The state of each of the `count` entries of `text`, as this run and those
 /// of the broken sessions right before it left them. A mark of another run is
-/// of another asking of the same words, but for `unsure`, which is of the text.
+/// of another asking of the same words, but for an `unsure` one of the session
+/// that wrote the text.
 fn states(run: &Run, text: &str, count: usize) -> Result<Vec<State>, String> {
     let key = key_of(text);
     let own = name_of(&run.dir);
-    let Readers { runs, gone, lost } = readers(run)?;
+    let Readers {
+        runs,
+        names,
+        writers,
+        gone,
+        lost,
+    } = readers(run)?;
     // A text that stands in for a lost one is older than what was done.
     let stands_in = lost && key_of(&run.read_kept(EPIC_CONTINUATION)?) == key;
     let (marks, damaged) = marks(run)?;
     let mut maybe = gone || stands_in || damaged;
     for dir in &runs {
-        let read = Run { dir: dir.clone() }.read_kept(CONTINUED)?;
-        maybe = maybe || key_of(&read) == key;
+        // What a run read that can't be told may have been this.
+        let read = Run { dir: dir.clone() }.read_kept(CONTINUED);
+        maybe = maybe || read.ok().is_none_or(|read| key_of(&read) == key);
     }
     let mut states: Vec<Option<State>> = vec![None; count];
     for mark in marks.iter().filter(|mark| mark.text == key) {
@@ -129,7 +143,8 @@ fn states(run: &Run, text: &str, count: usize) -> Result<Vec<State>, String> {
             continue;
         };
         let mine = mark.run == own;
-        if mark.what != "unsure" && !mine && !runs.iter().any(|dir| name_of(dir) == mark.run) {
+        let wrote = mark.what == "unsure" && writers.contains(&mark.run);
+        if !mine && !wrote && !names.contains(&mark.run) {
             continue;
         }
         *kept = Some(match mark.what.as_str() {

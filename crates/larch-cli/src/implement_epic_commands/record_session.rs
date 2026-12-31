@@ -13,6 +13,7 @@ use super::{
     lifting::loop_dir,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
+    recovering::run_gone,
     watching::{
         agent_files, check_transcript, cli_costs, prices_of, recorded_agents, session_dir_of,
         step_names,
@@ -372,19 +373,11 @@ fn price_session<'a>(
             .gaps
             .push(format!("the agent `session {session}` has no files"));
     }
+    let mut calls: Vec<AgentRow> = Vec::new();
     for run in &runs {
         match cli_costs(run, pricing) {
             Ok(cli) => {
-                // One kept of the earlier comment gives way to its own usage row.
-                let same = |one: &AgentRow, other: &AgentRow| {
-                    let call =
-                        |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
-                    one.cli_key.is_some() && call(one) == call(other)
-                };
-                members
-                    .rows
-                    .retain(|row| !cli.rows.iter().any(|new| same(row, new)));
-                members.rows.extend(cli.rows);
+                calls.extend(cli.rows);
                 members.gaps.extend(cli.gaps);
                 // The session is over: what the call spends is not in it yet.
                 let running = |call| format!("{CALLS_GAP}: under way {call}");
@@ -393,6 +386,13 @@ fn price_session<'a>(
             Err(why) => return Ok(Err(why)),
         }
     }
+    // Each call kept of the earlier comment gives way to its own usage row.
+    let call = |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
+    for new in &calls {
+        let kept = members.rows.iter().position(|row| call(row) == call(new));
+        kept.map(|at| members.rows.remove(at));
+    }
+    members.rows.extend(calls);
     if run_gone {
         members.gaps.push(format!(
             "{CALLS_GAP}: a run directory of the session is gone"
@@ -453,7 +453,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         session: args.session,
         key,
         run,
-        run_gone: false,
+        loop_dir: None,
         transcript: args.transcript.clone(),
         note: args.note.clone(),
         keeps_note: false,
@@ -470,14 +470,26 @@ pub struct Late {
     pub key: String,
     /// Its run directory, the newest of several.
     pub run: Option<Run>,
-    /// Whether a run directory of it is known to be gone.
-    pub run_gone: bool,
+    /// The directory of its loop, when the run doesn't name it.
+    pub loop_dir: Option<PathBuf>,
     /// Its loop driver's transcript, when neither its run nor its binding
     /// names one.
     pub transcript: Option<PathBuf>,
     pub note: String,
     /// Whether the note of a session already recorded late stands.
     pub keeps_note: bool,
+}
+
+impl Late {
+    /// Whether a run directory that the loop noted for the session is gone.
+    fn run_gone(&self) -> Result<bool, String> {
+        let named = self.run.as_ref().and_then(loop_dir);
+        let Some(dir) = self.loop_dir.clone().or(named).filter(|dir| dir.is_dir()) else {
+            return Ok(false);
+        };
+        let runs = session_runs(&dir, &self.epic, self.session, &self.key)?;
+        run_gone(&dir, self.session, &runs)
+    }
 }
 
 /// The other run directories of the session of `run`, whose panel calls are the
@@ -542,7 +554,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         &steps,
         &files,
         &pricing,
-        (*session, &recorded, kept, late.run_gone),
+        (*session, &recorded, kept, late.run_gone()?),
         &transcript,
     )? {
         Ok(members) => members,

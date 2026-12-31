@@ -2114,6 +2114,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                 .expect_err("unread");
             assert!(why.contains(&file.display().to_string()), "{why}");
             assert!(!run.dir.join("continued.md").exists());
+            // One given by name needs no older one (#9791).
+            let whole = looped.scratch().join("whole.md");
+            fs::write(&whole, says("Of a whole file.")).expect("file");
+            lines(carrying::read(&run.dir, Some(&whole)));
         }
     }
 

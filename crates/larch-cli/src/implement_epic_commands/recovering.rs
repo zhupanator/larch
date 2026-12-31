@@ -166,18 +166,18 @@ pub(super) fn uncounted(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String>
 /// Names a loop or run file that can't be read.
 pub(super) fn started_nothing(run: &Run, dir: &Path, row: &LedgerRow) -> Result<bool, String> {
     let broken = Broken::read(run, dir, row)?;
-    let gone = run_gone(dir, row, &[])?;
+    let gone = run_gone(dir, row.session, &[])?;
     Ok(!gone && broken.runs.is_empty() && broken.agents().is_ok_and(|agents| agents.is_empty()))
 }
 
-/// Whether a run that the loop in `dir` noted for the session of `row` is none
+/// Whether a run that the loop in `dir` noted for the session `session` is none
 /// of `runs`, those still there: what it had is not known.
 ///
 /// # Errors
 /// Names the loop's record of the session when it can't be read.
-pub(super) fn run_gone(dir: &Path, row: &LedgerRow, runs: &[PathBuf]) -> Result<bool, String> {
+pub(super) fn run_gone(dir: &Path, session: u32, runs: &[PathBuf]) -> Result<bool, String> {
     let names: BTreeSet<String> = runs.iter().map(|run| run_name(run)).collect();
-    let noted = issued_runs(dir, row.session)?;
+    let noted = issued_runs(dir, session)?;
     Ok(noted.iter().any(|run| !names.contains(&run_name(run))))
 }
 
@@ -185,27 +185,51 @@ pub(super) fn run_gone(dir: &Path, row: &LedgerRow, runs: &[PathBuf]) -> Result<
 /// the broken sessions right before it, and its own session's earlier ones.
 #[derive(Default)]
 pub(super) struct Readers {
+    /// Those still there.
     pub runs: Vec<PathBuf>,
+    /// The names of all, those that are gone too.
+    pub names: BTreeSet<String>,
+    /// The names of the runs of the session before them, which ended in order
+    /// and wrote what they read.
+    pub writers: BTreeSet<String>,
     /// Whether one of them is gone.
     pub gone: bool,
-    /// Whether the continuation the newest broken session started from is.
+    /// Whether the continuation the newest broken session started from is, or
+    /// can't be told.
     pub lost: bool,
 }
 
 /// # Errors
-/// Names a loop, run or continuation file that can't be read.
+/// Names a loop or run file that can't be read.
 pub(super) fn readers(run: &Run) -> Result<Readers, String> {
     let Some(dir) = loop_of(run) else {
         return Ok(Readers::default());
     };
     let (session, key) = run.session();
     let mut readers = Readers {
-        lost: stale_continuation(run)?
-            .is_some_and(|stale| matches!(stale.started_from, StartedFrom::Lost(_))),
+        lost: stale_continuation(run).map_or(true, |stale| {
+            stale.is_some_and(|stale| matches!(stale.started_from, StartedFrom::Lost(_)))
+        }),
         ..Readers::default()
     };
-    for (row, runs) in just_broken(run)? {
-        readers.gone = readers.gone || run_gone(&dir, &row, &runs)?;
+    let noted = |session| -> Result<Vec<String>, String> {
+        let runs = issued_runs(&dir, session)?;
+        Ok(runs.iter().map(|run| run_name(run)).collect())
+    };
+    let broken = just_broken(run)?;
+    let rows = ledger(&dir)?;
+    let before = rows.iter().take_while(|row| row.id != key).count();
+    if let Some(row) = before
+        .checked_sub(broken.len() + 1)
+        .and_then(|at| rows.get(at))
+    {
+        let runs = session_runs(&dir, &run.epic(), row.session, &row.id)?;
+        readers.writers.extend(runs.iter().map(|run| run_name(run)));
+        readers.writers.extend(noted(row.session)?);
+    }
+    for (row, runs) in broken {
+        readers.gone = readers.gone || run_gone(&dir, row.session, &runs)?;
+        readers.names.extend(noted(row.session)?);
         readers.runs.extend(runs);
     }
     let own = run_name(&run.dir);
@@ -214,6 +238,8 @@ pub(super) fn readers(run: &Run) -> Result<Readers, String> {
             .into_iter()
             .take_while(|dir| run_name(dir) != own),
     );
+    let names = readers.runs.iter().map(|run| run_name(run));
+    readers.names.extend(names.chain([own]));
     Ok(readers)
 }
 

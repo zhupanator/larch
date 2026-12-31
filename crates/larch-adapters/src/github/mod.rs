@@ -589,6 +589,22 @@ fn build_public_client(api_base: &str, timeout: Duration) -> Result<Octocrab, Cl
     assemble_client(connector, None, &[], api_base, api_base)
 }
 
+/// `headers`, and a user agent if they have none. The storage of the job logs answers a
+/// request that names two with 400.
+fn sent_headers(headers: &[(&'static str, &'static str)]) -> Vec<(HeaderName, HeaderValue)> {
+    let mut sent = Vec::new();
+    for &(name, value) in headers {
+        sent.push((
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        ));
+    }
+    if sent.iter().all(|(name, _)| name != USER_AGENT) {
+        sent.push((USER_AGENT, HeaderValue::from_static("octocrab")));
+    }
+    sent
+}
+
 /// What `OctocrabBuilder::build` puts together, layer for layer, but with a given
 /// connector: Octocrab's own one always loads the system's certificates. The
 /// authorization goes to the API's and the upload host alone.
@@ -600,13 +616,7 @@ fn assemble_client<C: Connect + Clone + Send + Sync + 'static>(
     upload_base: &str,
 ) -> Result<Octocrab, ClientBuildError> {
     let api_base = Uri::try_from(api_base)?;
-    let mut sent = vec![(USER_AGENT, HeaderValue::from_static("octocrab"))];
-    for &(name, value) in headers {
-        sent.push((
-            HeaderName::from_static(name),
-            HeaderValue::from_static(value),
-        ));
-    }
+    let sent = sent_headers(headers);
     let client = Client::builder(TokioExecutor::new()).build::<_, OctoBody>(connector);
     let built = OctocrabBuilder::new_empty()
         .with_service(client)
@@ -824,6 +834,18 @@ mod tests {
         });
         assert_eq!(service.transport_policy().limits().pages(), 100);
         assert_eq!(service.transport_policy().limits().items(), 10_000);
+    }
+
+    #[test]
+    fn a_request_names_one_user_agent() {
+        for (headers, agent) in [
+            (&OctocrabGitHubService::required_headers()[..], "larch"),
+            (&OctocrabGitHubService::download_headers()[..], "octocrab"),
+        ] {
+            let sent = sent_headers(headers);
+            let agents = sent.iter().filter(|(name, _)| name == USER_AGENT);
+            assert_eq!(agents.map(|(_, value)| value).collect::<Vec<_>>(), [agent]);
+        }
     }
 
     #[test]

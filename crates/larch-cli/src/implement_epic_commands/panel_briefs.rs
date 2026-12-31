@@ -21,7 +21,7 @@ use larch_core::implement_epic::{
     clone::parse_prs,
     forge::{ChangeRequest, ChangeState, Issue},
     panel_pins::Cli,
-    rounds,
+    protocol, rounds,
     table::Step,
 };
 use std::{
@@ -86,6 +86,7 @@ pub(super) fn panel(
             .ok_or_else(|| format!("a protocol-2 {word} brief needs --number <round>"))?;
         let (round, file_round) = match role {
             Role::Discuss => {
+                protocol::check_vote(run.protocol()?)?;
                 let vote = discussion_round(dir, number)?;
                 let round = format!("{number}-{vote}");
                 values.insert("vote", vote.to_string());

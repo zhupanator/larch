@@ -60,6 +60,7 @@
 //! * [`caps`]: protocol 2's caps on a finding's and a step's rounds, and a
 //!   finding decided alone (#9189).
 //! * [`settings`]: the configuration (section 2, Configuration).
+//! * [`red_round`]: every fault of a red CI run in one round (#10500).
 //! * [`protocol`]: what each protocol does, asked by behavior (#9548).
 //! * [`records`]: every session's comments read back, for `/audit-epic-run`
 //!   and the commands that price a session again (#9128).
@@ -122,6 +123,7 @@ pub mod preparation;
 pub mod protocol;
 pub mod publishing;
 pub mod records;
+pub mod red_round;
 pub mod reformat;
 pub mod relocation;
 pub mod reports;

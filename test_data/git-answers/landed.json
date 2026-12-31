@@ -1,0 +1,73 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "1b9d9ef26ecc847336d7b1706a9515dea28f558c",
+        "35a89298afbdbed2b78c4cfb0e6270a4bbaaad8a"
+      ],
+      "code": 0,
+      "stdout": "3ed586250c1858333e30230ec44146f4d29c1c7a\u0000"
+    }
+  ],
+  "commits": {
+    "1b9d9ef26ecc847336d7b1706a9515dea28f558c": {
+      "parents": [
+        "88f377ff898c35de788f6f41751c8ced0af6895d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Revert \"nothing\" (#99)\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "s.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "t.txt": "100644 678ce1ff07b6b110f81fc0d1531aea0e174a4bc5"
+      }
+    },
+    "35a89298afbdbed2b78c4cfb0e6270a4bbaaad8a": {
+      "parents": [
+        "1b9d9ef26ecc847336d7b1706a9515dea28f558c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "13: part 0\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "s.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "t.txt": "100644 678ce1ff07b6b110f81fc0d1531aea0e174a4bc5",
+        "u.txt": "100644 c5195815f83aa9ef1ebac9e11f14d62b26406c99"
+      }
+    },
+    "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e"
+      }
+    },
+    "88f377ff898c35de788f6f41751c8ced0af6895d": {
+      "parents": [
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 11\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "s.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    }
+  },
+  "blobs": {
+    "5ff91639494693b1f238b5dc9baf8be95142c3ab": "e1\n",
+    "678ce1ff07b6b110f81fc0d1531aea0e174a4bc5": "e2\ne3\n",
+    "c5195815f83aa9ef1ebac9e11f14d62b26406c99": "e4\n",
+    "de980441c3ab03a8c07dda1ad27b8a11f39deb1e": "a\nb\nc\n"
+  }
+}

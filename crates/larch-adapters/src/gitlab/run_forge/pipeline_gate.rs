@@ -127,6 +127,80 @@ mod pipeline_gate_tests {
     }
 
     #[tokio::test]
+    async fn the_jobs_below_a_bridge_that_waits_are_listed_for_a_red_run() {
+        let mut spaced = bridge(8, "running", false, &pipeline(60, 42, "running"));
+        spaced["name"] = json!("job 8");
+        let answers = BTreeMap::from([
+            ("pipelines/50", pipeline(50, 42, "failed")),
+            (
+                "pipelines/50/bridges",
+                json!([
+                    bridge(5, "success", false, &pipeline(59, 42, "failed")),
+                    bridge(6, "failed", true, &pipeline(58, 42, "failed")),
+                    bridge(7, "failed", false, &pipeline(57, 43, "failed")),
+                    spaced,
+                    job(9, "failed", false)
+                ]),
+            ),
+            (
+                "pipelines/60/jobs",
+                json!([job(1, "failed", false), job(2, "running", false)]),
+            ),
+            (
+                "pipelines/60/bridges",
+                json!([
+                    bridge(3, "failed", false, &pipeline(61, 42, "failed")),
+                    bridge(10, "failed", false, &pipeline(62, 43, "failed"))
+                ]),
+            ),
+            ("pipelines/61/jobs", json!([job(4, "failed", false)])),
+            ("pipelines/61/bridges", json!([])),
+        ]);
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            let rest = path.strip_prefix("/api/v4/projects/g%2Fp/").unwrap_or(path);
+            answers.get(rest).map_or_else(
+                || json_answer(404, &json!({"message": "404 Not found"})),
+                |body| json_answer(200, body),
+            )
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let page = "https://gl/g/p/-/pipelines/50";
+        let below = forge.checks_below("g/p", page).await.expect("below");
+        let labels = |below: &BelowBridge| -> Option<Vec<String>> {
+            let checks = below.checks.as_ref()?;
+            let name = |check: &Check| format!("{}/{}", check.workflow, check.name);
+            Some(checks.iter().map(name).collect())
+        };
+        let nested = below[1].checks.as_ref().expect("read");
+        assert_eq!(nested[3].url, "https://gl/p/62", "the pipeline's own page");
+        let found: Vec<_> = below.iter().map(|it| (&*it.bridge, labels(it))).collect();
+        let names = |names: &[&str]| Some(names.iter().map(|it| (*it).to_owned()).collect());
+        assert_eq!(
+            found,
+            [
+                ("7", None),
+                (
+                    "8",
+                    names(&[
+                        "ci/job 8/ci/job-1",
+                        "ci/job 8/ci/job-2",
+                        "ci/job 8/ci/job-3",
+                        "ci/job 8/ci/job-10"
+                    ])
+                ),
+                ("3", names(&["ci/job 8/ci/job-3/ci/job-4"])),
+                ("10", None),
+            ]
+        );
+        let none = forge.checks_below("g/p", "https://gl/g/p/-/merge_requests/7");
+        assert_eq!(none.await.expect("no pipeline's page"), Vec::new());
+    }
+
+    #[tokio::test]
     async fn an_independent_pipeline_is_only_noted() {
         for status in ["running", "failed", "pending"] {
             let bridges = json!([bridge(8, "success", false, &pipeline(60, 43, status))]);

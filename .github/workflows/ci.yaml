@@ -40,7 +40,7 @@ on:
   merge_group:
     types: [checks_requested]
   # Each merge runs everything once more, in the `after-merge`, `rust-full` and
-  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`, and `receipt-recall` looks at the checks of the open pull requests.
+  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`.
   push:
     branches:
       - main
@@ -73,30 +73,6 @@ jobs:
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml
-
-  # A receipt's checks stay good at an unchanged head. This sets them back to
-  # waiting where main now has another validation. It is here so that a failure
-  # makes the `CI` run of main red. See docs/validate.md.
-  receipt-recall:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-      checks: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          # The next step fetches from the remote, so the checkout keeps its token.
-          fetch-depth: 0
-          filter: blob:none
-      - name: Take back what main no longer accepts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          make --no-print-directory target/validate/larch-validate
-          target/validate/larch-validate recall
 
   # External-tool linters only: markdownlint, jsonlint, and actionlint.
   # Local bash linters run in the parallel `lint-local` job.
@@ -1274,6 +1250,24 @@ jobs:
               }
             }
           ' "$report"
+      # docs/rust-testing.md, "Heavy unit tests"
+      - name: List the costliest unit tests in the summary
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.results.outcome == 'success' && needs.rust-full-shards.result == 'success' }}
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP"/results/rust-coverage-profiles-shard-*/file-counts.tsv \
+            | awk -F '\t' '{ time[$1] += $4 } END { for (test in time) print time[test] "\t" test }' \
+            | sort -rn \
+            | awk -F '\t' '
+              { sum += $1 / 1000 }
+              NR <= 10 { rows = rows sprintf("| %.1f | `%s` |\n", $1 / 1000, $2) }
+              END {
+                if (!NR) exit 1
+                printf "### Unit tests of larch-cli\n\n%.0f s of processor time in %d tests. The ten costliest:\n\n", sum, NR
+                printf "| Seconds | Test |\n|---|---|\n%s", rows
+              }
+            ' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the Rust coverage report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

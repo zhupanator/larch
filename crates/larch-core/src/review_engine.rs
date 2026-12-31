@@ -16,6 +16,8 @@
 //!   calls and usage (#9830).
 //! * [`discussion`]: who takes positions on a round's claims, and what they
 //!   settle (#9554).
+//! * [`evidence`]: what one reviewer found, and the names of its files,
+//!   comments and findings (#9550).
 //! * [`figures`]: what the repairs of a review cost (#9830).
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
@@ -42,6 +44,9 @@ mod conversation_tests;
 pub mod discussion;
 #[cfg(test)]
 mod discussion_tests;
+pub mod evidence;
+#[cfg(test)]
+mod evidence_tests;
 pub mod figures;
 pub mod landing;
 pub mod left;

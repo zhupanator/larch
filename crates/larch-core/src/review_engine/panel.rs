@@ -10,7 +10,10 @@
 //! Roles, not CLIs, are what everything else is kept by. Two roles on the same
 //! model stay two reviewers. Only the probe goes by [`Setup`], once for each.
 
-use super::subject::Party;
+use super::{
+    call::CallId,
+    subject::{Party, Unit},
+};
 use crate::{
     VENDOR_DESCRIPTORS, VendorProgram,
     implement_epic::{
@@ -299,6 +302,33 @@ impl Panel {
             .iter()
             .find(|one| one.role.id == id.as_str())
             .ok_or_else(|| format!("`{id}` is no reviewer"))
+    }
+
+    /// The reviewer that `call` asks, if the contract lets it.
+    ///
+    /// # Errors
+    /// Refuses one that has no right to the duty, works at another level, or
+    /// stands in for a role that it doesn't cover.
+    pub fn asked(&self, call: &CallId) -> Result<&Reviewer, String> {
+        let reviewer = self.reviewer(&call.reviewer)?;
+        let role = &reviewer.role;
+        let level = match call.place.unit {
+            Unit::Child { .. } => Level::Child,
+            Unit::Epic { .. }
+            | Unit::Repairs { .. }
+            | Unit::Resolution { .. }
+            | Unit::Closing { .. } => Level::Epic,
+        };
+        let right = call.duty.right();
+        if role.level != level || !role.may(right) {
+            return Err(format!("{} may not {} here", role.id, right.as_str()));
+        }
+        match (role.covers, &call.stands_for) {
+            (None, None) => Ok(reviewer),
+            (Some(role), Some(other)) if role == other.as_str() => Ok(reviewer),
+            (Some(covers), _) => Err(format!("{} stands in for {covers} alone", role.id)),
+            (None, Some(other)) => Err(format!("{} doesn't stand in for {other}", role.id)),
+        }
     }
 
     /// The reviewers that search at `level` in every round.

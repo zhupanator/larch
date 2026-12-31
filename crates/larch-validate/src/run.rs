@@ -169,6 +169,9 @@ pub struct Report {
     pub end: Option<End>,
     /// What could not be stopped. It may still run, so nothing may start.
     pub left: Option<String>,
+    /// If its last program was stopped, how much of its log is from before. A test whose
+    /// programs are stopped under it says that it failed.
+    pub before_stop: Option<u64>,
 }
 
 /// A step that runs, or a test program of one.
@@ -282,6 +285,8 @@ impl Run<'_> {
             .iter()
             .map(|one| (one.name.clone(), one.log.clone()))
             .collect();
+        let before_stop = state.active.last();
+        let before_stop = before_stop.map(|one| fs::metadata(&one.log).map_or(0, |log| log.len()));
         // Each is tried, whatever comes of the others.
         let stopped = [
             taken,
@@ -306,6 +311,7 @@ impl Run<'_> {
             failures: state.failures.into_values().collect(),
             end: ended.unwrap_or_else(|why| Some(End::Trouble(why))),
             left: (!left.is_empty()).then(|| left.join("; ")),
+            before_stop,
         }
     }
 

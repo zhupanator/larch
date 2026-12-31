@@ -667,8 +667,9 @@ negative, not finite, no number, or too large for a duration (about `1.8e19`)
 counts as unset. Below that there is no upper limit. A launch ends only after its
 delay, even when the vendor has ended before. Another launch starts without the
 lock after its tries (300 by default, 0.1 seconds apart), or takes over a lock
-that is older than the TTL (30 seconds by default). So keep the delay below the
-TTL: a later release by the first launch would remove the lock of the second.
+that is older than the TTL (30 seconds by default). The first launch then leaves
+the lock of the second alone. Still keep the delay below the TTL: past it, both
+can be starting at the same time.
 Other operator knobs are
 **`LARCH_EXTERNAL_STARTUP_LOCK_TTL`**, **`LARCH_EXTERNAL_STARTUP_LOCK_TRIES`**,
 and the test-only **`LARCH_EXTERNAL_STARTUP_LOCK_FORCE_UNAME`**. Cursor's

@@ -8,6 +8,16 @@ pub mod checks;
         reason = "protocol 3's one command, #9738, is its first caller"
     )
 )]
+pub mod covering;
+#[cfg(test)]
+mod covering_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
 pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;

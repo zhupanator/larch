@@ -249,7 +249,9 @@ pub enum Severity {
 /// One finding as its finder raised it.
 ///
 /// The number is the finder's within its assignment, the short name
-/// `<finder>-<number>`. All of this together is the full reference.
+/// `<finder>-<number>`. All of this together is the full reference. It names the
+/// record by its text, and so the revisions read: another answer in its place
+/// is not what is referred to.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingRef {
@@ -257,6 +259,8 @@ pub struct FindingRef {
     pub finder: Party,
     pub assignment: Assignment,
     pub number: u32,
+    /// Of the record that raised it, as it is written.
+    pub record: Digest,
 }
 
 /// A claim of any round: its id counts within the round alone.

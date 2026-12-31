@@ -10,8 +10,8 @@ mod review_engine_discussion_tests {
         repairs::Due,
         settled::{Item, Settled, Settlement},
         subject::{
-            Assignment, ClaimId, Commit, Evidence, EvidenceKind, FindingRef, ItemId, Party, Place,
-            Revision, Severity, Unit,
+            Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, ItemId, Party,
+            Place, Revision, Severity, Unit,
         },
     };
     use crate::implement_epic::sorting::Decision;
@@ -41,6 +41,7 @@ mod review_engine_discussion_tests {
             finder: party(finder),
             assignment: Assignment::new("whole").expect("assignment"),
             number,
+            record: Digest::of(finder),
         }
     }
 

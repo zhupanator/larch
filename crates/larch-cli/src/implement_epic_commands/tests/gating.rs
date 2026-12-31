@@ -858,7 +858,9 @@ mod gating_tests {
         assert_eq!(result.lines[1..], red);
         assert_eq!(result.waived.len(), 1);
         let before = waited(&world);
-        assert_eq!(wait_ended(&world, &pr).lines[1..], red);
+        let ended = wait_ended(&world, &pr);
+        assert_eq!(ended.lines[1..], red);
+        assert!(!ended.waited_out, "a job that comes now is waited for");
         assert_eq!(waited(&world) - before, limits::CI_OPTIONAL_SECONDS);
     }
 
@@ -908,8 +910,10 @@ mod gating_tests {
         assert_eq!(result.verdict, CiVerdict::Red);
         assert_eq!(waited(&world), 0);
         assert!(running("gate").required);
+        let ended = wait_ended(&world, &pr);
+        assert!(ended.waited_out);
         assert_eq!(
-            wait_ended(&world, &pr).lines[1..],
+            ended.lines[1..],
             [
                 "failed build-1 ci/build failure https://ci/build",
                 "running gate-1 ci/gate https://ci/gate",

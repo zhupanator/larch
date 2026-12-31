@@ -1499,6 +1499,11 @@ pub(super) mod gitlab_run_forge_tests {
             .await
             .expect_err("a trace read that fails is no missing trace");
         assert_eq!(error.kind, FailureKind::Other);
+        let red = forge.red_default_ci("g/p", SHA, "main").await;
+        let red = red.expect("the job list is there").expect("a pipeline");
+        assert_eq!(red.checks.len(), 3, "the job and both bridges");
+        assert!(red.checks[0].failed(), "its log alone is missing");
+        assert_eq!(red.checks[0].infra, None, "nothing shows an excuse for it");
         let ci = forge
             .default_ci("g/p", SHA, "main", Some("7"))
             .await
@@ -1543,6 +1548,8 @@ pub(super) mod gitlab_run_forge_tests {
             "a trace GitLab no longer gives has no error line"
         );
         assert!(forge.checkout_error("g/p", "21").await.is_err());
+        assert_eq!(forge.job_log("g/p", "33").await.expect("gone"), None);
+        assert!(forge.job_log("g/p", "21").await.is_err());
         let requests = stub.finish().expect("stub");
         let lists = requests
             .iter()
@@ -1554,7 +1561,7 @@ pub(super) mod gitlab_run_forge_tests {
                     .is_some_and(|path| path.ends_with("/pipelines"))
             })
             .count();
-        assert_eq!(lists, 1, "a followed pipeline is read by its id alone");
+        assert_eq!(lists, 2, "a followed pipeline is read by its id alone");
     }
 
     const APPROVAL_HEAD: &str = "2222222222222222222222222222222222222222";

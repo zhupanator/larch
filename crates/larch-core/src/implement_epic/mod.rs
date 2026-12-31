@@ -17,6 +17,7 @@
 //! * [`rounds`]: round numbering and round files on the PR (section 4, Round files on a PR).
 //! * [`ci`]: CI on one commit (section 6, Wait for CI on one commit).
 //! * [`holder`]: who holds a lock file or a ticket: a pid and its process's start.
+//! * [`landed`]: what the epic landed, kept in its state block (#9561).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 6, CI, locks, landing and post-merge).
 //! * [`lift`]: a lift of an owed approval: its settings, lock, count and
 //!   notes, and GitHub's admin merge (#9198, #9199); an issue's
@@ -59,6 +60,7 @@
 //! * [`caps`]: protocol 2's caps on a finding's and a step's rounds, and a
 //!   finding decided alone (#9189).
 //! * [`settings`]: the configuration (section 2, Configuration).
+//! * [`red_round`]: every fault of a red CI run in one round (#10500).
 //! * [`protocol`]: what each protocol does, asked by behavior (#9548).
 //! * [`records`]: every session's comments read back, for `/audit-epic-run`
 //!   and the commands that price a session again (#9128).
@@ -102,6 +104,7 @@ pub mod identity;
 pub mod inputs;
 pub mod installation;
 pub mod installation_move;
+pub mod landed;
 pub mod landing;
 pub mod ledger;
 pub mod lift;
@@ -120,6 +123,7 @@ pub mod preparation;
 pub mod protocol;
 pub mod publishing;
 pub mod records;
+pub mod red_round;
 pub mod reformat;
 pub mod relocation;
 pub mod reports;

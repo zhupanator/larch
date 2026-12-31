@@ -2,7 +2,11 @@
 
 #[cfg(test)]
 mod role_tests {
-    use super::super::{panel::*, subject::Party};
+    use super::super::{
+        call::{CallId, Duty},
+        panel::*,
+        subject::{Assignment, Party, Place, Unit},
+    };
     use crate::{
         VendorProgram,
         implement_epic::cost::prices::{Billing, PANEL, PriceTable},
@@ -324,5 +328,66 @@ mod role_tests {
             );
         }
         assert!(!why.contains("epic-data"), "{why}");
+    }
+
+    /// A call goes only to a reviewer that has the right to it at that level,
+    /// and a stand-in's only for the role it covers. So no proposer checks,
+    /// negotiates or stands in.
+    #[test]
+    fn a_call_goes_to_nobody_without_the_right() {
+        let panel = shipped();
+        let child = Unit::Child {
+            step: "7b".to_owned(),
+        };
+        let asked = |by: &str, stands_for: Option<&str>, duty, unit: &Unit| {
+            let call = CallId {
+                place: Place {
+                    subject: "acme/widgets#7".to_owned(),
+                    unit: unit.clone(),
+                    round: 2,
+                },
+                reviewer: party(by),
+                stands_for: stands_for.map(party),
+                assignment: Assignment::new("whole").expect("assignment"),
+                duty,
+                part: 1,
+                attempt: 1,
+            };
+            panel.asked(&call).map(|one| one.role.id)
+        };
+        let generic = "child-generic";
+        let substitute = "child-generic-substitute";
+        for duty in [Duty::Search, Duty::Position, Duty::Discuss, Duty::Check] {
+            assert_eq!(asked(generic, None, duty, &child), Ok(generic));
+            assert_eq!(
+                asked(substitute, Some(generic), duty, &child),
+                Ok(substitute)
+            );
+            assert!(asked("child-judge", None, duty, &child).is_err());
+        }
+        let checkers = |unit: &Unit| -> Vec<&str> {
+            let first = ROLES.iter().filter(|role| role.covers.is_none());
+            first
+                .filter_map(|role| asked(role.id, None, Duty::Check, unit).ok())
+                .collect()
+        };
+        assert_eq!(checkers(&child), [generic]);
+        let epic = Unit::Epic { cycle: 1 };
+        assert_eq!(checkers(&epic), ["epic-generic", "epic-peer"]);
+        assert!(asked("child-proposer", None, Duty::Search, &child).is_ok());
+        assert!(asked("child-judge", None, Duty::Sort, &child).is_ok());
+        for (by, stands_for) in [
+            ("child-proposer", None),
+            ("child-proposer", Some(generic)),
+            (substitute, None),
+            (substitute, Some("child-proposer")),
+            (generic, Some("child-proposer")),
+            ("epic-generic", None),
+            ("nobody", None),
+        ] {
+            assert!(asked(by, stands_for, Duty::Check, &child).is_err(), "{by}");
+        }
+        let role = |id: &str| panel.reviewer(&party(id)).map(|one| one.role);
+        assert!(role(substitute).expect("a role").answers_for_rules());
     }
 }

@@ -7,7 +7,6 @@
 mod checks;
 mod children;
 mod compile;
-mod covered;
 #[path = "../../larch-core/src/credential_names.rs"]
 mod credential_names;
 #[cfg(test)]
@@ -21,7 +20,6 @@ mod publish;
 mod push;
 mod queue;
 mod quick;
-mod report;
 mod run;
 mod sets;
 mod suite;
@@ -78,7 +76,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|push-check|tools|check|recall")?;
+        .ok_or("usage: larch-validate start|wait|quick|push-check|tools")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
@@ -99,8 +97,6 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "heavy" => detached("heavy-worker", rest, "the heavy run has no pass, see above")?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
-        "check" => report::check(&machine, &root, rest)?,
-        "recall" => report::recall(&machine, &root)?,
         "worker" => work(&root, rest)?,
         "clean" => println!("{}", clean(&root, rest)?),
         "record" => suite::record(rest)?,
@@ -249,8 +245,6 @@ struct Options {
     threads: Option<u32>,
     measure: bool,
     progress: Option<PathBuf>,
-    /// The pull request whose checks the result answers.
-    pr: Option<u64>,
     tests: Tests,
     /// It repairs a red main.
     repair: bool,
@@ -264,7 +258,6 @@ impl Options {
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
-            let number = |text: &String| text.parse().map_err(|_| format!("{text} is no number"));
             match word.as_str() {
                 "--measure" => options.measure = true,
                 "--repair" => options.repair = true,
@@ -273,7 +266,6 @@ impl Options {
                     options.threads =
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
-                "--pr" => options.pr = Some(number(value()?)?),
                 "--tests" => options.tests = Tests::named(value()?)?,
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
@@ -321,11 +313,6 @@ impl Options {
             Class::Validation => Class::Quick,
             urgent => urgent,
         })
-    }
-
-    /// The pull request to check after a pass. Only all tests answer for one.
-    fn answered(&self) -> Option<u64> {
-        self.pr.filter(|_| self.tests == Tests::All)
     }
 }
 
@@ -426,11 +413,6 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("progress: {}", request.path("progress").display());
     let wait = options.tests.call("validate-wait");
     println!("now run `{wait}` until it says PASS or FAIL");
-    if let Some(number) = options.answered() {
-        println!("a pass starts the check of #{number}; only `{wait}` tells of a failure");
-    } else if let Some(number) = options.pr {
-        println!("no check of #{number} is started: only a run with TESTS=all answers for one");
-    }
     Ok(())
 }
 
@@ -454,9 +436,6 @@ fn note(
         &request.path("askers").join(&name),
         asker.unwrap_or_default(),
     )?;
-    if let Some(number) = options.answered() {
-        write_whole(&request.path("prs").join(number.to_string()), &name)?;
-    }
     if let Some(directory) = &options.progress {
         write_whole(
             &request.path("keep").join(&name),

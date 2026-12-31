@@ -28,6 +28,9 @@ runs:
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-profiles-${{ inputs.source }}
-        path: ${{ runner.temp }}/${{ inputs.source }}.profdata
+        # The second one only a shard of the unit tests has.
+        path: |
+          ${{ runner.temp }}/${{ inputs.source }}.profdata
+          ${{ runner.temp }}/file-counts.tsv
         if-no-files-found: error
         retention-days: 1

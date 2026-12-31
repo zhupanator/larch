@@ -9,14 +9,14 @@ use jiff::Timestamp;
 use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     Classification, ClassifyTextInput, CommentPolicy, CrStrip, DuplicatePolicy, FileFailureReport,
-    IssueNormalization, KvDocument, NormalizeOutcomeInput, ParseOptions, RegistryEntry,
-    RepositoryRead, RunLogLock, artifact_prefix_valid, classification_signature, classify_text,
-    daemon_liveness, failure_detail_sidecar_name, first_nonempty, is_terminal_merge_result,
-    kv_text, normalize_file_failure_report, normalize_issue_output, normalize_outcome_values,
-    public_text_is_sensitive, read_for, redact, resume_hint_for, safe_bail_value,
-    safe_dispatcher_value, safe_pattern_value, safe_phase, safe_phase_value, safe_step,
-    safe_step_value, select_kv_bytes, state_value, terminal_state_valid, token_valid, truthy,
-    validate_process_identity,
+    IssueNormalization, KvDocument, NormalizeOutcomeInput, ParseOptions, ProcessIdentityHost,
+    RegistryEntry, RepositoryRead, RunLogLock, artifact_prefix_valid, classification_signature,
+    classify_text, daemon_liveness, failure_detail_sidecar_name, first_nonempty,
+    is_terminal_merge_result, kv_text, normalize_file_failure_report, normalize_issue_output,
+    normalize_outcome_values, public_text_is_sensitive, read_for, redact, resume_hint_for,
+    safe_bail_value, safe_dispatcher_value, safe_pattern_value, safe_phase, safe_phase_value,
+    safe_step, safe_step_value, select_kv_bytes, state_value, terminal_state_valid, token_valid,
+    truthy, validate_process_identity,
 };
 #[cfg(unix)]
 use nix::fcntl::{Flock, FlockArg};
@@ -2133,7 +2133,15 @@ fn safe_state_value(
 
 fn clear_abandoned_checks_registry(tmpdir: &Path) -> Result<(), StateMutationError> {
     let host = SystemProcessIdentityHost::new();
-    for (path, entry, _) in abandoned_checks_registry_rows(tmpdir, &host) {
+    // A row whose processes can't be told is tried too: its recovery refuses it.
+    let maybe_abandoned = |entry: &RegistryEntry| {
+        !daemon_liveness(&host, entry).live
+            || entry
+                .owner
+                .as_ref()
+                .is_some_and(|owner| !validate_process_identity(&host, owner).ok)
+    };
+    for (path, entry, _) in checks_registry_rows(tmpdir, maybe_abandoned) {
         let request = RecoveryRequest {
             caller: "stall-clear",
             context: "clear-stall",
@@ -2158,17 +2166,28 @@ fn clear_abandoned_checks_registry(tmpdir: &Path) -> Result<(), StateMutationErr
 #[must_use]
 pub fn abandoned_checks_stall_step(tmpdir: &Path) -> Option<&'static str> {
     let host = SystemProcessIdentityHost::new();
-    abandoned_checks_registry_rows(tmpdir, &host)
+    checks_registry_rows(tmpdir, |entry| is_abandoned(&host, entry))
         .into_iter()
         .next()
         .map(|(_, _, step)| step)
 }
 
-fn abandoned_checks_registry_rows(
+/// Whether the daemon or the owner of a job is proven gone. A probe that failed
+/// or timed out proves nothing, and the run would read as stalled for it.
+fn is_abandoned(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> bool {
+    daemon_liveness(host, entry).gone
+        || entry
+            .owner
+            .as_ref()
+            .is_some_and(|owner| validate_process_identity(host, owner).proves_gone(owner))
+}
+
+/// The unfinished checks jobs of a session that `chosen` picks.
+fn checks_registry_rows(
     tmpdir: &Path,
-    host: &SystemProcessIdentityHost,
+    chosen: impl Fn(&RegistryEntry) -> bool,
 ) -> Vec<(PathBuf, RegistryEntry, &'static str)> {
-    let mut abandoned = Vec::new();
+    let mut rows = Vec::new();
     for &(step, stall_step) in CHECKS_BGJOB_STEPS {
         let Ok((path, Some(entry))) = read_for(tmpdir, step, None) else {
             continue;
@@ -2176,15 +2195,11 @@ fn abandoned_checks_registry_rows(
         if regular_nonsymlink(&entry.result_env, None) {
             continue;
         }
-        let owner_dead = entry
-            .owner
-            .as_ref()
-            .is_some_and(|owner| !validate_process_identity(host, owner).ok);
-        if !daemon_liveness(host, &entry).live || owner_dead {
-            abandoned.push((path, entry, stall_step));
+        if chosen(&entry) {
+            rows.push((path, entry, stall_step));
         }
     }
-    abandoned
+    rows
 }
 
 fn build_sensitive_corpus(root: &TemporaryRoot, sensitive: &Path, prefix: &str) -> String {
@@ -2587,7 +2602,7 @@ mod tests {
         FailureDetailLogError, MAX_DETAIL_FILE_BYTES, MAX_DETAIL_FILE_BYTES_USIZE,
         StallRecoveryError, StateMutationError, classify, classify_failure_detail_log, clear_stall,
         clear_stall_inner, compose_public_comment_request_fd, file_failure_comment_url,
-        find_open_stall_issue, init_attempts, is_larch_dev_clone,
+        find_open_stall_issue, init_attempts, is_abandoned, is_larch_dev_clone,
         latest_failure_detail_log_sidecar, materialize_truncated_failure_detail_log,
         normalize_outcome, python_json_comment_request,
         read_failure_detail_log_with_sidecar_fallback, read_validated_failure_detail_log,
@@ -2595,6 +2610,9 @@ mod tests {
         snapshot_public_fd_to_fd, snapshot_public_file_to_fd, terminal_state_is_valid,
     };
     use crate::TemporaryRoot;
+    use larch_test_support::{
+        FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
+    };
     #[cfg(unix)]
     use std::os::fd::AsRawFd as _;
     use std::{
@@ -2603,6 +2621,26 @@ mod tests {
         path::{Path, PathBuf},
         thread,
     };
+
+    /// A probe that times out says nothing of the process it asked for (#10064).
+    #[test]
+    fn only_a_job_whose_daemon_or_owner_is_proven_gone_is_abandoned() {
+        use FakeProcess::{Live, Recycled, Unanswered};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut entry = fake_registry_entry(temp.path(), "run-1", "implement-step3-checks");
+        entry.owner = Some(FakeProcessHost::identity(FAKE_CHILD_PID));
+        let abandoned = |daemon, owner| {
+            let processes = [(FAKE_DAEMON_PID, daemon), (FAKE_CHILD_PID, owner)];
+            is_abandoned(&FakeProcessHost::new(&processes), &entry)
+        };
+        assert!(!abandoned(Live, Live));
+        assert!(!abandoned(Unanswered, Live));
+        assert!(!abandoned(Live, Unanswered));
+        assert!(abandoned(Recycled, Live));
+        assert!(abandoned(Live, Recycled));
+        assert!(is_abandoned(&FakeProcessHost::new(&[]), &entry));
+    }
 
     #[rustfmt::skip]
     fn escalation(tmpdir: &Path) -> EscalationRequest {

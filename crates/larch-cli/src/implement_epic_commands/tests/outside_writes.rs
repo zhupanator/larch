@@ -23,6 +23,7 @@ mod outside_writes_tests {
         collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
+        sync::LazyLock,
     };
 
     const INVENTORY: &str = include_str!("outside_writes.tsv");
@@ -68,7 +69,8 @@ mod outside_writes_tests {
 
     /// What pushes with git: the request, or a call that is waited for, as no
     /// push to a list is.
-    const PUSHES: &str = r"PushRequest\s\{|\.push\([^()]*\)\s*\.await";
+    const PUSHES: &str =
+        r"PushRequest\s\{|\.push\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*\.await";
 
     /// What only carries the requests of others.
     const TRANSPORTS: [&str; 2] = ["answer", "graphql"];
@@ -109,19 +111,25 @@ mod outside_writes_tests {
         files
     }
 
+    /// The head of a function.
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^( *)(?:pub(?:\([^)]*\))? )?(?:const )?(?:async )?(?:unsafe )?fn (\w+)")
+            .expect("a pattern")
+    });
+    /// The head of a file's tests.
+    static TESTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:pub(?:\([^)]*\))? )?mod \w*tests?\b.*\{").expect("a pattern")
+    });
+
     /// The functions of `file` with their own lines, its tests left out.
     fn functions(file: &str) -> Vec<(String, String)> {
-        let named =
-            Regex::new(r"^( *)(?:pub(?:\([^)]*\))? )?(?:const )?(?:async )?(?:unsafe )?fn (\w+)")
-                .expect("a pattern");
-        let tests = Regex::new(r"^(?:pub(?:\([^)]*\))? )?mod \w*tests?\b.*\{").expect("a pattern");
         let text = fs::read_to_string(crates().join(file)).expect("a source");
         let mut all: Vec<(String, String)> = Vec::new();
         // The functions that this line is in, by their indents.
         let mut open: Vec<(usize, usize)> = Vec::new();
-        for line in text.lines().take_while(|line| !tests.is_match(line)) {
+        for line in text.lines().take_while(|line| !TESTS.is_match(line)) {
             let indent = line.len() - line.trim_start().len();
-            if let Some(found) = named.captures(line) {
+            if let Some(found) = NAMED.captures(line) {
                 open.retain(|(of, _)| *of < indent);
                 open.push((indent, all.len()));
                 all.push((found[2].to_owned(), String::new()));
@@ -254,7 +262,10 @@ mod outside_writes_tests {
         let written = written().into_iter().map(str::to_owned).collect();
         let called = callers_of(&written);
         let pushes = Regex::new(PUSHES).expect("a pattern");
-        assert!(pushes.is_match("repo.push(branch).await?") && !pushes.is_match("all.push(one);"));
+        for push in ["repo.push(branch).await?", "it.push(&named(of(x))).await?"] {
+            assert!(pushes.is_match(push), "{push}");
+        }
+        assert!(!pushes.is_match("all.push(one);") && !pushes.is_match("all.push(it().await);"));
         let mut there = BTreeSet::new();
         // The forges' own file hands each operation on to its adapter.
         let callers = CALLERS.into_iter().flat_map(files);

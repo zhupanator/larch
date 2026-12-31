@@ -1557,8 +1557,9 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             for (at, name) in ["acme/app<pr>4", "acme/app<pr>5"].into_iter().enumerate() {
                 let pr = world.own(name);
                 world.forge.add_change(&pr, name, "aa");
-                let file =
-                    format!("<!-- implement-epic:s1:findings-{at}.md -->\nA round file.\n\n````text\n## 1. x\n````\n");
+                let file = format!(
+                    "<!-- implement-epic:s1:findings-{at}.md -->\nA round file.\n\n````text\n## 1. x\n````\n"
+                );
                 world.comment_on(&pr, &format!("10{at}"), "writer", true, &file);
             }
             let lines = world.rounds("s1").expect("rounds");

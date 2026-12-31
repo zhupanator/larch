@@ -12,7 +12,7 @@ use super::{
     checked::Checked,
     panel::{ROLES, Setup},
     record::{Record, read, write},
-    subject::{Assignment, Digest, FindingRef, Party, Place, Revision, Unit, distinct, filled},
+    subject::{Assignment, FindingRef, Party, Place, Revision, Unit, distinct, filled},
 };
 use crate::{
     implement_epic::{
@@ -223,13 +223,7 @@ impl Findings {
     /// # Errors
     /// What [`Record::check`] refuses: such an answer is not referred to.
     pub fn reference(&self, number: u32) -> Result<FindingRef, String> {
-        Ok(FindingRef {
-            place: self.call.place.clone(),
-            finder: self.call.reviewer.clone(),
-            assignment: self.call.assignment.clone(),
-            number,
-            record: Digest::of(&write(self)?),
-        })
+        self.call.raised(number, self)
     }
 
     /// It with each text in its public form.

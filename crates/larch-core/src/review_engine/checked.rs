@@ -9,9 +9,9 @@ use super::{
     claims::{Claim, Inventory, Sorting},
     conversation::review_of,
     left::Cause,
-    record::{Record, RecordRef, write},
+    record::{Record, RecordRef},
     repairs::{Answer, Due, Repairs, place_of},
-    subject::{ClaimId, Digest, FindingRef, Revision, distinct, filled},
+    subject::{ClaimId, FindingRef, Revision, distinct, filled},
 };
 use crate::{
     implement_epic::panel_answer::{CLOSE, Fault, OPEN, between_markers, check_heads, quoted},
@@ -111,13 +111,7 @@ impl Checked {
     /// # Errors
     /// What [`Record::check`] refuses: such a check is not referred to.
     pub fn reference(&self, number: u32) -> Result<FindingRef, String> {
-        Ok(FindingRef {
-            place: self.call.place.clone(),
-            finder: self.call.reviewer.clone(),
-            assignment: self.call.assignment.clone(),
-            number,
-            record: Digest::of(&write(self)?),
-        })
+        self.call.raised(number, self)
     }
 
     /// Its new claims as the judge gets them, undecided. The same check always

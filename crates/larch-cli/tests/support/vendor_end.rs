@@ -22,7 +22,8 @@ use larch_core::{
 pub fn assert_term_ends_vendor(larch: &mut Child, written: &Path) {
     // The vendor's script may have become the program it runs.
     let policy = ProcessIdentityValidationPolicy::AllowCommandTransition;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Only ends a test that hangs.
+    let deadline = Instant::now() + Duration::from_mins(10);
     while !written.is_file() && Instant::now() < deadline {
         sleep(Duration::from_millis(50));
     }

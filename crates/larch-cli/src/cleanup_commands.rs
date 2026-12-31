@@ -478,8 +478,9 @@ impl Workplaces {
             .read
             .is_none_or(|read| read.elapsed() >= Duration::from_secs(1))
         {
-            self.places = working_directories();
+            // Counted from the start of the scan, which can take longer.
             self.read = Some(Instant::now());
+            self.places = working_directories();
         }
         let Some(places) = &self.places else {
             return Some("whether a process works in it can't be told");

@@ -120,6 +120,8 @@ pub struct Unchecked {
     pub why: String,
     /// The forge calls the job failed.
     pub failed: bool,
+    /// Its log could not be read, so what it holds is unknown.
+    pub unread: bool,
 }
 
 /// The red round of one head.
@@ -360,12 +362,18 @@ impl Job {
         Unchecked {
             name: self.name.clone(),
             url: self.url.clone(),
-            why: if self.read {
-                format!("{} read", plural(self.faults.len(), "fault"))
-            } else {
-                "its log could not be read, so its faults are unknown".to_owned()
+            why: match (self.read, self.faults.len(), self.unread.is_empty()) {
+                (false, ..) => "its log could not be read, so its faults are unknown".to_owned(),
+                (_, 0, _) => {
+                    "its log shows no fault that larch knows, so its faults are unknown".to_owned()
+                }
+                (_, count, true) => format!("{} read", plural(count, "fault")),
+                (_, count, false) => {
+                    format!("{} read, and its log not in full", plural(count, "fault"))
+                }
             },
             failed: true,
+            unread: !self.unread.is_empty(),
         }
     }
 
@@ -380,9 +388,11 @@ impl Job {
     fn hid(&self, later: &Self, fault: &Fault) -> bool {
         let behind =
             self.stopped || (self.has(FaultKind::Compile) && !fault.is(FaultKind::Compile));
-        let known = |job: &Self| !job.steps.failed.is_empty();
-        if !known(self) || !known(later) {
+        if self.steps.failed.is_empty() {
             return behind;
+        }
+        if later.steps.failed.is_empty() {
+            return behind && self.steps.failed.len() == 1;
         }
         let hidden = |step: &String| {
             self.steps.unrun.contains(step) || (behind && self.steps.failed == [step.as_str()])
@@ -510,6 +520,7 @@ impl RedRound {
             url: clean(&check.url),
             why: why.to_owned(),
             failed: check.failed(),
+            unread: false,
         };
         match check.state {
             CheckState::Pending => self.running.push(gave_none("not started")),
@@ -541,7 +552,12 @@ impl RedRound {
                     self.unchecked.push(gave_none(&why));
                 }
                 if let Some(why) = stopped {
-                    self.unchecked.push(gave_none(&why));
+                    let mut stopped = gave_none(&why);
+                    if !job.read {
+                        stopped.why.push_str(", and its log could not be read");
+                        stopped.unread = true;
+                    }
+                    self.unchecked.push(stopped);
                     job.unread.clear();
                     if job.faults.is_empty() {
                         return;
@@ -583,16 +599,9 @@ impl RedRound {
             let missed = last.missed(&job.name);
             let own = Some(job.name.as_str());
             let before = |(at, fault): (usize, &Fault)| {
-                // Which of the faults that look the same it is, in the job's order.
-                let nth = job.faults[..at].iter().filter(|it| it.same(fault)).count();
-                let held = |of| {
-                    earlier
-                        .iter()
-                        .rev()
-                        .find_map(|it| it.held((nth, fault), of))
-                };
+                let held = |of| earlier.iter().rev().find_map(|it| it.held(job, at, of));
                 let hidden = missed || old.is_some_and(|old| old.hid(job, fault));
-                last.held((nth, fault), own)
+                last.held(job, at, own)
                     .or_else(|| hidden.then_some(first))
                     .or_else(|| held(own))
                     .or_else(|| held(None))
@@ -605,32 +614,58 @@ impl RedRound {
         }
     }
 
-    /// What became of `fault` where this round had it too, in the job of the name
-    /// `of` or, without one, in any. Of several that look the same it is the one at the
-    /// same place or, since lines move, the `nth`.
-    fn held(&self, (nth, fault): (usize, &Fault), of: Option<&str>) -> Option<Before> {
-        let mut same = Vec::new();
-        for group in self.groups() {
-            for (number, (job, old)) in (1..).zip(&group.faults) {
-                if of.is_none_or(|of| job.name == of) && old.same(fault) {
-                    same.push((old.place.clone(), group.name.clone(), number));
-                }
-            }
+    /// What became of the fault `at` of `later` where this round had it too, in the job
+    /// of the name `of` or, without one, in any.
+    fn held(&self, later: &Job, at: usize, of: Option<&str>) -> Option<Before> {
+        let fault = &later.faults[at];
+        let jobs = self
+            .jobs
+            .iter()
+            .filter(|job| of.is_none_or(|of| job.name == of));
+        let old = jobs.flat_map(|job| &job.faults);
+        let old: Vec<&Fault> = old.filter(|old| old.same(fault)).collect();
+        if old.is_empty() {
+            return None;
         }
-        let at = same.iter().position(|(place, ..)| *place == fault.place);
-        let at = at.unwrap_or_else(|| nth.min(same.len().saturating_sub(1)));
-        let (_, group, number) = same.get(at)?;
-        let Some(repair) = &self.repair else {
-            return Some(Before::Left(self.round));
-        };
-        let left = repair.left.get(group);
-        Some(
-            if left.is_some_and(|left| left.whole || left.faults.contains(number)) {
+        let groups = self.groups();
+        let became = |old: &Fault| {
+            let Some(repair) = &self.repair else {
+                return Before::Left(self.round);
+            };
+            let left = groups.iter().any(|group| {
+                let number = group
+                    .faults
+                    .iter()
+                    .position(|(_, it)| std::ptr::eq(*it, old));
+                let left = repair.left.get(&group.name);
+                number
+                    .zip(left)
+                    .is_some_and(|(number, left)| left.whole || left.faults.contains(&(number + 1)))
+            });
+            if left {
                 Before::Left(self.round)
             } else {
                 Before::RepairFailed(self.round)
-            },
-        )
+            }
+        };
+        let same = |to: usize| later.faults[..to].iter().filter(|it| it.same(fault));
+        // Lines move, so as many as before are the same ones in their order.
+        if same(later.faults.len()).count() == old.len() {
+            return old.get(same(at).count()).map(|old| became(old));
+        }
+        if let Some(there) = old.iter().find(|old| old.place == fault.place) {
+            return Some(became(there));
+        }
+        // Of the others, those that were left are the likelier to be here still.
+        let new: BTreeSet<&str> = same(later.faults.len()).map(|it| &*it.place).collect();
+        let mut others: Vec<Before> = old
+            .iter()
+            .filter(|old| !new.contains(&*old.place))
+            .map(|old| became(old))
+            .collect();
+        others.sort_by_key(|before| *before != Before::Left(self.round));
+        let moved = |it: &&Fault| old.iter().all(|old| old.place != it.place);
+        others.get(same(at).filter(moved).count()).copied()
     }
 
     /// Whether the job of this name gave no result at all here.
@@ -726,6 +761,7 @@ impl RedRound {
     pub fn unread(&self) -> usize {
         let unread = |job: &&Job| !job.unread.is_empty();
         self.jobs.iter().filter(unread).count()
+            + self.unchecked.iter().filter(|job| job.unread).count()
     }
 
     /// Whether every failed job failed for the infrastructure, so that nothing of
@@ -899,14 +935,23 @@ impl RedRound {
         if let [first, .., last] | [first @ last] = groups.get(SHOWN_GROUPS..).unwrap_or_default() {
             let left = &groups[SHOWN_GROUPS..];
             let faults: usize = left.iter().map(|group| group.faults.len()).sum();
+            let logs = left.iter().filter(|group| group.unread.is_some()).count();
+            let held = match (faults, logs) {
+                (_, 0) => plural(faults, "fault"),
+                (0, _) => format!("{} not read in full", plural(logs, "log")),
+                _ => format!(
+                    "{} and {} not read in full",
+                    plural(faults, "fault"),
+                    plural(logs, "log")
+                ),
+            };
             let _ = writeln!(
                 text,
-                "## {}. {RED}{} to {}: {} more with {}, only in {file}",
+                "## {}. {RED}{} to {}: {} more with {held}, only in {file}",
                 SHOWN_GROUPS + 1,
                 first.name,
                 last.name,
-                plural(left.len(), "group"),
-                plural(faults, "fault")
+                plural(left.len(), "group")
             );
         }
         self.rest(&mut text, true);

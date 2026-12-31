@@ -213,6 +213,13 @@ impl Red<'_> {
                 }
             }
             Target::Branch(project, branch) => {
+                let ask = || forge.settings(project);
+                let own = patient(pace, end, project, notes, ask)
+                    .await?
+                    .default_branch;
+                if own != branch {
+                    return Err(format!("{project}'s default branch is {own}, not {branch}"));
+                }
                 let ask = || forge.red_default_ci(project, head, branch);
                 let found = patient(pace, end, "default-branch CI", notes, ask).await?;
                 let mut found = found.ok_or_else(none)?;
@@ -376,7 +383,9 @@ pub(super) async fn red(
         } else {
             &now.url
         };
-        return Ok(Outcome::ok(vec![format!("infra {shown}")]));
+        let mut lines = vec![format!("infra {shown}")];
+        lines.extend(incomplete(&now));
+        return Ok(Outcome::ok(lines));
     }
     let word = write_findings(dir, round, &short)?;
     let mut lines = vec![
@@ -384,13 +393,17 @@ pub(super) async fn red(
         format!("blocking: {}   not blocking: 0", now.groups().len()),
         format!("all that was read: {file}"),
     ];
-    if now.unread() > 0 {
-        lines.push(format!("not complete: {} not read in full", now.unread()));
-    }
+    lines.extend(incomplete(&now));
     if now.end == End::Limit {
         lines.push(format!("limit: {} without a result", now.running.len()));
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Says that `round` has failed jobs whose log isn't read in full.
+fn incomplete(round: &RedRound) -> Option<String> {
+    let unread = round.unread();
+    (unread > 0).then(|| format!("not complete: {unread} not read in full"))
 }
 
 /// Whether the findings of `round` in `dir` are the ones that [`red`] wrote for `red`.

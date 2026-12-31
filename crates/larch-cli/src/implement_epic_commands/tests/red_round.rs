@@ -690,6 +690,10 @@ mod red_round_tests {
             for name in ["red-3.md", "findings-3.md"] {
                 let text = red.text(name);
                 assert!(!text.contains("<!--"), "{name}: {text}");
+                assert!(
+                    text.contains("- ci/odd: its log shows no fault that larch knows"),
+                    "{text}"
+                );
                 let ordered = text
                     .lines()
                     .filter(|line| line.contains("push to main now"));
@@ -708,7 +712,7 @@ mod red_round_tests {
                 infra: Some("runner_system_failure".to_owned()),
                 ..failed(11, "unit")
             };
-            red.at(RED, vec![lost]);
+            red.at(RED, vec![lost.clone()]);
             let done = red.red(3, RED);
             assert!(
                 done.lines[0].starts_with("infra https://"),
@@ -717,6 +721,36 @@ mod red_round_tests {
             );
             assert_eq!(red.red(3, RED).lines, done.lines, "the same again");
             assert!(!red.dir.join("findings-3.md").exists());
+            assert_eq!(done.lines[1..], ["not complete: 1 not read in full"]);
+
+            // Its log is missing beside a job whose log is there.
+            red.at(NEXT, vec![lost, failed(12, "lint")]);
+            red.log(12, &one("t::x", "boom"));
+            let done = red.red(4, NEXT);
+            assert_eq!(done.lines[3], "not complete: 1 not read in full");
+            for name in ["findings-4.md", "red-4.md"] {
+                let text = red.text(name);
+                for part in [
+                    "This list is not complete: the logs of 1 failed job",
+                    "- ci/unit: the infrastructure failed: runner_system_failure, and its log could not be read",
+                ] {
+                    assert!(text.contains(part), "{part}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_default_branch_gives_a_red_round() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let words = ["--project", &red.project, "--branch", "release"];
+            let why = red.read(1, &[&words[..], &["--head", RED]].concat());
+            let why = why.map(|done| done.lines).expect_err("another branch");
+            assert!(
+                why.ends_with("default branch is main, not release"),
+                "{why}"
+            );
         }
     }
 

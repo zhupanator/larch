@@ -128,6 +128,8 @@ mod pipeline_gate_tests {
 
     #[tokio::test]
     async fn the_jobs_below_a_bridge_that_waits_are_listed_for_a_red_run() {
+        let mut spaced = bridge(8, "running", false, &pipeline(60, 42, "running"));
+        spaced["name"] = json!("job 8");
         let answers = BTreeMap::from([
             ("pipelines/50", pipeline(50, 42, "failed")),
             (
@@ -136,7 +138,7 @@ mod pipeline_gate_tests {
                     bridge(5, "success", false, &pipeline(59, 42, "failed")),
                     bridge(6, "failed", true, &pipeline(58, 42, "failed")),
                     bridge(7, "failed", false, &pipeline(57, 43, "failed")),
-                    bridge(8, "running", false, &pipeline(60, 42, "running")),
+                    spaced,
                     job(9, "failed", false)
                 ]),
             ),
@@ -170,8 +172,11 @@ mod pipeline_gate_tests {
         let below = forge.checks_below("g/p", page).await.expect("below");
         let labels = |below: &BelowBridge| -> Option<Vec<String>> {
             let checks = below.checks.as_ref()?;
-            Some(checks.iter().map(Check::label).collect())
+            let name = |check: &Check| format!("{}/{}", check.workflow, check.name);
+            Some(checks.iter().map(name).collect())
         };
+        let nested = below[1].checks.as_ref().expect("read");
+        assert_eq!(nested[3].url, "https://gl/p/62", "the pipeline's own page");
         let found: Vec<_> = below.iter().map(|it| (&*it.bridge, labels(it))).collect();
         let names = |names: &[&str]| Some(names.iter().map(|it| (*it).to_owned()).collect());
         assert_eq!(
@@ -181,13 +186,13 @@ mod pipeline_gate_tests {
                 (
                     "8",
                     names(&[
-                        "ci/job-8/ci/job-1",
-                        "ci/job-8/ci/job-2",
-                        "ci/job-8/ci/job-3",
-                        "ci/job-8/ci/job-10"
+                        "ci/job 8/ci/job-1",
+                        "ci/job 8/ci/job-2",
+                        "ci/job 8/ci/job-3",
+                        "ci/job 8/ci/job-10"
                     ])
                 ),
-                ("3", names(&["ci/job-8/ci/job-3/ci/job-4"])),
+                ("3", names(&["ci/job 8/ci/job-3/ci/job-4"])),
                 ("10", None),
             ]
         );

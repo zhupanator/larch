@@ -2939,7 +2939,12 @@ impl GitLabRunForge<'_> {
                 if !seen.insert(child.id) {
                     continue;
                 }
-                let name = format!("{path}{}", check.label());
+                // Not its label, in which two names may be one.
+                let name = if check.workflow.is_empty() {
+                    format!("{path}{}", check.name)
+                } else {
+                    format!("{path}{}/{}", check.workflow, check.name)
+                };
                 let (mut checks, _) = self.job_checks(&home, child.id).await?;
                 let own = self.bridges_of(&home, child.id).await?;
                 checks.extend(own.iter().map(|(_, check)| check.clone()));
@@ -2970,7 +2975,11 @@ impl GitLabRunForge<'_> {
             .map_err(|error| failure(&error))?;
         let origin = self.origin();
         let check = |bridge: GitLabBridge| {
-            let check = bridge_check(&bridge, &origin, project.as_str());
+            let mut check = bridge_check(&bridge, &origin, project.as_str());
+            let child = bridge.downstream_pipeline.as_ref();
+            if let Some(url) = child.and_then(|child| child.web_url.as_ref()) {
+                check.url.clone_from(url);
+            }
             (bridge, check)
         };
         Ok(bridges.into_iter().map(check).collect())

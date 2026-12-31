@@ -150,6 +150,8 @@ pub struct CiResult {
     pub waived: BTreeSet<String>,
     /// What showed a protocol-2 wait on GitHub no CI.
     pub absence: Option<Evidence>,
+    /// The wait had reached its limit.
+    pub waited_out: bool,
 }
 
 /// How a wait or a landing says that checks which should come did not (#9771).

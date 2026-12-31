@@ -143,6 +143,12 @@ mod red_round_tests {
             let now = round((2, NEXT), &checks, &later, &[old]);
             assert_eq!(all_before(&now), [before], "{kind:?} {new:?}");
         }
+        // One of two steps failed again, and nobody knows which.
+        let old = read(FaultKind::Compile, "old", &both);
+        let old = round((1, HEAD), &checks, &old, &[]);
+        let later = read(FaultKind::Lint, "new", &[]);
+        let now = round((2, NEXT), &checks, &later, &[old]);
+        assert_eq!(all_before(&now), [None]);
         let logs = read(FaultKind::Lint, "old", &lint);
         let first = round((1, HEAD), &checks, &logs, &[]);
         let named = "- job-1: behind its failed lint: test, test (2), https://ci/1";
@@ -288,19 +294,29 @@ mod red_round_tests {
     #[test]
     fn equal_faults_at_two_places_keep_what_was_decided_of_each() {
         let checks = [check("1", FAILED)];
-        let read = |lines: [&str; 2]| {
+        let read = |lines: &[&str]| {
             let of = |line: &str| ci_faults::Fault {
                 place: format!("src/a.rs:{line}:5"),
                 ..fault(FaultKind::Compile, "", "E0425", "gone")
             };
-            logs(&[("1", &lines.map(of))])
+            let faults: Vec<_> = lines.iter().map(|line| of(line)).collect();
+            logs(&[("1", &faults)])
         };
-        let mut old = round((1, HEAD), &checks, &read(["10", "40"]), &[]);
+        let mut old = round((1, HEAD), &checks, &read(&["10", "40"]), &[]);
         let text = "## job r1-g1. fixed in x\nleft: f2: needs #12\n";
         let answers = Answers::parse(text).expect("answers");
         old.take_repair(NEXT, &answers, false).expect("repair");
-        let decided = [Some(Before::RepairFailed(1)), Some(Before::Left(1))];
-        for lines in [["10", "40"], ["13", "43"]] {
+        let (failed, left) = (Some(Before::RepairFailed(1)), Some(Before::Left(1)));
+        for (lines, decided) in [
+            (&["10", "40"][..], &[failed, left][..]),
+            (&["13", "43"], &[failed, left]),
+            // The first is now where the second was.
+            (&["40", "70"], &[failed, left]),
+            (&["10"], &[failed]),
+            (&["40"], &[left]),
+            (&["43"], &[left]),
+            (&["10", "40", "80"], &[failed, left, None]),
+        ] {
             let logs = read(lines);
             let new = round((2, NEXT), &checks, &logs, std::slice::from_ref(&old));
             assert_eq!(all_before(&new), decided, "{lines:?}");
@@ -358,6 +374,14 @@ mod red_round_tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+        assert!(!text.contains("0 faults"), "{text}");
+
+        // Nor does the entry for the groups beyond the limit call them faultless.
+        let checks: Vec<Check> = (0..22).map(|id| check(&id.to_string(), FAILED)).collect();
+        let more = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
+        let text = more.short("red-1.md");
+        let said = "r1-g21 to r1-g22: 2 groups more with 2 logs not read in full, only in";
+        assert!(text.contains(said), "{text}");
         assert!(!text.contains("0 faults"), "{text}");
     }
 

@@ -5,7 +5,7 @@
 //! and e1's issue closes only after all three merge.
 use super::{
     super::names,
-    harness::Harness,
+    harness::{Harness, says},
     play::{Owner, Session},
     scenario_a::{Acts, clean},
     served::serve,
@@ -113,16 +113,16 @@ pub fn scenario_e(kind: ForgeKind) -> Harness {
     let split = session.verb("split-start", &["--step", "e1"]);
     session.checkpoint();
     let parts = filed(&session);
-    assert_eq!(
-        split,
-        [
+    says(
+        &split,
+        &[
             format!("posted {}", issues["e1"]),
             format!("part 2 {} e1-p2 filed", parts[0].1),
             format!("part 3 {} e1-p3 filed", parts[1].1),
             "dependent e2 blocked_by e1-p2,e1-p3".to_owned(),
             "noted e1".to_owned(),
             "split e1 3 parts".to_owned(),
-        ]
+        ],
     );
     let description = session.start_successor("e1", "stuck split");
     assert_eq!(description, "e1 own 2");

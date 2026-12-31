@@ -30,6 +30,7 @@ pub(super) mod epic_check_tests {
             epic_snapshot::{
                 Pinned,
                 map::{Answer, Judged},
+                tree_name,
             },
             forge::ForgeKind,
             going_on::{Action, check_place},
@@ -104,7 +105,8 @@ pub(super) mod epic_check_tests {
         /// PR `number` of the step `name`, a new one unless it is there, lands `text`
         /// as `src/a.rs`. Nothing has recorded it yet.
         pub fn lands(&self, name: &str, number: u32, text: &str) {
-            self.epic.squashed(APP, number, &[("src/a.rs", text)]);
+            let app = self.epic.app();
+            self.epic.squashed(app, number, &[("src/a.rs", text)]);
             let mut row = self.epic.step(name, StepKind::Issue, &[number]);
             row.state = StepState::Done;
             let mut steps = self.epic.run.table().expect("table").steps;
@@ -152,7 +154,9 @@ pub(super) mod epic_check_tests {
         pub fn check(&self) -> Verb {
             // A test's epic is of one thread.
             let (holds, new) = (self.holds, self.new);
-            let main = self.epic.repo(APP).join("src/a.rs");
+            let app = self.epic.app();
+            let main = self.epic.repo(app).join("src/a.rs");
+            let there = tree_name(app, "main");
             let launched = &self.launched;
             check_at(
                 &self.args(),
@@ -169,7 +173,7 @@ pub(super) mod epic_check_tests {
                             if call.duty != Duty::Check {
                                 return Ok(agrees(call, stage));
                             }
-                            let code = trees(call)?.join("a~app@main/src/a.rs");
+                            let code = trees(call)?.join(&there).join("src/a.rs");
                             let read = |path: &Path| fs::read_to_string(path).expect("code");
                             assert_eq!(read(&code), read(&main));
                             Ok(checks(stage, |_| holds, new))
@@ -216,7 +220,8 @@ pub(super) mod epic_check_tests {
                     "repairs" => {
                         let finding = if is_round { "C1-R1-F1" } else { "C1-V-F1" };
                         let group = format!(
-                            "## 1 in {APP}\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: {finding}\nchanges: src/a.rs\n"
+                            "## 1 in {}\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: {finding}\nchanges: src/a.rs\n",
+                            self.epic.app()
                         );
                         positions(&request, &group)
                     }

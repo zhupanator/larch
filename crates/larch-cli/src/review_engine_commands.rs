@@ -71,6 +71,11 @@ mod launching_tests;
 pub mod local_findings;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod records;
+#[cfg_attr(
+    not(test),
     expect(
         dead_code,
         reason = "protocol 3's one command, #9738, is its first caller"
@@ -99,3 +104,10 @@ mod searching_tests;
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod verifying;
+#[cfg(test)]
+mod verifying_tests;

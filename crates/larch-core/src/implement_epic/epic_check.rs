@@ -1,0 +1,358 @@
+//! What the checks of an epic's merged result read, and what they come to (#9567).
+//!
+//! They are those of contract 19 of #10465: of a cycle's repairs, and the focused
+//! check of what landed after the last snapshot.
+//!
+//! The checkers get what those of a child's repairs get:
+//! each repair with its agreed condition. Beside that they say of each repair
+//! whether it changed something that others rely on, which no map tells whole.
+
+use super::{
+    going_on::{Condition, Harm, Repaired},
+    grand_review::{Findings, New, Reference, named, private_item},
+};
+use crate::review_engine::{
+    checked::{Checked, Verdict},
+    discussion::{Earlier, Sources},
+    left::Cause,
+    localizing::{defects, title},
+    record::Record,
+    repairs::{Answer, Due, Fix, Repairs, Shown},
+    settled::Settlement,
+    subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
+};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+
+/// A finding whose condition is to be checked, and the repair that is for it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owed {
+    pub finding: Reference,
+    pub step: String,
+}
+
+/// What one check reads. It is frozen before its first call, so that what lands
+/// meanwhile changes no question.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subject {
+    pub place: Place,
+    /// Each target branch: from what was read before to what is read now.
+    pub revisions: Vec<Revision>,
+    /// The cycle's repairs, with the boundaries that the map shows as changed.
+    pub repairs: Vec<Repaired>,
+    pub owed: Vec<Owed>,
+    /// The late PRs of a focused check.
+    pub prs: Vec<String>,
+}
+
+impl Record for Subject {
+    const KIND: &'static str = "review-epic-check";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let fits = match self.place.unit {
+            Unit::Repairs { .. } => !self.repairs.is_empty() && self.prs.is_empty(),
+            Unit::Closing { .. } => {
+                self.repairs.is_empty() && self.owed.is_empty() && !self.prs.is_empty()
+            }
+            _ => false,
+        };
+        if !fits {
+            return Err(format!("{} has nothing of its own to check", self.place));
+        }
+        if self.revisions.is_empty() {
+            return Err(format!("{} reads no revision", self.place));
+        }
+        distinct("a repair", self.repairs.iter().map(|it| &it.step))?;
+        distinct("a PR", &self.prs)?;
+        distinct(
+            "a condition",
+            self.owed.iter().map(|it| (&it.finding, &it.step)),
+        )?;
+        let own = |it: &&Owed| self.repairs.iter().any(|one| one.step == it.step);
+        if let Some(other) = self.owed.iter().find(|it| !own(it)) {
+            return Err(format!("{} is no repair of this check", other.step));
+        }
+        self.place.check()
+    }
+}
+
+/// The name of thing `number` of a kind, for the checkers. Two projects can have
+/// one finding's defect, so that name isn't enough.
+fn cause(kind: &str, number: usize) -> Result<Cause, String> {
+    ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
+}
+
+const REPAIR: &str = "repair";
+const BOUNDARY: &str = "boundary";
+
+impl Subject {
+    fn prs_of(&self, step: &str) -> &[String] {
+        let own = self.repairs.iter().find(|it| it.step == step);
+        own.map_or(&[], |it| &it.prs)
+    }
+
+    /// The repairs of which only the checkers can tell whether they changed a
+    /// boundary: the map shows none.
+    fn unsure(&self) -> impl Iterator<Item = &Repaired> {
+        self.repairs.iter().filter(|it| Self::is_unsure(it))
+    }
+
+    const fn is_unsure(one: &Repaired) -> bool {
+        !one.prs.is_empty() && one.boundaries.is_empty()
+    }
+
+    /// The repairs as the checkers get them: each condition as it was settled in
+    /// `findings`, which are whole.
+    ///
+    /// # Errors
+    /// A finding that isn't there.
+    pub fn repairs(&self, findings: &[Findings]) -> Result<Repairs, String> {
+        let mut due = Vec::new();
+        let mut answers = Vec::new();
+        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+            let told = named(findings, finding).and_then(|it| it.told.as_ref());
+            let told = told.ok_or_else(|| format!("{finding} has no text here"))?;
+            let one = Due {
+                cause: cause(REPAIR, number)?,
+                ..told.due.clone()
+            };
+            let what = format!(
+                "It was to be repaired like this: {}",
+                told.repair.text().trim()
+            );
+            answers.push(self.landed(step, one.all_cases().len(), &what)?);
+            due.push(one);
+        }
+        for (number, one) in (1..).zip(self.unsure()) {
+            due.push(Due {
+                cause: cause(BOUNDARY, number)?,
+                severity: Severity::Blocking,
+                failure: format!(
+                    "Others may rely on something that the repair {} changed",
+                    one.step
+                ),
+                required: "It changed no contract that another part relies on, no stored format, no trust boundary and no recovery".to_owned(),
+                cases: Vec::new(),
+                proof: "This asks for no repair. Answer `done` when nothing of it changed, else `not done`, and name what changed and who relies on it. When you can't tell, it is `not done`".to_owned(),
+                evidence: Vec::new(),
+            });
+            let what = "The map of the epic shows no interface that it touches";
+            answers.push(self.landed(&one.step, 1, what)?);
+        }
+        Ok(Repairs {
+            place: self.place.clone(),
+            revisions: self.revisions.clone(),
+            due,
+            answers,
+        })
+    }
+
+    /// The answer for what the repair `step` landed. What its child's review saw
+    /// was no check of an epic's condition, so nothing is claimed here.
+    fn landed(&self, step: &str, cases: usize, what: &str) -> Result<Answer, String> {
+        let prs = self.prs_of(step);
+        let (reference, change) = if prs.is_empty() {
+            let none = format!("{what}\nThe repair {step} landed no PR: judge the code as it is");
+            (step.to_owned(), none)
+        } else {
+            let prs = prs.join(", ");
+            let change = format!("{what}\nThe repair {step} landed as {prs}");
+            (prs, change)
+        };
+        let not = |why: &str| Shown::Not {
+            why: why.to_owned(),
+        };
+        let unsaid = "nobody claims anything about it here";
+        let head: &Commit = &self.revisions.first().ok_or("no revision is read")?.head;
+        let shown = Evidence {
+            kind: EvidenceKind::Code,
+            reference,
+            shows: "what was landed for it".to_owned(),
+        };
+        Ok(Answer::Fixed(Box::new(Fix {
+            commit: head.clone(),
+            change,
+            failed: not(unsaid),
+            cases: vec![vec![shown]; cases],
+            nearby: not(unsaid),
+            recovery: not(unsaid),
+            elsewhere: unsaid.to_owned(),
+            no_test: Some("look for the test in the change".to_owned()),
+            left: None,
+        })))
+    }
+
+    /// What the checkers are told of the subject, as their `note.md`.
+    #[must_use]
+    pub fn note(&self) -> String {
+        let mut text = String::from("# What you check\n\n");
+        if matches!(self.place.unit, Unit::Closing { .. }) {
+            let _ = writeln!(
+                text,
+                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
+                self.prs.join(", ")
+            );
+            return text;
+        }
+        text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
+        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+            let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
+        }
+        for (number, one) in (1..).zip(self.unsure()) {
+            let _ = writeln!(
+                text,
+                "- `{BOUNDARY}-{number}`: what {} changed for others",
+                one.step
+            );
+        }
+        text
+    }
+
+    /// What the `verdicts` on [`Self::repairs`] come to: each repair with its
+    /// boundaries, and each condition.
+    ///
+    /// # Errors
+    /// A verdict that is missing.
+    pub fn judged(&self, verdicts: &[Verdict]) -> Result<(Vec<Repaired>, Vec<Condition>), String> {
+        let told = |kind: &str, number: usize| {
+            let cause = cause(kind, number)?;
+            let own = verdicts.iter().find(|it| it.cause == cause);
+            own.ok_or_else(|| format!("nobody judged {cause}"))
+        };
+        let mut conditions = Vec::new();
+        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+            let told = told(REPAIR, number)?;
+            conditions.push(Condition {
+                finding: finding.clone(),
+                step: step.clone(),
+                done: told.done,
+                why: told.why.clone(),
+            });
+        }
+        let mut repairs = self.repairs.clone();
+        let unsure = repairs.iter_mut().filter(|it| Self::is_unsure(it));
+        for (number, one) in (1..).zip(unsure) {
+            let told = told(BOUNDARY, number)?;
+            if !told.done {
+                one.boundaries.push(told.why.clone());
+            }
+        }
+        Ok((repairs, conditions))
+    }
+}
+
+/// A defect that a check settled, in the words of its settlement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Confirmed {
+    /// Its first name.
+    pub defect: ItemId,
+    /// An earlier round or check confirmed it already.
+    pub known: bool,
+    /// Its text is about security and stays out of public places.
+    pub private: bool,
+    pub title: String,
+    pub due: Due,
+    /// A claim of it says that it is older than the change.
+    pub older: bool,
+}
+
+/// The defects of `settlement`, each once. `known` are those that its discussion was
+/// shown.
+///
+/// # Errors
+/// Records that don't belong together.
+pub fn confirmed(
+    settlement: &Settlement,
+    sources: &Sources<'_>,
+    known: &[Earlier],
+) -> Result<Vec<Confirmed>, String> {
+    let mut all: Vec<Confirmed> = Vec::new();
+    for defect in defects(settlement)? {
+        let item = defect.item;
+        let name = item.known.as_ref().unwrap_or(&item.id);
+        let claims = item.claims.iter();
+        let mut claims = claims.filter_map(|it| sources.inventory.claim(&it.claim));
+        let older = claims.any(|it| it.older.is_some());
+        // Two items can be one earlier defect.
+        if let Some(there) = all.iter_mut().find(|it| it.defect == *name) {
+            there.older |= older;
+            continue;
+        }
+        let due = Due::of(item, sources)?.ok_or_else(|| format!("{name} is no defect"))?;
+        all.push(Confirmed {
+            defect: name.clone(),
+            known: item.known.is_some(),
+            private: private_item(item, (settlement, sources), known)?,
+            title: title(item, sources).ok_or_else(|| format!("{name} has no claim"))?,
+            due,
+            older,
+        });
+    }
+    Ok(all)
+}
+
+/// The new defects among `confirmed`.
+#[must_use]
+pub fn confirmed_new(confirmed: &[Confirmed]) -> New {
+    let count = |severity| {
+        let own = confirmed.iter().filter(|it| !it.known);
+        let own = own.filter(|it| it.due.severity == severity).count();
+        u32::try_from(own).unwrap_or(u32::MAX)
+    };
+    New {
+        critical: count(Severity::Critical),
+        blocking: count(Severity::Blocking),
+    }
+}
+
+impl From<Confirmed> for Harm {
+    /// A focused check's defect, which has no findings: no child repairs it.
+    fn from(of: Confirmed) -> Self {
+        Self {
+            defect: of.defect,
+            severity: of.due.severity,
+            private: of.private,
+            findings: Vec::new(),
+            why: format!("{}\nRequired: {}", of.due.failure, of.due.required),
+        }
+    }
+}
+
+/// What the checkers `all` say of each of `repairs` together: it doesn't hold when
+/// one of them says so.
+///
+/// # Errors
+/// No checker, or one that says nothing of a repair.
+pub fn verdicts(repairs: &Repairs, all: &[Checked]) -> Result<Vec<Verdict>, String> {
+    let first = all.first().ok_or("nobody checked the repairs")?;
+    let of = |due: &Due| {
+        let told = all.iter().map(|one| {
+            let own = one.verdicts.iter().find(|it| it.cause == due.cause);
+            own.ok_or_else(|| format!("{} says nothing of {}", one.call, due.cause))
+        });
+        let told = told.collect::<Result<Vec<&Verdict>, _>>()?;
+        let failed = told.iter().filter(|it| !it.done);
+        let failed: Vec<&str> = failed.map(|it| it.why.as_str()).collect();
+        Ok(Verdict {
+            cause: due.cause.clone(),
+            done: failed.is_empty(),
+            why: if failed.is_empty() {
+                told[0].why.clone()
+            } else {
+                failed.join("\n")
+            },
+        })
+    };
+    if first.repairs.place != repairs.place {
+        return Err(format!("{} checked other repairs", first.call));
+    }
+    repairs.due.iter().map(of).collect()
+}

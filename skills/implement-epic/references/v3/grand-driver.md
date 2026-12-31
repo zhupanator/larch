@@ -12,6 +12,10 @@
 
 You settle each finding with the generic reviewer and its peer, by `skills/shared/review/discuss.md` and `choose.md`, whose sections stand in the requests. You take your position before you see theirs. You give no tally, no number of a round and no name of a finding: the command computes what the positions settle, chooses the repair that two of you want, and asks you alone only where no repair has two supporters.
 
+## What a check of the repairs brings
+
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
+
 ## The findings of several projects
 
 This epic lands in more than one project, and each may be private to its own readers. What is posted in one project may hold nothing of another: no name, path, code or text of it. The defects below are settled. For each, say which projects have to change to remove it, and word the finding for each of them alone.

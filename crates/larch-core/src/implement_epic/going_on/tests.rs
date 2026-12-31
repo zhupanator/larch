@@ -575,6 +575,7 @@ mod going_on_tests {
         played.lands("b9");
         assert_eq!(played.due(), [late(&["s4", "b9"])]);
         let harm = Harm {
+            private: false,
             defect: ItemId::new("late-1").expect("item"),
             severity: Severity::Blocking,
             findings: Vec::new(),

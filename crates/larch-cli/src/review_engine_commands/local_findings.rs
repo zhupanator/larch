@@ -11,8 +11,10 @@ use super::{
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
     implement_epic::{
+        epic_check::{Confirmed, confirmed},
         epic_snapshot::renamed,
-        grand_review::{Findings, FindingsId, earlier, findings, projects},
+        going_on::Verified,
+        grand_review::{Findings, FindingsId, back, earlier, findings, keep_open, named, projects},
     },
     review_engine::{
         asking::Request,
@@ -22,9 +24,10 @@ use larch_core::{
         position::Positions,
         record::{Fault, RecordRef},
         settled::Settlement,
+        subject::ItemId,
     },
 };
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 const LOCALS: &str = "locals.json";
 const LOCALS_REQUEST: &str = "request-locals-lead.md";
@@ -107,6 +110,17 @@ impl Held<'_> {
         Ok(Told::Findings(all))
     }
 
+    /// The defects of the settled round, in the words of the settlement.
+    ///
+    /// # Errors
+    /// It isn't settled.
+    pub fn confirmed(&self) -> Result<Vec<Confirmed>, String> {
+        let settlement = self.is_settled()?;
+        with(self, &self.given()?, |it| {
+            confirmed(&settlement, it, &self.discussion.earlier)
+        })
+    }
+
     /// Take the driver's `answer` to [`Told::Word`]. The same answer again changes
     /// nothing.
     ///
@@ -129,50 +143,96 @@ impl Held<'_> {
     }
 }
 
-/// One settled round of an epic's review.
+/// One settled round or check of an epic's review.
 pub struct Before<'a> {
     /// The folder of its discussion.
     pub dir: PathBuf,
     /// Its claims, as they were written.
     pub claims: Inventory,
+    /// What the check of a cycle's repairs came to, as it was written.
+    pub verified: Option<Verified>,
     /// What gives its projects the names that the review has now.
     pub moves: &'a [(String, String)],
 }
 
-/// What the settled `rounds` of an epic's review confirmed, for the next
-/// discussion, all by the names that the projects have now.
+/// What such a round or check came to, by the names that the projects have now.
+pub struct Past {
+    pub settlement: Settlement,
+    pub claims: Inventory,
+    given: Vec<Given>,
+    pub verified: Option<Verified>,
+    /// The earlier defects that it raised again.
+    pub back: BTreeMap<ItemId, bool>,
+    /// Each project's findings: what it confirmed, and then each earlier defect
+    /// that it shows as still open.
+    pub findings: Vec<Findings>,
+}
+
+/// What each of `rounds` came to, which are all of a review from its first on.
 ///
 /// # Errors
 /// One isn't settled, or has findings that nobody worded.
-pub fn known(rounds: &[Before<'_>]) -> Result<Vec<Earlier>, String> {
-    let (mut settled, mut told) = (Vec::new(), Vec::new());
-    for Before { dir, claims, moves } in rounds {
+pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
+    let mut all: Vec<Past> = Vec::new();
+    for before in rounds {
+        let Before {
+            dir, claims, moves, ..
+        } = before;
         let held = Held::again(dir, claims)?;
-        let Told::Findings(findings) = held.told()? else {
+        let Told::Findings(own) = held.told()? else {
             return Err(format!("{}: not every finding is worded", claims.place));
         };
-        for one in &findings {
-            told.push(renamed(one, moves)?);
-        }
         let mut given = held.given()?;
         for one in &mut given {
             one.record = renamed(&one.record, moves)?;
         }
         let settlement = renamed(&held.is_settled()?, moves)?;
-        settled.push((settlement, given, renamed(claims, moves)?));
+        let claims = renamed(claims, moves)?;
+        let verified = renamed(&before.verified, moves)?;
+        let earlier: Vec<&Settlement> = all.iter().map(|it| &it.settlement).collect();
+        let back = back(&claims, Some(&settlement), &earlier);
+        let known: Vec<Findings> = all.iter().flat_map(|it| it.findings.clone()).collect();
+        let own = own.iter().map(|one| renamed(one, moves));
+        let mut own = own.collect::<Result<Vec<_>, _>>()?;
+        let conditions = verified.iter().flat_map(|it| &it.conditions);
+        let failed: Vec<_> = (conditions.filter(|it| !it.done))
+            .filter_map(|it| Some((&it.finding.project, named(&known, &it.finding)?.known_as())))
+            .collect();
+        keep_open(&mut own, &known, |defect, project| {
+            let again = back.get(defect).copied();
+            let failed = failed
+                .iter()
+                .any(|(at, of)| *at == project && *of == defect);
+            again.or_else(|| failed.then_some(false))
+        });
+        all.push(Past {
+            settlement,
+            claims,
+            given,
+            verified,
+            back,
+            findings: own,
+        });
     }
-    let positions: Vec<_> = (settled.iter())
-        .map(|(_, given, _)| |named: &RecordRef| named_in(given, named))
+    Ok(all)
+}
+
+/// What the `rounds` confirmed, for the next discussion.
+///
+/// # Errors
+/// As [`earlier`].
+pub fn known(rounds: &[Past]) -> Result<Vec<Earlier>, String> {
+    let told: Vec<Findings> = rounds.iter().flat_map(|it| it.findings.clone()).collect();
+    let positions: Vec<_> = (rounds.iter())
+        .map(|it| |named: &RecordRef| named_in(&it.given, named))
         .collect();
-    let rounds: Vec<_> = (settled.iter().zip(&positions))
-        .map(|((settlement, _, inventory), positions)| {
-            (
-                settlement,
-                Sources {
-                    inventory,
-                    positions,
-                },
-            )
+    let rounds: Vec<_> = (rounds.iter().zip(&positions))
+        .map(|(it, positions)| {
+            let sources = Sources {
+                inventory: &it.claims,
+                positions,
+            };
+            (&it.settlement, sources)
         })
         .collect();
     earlier(&rounds, &told)

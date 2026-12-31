@@ -188,7 +188,10 @@ pub struct Harm {
     /// Under its first name.
     pub defect: ItemId,
     pub severity: Severity,
-    /// What each project that it is still open in was told last.
+    /// Its text is about security and stays out of public places.
+    pub private: bool,
+    /// What each project that it is still open in was told last. None for what a
+    /// focused check found: `why` has it whole.
     pub findings: Vec<Reference>,
     pub why: String,
 }
@@ -266,6 +269,18 @@ pub fn check_place(epic: &str, cycle: u8) -> Place {
         unit: Unit::Repairs {
             cycle,
             check: CHECK.to_owned(),
+        },
+        round: 1,
+    }
+}
+
+/// The place of the focused check `number` of late work, from 1.
+#[must_use]
+pub fn late_place(epic: &str, number: usize) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Closing {
+            check: format!("late-{number}"),
         },
         round: 1,
     }
@@ -575,11 +590,13 @@ impl Review<'_> {
             };
             if let Some(known) = harms.iter_mut().find(|it| it.defect == *defect) {
                 known.severity = known.severity.max(finding.severity);
+                known.private |= finding.private;
                 known.findings.push(reference);
             } else {
                 harms.push(Harm {
                     defect: defect.clone(),
                     severity: finding.severity,
+                    private: finding.private,
                     findings: vec![reference],
                     why,
                 });

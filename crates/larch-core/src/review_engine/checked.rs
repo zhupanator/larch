@@ -137,6 +137,7 @@ impl Checked {
                 at: &raised.at,
                 text: &raised.text,
                 older: raised.older.as_deref(),
+                carried: std::collections::BTreeSet::new(),
             })
         });
         Inventory::collect(

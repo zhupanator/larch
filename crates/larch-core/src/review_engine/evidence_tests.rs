@@ -60,6 +60,7 @@ mod by_reviewer_tests {
             })
             .collect();
         Findings {
+            examined: Vec::new(),
             call,
             setup: Setup {
                 cli: VendorProgram::Claude,

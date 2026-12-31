@@ -26,6 +26,13 @@ pub mod covering;
 mod covering_tests;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod discovering;
+#[cfg(test)]
+mod discovering_tests;
+#[cfg_attr(
+    not(test),
     expect(
         dead_code,
         reason = "protocol 3's one command, #9738, is its first caller"

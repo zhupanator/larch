@@ -121,7 +121,7 @@ pub struct Plan {
     pub material: Digest,
     pub judge: Setup,
     pub substitute: Setup,
-    /// The claims of each call. Every claim is in one.
+    /// The claims of each call. Every claim that a judge decides is in one.
     pub parts: Vec<Vec<ClaimId>>,
 }
 
@@ -163,7 +163,7 @@ pub fn plan(
         material: material.digest(),
         judge: judge.clone(),
         substitute: substitute.clone(),
-        parts: parts(&inventory.claims, limit),
+        parts: parts(inventory.claims.iter().filter(|it| it.is_new()), limit),
     }
 }
 
@@ -274,10 +274,10 @@ fn linked<'a>(
 /// while they fit: first all that name a common file or requirement, then those
 /// that lie in one, then neighbours in it. One claim above the limit has a part
 /// of its own.
-fn parts(claims: &[Claim], limit: usize) -> Vec<Vec<ClaimId>> {
+fn parts<'a>(claims: impl Iterator<Item = &'a Claim>, limit: usize) -> Vec<Vec<ClaimId>> {
     let size = |claims: &[&Claim]| -> usize { claims.iter().map(|it| tokens(&shown(it))).sum() };
     let mut units: Vec<Vec<&Claim>> = Vec::new();
-    for related in linked(&claims.iter().collect::<Vec<_>>(), all) {
+    for related in linked(&claims.collect::<Vec<_>>(), all) {
         if size(&related) <= limit {
             units.push(related);
             continue;

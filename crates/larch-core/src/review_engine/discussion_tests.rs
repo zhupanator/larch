@@ -94,6 +94,7 @@ mod review_engine_discussion_tests {
                     )],
                     from: vec![finding("child-proposer", *number)],
                     older: None,
+                    carried: std::collections::BTreeSet::new(),
                 })
                 .collect(),
             known: Vec::new(),

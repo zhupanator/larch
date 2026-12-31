@@ -11,10 +11,10 @@ mod review_engine_searching_tests {
     use larch_core::implement_epic::cost::prices::Billing;
     use larch_core::review_engine::{
         call::{CallId, Duty},
-        conversation::{Launch, Launched, Ran, RunsOn, Spent},
+        conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn, Spent},
         evidence::{AnswerFile, Findings},
         panel::{Level, Panel, Reviewer},
-        searching::{Material, collect},
+        searching::{A_CLONE, Material, collect},
         sorting as judging,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
@@ -123,6 +123,8 @@ mod review_engine_searching_tests {
             .map(|one| (party(one.role.id), whole.clone()))
             .collect();
         let asked = Asked {
+            attempts: [ATTEMPTS; 2],
+            begin: None,
             keeper: &Keeper {
                 root,
                 subject: SUBJECT,
@@ -140,6 +142,8 @@ mod review_engine_searching_tests {
                 rules: &[("AGENTS.md".to_owned(), "Lose nothing.".to_owned())],
                 rule_lists: "",
                 revisions: &revisions(),
+                holds: A_CLONE,
+                owes: &[],
             },
             panel: &panel,
             runs_on: &runs_on,

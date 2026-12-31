@@ -246,7 +246,7 @@ mod skill_version_tests {
         let state = DurableState::default();
         let content = version.map_or_else(
             || blocks::render_state_for(&state, 2),
-            |version| blocks::render_state_written(&state, version),
+            |version| blocks::render_state_written(&state, 2, version),
         );
         blocks::write_block("Plan.\n", "state", Some(&content)).expect("body")
     }
@@ -363,7 +363,7 @@ mod skill_version_tests {
             let printed = start(&world, &root, checkout.root(), Some(2));
             assert_eq!(skill_line(&printed), "skill\t58.1.0", "no larch dev clone");
             checkout
-                .write("skills/implement/SKILL.md", b"x\n")
+                .write("crates/larch-core/Cargo.toml", b"x\n")
                 .expect("dev clone marker");
             let printed = start(&world, &root, checkout.root(), Some(2));
             assert_eq!(

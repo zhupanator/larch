@@ -5,6 +5,7 @@
 
 use super::blocks::{CONTINUATION_HEADINGS, continuation_lines};
 use super::is_token;
+use super::phases::{self, Position};
 
 /// One step file or directory a continuation names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,6 +77,29 @@ pub fn check_form(text: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Check that a protocol-3 continuation carries the epic's phase: one line
+/// `Phase: <position>`, which says what the state says.
+///
+/// # Errors
+/// Gives the line it should have, and what it has.
+pub fn check_phase(text: &str, position: Position) -> Result<(), String> {
+    let named: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(phases::PHASE))
+        .collect();
+    let own = format!("{}{position}", phases::PHASE);
+    if named == [own.as_str()] {
+        return Ok(());
+    }
+    let has = if named.is_empty() {
+        "no such line".to_owned()
+    } else {
+        named.join(" and ")
+    };
+    Err(format!("the epic's state says `{own}`, and it has {has}"))
 }
 
 /// Characters a path never ends with: sentence punctuation after it.

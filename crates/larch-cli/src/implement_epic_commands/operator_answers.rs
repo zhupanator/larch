@@ -7,6 +7,7 @@
 use super::{
     Run,
     binding::Pace,
+    check_pin, check_run_of,
     granting::{put_back, read_ledger, rewrite},
     issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},
@@ -296,12 +297,14 @@ pub(super) fn published(run: &Run) -> Result<(), String> {
 
 /// Finish what a checkpoint of any of `runs` published but, cut short, left
 /// marked: its write is confirmed when `body`, the epic's description as it
-/// is read now, or the run's own confirmed `epic.md` is the one it wrote.
+/// is read now, or the run's own confirmed `epic.md` is the one it wrote. A
+/// run without a sound pin is left as it is.
 ///
 /// # Errors
-/// As [`published`].
+/// As [`published`], and refuses a run of another protocol than its loop's.
 pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
-    for path in runs {
+    for path in runs.iter().filter(|run| check_pin(run).is_ok()) {
+        check_run_of(dir, path)?;
         finish_publishing(dir, &Run { dir: path.clone() }, body)?;
     }
     Ok(())
@@ -322,7 +325,8 @@ fn finish_publishing(dir: &Path, run: &Run, body: &str) -> Result<(), String> {
     let Some(confirmed) = [body, &kept].into_iter().find(wrote) else {
         return Ok(());
     };
-    let listed = blocks::read_state(confirmed)?.map_or_default(|state| state.waiting);
+    let listed = blocks::read_state(confirmed, &super::bindings::runs())?
+        .map_or_default(|state| state.waiting);
     let own = run.dir.display().to_string();
     let gone = |line: &str| {
         before.lines().any(|kept| kept == line)
@@ -542,6 +546,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                     dir.display()
                 )
             })?;
+            check_run_of(dir, &run)?;
             let row = questions(Some(&run))
                 .into_iter()
                 .find(|row| row.reference == reference)

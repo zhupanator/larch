@@ -17,14 +17,13 @@ mod audit_epic_github_tests {
     use crate::github_service::with_test_github_service;
     use larch_adapters::github::OctocrabGitHubService;
     use larch_core::{
-        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode,
-        AuditLeafDraft, AuditLedger, AuditLedgerEntry, AuditProposal, AuditProposalDraft,
-        AuditSnapshot, GitHubRepositoryRef, RequirementStatus, audit_leaf_identity,
-        audit_snapshot_sha256, audit_source_items, diagnose_audit_proposal, epic_leaf_opening_text,
-        forge::EpicRef, parse_audit_proposal, parse_audit_snapshot, render_audit_ledger,
+        AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode, AuditLeafDraft,
+        AuditProposal, AuditProposalDraft, AuditSnapshot, GitHubRepositoryRef, audit_leaf_identity,
+        diagnose_audit_proposal, epic_leaf_opening_text, forge::EpicRef, parse_audit_proposal,
+        parse_audit_snapshot, render_audit_ledger, review_engine::ledger::Ledger,
     };
     use larch_test_support::{
-        IssueTracker, ServedTracker, TRACKER_USER, TrackedIssue, serve_github,
+        IssueTracker, ServedTracker, TRACKER_USER, TrackedIssue, audit_ledger, serve_github,
     };
     use std::{fs, sync::Arc};
 
@@ -94,38 +93,6 @@ mod audit_epic_github_tests {
             .collect()
     }
 
-    /// A ledger with every item satisfied except the first `gaps` items.
-    fn ledger(snapshot: &AuditSnapshot, gaps: usize) -> AuditLedger {
-        AuditLedger {
-            version: AUDIT_LEDGER_VERSION,
-            snapshot_sha256: audit_snapshot_sha256(snapshot),
-            entries: audit_source_items(snapshot)
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    let gap = index < gaps;
-                    AuditLedgerEntry {
-                        id: format!("R-{index:04}"),
-                        source_id: item.id,
-                        requirement: "The requirement holds.".to_owned(),
-                        status: if gap {
-                            RequirementStatus::Gap
-                        } else {
-                            RequirementStatus::Satisfied
-                        },
-                        code_evidence: vec!["src/lib.rs".to_owned()],
-                        test_evidence: if gap {
-                            Vec::new()
-                        } else {
-                            vec!["tests/lib.rs".to_owned()]
-                        },
-                        reason: String::new(),
-                    }
-                })
-                .collect(),
-        }
-    }
-
     fn leaf(title: &str, gap: usize) -> AuditLeafDraft {
         leaf_at(title, gap, SHA)
     }
@@ -164,10 +131,10 @@ mod audit_epic_github_tests {
     fn audit(
         gaps: usize,
         draft: &AuditProposalDraft,
-    ) -> Result<(AuditSnapshot, AuditLedger, AuditProposal), String> {
+    ) -> Result<(AuditSnapshot, Ledger, AuditProposal), String> {
         on_github(&repository(), async |host| {
             let snapshot = host.snapshot(&epic(), "main", SHA).await?;
-            let ledger = ledger(&snapshot, gaps);
+            let ledger = audit_ledger(&snapshot, gaps);
             let mut proposal =
                 diagnose_audit_proposal(&snapshot, &ledger, draft).expect("proposal");
             let _ = persist_remote(host, &snapshot, &mut proposal).await?;
@@ -179,7 +146,7 @@ mod audit_epic_github_tests {
     async fn apply_with(
         host: &super::super::GitHubAuditHost<'_>,
         snapshot: &AuditSnapshot,
-        ledger: &AuditLedger,
+        ledger: &Ledger,
         proposal: &mut AuditProposal,
     ) -> Result<(), String> {
         let save = |_: &AuditProposal| Ok(());
@@ -279,7 +246,7 @@ mod audit_epic_github_tests {
         on_served(&served, || {
             let outcome = on_github(&repository(), async |host| {
                 let snapshot = host.snapshot(&epic(), "main", SHA).await?;
-                let ledger = ledger(&snapshot, 1);
+                let ledger = audit_ledger(&snapshot, 1);
                 let mut proposal = diagnose_audit_proposal(
                     &snapshot,
                     &ledger,
@@ -358,7 +325,7 @@ mod audit_epic_github_tests {
                 &fs::read_to_string(root.join("snapshot.json")).expect("snapshot"),
             )
             .expect("parse snapshot");
-            let ledger = ledger(&snapshot, 2);
+            let ledger = audit_ledger(&snapshot, 2);
             let first = leaf_at("Add the parser", 0, &snapshot.audited_sha);
             let second = leaf_at("Wire the parser", 1, &snapshot.audited_sha);
             let dependencies = vec![

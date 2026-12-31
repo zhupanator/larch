@@ -53,9 +53,11 @@ Without a changed interface leave that heading out.
 
 ## A rule in the way
 
-A rule of the repository binds you also where your first idea breaks it. Don't edit it to make room. Ask first whether the step's purpose can be met within the rule.
+A rule of the repository binds you also where your first idea breaks it. Don't edit it to make room. Ask first whether the step's purpose can be met within it.
 
-- **It can:** do that, and write the change that you would want to a file in `{{step_dir}}`: a title in its first line, then the rule's place, what it cost here and what should replace it. Name it in your next hand-back: `found: rule <project> <file>`. larch files it outside the epic, once.
+Its `ARCHITECTURAL_INVARIANTS.md` and `ARCHITECTURAL_GUIDELINES.md`, if any, bind the change and each repair. An invariant has no exception. Depart from a guideline only where the entry's own exception holds, and name both in the description.
+
+- **It can:** do that, and write the change that you would want to a file in `{{step_dir}}`: a title in its first line, then the rule's place, its cost here and what should replace it. Name it in your next hand-back: `found: rule <project> <file>`. larch files it once.
 - **It can't**, or the rule's change is the purpose and neither the issue nor the note allows it: write the same file, with why no other way serves, and give `escalate: rule <file>`. The operator is asked, and only this step waits.
 
 ## The review

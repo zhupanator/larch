@@ -15,7 +15,7 @@ use super::{
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
-        epic_snapshot::{Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched},
+        epic_snapshot::{Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath},
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
@@ -337,22 +337,34 @@ impl Brief {
 /// The rule files of each repository that `it` has a part of, as they are after
 /// the epic, under the name of their tree.
 fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
-    let (all, about) = (given.snapshot.paths(), it.paths(given.map));
+    let about = it.paths(given.map);
+    let is_own = |path: &TreePath| it.part.kind == Kind::Whole || about.contains(path);
+    rules_after((given.snapshot, given.trees), &is_own)
+}
+
+/// The rule files of each repository of `snapshot`, in the folder of its trees, that
+/// has a changed path which `is_own`: as they are after the epic, under the name of
+/// their tree.
+pub(super) fn rules_after(
+    (snapshot, trees): (&Snapshot, &Path),
+    is_own: &dyn Fn(&TreePath) -> bool,
+) -> Result<Vec<(String, String)>, String> {
+    let all = snapshot.paths();
     let mut changed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for path in all.keys() {
-        if it.part.kind == Kind::Whole || about.contains(*path) {
+        if is_own(path) {
             let (tree, name) = path.as_str().split_once('/').unwrap_or_default();
             changed.entry(tree).or_default().insert(name.to_owned());
         }
     }
     let runner = programs();
     let mut rules = Vec::new();
-    for pinned in &given.snapshot.revisions {
+    for pinned in &snapshot.revisions {
         let tree = pinned.tree();
         let Some(changed) = changed.get(tree.as_str()) else {
             continue;
         };
-        let clone = ReviewClone::new(&given.trees.join(&tree), &runner);
+        let clone = ReviewClone::new(&trees.join(&tree), &runner);
         let after = Revision {
             base: pinned.head.clone(),
             ..pinned.revision()

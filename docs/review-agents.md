@@ -122,7 +122,7 @@ Protocol 3 can't be chosen yet. In it, a child has two generic finders and the f
 
 ### The judge under protocol 3
 
-Protocol 3 can't be chosen yet. In it, an independent judge decides every new claim before anyone discusses it, by the briefs `skills/shared/review/sort.md` and `sort-same.md`. It keeps a claim, sends an older defect to be filed, discards it, or names the claim that it duplicates. A claim it calls false needs evidence that the command can look up. The rules are in [Protocol 3's judge of new claims](implement-epic.md#protocol-3s-judge-of-new-claims).
+Protocol 3 can't be chosen yet. In it, an independent judge decides every new claim before anyone discusses it, by the briefs `skills/shared/review/sort.md` and `sort-same.md`, and `sort-rules.md` where the repository has architecture files. It keeps a true claim that the change breaks one of their entries, whatever other harm it does ([Broken architecture rules](implement-epic.md#broken-architecture-rules)). It keeps a claim, sends an older defect to be filed, discards it, or names the claim that it duplicates. A claim it calls false needs evidence that the command can look up. The rules are in [Protocol 3's judge of new claims](implement-epic.md#protocol-3s-judge-of-new-claims).
 
 ### The discussion under protocol 3
 

@@ -19,6 +19,8 @@ Give each item one of these views:
 - `not needed: <why>`: what it says is right, and it is no defect that this change has to repair.
 - `no defect`: the claimed failure can't happen, or the result is intended.
 
+A change that breaks an entry of the repository's `ARCHITECTURAL_INVARIANTS.md`, as it was before the change, has a defect that it must repair, whatever other harm it does. An invariant has no exception. The same holds for an entry of `ARCHITECTURAL_GUIDELINES.md`, unless the entry's own exception holds and the pull request names it. Never call either `not needed`. Where the entry isn't broken, or its exception holds, answer `no defect` and refute it with the entry's text, as a `contract`. Where the exception holds and only its name is missing, naming it is the repair.
+
 For a repair, say what it must achieve and not how. The owner chooses the way. Name the failure, the result required in its place, each case it has to cover, and what tells a real repair from a superficial one. Prefer a result that keeps the documented contracts. Where the repair has to change one, say which and why.
 
 How likely a failure is refutes nothing. To dismiss a serious defect or to lower its severity takes evidence that refutes it: a test of the disputed case that passes, a contract's text, or code that makes the case impossible. Give it as `refuted`, with the failure it refutes, and your judgment why it does. Evidence that shows only that the defect is less grave is `refuted grade`. When you call a defect older, your `refuted` shows its age and lowers no severity.

@@ -807,6 +807,48 @@ pub mod review_engine_grand_tests {
         assert!(why.contains("map-read.json is gone"), "{why}");
     }
 
+    /// Acceptance 5 of #10626: the judge of an epic has the architecture files too, as
+    /// they are after it, and what it keeps for one goes to the discussion.
+    #[test]
+    fn a_broken_invariant_of_an_epic_is_kept() {
+        let mut epic = Epic::new();
+        let tree = epic.folder.path().join("cycle-1/trees").join(TREE);
+        let name = "ARCHITECTURAL_INVARIANTS.md";
+        fs::write(tree.join(name), "### I-1: Lose nothing\n").expect("a rule");
+        git(&tree, &["add", "-A"]);
+        git(&tree, &["commit", "-q", "-m", "x"]);
+        let head = Commit::new(&git(&tree, &["rev-parse", "HEAD"])).expect("commit");
+        epic.snapshot.revisions[0].head = head;
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        epic.answer("map", &epic.judged(Status::Satisfied))
+            .expect("the map");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Search => finds(stage, true),
+            Duty::Sort => {
+                let beside = format!("rules/{TREE}/{name}");
+                let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
+                assert_eq!(rules, "### I-1: Lose nothing\n");
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+                assert!(brief.contains(&format!("\n- `{beside}`\n")), "{brief}");
+                sorted("B001 | KEEP | requirement | ARCHITECTURAL_INVARIANTS.md:1 is broken")
+            }
+            _ => {
+                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                assert!(
+                    request.contains("An invariant has no exception."),
+                    "{request}"
+                );
+                let own = positions(&request, &wants(call.reviewer.as_str()));
+                brought(Ran::Answered, own)
+            }
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        assert_eq!(asked(&stand.expect("a stand")).0, "positions-1");
+    }
+
     /// The judge reads the facts of what was handed on, and no earlier judgment.
     #[test]
     fn the_judge_knows_no_earlier_judgment() {

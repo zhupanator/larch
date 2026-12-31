@@ -20,7 +20,7 @@ use larch_core::{
         evidence::{AnswerFile, Findings},
         left::Gap,
         panel::{Panel, Reviewer, Right},
-        searching::{Material, Texts, read_answer},
+        searching::{ARCHITECTURE, Material, Texts, read_answer},
         subject::{Assignment, Party, Place, Revision},
     },
 };
@@ -296,8 +296,8 @@ const RULE_FILES: [&str; 5] = [
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
-    "ARCHITECTURAL_INVARIANTS.md",
-    "ARCHITECTURAL_GUIDELINES.md",
+    ARCHITECTURE[0],
+    ARCHITECTURE[1],
 ];
 
 /// The rule files that bind a change of the files `changed`, whole, as they

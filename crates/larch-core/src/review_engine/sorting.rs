@@ -11,6 +11,7 @@ use super::{
     decision::{Decision, Line, Route, Twin, read_lines, read_twins},
     panel::Setup,
     record::{Record, RecordRef},
+    searching::{is_architecture, staged},
     subject::{Assignment, ClaimId, Digest, Party, Place, Unit, distinct},
 };
 use crate::implement_epic::{
@@ -27,6 +28,7 @@ use std::{
 
 const SORT: &str = include_str!("../../../../skills/shared/review/sort.md");
 const SAME: &str = include_str!("../../../../skills/shared/review/sort-same.md");
+const RULES: &str = include_str!("../../../../skills/shared/review/sort-rules.md");
 const JOIN: &str = include_str!("../../../../skills/shared/review/sort-join.md");
 
 /// Most tokens of claims, with the evidence in their texts, that one judge
@@ -87,6 +89,8 @@ pub struct Ground<'a> {
     pub lines: &'a (dyn Fn(&str) -> Result<usize, String> + Sync),
     /// The texts of [`Material::spec`].
     pub spec: Vec<&'a str>,
+    /// [`Material::architecture`].
+    pub architecture: Vec<&'a (String, String)>,
 }
 
 impl<'a> Material<'a> {
@@ -96,6 +100,15 @@ impl<'a> Material<'a> {
         (self.files.iter())
             .filter(|(name, _)| self.spec.contains(&name.as_str()))
             .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
+    /// The architecture files among them, as the change found them.
+    #[must_use]
+    pub fn architecture(&self) -> Vec<&'a (String, String)> {
+        let below = staged("");
+        (self.files.iter())
+            .filter(|(name, _)| name.starts_with(&below) && is_architecture(name))
             .collect()
     }
 
@@ -159,7 +172,7 @@ pub fn plan(
     Plan {
         place: inventory.place.clone(),
         claims,
-        brief: Digest::of(&[SORT, SAME, JOIN].map(shared_text).join("\n")),
+        brief: Digest::of(&[SORT, SAME, RULES, JOIN].map(shared_text).join("\n")),
         material: material.digest(),
         judge: judge.clone(),
         substitute: substitute.clone(),
@@ -340,6 +353,20 @@ fn brief(instruction: &str, subject: &str, claims: &str, refused: Option<&str>) 
     text
 }
 
+/// What the judge of a part is told: of the architecture files only where the
+/// repository has some.
+fn instruction(material: &Material<'_>) -> String {
+    let mut text = [SORT, SAME].map(shared_text).join("\n\n");
+    let files = material.architecture();
+    if !files.is_empty() {
+        let _ = write!(text, "\n\n{}\n", shared_text(RULES));
+        for (name, _) in files {
+            let _ = write!(text, "\n- `{name}`");
+        }
+    }
+    text
+}
+
 /// The files of a judge's call.
 fn files(brief: String, material: &Material<'_>) -> Vec<(String, String)> {
     let mut files = vec![("brief.md".to_owned(), brief)];
@@ -356,14 +383,13 @@ pub fn part_files(
     material: &Material<'_>,
     refused: Option<&str>,
 ) -> Vec<(String, String)> {
-    let instruction = [SORT, SAME].map(shared_text).join("\n\n");
     let claims: Vec<String> = (part.iter())
         .filter_map(|id| inventory.claim(id).map(shown))
         .collect();
     let subject = subject(inventory, material.scope);
     files(
         brief(
-            &instruction,
+            &instruction(material),
             &subject,
             &known_as(&claims.join("\n"), material.known_as),
             refused,
@@ -490,8 +516,15 @@ impl Ground<'_> {
     /// Whether `fact` names a file and line that is there, or quotes the
     /// requirements.
     fn shows(&self, fact: &str) -> Result<bool, String> {
+        let staged = |path: &str, line: usize| {
+            self.architecture.iter().any(|(name, text)| {
+                let before = path.strip_suffix(name.as_str());
+                before.is_some_and(|it| it.is_empty() || it.ends_with('/'))
+                    && line <= text.lines().count()
+            })
+        };
         for (path, line) in places(&fact.replace('`', "")) {
-            if line > 0 && line <= (self.lines)(path)? {
+            if line > 0 && (staged(path, line) || line <= (self.lines)(path)?) {
                 return Ok(true);
             }
         }

@@ -32,7 +32,7 @@ pub mod child_review_tests {
     use std::{
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::{Arc, atomic::Ordering},
     };
 
@@ -175,8 +175,12 @@ pub mod child_review_tests {
         }
 
         fn begun_on(kind: ForgeKind) -> (Self, String) {
-            let child = Self::on(kind);
-            let pr = child.open(TEXT);
+            Self::on(kind).opened(TEXT)
+        }
+
+        fn opened(self, text: &str) -> (Self, String) {
+            let child = self;
+            let pr = child.open(text);
             child.served();
             child.listed(&pr);
             let first = child.first();
@@ -330,6 +334,95 @@ pub mod child_review_tests {
         let note = fs::read_to_string(note).expect("the note");
         assert!(note.contains("Keep the old form too."), "{note}");
         agreed(&child.first(), 2);
+    }
+
+    const INVARIANTS: &str = "ARCHITECTURAL_INVARIANTS.md";
+    const GUIDELINES: &str = "ARCHITECTURAL_GUIDELINES.md";
+    const RULES: [(&str, &str); 2] = [
+        (
+            INVARIANTS,
+            "# Invariants\n\n### I-1: keep() has one caller\n",
+        ),
+        (
+            GUIDELINES,
+            "# Guidelines\n\n### G-1: Say why a login is kept\n- Deviate when: it is a test.\n",
+        ),
+    ];
+
+    /// What a judge that goes by its brief in `stage` says of the one claim, that the
+    /// change breaks line 3 of the rule file `name` and does no other harm.
+    fn by_its_brief(stage: &Path, name: &str) -> String {
+        let read = |name: &str| fs::read_to_string(stage.join(name));
+        let brief = read("brief.md").expect("the judge's brief");
+        let kept = format!("an entry of an `{name}`: `KEEP | requirement`");
+        let is_told = brief.contains(&kept) && brief.contains(&format!("\n- `rules/{name}`\n"));
+        if !is_told || !read(&format!("rules/{name}")).is_ok_and(|text| text.contains("-1: ")) {
+            "B001 | DISCARD | minor | only a rule is broken".to_owned()
+        } else if name == GUIDELINES && read("pr-1.md").expect("the PR").contains("G-1") {
+            format!(
+                "B001 | DISCARD | false | rules/{name}:4 has the exception, and the PR names it"
+            )
+        } else {
+            format!("B001 | KEEP | requirement | {name}:3 is broken by src/auth.rs:1")
+        }
+    }
+
+    /// The first round of a child whose PR has the `text`, in which one finding rests on
+    /// the rule file `name` alone.
+    fn breaks(
+        (kind, rules): (ForgeKind, &[(&str, &str)]),
+        name: &'static str,
+        text: &str,
+    ) -> (Child, String) {
+        let (child, pr) = Child::under(kind, rules).opened(text);
+        let head = child.head();
+        let finding = FINDING.replace("Rules: none", &format!("Rules: {name}:3"));
+        child.says("codex", &format!("heads: {head}\n{finding}"));
+        child.finds_nothing("sonnet", &head);
+        (child.machine.panel).answer_by(move |program, stage| {
+            (program == "claude").then(|| by_its_brief(stage, name))
+        });
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        (child, pr)
+    }
+
+    /// Acceptance 1 of #10626: a change that breaks an invariant and does no other harm
+    /// is kept, repaired and checked.
+    #[test]
+    fn a_broken_invariant_is_repaired() {
+        for kind in KINDS {
+            let (child, pr) = breaks((kind, &RULES), INVARIANTS, TEXT);
+            let first = request(&child.first());
+            let text = fs::read_to_string(&first.evidence).expect("the request");
+            assert!(text.contains("Never call either `not needed`."), "{text}");
+            let asks = child.settled(&first);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            let answer = repaired(ITEM, &head);
+            child.answers(&asks.id, &answer).expect("taken");
+            child.checked(&head, ITEM);
+            agreed(&child.first(), 2);
+        }
+    }
+
+    /// Acceptance 2 and 4 of #10626: so is one that departs from a guideline, unless the
+    /// PR names the exception that holds. Without the files a finding that names one is
+    /// judged as any other.
+    #[test]
+    fn a_departure_from_a_guideline_needs_its_exception() {
+        let excused = format!("{TEXT}\nDeparts from G-1: it is a test.\n");
+        for (rules, text, is_kept) in [
+            (&RULES[..], TEXT, true),
+            (&RULES[..], &excused, false),
+            (&[], TEXT, false),
+        ] {
+            let (child, _) = breaks((ForgeKind::GitHub, rules), GUIDELINES, text);
+            let after = child.first();
+            assert_eq!(has(&after, "request "), is_kept, "{:?}", after.lines);
+            if !is_kept {
+                agreed(&after, 1);
+            }
+        }
     }
 
     /// Acceptance 5: a red CI goes to the owner with the settled findings, one that

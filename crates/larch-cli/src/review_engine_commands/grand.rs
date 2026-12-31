@@ -10,6 +10,7 @@
 //! another session too, goes on where the last one ended.
 
 use super::{
+    discovering::rules_after,
     discussing::{Held as Discussed, Negotiated, Negotiator, Step},
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
@@ -37,6 +38,7 @@ use larch_core::{
         localizing::project_in,
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
+        searching::{is_architecture, staged},
         sorting::{Material, PART_TOKENS},
         subject::{Assignment, Commit, Digest, ItemId, Party, Place, Revision},
     },
@@ -590,7 +592,10 @@ impl Settling<'_> {
         let spec = spec(self.snapshot);
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees(&found.revisions)?;
-        let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
+        let (mut material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
+        let rules = rules_after((self.snapshot, self.trees), &|_| true)?;
+        let rules = rules.into_iter().filter(|(name, _)| is_architecture(name));
+        material.extend(rules.map(|(name, text)| (staged(&name), text)));
         let asked = sorting::Asked {
             dir: self.dir,
             conversation: &conversation,

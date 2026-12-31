@@ -3577,7 +3577,7 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 
 #### Upgrades, and a package without `/implement`
 
-`whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are copies of the packaged plugin without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
+`whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are packages that the release's own generator (`release_plugin_runtime.rs`) makes, without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
 
 #### The inventory of outside writes
 

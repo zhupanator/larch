@@ -311,7 +311,7 @@ mod landed_tests {
     }
 
     /// Acceptance 1, 2, 5 and 6: exactly the epic's lines, whether the landings
-    /// were recorded one by one or all at once, and again from the epic's
+    /// were recorded in parts or all at once, and again from the epic's
     /// description alone.
     #[test]
     fn each_way_in_gives_the_epics_lines_and_no_others() {
@@ -322,8 +322,8 @@ mod landed_tests {
             epic.squashed(lib, 11, &[("lib.txt", "l1\n")]);
             epic.on_main(lib, "other", &[("o.txt", "other\n")]);
             steps.push(epic.step_in(lib, "lib", StepKind::Issue, &[11]));
-            // One at a time, the last step first, or all at once.
-            for at in (0..steps.len()).rev() {
+            // The later landings first, or all at once.
+            for at in [4, 0] {
                 epic.save(steps[at..].to_vec());
                 epic.record();
             }

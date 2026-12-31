@@ -25,7 +25,8 @@ Issue #9202 adds two closed families for `implement-epic lift-carry`:
 `<base>..<head>` ranges of validated revisions) and `MergeTreeRequest` (`git
 merge-tree --write-tree --name-only --no-messages -z` of two validated
 revisions). `lift-carry` runs both in a bare clone it made, with system and
-user configuration off.
+user configuration off. The records of what an epic landed (#9561) run
+`MergeTreeRequest` in the same kind of clone.
 
 Issue #9190 adds the `shared` option to `CloneRequest` for `implement-epic
 checks same`'s replay. It emits only the fixed `--shared --no-checkout`

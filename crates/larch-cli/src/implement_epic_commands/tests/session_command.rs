@@ -301,6 +301,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
             let file = fs::File::options().write(true).open(file).expect("file");
             file.set_modified(at).expect("time");
+            // The command records it at once, which is never before its date.
+            if let Ok(left) = at.duration_since(SystemTime::now()) {
+                std::thread::sleep(left);
+            }
         }
 
         /// Send the owner the wake `name` and acknowledge it.

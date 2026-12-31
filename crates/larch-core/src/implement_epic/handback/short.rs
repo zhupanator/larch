@@ -13,7 +13,8 @@ pub const VERSION: &str = "3";
 const HEAD: &str = "handback";
 /// The last line.
 pub const END: &str = "end: handback";
-/// The key of the request it answers, `<step>.<k>`.
+/// The key of what it answers: an owner's request, `<step>.<k>`, or an operation
+/// of the command, `<step>:<id>`.
 const REQUEST: &str = "request";
 /// What a value that its writer can't tell is written as.
 pub const UNKNOWN: &str = "unknown";
@@ -100,6 +101,21 @@ pub fn body(text: &str) -> Result<(String, String), String> {
         .filter(|name| !name.is_empty())
         .ok_or_else(|| format!("the hand-back names no `{REQUEST}`"))?;
     Ok((request, rest))
+}
+
+/// The short form of the hand-back `long`, which answers `request`.
+///
+/// # Errors
+/// A line of `long` that has no key.
+pub fn of(request: &str, long: &str) -> Result<String, String> {
+    let mut text = format!("{HEAD}: {VERSION}\n{REQUEST}: {request}\n");
+    for (key, value) in key_value_lines(long)? {
+        if GIVEN.contains(&key) || value != default(key) {
+            let _ = writeln!(text, "{key}: {value}");
+        }
+    }
+    let _ = writeln!(text, "{END}");
+    Ok(text)
 }
 
 /// A short hand-back of an owner read into the long form.

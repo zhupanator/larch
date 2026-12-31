@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod short_tests {
-    use super::super::{END, is_short};
+    use super::super::{END, is_short, of};
     use crate::implement_epic::{
         handback::{
             Verdict,
@@ -32,6 +32,10 @@ mod short_tests {
         assert_eq!(want.request, None);
         want.request = Some("a.2".to_owned());
         assert_eq!(short, want);
+        // What larch itself writes: the long form made short, and read again.
+        let made = of("a.2", &long).expect("made");
+        assert_eq!(made.lines().count(), 8, "{made}");
+        assert_eq!(parse_owner_v2(&made, "a").expect("read"), want);
     }
 
     #[test]

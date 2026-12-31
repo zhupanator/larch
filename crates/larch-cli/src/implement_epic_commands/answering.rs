@@ -3,7 +3,7 @@
 //! result, and only one. A late attempt's file settles nothing of its
 //! replacement's work; its spending counts by its transcript all the same.
 
-use super::{Run, session_requests::requests_of, write_atomic};
+use super::{Run, advancing, session_requests::requests_of, write_atomic};
 use larch_core::{
     implement_epic::{
         handback::{recording::digest, short},
@@ -72,6 +72,15 @@ pub(super) fn answers(run: &Run, dir: &Path, text: &str) -> Result<Answers, Stri
         } else {
             Answers::Changed(format!(
                 "request {request} has its result already, and this is another: nothing changed"
+            ))
+        });
+    }
+    if request.contains(':') {
+        return Ok(if advancing::wrote(dir, text)? {
+            Answers::Open
+        } else {
+            Answers::Late(format!(
+                "it answers the operation {request}, and the step's last one didn't write it: nothing changed"
             ))
         });
     }

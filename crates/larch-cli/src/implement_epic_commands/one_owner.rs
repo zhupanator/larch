@@ -14,6 +14,8 @@ use super::{
     ledger::ledger,
     named_step, read_file, read_optional_file,
     recovering::loop_of,
+    red_round,
+    round_inputs::last_read,
     session_requests::{back, count, last_request, requests_of},
     steps::{at_current_heads, unanswered_fix_round},
     watching::mtime,
@@ -95,7 +97,22 @@ fn owed(dir: &Path) -> Result<Vec<(u32, Option<u32>, String)>, String> {
 
 fn read_due(dir: &Path, name: &str) -> Result<Due, String> {
     let path = dir.join(name);
-    serde_json::from_str(&read_file(&path)?).map_err(|error| unread(&path, &error))
+    let due = serde_json::from_str(&read_file(&path)?).map_err(|error| unread(&path, &error))?;
+    Ok(here(dir, due))
+}
+
+/// `due` with its evidence in the step directory `dir`: that of an earlier
+/// session's run was carried with the step.
+pub(super) fn here(dir: &Path, mut due: Due) -> Due {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let steps = format!("/steps/{name}/");
+    for file in &mut due.evidence {
+        let own = file.split_once(&steps).map(|(_, name)| dir.join(name));
+        if let Some(own) = own.filter(|own| own.exists()) {
+            *file = own.display().to_string();
+        }
+    }
+    due
 }
 
 /// Keep that `due` waits for the owner of the step directory `dir`, once.
@@ -125,7 +142,7 @@ pub(super) fn owe(dir: &Path, due: &Due) -> Result<(), String> {
 }
 
 /// Everything that request `number` took of what is due, the free ones taken
-/// now. A red of a head that the step's PRs have left is put aside.
+/// now. One of a head that the step's PRs have left is put aside.
 ///
 /// # Errors
 /// Names a file that can't be read or moved.
@@ -189,11 +206,12 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
 }
 
 /// What the step's records say is due where nothing else does: the round its
-/// owner left, by its findings.
+/// owner left, by its findings. A red or a conflict of a head that the step's
+/// PRs, at `heads`, have left is none.
 ///
 /// # Errors
 /// Names a record that can't be read.
-pub(super) fn left_due(dir: &Path) -> Result<Option<Due>, String> {
+pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, String> {
     let next = read_optional_file(&dir.join("next-phase"))?;
     let next = (!next.is_empty())
         .then(|| NextPhase::parse_file(&next))
@@ -207,15 +225,31 @@ pub(super) fn left_due(dir: &Path) -> Result<Option<Due>, String> {
     };
     let path = dir.join(format!("findings-{round}.md"));
     // Whoever finds a red or a conflict owes it: its findings may quote one.
-    let merged = |text: &str| Record::parse(text).is_some_and(|record| record.target.is_some());
+    let record = Record::parse(&read_optional_file(&path)?);
+    let red = red_round::read(dir, round)?;
+    let merged = record.is_some_and(|own| own.target.is_some());
+    let evidence = path.exists().then(|| path.display().to_string());
+    let mut of: Vec<String> = red.iter().map(|red| red.head.clone()).collect();
+    let names = all_file_names(dir).map_err(|error| unread(dir, &error))?;
+    for name in names.iter().filter(|name| name.starts_with("owed-")) {
+        // Taken or put aside, it still says whose head the round is of.
+        let due = read_due(dir, name)?;
+        of.extend(
+            due.head
+                .filter(|_| due.evidence.first() == evidence.as_ref()),
+        );
+    }
+    let left = |head: &String| !heads.is_empty() && !heads.contains(head);
+    if work == RoundWork::Fix && !of.is_empty() && of.iter().all(left) {
+        return Ok(None);
+    }
     let cause = match work {
         RoundWork::Check => return Ok(None),
         RoundWork::Triage => Cause::Position,
-        RoundWork::Fix if merged(&read_optional_file(&path)?) => Cause::Conflict,
-        RoundWork::Fix if dir.join(format!("red-{round}.json")).exists() => Cause::Red,
+        RoundWork::Fix if merged => Cause::Conflict,
+        RoundWork::Fix if red.is_some() => Cause::Red,
         RoundWork::Fix => Cause::Repair,
     };
-    let evidence = path.exists().then(|| path.display().to_string());
     Ok(Some(Due::new(cause, evidence.into_iter().collect())))
 }
 
@@ -359,19 +393,34 @@ pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<(Step, Vec<St
     let mut known = row.clone();
     if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
         let made = Transfer::parse(&text)?;
+        if made.step != row.name {
+            let why = format!("it is of the step {}", made.step);
+            return Err(unread(&dir.join(TRANSFER_FILE), &why));
+        }
         for (pr, head) in made.prs.iter().zip(&made.heads) {
-            if known.mr.len() == known.head.len() && !known.mr.contains(pr) {
+            if !known.mr.contains(pr) {
                 known.mr.push(pr.clone());
                 known.head.push(head.clone());
             }
         }
+        if known.head.is_empty() {
+            // The state has none of a PR that was pushed since.
+            known.head.clone_from(&made.heads);
+        }
+    }
+    let own = known.mr.clone();
+    if row.mr.is_empty() {
+        let read = last_read(dir, &row.name)?;
+        known
+            .mr
+            .extend(read.into_iter().filter(|pr| !own.contains(pr)));
     }
     let now = at_current_heads(run, &known, dir, Role::Owner, &BTreeMap::new())?;
-    let heads = if known.mr.is_empty() {
-        Vec::new()
-    } else {
-        now.head.clone()
-    };
+    let heads = now.mr.iter().zip(&now.head);
+    let heads = heads
+        .filter(|(pr, _)| own.contains(pr))
+        .map(|(_, head)| head.clone())
+        .collect();
     Ok((now, heads))
 }
 

@@ -59,6 +59,10 @@ impl Driver<'_> {
         words: &[&str],
         view: &mut View,
     ) -> Result<(), String> {
+        if view.barred {
+            view.stop(step, &format!("{name} handed back, recorded later"));
+            return Ok(());
+        }
         if !self.tried.borrow_mut().insert(name.to_owned()) {
             view.hold(step, &format!("{name} handed back, not recorded yet"));
             return Ok(());
@@ -179,7 +183,8 @@ impl Driver<'_> {
     /// Checkpoint what was recorded since the last one, once in a call: why it
     /// failed, if it did.
     pub(super) fn checkpoint(&self, view: &View) -> Option<String> {
-        if !view.unsaved || !self.tried.borrow_mut().insert("checkpoint".to_owned()) {
+        if !view.unsaved || view.barred || !self.tried.borrow_mut().insert("checkpoint".to_owned())
+        {
             return None;
         }
         let done = self.verb(&["checkpoint", "--run", &self.run_dir()]);

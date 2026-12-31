@@ -276,7 +276,7 @@ fn record(round: u32) -> String {
     format!("red-{round}.json")
 }
 
-fn read(dir: &Path, round: u32) -> Result<Option<RedRound>, String> {
+pub(super) fn read(dir: &Path, round: u32) -> Result<Option<RedRound>, String> {
     let name = record(round);
     let text = read_optional(&dir.join(&name))?;
     text.map(|text| RedRound::parse(&name, &text)).transpose()

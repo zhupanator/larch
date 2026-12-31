@@ -219,9 +219,14 @@ fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
     let text = owner.read("findings-1.md");
     assert!(text.contains(&format!("{}: the forge", owner.pr)), "{text}");
 
+    let due = left_due(&owner.dir, std::slice::from_ref(&at)).expect("due");
+    assert!(due.is_some());
+    let due = left_due(&owner.dir, &["f".repeat(40)]).expect("due");
+    assert_eq!(due, None, "a head that was left");
+
     let quoted = "## 1. blocking: wrong\n```\n## 1. blocking: a conflict with main\n```\n";
     owner.write("findings-1.md", quoted);
-    let due = left_due(&owner.dir).expect("due").expect("a round");
+    let due = left_due(&owner.dir, &[]).expect("due").expect("a round");
     assert_eq!(due.cause, Cause::Repair);
 }
 
@@ -239,10 +244,15 @@ fn a_red_reaches_the_one_owner(kind: ForgeKind) {
     let due = take(&owner.dir, 2, std::slice::from_ref(&at)).expect("due");
     let findings = owner.dir.join("findings-1.md").display().to_string();
     let red = Due {
-        head: Some(at),
+        head: Some(at.clone()),
         ..Due::new(Cause::Red, vec![findings])
     };
     assert_eq!(due, [red]);
+    owner.write("next-phase", "round 1 fix\n");
+    let left = left_due(&owner.dir, std::slice::from_ref(&at)).expect("due");
+    assert_eq!(left.map(|due| due.cause), Some(Cause::Red));
+    let left = left_due(&owner.dir, &["f".repeat(40)]).expect("due");
+    assert_eq!(left, None, "a head that was left");
 }
 
 /// #9829: a PR that moved while its conflict was read has no findings of it.

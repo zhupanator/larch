@@ -1474,6 +1474,8 @@ async fn write_tries(
             .map_err(|why| revision::supersede(run, why))?;
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
+        // What this larch doesn't run at all is said first.
+        blocks::read_state(&unfolded, &super::bindings::runs())?;
         revision::check(run, &unfolded)?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =

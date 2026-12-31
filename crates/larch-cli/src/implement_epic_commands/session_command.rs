@@ -171,6 +171,9 @@ struct View {
     red: Vec<String>,
     /// The steps whose next request can't be prepared or given.
     failed: Vec<String>,
+    /// Something is settled before anything else, so nothing is recorded yet:
+    /// what an earlier session left may still be carried in over it.
+    barred: bool,
     /// A result was recorded, or refused: the look is made again.
     taken: bool,
     /// A result was recorded since the last checkpoint.
@@ -468,10 +471,10 @@ impl Driver<'_> {
             fs::rename(dir.join(&name), dir.join(aside))
                 .map_err(|error| format!("{}: {error}", dir.join(&name).display()))?;
         }
-        larch_adapters::remove_file_if_present(&dir.join("deadline"))?;
         self.off_the_list(&request.step)?;
         request.end(self.pace.now(), how, &one_line(why));
-        save(dir, request)
+        save(dir, request)?;
+        larch_adapters::remove_file_if_present(&dir.join("deadline"))
     }
 
     /// Take the step off the running list, its state kept.
@@ -492,6 +495,8 @@ impl Driver<'_> {
 
     fn go_on(&self) -> Verb {
         price_now(self.run, self.settings, self.pace)?;
+        // One that a pass left, cut off, would keep its steps back for good.
+        larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
         let mut notes = Vec::new();
         // The forge may have settled what a step waits for. A record that can't
         // be kept is told of in the pass.
@@ -527,7 +532,7 @@ impl Driver<'_> {
             if view.taken {
                 continue;
             }
-            if let Some(act) = self.choose(&mut view)? {
+            if let Some(act) = self.choose(&mut view, &verdict.held)? {
                 return self.give(&act, &notes);
             }
             let under_way = view.moving || verdict.waits;
@@ -601,6 +606,7 @@ impl Driver<'_> {
         if let Err(why) = self.repairs(&evidence, &mut view) {
             view.acts.push(Act::judge("red-main", &why));
         }
+        view.barred = self.barrier(&view)?.is_some();
         for step in &table.steps {
             let dir = self.dir(&step.name);
             if !dir.is_dir() {
@@ -1126,6 +1132,8 @@ struct Pass {
     /// Nothing starts, and the session doesn't end, before the act in the view
     /// that says so is settled.
     barred: bool,
+    /// The projects that a repair of their default branch keeps back.
+    held: Vec<String>,
 }
 
 impl Driver<'_> {
@@ -1182,12 +1190,8 @@ impl Driver<'_> {
                     .push(Act::judge(words.get(1).unwrap_or(&"-"), line)),
             }
         }
-        pass.began |= self.instead(&waits, view)?;
-        if self.owes_checkpoint(view) {
-            view.acts.retain(|act| !act.kind.begins());
-            view.acts
-                .push(self.checkpoint_act("it counts the steps begun before their agents start"));
-        }
+        pass.began |= self.instead(&held, view)?;
+        pass.held = held;
         pass.waits |= pass.verdict == "wait"
             || pass
                 .verdict
@@ -1197,8 +1201,11 @@ impl Driver<'_> {
     }
 
     /// Prepare others for the slots of the steps whose request can't be prepared.
-    /// Whether it did.
-    fn instead(&self, waits: &dyn Fn(&str) -> bool, view: &mut View) -> Result<bool, String> {
+    /// Whether it did. Nothing starts in a project of `held`, nor before a
+    /// checkpoint that is owed.
+    fn instead(&self, held: &[String], view: &mut View) -> Result<bool, String> {
+        let table = self.run.table()?;
+        let waits = |step: &str| table.get(step).is_some_and(|step| of_any(step, held));
         let (mut began, mut had) = (false, 0);
         while view.failed.len() > had {
             had = view.failed.len();
@@ -1214,6 +1221,11 @@ impl Driver<'_> {
                     began |= self.prepare(step, words[0] == "review", view)?;
                 }
             }
+        }
+        if self.owes_checkpoint(view) {
+            view.acts.retain(|act| !act.kind.begins());
+            view.acts
+                .push(self.checkpoint_act("it counts the steps begun before their agents start"));
         }
         Ok(began)
     }
@@ -1418,9 +1430,24 @@ impl Driver<'_> {
     /// [`Self::prepared`], where what fails stops this step alone.
     fn prepare(&self, step: &str, review: bool, view: &mut View) -> Result<bool, String> {
         self.prepared(step, review, view).or_else(|why| {
-            view.fail(step, &why);
+            self.unprepared(step, &why, view);
             Ok(false)
         })
+    }
+
+    /// Hold `step`, whose next request `why` keeps back, and take back the one
+    /// that was made and never given: its slot is for others meanwhile.
+    fn unprepared(&self, step: &str, why: &str, view: &mut View) {
+        let dir = self.dir(step);
+        let last = requests_of(&dir).unwrap_or_default().pop();
+        let last = last.filter(|last| step != RED && last.is_open() && last.given.is_none());
+        let kept = last.map_or(Ok(()), |mut last| {
+            self.unlaunch(&dir, &mut last, How::Withdrawn, why)
+        });
+        match kept {
+            Ok(()) => view.fail(step, why),
+            Err(also) => view.fail(step, &format!("{why}; {also}")),
+        }
     }
 
     /// Prepare the next agent of `step`, once: its brief, the step's move and
@@ -1730,18 +1757,18 @@ impl Driver<'_> {
 
     /// The first action not given yet, and keep that it is given now. A start
     /// is given until the host has it. `None` when each was given before.
-    fn choose(&self, view: &mut View) -> Result<Option<Act>, String> {
-        view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
-            (Kind::Confirm, _) => 0,
-            (_, "state" | "inbox" | "continuation" | "red-main") => 1,
-            (Kind::Start, name) if name.starts_with(RED) => 1,
-            (Kind::Start | Kind::Wake, _) => 2,
-            (Kind::Stop, _) => 3,
-            (Kind::Record, _) => 4,
-            _ => 5,
-        });
+    fn choose(&self, view: &mut View, held: &[String]) -> Result<Option<Act>, String> {
         let mut told = self.told()?;
         let act = loop {
+            view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
+                (Kind::Confirm, _) => 0,
+                (_, "state" | "inbox" | "continuation" | "red-main") => 1,
+                (Kind::Start, name) if name.starts_with(RED) => 1,
+                (Kind::Start | Kind::Wake, _) => 2,
+                (Kind::Stop, _) => 3,
+                (Kind::Record, _) => 4,
+                _ => 5,
+            });
             let mut acts = view.acts.iter();
             let at = acts.position(|act| act.kind.begins() || !told.contains(&act.key));
             let Some(act) = at.map(|at| view.acts.remove(at)) else {
@@ -1751,8 +1778,11 @@ impl Driver<'_> {
                 && let Err(why) = self.given(&act.name)
             {
                 // The others get their turn.
-                let step = act.name.split('.').next().unwrap_or_default();
-                view.fail(step, &why);
+                let (step, _) = Request::named(&act.name).unwrap_or((&act.name, 0));
+                self.unprepared(step, &why, view);
+                if step != RED {
+                    self.instead(held, view)?;
+                }
                 continue;
             }
             break Some(act);
@@ -1976,7 +2006,8 @@ fn due(
 ) -> Result<Vec<Due>, String> {
     // Without the forge nothing says that a red is history.
     let heads = one_owner::current(run, row, dir).map_or_else(|_| Vec::new(), |(_, heads)| heads);
-    let mut due = unanswered(requests);
+    let here = |due: &Due| one_owner::here(dir, due.clone());
+    let mut due: Vec<Due> = unanswered(requests).iter().map(here).collect();
     if let Some(last) = requests.last() {
         let mut since = one_owner::taken(dir, last.number)?;
         if last
@@ -1988,7 +2019,7 @@ fn due(
             let receipts = super::read_optional_file(&dir.join("recorded.tsv"))?;
             let more =
                 last_record(&receipts).is_some_and(|one| one.verdict == Verdict::More.as_str());
-            since.extend(last.due.iter().cloned());
+            since.extend(last.due.iter().map(here));
             let is_at = |head: &String| heads.is_empty() || heads.contains(head);
             since.retain(|one| more && one.head.as_ref().is_some_and(is_at));
         }
@@ -1996,16 +2027,8 @@ fn due(
     }
     due.retain(|one| still_counts(one, &heads));
     one_owner::join(&mut due, one_owner::take(dir, number, &heads)?);
-    for file in due.iter_mut().flat_map(|due| &mut due.evidence) {
-        // One of an earlier session's run was carried with the step.
-        let steps = format!("/steps/{}/", row.name);
-        let here = file.split_once(&steps).map(|(_, name)| dir.join(name));
-        if let Some(here) = here.filter(|here| here.exists()) {
-            *file = here.display().to_string();
-        }
-    }
     due.extend(one_owner::unblocked(dir, number)?);
-    let left = one_owner::left_due(dir)?;
+    let left = one_owner::left_due(dir, &heads)?;
     let left = left.filter(|left| !due.iter().any(|had| had.evidence == left.evidence));
     due.extend(left);
     Ok(due)

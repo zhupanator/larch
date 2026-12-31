@@ -369,6 +369,14 @@ mod one_owner_tests {
         assert_eq!(requests_of(&dir).expect("requests").remove(2), later);
         let same = fs::read_to_string(dir.join("handback.md")).expect("same");
         assert_eq!(same, read);
+        // Nor with that one's hand-back there, and its account to come.
+        host.hand_back("a", "more", "implement the rest", None);
+        let account = dir.join("account.md");
+        fs::remove_file(&account).expect("gone");
+        let why = verb(&words).expect_err("an older reply");
+        assert!(why.contains("is no answer to it"), "{why}");
+        assert!(!dir.join("refused").exists());
+        assert_eq!(requests_of(&dir).expect("requests").remove(2), later);
     }
 
     /// I-Leaf-1: what is wrong with one step stops that step alone.
@@ -411,6 +419,81 @@ mod one_owner_tests {
         host.record("a");
         assert_eq!(host.next(), "start b.1");
         assert!(!host.run.dir.join("unprepared").exists());
+
+        // What a pass that was cut off left keeps no step back.
+        let host = begun(ForgeKind::GitHub, "wakes");
+        answer(&host, "wakes", "implement the rest");
+        host.run.write("unprepared", "a\n").expect("left");
+        assert_eq!(host.next(), "wake a.2");
+    }
+
+    /// The same where the request was made, and can't be given.
+    #[test]
+    fn a_request_that_cannot_be_given_leaves_its_slot() {
+        let host = Host::new(ForgeKind::GitHub, &[("a.x", ""), ("b", "")]).begun();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        assert_eq!(host.next(), "start a.x.1");
+        assert_eq!(host.started("a.x.1", "id-a", "a.x own"), "wait -");
+        host.hand_back("a.x", "more", "implement the rest", None);
+        host.agent("id-a", "a.x own", Says::Ended);
+        host.record("a.x");
+        let path = host.step_dir("a.x").join("deadline");
+        fs::remove_file(&path).ok();
+        fs::create_dir_all(path.join("x")).expect("bad");
+        assert_eq!(host.next(), "start b.1");
+        assert_eq!(host.how("a.x"), [Some(How::Result), Some(How::Withdrawn)]);
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        // Repaired, it goes on once a slot is free.
+        fs::remove_dir_all(&path).expect("repaired");
+        assert_eq!(host.next(), "wait -");
+        host.hand_back("b", "more", "implement the rest", None);
+        host.agent("id-b", "b own", Says::Ended);
+        host.record("b");
+        assert_eq!(host.next(), "wake a.x.3");
+    }
+
+    /// The findings of a review stay due, though the owner pushed past the
+    /// heads that they name.
+    #[test]
+    fn a_review_stays_due_after_a_push() {
+        let kind = ForgeKind::GitHub;
+        let (old, new) = ("b".repeat(40), "c".repeat(40));
+        let host = begun(kind, "wakes");
+        pushed(&host, kind, &old, &new);
+        let text = format!("heads: {old}\n## 1. blocking: wrong\n");
+        let path = findings(&host, 1, &text);
+        answer(&host, "wakes", "round 1 fix");
+        assert_eq!(host.next(), "wake a.2");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(1);
+        assert_eq!(last.due, [Due::new(Cause::Repair, vec![path])]);
+    }
+
+    /// Acceptance 5: what was owed and not yet taken when its session broke off
+    /// is due once, from the files of the new one.
+    #[test]
+    fn a_carried_repair_is_due_once() {
+        let kind = ForgeKind::GitHub;
+        let mut host = begun(kind, "wakes");
+        let head = "c".repeat(40);
+        pushed(&host, kind, &head, &head);
+        let path = findings(&host, 1, "## 1. blocking: the job ci/test failed\n");
+        answer(&host, "wakes", "implement the rest");
+        let red = Due {
+            evidence: vec![path],
+            ..red_at(&head)
+        };
+        owe(&host.step_dir("a"), &red).expect("owed");
+        host.broken_off_quietly(2);
+        host.read_on();
+        assert_eq!(host.next(), "wake a.2");
+        assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
+        let lines = told(&host);
+        let reds = lines.iter().filter(|line| line.starts_with("due red"));
+        let here = host.step_dir("a").join("findings-1.md");
+        let here = format!("due red at {head} {}", here.display());
+        assert_eq!(reds.collect::<Vec<_>>(), [&here]);
     }
 
     /// The same where a request can't be given, and where what holds a step
@@ -459,33 +542,53 @@ mod one_owner_tests {
         let table = host.run.table().expect("table");
         let row = table.get("a").expect("a");
         let app = names(kind).app;
+        let other = format!("{app}{}8", names(kind).change);
+        let forge = &host.looped.world.forge;
+        forge.add_change(&other, "more", &"d".repeat(40));
         let round = format!(
-            "step: a\nround: 1\nrole: review\nsource: -\npanel: codex,opus\nplan: -\npaths: -\nbefore: -\nseverity: held\npr: {pr}\topen\t{old}\t{old}\t{app}\t2-a\tmain\t{old}\t-\n"
+            "step: a\nround: 1\nrole: review\nsource: -\npanel: codex,opus\nplan: -\npaths: -\nbefore: -\nseverity: held\npr: {pr}\topen\t{old}\t{old}\t{app}\t2-a\tmain\t{old}\t-\npr: {other}\topen\t{old}\t{old}\t{app}\t2-b\tmain\t{old}\t-\n"
         );
         fs::write(dir.join("inputs-1.md"), round).expect("record");
         fs::create_dir_all(dir.join("round-1")).expect("round");
         let (now, heads) = current(&host.run, row, &dir).expect("current");
-        assert_eq!((now.mr, now.head), (vec![pr.clone()], vec![new.clone()]));
+        let both = (vec![pr.clone(), other], vec![new.clone(), "d".repeat(40)]);
+        assert_eq!((now.mr, now.head), both);
         assert_eq!(heads, Vec::<String>::new());
 
         let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
-        let made = Transfer::new(
-            ("run", "a", "a own"),
-            vec![(pr, old.clone(), "main".to_owned())],
-            Vec::new(),
-            "",
-            &headings.concat(),
-        );
-        let text = serde_json::to_string(&made.expect("transfer")).expect("text");
-        fs::write(dir.join(TRANSFER_FILE), text).expect("transfer");
-        let (_, heads) = current(&host.run, row, &dir).expect("current");
-        assert_eq!(heads, [new]);
+        let transferred = |step: &str| {
+            let made = Transfer::new(
+                ("run", step, "a own"),
+                vec![(pr.clone(), old.clone(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings.concat(),
+            );
+            let text = serde_json::to_string(&made.expect("transfer")).expect("text");
+            fs::write(dir.join(TRANSFER_FILE), text).expect("transfer");
+        };
+        transferred("b");
+        let why = current(&host.run, row, &dir).expect_err("another step's");
+        assert!(why.contains("it is of the step b"), "{why}");
+        transferred("a");
+        let (now, heads) = current(&host.run, row, &dir).expect("current");
+        assert_eq!((now.mr, now.head, heads), (both.0, both.1, vec![new]));
+        // The state may have the PR, and no head of it.
+        let mut bare = row.clone();
+        bare.mr = vec![pr.clone()];
+        let (now, _) = current(&host.run, &bare, &dir).expect("current");
+        assert_eq!(now.head, ["c".repeat(40)]);
 
         // Taken while the forge was away, and history once it is back.
         let mut request = requests_of(&dir).expect("requests").remove(0);
         request.due.push(red_at(&old));
+        request.due.push(Due {
+            cause: Cause::Conflict,
+            ..red_at(&old)
+        });
         save(&dir, &request).expect("request");
-        assert!(!has(&told(&host), "due red"));
+        let lines = told(&host);
+        assert!(!has(&lines, "due red") && !has(&lines, "due conflict"));
     }
 
     /// Acceptance 1: what held the step is the evidence that it can go on.

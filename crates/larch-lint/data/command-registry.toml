@@ -1216,6 +1216,24 @@ clean_install_test = "clean-install-checks-show"
 
 [[commands]]
 domain = "checks"
+verb = "vouch"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10465
+migration_issue = 10467
+clean_install_test = "clean-install-checks-vouch"
+
+[[commands]]
+domain = "checks"
+verb = "owed"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10465
+migration_issue = 10467
+clean_install_test = "clean-install-checks-owed"
+
+[[commands]]
+domain = "checks"
 verb = "rust-clippy"
 machine_stdout = false
 owner = "rust"

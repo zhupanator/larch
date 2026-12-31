@@ -152,7 +152,7 @@ pub fn read_at<T: Record>(
 /// The record that `text`, the content of `name`, holds, whichever it is.
 ///
 /// # Errors
-/// As [`read`], but for another one of its kind.
+/// As [`read`], but for which one it is.
 pub fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
     let unreadable = |why: String| Fault::Unreadable {
         name: name.to_owned(),

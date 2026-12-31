@@ -1134,7 +1134,8 @@ reader may treat it as such.
 - `make push-check` closes its linters and its policy scan off in the same way. The
   scan may start a larch that a validation of another clone on the same Mac has built.
   It works on a checkout of the pushed commit in `~/.cache/larch-validate/trees`, a repository
-  without the clone's settings and hooks.
+  without the clone's hooks. Of its settings it has only the addresses of `origin`, without a
+  password or token in them.
   Its Clippy, build and tests run the clone's own code like a `cargo test` of the
   developer, outside of the sandbox and without the variables with logins.
 - To start the test programs itself, the worker has Cargo list them with their
@@ -1526,8 +1527,8 @@ try, by the same read as `/implement-epic`
 and the rulesets of the PR's own base branch require, each check bound to its
 app, and every other check at the head. A required check without a result, and
 any check that failed, was cancelled, still runs or waits for an approval, stops
-the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when every
-check that GitHub shows is green. A skipped or neutral check counts as passed, as
+the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when no
+check goes on, and at the end of its time. A skipped or neutral check counts as passed, as
 it does for GitHub. Where GitHub refuses to show the whole protection or the
 rules, no admin merge is tried: the ordinary one is, which GitHub's own state of
 the PR can refuse. A read that fails otherwise, and an answer that can't be

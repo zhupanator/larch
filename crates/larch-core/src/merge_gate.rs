@@ -3,7 +3,7 @@
 use crate::{
     ci_monitor::run_id_from_url,
     implement_epic::{
-        ci::{Check, CheckState},
+        ci::{Check, CheckState, Conclusion, Producer},
         forge::Gate,
     },
 };
@@ -30,6 +30,67 @@ pub struct OpenGate {
     pub failed_run_id: Option<String>,
 }
 
+/// One check that gave no success.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenCheck {
+    /// Its workflow and its name, as the forge writes them.
+    pub name: String,
+    /// The name with the state.
+    pub told: String,
+    /// The forge's id of the job, unless the check stands for a whole run.
+    pub job: Option<u64>,
+    /// Whether it is a status that another service set, whose address is only a link.
+    pub link: bool,
+    pub url: String,
+    pub state: CheckState,
+}
+
+/// One read of a head: whether it may merge, and every check without a success.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadChecks {
+    pub gate: MergeGate,
+    pub open: Vec<OpenCheck>,
+    /// What of the target's requirements could not be read.
+    pub unread: Option<String>,
+}
+
+/// Judge the head as [`merge_gate`] does, with every check that gave no success, for a
+/// list of them all.
+#[must_use]
+pub fn head_checks(gate: &Gate) -> HeadChecks {
+    let mut head = HeadChecks {
+        gate: merge_gate(gate),
+        open: Vec::new(),
+        unread: None,
+    };
+    if let Gate::Ours {
+        checks, unshown, ..
+    } = gate
+    {
+        let done = CheckState::Done(Conclusion::Skipped);
+        let open = checks.iter().filter(|it| !passed(it) || it.state == done);
+        head.open = open
+            .map(|check| OpenCheck {
+                name: named(check),
+                told: told(check),
+                job: match check.producer {
+                    Producer::Run => None,
+                    _ => check.job.parse().ok(),
+                },
+                link: check.producer != Producer::Run && check.job.parse::<u64>().is_err(),
+                url: check.url.clone(),
+                state: check.state,
+            })
+            .collect();
+        head.unread = unshown.stops(true).cloned();
+    }
+    head
+}
+
+const fn passed(check: &Check) -> bool {
+    matches!(check.state, CheckState::Done(end) if end.passed())
+}
+
 /// Judge what the forge says of the head. A cancelled check is no pass, whether it
 /// is required or not.
 #[must_use]
@@ -44,7 +105,6 @@ pub fn merge_gate(gate: &Gate) -> MergeGate {
             failed_run_id: None,
         });
     };
-    let passed = |check: &Check| matches!(check.state, CheckState::Done(end) if end.passed());
     let mut open: Vec<&Check> = checks.iter().filter(|check| !passed(check)).collect();
     if open.is_empty() && !checks.is_empty() {
         return MergeGate::Passed {
@@ -66,6 +126,13 @@ pub fn merge_gate(gate: &Gate) -> MergeGate {
     })
 }
 
+fn named(check: &Check) -> String {
+    match &*check.workflow {
+        "" => check.name.clone(),
+        workflow => format!("{workflow}/{}", check.name),
+    }
+}
+
 fn told(check: &Check) -> String {
     let state = match check.state {
         CheckState::Pending | CheckState::Running => "has not ended",
@@ -74,14 +141,14 @@ fn told(check: &Check) -> String {
         CheckState::Done(end) => end.as_str(),
     };
     let required = if check.required { "required " } else { "" };
-    format!("{required}check {}: {state}", check.label())
+    format!("{required}check {}: {state}", named(check))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::implement_epic::{
-        ci::{Conclusion, RequiredCheck, missing_check, require},
+        ci::{RequiredCheck, missing_check, require},
         ci_absence::Unshown,
     };
     use Conclusion::{Cancelled, Failure, Neutral, Skipped, Success};
@@ -177,6 +244,27 @@ mod tests {
             why(judged(checks, &["test"], Unshown::default())).0,
             "check CI/lint: cancelled, required check test has no result, check CI/slow: has not ended"
         );
+    }
+
+    #[test]
+    fn the_list_has_every_check_without_a_success() {
+        let checks = vec![
+            check("green", CheckState::Done(Success)),
+            check("not now", CheckState::Done(Skipped)),
+            check("slow", CheckState::Running),
+        ];
+        let head = head_checks(&Gate::Ours {
+            project: None,
+            notes: Vec::new(),
+            checks,
+            url: None,
+            seconds: None,
+            unshown: Unshown::default(),
+        });
+        let names: Vec<_> = head.open.iter().map(|check| &check.name).collect();
+        assert_eq!(names, ["CI/not now", "CI/slow"]);
+        assert_eq!(head.open[1].told, "check CI/slow: has not ended");
+        assert!(matches!(head.gate, MergeGate::Open(_)));
     }
 
     #[test]

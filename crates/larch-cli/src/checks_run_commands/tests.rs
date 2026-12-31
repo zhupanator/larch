@@ -42,6 +42,7 @@ mod private_file_tests {
             timeout_s: 60,
             launch: launch.map(str::to_owned),
             once: false,
+            demanded: None,
             check: words.iter().map(|word| (*word).to_owned()).collect(),
         }
     }

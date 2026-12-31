@@ -7175,6 +7175,24 @@ clean_install_test = "clean-install-implement-epic-landed"
 
 [[commands]]
 domain = "implement-epic"
+verb = "epic-snapshot"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9562
+migration_issue = 9562
+clean_install_test = "clean-install-implement-epic-epic-snapshot"
+
+[[commands]]
+domain = "implement-epic"
+verb = "epic-map"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9562
+migration_issue = 9562
+clean_install_test = "clean-install-implement-epic-epic-map"
+
+[[commands]]
+domain = "implement-epic"
 verb = "clean"
 machine_stdout = false
 owner = "rust"
@@ -8143,7 +8161,7 @@ rust = ["checks owed", "checks run", "checks vouch", "implement-epic checks", "i
 [[callers]]
 path = "skills/implement/SKILL.md"
 kind = "skill"
-rust = ["admission fork-env", "admission gate", "architectural-assessment materialize", "architectural-assessment submit", "bgjob wait", "bootstrap invoke", "checks lint-fix", "checks run-relevant", "ci distill-log", "ci status", "ci wait", "diagrams upsert", "difficulty render-rubric", "difficulty write-record", "dirty-tree scope-check", "execution-issues refresh", "final-report step18b", "final-report write", "implement commit", "implement normalize-coder-scout", "implement preflight", "implement recovery-paths", "implement run-dispatch", "implement scope-disposition", "implement step-16-17", "implement step-17", "implement step-18-gate-logs-flush", "implement step-7a", "implement step-8-oos-checkpoint", "implement-finalize teardown", "merge pr", "oos file", "plan-block read", "plan-receipt refresh", "push branch", "push checkpoint-probe", "push rebase", "red-main enter", "run-log append", "run-log append-entry", "session persist-run-flags", "session read-key", "session restore-finalize-state", "session setup", "session write-env", "ship governance-refresh", "ship normalize-assessment-handoff", "ship pre-driver", "ship pre-fix-rebase", "ship route-exit", "stall-recovery classify", "tracking post-issue", "tracking-issue upsert-summary", "voting write-tally"]
+rust = ["admission fork-env", "admission gate", "architectural-assessment materialize", "architectural-assessment submit", "bgjob wait", "bootstrap invoke", "checks lint-fix", "checks run-relevant", "ci status", "ci wait", "diagrams upsert", "difficulty render-rubric", "difficulty write-record", "dirty-tree scope-check", "execution-issues refresh", "final-report step18b", "final-report write", "implement commit", "implement normalize-coder-scout", "implement preflight", "implement recovery-paths", "implement run-dispatch", "implement scope-disposition", "implement step-16-17", "implement step-17", "implement step-18-gate-logs-flush", "implement step-7a", "implement step-8-oos-checkpoint", "implement-finalize teardown", "merge pr", "oos file", "plan-block read", "plan-receipt refresh", "push branch", "push checkpoint-probe", "push rebase", "red-main enter", "run-log append", "run-log append-entry", "session persist-run-flags", "session read-key", "session restore-finalize-state", "session setup", "session write-env", "ship governance-refresh", "ship normalize-assessment-handoff", "ship pre-driver", "ship pre-fix-rebase", "ship route-exit", "stall-recovery classify", "tracking post-issue", "tracking-issue upsert-summary", "voting write-tally"]
 
 [[callers]]
 path = "skills/implement/prompts/codex-implementer.md"

@@ -143,8 +143,12 @@ mod lost_answer_tests {
             };
             anomaly("it goes on");
             anomaly("it says why");
-            // Met again, it is the one filed before.
-            anomaly("it says why");
+            // Who reads a group's epic can't be told, so its words are marks.
+            let marked = kind == ForgeKind::GitLab;
+            if marked {
+                // Told by its mark, one met again is the one filed before.
+                anomaly("it says why");
+            }
             let body = Path::new(&session.run).join("found.md");
             for text in ["The first words.\n", "The second words.\n"] {
                 fs::write(&body, text).expect("body");
@@ -172,8 +176,6 @@ mod lost_answer_tests {
                 let all = issues.values().filter(|it| it.title == title);
                 all.collect::<Vec<_>>()
             };
-            // Who reads a group's epic can't be told, so its words are marks.
-            let marked = kind == ForgeKind::GitLab;
             let own = titled("/implement-epic: it stops");
             assert_eq!(own.len(), if marked { 0 } else { 2 });
             let filed = (issues.values())

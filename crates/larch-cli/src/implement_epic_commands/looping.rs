@@ -17,7 +17,7 @@ use super::{
     check_loop_pin, read_file,
     reviewers::{EpicPanel, StartPanel, read_pins},
     version::{Identity, Release, stale_check},
-    watching::{driver_transcript, price_table},
+    watching::{driver_transcript, prices_of},
     write_atomic,
 };
 use larch_adapters::runtime::{LarchRuntime, ShutdownOwner};
@@ -38,6 +38,7 @@ use larch_core::implement_epic::{
     table::{WaitingKind, parse_waiting_for},
     version,
 };
+use larch_core::review_engine::panel::Panel;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -466,10 +467,7 @@ fn start_two(
     let template = read_template(&session_template(site.root, two.protocol)?, site.root)?;
     let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
-    let prices = price_table(&settings)?;
-    let probes = panel.probe()?;
-    let admitted = ledger::admit(&probes, two.new_loop)?;
-    ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
+    let admitted = admit_panel(two, &settings, panel)?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
     let locks = epic_locks(site.epic, lookup)?;
@@ -533,6 +531,31 @@ fn start_two(
         taken.put_back(pace)?;
     }
     result
+}
+
+/// Probe the panel of the loop's protocol: the `panel` lines of the reviewers
+/// that are down, and the brief's `{{panel}}` value.
+///
+/// # Errors
+/// Refuses a panel no review could come from, at a new loop, and one whose
+/// calls can't be priced.
+fn admit_panel(
+    two: &Two,
+    settings: &Settings,
+    panel: &dyn StartPanel,
+) -> Result<(Vec<String>, String), String> {
+    let prices = prices_of(two.protocol, settings)?;
+    if protocol::names_reviewers(two.protocol) {
+        let reviewers = Panel::shipped()?;
+        let probes = panel.probe_setups(&reviewers.setups())?;
+        let down = reviewers.admit(&probes, two.new_loop)?;
+        reviewers.check_priced(&probes, &prices)?;
+        return Ok(ledger::panel_down(&down));
+    }
+    let probes = panel.probe()?;
+    let admitted = ledger::admit(&probes, two.new_loop)?;
+    ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
+    Ok(admitted)
 }
 
 /// Refuse a `done` of a protocol-2 loop with no `sessions.tsv` whose run is

@@ -16,8 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use larch_adapters::runtime::{
-    Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignal, ShutdownSignals,
+use larch_adapters::{
+    process_utility_request,
+    runtime::{Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignal, ShutdownSignals},
 };
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, HostUtilityProgram, ProcessError,
@@ -248,13 +249,14 @@ pub fn run_host_utility(
     arguments: impl IntoIterator<Item = OsString>,
     timeout: Duration,
 ) -> Result<ProcessOutput, String> {
-    let request = bounded_request(
-        ExternalProgram::HostUtility(program),
+    let request = process_utility_request(
+        program,
         arguments,
         timeout,
         HOST_UTILITY_SHUTDOWN_GRACE,
-        HOST_UTILITY_OUTPUT_LIMIT,
-    )?;
+        NonZeroUsize::new(HOST_UTILITY_OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN),
+    )
+    .map_err(|error| error.to_string())?;
     run_bounded(request)
 }
 

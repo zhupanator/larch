@@ -114,6 +114,8 @@ Under `/implement`, the terminal remote archive and unpacked local cache for `la
 
 A step's reviewers are command-line calls, not agents. The step's owner runs the first review, or, once the owner [transferred its push](implement-epic.md#a-step-that-goes-on-without-its-owner), the session's `advance` job does, in the same round, with the same briefs and gates. `larch implement-epic review-first` runs the first review: it records the panel (Codex, Sonnet and each reviewer the operator added), reserves the round, writes one brief for each reviewer, runs the panel in one job and, called again, gives each reviewer's outcome. A review that leaves no finding it takes on to its agreement: it writes and posts the empty triage and compiled list, reads the PRs and their CI again and asks the landing's own gate. A finding left is the owner's to judge, and no record is made over it. [The epic contract](implement-epic.md) describes its evidence and recovery.
 
+Protocol 3, which is inactive, names its reviewers by role, not by CLI: `child-generic`, `epic-data` and so on. Each has fixed rights: to propose, to negotiate, to check, or, for a judge, to sort. What each runs on is a row of its own. [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) lists them, their substitutes and how they are probed.
+
 ## Migration from legacy agent slugs
 
 The previous two archetypes `general-reviewer` and `deep-analysis-reviewer` have been replaced by the single unified `code-reviewer`. Consumers that invoked those older agent slugs directly (via `--agents` or subagent_type references in downstream docs/scripts) must switch to `larch:code-reviewer`.

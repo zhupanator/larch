@@ -540,14 +540,12 @@ fn uncommitted_setup_owner_liveness(
     match observer.probe(pid) {
         SessionSetupOwnerProbe::Missing => OwnerLiveness::Stale,
         SessionSetupOwnerProbe::Unverifiable => OwnerLiveness::Unverifiable,
-        SessionSetupOwnerProbe::Live {
-            start_time,
-            birth_identity,
-        } => match owner {
+        SessionSetupOwnerProbe::Live { birth_identity, .. } => match owner {
             UncommittedSetupOwner::Legacy { .. } => OwnerLiveness::Live,
             UncommittedSetupOwner::Identified(owner) => {
-                let start_time = normalize_command_signature(&start_time);
-                if start_time == owner.start_time() && birth_identity == *owner.birth_identity() {
+                // The start that `ps` prints depends on the time zone, so it
+                // tells nothing beside the kernel's birth identity.
+                if birth_identity == *owner.birth_identity() {
                     OwnerLiveness::Live
                 } else {
                     // A live PID with a mismatched kernel birth identity is a
@@ -1487,8 +1485,9 @@ mod tests {
             answers: BTreeMap::from([
                 (
                     41,
+                    // Its marker was written in another time zone (#9944).
                     SessionSetupOwnerProbe::Live {
-                        start_time: "Mon Jan  1 00:00:00 2024".to_owned(),
+                        start_time: "Mon Jan  1 03:00:00 2024".to_owned(),
                         birth_identity: birth_identity(41),
                     },
                 ),

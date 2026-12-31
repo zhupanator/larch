@@ -18,6 +18,7 @@ mod kept_installation_tests {
         migrating,
         moving::{self, Ran},
         origins::typed_here,
+        record_session::protocol_of,
         rule::write_rule,
         version::{Release, set_test_release},
     };
@@ -2246,6 +2247,7 @@ mod kept_installation_tests {
             fs::write(&other, "damaged").expect("damaged");
             assert_eq!(of(Some(&run), &key), Ok(Ran::Copy(None)), "by its run");
             assert_eq!(of(None, &key), Ok(Ran::Copy(None)), "by its binding");
+            assert_eq!(protocol_of(kept.epic, &key, None), Ok(2), "by its binding");
             // Of a session that names no loop, either host's may be the one.
             says(of(None, "20200101T000000Z-abcd"), damaged);
             fs::rename(&other, &own).expect("its own");

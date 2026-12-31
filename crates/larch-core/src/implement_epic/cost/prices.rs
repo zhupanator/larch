@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 /// The prices file the skill ships.
 pub const SHIPPED: &str = include_str!("../../../../../skills/implement-epic/prices.tsv");
 
+/// The prices protocol 3 ships: one row for each model it may use and mode.
+pub const PANEL: &str = include_str!("../../../../../skills/implement-epic/panel-prices.tsv");
+
 /// The header every prices file starts with, after its comments.
 pub const HEADER: &str =
     "model\tmode\tinput\toutput\tcache_read\tcache_write_5m\tcache_write_1h\tover\tfactor";
@@ -100,6 +103,8 @@ impl Rate {
 /// A parsed prices file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PriceTable {
+    /// The file a missing row belongs in.
+    file: &'static str,
     read: String,
     rows: BTreeMap<(String, Billing), Rate>,
 }
@@ -122,6 +127,17 @@ impl PriceTable {
     /// Names the shipped file's faults (a test proves it has none).
     pub fn shipped() -> Result<Self, String> {
         Self::parse(SHIPPED)
+    }
+
+    /// The table protocol 3 ships.
+    ///
+    /// # Errors
+    /// Names the shipped file's faults (a test proves it has none).
+    pub fn shipped_panel() -> Result<Self, String> {
+        Self::parse(PANEL).map(|table| Self {
+            file: "panel-prices.tsv",
+            ..table
+        })
     }
 
     /// Parse a prices file. Every fault is named with its line number, and a
@@ -157,7 +173,11 @@ impl PriceTable {
             );
         }
         match (faults.is_empty(), read) {
-            (true, Some(read)) => Ok(Self { read, rows }),
+            (true, Some(read)) => Ok(Self {
+                file: "prices.tsv",
+                read,
+                rows,
+            }),
             _ => Err(faults.join("; ")),
         }
     }
@@ -171,7 +191,7 @@ impl PriceTable {
     /// The row for a model (its `[...]` suffix dropped) and billing mode.
     ///
     /// # Errors
-    /// `model <model> (<mode>): add its row to prices.tsv` when there is none.
+    /// `model <model> (<mode>): add its row to <file>` when there is none.
     pub fn lookup(&self, model: &str, billing: Billing) -> Result<Rate, String> {
         let model = row_model(model);
         self.rows
@@ -179,8 +199,9 @@ impl PriceTable {
             .copied()
             .ok_or_else(|| {
                 format!(
-                    "model {model} ({}): add its row to prices.tsv",
-                    billing.as_str()
+                    "model {model} ({}): add its row to {}",
+                    billing.as_str(),
+                    self.file
                 )
             })
     }

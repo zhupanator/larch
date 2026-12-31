@@ -272,6 +272,12 @@ arguments)`, which reads no settings but the repository's. Write what names the 
 such as an environment file, after `prepared` returned, and install a program there
 with `write_program`.
 
+A test that runs `larch cleanup run` sets `LARCH_TEST_TMP_ROOT` (`CLEANUP_TMP_ROOT`)
+to a directory of its fixture and calls `assert_cleanup_stays_in` before each run. The
+cleanup otherwise also sweeps the real `/tmp`, unless it is a symlink, and the fixture's `HOME` hides the pointers
+that protect a developer's live sessions. Every build of larch honors the variable, a
+release too.
+
 `RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
 each deleted file costs as much as a new one, up to a millisecond, so dropping it
 deletes nothing. `run-test.sh --clean` and the first process of the next run remove

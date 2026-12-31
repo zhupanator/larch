@@ -46,7 +46,7 @@ pub async fn land_check(
     heads: &[String],
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    let row = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
+    let row = super::named_step(&table, name)?;
     check_given(table.protocol, row.state, &row.mr, prs, heads)?;
     round_inputs::hold_own(forge, run, row, prs).await?;
     if let Some(why) = reviewing::replaced(row, prs, heads) {

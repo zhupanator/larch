@@ -7,6 +7,7 @@
 //! something is refused, by the row and the field and never by their text.
 
 use super::{BODY_BLOCKS, check_pairs, read_block};
+use crate::implement_epic::shared_notes::is_shared_line;
 use crate::redact_issue_description_outbound;
 
 /// The state block's columns people write prose in: only these may change.
@@ -84,6 +85,15 @@ fn state_faults(state: &str, mut public: impl FnMut(&str) -> Option<String>) -> 
             }
             continue;
         };
+        if columns.is_empty() && *name == "state.tsv" && is_shared_line(line) {
+            // A shared note's digest names its text, so none of it may change.
+            if kept.as_deref() != Some(line) {
+                return Some(format!(
+                    "redaction would change a shared note of {name}: store it again in public words, then run it again: {LEFT}"
+                ));
+            }
+            continue;
+        }
         if columns.is_empty() {
             columns = line.split('\t').collect();
             continue;
@@ -196,6 +206,21 @@ mod tests {
             assert!(why.contains(named), "{why}");
             assert!(!why.contains("ghp_") && !why.contains("BEGIN"), "{why}");
         }
+    }
+
+    #[test]
+    fn a_shared_note_is_not_changed_and_not_told() {
+        let with = |text: &str| {
+            let line = format!("shared\trules\t0123456789abcdef\t{text}\n");
+            body("s1", "o/r#2", "|rules|").replace("step\tissue", &(line + "step\tissue"))
+        };
+        assert_eq!(public_body(&with("Read.")), Ok(with("Read.")));
+        let why = public_body(&with(&token())).expect_err("refused");
+        assert!(why.contains("a shared note of state.tsv"), "{why}");
+        assert!(!why.contains("ghp_"), "{why}");
+        // The header is still found after it.
+        let why = public_body(&with("Read.").replace("o/r#2", &token())).expect_err("refused");
+        assert!(why.contains("`issue` of row 2 (`s1`)"), "{why}");
     }
 
     #[test]

@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod panel_brief_tests {
     use super::super::{World, lines, names, without_digest, writes_golden_briefs};
-    use crate::implement_epic_commands::{BriefArgs, steps};
+    use crate::implement_epic_commands::{BriefArgs, SharedNoteArgs, shared_note, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
         brief::{self, REFORMAT_FIX, REFORMAT_PANEL},
@@ -203,7 +203,7 @@ mod panel_brief_tests {
                 work: None,
                 role: call.role.to_owned(),
                 template: references(call.template),
-                why: None,
+                why: (call.role == "owner").then(|| "other".to_owned()),
                 number: call.number,
                 context_file: context,
                 findings_file: None,
@@ -305,6 +305,68 @@ mod panel_brief_tests {
     #[test]
     fn each_brief_fills_whole_as_its_golden_file_on_gitlab() {
         golden(ForgeKind::GitLab);
+    }
+
+    /// The briefs of a reviewer, a voter, a checker, a fixer and the owner of
+    /// `s1` in a run of 30 steps with notes in #9913's pattern: each whole in
+    /// its row, or with what they repeat moved into shared notes.
+    fn briefs_of_thirty(kind: ForgeKind, own: &str, shared: bool) -> Vec<String> {
+        let all = "Read both rule files in full. ".repeat(20);
+        let most = "The operator says so. ".repeat(12);
+        let world = fell_back(kind, &format!("{own} ; {all}{most}Item 1"));
+        let mut table = world.run.table().expect("table");
+        for index in 2..=30 {
+            let mut step = Step::new(&format!("s{index}"), StepKind::Issue, None);
+            step.issue = Some(format!("{}#{}", names(kind).app, 100 + index));
+            step.note = if index <= 18 {
+                format!("{all}{most}Item {index}")
+            } else {
+                all.trim_end().to_owned()
+            };
+            table.steps.push(step);
+        }
+        world.run.save_table(&table).expect("table");
+        if shared {
+            shared_note::shared_note(&SharedNoteArgs {
+                run: world.run.dir.clone(),
+                gather: true,
+                ..SharedNoteArgs::default()
+            })
+            .expect("gathered");
+        }
+        let kept = fs::read_to_string(world.run.dir.join("state.tsv")).expect("state");
+        let copies = if shared { 1 } else { 30 };
+        assert_eq!(kept.matches(all.trim_end()).count(), copies, "{kept}");
+        let mut owner = Call::new("owner", "owner.md", None);
+        owner.number = None;
+        [
+            Call::new("review", "v2/review.md", Some("codex")),
+            Call::new("discuss", "v2/discuss.md", Some("cursor")),
+            Call::new("check", "v2/check.md", Some("opus")),
+            Call::new("fixer", "v2/fix.md", None),
+            owner,
+        ]
+        .iter()
+        .map(|call| {
+            let text = brief(&world, call).expect(call.role).1;
+            for part in ["Item 1", most.trim_end(), all.trim_end()] {
+                assert!(text.contains(part), "{}: {text}", call.role);
+            }
+            text
+        })
+        .collect()
+    }
+
+    /// #10051, acceptance 1: each role's brief is the same to the byte from
+    /// whole notes and from shared ones.
+    #[test]
+    fn briefs_are_the_same_from_shared_notes() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for own in ["commits kept", "reformat paths: src/a.rs"] {
+                let whole = briefs_of_thirty(kind, own, false);
+                assert_eq!(briefs_of_thirty(kind, own, true), whole, "{kind:?} {own}");
+            }
+        }
     }
 
     // Acceptance 1, 2 and 5: the note line, the PR lines and the paths rule.

@@ -553,7 +553,7 @@ impl Records {
         };
         if let Some(state) = state {
             files.extend([
-                ("state.tsv".to_owned(), state.table.render_for(2)),
+                ("state.tsv".to_owned(), state.table.render_whole()),
                 ("waiting.tsv".to_owned(), render_waiting(&state.waiting)),
                 ("found.tsv".to_owned(), render_found_for(&state.found, 2)),
                 ("moved.tsv".to_owned(), render_moved(&state.moved)),

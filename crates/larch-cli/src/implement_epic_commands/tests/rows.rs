@@ -327,6 +327,8 @@ mod rows_tests {
         let table = StateTable {
             steps: vec![Step::new("7", StepKind::Issue, Some("o/r#7"))],
             protocol: 2,
+
+            ..StateTable::default()
         };
         fs::write(dir.path().join("state.tsv"), table.render()).expect("table");
         dir

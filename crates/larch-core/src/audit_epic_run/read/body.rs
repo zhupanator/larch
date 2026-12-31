@@ -85,6 +85,9 @@ async fn read_content(
         .unwrap_or(content);
     if name == "state" {
         let (state, bad) = parse_state(&text).map_err(UnfoldError::Broken)?;
+        for why in state.table.held_notes() {
+            read.faults.push(Fault::new("-", name, why, false));
+        }
         read.state = State::Read(Box::new(state));
         read.faults.extend(bad_lines_fault("-", name, &bad));
     }

@@ -2535,10 +2535,7 @@ pub async fn land_given(
     given: Given,
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    let row = table
-        .get(name)
-        .ok_or_else(|| format!("no step `{name}`"))?
-        .clone();
+    let row = super::named_step(&table, name)?.clone();
     let mut step = row.clone();
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {

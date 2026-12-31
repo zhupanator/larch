@@ -662,7 +662,11 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
+    let unstartable = super::session_requests::unstartable(run, &table)?;
+    let repaired = super::session_requests::repaired(run, &table);
     let mut lines = scheduler::next(scheduler::Inputs {
+        unstartable: &unstartable,
+        repaired: &repaired,
         recovering: &recovering,
         unfinished: &unfinished,
         table: &table,

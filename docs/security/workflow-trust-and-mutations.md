@@ -850,7 +850,13 @@ recorded from too. A descendant that only a later table shows is
 known, and the next look records it while a parent or a recorded process still
 ties it to the job. A descendant that left the session and whose parent exited before
 a look read the two of them is not found, and neither is a process that Linux hides from the user,
-with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
+with `/proc` mounted `hidepid`. The supervisor's group never gets a signal. A recorded
+process that joins it is reported as unverified while the kernel tells its birth. One that
+joined it before a look recorded it isn't found. Neither is a process that no look
+could record or saw as anything but its group's leader, and that between two looks joins
+another group, makes a session and loses its parent. An ended job can count as unverified
+while a stranger's process is in a session whose number one of the job's processes had, if
+the one that made this session is gone (#10064).
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
@@ -1585,7 +1591,13 @@ MR's project naming each setting still lifted and the call that restores it,
 so the project's maintainers learn of it even when the operator isn't
 watching. It does so before any log or file write that could fail, and reports
 such a failure beside the incident, never in its place. The issue names no
-operator words and no other project.
+operator words and no other project. The landing and the recovery of an
+earlier lift find, comment on, create and read it by the project's recorded
+number (#10378), outside the GitLab issue owner, which goes by paths: another
+project that has the path by then gets nothing. The text is redacted and its
+quick actions are escaped, the client's write lock is held, and a new issue
+counts as filed only when it reads back as it was sent. A failed lookup of
+the open issues files a new one.
 
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and

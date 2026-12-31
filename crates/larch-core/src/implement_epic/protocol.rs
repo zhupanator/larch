@@ -138,6 +138,13 @@ pub const fn names_reviewers(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether the `session` command reconciles, dispatches and waits, and gives
+/// the session agent one action at a time.
+#[must_use]
+pub const fn drives_session(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2

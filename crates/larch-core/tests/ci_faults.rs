@@ -858,9 +858,12 @@ fn a_python_traceback_names_no_lint() {
     assert_eq!(faults(&found), [[""; 4]; 0]);
     assert_eq!(why(&found), "no known form of a fault");
     // Beside a fault that is read, it says that there is more.
-    let found = github("error[E0425]: no x\n --> a.rs:1:2\n\ntests/test_a.py:9: Failed: no");
-    assert_eq!(faults(&found).len(), 1);
-    assert!(why(&found).starts_with("beside the faults these lines look like an error too"));
+    for words in ["in test_Warning", "Failed: expected UserWarning", "RuntimeWarning"] {
+        let known = "error[E0425]: no x\n --> a.rs:1:2\n\n";
+        let found = github(&format!("{known}tests/test_a.py:9: {words}"));
+        assert_eq!(faults(&found).len(), 1);
+        assert!(why(&found).starts_with("beside the faults these lines look like an error too"));
+    }
     // The rows of a linter and of a type checker stay faults.
     let found = github(concat!(
         "core/frame.py:3:1: F401 'os' imported but unused\n",

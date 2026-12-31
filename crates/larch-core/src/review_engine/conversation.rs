@@ -750,7 +750,7 @@ impl Conversation {
             !matches!(it.call.duty, Duty::Sort | Duty::Join)
                 && it.why != SPENT
                 && (it.outage.as_ref()).is_none_or(|outage| outage.renewed.is_none())
-                && !self.is_answered(&it.call)
+                && self.answered_by(&it.call).is_none()
         };
         self.missed.iter().filter(waits).collect()
     }
@@ -802,25 +802,6 @@ impl Conversation {
         attempts(id).min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
     }
 
-    /// What all its launches used, and how many of them have used more, or an
-    /// unknown amount.
-    #[must_use]
-    pub fn used(&self) -> (PanelUsage, usize) {
-        let mut used = PanelUsage::default();
-        let mut open = 0;
-        for one in self.calls.iter().flat_map(|call| &call.executions) {
-            match one.charge {
-                Charge::Known(usage) => used.add(usage),
-                Charge::AtLeast(usage) => {
-                    used.add(usage);
-                    open += 1;
-                }
-                Charge::Unknown => open += 1,
-            }
-        }
-        (used, open)
-    }
-
     /// Why the answer of the attempt before `id` could not be read, if that is
     /// what ended it.
     #[must_use]
@@ -848,12 +829,6 @@ impl Conversation {
         }
         all.retain(|call| same_work(call, id));
         all
-    }
-
-    /// Whether the role has an answer to the work of `id`, by whomever.
-    #[must_use]
-    pub fn is_answered(&self, id: &CallId) -> bool {
-        self.answered_by(id).is_some()
     }
 
     /// The call that answered the work of `id`, by whomever.

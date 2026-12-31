@@ -15,7 +15,7 @@ use super::{
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
-        epic_snapshot::{Carried, Change, Handed, Pinned, Snapshot},
+        epic_snapshot::{Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched},
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
@@ -278,12 +278,16 @@ impl Brief {
         }
         let whole = it.part.kind == Kind::Whole;
         let about = it.paths(given.map);
-        let own = |change: &&Change| {
-            let mut paths = change.paths.iter();
+        let own = |paths: &[Touched]| {
+            let mut paths = paths.iter();
             whole || paths.any(|one| about.contains(&one.path))
         };
-        for change in given.snapshot.gathered.changes.iter().filter(own) {
-            let name = change.patch();
+        let changes = given.snapshot.gathered.changes.iter();
+        let changes = changes.filter(|it| own(&it.paths)).map(Change::patch);
+        // What others changed there since, as context.
+        let since = given.snapshot.later.iter();
+        let since = since.filter(|it| own(&it.paths)).map(LaterEdit::patch);
+        for name in changes.chain(since) {
             // One whose commits nobody knows has no patch.
             if let Some(patch) = text(&given.changes.join(&name))? {
                 files.push((format!("epic/changes/{name}"), patch));

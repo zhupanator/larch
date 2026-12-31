@@ -321,8 +321,11 @@ mod told_tests {
                 "{settled}"
             );
         }
-        let locals = locals_of(&all, &both);
-        let names: Vec<String> = locals.iter().map(|(name, _)| name.to_string()).collect();
+        let names: Vec<String> = (all.iter())
+            .flat_map(|of| of.findings.iter().map(move |it| (of, it)))
+            .filter(|(_, it)| it.defect == both)
+            .map(|(of, it)| of.reference(it.number).to_string())
+            .collect();
         assert_eq!(names, ["acme/app C1-R1-F2", "acme/app-web C1-R1-F2"]);
         let new = new_defects(&round.settlement).expect("count");
         assert_eq!(

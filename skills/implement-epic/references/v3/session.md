@@ -118,8 +118,8 @@ Quote, never paraphrase. When larch asks for public wording, ask the operator fo
 
 Only after `state none`. Write `state.tsv` for the epic's plan, and `<run>/blockers.tsv`, a tab-separated row for each blocker: step, blocker, source, what the step needs from it.
 
-- **A step** is one repository's work. Kinds are `issue`, `skill`, `person`, `chore` and `reformat`. A step that needs a formatter's run and other work is two. Closed children are `done`.
-- **`blocked_by`** is what a step can't be written or tested without. A mere order is `merge_after`, which holds no start. The source is `stated` (by an issue or the plan), `ordered` (by the operator) or `inferred` (by you). Look at each inferred one of the longest chain again: keep it only when you are sure of the need, or in doubt.
+- **A step** is one repository's work. Kinds are `issue`, `skill`, `person`, `chore` and `reformat`. A step that needs a formatter's run and other work is two. Closed children are `done`. The plan's size goes into the note: `size: 400 changed lines`.
+- **`blocked_by`** is what a step can't be written or tested without. A mere order is `merge_after`, which holds no start. The source is `stated` (by an issue or the plan), `ordered` (by the operator) or `inferred` (by you). Keep an inferred one of the longest chain only when sure of the need, or in doubt.
 - A part in another repository is a step of its own: `split --handle <handle> --step <step> --project <project> --title <title> --body-file <file>`.
 - `draft --handle <handle> --file <draft> --blockers <run>/blockers.tsv`, until it passes.
 
@@ -136,8 +136,8 @@ It runs under a step's limits by the question's reference: `brief --handle <hand
 
 The `session` command runs the review. It starts the review's one driver with the arguments that it prints, wakes it for each question, and runs the job that calls the reviewers. Its actions are those of a step: do the call, and answer with `--started` or `--failed`. The name `@cycle-<n>` stands where a step's would. You take no part in the review, and relay nothing between the driver and the reviewers.
 
-- **`judge @cycle-<n>:grand-review-<k>`**, or another of its jobs in its place, says why the review is held. It is never an outage of the reviewers: the job waits for those itself. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
-- **`missing <name>` lines** below a held `epic-snapshot` name what can't be read. Have the operator give access to it, then the `then` line. An issue that no longer exists, or that has nothing to do with the epic, is left out by the printed `command`, with the reason. The snapshot is whole after that.
+- **`judge @cycle-<n>:grand-review-<k>`**, or another of its jobs in its place, says why the review is held, never for an outage: the job waits for those itself. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **`missing <name>` lines** below a held `epic-snapshot` name what can't be read. Have the operator give access to it, then the `then` line. An issue that no longer exists, or that has nothing to do with the epic, is left out by the printed `command`, with the reason.
 - **A `--lost` line** names a launch whose end nobody knows. Run it only once you know that the launch doesn't run any more. It counts as a failed attempt then.
 - **The next round, cycle and phase** come by themselves, and so do the checks and the resolution. Start none of them by hand.
 

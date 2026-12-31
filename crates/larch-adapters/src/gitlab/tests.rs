@@ -3810,6 +3810,71 @@ mod gitlab_tests {
         harness.finish();
     }
 
+    /// The run of a head that was pushed over is read where it ran, a fork here, and by the
+    /// rules of the gate: a pipeline that failed without a failed job is red.
+    #[test]
+    fn an_earlier_head_is_judged_by_its_own_pipeline() {
+        use larch_core::implement_epic::forge::{Gate, RunForge};
+        const OLD: &str = "0123456789abcdef0123456789abcdef01234567";
+        const FORK: &str = "/api/v4/projects/fork%2Fproject";
+        let request = format!("{P}/merge_requests/7");
+        let fork = r#"{"id":43,"path_with_namespace":"fork/project","merge_method":"merge"}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &request, 200, &merge_request_at("moved", "null")),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7/pipelines?per_page=100"),
+                    200,
+                    &format!(
+                        r#"[{{"id":52,"sha":"moved","ref":"feature","status":"running","project_id":43}},{{"id":51,"sha":"{OLD}","ref":"feature","status":"failed","project_id":43}}]"#
+                    ),
+                ),
+                Exchange::new("GET", "/api/v4/projects/43", 200, fork),
+                Exchange::new("GET", "/api/v4/projects/43", 200, fork),
+                Exchange::new(
+                    "GET",
+                    &format!("{FORK}/pipelines/51/jobs?per_page=100"),
+                    200,
+                    "[]",
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{FORK}/pipelines/51/bridges?per_page=100"),
+                    200,
+                    "[]",
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{FORK}/pipelines/51"),
+                    200,
+                    r#"{"id":51,"sha":"old","ref":"feature","status":"failed","project_id":43}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let gate = harness.run(forge.earlier_ci("group/sub/project!7", OLD));
+        let Gate::Ours {
+            checks, project, ..
+        } = gate.expect("a gate")
+        else {
+            panic!("the older pipeline is the head's");
+        };
+        assert_eq!(project.as_deref(), Some("fork/project"));
+        assert!(
+            checks
+                .iter()
+                .any(larch_core::implement_epic::ci::Check::failed),
+            "{checks:?}"
+        );
+        harness.finish();
+    }
+
     #[test]
     fn a_branch_read_that_leaves_out_a_fact_fails() {
         use larch_core::implement_epic::forge::RunForge;

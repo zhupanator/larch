@@ -28,6 +28,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     };
     use crate::review_engine_commands::{
         child_rounds::Child as ChildReview,
+        child_rounds_tests::review_engine_child_rounds_tests::what_is_left,
         confirming,
         keeping::{REVIEWS, untaken},
     };
@@ -463,7 +464,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let last = place(&self.host.run, "s1", u8::try_from(rounds).expect("few"));
             let text = fs::read_to_string(dir.join(&remainder)).expect("the remainder");
             let left = read_remainder(&remainder, Some(&text), &last);
-            assert_eq!(left, Ok(Some(child.left().expect("what is left"))));
+            assert_eq!(left, Ok(Some(what_is_left(&child).expect("what is left"))));
         }
     }
 

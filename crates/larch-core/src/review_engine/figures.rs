@@ -39,6 +39,30 @@ pub struct Checks {
     pub additional_rounds: usize,
 }
 
+impl Figures {
+    /// The figures in one line, `None` when nothing was to be repaired or checked.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        let mut parts: Vec<String> = (self.roles.iter())
+            .map(|(role, of)| {
+                format!(
+                    "{role} repaired {} reopened {} regressions {} additional rounds {}",
+                    of.repaired, of.reopened, of.regressions, of.additional_rounds
+                )
+            })
+            .collect();
+        for (what, count) in [
+            ("target", self.target),
+            ("infrastructure", self.infrastructure),
+        ] {
+            if count > 0 {
+                parts.push(format!("{what} {count}"));
+            }
+        }
+        (!parts.is_empty()).then(|| format!("repairs {}", parts.join("; ")))
+    }
+}
+
 /// Count `repairs`, their `checks` and the judged claims, in the order of the
 /// rounds.
 ///

@@ -414,7 +414,8 @@ pub mod review_engine_grand_tests {
         finders: &[(Party, Assignment)],
         examined: &dyn Fn(&Obligation) -> bool,
     ) -> Result<Discovered, String> {
-        assert!(given.dir.is_dir() && given.map.snapshot == *given.id);
+        let id = Digest::of(&write(given.snapshot).expect("snapshot"));
+        assert!(given.dir.is_dir() && given.map.snapshot == id);
         let revisions: Vec<Revision> = given
             .snapshot
             .revisions
@@ -575,6 +576,13 @@ pub mod review_engine_grand_tests {
         assert_eq!(asked(&stand).0, "map");
         let open = fs::read_to_string(asked(&stand).1).expect("questions");
         assert!(epic.answer("map", &open).is_err(), "open questions");
+        // Whatever a judgment holds, its refusal is one short line.
+        let twice = format!("\\u001b[2J{}", "x".repeat(9_000));
+        let twice = open.replacen('{', &format!("{{\"{twice}\":1,\"{twice}\":1,"), 1);
+        let why = epic
+            .answer("map", &twice)
+            .expect_err("a key is there twice");
+        assert!(why.len() < 1_500 && !why.contains('\u{1b}'), "{why}");
         let blocked = epic.answer("map", &epic.judged(Status::Blocked));
         let why = blocked.expect_err("incomplete");
         assert!(why.contains("not examined: "), "{why}");

@@ -26,16 +26,16 @@ mod grand_resolution_tests {
             advance::{HEADINGS, TRANSFER_FILE, Transfer},
             epic_snapshot::{Pinned, Snapshot},
             forge::{ChangeState, Failure, FailureKind, ForgeKind},
-            going_on::{Harm, LateChecked, late_place},
-            grand_review::operation,
+            going_on::{Condition, Harm, LateChecked, Verified, late_place},
+            grand_review::{Finding, Findings, New, operation},
             grants::{Grant, render_grants},
             landed::{How, Landed, Landing, Paths, Sure},
             operator_answers::{Answered, Bound, render_answered, render_bound},
             phases::Phase,
-            repair_children::repaired_by,
+            repair_children::{repaired_by, traced},
             resolution::{Means, Outcome, Series, State, Write},
             settings::Settings,
-            table::{Step, StepState, WaitingKind, WaitingRow},
+            table::{Step, StepKind, StepState, WaitingKind, WaitingRow},
         },
         review_engine::{
             asking::REQUEST,
@@ -46,7 +46,7 @@ mod grand_resolution_tests {
             material::{Origin, PrChange},
             record::{Record as _, take as read, write},
             remedies::Choice,
-            subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
+            subject::{Assignment, Digest, ItemId, Party, Place, Revision, Severity, Unit},
         },
     };
     use std::{
@@ -605,6 +605,45 @@ mod grand_resolution_tests {
             }
         }
 
+        /// What the operator is told of `defect`, which cycle 1 found in `project` and
+        /// `checks` were of.
+        fn became(
+            &self,
+            (defect, project): (&str, &str),
+            private: bool,
+            checks: &[Verified],
+        ) -> String {
+            let run = &self.epic.world.run;
+            let finding = |number, defect: &str, first| Finding {
+                number,
+                defect: ItemId::new(defect).expect("item"),
+                first,
+                severity: Severity::Blocking,
+                private,
+                told: None,
+            };
+            let found = Findings {
+                place: Place {
+                    subject: run.epic(),
+                    unit: Unit::Epic { cycle: 1 },
+                    round: 1,
+                },
+                project: project.to_owned(),
+                revisions: self.revisions(),
+                // The second is the same defect, found again.
+                findings: vec![
+                    finding(1, defect, None),
+                    finding(2, "C2-R1-B009", Some(ItemId::new(defect).expect("item"))),
+                ],
+            };
+            let table = run.table().expect("table");
+            let ledger = ledger(run).expect("the ledger");
+            let mut lines = traced(&[found], &table, checks, &ledger).expect("traced");
+            let after = |line: &str| line.split_once("; then ").map(|(_, it)| it.to_owned());
+            assert_eq!(after(&lines[0]), after(&lines[1]));
+            lines.remove(0)
+        }
+
         /// How often each kind of call was launched.
         fn calls(&self) -> BTreeMap<String, usize> {
             let mut all = BTreeMap::new();
@@ -688,6 +727,17 @@ mod grand_resolution_tests {
                 assert_eq!(play.series("h1").spent.len(), at + 1);
                 assert!(play.state().is_over());
                 assert_eq!(play.steps().len(), 1);
+                let line = play.became(("late-1-R1-B001", n.app), false, &[]);
+                let then = format!(
+                    ": no repair in a cycle; then `{choice}` in the resolution: {}, ",
+                    play.steps()[0].1.name
+                );
+                assert!(
+                    line.contains(&then) && line.ends_with("; checked: it holds"),
+                    "{line}"
+                );
+                let other = play.became(("late-1-R1-B001", n.lib), false, &[]);
+                assert!(other.ends_with(" C1-R1-F1: no repair"), "{other}");
                 let account = play.state().account();
                 assert!(account.left.is_empty() && account.open.is_empty());
             }
@@ -748,6 +798,48 @@ mod grand_resolution_tests {
             play.play();
             let went = [(Choice::Repair, "failed"), (Choice::Smaller, "done")];
             assert_eq!(play.went("h1"), went);
+            let line = play.became(("late-1-R1-B001", n.app), false, &[]);
+            let last = "then `smaller` in the resolution: ";
+            assert!(
+                line.contains(last) && line.ends_with("; checked: it holds"),
+                "{line}"
+            );
+            // Also behind a repair of the cycle that failed its check.
+            let mut own = Step::new("b9", StepKind::Issue, Some(&format!("{}#9", n.app)));
+            "repairs C1-R1-F1".clone_into(&mut own.note);
+            let run = &play.epic.world.run;
+            let mut table = run.table().expect("table");
+            table.steps.push(own);
+            run.save_table(&table).expect("saved");
+            let check = Verified {
+                place: Place {
+                    subject: run.epic(),
+                    unit: Unit::Repairs {
+                        cycle: 1,
+                        check: "repairs".to_owned(),
+                    },
+                    round: 1,
+                },
+                revisions: Vec::new(),
+                repairs: Vec::new(),
+                conditions: vec![Condition {
+                    finding: format!("{} C1-R1-F1", n.app).parse().expect("a name"),
+                    step: "b9".to_owned(),
+                    done: false,
+                    why: "it is lost still".to_owned(),
+                }],
+                new: New::default(),
+                left: Vec::new(),
+            };
+            let line = play.became(("late-1-R1-B001", n.app), false, &[check]);
+            let failed = format!(
+                ": b9, {}#9, todo; checked: it doesn't hold: it is lost still; {last}",
+                n.app
+            );
+            assert!(
+                line.contains(&failed) && line.ends_with("; checked: it holds"),
+                "{line}"
+            );
             let first = play.own_pr(1, &play.steps()[0].1);
             assert_eq!(play.series("h1").operations[0].prs, [first]);
             // The next question tells what was done, and shows the code with it.
@@ -809,6 +901,12 @@ mod grand_resolution_tests {
             };
             assert_eq!(steps.len(), 2);
             assert_eq!(of(n.app).blocked_by, [of(n.lib).name]);
+            for (project, other) in [(n.app, n.lib), (n.lib, n.app)] {
+                let line = play.became(("late-1-R1-B001", project), false, &[]);
+                let (own, other) = (of(project).issue, of(other).issue);
+                assert!(line.contains(&own.expect("an issue")), "{line}");
+                assert!(!line.contains(&other.expect("an issue")), "{line}");
+            }
             for (name, body) in play.issues() {
                 let (is, other) = if name.starts_with(n.app) {
                     (&own, &below)
@@ -975,6 +1073,16 @@ mod grand_resolution_tests {
                     assert!(!body.contains("the page of"), "{name}: {body}");
                     assert!(!body.contains("ask twice"), "{name}: {body}");
                 }
+                let line = play.became(("late-1-R1-B001", n.app), true, &[]);
+                let end = if leaves {
+                    "no repair in a cycle; it stays, as told below"
+                } else {
+                    "; checked: it holds"
+                };
+                assert!(
+                    line.contains(" (private): ") && line.ends_with(end),
+                    "{line}"
+                );
                 if leaves {
                     assert_eq!(play.issues(), []);
                     let left = &play.state().account().left[0];
@@ -1465,6 +1573,14 @@ none
         let calls = play.calls();
         let checks = calls.keys().filter(|it| it.starts_with("Check "));
         assert_eq!(checks.count(), 16, "two reviewers, eight times");
+        // The undo was for what the remedy broke, not for this one.
+        let line = play.became(("late-1-R1-B001", n.app), false, &[]);
+        assert!(
+            line.contains("; then `revert` in the resolution: "),
+            "{line}"
+        );
+        assert!(line.contains("; checked: it doesn't hold: "), "{line}");
+        assert!(line.ends_with("; it stays, as told below"), "{line}");
         assert_eq!(play.state().account().left.len(), 1);
         assert_eq!(play.steps().len(), 9);
         assert_eq!(play.issues().len(), 10);

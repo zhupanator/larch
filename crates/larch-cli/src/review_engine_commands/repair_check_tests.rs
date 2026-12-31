@@ -17,8 +17,8 @@ mod review_engine_repair_check_tests {
             checked::Checked,
             claims::{Inventory, Sorting},
             conversation::{
-                ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Launched, Missed, Ran,
-                Reply, RunsOn, Spent, Terms,
+                ATTEMPTS, Began, Charge, Conversation, ConversationId, End, Launch, Launched,
+                Missed, Ran, Reply, RunsOn, Spent, Terms,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
@@ -300,6 +300,18 @@ mod review_engine_repair_check_tests {
         panic!("a call that was not due")
     }
 
+    /// The input tokens of all its launches, and how many of them used more, or an
+    /// unknown amount.
+    fn charged(conversation: &Conversation) -> (u64, usize) {
+        let calls = conversation.calls.iter();
+        let charges = calls.flat_map(|call| call.executions.iter().map(|it| it.charge));
+        charges.fold((0, 0), |(input, open), charge| match charge {
+            Charge::Known(usage) => (input + usage.input, open),
+            Charge::AtLeast(usage) => (input + usage.input, open + 1),
+            Charge::Unknown => (input, open + 1),
+        })
+    }
+
     /// The claims that a check is told not to raise again are part of its question: beside
     /// another list the same repairs are checked again, once, in the same conversation.
     #[test]
@@ -418,7 +430,7 @@ mod review_engine_repair_check_tests {
         assert_eq!(checked.still_due(&second.repairs), []);
         let conversation = reviewer.conversation();
         assert_eq!(conversation.generations.len(), 1);
-        assert_eq!(conversation.used().0.input, 150);
+        assert_eq!(charged(&conversation).0, 150);
         assert_eq!(reviewer.launched(), 2);
     }
 
@@ -460,7 +472,7 @@ mod review_engine_repair_check_tests {
             let conversation = reviewer.conversation();
             assert_eq!(conversation.generations.len(), 2);
             assert_eq!(conversation.generations[1].began, began);
-            assert_eq!(conversation.used().0.input, 140);
+            assert_eq!(charged(&conversation).0, 140);
             assert!(reviewer.check((&first, id, account), None, &never).is_ok());
         }
     }
@@ -491,7 +503,7 @@ mod review_engine_repair_check_tests {
         fs::write(&file, &*started.borrow()).expect("as at the stop");
         assert_eq!(reviewer.check((&first, &id, "a"), None, &never), ended);
         assert_eq!(fs::read_to_string(&file).expect("saved"), after);
-        assert_eq!(reviewer.conversation().used().0.input, 130);
+        assert_eq!(charged(&reviewer.conversation()).0, 130);
         // After the launch, with no reply.
         let reply = reviewer
             .path()
@@ -506,14 +518,14 @@ mod review_engine_repair_check_tests {
         });
         assert!(matches!(ended, Ok(Ended::Answered(_))), "{ended:?}");
         let conversation = reviewer.conversation();
-        assert_eq!(conversation.used().0.input, 160);
-        assert_eq!(conversation.used().1, 1, "the lost call stays visible");
+        assert_eq!(charged(&conversation).0, 160);
+        assert_eq!(charged(&conversation).1, 1, "the lost call stays visible");
         assert_eq!(reviewer.launched(), 2);
         // The late reply is kept from the answers, and is below what was seen.
         fs::write(&reply, kept).expect("late");
         let again = reviewer.check((&first, &id, "a"), None, &never);
         assert_eq!(again, ended);
-        assert_eq!(reviewer.conversation().used().0.input, 160);
+        assert_eq!(charged(&reviewer.conversation()).0, 160);
     }
 
     #[test]
@@ -582,7 +594,7 @@ mod review_engine_repair_check_tests {
                 fs::write(&file, &*started.borrow()).expect("as at the stop");
                 let ended = reviewer.check((&first, &id, "a"), None, &never);
                 assert_eq!(ended, Ok(expected.clone()));
-                assert_eq!(reviewer.conversation().used().0.input, used);
+                assert_eq!(charged(&reviewer.conversation()).0, used);
                 let launched = reviewer.launched();
                 let ended = reviewer.check((&first, &id, "a"), None, &|_, _| {
                     Ok(brought(THREAD, says('c', "new: 0"), 120))
@@ -590,7 +602,7 @@ mod review_engine_repair_check_tests {
                 assert_eq!(ended, Ok(Ended::Failed("not judged: 7b-1".to_owned())));
                 let left = if failed_before { 1 } else { 2 };
                 assert_eq!(reviewer.launched() - launched, left);
-                assert_eq!(reviewer.conversation().used().0.input, 120);
+                assert_eq!(charged(&reviewer.conversation()).0, 120);
             }
         }
     }
@@ -615,10 +627,7 @@ mod review_engine_repair_check_tests {
                 reviewer.check((&first, &stand_in, "a"), None, &never),
                 ended
             );
-            assert_eq!(
-                reviewer.conversation().used(),
-                (spent(THREAD, 130).usage, 0)
-            );
+            assert_eq!(charged(&reviewer.conversation()), (130, 0));
             assert_eq!(
                 reviewer.check((&first, &stand_in, "a"), None, &never),
                 ended
@@ -720,10 +729,7 @@ mod review_engine_repair_check_tests {
             assert!(matches!(ended, Ok(Ended::Answered(_))), "{ended:?}");
             let last = reviewer.launches.borrow().last().cloned();
             assert_eq!(last.map(|launch| launch.runs_on), Some(runs_on("a")));
-            assert_eq!(
-                reviewer.conversation().used(),
-                (spent(THREAD, 130).usage, 0)
-            );
+            assert_eq!(charged(&reviewer.conversation()), (130, 0));
         }
         let reviewer = Reviewer::new();
         let mut conversation = reviewer.conversation();
@@ -764,8 +770,8 @@ mod review_engine_repair_check_tests {
         fs::write(&file, &*started.borrow()).expect("as at the failure");
         let ended = reviewer.check((&first, &id, "a"), None, &never);
         assert_eq!(ended, Ok(Ended::Uncertain(Box::new(nth(&id, 2)))));
-        let (used, open) = reviewer.conversation().used();
-        assert_eq!((used.input, open), (120, 1));
+        let (used, open) = charged(&reviewer.conversation());
+        assert_eq!((used, open), (120, 1));
     }
 
     /// The frontier reviewer checks every repair, whoever found the defect.

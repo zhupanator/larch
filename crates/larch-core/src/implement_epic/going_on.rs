@@ -147,11 +147,11 @@ impl Record for LateChecked {
     }
 
     fn check(&self) -> Result<(), String> {
+        let ours = matches!(self.place.unit, Unit::Closing { .. });
+        bound(&self.place, &self.revisions, ours)?;
         if self.prs.is_empty() {
             return Err("the check names no PR".to_owned());
         }
-        let ours = matches!(self.place.unit, Unit::Closing { .. });
-        bound(&self.place, &self.revisions, ours)?;
         distinct("a PR", &self.prs)?;
         distinct("a harm", self.harms.iter().map(|it| &it.defect))
     }

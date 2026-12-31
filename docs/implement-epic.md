@@ -2004,9 +2004,9 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, whom it stands in for and why, with its evidence, what it refutes and what changed its mind, the first positions that it was shown and, for an epic, the repairs it supports or calls adequate |
 | `review-epic-locals` | `localizing::Locals` | For an epic of several projects, the driver's words on each defect for each project that has to change |
 | `review-epic-findings` | `grand_review::Findings` | What one round of an epic's review found that one project has to change, a record for each project. That of a cycle's check also holds each defect whose repair failed |
-| `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, and the count of new defects |
-| `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed |
-| `review-epic-check` | `epic_check::Subject` | What one of these two checks reads, frozen before its first call: the revisions, the repairs with their PRs, the findings whose conditions are judged, or the late PRs |
+| `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, the count of new defects, and what the children's reviews left and the check didn't clear |
+| `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed and what the children's reviews left and it didn't clear |
+| `review-epic-check` | `epic_check::Subject` | What one of these two checks reads, frozen before its first call: the revisions, the repairs with their PRs, the findings whose conditions are judged, or the late PRs, and what the reviews of those children left |
 | `review-epic-began` | `epic_check::Began` | The earlier rounds and checks whose claims such a check reads, kept before its first call |
 | `review-epic-resolution` | `resolution::Resolution` | What happened in the epic's resolution, in order: the inventory of harms, the judgments and choices, how each operation ended, and what people were told |
 | `review-epic-operation` | `resolution::carrying::Owing` | What the check of one operation of the resolution reads, frozen before its first call: the revisions, its PRs, the conditions it has to meet and the exit criteria |
@@ -2133,13 +2133,16 @@ cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, n
 
 - It first records the landings that have no record yet, since what is due follows from them.
 - It freezes each target branch of the epic as `frozen/` in the check's folder, where the forge shows it, with the change since the last snapshot. A check that began keeps its commits and its question, whatever lands meanwhile.
-- Which interfaces a repair touched comes from the paths of its landed change in the frozen tree. A change that nobody can tell counts as a changed boundary.
+- Which interfaces a repair touched comes from the paths of its landed change in the frozen tree. The interfaces are those of all the cycles' maps, the last word on each counting. A change that nobody can tell counts as a changed boundary.
+- Late work whose change the forge doesn't show is checked by nobody: `grand-check` reads its landing again, then says `nobody can check <PR>` with the reason, and calls no reviewer.
+- A check that is on record but wasn't posted, after a stop, is posted by the next job.
 - The check of the repairs and that of late work run at the same time where both are due.
 - What the check of a cycle's repairs found is posted in each project. Its findings become children in the next cycle, once that is frozen: `grand-review` files them beside its first rounds, and neither waits for the other. `grand-check` files what is left after the search.
 
 **How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
 
 - The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
+- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows and gets it with its snapshot, or the resolution does.
 - Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
 - The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
 - What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.

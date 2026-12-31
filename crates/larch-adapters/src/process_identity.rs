@@ -1766,7 +1766,16 @@ mod tests {
             .spawn()
             .expect("sleep");
         let process_id = i32::try_from(child.id()).expect("pid");
-        let stat = std::fs::read(format!("/proc/{process_id}/stat"));
+        // The spawn can return before the kernel has given the process its name.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let stat = loop {
+            let stat = std::fs::read(format!("/proc/{process_id}/stat"));
+            let is_named = (stat.as_ref()).is_ok_and(|stat| std::str::from_utf8(stat).is_err());
+            if is_named || std::time::Instant::now() > deadline {
+                break stat;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         let identity = super::probe_system_process_birth_identity(process_id);
         let own = i32::try_from(std::process::id()).expect("pid");
         let children = super::direct_child_process_ids(own);

@@ -20,7 +20,7 @@ use larch_core::{
     implement_epic::{
         epic_check::{Began, Confirmed, Subject, confirmed_new, returning, verdicts},
         epic_snapshot::{Snapshot, map::Map},
-        going_on::{LateChecked, Verified},
+        going_on::{Harm, LateChecked, Verified},
         grand_review::Findings,
     },
     review_engine::{
@@ -395,6 +395,7 @@ impl Merged<'_> {
             repairs,
             conditions,
             new: confirmed_new(&outcome.confirmed),
+            left: subject.harms(&outcome.verdicts)?,
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))
@@ -421,11 +422,13 @@ impl Merged<'_> {
             Ok(outcome) => outcome,
             Err(stand) => return Ok(Err(stand)),
         };
+        let mut harms = subject.harms(&outcome.verdicts)?;
+        harms.extend(outcome.confirmed.into_iter().map(Harm::from));
         let done = LateChecked {
             place: subject.place.clone(),
             revisions: subject.revisions.clone(),
             prs: subject.prs.clone(),
-            harms: outcome.confirmed.into_iter().map(Into::into).collect(),
+            harms,
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))

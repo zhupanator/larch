@@ -2,6 +2,7 @@
 mod review_engine_tests {
     use super::super::{
         call::{CallId, Duty},
+        checked::Verdict,
         claims::{Claim, Coverage, Examined, Group, Inventory, Outcome, Sorting},
         landing::{Accounted, Landing, LandingPr, Since},
         left::{Carried, Cause, Change, Gap, LastRepair, Left, Open, Touched},
@@ -18,7 +19,12 @@ mod review_engine_tests {
             ItemId, Obligation, Party, Place, Revision, Severity, Unit,
         },
     };
-    use crate::implement_epic::sorting::Decision;
+    use crate::implement_epic::{
+        epic_check::Subject,
+        epic_snapshot::carried_from,
+        going_on::{Repaired, check_place},
+        sorting::Decision,
+    };
     use std::{collections::BTreeSet, fmt::Debug};
 
     const EPIC: &str = "acme/widgets#7";
@@ -315,6 +321,44 @@ mod review_engine_tests {
             to: commit(to),
             digest: Digest::of("the change"),
         }
+    }
+
+    /// #9567: whoever checks a repair judges what its own review left, and what doesn't
+    /// hold is a harm of the epic.
+    #[test]
+    fn the_check_of_a_repair_judges_what_its_review_left() {
+        let items = carried_from(&left()).expect("items");
+        let subject = Subject {
+            place: check_place(EPIC, 3),
+            revisions: inventory().revisions,
+            repairs: vec![Repaired {
+                step: "7b".to_owned(),
+                prs: vec![PR.to_owned()],
+                boundaries: vec!["the format".to_owned()],
+            }],
+            owed: Vec::new(),
+            prs: Vec::new(),
+            left: items,
+        };
+        assert_eq!(subject.check(), Ok(()));
+        let repairs = subject.repairs(&[]).expect("repairs");
+        assert_eq!(repairs.check(), Ok(()));
+        assert_eq!(repairs.due.len(), 4);
+        assert_eq!(repairs.due[0].required, "it is refused by name");
+        let verdict = |due: &Due| Verdict {
+            cause: due.cause.clone(),
+            done: true,
+            why: "the reader takes half".to_owned(),
+        };
+        let mut verdicts: Vec<Verdict> = repairs.due.iter().map(verdict).collect();
+        assert_eq!(subject.harms(&verdicts), Ok(Vec::new()));
+        verdicts[0].done = false;
+        let harms = subject.harms(&verdicts).expect("harms");
+        assert_eq!(harms.len(), 1);
+        assert_eq!(harms[0].severity, Severity::Critical);
+        assert!(harms[0].why.contains("the reader takes half"));
+        verdicts.pop();
+        assert!(subject.harms(&verdicts).is_err(), "one that nobody judged");
     }
 
     fn left() -> Left {

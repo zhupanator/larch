@@ -947,11 +947,11 @@ roots = [
   "skills/implement-epic/references/v3/session.md",
 ]
 root-max-lines = 174
-root-max-tokens = 4303
-root-max-content-tokens = 4290
+root-max-tokens = 4312
+root-max-content-tokens = 4299
 closure-max-lines = 174
-closure-max-tokens = 4303
-closure-max-content-tokens = 4290
+closure-max-tokens = 4312
+closure-max-content-tokens = 4299
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner-3"

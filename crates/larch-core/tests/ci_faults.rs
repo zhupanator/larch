@@ -851,6 +851,7 @@ fn a_python_traceback_names_no_lint() {
         "tests/test_a.py:140: in test_mean\n",
         "    frame.mean()\n",
         "core/frame.py:12: in <module>\n",
+        "core/frame.py:13 in mean\n",
         "core/frame.py:729: RuntimeWarning: invalid value encountered\n",
         "core/frame.py:88: numpy.exceptions.AxisError\n",
         "core/frame.py:90: Failed: DID NOT RAISE",

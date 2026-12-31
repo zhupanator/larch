@@ -261,7 +261,7 @@ static PLACE: LazyLock<Regex> = LazyLock::new(|| {
 /// not what is wrong there.
 static TRACEBACK: LazyLock<Regex> = LazyLock::new(|| {
     pattern(concat!(
-        r"^\S+\.py:\d+(?::\d+)?: (?:in \S.*",
+        r"^\S+\.py:\d+(?::\d+)?:? (?:in \S.*",
         r"|(?:\w+\.)*\w*(?:Error|Exception|Warning|Failed|Interrupt|Exit)(?::.*)?)$",
     ))
 });

@@ -1266,7 +1266,7 @@ mod record_once_tests {
             "{lines:?}"
         );
         assert_eq!(
-            row(&world, "s4").note,
+            super::super::unowed(&row(&world, "s4").note),
             "approvals bypassed protection on main ; left: the docs, in step s5"
         );
     }

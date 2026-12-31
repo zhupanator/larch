@@ -1,7 +1,7 @@
 //! One reviewer's check of a round's repairs (#9830): what it reads, and its
 //! call by [`drive`].
 
-use super::driving::{Brought, Ended, Work, drive};
+use super::driving::{Brought, Ended, Out, Work, drive};
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision as GitRevision,
@@ -24,7 +24,8 @@ pub struct Asked<'a> {
     pub dir: &'a Path,
     /// The check's first attempt.
     pub call: &'a CallId,
-    pub runs_on: &'a RunsOn,
+    /// As in [`Work::runs_on`].
+    pub runs_on: Result<&'a RunsOn, &'a Out>,
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,

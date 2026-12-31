@@ -14,9 +14,10 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
-            Reply, RunsOn, Spent, State,
+            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Missed,
+            Next, Ran, Reply, RunsOn, Spent, State,
         },
+        material::earlier_file,
         record::{Record, read, write},
         subject::Unit,
     },
@@ -33,7 +34,8 @@ pub const CONVERSATION: &str = "conversation.json";
 /// The files a call reads, in its directory.
 const STAGE: &str = "stage";
 
-/// The files of a call launched so, by their paths. The text says why the last
+/// The files of a call launched so, by their paths, beside those of
+/// [`Launch::unseen`], which [`drive`] adds. The text says why the last
 /// attempt's answer could not be read.
 pub type Files<'a> = dyn Fn(&Launch, Option<&str>) -> Vec<(String, String)> + 'a;
 
@@ -44,7 +46,9 @@ pub struct Work<'a, T> {
     pub dir: &'a Path,
     /// The first attempt.
     pub call: &'a CallId,
-    pub runs_on: &'a RunsOn,
+    /// What it runs on, or why it can't be called. That matters only once a
+    /// launch is due: what is on record is taken first.
+    pub runs_on: Result<&'a RunsOn, &'a Out>,
     /// What the answer will be about, such as commits. The same call for
     /// another text is refused.
     pub bound: &'a str,
@@ -54,6 +58,16 @@ pub struct Work<'a, T> {
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
     /// one that [`Ended::Uncertain`] named, and holds for no other.
     pub lost: Option<&'a Launched>,
+}
+
+/// Why a reviewer can't be called, as the session's probe found it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Out {
+    /// It has no login. Its calls wait for the same account, and nobody takes
+    /// them (contract 13).
+    SignedOut,
+    /// Anything else, such as a program that isn't installed.
+    Unavailable(String),
 }
 
 /// How the work ended.
@@ -69,6 +83,8 @@ pub enum Ended<T> {
     SignedOut,
     /// The launch was refused before anything ran.
     NotLaunched(String),
+    /// A launch is due, and the reviewer can't be called.
+    Out(Out),
     /// This launch may have run and been paid for, and left no reply.
     Uncertain(Box<Launched>),
 }
@@ -128,7 +144,14 @@ pub fn drive<T>(
     bind(work)?;
     let mut id = work.call.clone();
     loop {
-        match kept.conversation.plan(&id, work.runs_on)? {
+        let next = match work.runs_on {
+            Ok(runs_on) => kept.conversation.plan(&id, runs_on)?,
+            Err(out) => match kept.conversation.known(&id) {
+                Some(known) => known,
+                None => return Ok(Ended::Out(out.clone())),
+            },
+        };
+        match next {
             Next::Launch(chosen) => kept.launch(work, (&id, &chosen), launch)?,
             Next::Uncertain(open) => {
                 let Some(reply) = reply(work.dir, &open)? else {
@@ -157,6 +180,29 @@ pub fn drive<T>(
             }
         }
     }
+}
+
+/// Record in the conversation in `dir` that the reviewer of `call` is out at
+/// that work, and `why`.
+///
+/// # Errors
+/// Another call runs in the conversation, or its record can't be read or
+/// written.
+pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
+    let _held = held(dir)?;
+    let kept = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    let mut conversation = kept.unwrap_or_else(|| Conversation::new(call));
+    conversation.miss(call, why)?;
+    save(dir, CONVERSATION, &conversation)
+}
+
+/// Why the reviewer of `call` was out at that work, if it is on record.
+///
+/// # Errors
+/// The record can't be read.
+pub fn missed(dir: &Path, call: &CallId) -> Result<Option<Missed>, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.and_then(|kept| kept.missed.into_iter().find(|it| it.call == *call)))
 }
 
 /// The conversation and where it is kept.
@@ -205,7 +251,12 @@ impl<'a> Kept<'a> {
     ) -> Result<(), String> {
         self.save()?;
         let refused = self.conversation.refused_before(id);
-        let stage = stage(self.dir, id, &(work.files)(chosen, refused))?;
+        let mut files = (work.files)(chosen, refused);
+        for of in &chosen.unseen {
+            let earlier = reply(self.dir, of)?.ok_or_else(|| format!("{of} has no reply"))?;
+            files.push((earlier_file(of), earlier.answer));
+        }
+        let stage = stage(self.dir, id, &files)?;
         let of = self.conversation.start(id)?;
         self.save()?;
         let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {

@@ -1274,6 +1274,24 @@ jobs:
               }
             }
           ' "$report"
+      # docs/rust-testing.md, "Heavy unit tests"
+      - name: List the costliest unit tests in the summary
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.results.outcome == 'success' && needs.rust-full-shards.result == 'success' }}
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP"/results/rust-coverage-profiles-shard-*/file-counts.tsv \
+            | awk -F '\t' '{ time[$1] += $4 } END { for (test in time) print time[test] "\t" test }' \
+            | sort -rn \
+            | awk -F '\t' '
+              { sum += $1 / 1000 }
+              NR <= 10 { rows = rows sprintf("| %.1f | `%s` |\n", $1 / 1000, $2) }
+              END {
+                if (!NR) exit 1
+                printf "### Unit tests of larch-cli\n\n%.0f s of processor time in %d tests. The ten costliest:\n\n", sum, NR
+                printf "| Seconds | Test |\n|---|---|\n%s", rows
+              }
+            ' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the Rust coverage report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

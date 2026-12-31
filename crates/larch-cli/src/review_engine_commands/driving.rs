@@ -10,12 +10,12 @@ use crate::{
 };
 use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
-    implement_epic::panel_answer::Fault,
+    implement_epic::{cost::prices::PriceTable, panel_answer::Fault},
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            Call, Charge, Conversation, ConversationId, End, Launch, Launched, Missed, Next, Ran,
-            Reply, RunsOn, Spent, State, attempts,
+            Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
+            Ran, Reply, RunsOn, Spent, State, Terms, attempts,
         },
         material::earlier_file,
         record::{Record, read, write},
@@ -61,9 +61,23 @@ pub struct Work<'a, T> {
     /// Whether the account that calls are made under holds this session, by its
     /// private record. No other is resumed: a new one begins.
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
+    pub ledger: Ledger<'a>,
     /// The answer of this launch when it came back from a comment, without the
     /// reply it was read from. It must be to the same question.
     pub restored: &'a dyn Fn(&Launched) -> Result<Option<T>, String>,
+}
+
+/// Whose calls are paid for, at which prices.
+#[derive(Clone, Copy)]
+pub struct Ledger<'a> {
+    /// The key of the session that launches them.
+    pub session: &'a str,
+    /// The name of its run directory.
+    pub run: &'a str,
+    /// Those of the run's own installation.
+    pub prices: &'a PriceTable,
+    /// The time, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub now: &'a (dyn Fn() -> String + Sync),
 }
 
 /// Why a reviewer can't be called, as the session's probe found it.
@@ -167,7 +181,7 @@ pub fn drive<T>(
                     if work.lost != Some(&open) {
                         return Ok(Ended::Uncertain(Box::new(open)));
                     }
-                    (kept.conversation).end(&open.call, End::Superseded, None, None)?;
+                    (kept.conversation).end(&open.call, End::Superseded, None)?;
                     kept.save()?;
                     continue;
                 };
@@ -266,15 +280,16 @@ impl<'a> Kept<'a> {
         };
         let superseded = State::Ended {
             end: End::Superseded,
-            charge: Charge::Unknown,
         };
+        let is_open = |call: &&Call| call.executions.last().is_some_and(Execution::is_open);
         let late: Vec<Launched> = (kept.conversation.calls.iter())
             .filter(|call| call.state == superseded)
+            .filter(is_open)
             .map(Call::launched)
             .collect();
         for of in late {
             if let Some(reply) = reply(kept.dir, &of)? {
-                (kept.conversation).end(&of.call, End::Superseded, None, Some(&reply.spent))?;
+                (kept.conversation).end(&of.call, End::Superseded, Some(&reply))?;
                 kept.save()?;
             }
         }
@@ -308,7 +323,15 @@ impl<'a> Kept<'a> {
             files.push((earlier_file(of), answer));
         }
         let stage = stage(self.dir, id, &files)?;
-        let of = self.conversation.start(id)?;
+        // One without a price is never launched.
+        let on = &chosen.runs_on;
+        let terms = Terms {
+            session: work.ledger.session,
+            run: work.ledger.run,
+            at: &(work.ledger.now)(),
+            rate: (work.ledger.prices).lookup(&on.setup.model, on.billing)?,
+        };
+        let of = self.conversation.start(id, terms)?;
         self.save()?;
         let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {
             ran: Ran::NotLaunched { why },
@@ -325,6 +348,7 @@ impl<'a> Kept<'a> {
             answer: brought.answer,
             session: brought.session,
             spent: brought.spent,
+            ended: (work.ledger.now)(),
         };
         save(self.dir, &reply_file(&reply.of), &reply)
     }
@@ -347,16 +371,14 @@ impl<'a> Kept<'a> {
                 return self.halted(reply, Ended::NotLaunched(why.clone()));
             }
         };
-        let session = reply.session.as_deref();
-        (self.conversation).end(&reply.of.call, end, session, Some(&reply.spent))?;
+        (self.conversation).end(&reply.of.call, end, Some(reply))?;
         self.save()?;
         Ok(None)
     }
 
     /// Leave the call of `reply` to be launched again, what it used counted.
     fn halted<T>(&mut self, reply: &Reply, ended: Ended<T>) -> Result<Option<Ended<T>>, String> {
-        let signed_out = reply.ran == Ran::SignedOut;
-        (self.conversation).again(&reply.of.call, signed_out, &reply.spent)?;
+        self.conversation.again(reply)?;
         self.save()?;
         Ok(Some(ended))
     }

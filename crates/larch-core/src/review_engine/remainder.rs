@@ -441,7 +441,7 @@ fn position(text: &mut String, stand: &Stand) {
         lines("refutes", &one.evidence, Some(&one.judgment));
     }
     for one in &stand.against {
-        lines("against that", one, None);
+        lines(&format!("against {}", inset(&one.to)), &one.evidence, None);
     }
     if let Some(one) = &stand.changed {
         lines("changed by", one, None);

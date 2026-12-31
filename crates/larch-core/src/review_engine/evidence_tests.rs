@@ -3,10 +3,14 @@
 mod by_reviewer_tests {
     use crate::{
         VendorProgram,
-        implement_epic::{publishing::Kind, rounds::IdComment},
+        implement_epic::{
+            cost::prices::{Billing, Rate},
+            publishing::Kind,
+            rounds::IdComment,
+        },
         review_engine::{
             call::{CallId, Duty},
-            conversation::{Conversation, End, RunsOn},
+            conversation::{Conversation, End, RunsOn, Terms},
             evidence::{AnswerFile, Finding, Findings, ShortId, Texts, parse_unit, unit_name},
             panel::{ROLES, Setup},
             posted::{
@@ -305,6 +309,20 @@ mod by_reviewer_tests {
         let on = RunsOn {
             setup: found(call.clone(), &[]).setup,
             account: "own".to_owned(),
+            billing: Billing::Metered,
+        };
+        let terms = Terms {
+            session: "s-1",
+            run: "run-1",
+            at: "2026-01-01T00:00:00Z",
+            rate: Rate {
+                input: 1,
+                output: 1,
+                cache_read: 1,
+                write_5m: 1,
+                write_1h: 1,
+                long: None,
+            },
         };
         let mut conversation = Conversation::new(call);
         for attempt in 1..=call.attempt {
@@ -313,13 +331,13 @@ mod by_reviewer_tests {
                 ..call.clone()
             };
             conversation.plan(&id, &on).expect("planned");
-            conversation.start(&id).expect("started");
+            conversation.start(&id, terms).expect("started");
             let end = if attempt == call.attempt {
                 End::Answered
             } else {
                 End::Superseded
             };
-            conversation.end(&id, end, None, None).expect("ended");
+            conversation.end(&id, end, None).expect("ended");
         }
         conversation
     }

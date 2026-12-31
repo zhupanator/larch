@@ -15,7 +15,7 @@ use super::{
     moving::{self, Ran},
     recovering::run_gone,
     watching::{
-        agent_files, check_transcript, cli_costs, prices_of, recorded_agents, session_dir_of,
+        agent_files, calls_of, check_transcript, prices_of, recorded_agents, session_dir_of,
         step_names,
     },
 };
@@ -25,16 +25,17 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     cost::{
         AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
-        check_note, check_priced, cli::CALLS_GAP, dollars4, loop_missing_line, missing_lines,
-        parse_context_line, parse_drain, parse_trip_line, prices_read_line, read_agents_in,
-        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
-        session_kept, show_cents, transcript_line,
+        check_note, check_priced, cli::CALLS_GAP, cli_identity, dollars4, loop_missing_line,
+        missing_lines, parse_context_line, parse_drain, parse_trip_line, prices_read_line,
+        read_agents_in, recorded_late_line, render_agents, render_checkpoints, render_drains,
+        render_session, session_kept, show_cents, transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
 };
+use larch_core::review_engine::costs::{ExecutionKey, tells_as_much};
 use std::{
     fs,
     io::ErrorKind,
@@ -373,33 +374,16 @@ fn price_session<'a>(
             .gaps
             .push(format!("the agent `session {session}` has no files"));
     }
-    let mut calls: Vec<AgentRow> = Vec::new();
-    for run in &runs {
-        match cli_costs(run, pricing) {
-            Ok(cli) => {
-                calls.extend(cli.rows);
-                members.gaps.extend(cli.gaps);
-                // The session is over: what the call spends is not in it yet.
-                let running = |call| format!("{CALLS_GAP}: under way {call}");
-                members.gaps.extend(cli.under_way.into_iter().map(running));
-            }
-            Err(why) => return Ok(Err(why)),
-        }
-    }
-    // Each call kept of the earlier comment gives way to its own usage row.
-    let call = |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
-    let shown = |row: &AgentRow| row.cost.show(dollars4);
-    for new in &calls {
-        // Two calls can agree in all but what they cost.
-        let kept = |cost: bool| {
-            members
-                .rows
-                .iter()
-                .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
-        };
-        let kept = kept(true).or_else(|| kept(false));
-        kept.map(|at| members.rows.remove(at));
-    }
+    let cli = match calls_of(runs.iter().copied(), pricing) {
+        Ok(cli) => cli,
+        Err(why) => return Ok(Err(why)),
+    };
+    members.gaps.extend(cli.gaps);
+    // The session is over: what the call spends is not in it yet.
+    let running = |call| format!("{CALLS_GAP}: under way {call}");
+    members.gaps.extend(cli.under_way.into_iter().map(running));
+    let mut calls = cli.rows;
+    give_way(&mut members.rows, &mut calls);
     members.rows.extend(calls);
     if run_gone {
         members.gaps.push(format!(
@@ -471,6 +455,31 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     })
 }
 
+/// Take out of `kept`, the rows of an earlier comment, each call that `calls`
+/// have a row of their own for. Of a launch under protocol 3 the row that tells
+/// more stays, since a run directory can hold an older copy.
+pub(super) fn give_way(kept: &mut Vec<AgentRow>, calls: &mut [AgentRow]) {
+    let call = |row: &AgentRow| {
+        let key = row.cli_key.as_deref()?;
+        Some(cli_identity(key, &row.first, &row.last))
+    };
+    let shown = |row: &AgentRow| row.cost.show(dollars4);
+    for new in calls {
+        // Two calls can agree in all but what they cost.
+        let found = |cost: bool| {
+            kept.iter()
+                .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
+        };
+        if let Some(at) = found(true).or_else(|| found(false)) {
+            let old = kept.remove(at);
+            let is_launch = (old.cli_key.as_deref()).and_then(ExecutionKey::parse);
+            if is_launch.is_some() && !tells_as_much(new, &old) {
+                *new = old;
+            }
+        }
+    }
+}
+
 /// A session to record late.
 pub struct Late {
     pub epic: String,
@@ -505,7 +514,7 @@ impl Late {
 ///
 /// # Errors
 /// Names a run root that can't be read.
-fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
+pub(super) fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
     let Some(dir) = loop_dir(run).filter(|dir| dir.is_dir()) else {
         return Ok(Vec::new());
     };

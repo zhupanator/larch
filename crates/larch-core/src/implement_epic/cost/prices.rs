@@ -7,6 +7,7 @@
 
 use super::Request;
 use crate::implement_epic::table::data_file_rows;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The prices file the skill ships.
@@ -20,7 +21,8 @@ pub const HEADER: &str =
     "model\tmode\tinput\toutput\tcache_read\tcache_write_5m\tcache_write_1h\tover\tfactor";
 
 /// How a model's calls are paid for.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Billing {
     /// Paid per token at list price.
     Metered,
@@ -49,7 +51,8 @@ impl Billing {
 
 /// A long-context price: a request sent with more than `over` tokens of
 /// context costs `numerator / denominator` times its whole price.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LongContext {
     pub over: u64,
     pub numerator: u64,
@@ -57,7 +60,8 @@ pub struct LongContext {
 }
 
 /// One row's prices, in micro-dollars per million tokens.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rate {
     pub input: u64,
     pub output: u64,

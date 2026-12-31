@@ -65,6 +65,7 @@ mod checked_run_tests {
                 started_at: 0,
                 launch: None,
                 subject: None,
+                by_hand: false,
             },
             seconds: 4,
             end,

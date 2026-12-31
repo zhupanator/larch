@@ -960,6 +960,32 @@ The check is one of a closed list of programs and argument forms, started
 without a shell. It runs the checkout's own code, as the same check by hand
 does, so `checks run` is no sandbox.
 
+### Checks of other programs
+
+Permission to call `checks run` is meant for checks alone. With `--demanded`
+(#10535) it starts another program only for words that are a whole code span or
+a whole line at the place that the list names, read from Git at the merge base
+with the default branch of `origin`. larch starts them directly, never through a
+shell. It refuses a shell, `sudo` and its kind by their names as the program, also behind `env`, words
+that hold a secret, and a program named by a path that leaves the checkout. `env` is taken only with the variables that the line sets. The forms are in [What a check counts
+for](../implement-epic.md#what-a-check-counts-for).
+
+What stays possible, and is accepted:
+
+- The caller picks the line. A command that accepted text spells out for another
+  purpose, as `npm publish` in a release guide or behind the word "never", can be
+  started exactly as it stands there. Keep a command that must not run without a
+  person behind a permission of its own, such as a login.
+- The words are accepted, and what they run is the checkout's: a change can edit
+  the tests, `package.json` or a script that the command names, as it can edit the
+  target of `make`. An interpreter's inline code runs only as the accepted line
+  spells it out.
+- The program is found on `PATH`. A runner (`uv run`, `npx`, `timeout`) and any other
+  program may itself start a shell or another program, as `npm test` does, also
+  one that its accepted words name. The names refused are a list, not a proof.
+- Whoever can write the checkout's `.git` can move its record of the default
+  branch, or bring a checkout of its own. That takes more than this permission.
+
 ## `/implement-epic` session comments and carried files
 
 Each write of a session's `timeline`, `anomalies` or `costs` comment is one

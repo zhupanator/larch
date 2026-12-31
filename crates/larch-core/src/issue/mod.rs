@@ -132,10 +132,10 @@ pub use oos_priority::{
 };
 pub use oos_record::{
     BlockBoundary, CanonicalHeading, OosBlock, OosItemKind, SerializedOos,
-    count_non_security_blocks, has_filed_url_field, has_unclosed_fence, is_accepted_fileable_block,
-    is_canonical_heading, is_oos_eligible_block, is_security_block_text,
-    normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
-    private_records, serialize_accepted_oos,
+    count_non_security_blocks, has_filed_url_field, has_unclosed_fence, inline_code_spans,
+    is_accepted_fileable_block, is_canonical_heading, is_oos_eligible_block,
+    is_security_block_text, normalize_oos_block_header, oos_block_identity,
+    parse_canonical_heading, parse_oos_blocks, private_records, serialize_accepted_oos,
 };
 pub use report_core::{
     BODY_CAP, CategoryCount, CategoryIndex, CategoryLabel, CategoryMode, CoverageStats,

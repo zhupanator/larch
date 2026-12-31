@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, fmt, fs, io};
 
 use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath, Head, ObjectId, RepositoryRead, RepositoryStatus, Revision, StatusOptions,
+    GitPath, Head, ObjectId, Reference, RepositoryRead, RepositoryStatus, Revision, StatusOptions,
 };
 
 use crate::hook_commands::repository_path;
@@ -247,6 +247,30 @@ pub fn default_merge_base(
         .map_err(|_| ChangedFilesError::NoMergeBase(name))
 }
 
+/// The last commit of `commit`'s history that the default branch of `origin`
+/// accepted, or `None` where no branch of `origin` is known: a local branch is no
+/// word of anybody but its author.
+///
+/// # Errors
+/// Returns why it can't be established.
+pub fn accepted_base(
+    repository: &GixRepository,
+    commit: &ObjectId,
+) -> Result<Option<ObjectId>, ChangedFilesError> {
+    let references = repository
+        .references()
+        .map_err(|_| ChangedFilesError::DefaultBranchUnknown)?;
+    if !knows_origin(&references) {
+        return Ok(None);
+    }
+    default_merge_base(repository, commit).map(Some)
+}
+
+fn knows_origin(references: &[Reference]) -> bool {
+    (references.iter())
+        .any(|reference| (reference.name.as_bytes()).starts_with(ORIGIN_REFS.as_bytes()))
+}
+
 fn commit_tree(
     repository: &GixRepository,
     commit: &ObjectId,
@@ -286,13 +310,7 @@ fn resolve_base(
     }
     // The local `main` says nothing about an `origin` whose branches are known
     // and hold no `main`.
-    let knows_origin = references.iter().any(|reference| {
-        reference
-            .name
-            .as_bytes()
-            .starts_with(ORIGIN_REFS.as_bytes())
-    });
-    let unrecorded = if knows_origin {
+    let unrecorded = if knows_origin(&references) {
         ORIGIN_MAIN
     } else {
         LOCAL_MAIN

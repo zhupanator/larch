@@ -665,16 +665,42 @@ pub(super) async fn put_on_record(
         return Ok(());
     }
     let first = step.mr.first().unwrap_or(&prs[0]);
-    let project = project_of(first).ok_or_else(|| format!("`{first}` is no PR reference"))?;
+    let left = for_readers(forge, first, &agreed).await?;
+    let put = remainders::publish(forge, run, (&step.name, first), left).await;
+    put.map(drop).map_err(|why| why.to_string())
+}
+
+/// What the review left, as those who read the project of `pr` may see it.
+async fn for_readers<'a>(
+    forge: &dyn RunForge,
+    pr: &str,
+    agreed: &'a Agreed,
+) -> Result<&'a Left, String> {
+    let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
     let settings = forge.settings(project).await;
     let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-    let left = if settings.public_files {
+    Ok(if settings.public_files {
         &agreed.shown
     } else {
         &agreed.left
+    })
+}
+
+/// Name what the ended review of `step` left again, where a session that broke off
+/// took the name with it: the epic had the state before. Nothing is posted. A review
+/// that hasn't ended, and one whose PR doesn't show it, are left to the gate.
+///
+/// # Errors
+/// As [`remainders::name_again`].
+pub(super) async fn name_again(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<(), String> {
+    let (None, Some(pr)) = (remainder_record::of(step), step.mr.first()) else {
+        return Ok(());
     };
-    let put = remainders::publish(forge, run, (&step.name, first), left).await;
-    put.map(drop).map_err(|why| why.to_string())
+    let Ok(agreed) = agreed(run, step)? else {
+        return Ok(());
+    };
+    let left = for_readers(forge, pr, &agreed).await?;
+    remainders::name_again(forge, run, (&step.name, pr), left).await
 }
 
 /// The PRs whose heads aren't where the review left them. The inner error is a

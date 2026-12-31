@@ -1828,12 +1828,19 @@ impl Driver<'_> {
         if held || halted(self.run) {
             return Ok(false);
         }
-        if line == "advance"
-            && let Some(left) = left_by(&dir, step)?
-        {
+        let left = if line == "advance" {
+            left_by(&dir, step)?
+        } else {
+            None
+        };
+        if let Some(left) = left {
+            let by_an_end = left.by_an_end(step);
+            if by_an_end && self.stopping() {
+                return Ok(false);
+            }
             let why = format!("{} left work: {}: put it right", left.job, left.why);
             let act = Act::judge(step, &why);
-            if !self.told()?.contains(&act.key) {
+            if !by_an_end && !self.told()?.contains(&act.key) {
                 view.acts.push(act);
                 return Ok(false);
             }

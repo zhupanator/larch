@@ -391,6 +391,7 @@ mod phase_order_tests {
         last.lines = [
             "filed\ta/app#9\thttps://forge.test/9",
             "added\tb1",
+            "adopt\ta/app#9\tno: child limit",
             "wait\t60",
             "private\tb1\t/own/steps/b1/private-1.md",
             "untold\tC1-R1-F1",

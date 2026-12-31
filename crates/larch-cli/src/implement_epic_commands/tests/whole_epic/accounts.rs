@@ -78,6 +78,7 @@ mod accounts_tests {
             self.reviews_come_before_landings();
             self.models_are_woken_for_judgment();
             self.nothing_was_done_twice();
+            each_once("the job ran", &self.jobs.borrow());
         }
 
         /// Exit criterion 3: who read what before it landed, and before the closing.
@@ -168,7 +169,7 @@ mod accounts_tests {
         }
 
         /// No confirmed write to the forge was repeated, and no comment is there twice.
-        fn nothing_was_done_twice(&self) {
+        pub fn nothing_was_done_twice(&self) {
             let state = self.host.looped.world.forge.state();
             // The fake keeps each new issue as it was filed, and every one of these runs
             // is a repair or a remedy, whose own writer marked it.
@@ -192,8 +193,6 @@ mod accounts_tests {
             for texts in comments {
                 each_once("commented", &texts);
             }
-            let jobs = self.jobs.borrow().clone();
-            each_once("the job ran", &jobs);
             assert!(Path::new(&self.host.dir()).is_dir());
         }
 

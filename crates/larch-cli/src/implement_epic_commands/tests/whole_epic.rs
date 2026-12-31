@@ -48,6 +48,7 @@ pub mod whole_epic_tests {
                 map::{Judged, inventory},
             },
             forge::{Branch, DefaultCi, ForgeKind},
+            grand_driver::{cycle_of, description},
             requests::Request,
             table::{StateTable, Step, StepKind},
         },
@@ -70,8 +71,8 @@ pub mod whole_epic_tests {
     };
 
     /// Git in this process, and the scripted Codex and Claude.
-    struct Machine {
-        panel: FakePanel,
+    pub(in super::super) struct Machine {
+        pub panel: FakePanel,
         /// Whose recorded answers git gives here.
         answers: &'static str,
     }
@@ -138,13 +139,15 @@ pub mod whole_epic_tests {
         waiting: RefCell<Vec<Waiter>>,
         /// The number of the PR that is opened next.
         next: Cell<u32>,
+        pub machine: Arc<Machine>,
         /// The actions given, but for waits.
         pub acts: RefCell<Vec<String>>,
         pub jobs: RefCell<Vec<String>>,
         /// How often the session was told to wait.
         pub waits: Cell<usize>,
-        /// Asked with `action <kind> <name>` before each action, and with a job's name
-        /// before it runs: `true` ends [`Self::goes`] there, the thing not done.
+        /// Asked with `action <kind> <name>` before each action, with a job's name before
+        /// it runs, and with `after <job>` once it ran and nobody has heard of it: `true`
+        /// ends [`Self::goes`] there.
         pub halts: RefCell<Halts>,
     }
 
@@ -294,6 +297,7 @@ pub mod whole_epic_tests {
                 briefs: RefCell::default(),
                 waiting: RefCell::default(),
                 next: Cell::new(50),
+                machine,
                 acts: RefCell::default(),
                 jobs: RefCell::default(),
                 waits: Cell::default(),
@@ -410,7 +414,15 @@ pub mod whole_epic_tests {
                 }
                 return;
             }
+            if name == "continuation" {
+                let call = said(lines, "command ");
+                let done = verb(&call.split(' ').collect::<Vec<_>>()).expect("read");
+                println!("{}", done.lines.join("\n"));
+                return;
+            }
             match said(lines, "why ") {
+                // Its `then` line has it made again.
+                why if why.starts_with("its job left no output: ") => {}
                 why if why == format!("close {name}") => {
                     self.by_the_text("step --handle <handle> close <step>", &[("<step>", name)]);
                 }
@@ -439,6 +451,9 @@ pub mod whole_epic_tests {
                 };
                 let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
                 println!("{name}: {}\n{}", done.code, done.lines.join("\n"));
+                if (self.halts.borrow_mut())(&format!("after {name}")) {
+                    return false;
+                }
                 // Nobody edits an issue here, so no snapshot may say so.
                 let changed = done.lines.iter().find(|it| it.starts_with("changed "));
                 assert_eq!(changed, None);
@@ -480,7 +495,7 @@ pub mod whole_epic_tests {
         }
 
         /// The landing of a step's PR, which the forge merges into what `main` is then.
-        fn land(&self, name: &str, words: &[&str]) -> Result<Outcome, String> {
+        pub fn land(&self, name: &str, words: &[&str]) -> Result<Outcome, String> {
             let step = name.split(':').next().expect("a step");
             let change = self.changes.borrow()[step].clone();
             let own = &change.own;
@@ -519,7 +534,9 @@ pub mod whole_epic_tests {
                 state.branches.get_mut(&main).expect("main").head = merged;
             }
             drop(state);
-            if matches!(&done, Ok(done) if done.code == 0) {
+            // One that finds it merged already did nothing.
+            let merged = format!("merged {step}");
+            if matches!(&done, Ok(done) if done.lines.contains(&merged)) {
                 let did = format!("land {step}");
                 self.plot.lock().expect("the plot").calls.push(did);
             }
@@ -545,7 +562,8 @@ pub mod whole_epic_tests {
                     .get(key)
                     .map(|it| it.owner.borrow().1.clone());
                 let told = one(lines, "say ").expect("what").to_owned();
-                (id, known.unwrap_or_else(|| format!("{key} own")), told)
+                let driver = || description(cycle_of(key).expect("a cycle"), 1);
+                (id, known.unwrap_or_else(driver), told)
             };
             if !is_new && self.is_lost(key) {
                 let given = [("<what the host answered>", "no such agent")];
@@ -931,10 +949,15 @@ pub mod whole_epic_tests {
             fs::write(&file, account(&brief).expect("its headings")).expect("account");
             let file = file.display().to_string();
             let form = account_turn(&self.host.root, &brief).expect("the account's command");
-            // The run is that of this turn; the file is the owner's.
-            let words = form.iter().map(String::as_str);
-            let words = words.map(|it| if it == "<file>" { &file } else { it });
-            let words: Vec<&str> = words.collect();
+            // The run is that of this turn, which another session may have asked for; the
+            // file is the owner's.
+            let run = |words: &[&str]| words.iter().position(|it| *it == "--run").map(|at| at + 1);
+            let mut words: Vec<&str> = form.iter().map(String::as_str).collect();
+            let at = run(&words).expect("a run");
+            words[at] = turn[run(turn).expect("a run")];
+            for word in words.iter_mut().filter(|it| **it == "<file>") {
+                *word = &file;
+            }
             assert_eq!(words[..turn.len()], *turn);
             own_turn(&words).expect("the account");
         }
@@ -1341,19 +1364,29 @@ pub mod whole_epic_tests {
     }
 
     impl Whole {
-        /// Finish the epic by the text's own last steps.
+        /// Finish the epic, and check the whole run.
         pub fn finishes(&self) {
+            self.closes();
+            self.accounts();
+        }
+
+        /// Finish the epic by the text's own last steps.
+        pub fn closes(&self) {
+            self.closes_as("closed");
+        }
+
+        /// The same, where `finish` answers `word`.
+        pub fn closes_as(&self, word: &str) {
             let dir = &self.host.run.dir;
             fs::write(dir.join("summary.md"), "All of it works.\n").expect("text");
             let form = "finish --handle <handle> --file <run>/summary.md";
             let done = self.by_the_text(form, &[]);
             let epic = self.host.looped.epic;
-            assert_eq!(done[0], format!("closed {epic}"));
+            assert_eq!(done[0], format!("{word} {epic}"));
             let end = self.goes();
             assert_eq!(end[0], "action end phase-done");
             assert!(Path::new(said(&end, "hand-back ")).is_file());
             assert!(!self.host.looped.world.forge.state().issues[epic].open);
-            self.accounts();
         }
     }
 

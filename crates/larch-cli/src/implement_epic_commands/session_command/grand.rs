@@ -432,10 +432,14 @@ impl Driver<'_> {
             let stand = standing(self.run, &dir, &of)?.unwrap_or_default();
             // Its columns are apart by tabs.
             let lines = stand.lines.iter().map(|line| one_line(line));
-            // The scheduler starts what was filed, and a wait is the job's own.
+            // The scheduler starts what was filed, a child of the epic or not, and a wait
+            // is the job's own.
             let lines = lines.filter(|line| {
                 let word = line.split(' ').next().unwrap_or_default();
-                !matches!(word, "added" | "filed" | "commented" | "already" | "wait")
+                !matches!(
+                    word,
+                    "added" | "adopt" | "already" | "commented" | "filed" | "wait"
+                )
             });
             view.acts.extend(lines.map(|line| {
                 if line.starts_with("private ") {

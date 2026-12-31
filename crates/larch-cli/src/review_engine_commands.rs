@@ -33,7 +33,7 @@ pub mod grand_tests;
 )]
 pub mod keeping;
 #[cfg(test)]
-mod keeping_tests;
+pub mod keeping_tests;
 #[cfg(test)]
 mod launching_tests;
 pub mod local_findings;
@@ -47,10 +47,6 @@ mod searching_tests;
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
-)]
 pub mod verifying;
 #[cfg(test)]
-mod verifying_tests;
+pub mod verifying_tests;

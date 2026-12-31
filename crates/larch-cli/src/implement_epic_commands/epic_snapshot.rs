@@ -412,9 +412,9 @@ fn last_left(epic: &str, args: &EpicSnapshotArgs, moves: &Moves) -> Result<Vec<C
 }
 
 /// Where to clone each project from, with its present name, or why nobody knows.
-type Clones = BTreeMap<String, Result<(String, String), String>>;
+pub(super) type Clones = BTreeMap<String, Result<(String, String), String>>;
 
-async fn clones<'a>(
+pub(super) async fn clones<'a>(
     forge: &dyn RunForge,
     projects: impl Iterator<Item = &'a str>,
     moves: &Moves,
@@ -438,7 +438,7 @@ async fn clones<'a>(
 }
 
 /// The frozen tree of `pinned` beneath `dir`, there already or made.
-fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
+pub(super) fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
     let (url, project) = match clones.get(&pinned.project) {
         Some(Ok((url, now))) => (Ok(url.as_str()), now.as_str()),
         Some(Err(why)) => (Err(why.as_str()), pinned.project.as_str()),

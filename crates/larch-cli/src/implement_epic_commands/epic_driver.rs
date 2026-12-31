@@ -14,8 +14,11 @@ use super::{
     binding::{Pace, with_forge},
     bindings,
     clone::Git,
+    epic_check,
     epic_snapshot::{self, TREES},
-    grand_findings, one_owner, progress, read_file, read_optional_file, relocating,
+    grand_findings, one_owner,
+    programs::handed_on,
+    progress, read_file, read_optional_file, relocating,
     repair_children::{self, Next, Reviewed},
     review_cli::{
         call_environment,
@@ -33,6 +36,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS},
+        records::Records,
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -57,8 +61,9 @@ use larch_core::{
     review_engine::{
         call::CallId,
         conversation::Launched,
+        evidence::{parse_unit, unit_name},
         panel::Panel,
-        subject::{Digest, LIMIT, Unit},
+        subject::{Digest, LIMIT, Place, Unit},
     },
 };
 use std::{
@@ -66,7 +71,10 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// The file that answers a request: a line for each question that was answered.
@@ -75,6 +83,8 @@ pub(super) const ANSWERS: &str = "driver-answers.tsv";
 const TOLD: &str = "told.tsv";
 const STAND: &str = "stand-";
 const JSON: &str = ".json";
+/// The first word of the work that files the repairs of a round or check.
+const FILING: &str = "file-";
 /// The question which findings one child repairs.
 const REPAIRS: &str = "repairs";
 /// The launches that count as failed, whose end nobody knows.
@@ -83,8 +93,10 @@ const HANDBACK: &str = "handback-";
 /// How long the job asks again whether the forge made an issue, and how often.
 const PENDING_SECONDS: i64 = 15 * 60;
 const EVERY_SECONDS: u64 = 60;
+/// How often one that files repairs beside a round looks for the driver's answer.
+const LOOK_SECONDS: u64 = 5;
 
-fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
+pub(super) fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
 }
 
@@ -99,19 +111,45 @@ pub(super) fn dirs(run: &Run) -> Vec<(String, PathBuf)> {
     all.filter(|(_, dir)| dir.is_dir()).collect()
 }
 
-/// Where the epic is while its review needs a driver, `None` at other times.
+/// Where the epic is while its review needs a driver, `None` at other times. In the
+/// closing it does while late work is checked.
 ///
 /// # Errors
 /// As [`progress::of_run`].
 pub(super) fn position(run: &Run) -> Result<Option<Position>, String> {
-    use Phase::{GrandReview, Repairs, Resolution};
+    use Phase::{Children, Closing};
     let at = progress::of_run(run)?.map(|progress| progress.position);
-    Ok(at.filter(|at| matches!(at.phase, GrandReview | Repairs | Resolution)))
+    Ok(match at {
+        Some(at) if at.phase == Children => None,
+        Some(at) if at.phase == Closing && !epic_check::is_checking(run, at.cycle)? => None,
+        at => at,
+    })
 }
 
 /// The work that searches and settles `round`.
 pub(super) fn round_work(round: u8) -> String {
     format!("round-{round}")
+}
+
+/// The work that files the repairs of the round or check at `place`, apart from the
+/// round itself.
+pub(super) fn filing(place: &Place) -> String {
+    format!("{FILING}{}-{}", unit_name(&place.unit), place.round)
+}
+
+/// The place of the work `of` that files repairs, in the epic of `run`.
+fn filed_at(run: &Run, cycle: u8, of: &str) -> Option<Place> {
+    let (unit, round) = if let Some(round) = of.strip_prefix("round-") {
+        (Unit::Epic { cycle }, round)
+    } else {
+        let (unit, round) = of.strip_prefix(FILING)?.rsplit_once('-')?;
+        (parse_unit(unit)?, round)
+    };
+    Some(Place {
+        subject: run.epic(),
+        unit,
+        round: round.parse().ok()?,
+    })
 }
 
 pub(super) fn stand_file(of: &str) -> String {
@@ -172,13 +210,13 @@ pub(super) fn asked(run: &Run, name: &str, file: &Path) -> Result<Asked, String>
     })
 }
 
-fn questions(run: &Run, all: &[Question]) -> Result<Vec<Asked>, String> {
+pub(super) fn questions(run: &Run, all: &[Question]) -> Result<Vec<Asked>, String> {
     (all.iter())
         .map(|one| asked(run, &one.name, &one.file))
         .collect()
 }
 
-fn answered(dir: &Path) -> Result<BTreeSet<String>, String> {
+pub(super) fn answered(dir: &Path) -> Result<BTreeSet<String>, String> {
     let text = read_optional_file(&dir.join(ANSWERS))?;
     Ok(text.lines().map(str::to_owned).collect())
 }
@@ -330,28 +368,30 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
 ///
 /// # Errors
 /// Its fault, in words for the driver. It is still asked then.
-fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(), String> {
+pub(super) fn take(run: &Run, cycle: u8, name: &str, answer: &str) -> Result<(), String> {
     let dir = dir(run, cycle);
     let open = open(run, &dir)?;
     let mut open = open.iter().filter_map(asked_in);
     let (of, asked) = open
         .find(|(of, asked)| format!("{of}/{}", asked.name) == name)
         .ok_or_else(|| format!("`{name}` is not asked, or is answered already"))?;
-    match of.strip_prefix("round-").and_then(|it| it.parse().ok()) {
-        Some(round) if asked.name == REPAIRS => {
-            // The job files them: this is the driver's own call.
-            with_review(run, (cycle, round), |review| {
-                on_findings(run, review, async |forge, reviewed, _| {
-                    repair_children::answered(forge, run, reviewed, answer).await
-                })
-            })?;
-            write_atomic(&groups_file(&dir, of, &asked), answer)?;
-        }
-        Some(round) => with_review(run, (cycle, round), |review| {
+    if asked.name == REPAIRS
+        && let Some(place) = filed_at(run, cycle, of)
+    {
+        // The job files them: this is the driver's own call.
+        on_findings(run, &place, async |forge, reviewed, _| {
+            repair_children::answered(forge, run, reviewed, answer).await
+        })?;
+        write_atomic(&groups_file(&dir, of, &asked), answer)?;
+    } else if let Some(round) = of.strip_prefix("round-").and_then(|it| it.parse().ok()) {
+        with_review(run, (cycle, round), |review| {
             review.answer(&asked.name, answer)
-        })?,
+        })?;
+    } else if let Some(unit @ (Unit::Repairs { .. } | Unit::Closing { .. })) = parse_unit(of) {
+        epic_check::judged(run, &unit, &asked.name, answer)?;
+    } else {
         // Another work reads its answer there.
-        None => write_atomic(&dir.join(answer_file(of, &asked.name)), answer)?,
+        write_atomic(&dir.join(answer_file(of, &asked.name)), answer)?;
     }
     let mut done = answered(&dir)?;
     done.insert(answered_line(of, &asked));
@@ -373,29 +413,38 @@ fn groups_file(dir: &Path, of: &str, asked: &Asked) -> PathBuf {
     dir.join(answer_file(of, &format!("{}-{text}", asked.name)))
 }
 
-/// Let `act` have the forge and the findings of the settled round, all by the
-/// names that the projects have now.
+/// Let `act` have the forge and the findings of the settled round or check at
+/// `place`, those of all and its own, by the names that the projects have now.
 fn on_findings<T>(
     run: &Run,
-    review: &Review<'_>,
+    place: &Place,
     act: impl AsyncFnOnce(
         &dyn larch_core::implement_epic::forge::RunForge,
         &Reviewed<'_>,
         &[Findings],
     ) -> Result<T, String>,
 ) -> Result<T, String> {
-    let result = review.result()?.ok_or("the round isn't done")?;
-    let revisions = renamed(&review.snapshot.revisions, review.moves)?;
-    let projects: BTreeSet<String> = revisions.into_iter().map(|it| it.project).collect();
+    let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
+    let records = Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &run.epic(),
+    };
+    let all = records.read()?.findings;
+    let mut projects = BTreeSet::new();
+    for cycle in 1..=LIMIT {
+        if let Some((snapshot, _)) = epic_snapshot::of_cycle(run, cycle)? {
+            let revisions = renamed(&snapshot.revisions, &moves)?;
+            projects.extend(revisions.into_iter().map(|it| it.project));
+        }
+    }
     let projects: Vec<String> = projects.into_iter().collect();
-    let (place, all) = renamed(&(result.place, review.findings()?), review.moves)?;
-    let own: Vec<Findings> = (all.iter())
-        .filter(|it| it.place == place)
-        .cloned()
-        .collect();
+    let own = all.iter().filter(|it| it.place == *place);
+    let own: Vec<Findings> = own.cloned().collect();
     with_forge(&run.epic(), async |forge, _| {
         let reviewed = Reviewed {
-            place: &place,
+            place,
             all: &all,
             projects: &projects,
         };
@@ -447,36 +496,97 @@ pub(super) fn review_at(
         return count_lost(&run, &dir, &of, &args.lost);
     }
     let before = answered(&dir)?;
-    let now = with_review(&run, (at.cycle, at.round), |review| {
-        let turn = Mutex::new(());
-        let begin = |calls: &[CallId]| {
-            let _one = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            price_now(&run, settings, pace)?;
-            if let Some(why) = stops(&run) {
-                return Ok(Some(why));
-            }
-            let names: Vec<String> = calls.iter().map(ToString::to_string).collect();
-            log(&run, at.cycle, &format!("begin {}", names.join(", ")))?;
-            Ok(None)
-        };
-        let tell =
-            |all: &[Question]| keep(&run, &dir, &of, Standing::asking(questions(&run, all)?));
-        let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
-        stood(&run, review, stand, pace)
+    let now = beside_filing(&run, (at.cycle, &dir), pace, || {
+        with_review(&run, (at.cycle, at.round), |review| {
+            let begin = begins(&run, settings, pace, at.cycle);
+            let tell =
+                |all: &[Question]| keep(&run, &dir, &of, Standing::asking(questions(&run, all)?));
+            let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
+            stood(&run, review, &stand, pace)
+        })
     });
-    let mut now = now.unwrap_or_else(|why| Standing::held(&why, Vec::new()));
-    let again = |it: &Asked| before.contains(&answered_line(&of, it));
-    if let Some(asked) = now.questions.iter().find(|it| again(it)) {
-        let why = format!("`{}` was answered, and is asked again", asked.name);
-        now = Standing::held(&why, Vec::new());
-    }
+    let now = answered_again(&of, &before, now);
     let lines = shown(&now);
     let code = u8::from(now.held.is_some());
     keep(&run, &dir, &of, now)?;
+    epic_check::log_decided(&run, at.cycle)?;
     Ok(Outcome::with_code(lines, code))
 }
 
-fn shown(now: &Standing) -> Vec<String> {
+/// What lets a batch of calls of `cycle` begin: it prices what has ended, looks
+/// whether the session stops, and logs the calls.
+pub(super) fn begins<'a>(
+    run: &'a Run,
+    settings: &'a Settings,
+    pace: &'a Pace,
+    cycle: u8,
+) -> impl Fn(&[CallId]) -> Result<Option<String>, String> + Sync + 'a {
+    let turn = Mutex::new(());
+    move |calls| {
+        let _one = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        price_now(run, settings, pace)?;
+        if let Some(why) = stops(run) {
+            return Ok(Some(why));
+        }
+        let names: Vec<String> = calls.iter().map(ToString::to_string).collect();
+        log(run, cycle, &format!("begin {}", names.join(", ")))?;
+        Ok(None)
+    }
+}
+
+/// Where the work `of` stands: `now`, unless it asks again what was answered
+/// `before`.
+pub(super) fn answered_again(of: &str, before: &BTreeSet<String>, now: Standing) -> Standing {
+    let again = |it: &&Asked| before.contains(&answered_line(of, it));
+    let Some(asked) = now.questions.iter().find(again) else {
+        return now;
+    };
+    let why = format!("`{}` was answered, and is asked again", asked.name);
+    Standing::held(&why, Vec::new())
+}
+
+/// Take a round on by `goes`, and meanwhile file the repairs for what the check of
+/// the last cycle found: neither waits for the other. What isn't filed when the
+/// round's part is over goes on in the next job.
+fn beside_filing(
+    run: &Run,
+    (cycle, dir): (u8, &Path),
+    pace: &Pace,
+    goes: impl FnOnce() -> Result<Standing, String>,
+) -> Standing {
+    let over = AtomicBool::new(false);
+    let mut why = Vec::new();
+    let places = epic_check::unfiled(run, cycle).unwrap_or_else(|error| {
+        why.push(error);
+        Vec::new()
+    });
+    let mut now = std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for place in &places {
+            let over = &over;
+            let file = move || {
+                let of = filing(place);
+                let now = filed(run, place, (dir, &of), pace, Some(over))?;
+                keep(run, dir, &of, now)
+            };
+            threads.push(scope.spawn(handed_on(file)));
+        }
+        let now = goes();
+        over.store(true, Ordering::SeqCst);
+        for thread in threads {
+            let ended = thread.join();
+            let ended = ended.unwrap_or_else(|_| Err("the filing panicked".to_owned()));
+            why.extend(ended.err());
+        }
+        now.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
+    });
+    let told = why.into_iter();
+    let told = told.map(|why| format!("the repairs of the last check are not filed yet: {why}"));
+    now.lines.extend(told);
+    now
+}
+
+pub(super) fn shown(now: &Standing) -> Vec<String> {
     let mut lines: Vec<String> = (now.questions.iter())
         .map(|it| format!("asked {}", it.name))
         .collect();
@@ -499,18 +609,34 @@ fn stops(run: &Run) -> Option<String> {
 }
 
 /// What the round's `stand` leaves to others.
-fn stood(run: &Run, review: &Review<'_>, stand: Stand, pace: &Pace) -> Result<Standing, String> {
+fn stood(run: &Run, review: &Review<'_>, stand: &Stand, pace: &Pace) -> Result<Standing, String> {
+    if !matches!(stand, Stand::Done(_)) {
+        return waiting(run, stand);
+    }
+    let of = round_work(review.round);
+    let at = Place {
+        subject: run.epic(),
+        unit: Unit::Epic {
+            cycle: review.snapshot.cycle(),
+        },
+        round: review.round,
+    };
+    let dir = dir(run, review.snapshot.cycle());
+    filed(run, &at, (&dir, &of), pace, None)
+}
+
+/// What a round or check that isn't settled leaves to others.
+pub(super) fn waiting(run: &Run, stand: &Stand) -> Result<Standing, String> {
     match stand {
-        Stand::Asked(all) => Ok(Standing::asking(questions(run, &all)?)),
+        Stand::Asked(all) => Ok(Standing::asking(questions(run, all)?)),
         Stand::Held(held) => {
-            let why = why(&held);
             let uncertain = match held {
-                Held::Uncertain(open) => open,
+                Held::Uncertain(open) => open.clone(),
                 _ => Vec::new(),
             };
-            Ok(Standing::held(&why, uncertain))
+            Ok(Standing::held(&why(held), uncertain))
         }
-        Stand::Done(_) => settled(run, review, pace),
+        Stand::Done(_) => Ok(Standing::over()),
     }
 }
 
@@ -541,32 +667,87 @@ fn why(held: &Held) -> String {
     }
 }
 
-/// Post the findings of the settled round, and see that each gets a child.
-fn settled(run: &Run, review: &Review<'_>, pace: &Pace) -> Result<Standing, String> {
-    on_findings(run, review, async |forge, reviewed, own| {
-        let keeper = Keeper {
-            subject: &reviewed.place.subject,
-            ..*review.keeper
-        };
-        for one in own {
-            grand_findings::publish(forge, run, &keeper, one).await?;
-        }
+/// Post the findings of the settled round or check at `place`, unless they are
+/// there.
+///
+/// # Errors
+/// As [`grand_findings::publish`].
+pub(super) fn post(run: &Run, place: &Place) -> Result<(), String> {
+    on_findings(run, place, async |forge, _, own| {
+        posted(forge, run, place, own).await
+    })
+}
+
+async fn posted(
+    forge: &dyn larch_core::implement_epic::forge::RunForge,
+    run: &Run,
+    place: &Place,
+    own: &[Findings],
+) -> Result<(), String> {
+    let keeper = Keeper {
+        root: &epic_snapshot::folder(run).join(REVIEWS),
+        subject: &place.subject,
+        unit: &place.unit,
+    };
+    for one in own {
+        grand_findings::publish(forge, run, &keeper, one).await?;
+    }
+    Ok(())
+}
+
+/// Post the findings of the settled round or check `at`, and see that each
+/// gets a child. Its questions are those of the work `of` in the folder `dir`.
+///
+/// `beside` is for one that runs next to a round: it waits for the driver's answer
+/// until that says that the round's part is over.
+///
+/// # Errors
+/// What the forge refuses. The same again goes on from there.
+pub(super) fn filed(
+    run: &Run,
+    at: &Place,
+    (dir, of): (&Path, &str),
+    pace: &Pace,
+    beside: Option<&AtomicBool>,
+) -> Result<Standing, String> {
+    on_findings(run, at, async |forge, reviewed, own| {
+        posted(forge, run, at, own).await?;
+        let all = run.path(REPAIRS);
+        fs::create_dir_all(&all).map_err(|error| unread(&all, &error))?;
         let (began, mut told, mut taken) = (pace.now(), Vec::new(), false);
-        let (dir, of) = (dir(run, review.snapshot.cycle()), round_work(review.round));
         loop {
-            let (next, lines) = repair_children::next(forge, run, reviewed).await?;
+            let (next, lines) = {
+                // Two places at once would not see each other's children.
+                let _one = held_in_turn(&all)?;
+                repair_children::next(forge, run, reviewed).await?
+            };
             told.extend(lines);
             let now = match next {
                 Next::Group(file) => {
                     let one = asked(run, REPAIRS, &file)?;
-                    let known = answered(&dir)?.contains(&answered_line(&of, &one));
-                    let kept = read_optional_text(&groups_file(&dir, &of, &one))?;
-                    if let Some(text) = kept.filter(|_| known && !taken) {
+                    let line = answered_line(of, &one);
+                    let known = || Ok::<_, String>(answered(dir)?.contains(&line));
+                    let text = read_optional_text(&groups_file(dir, of, &one))?;
+                    if let Some(text) = text.filter(|_| !taken)
+                        && known()?
+                    {
                         // The driver answered it in a run that broke off before
                         // its groups were filed.
                         repair_children::answered(forge, run, reviewed, &text).await?;
                         taken = true;
                         continue;
+                    }
+                    if let Some(over) = beside
+                        && !known()?
+                    {
+                        keep(run, dir, of, Standing::asking(vec![one.clone()]))?;
+                        while !known()? && !over.load(Ordering::SeqCst) {
+                            pace.sleep(LOOK_SECONDS).await;
+                        }
+                        if known()? {
+                            taken = true;
+                            continue;
+                        }
                     }
                     Standing::asking(vec![one])
                 }
@@ -586,7 +767,7 @@ fn settled(run: &Run, review: &Review<'_>, pace: &Pace) -> Result<Standing, Stri
     })
 }
 
-fn lost(dir: &Path) -> Result<Vec<Launched>, String> {
+pub(super) fn lost(dir: &Path) -> Result<Vec<Launched>, String> {
     let path = dir.join(LOST);
     let text = read_optional_text(&path)?;
     text.map_or_else(
@@ -597,7 +778,7 @@ fn lost(dir: &Path) -> Result<Vec<Launched>, String> {
 
 /// Count the launches `names` of the work `of` as failed attempts. Their places
 /// are free from now on, unless a process of theirs still runs.
-fn count_lost(run: &Run, dir: &Path, of: &str, names: &[String]) -> Verb {
+pub(super) fn count_lost(run: &Run, dir: &Path, of: &str, names: &[String]) -> Verb {
     let open = standing(run, dir, of)?.map_or_else(Vec::new, |it| it.uncertain);
     let (panel, mut all) = (Panel::shipped()?, lost(dir)?);
     for name in names {
@@ -625,18 +806,22 @@ fn called(
     tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
-    with_calls(run, of, (begin, lost), |calls| {
+    let trees = epic_snapshot::cycle_dir(run, of.0).join(TREES);
+    let trees = |_: &CallId| Ok(trees.clone());
+    with_calls(run, of, &trees, (begin, lost), |calls| {
         review.go_on(calls, &discover, tell)
     })
 }
 
-/// Let `act` call the reviewers of `panel` for the epic's review in `cycle`.
+/// Let `act` call the reviewers of `panel` for the epic's review in `cycle`, each
+/// in the folder of `trees` that it reads.
 ///
 /// # Errors
 /// What can't be read of the account or the settings, and what `act` refuses.
-fn with_calls<T>(
+pub(super) fn with_calls<T>(
     run: &Run,
     (cycle, panel): (u8, &Panel),
+    trees: &(dyn Fn(&CallId) -> Result<PathBuf, String> + Sync),
     (begin, lost): (&Begin<'_>, &[Launched]),
     act: impl FnOnce(&Calls<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -650,13 +835,17 @@ fn with_calls<T>(
     let probing = probe_limits(bindings::env)?;
     let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
     let (limits, given) = (cli_limits(bindings::env)?, call_environment());
-    let trees = epic_snapshot::cycle_dir(run, cycle).join(TREES);
-    if !trees.join(".git").exists() {
-        // Its calls keep their files there, and one CLI works in no other folder.
-        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-        runtime.block_on(Git::new(&trees).init())?;
-    }
-    let clone = |_: &CallId| Ok(trees.clone());
+    let turn = Mutex::new(());
+    let clone = |call: &CallId| {
+        let trees = trees(call)?;
+        let _one = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if !trees.join(".git").exists() {
+            // Its calls keep their files there, and one CLI works in no other folder.
+            let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+            runtime.block_on(Git::new(&trees).init())?;
+        }
+        Ok(trees)
+    };
     let (_, session) = run.session();
     let name = run.dir.file_name().unwrap_or_default().to_string_lossy();
     let prices = PriceTable::shipped_panel()?;

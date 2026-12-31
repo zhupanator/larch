@@ -750,7 +750,7 @@ fn asks(name: &str, file: PathBuf) -> Stand {
 ///
 /// # Errors
 /// As [`Review::answer`].
-pub(super) fn take_judgment(
+pub fn take_judgment(
     records: &Records<'_>,
     place: &Place,
     name: &str,

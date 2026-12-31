@@ -26,6 +26,7 @@ pub mod clone;
 mod cost_table;
 mod debugging;
 mod deciding;
+mod epic_check;
 mod epic_driver;
 mod epic_snapshot;
 pub mod evidence_gate;
@@ -198,6 +199,14 @@ pub enum ImplementEpicCommand {
     /// knows, counts as a failed attempt from then on.
     #[command(name = "grand-review")]
     GrandReview(GrandReviewArgs),
+    /// Check the merged result of the epic's review as far as it goes (#9567).
+    ///
+    /// The `session` command starts it as a job, once a cycle's search is over: for
+    /// the cycle's repairs when all of them ended, for PRs that landed after the
+    /// last snapshot, and for findings that have no child yet. What is due it
+    /// takes from the records. `--lost` is as for `grand-review`.
+    #[command(name = "grand-check")]
+    GrandCheck(GrandReviewArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -792,7 +801,7 @@ pub struct GrandTurnArgs {
 pub struct GrandReviewArgs {
     #[arg(long)]
     run: PathBuf,
-    /// A launch whose end nobody knows, as the round named it.
+    /// A launch whose end nobody knows, as the job named it.
     #[arg(long)]
     lost: Vec<String>,
 }
@@ -2298,6 +2307,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::GrandTurn(GrandTurnArgs { run, .. })
         | C::GrandReview(GrandReviewArgs { run, .. })
+        | C::GrandCheck(GrandReviewArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2415,6 +2425,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::GrandTurn(args) => epic_driver::turn(&args),
         C::GrandReview(args) => epic_driver::review(&args),
+        C::GrandCheck(args) => epic_check::check(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),

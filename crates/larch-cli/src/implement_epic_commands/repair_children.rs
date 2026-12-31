@@ -105,10 +105,41 @@ pub async fn answered(
                 .to_owned(),
         );
     }
-    work.moved = work.moved_out().await?;
+    work.moved = moved_out(forge, run).await?;
     let grouping = work.taken(answer).await?;
     work.room(&grouping).await?;
     save(&work.dir, GROUPS, &grouping)
+}
+
+/// The text of an issue with the comments that the run's account made there.
+async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
+    let failed = |why: Failure| format!("{reference}: {why}");
+    let mut issue = forge.read_issue(reference).await.map_err(failed)?;
+    let account = forge.current_user().await.map_err(failed)?;
+    for comment in forge.comments(reference).await.map_err(failed)? {
+        if comment.author == account.login {
+            issue.body = format!("{}\n{}", issue.body, comment.body);
+        }
+    }
+    Ok(issue)
+}
+
+/// The findings of the children that the operator moved out of the epic.
+///
+/// # Errors
+/// An issue that can't be read.
+pub(super) async fn moved_out(
+    forge: &dyn RunForge,
+    run: &Run,
+) -> Result<BTreeSet<Reference>, String> {
+    let mut all = BTreeSet::new();
+    for row in run.moved()? {
+        if let Some(project) = project_of(&row.issue) {
+            let text = whole(forge, &row.issue).await?.body;
+            all.extend(marked(&text, &run.epic(), project));
+        }
+    }
+    Ok(all)
 }
 
 struct Work<'a> {
@@ -178,32 +209,8 @@ impl<'a> Work<'a> {
         Ok(false)
     }
 
-    /// The text of an issue with the comments that the run's account made there.
-    async fn whole(&self, reference: &str) -> Result<Issue, String> {
-        let mut issue = self.issue(reference).await?;
-        let failed = |why: Failure| format!("{reference}: {why}");
-        let account = self.forge.current_user().await.map_err(failed)?;
-        for comment in self.forge.comments(reference).await.map_err(failed)? {
-            if comment.author == account.login {
-                issue.body = format!("{}\n{}", issue.body, comment.body);
-            }
-        }
-        Ok(issue)
-    }
-
-    async fn moved_out(&self) -> Result<BTreeSet<Reference>, String> {
-        let mut all = BTreeSet::new();
-        for row in self.run.moved()? {
-            if let Some(project) = project_of(&row.issue) {
-                let text = self.whole(&row.issue).await?.body;
-                all.extend(marked(&text, &self.run.epic(), project));
-            }
-        }
-        Ok(all)
-    }
-
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
-        self.moved = self.moved_out().await?;
+        self.moved = moved_out(self.forge, self.run).await?;
         let grouping = load::<Grouping>(&self.dir, GROUPS, self.reviewed.place)?;
         let done = match &grouping {
             Some(grouping) => self.file(grouping).await?,
@@ -267,7 +274,7 @@ impl<'a> Work<'a> {
             if let Some(issue) = &step.issue
                 && !repaired_by(step).is_empty()
             {
-                issues.push(self.whole(issue).await?);
+                issues.push(whole(self.forge, issue).await?);
             }
         }
         Ok(issues)
@@ -936,7 +943,7 @@ impl<'a> Work<'a> {
                 if named.contains(&waited(&epic, reference))
                     && let Usable::Yes(_) = self.usable(project, reference).await?
                 {
-                    let issue = self.whole(reference).await?;
+                    let issue = whole(self.forge, reference).await?;
                     let findings = marked(&issue.body, &epic, project);
                     if !findings.is_empty() {
                         orphans.push((Box::new(issue), findings));

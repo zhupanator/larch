@@ -38,7 +38,7 @@ You settle each finding with the generic reviewer and its peer, by `skills/share
 
 ## What a check of the repairs brings
 
-When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: it is in `frozen/trees/` of the folder that has the check's name, the first part of the question's name, beside `{{snapshot}}`. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
 
 ## The map
 

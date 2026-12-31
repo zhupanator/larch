@@ -1,7 +1,7 @@
 //! The frozen snapshot of an epic and its map (#9562), on both fake forges and
 //! real repositories.
 #[cfg(test)]
-mod epic_snapshot_tests {
+pub(super) mod epic_snapshot_tests {
     use super::super::{landed::landed_tests::Epic, names};
     use crate::implement_epic_commands::{epic_snapshot, programs::set_test_programs};
     use larch_core::{
@@ -31,8 +31,8 @@ mod epic_snapshot_tests {
     const BODY: &str = "What it is.\n\n## Exit\n\n1. All of it.\n2. Fast.\n";
 
     /// An epic with three children, the last of them in another project.
-    struct Review {
-        epic: Epic,
+    pub(in super::super) struct Review {
+        pub(in super::super) epic: Epic,
         steps: Vec<Step>,
     }
 
@@ -82,7 +82,7 @@ mod epic_snapshot_tests {
             review
         }
 
-        fn projects(&self) -> (&'static str, &'static str) {
+        pub(in super::super) fn projects(&self) -> (&'static str, &'static str) {
             (self.epic.app(), names(self.epic.kind).lib)
         }
 
@@ -92,7 +92,13 @@ mod epic_snapshot_tests {
         }
 
         /// PR `number` of `project` lands `files` for `issue`, and is recorded.
-        fn land(&mut self, project: &str, issue: u32, number: u32, files: &[(&str, &str)]) {
+        pub(in super::super) fn land(
+            &mut self,
+            project: &str,
+            issue: u32,
+            number: u32,
+            files: &[(&str, &str)],
+        ) {
             let commit = self.epic.squashed(project, number, files);
             assert_eq!(commit.len(), 40);
             let name = format!("s{issue}-{number}");
@@ -106,7 +112,7 @@ mod epic_snapshot_tests {
         }
 
         /// All three children landed.
-        fn landed(kind: ForgeKind) -> Self {
+        pub(in super::super) fn landed(kind: ForgeKind) -> Self {
             let mut review = Self::new(kind);
             let (app, lib) = review.projects();
             review.land(app, 2, 11, &[("src/one.txt", "e1\n")]);
@@ -125,7 +131,7 @@ mod epic_snapshot_tests {
             self.epic.verb(&words).expect("a snapshot")
         }
 
-        fn snapshot(&self, cycle: u8) -> Snapshot {
+        pub(in super::super) fn snapshot(&self, cycle: u8) -> Snapshot {
             let path = self.dir(cycle).join("snapshot.json");
             let text = fs::read_to_string(path).expect("snapshot");
             let at = place(&self.epic.run.epic(), cycle);

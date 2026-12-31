@@ -9,9 +9,7 @@ use super::{
     covering::{Cover, Covered, cover},
     discussing::Held as Discussed,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{
-        Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material, take_judgment,
-    },
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material},
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
@@ -40,7 +38,7 @@ use larch_core::{
 use std::path::Path;
 
 /// What a check reads, kept before its first call.
-const SUBJECT: &str = "subject.json";
+pub const SUBJECT: &str = "subject.json";
 /// Whose claims it reads, kept then too.
 const BEGAN: &str = "began.json";
 
@@ -411,13 +409,5 @@ impl Merged<'_> {
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))
-    }
-
-    /// Take the driver's `answer` to the question `name` of the check at `place`.
-    ///
-    /// # Errors
-    /// As [`Review::answer`](super::grand::Review::answer).
-    pub fn answer(&self, place: &Place, name: &str, answer: &str) -> Result<(), String> {
-        take_judgment(self.records, place, name, answer)
     }
 }

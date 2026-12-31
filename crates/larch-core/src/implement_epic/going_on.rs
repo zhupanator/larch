@@ -43,7 +43,7 @@ pub const fn score(new: New) -> u32 {
 pub struct Verified {
     /// Of the unit [`Unit::Repairs`].
     pub place: Place,
-    /// Each target branch: from the cycle's snapshot to what was checked.
+    /// Each target branch, at the commit that was checked.
     pub revisions: Vec<Revision>,
     /// Every repair of the cycle.
     pub repairs: Vec<Repaired>,
@@ -358,7 +358,8 @@ impl Review<'_> {
 
     /// The repairs of `cycle`: those that its check read, or before it all that no
     /// earlier check read.
-    fn repairs(&self, cycle: u8) -> Vec<&Step> {
+    #[must_use]
+    pub fn repairs(&self, cycle: u8) -> Vec<&Step> {
         let read = |of: &Verified, step: &Step| of.repairs.iter().any(|it| it.step == step.name);
         let own = |step: &&Step| {
             if repaired_by(step).is_empty() {

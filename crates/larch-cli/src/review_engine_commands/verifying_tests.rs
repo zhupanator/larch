@@ -1,8 +1,8 @@
 #[cfg(test)]
-mod review_engine_verifying_tests {
+pub mod review_engine_verifying_tests {
     use super::super::{
         driving::Brought,
-        grand::{Calls, Held, MAP, Question, Stand},
+        grand::{Calls, Held, MAP, Question, Stand, take_judgment},
         grand_tests::review_engine_grand_tests::{
             Epic, Says, TREE, alone, brought, finds, nobody, positions, runs_on,
         },
@@ -39,7 +39,7 @@ mod review_engine_verifying_tests {
     const EPIC: &str = "a/app#1";
     const REPAIR: &str = "a/app!12";
     /// A new claim, its title and its text.
-    const LOCK: &str = "The lock stays\nat: a~app@main/src/a.rs:2\nA stop leaves the lock\nAssumption: none\nRepair: drop it\n";
+    pub const LOCK: &str = "The lock stays\nat: a~app@main/src/a.rs:2\nA stop leaves the lock\nAssumption: none\nRepair: drop it\n";
     /// The claim of the first round, in the same words.
     const LOST: &str = "it is lost\nat: a~app@main/src/a.rs:1\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n";
 
@@ -52,7 +52,7 @@ mod review_engine_verifying_tests {
     }
 
     /// Everybody's position on the item of a request, with a repair of `way`.
-    fn wanted(request: &str, way: &str) -> String {
+    pub fn wanted(request: &str, way: &str) -> String {
         let id = item_of(request);
         let own = format!(
             "## {id}. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code {TREE}/src/a.rs:1: it drops the tail\nrepair: way {way}\n"
@@ -61,7 +61,7 @@ mod review_engine_verifying_tests {
     }
 
     /// What a negotiator or the judge says of any claim.
-    fn agrees(call: &CallId, stage: &Path) -> Brought {
+    pub fn agrees(call: &CallId, stage: &Path) -> Brought {
         match call.duty {
             Duty::Search => finds(stage, true),
             Duty::Sort => brought(
@@ -87,7 +87,7 @@ mod review_engine_verifying_tests {
 
     /// A checker's answer: each repair as `done` says of its name, and the claim
     /// `new`, unless it is empty.
-    fn checks(stage: &Path, done: impl Fn(&str) -> bool, new: &str) -> Brought {
+    pub fn checks(stage: &Path, done: impl Fn(&str) -> bool, new: &str) -> Brought {
         let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
         let form = brief
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
@@ -245,7 +245,8 @@ mod review_engine_verifying_tests {
                     if let Ok(Err(Stand::Asked(all))) = &stand {
                         for one in all {
                             let answer = driver(one);
-                            let taken = merged.answer(&subject.place, &one.name, &answer);
+                            let taken =
+                                take_judgment(merged.records, &subject.place, &one.name, &answer);
                             taken.expect("answered");
                         }
                     }
@@ -271,7 +272,12 @@ mod review_engine_verifying_tests {
                     let stand = merged.late(&subject, calls, &|_| Ok(()));
                     if let Ok(Err(Stand::Asked(all))) = &stand {
                         for one in all {
-                            let taken = merged.answer(&subject.place, &one.name, &driver(one));
+                            let taken = take_judgment(
+                                merged.records,
+                                &subject.place,
+                                &one.name,
+                                &driver(one),
+                            );
                             taken.expect("answered");
                         }
                     }

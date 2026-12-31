@@ -1,9 +1,11 @@
 //! What the repairs of a review cost, counted from its records (#9830).
 
 use super::{
+    call::Duty,
     checked::Checked,
     claims::{Inventory, Outcome, Sorting},
     conversation::role,
+    evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
     subject::{FindingRef, ItemId, Party, Place},
@@ -39,8 +41,15 @@ pub struct Checks {
 
 /// Count `repairs`, their `checks` and the judged claims, in the order of the
 /// rounds.
-#[must_use]
-pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) -> Figures {
+///
+/// # Errors
+/// A check that [`Record::check`](super::record::Record::check) refuses, and a
+/// claim of a check that is not among `checks`.
+pub fn figures(
+    repairs: &[Repairs],
+    checks: &[Checked],
+    judged: &[Inventory],
+) -> Result<Figures, String> {
     let mut figures = Figures::default();
     for (due, answer) in repairs
         .iter()
@@ -65,7 +74,14 @@ pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) ->
             _ => {}
         }
     }
-    let kept: BTreeSet<&FindingRef> = judged.iter().flat_map(kept).collect();
+    let kept: BTreeSet<&FindingRef> = (judged.iter())
+        .filter(|inventory| (inventory.answered.iter()).any(|call| call.duty == Duty::Check))
+        .flat_map(kept)
+        .collect();
+    let texts = Texts::of([], checks)?;
+    for name in &kept {
+        texts.resolve(name)?;
+    }
     let mut last: BTreeMap<(&Party, &ItemId), bool> = BTreeMap::new();
     let mut reopened: BTreeSet<(&Party, &ItemId)> = BTreeSet::new();
     let mut rounds: BTreeSet<(&Party, &Place)> = BTreeSet::new();
@@ -81,16 +97,9 @@ pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) ->
             }
         }
         let of = figures.roles.entry(role.clone()).or_default();
-        of.regressions += (kept.iter())
-            .filter(|from| {
-                (&from.place, &from.finder, &from.assignment)
-                    == (
-                        &check.call.place,
-                        &check.call.reviewer,
-                        &check.call.assignment,
-                    )
-            })
-            .count();
+        for (number, _) in (1..).zip(&check.raised) {
+            of.regressions += usize::from(kept.contains(&check.reference(number)?));
+        }
     }
     for (role, of) in &mut figures.roles {
         let done = |((by, _), done): &(&(&Party, &ItemId), &bool)| *by == role && **done;
@@ -99,7 +108,7 @@ pub fn figures(repairs: &[Repairs], checks: &[Checked], judged: &[Inventory]) ->
         let checked = rounds.iter().filter(|(by, _)| *by == role).count();
         of.additional_rounds = checked.saturating_sub(1);
     }
-    figures
+    Ok(figures)
 }
 
 /// The first finding of each defect that was taken up and is not older than

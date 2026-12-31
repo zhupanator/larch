@@ -18,7 +18,9 @@ use super::{
     cleaning::CLONES,
     clone, locks,
     merge_target::change_and_url,
-    programs, rows,
+    programs,
+    restricting::DIRECTORY,
+    rows,
     same::{LocalGit, id, is_ancestor},
     steps::settle_files,
 };
@@ -26,6 +28,7 @@ use clap::Args;
 use larch_adapters::{
     FetchMode, FetchRequest, GitCliError, GitCliResult, GitPath, GitRef, GitRefspec, GitRemote,
     GitUrl, GixRepository, InitRequest, MergeTreeRequest, RangeDiffRequest, RemoteMutationRequest,
+    unified_blob_diff,
 };
 use larch_core::{
     RepositoryRead as _, Revision,
@@ -33,6 +36,7 @@ use larch_core::{
         forge::RunForge,
         identity::{ObjectSource, Target, head_ref},
         is_token,
+        landed::{FileChange, LandedGit},
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
         reviewed::HandMerge,
@@ -42,7 +46,8 @@ use larch_core::{
     },
 };
 use std::{
-    collections::BTreeSet,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -67,6 +72,10 @@ pub struct LiftCarryArgs {
 
 /// Most commits of one PR the own-commit walk reads.
 const OWN_LIMIT: usize = 10_000;
+
+/// How many commits of a history are read at once: each read opens the
+/// repository anew.
+const READ_AT_ONCE: usize = 2_000;
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -220,7 +229,7 @@ impl Bare {
             .ok_or_else(|| format!("the target {name} can't be read"))
     }
 
-    fn fetch_ref(&self, source: &str, into: &str) -> Result<(), String> {
+    pub(super) fn fetch_ref(&self, source: &str, into: &str) -> Result<(), String> {
         let request = FetchRequest {
             remote: GitRemote::new("origin").map_err(text)?,
             refspec: Some(GitRefspec::new(format!("+{source}:{into}")).map_err(text)?),
@@ -291,24 +300,112 @@ pub(super) fn merged_tree(
     Ok((tree, parts.map(str::to_owned).collect()))
 }
 
+/// Whether `change` is one of a file: a folder's is told by those in it.
+fn is_file(change: &larch_core::Change) -> bool {
+    [change.old_mode, change.new_mode]
+        .into_iter()
+        .flatten()
+        .any(|mode| mode.raw() != DIRECTORY)
+}
+
 /// [`CarryGit`] over the bare clone.
-struct BareGit<'a> {
+pub(super) struct BareGit<'a> {
     bare: &'a Bare,
     repository: GixRepository,
+    /// The commits read so far. None of them can change.
+    commits: RefCell<BTreeMap<String, Known>>,
+    /// The patches between two trees read so far, by their ids.
+    patches: RefCell<BTreeMap<[String; 2], Vec<FileChange>>>,
+}
+
+/// What is kept of a commit.
+#[derive(Clone)]
+struct Known {
+    parents: Vec<String>,
+    tree: String,
+}
+
+impl<'a> BareGit<'a> {
+    pub(super) fn open(bare: &'a Bare) -> Result<Self, String> {
+        Ok(Self {
+            bare,
+            repository: bare.repository()?,
+            commits: RefCell::default(),
+            patches: RefCell::default(),
+        })
+    }
 }
 
 impl BareGit<'_> {
     fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
+        // A full id needs no look into the repository.
+        let digits = |at: usize| u8::from_str_radix(name.get(at..at + 2)?, 16).ok();
+        if is_full_sha(name)
+            && let Some(digest) = (0..name.len())
+                .step_by(2)
+                .map(digits)
+                .collect::<Option<Vec<_>>>()
+        {
+            return larch_core::ObjectId::new(larch_core::ObjectHash::Sha1, digest).map_err(text);
+        }
         id(&self.repository, name)
     }
 
-    fn commit(&self, name: &str) -> Result<larch_core::Commit, String> {
-        self.repository
-            .walk_commits(&self.id(name)?, 1)
-            .map_err(text)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("{name} is no commit"))
+    fn keep(&self, commits: &[larch_core::Commit]) {
+        let mut kept = self.commits.borrow_mut();
+        for commit in commits {
+            kept.entry(commit.id.to_hex()).or_insert_with(|| Known {
+                parents: commit
+                    .parents
+                    .iter()
+                    .map(larch_core::ObjectId::to_hex)
+                    .collect(),
+                tree: commit.tree.to_hex(),
+            });
+        }
+    }
+
+    fn commit(&self, name: &str) -> Result<Known, String> {
+        if let Some(known) = self.commits.borrow().get(name) {
+            return Ok(known.clone());
+        }
+        let id = self.id(name)?;
+        let commits = self
+            .repository
+            .walk_commits(&id, READ_AT_ONCE)
+            .map_err(|error| format!("{name} can't be read: {error}"))?;
+        self.keep(&commits);
+        let known = self.commits.borrow().get(&id.to_hex()).cloned();
+        known.ok_or_else(|| format!("{name} is no commit"))
+    }
+
+    /// The lines that differ between the two objects of a file, or both ids
+    /// where one is no text.
+    fn changed_lines(
+        &self,
+        ids: [Option<&larch_core::ObjectId>; 2],
+    ) -> Result<Vec<String>, String> {
+        let mut blobs = [Vec::new(), Vec::new()];
+        let mut text_only = true;
+        for (id, blob) in ids.into_iter().zip(&mut blobs) {
+            let Some(id) = id else { continue };
+            match self.repository.object(id).map_err(text)? {
+                Some(object) if object.kind == larch_core::ObjectKind::Blob => *blob = object.data,
+                // A submodule's commit is none of this repository's objects.
+                _ => text_only = false,
+            }
+            text_only &= !blob.contains(&0) && std::str::from_utf8(blob).is_ok();
+        }
+        let [before, after] = &blobs;
+        if !text_only {
+            let named = |id: Option<&larch_core::ObjectId>| {
+                id.map_or_else(|| "-".to_owned(), larch_core::ObjectId::to_hex)
+            };
+            return Ok(ids.into_iter().map(named).collect());
+        }
+        let diff = unified_blob_diff(before, after).map_err(text)?;
+        let changed = diff.lines().filter(|line| line.starts_with(['-', '+']));
+        Ok(changed.map(str::to_owned).collect())
     }
 
     fn reference(name: &str) -> Result<GitRef, String> {
@@ -325,19 +422,35 @@ impl CarryGit for BareGit<'_> {
     }
 
     fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
-        Ok(self
-            .commit(commit)?
-            .parents
-            .iter()
-            .map(larch_core::ObjectId::to_hex)
-            .collect())
+        Ok(self.commit(commit)?.parents)
     }
 
     fn tree(&self, commit: &str) -> Result<String, String> {
-        Ok(self.commit(commit)?.tree.to_hex())
+        Ok(self.commit(commit)?.tree)
     }
 
     fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+        self.commit(ancestor)?;
+        self.commit(descendant)?;
+        let mut whole = true;
+        let mut seen = BTreeSet::new();
+        let mut next = VecDeque::from([descendant.to_owned()]);
+        while let Some(commit) = next.pop_front() {
+            if commit == ancestor {
+                return Ok(true);
+            }
+            if seen.contains(&commit) {
+                continue;
+            }
+            match self.commits.borrow().get(&commit) {
+                Some(known) => next.extend(known.parents.iter().cloned()),
+                None => whole = false,
+            }
+            seen.insert(commit);
+        }
+        if whole {
+            return Ok(false);
+        }
         is_ancestor(&self.repository, ancestor, descendant)
     }
 
@@ -410,6 +523,89 @@ impl CarryGit for BareGit<'_> {
     }
 }
 
+impl LandedGit for BareGit<'_> {
+    fn changes(&self, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
+        let trees = [self.tree(from)?, self.tree(to)?];
+        if let Some(files) = self.patches.borrow().get(&trees) {
+            return Ok(files.clone());
+        }
+        let [from, to] = &trees;
+        let changes = self
+            .repository
+            .tree_changes(&self.id(from)?, &self.id(to)?)
+            .map_err(text)?;
+        let name =
+            |path: &larch_core::GitPath| String::from_utf8_lossy(path.as_bytes()).into_owned();
+        let mut files = Vec::new();
+        for change in changes.entries().iter().filter(|change| is_file(change)) {
+            let modes = [&change.old_mode, &change.new_mode].map(|mode| {
+                mode.as_ref()
+                    .map_or_else(|| "-".to_owned(), |mode| format!("{mode:?}"))
+            });
+            files.push(FileChange {
+                path: name(&change.path),
+                from: change.source_path.as_ref().map(name),
+                modes,
+                lines: self.changed_lines([change.old_id.as_ref(), change.new_id.as_ref()])?,
+            });
+        }
+        self.patches.borrow_mut().insert(trees, files.clone());
+        Ok(files)
+    }
+
+    fn files(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        let changes = self
+            .repository
+            .tree_changes(&self.id(&self.tree(from)?)?, &self.id(&self.tree(to)?)?)
+            .map_err(text)?;
+        let files = changes.entries().iter().filter(|change| is_file(change));
+        Ok(files
+            .flat_map(|change| change.source_path.iter().chain([&change.path]))
+            .map(|path| String::from_utf8_lossy(path.as_bytes()).into_owned())
+            .collect())
+    }
+
+    fn signed(&self, commit: &str) -> Result<[String; 2], String> {
+        let object = self.repository.object(&self.id(commit)?).map_err(text)?;
+        let object = object.ok_or_else(|| format!("{commit} can't be read"))?;
+        let data = String::from_utf8_lossy(&object.data);
+        let line = |name: &str| {
+            let mut head = data.lines().take_while(|line| !line.is_empty());
+            head.find_map(|line| line.strip_prefix(name))
+                .ok_or_else(|| format!("{commit} has no {name}line"))
+        };
+        let maker = line("committer ")?;
+        // Its time differs from commit to commit.
+        let maker = maker.rsplit_once('>').map_or(maker, |(maker, _)| maker);
+        Ok([line("author ")?.to_owned(), maker.to_owned()])
+    }
+
+    fn line(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        let commits = self
+            .repository
+            .walk_commits_range(&self.id(from)?, &self.id(to)?, OWN_LIMIT)
+            .map_err(text)?;
+        if commits.len() >= OWN_LIMIT {
+            return Err(format!("{from}..{to} has {OWN_LIMIT} commits or more"));
+        }
+        let parents: BTreeMap<String, Option<String>> = commits
+            .iter()
+            .map(|commit| {
+                let parent = commit.parents.first().map(larch_core::ObjectId::to_hex);
+                (commit.id.to_hex(), parent)
+            })
+            .collect();
+        let mut line = Vec::new();
+        let mut at = Some(self.id(to)?.to_hex());
+        while let Some(commit) = at.filter(|commit| parents.contains_key(commit)) {
+            at = parents.get(&commit).cloned().flatten();
+            line.push(commit);
+        }
+        line.reverse();
+        Ok(line)
+    }
+}
+
 /// The paths where each merge differs from what git makes of its parents,
 /// those git leaves in conflict among them (#9910).
 ///
@@ -420,10 +616,7 @@ pub(super) fn resolved_paths(
     merges: &[HandMerge],
 ) -> Result<Vec<String>, String> {
     let bare = Bare::fetch(source)?;
-    let git = BareGit {
-        bare: &bare,
-        repository: bare.repository()?,
-    };
+    let git = BareGit::open(&bare)?;
     let mut paths = BTreeSet::new();
     for merge in merges {
         let (made, conflicted) = git.merge_tree(&merge.parent, &merge.target)?;
@@ -556,11 +749,7 @@ fn carry_to(
         line.not_carried = Some("a head can't be read from the target project".to_owned());
         return Ok((line, None));
     };
-    let repository = bare.repository()?;
-    let git = BareGit {
-        bare: &bare,
-        repository,
-    };
+    let git = BareGit::open(&bare)?;
     let target_commit = git.id("refs/larch/target")?.to_hex();
     let decision = decide(&git, &target_commit, &from, &to, || {
         checked(&bare, &step_dir, &target_commit, &from, &to)

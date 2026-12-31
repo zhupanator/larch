@@ -967,10 +967,10 @@ pub struct LiftReport {
     /// Whether anything was left lifted (GitLab). GitHub changes no setting.
     pub left_lifted: bool,
     /// Where the change is once the restore ended, when something was left
-    /// (GitLab): by the present path of its project, found by its recorded number,
-    /// or why that can't be read. The path the lift began with may be another
-    /// project's by then.
-    pub left_at: Option<Result<String, String>>,
+    /// (GitLab): its project's recorded number, and the change by the present
+    /// path of that project, or why that can't be read. The path the lift
+    /// began with may be another project's by then.
+    pub left_at: Option<Result<(u64, String), String>>,
     /// The merge call's failure once a lift had started (GitLab), when it
     /// says for certain that nothing merged: the report still carries the
     /// restore's lines, and `result` is `ReviewRequired` with that failure as
@@ -1170,6 +1170,34 @@ pub enum Gate {
     /// No gating pipeline at all on the change, and what this read of the
     /// target's requirements could not show (GitHub).
     Absent(Unshown),
+}
+
+/// What became of one step of a job that ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepEnd {
+    Passed,
+    /// It failed, or the job was stopped in it.
+    Failed,
+    /// It stood behind a failure, or behind the job's stop.
+    NotRun,
+    /// Skipped with nothing failed before it, so by its own condition.
+    NotDue,
+}
+
+/// One step of a job.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JobStep {
+    pub name: String,
+    pub end: StepEnd,
+}
+
+/// The checks of the pipeline below one bridge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BelowBridge {
+    /// The bridge's id, as its own check has it.
+    pub bridge: String,
+    /// `None` for a pipeline of another project, whose evidence stays there.
+    pub checks: Option<Vec<Check>>,
 }
 
 /// What a request to start a change's CI did (protocol 2).
@@ -1435,6 +1463,28 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         job: &'a str,
     ) -> RunFuture<'a, Option<String>>;
+    /// The whole log of a job, as the forge has it: untrusted text that may
+    /// hold secrets. `None` when the forge refuses it (not found, gone, or
+    /// forbidden).
+    fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
+    /// The steps of a job that ended, in their order. Empty where the forge has
+    /// none: `GitLab` runs one script.
+    fn job_steps<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Vec<JobStep>>;
+    /// The checks of the pipelines below the one at `url`, which `project` runs:
+    /// those that a bridge waits for, or took a failure from (`GitLab`).
+    fn checks_below<'a>(
+        &'a self,
+        project: &'a str,
+        url: &'a str,
+    ) -> RunFuture<'a, Vec<BelowBridge>>;
+    /// [`Self::default_ci`] for a list of every fault: a failed job whose log
+    /// can't be read is there with no reason, and doesn't cost the others.
+    fn red_default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<DefaultCi>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included, with its
     /// bridges and its own state; on
@@ -1535,6 +1585,16 @@ pub trait RunForge: Send + Sync {
         change: &'a str,
         settings: &'a super::lift::LiftSettings,
     ) -> RunFuture<'a, Recovery>;
+    /// File `body` as an issue titled `title` in the project with GitLab's
+    /// numeric id, or as a comment on an open one with that title: the
+    /// issue's URL. Every call goes by the number, so a project that has
+    /// the path by now gets nothing. GitHub's lift leaves nothing to file.
+    fn file_left_behind<'a>(
+        &'a self,
+        project: u64,
+        title: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, String>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1790,6 +1850,22 @@ macro_rules! impl_run_forge {
                 Box::pin(self.checkout_error(project, job))
             }
 
+            fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.job_log(project, job))
+            }
+
+            fn job_steps<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::JobStep>> {
+                Box::pin(self.job_steps(project, job))
+            }
+
+            fn checks_below<'a>(&'a self, project: &'a str, url: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::BelowBridge>> {
+                Box::pin(self.checks_below(project, url))
+            }
+
+            fn red_default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
+                Box::pin(self.red_default_ci(project, commit, branch))
+            }
+
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
                 Box::pin(self.gating_ci(change, head))
             }
@@ -1873,6 +1949,9 @@ macro_rules! impl_run_forge {
             }
             fn recover_approvals<'a>(&'a self, change: &'a str, settings: &'a $crate::implement_epic::lift::LiftSettings) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Recovery> {
                 Box::pin(self.recover_approvals(change, settings))
+            }
+            fn file_left_behind<'a>(&'a self, project: u64, title: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, String> {
+                Box::pin(self.file_left_behind(project, title, body))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

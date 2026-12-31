@@ -1,6 +1,8 @@
 //! The checkout, the commits a push would add, and the receipts.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::host::{Host, Step};
 use crate::pins::{CONTRACT, MAIN, RECEIPT_KEEP_S, RECEIPT_REMOVALS, RECEIPTS, REMOTE};
@@ -41,6 +43,10 @@ impl<'a> Git<'a> {
     }
 
     pub fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
+        self.host.capture(&self.step(program, arguments)?)
+    }
+
+    fn step(&self, program: &str, arguments: &[&str]) -> Result<Step, String> {
         let mut argv = vec![program];
         argv.extend_from_slice(arguments);
         let mut step = Step::new(program, &self.root, &argv);
@@ -57,7 +63,7 @@ impl<'a> Git<'a> {
                 step.env.push(("GIT_SSH_COMMAND".to_owned(), ssh));
             }
         }
-        self.host.capture(&step)
+        Ok(step)
     }
 
     pub fn git(&self, arguments: &[&str]) -> Result<String, String> {
@@ -91,73 +97,54 @@ impl<'a> Git<'a> {
         }
     }
 
-    /// Whether a commit has a file or directory.
-    pub fn has(&self, commit: &str, path: &str) -> Result<bool, String> {
-        Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())
+    /// Whether the files differ from those of main at the last fetch.
+    pub fn differs_from_main(&self, paths: &[&str]) -> Result<bool, String> {
+        let differ = self.git(&[&["diff", "--name-only", MAIN, "--"], paths].concat())?;
+        Ok(!differ.is_empty())
     }
 
-    /// What a file of a commit or tree holds, if it is there.
-    pub fn file(&self, tree: &str, path: &str) -> Result<Option<String>, String> {
-        if !self.has(tree, path)? {
-            return Ok(None);
-        }
-        self.git(&["show", &format!("{tree}:{path}")]).map(Some)
-    }
-
-    pub fn tree(&self, commit: &str) -> Result<String, String> {
-        self.id(&format!("{commit}^{{tree}}"))
-    }
-
-    /// The tree that git makes of merging two commits, none on a conflict.
-    pub fn merged(&self, ours: &str, theirs: &str) -> Result<Option<String>, String> {
-        let (code, text) = self.ask(
-            "git",
-            &["merge-tree", "--write-tree", "--no-messages", ours, theirs],
-        )?;
-        let tree = text.lines().next().unwrap_or_default();
-        match code {
-            Some(0) if is_id(tree) => Ok(Some(tree.to_owned())),
-            Some(1) if is_id(tree) => Ok(None),
-            _ => Err(format!("git merge-tree failed: {}", text.trim())),
-        }
-    }
-
-    pub fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
-        let text = self.git(&["show", "--no-patch", "--format=%P", commit])?;
-        Ok(text.split_whitespace().map(ToOwned::to_owned).collect())
-    }
-
-    /// Whether `commit` is `tip` or one that its first parents lead back to.
-    pub fn is_on_line_of(&self, commit: &str, tip: &str) -> Result<bool, String> {
-        let line = self.git(&["rev-list", "--first-parent", tip])?;
-        Ok(line.lines().any(|one| one == commit))
-    }
-
-    /// Whether two commits or trees differ in one of the paths.
-    pub fn differs(&self, one: &str, other: &str, paths: &[&str]) -> Result<bool, String> {
-        let mut arguments = vec!["diff", "--quiet", one, other, "--"];
-        arguments.extend_from_slice(paths);
-        match self.ask("git", &arguments)? {
-            (Some(0), _) => Ok(false),
-            (Some(1), _) => Ok(true),
-            (_, text) => Err(format!("git diff failed: {}", text.trim())),
-        }
-    }
-
-    pub fn fetch(&self, what: &[&str]) -> Result<(), String> {
-        let mut arguments = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        arguments.push(REMOTE);
-        arguments.extend_from_slice(what);
-        self.git(&arguments).map(drop)
-    }
-
-    /// The commit that a ref of the remote names now, if there is one.
-    pub fn remote_ref(&self, name: &str) -> Result<Option<String>, String> {
-        let found = self
-            .listed(&[name])?
-            .into_iter()
-            .find(|(_, one)| one == name);
-        Ok(found.map(|(commit, _)| commit))
+    /// How far main is ahead, and which of the crates changed here it has changed since. It
+    /// asks the remote for a short time whether there is more to fetch.
+    pub fn behind(&self) -> Result<Option<String>, String> {
+        let ahead = self.git(&["rev-list", "--count", &format!("HEAD..{MAIN}")])?;
+        let changed = self.git(&["diff", "--name-only", &format!("HEAD...{MAIN}")])?;
+        let krate = |path: &str| {
+            let (name, _) = path.strip_prefix("crates/")?.split_once('/')?;
+            Some(name.to_owned())
+        };
+        let of: BTreeSet<String> = self
+            .changed()?
+            .iter()
+            .filter_map(|path| krate(path))
+            .collect();
+        let mut in_both: BTreeSet<String> = changed.lines().filter_map(krate).collect();
+        in_both.retain(|name| of.contains(name));
+        let mut asks = self.step("git", &["ls-remote", REMOTE, "refs/heads/main"])?;
+        asks.within = Some(Duration::from_secs(5));
+        let known = self.id(MAIN)?;
+        let answer = self.host.capture(&asks);
+        let moved = matches!(&answer, Ok((Some(0), now)) if !now.starts_with(&known));
+        let since = if moved {
+            ", and more since your last fetch"
+        } else {
+            ""
+        };
+        Ok(match (ahead.as_str(), in_both.is_empty()) {
+            ("0", _) if moved => {
+                Some("main has moved on since your last fetch: fetch it".to_owned())
+            }
+            ("0", _) => None,
+            (_, true) => Some(format!(
+                "main is {ahead} commits ahead, in other crates{since}"
+            )),
+            (_, false) => {
+                let in_both: Vec<String> = in_both.into_iter().collect();
+                let in_both = in_both.join(" and ");
+                Some(format!(
+                    "main is {ahead} commits ahead, in {in_both} too{since}. Merge main first: CI checks what comes of both"
+                ))
+            }
+        })
     }
 
     pub fn head(&self) -> Result<String, String> {
@@ -451,6 +438,35 @@ mod tests {
             commit: id(commit),
             tree: id(tree),
         }
+    }
+
+    #[test]
+    fn main_ahead_in_the_same_crate_asks_for_a_merge() {
+        let behind = |ahead: &'static str, path: &'static str, now: char| {
+            let host = FakeHost::default();
+            host.answers(move |line| {
+                let text = match line {
+                    _ if line.starts_with("git rev-list") => ahead.to_owned(),
+                    _ if line.contains(&format!("...{MAIN}")) => path.to_owned(),
+                    _ if line.starts_with("git diff") => "crates/larch-cli/b.rs".to_owned(),
+                    _ if line.starts_with("git ls-remote") => format!("{}\tmain\n", id(now)),
+                    _ => id('1'),
+                };
+                Some((Some(0), text))
+            });
+            Git::new(&host, Path::new("/clone"))
+                .behind()
+                .expect("an answer")
+        };
+        assert_eq!(behind("0", "", '1'), None);
+        assert!(behind("0", "", '2').is_some_and(|said| said.contains("fetch it")));
+        let other = behind("3", "crates/larch-core/a.rs", '1').expect("a line");
+        assert!(other.ends_with("in other crates"), "{other}");
+        let same = behind("3", "crates/larch-cli/a.rs", '2').expect("a line");
+        assert!(
+            same.contains("Merge main first") && same.contains("more since"),
+            "{same}"
+        );
     }
 
     /// A remote that lists commit 1 as the receipt of `tree`, and a commit 1

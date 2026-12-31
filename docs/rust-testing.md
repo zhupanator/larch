@@ -610,24 +610,28 @@ files behind.
 
 A unit test of `larch-cli` runs on every Mac unless `crates/larch-validate/test-sets.tsv`
 leaves it to GitHub. On a Mac, calls that name a file queue up over all processes, so a
-test that makes thousands of them delays all others. In a full run each shard counts
-these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), and
-`heavy-tests`, which it compiles itself, compares the counts with the marks. A partial
-run of a pull request counts nothing: there the run after the merge judges. A test without a line there
+test that makes thousands of them delays all others. Each shard counts these calls and
+the processor time of every unit test (`crates/larch-unit-test-starts/src/files.c`), and
+`heavy-tests`, which it compiles itself, compares them with the marks. A test without a
+line there
 
-- fails the shard above 6,000 opens or 3,000 changes, if it is above them again when the
-  shard runs it a second time, alone. Changes are the calls that ask to create, rename,
-  link or remove a file or folder, also those that fail.
+- fails the shard above 5 s of processor time, if it is above that again when the shard
+  runs it a second time, alone. Over many runs the same test took up to 1.5 times its
+  median, so keep a new one below 3 s.
 - is named in a warning above 4,000 opens, 2,000 changes or 2.2 s of processor time.
+  Changes are the calls that ask to create, rename, link or remove a file or folder, also
+  those that fail.
+
+The summary of the run gives the processor time of all unit tests together, and the ten
+that take most, marked ones too.
 
 Give such a test the state that it needs in place of the steps that lead there, or
 test the logic in `larch-core`. A test that has to be heavy gets [a line](validate.md#which-tests-run-where):
 `github`, or `mac` with the reason why it stays on the Mac.
 
-The marks themselves follow the processor time on a Mac, not these counts. The counts don't
+The marks themselves follow the processor time on a Mac, not these numbers, which don't
 see:
 
-- a test that computes for long and opens little, except by the warning;
 - calls that `rustix` makes on Linux, which don't go through the C library;
 - calls and processor time of other programs, and of a test that runs itself again without its environment.
 
@@ -842,8 +846,7 @@ that commit:
 - `test-harnesses`, `agent-sync` and `contains-pins`, also as for a pull request, with
   the `larch` of the integration build;
 - `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
-  format, Clippy, dependency policy, and both secret scans over the full history;
-- `receipt-recall` ([Validation on the Mac](validate.md)).
+  format, Clippy, dependency policy, and both secret scans over the full history.
 
 Beside it, the same push starts `Main from nothing`
 (`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from

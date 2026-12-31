@@ -44,6 +44,7 @@ mod review_engine_repairs_tests {
             required: "a cut file is refused by name\n## and never read".to_owned(),
             cases: cases.iter().map(|case| (*case).to_owned()).collect(),
             proof: "cut the file after each byte".to_owned(),
+            evidence: Vec::new(),
         }
     }
 
@@ -55,6 +56,7 @@ mod review_engine_repairs_tests {
             required: "the tests pass".to_owned(),
             cases: Vec::new(),
             proof: "the tests pass".to_owned(),
+            evidence: Vec::new(),
         }
     }
 
@@ -293,7 +295,11 @@ elsewhere: every caller of `read`: none other took a short read
                 },
                 choice: None,
             },
-            evidence: Vec::new(),
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Run,
+                reference: "crash_run".to_owned(),
+                shows: "the tail is gone\n## for good".to_owned(),
+            }],
             unfiltered: false,
             beside: Vec::new(),
             disagreement: None,
@@ -312,7 +318,10 @@ elsewhere: every caller of `read`: none other took a short read
             positions: &known,
         };
         let due = Due::of(&settled("7b-1"), &known).expect("resolved");
-        assert_eq!(due.expect("a repair").required, "refuse it by name");
+        let due = due.expect("a repair");
+        assert_eq!(due.required, "refuse it by name");
+        let evidence = "settled on: run crash_run: the tail is gone\n  ## for good\n";
+        assert!(asked(&[due]).contains(evidence));
         let wrong = Due::of(&settled("7b-2"), &known).expect_err("no such item");
         assert!(wrong.contains("7b-1's condition"), "{wrong}");
         let gone = |_: &RecordRef| {

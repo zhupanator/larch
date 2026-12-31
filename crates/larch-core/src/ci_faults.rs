@@ -423,8 +423,10 @@ fn github_steps(log: &str) -> FailedSteps {
         } else if line == GITHUB_END {
             ended = true;
         } else {
-            ended &= line.is_empty() || line.starts_with("Terminate orphan process");
-            if let Some(step) = steps.last_mut() {
+            // After its end GitHub can still warn of old actions.
+            let after = ["Terminate orphan process", "##[warning]", "##[notice]"];
+            ended &= line.is_empty() || after.iter().any(|start| line.starts_with(start));
+            if let Some(step) = steps.last_mut().filter(|_| !ended) {
                 step.lines.push(line.to_owned());
             }
         }

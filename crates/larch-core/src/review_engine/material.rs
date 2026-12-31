@@ -2,9 +2,10 @@
 
 use super::{
     checked::form,
-    conversation::{Began, Launch},
-    repairs::{Repairs, asked},
-    subject::{Commit, Revision},
+    claims::{Claim, Inventory, Outcome, Sorting},
+    conversation::{Began, Launch, Launched},
+    repairs::{Repairs, asked, inset},
+    subject::{Commit, Revision, Unit},
 };
 use crate::implement_epic::brief::shared_text;
 use std::fmt::Write as _;
@@ -20,6 +21,9 @@ pub struct Material<'a> {
     pub changes: &'a [PrChange],
     /// The full material of the review: paths and texts.
     pub review: &'a [(String, String)],
+    /// The claims of every round and search before this check, whoever raised
+    /// them.
+    pub before: &'a [Inventory],
 }
 
 /// One PR since the commit reviewed last.
@@ -85,6 +89,7 @@ pub fn files(
         ("settled.md".to_owned(), asked(&material.repairs.due)),
         ("answers.md".to_owned(), material.repairs.text()),
         ("revisions.md".to_owned(), since(material.changes)),
+        ("raised.md".to_owned(), raised(material.before)),
     ];
     for (number, change) in (1..).zip(material.changes) {
         files.push((format!("own-{number}.patch"), change.own.clone()));
@@ -133,6 +138,7 @@ pub(super) fn session(launch: &Launch, goes_on: &str, refused: Option<&str>) -> 
             "{began} Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n"
         )
     };
+    text.push_str(&earlier(launch));
     if let Some(why) = refused {
         let _ = writeln!(
             text,
@@ -140,6 +146,73 @@ pub(super) fn session(launch: &Launch, goes_on: &str, refused: Option<&str>) -> 
         );
     }
     text
+}
+
+/// The file with the answer of an earlier call of the same role.
+#[must_use]
+pub fn earlier_file(of: &Launched) -> String {
+    let call = &of.call;
+    let below = match &call.place.unit {
+        Unit::Repairs { check, .. } => format!("{check}/"),
+        Unit::Child { .. } | Unit::Epic { .. } | Unit::Resolution { .. } | Unit::Closing { .. } => {
+            String::new()
+        }
+    };
+    let duty = format!("{:?}", call.duty).to_lowercase();
+    format!(
+        "earlier/{below}{duty}-{}-{}-{}.md",
+        call.place.round, call.part, call.reviewer
+    )
+}
+
+/// What a session is told of the answers that its role gave without it.
+fn earlier(launch: &Launch) -> String {
+    if launch.unseen.is_empty() {
+        return String::new();
+    }
+    let mut text =
+        "\nYour role gave these answers in this review without this session. They stand. Read them, and go on from them:\n\n"
+            .to_owned();
+    for of in &launch.unseen {
+        let _ = writeln!(text, "- `{}`, by {}", earlier_file(of), of.call.reviewer);
+    }
+    text
+}
+
+/// `raised.md`: what was raised before, and what became of it.
+fn raised(before: &[Inventory]) -> String {
+    let mut text = String::new();
+    for inventory in before {
+        let _ = writeln!(text, "# Round {}\n", inventory.place.round);
+        for claim in &inventory.claims {
+            let _ = writeln!(text, "## {}. {}\n", claim.id, inset(&claim.title));
+            let _ = writeln!(text, "at: {}", inset(&claim.at));
+            let _ = writeln!(text, "decision: {}", became(inventory, claim));
+            for one in &claim.texts {
+                let _ = writeln!(text, "text: {}", inset(one));
+            }
+            text.push('\n');
+        }
+    }
+    if text.is_empty() {
+        text.push_str("Nothing was raised before.\n");
+    }
+    text
+}
+
+fn became(inventory: &Inventory, claim: &Claim) -> String {
+    let Sorting::Ended { groups, .. } = &inventory.sorting else {
+        return "none yet".to_owned();
+    };
+    let group = groups.iter().find(|group| group.claims.contains(&claim.id));
+    match group.map(|group| &group.outcome) {
+        Some(Outcome::Decided { decision, fact }) => {
+            let (decision, reason) = decision.words();
+            format!("{decision} {reason}: {}", inset(fact))
+        }
+        Some(Outcome::Unfiltered) => "none, it went to the discussion undecided".to_owned(),
+        None => "none yet".to_owned(),
+    }
 }
 
 /// `revisions.md`.

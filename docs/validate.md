@@ -13,7 +13,6 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy, their programs [side by side](#side-by-side-in-a-quick-run). A failed linter ends the rest. When it passes, its last line says how many unit and integration tests there were. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
-| `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. `UNKNOWN`: the queue, which keeps the last 20 results, has none for this clone any more, and its commit has no receipt of its own. Ask again. `make` ends with 2 then as after `FAIL`, so read the word. |
 
 Nobody has to run a validation or a quick run before a push: GitHub's CI judges what
@@ -76,10 +75,17 @@ secrets.
 - **Linters**: those that take files get the changed ones, the others look at the whole
   repository. The pinned linters are for Macs. On Linux run `SKIP=cargo-clippy pre-commit
   run --from-ref origin/main --to-ref HEAD` instead of all this.
-- **Policy scan**: it needs a built larch, and builds none. It takes the newest one that was
-  built from the same rules, which are the files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: that of `target/debug` in
-  the clone, or one that a validation of any clone on this Mac has kept. If there is only one with
-  other rules, its findings are advice. If there is none, the scan is left out.
+- **Policy scan**: it takes the newest built larch that has the rules of this clone, which are the
+  files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: one of this
+  clone, one that a validation of any clone on this Mac has kept, or the shared one in
+  `~/.cache/larch-validate/push/larch`. The first push-check of a clone that has built larch with
+  the rules and version of main puts it there. It goes before the others, since macOS checks each
+  new program at its first start. `make rust-check` and the commit hook drive Clippy with it
+  too, where it fits.
+  If there is none, it builds larch after the tests, when the Mac has room. Without room the
+  findings of one with other rules are advice, and the end says that the rules were not checked.
+- **Main**: how many commits main is ahead, and whether they change the same crates. Then
+  merge main first, since CI checks what comes of both. This is no fault.
 - **Clippy** of the changed crates and all their tests. It goes on past a lint, so it also finds
   what is wrong in the code that is built on it.
 - **Tests**: the unit tests of the changed crates, built with incremental compilation, as for
@@ -211,7 +217,7 @@ the variables that hold one. `make` gives none of them to any recipe, whatever
 the goal, and stops if one is on its command line. So `gh` needs its own login:
 if you have only a variable, `unset GH_TOKEN GITHUB_TOKEN` and run
 `gh auth login` once. The driver gives them to no check, test, build or installer
-either. Started directly, as the receipt check on GitHub does, it leaves
+either. Started directly, without `make`, it leaves
 `GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls of `git` that ask the
 remote.
 
@@ -229,7 +235,8 @@ catches a likely mistake, or because it covers much code.
 
 - A test needs a mark when it is slow and can't be made cheap. Make it cheap
   first: give it the state in place of the steps that lead to it, or move the logic
-  and its test to `larch-core`.
+  and its test to `larch-core`. GitHub fails an unmarked unit test of `larch-cli` above
+  [5 s of processor time](rust-testing.md#heavy-unit-tests).
 - What decides on merging, approvals, review evidence, credentials, and which
   processes are stopped, keeps a cheap test on the Mac.
 - A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
@@ -309,91 +316,10 @@ Raise `CONTRACT` in `pins.rs` when what is checked changes in a way that the
 tree doesn't show. A receipt is removed once its commit is 14 days old, unless
 an open pull request has that commit or its tree, or builds on it.
 
-A receipt guards against forgetting, not against forging. See
+A receipt saves a second run of the same files, and `/release` takes one of all tests as the
+run that it needs. It answers for no check of a pull request: GitHub's CI alone gives those
+(#10056). It guards against forgetting, not against forging. See
 [Workflow Trust and Mutations](security/workflow-trust-and-mutations.md).
-
-## The check on a pull request
-
-The workflow `receipt-check` looks for the receipt of a pull request's head and
-reports eight required checks through GitHub's checks API: all but the two secret scans
-and `rust-coverage`. Only a receipt of all tests counts. A branch from before #10286 pushes
-a receipt without `-all`, which counts no more: update the branch and validate it
-again. The job is started by hand or by
-`make validate TESTS=all PR=<number>`, on `main`, with the number
-of the pull request, its head and the tip of `main`. It drops a request when one
-of them has changed.
-
-No receipt can stand for `rust-coverage`, since `make validate` measures no coverage, and
-one with `v1` in its name, from when it did, counts no more. That
-check stays required, and only GitHub's own job gives it.
-
-A missing receipt is reported nowhere, so the checks stay missing and nobody
-starts to repair code that nothing is wrong with.
-
-A receipt counts for the tree it names, and for clean merges of `main` after it
-that bring no other validation and no other workflow. So GitHub can update a
-branch without another run. Two changes that pass alone may still break
-together. That is accepted: the run after the merge finds it, unless it breaks
-only on macOS, since that run is on Linux.
-
-`VALIDATION` in `pins.rs` lists what counts as the validation: the workflows, the
-Makefile, the driver, the settings of the linters and the scripts that a step
-starts to judge the code. `Cargo.toml`, `crates/larch-lint` and all else that is
-validated are left out. A changed rule in them counts as code, whose clash with a
-branch the run after the merge finds.
-
-When `main` has another validation or workflow than a pull request, the check
-gives nothing until the branch is updated. That holds for a draft too, since the
-checks that it gets stay when it becomes ready.
-
-A branch need not be up to date with `main`, so checks that were given would stay
-good at an unchanged head after `main` got another validation. Each push to
-`main` therefore starts the job `receipt-recall` of the `CI` workflow. Where a
-receipt gives the checks and `main` now asks for an update, it sets
-`rust-gate` back to waiting, which blocks the merge and starts no fixer. It
-leaves every other pull request alone. The job tries three times. If one is left,
-it names it and fails, so the `CI` run of `main` is red, and the next push tries
-again. One can be left when CI ran more than once at the head, see below. A
-branch update helps too, since the new head has no checks.
-
-Until that job is done, such a pull request can still merge. The job took 22 s
-in its first run, once it had a runner. The check looks at `main` again right
-before it gives the last of the eight, `rust-gate`, and right after. If its
-runner dies between these two, an outdated check can stay until the next push.
-The result is then the same as if it had merged just before the push. The full
-run after the merge covers it, on Linux.
-
-`.github/pull-request-checks` on `main` says who gives the eight checks: `ci`, its
-own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can
-choose. While it says `ci`, the answer is only recorded in the workflow's run,
-except for branches that start with `receipt-proof/`. There the check reports, for
-a receipt alone; CI's own jobs give them as well while the branch has them.
-
-GitHub gives reported checks to the oldest CI run of a head, and only those in
-the newest run count. CI runs again at the same head after a
-reopened pull request. Until #10070, that needs a person: delete the older run
-that holds the checks (`gh run delete`), and start the check again.
-
-### Before the switch
-
-`.github/pull-request-checks` must not say `receipt` before all of this holds
-(#10070):
-
-- A missing, failed, cancelled or skipped receipt check blocks a merge on GitHub.
-  The installed release takes the reported checks and starts no fix for a missing
-  one.
-- `make validate` passed three times in a row without a false failure.
-- The switch can be reverted without a person and without a bypass.
-- `rust-coverage` still runs on each pull request, and blocks a merge when it fails or is
-  missing. The switch to receipts can't replace it.
-- No job of the eight names is left on a pull request, not even skipped, since
-  GitHub lets a required check that was skipped pass.
-- CI can't run twice at one head, or the eight come in another way.
-- What CI's jobs check and `make validate` doesn't still runs after each merge.
-
-These can follow, since each ends in a missing check, which blocks a merge: eight
-requests at once within 7,200 s, a killed worker, and a stop by the guard, after
-which the installed release goes on waiting.
 
 ## The watcher that was removed
 

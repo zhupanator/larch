@@ -966,7 +966,8 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
         again,
     };
     if LeftBehind::of(&report).is_some() {
-        report.left_at = Some(lifting.present_change().await);
+        let present = lifting.present_change().await;
+        report.left_at = Some(present.map(|change| (lifting.state.project_id, change)));
     }
     report
 }
@@ -1092,11 +1093,11 @@ pub async fn recover(run: &LiftRun<'_>, change: &str) -> Recovery {
     let mut lines = Vec::new();
     match restore_project(run, change, &mut lines).await {
         Ok(None) => Recovery::Clear(lines),
-        Ok(Some(change)) => Recovery::Left {
+        Ok(Some((project, change))) => Recovery::Left {
             report: LiftReport {
                 lines,
                 left_lifted: true,
-                left_at: Some(Ok(change.clone())),
+                left_at: Some(Ok((project, change.clone()))),
                 ..LiftReport::none("left lifted by an earlier run")
             },
             change,
@@ -1106,7 +1107,8 @@ pub async fn recover(run: &LiftRun<'_>, change: &str) -> Recovery {
 }
 
 /// Restore each state file of `change`'s project, its report lines added to
-/// `lines`. The MR of a lift whose restore didn't finish, which ends it.
+/// `lines`. The MR of a lift whose restore didn't finish, which ends it, after
+/// its project's number.
 ///
 /// # Errors
 /// When the project isn't known to be clean: its state directory, its lock or
@@ -1116,7 +1118,7 @@ async fn restore_project(
     run: &LiftRun<'_>,
     change: &str,
     lines: &mut Vec<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(u64, String)>, String> {
     let (host, project_id) = run
         .lift
         .project_key(change)
@@ -1141,7 +1143,7 @@ async fn restore_project(
                     path.display()
                 ));
             }
-            RestoreWord::Left => return Ok(Some(restored.change)),
+            RestoreWord::Left => return Ok(Some((project_id, restored.change))),
             RestoreWord::Restored | RestoreWord::AlreadyRestored | RestoreWord::ChangedLeft => {}
         }
     }

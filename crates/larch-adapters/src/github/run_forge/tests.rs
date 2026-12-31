@@ -222,6 +222,49 @@ pub(super) mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_step_behind_a_failed_one_never_ran() {
+        let read = |steps: &[(&str, &str)]| -> Vec<(String, StepEnd)> {
+            let steps = steps.iter();
+            let steps: Vec<Value> = steps
+                .map(|(name, end)| json!({"name": name, "conclusion": end}))
+                .collect();
+            let steps = steps_of(&json!({ "steps": steps }));
+            steps.into_iter().map(|it| (it.name, it.end)).collect()
+        };
+        let named = |name: &str, end| (name.to_owned(), end);
+        assert_eq!(
+            read(&[
+                ("build", "success"),
+                ("windows", "skipped"),
+                ("lint", "failure"),
+                ("test", "skipped"),
+                ("clean", "success"),
+                ("report", "failure"),
+            ]),
+            [
+                named("build", StepEnd::Passed),
+                named("windows", StepEnd::NotDue),
+                named("lint", StepEnd::Failed),
+                named("test", StepEnd::NotRun),
+                named("clean", StepEnd::Passed),
+                named("report", StepEnd::Failed),
+            ]
+        );
+        assert_eq!(
+            read(&[("test", "cancelled"), ("upload", "cancelled")]),
+            [
+                named("test", StepEnd::Failed),
+                named("upload", StepEnd::NotRun)
+            ]
+        );
+        let started = json!({"name": "clean", "conclusion": "cancelled", "started_at": "t"});
+        let steps = json!([{"name": "test", "conclusion": "cancelled"}, started]);
+        let ends = steps_of(&json!({ "steps": steps }));
+        assert_eq!(ends[1].end, StepEnd::Failed, "it had begun");
+        assert_eq!(steps_of(&json!({})), Vec::new());
+    }
+
+    #[test]
     fn default_branch_runs_and_jobs_follow_the_stricter_rule() {
         let pushed = json!({"head_branch": "main", "event": "push", "run_attempt": 3});
         assert!(default_branch_run(&pushed, "main"));

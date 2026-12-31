@@ -18,7 +18,6 @@ use crate::pins::{
 };
 use crate::publish::closed;
 use crate::queue::{Queue, Request, Turn, write_whole};
-use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, late, memory_kib};
 use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
@@ -132,7 +131,6 @@ impl Worker<'_> {
         {
             self.progress(&why);
         }
-        self.start_checks(&status);
         if status.starts_with("PASS") {
             // Another validation of the clone can have the folder by now.
             match self.of_clone().prune(&self.wanted) {
@@ -142,33 +140,6 @@ impl Worker<'_> {
             }
         }
         Ok(Worked::Ended)
-    }
-
-    /// Start the check of each pull request that an asker named, once the code
-    /// has passed. A failure is told only to who asked.
-    fn start_checks(&self, status: &str) {
-        for entry in fs::read_dir(self.request.path("prs"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Some(number) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse().ok())
-            else {
-                continue;
-            };
-            if !status.starts_with("PASS") {
-                self.progress(&format!("no check of #{number}, since there is no pass"));
-                continue;
-            }
-            let started = report::start(&self.of_clone(), number, &self.wanted.commit);
-            self.progress(&started.map_or_else(
-                |why| format!("the check of #{number} was not started: {why}"),
-                |()| format!("started the check of #{number}"),
-            ));
-        }
     }
 
     fn git(&self) -> Git<'_> {
@@ -505,6 +476,7 @@ impl Worker<'_> {
             failures,
             end,
             left,
+            ..
         } = run.all(&steps.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,
@@ -1175,18 +1147,6 @@ mod tests {
             assert!(status.contains("it broke"), "{status}");
             assert_eq!(waiting.status(), None, "no other request ends by it");
             assert!(!scene.queue.root.join(HOLD).exists());
-        }
-    }
-
-    #[test]
-    fn a_named_pull_request_gets_its_check_for_a_pass_alone() {
-        for (failing, started) in [("", true), ("rust-clippy", false)] {
-            let scene = scene(false, failing);
-            fs::write(scene.request.path("prs/7"), "1").expect("a pull request");
-            result(&scene, false);
-            assert_eq!(scene.host.was_asked("gh workflow run"), started);
-            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
-            assert_eq!(progress.contains("no check of #7"), !started);
         }
     }
 

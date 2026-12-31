@@ -578,6 +578,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	github	0.89 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	mac	larch's whole way with the installed git on macOS
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	mac	larch's whole way with the installed git on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::shared_notes::shared_notes_tests::eight_steps_past_the_limit_go_to_comments_until_the_notes_are_shared	github	1.54 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::skill_reports::skill_reports_tests::a_target_that_never_reports_is_stopped_after_48_waits	github	0.48 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_github	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_gitlab	github	0.26 s of processor time

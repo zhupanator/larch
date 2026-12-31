@@ -2,8 +2,7 @@
 
 /// The version of what a full validation checks. It is part of the name of a
 /// receipt. Raise it when a check is added, removed or changed in a way that
-/// the validated tree itself does not show, such as another tool version. `v1` still
-/// measured coverage: an answer that took this one for it would give `rust-coverage`.
+/// the validated tree itself does not show, such as another tool version.
 pub const CONTRACT: &str = "v2";
 
 /// The namespace of the receipts, on the remote that the branch goes to.
@@ -11,61 +10,6 @@ pub const RECEIPTS: &str = "refs/larch-validated";
 
 pub const REMOTE: &str = "origin";
 pub const MAIN: &str = "origin/main";
-
-/// What decides how a commit is validated, with the scripts that a step starts
-/// to judge it. A merge of `main` that changes one of these needs a validation
-/// of its own.
-///
-/// `Cargo.toml`, `crates/larch-lint` and all else under validation are left out:
-/// a changed rule in them counts as code, and the run after the merge finds
-/// where it clashes with a branch.
-pub const VALIDATION: &[&str] = &[
-    ".agnix.toml",
-    ".cargo",
-    ".github",
-    ".gitleaks.toml",
-    ".gitleaksignore",
-    ".markdownlint.json",
-    ".markdownlintignore",
-    ".pre-commit-config.yaml",
-    "Makefile",
-    "agent-lint.toml",
-    "clippy.toml",
-    "crates/larch-core/data/credential-names.mk",
-    "crates/larch-core/src/credential_names.rs",
-    "crates/larch-test-support/isolation",
-    "crates/larch-validate",
-    "deny.toml",
-    "rust-toolchain.toml",
-    "scripts/larch.sh",
-    "scripts/pre-commit-bash-syntax.sh",
-    "scripts/pre-commit-shellcheck.sh",
-    "scripts/test-rust-integration-consumer.sh",
-    "scripts/validate-changed-files.sh",
-];
-/// How many merges of `main` a receipt may lie behind a head.
-pub const MERGES: usize = 50;
-
-/// The required checks that a receipt answers: all but the two secret scans, and
-/// `rust-coverage`, since a validation measures no coverage.
-pub const REPORTED: [&str; 8] = [
-    "agent-lint",
-    "agent-sync",
-    "contains-pins",
-    "lint",
-    "lint-local",
-    "rust-gate",
-    "shellcheck",
-    "test-harnesses-gate",
-];
-/// The one that holds back a merge: it is given last, and taken back.
-pub const FAILED: &str = "rust-gate";
-/// Says who gives them on a pull request: `ci`, whose jobs then have these
-/// names, or `receipt`. Only `main`'s copy counts, so no branch can choose.
-pub const GIVER: &str = ".github/pull-request-checks";
-/// Heads whose names begin so get them from a receipt whatever `main` says, to
-/// prove the check on GitHub.
-pub const PROOF_HEADS: &str = "receipt-proof/";
 
 /// How many tests one test program runs at a time, and all of them together. The two
 /// largest programs take 16 of the places. The other four let programs that compute
@@ -151,7 +95,6 @@ pub const REQUIREMENTS: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     const WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yaml");
     const AGENT_TOOLS: &str =
@@ -178,55 +121,6 @@ mod tests {
         }
         let deny = format!("CARGO_DENY_VERSION ?= {}\n", version("cargo-deny"));
         assert!(MAKEFILE.contains(&deny), "the Makefile lacks {deny}");
-    }
-
-    #[test]
-    fn every_script_that_a_step_starts_decides_the_validation() {
-        let (_, targets) = MAKEFILE
-            .split_once("# Validation of a commit on the Mac")
-            .expect("the targets of the validation");
-        let (targets, _) = targets
-            .split_once("# Bash regression-harness")
-            .expect("their end");
-        let checks = include_str!("checks.rs");
-        let hooks = include_str!("../../../.pre-commit-config.yaml");
-        let hooks = hooks
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("entry: scripts/"))
-            .map(|script| format!("scripts/{script}"));
-        let scripts: Vec<String> = [checks, targets]
-            .iter()
-            .flat_map(|text| {
-                text.split(|one: char| !one.is_alphanumeric() && !"/._-".contains(one))
-            })
-            .filter(|word| Path::new(word).extension().is_some_and(|end| end == "sh"))
-            .map(ToOwned::to_owned)
-            .chain(hooks)
-            .collect();
-        // What `rustc` compiles into the driver from beside it.
-        let main = include_str!("main.rs");
-        let beside = main
-            .lines()
-            .filter_map(|line| line.strip_prefix("#[path = \"../../")?.strip_suffix("\"]"));
-        for path in beside {
-            let path = format!("crates/{path}");
-            assert!(VALIDATION.contains(&path.as_str()), "{path}");
-        }
-        assert!(VALIDATION.contains(&"crates/larch-core/src/credential_names.rs"));
-        assert!(VALIDATION.contains(&"crates/larch-core/data/credential-names.mk"));
-        for known in ["scripts/larch.sh", "scripts/validate-changed-files.sh"] {
-            assert!(scripts.iter().any(|script| script == known), "{scripts:?}");
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for script in &scripts {
-            assert!(root.join(script).exists(), "there is no {script}");
-            assert!(
-                VALIDATION
-                    .iter()
-                    .any(|path| Path::new(script).starts_with(path)),
-                "{script} is not in VALIDATION"
-            );
-        }
     }
 
     #[test]

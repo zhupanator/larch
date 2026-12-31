@@ -184,7 +184,8 @@ impl std::fmt::Display for Fault {
 }
 
 impl Fault {
-    pub(crate) const fn new(marked: String) -> Self {
+    #[must_use]
+    pub const fn new(marked: String) -> Self {
         Self(marked)
     }
 

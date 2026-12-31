@@ -32,13 +32,13 @@ use larch_core::{
         ci_absence::Evidence,
         first_parents::FirstParents,
         forge::{
-            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
-            BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
+            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
+            IssueClosure, IssueText, JobStep, LastEditor, LiftReport, LiftRequest, MergeResult,
             Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
             RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, base64_content, cached_account, is_github_login,
+            StartResult, StepEnd, UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -858,6 +858,26 @@ fn stopped_step(steps: &[Value]) -> Option<usize> {
             "failure" | "cancelled" | "timed_out"
         )
     })
+}
+
+/// What became of each step of an ended `job`.
+fn steps_of(job: &Value) -> Vec<JobStep> {
+    let steps = job.get("steps").and_then(Value::as_array);
+    let steps = steps.map_or_default(Vec::as_slice);
+    let stopped = stopped_step(steps);
+    let end = |(index, step): (usize, &Value)| JobStep {
+        name: text(step, "name"),
+        end: match text(step, "conclusion").as_str() {
+            "success" | "neutral" => StepEnd::Passed,
+            "failure" | "timed_out" => StepEnd::Failed,
+            _ if stopped == Some(index) => StepEnd::Failed,
+            // Such as a cleanup that was stopped too.
+            "cancelled" if step.get("started_at").is_some_and(Value::is_string) => StepEnd::Failed,
+            _ if stopped.is_some_and(|stopped| stopped < index) => StepEnd::NotRun,
+            _ => StepEnd::NotDue,
+        },
+    };
+    steps.iter().enumerate().map(end).collect()
 }
 
 /// The checkout step a `cancelled` job was stopped in ([`stopped_step`]),
@@ -3379,6 +3399,11 @@ impl GitHubRunForge<'_> {
     }
 
     async fn checkout_error(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let log = self.job_log(project, job).await?;
+        Ok(log.and_then(|log| github_checkout_error(&log)))
+    }
+
+    async fn job_log(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
         let id = job
             .parse::<u64>()
             .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
@@ -3387,7 +3412,7 @@ impl GitHubRunForge<'_> {
             .download_job_log(&repository(project)?, id, self.cancellation)
             .await
         {
-            Ok(log) => Ok(github_checkout_error(&log)),
+            Ok(log) => Ok(Some(log)),
             Err(error) if job_log_refused(&error) => Ok(None),
             Err(error) => {
                 let other = failure(FailureKind::Other, error.to_string());
@@ -3399,6 +3424,32 @@ impl GitHubRunForge<'_> {
                 }
             }
         }
+    }
+
+    async fn job_steps(&self, project: &str, job: &str) -> Result<Vec<JobStep>, Failure> {
+        let job = self
+            .get(&format!("/repos/{project}/actions/jobs/{job}"))
+            .await?;
+        Ok(steps_of(&job))
+    }
+
+    /// GitHub lists the jobs of a called workflow with the run's own.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn checks_below(
+        &self,
+        _project: &str,
+        _url: &str,
+    ) -> std::future::Ready<Result<Vec<BelowBridge>, Failure>> {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    async fn red_default_ci(
+        &self,
+        project: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        self.default_ci(project, commit, branch, None).await
     }
 
     /// The gating CI is the checks on the head and, as missing ones, what the
@@ -3653,6 +3704,20 @@ impl GitHubRunForge<'_> {
         _settings: &LiftSettings,
     ) -> Ready<Result<Recovery, Failure>> {
         ready(Ok(Recovery::Clear(Vec::new())))
+    }
+
+    /// GitHub's lift changes no setting, so it leaves nothing to file.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn file_left_behind(
+        &self,
+        _project: u64,
+        _title: &str,
+        _body: &str,
+    ) -> Ready<Result<String, Failure>> {
+        ready(Err(Failure::new(
+            FailureKind::Other,
+            "a GitHub lift leaves nothing to file",
+        )))
     }
 
     /// Whether a review is still owed: the PR's review decision.

@@ -16,7 +16,8 @@ mod review_engine_discussing_tests {
             record::{RecordRef, write},
             settled::{Settled, Settlement},
             subject::{
-                Assignment, ClaimId, Commit, FindingRef, Party, Place, Revision, Severity, Unit,
+                Assignment, ClaimId, Commit, Digest, FindingRef, Party, Place, Revision, Severity,
+                Unit,
             },
         },
     };
@@ -77,6 +78,7 @@ mod review_engine_discussing_tests {
                         finder: search.reviewer.clone(),
                         assignment: whole(),
                         number,
+                        record: Digest::of("the search"),
                     }],
                     older: None,
                 })

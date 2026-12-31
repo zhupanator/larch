@@ -5,7 +5,10 @@
 //! `checks same`.
 
 use super::{
-    CheckWorkerArgs, Outcome, Verb, all_file_names, file_names, locks, read_file,
+    CheckWorkerArgs, Outcome, Verb, all_file_names,
+    binding::with_forge,
+    file_names, locks, read_file,
+    red_round::{RepairArgs, TargetArgs, red as whole_red, repair},
     same::{SameArgs, same},
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
@@ -15,6 +18,7 @@ use larch_core::implement_epic::{
     checks,
     inputs::drop_strays,
     panel_answer::{self, CheckGround},
+    protocol,
     rounds::round_of_any,
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
@@ -50,8 +54,11 @@ enum ChecksCommand {
     Exhausted(ExhaustedArgs),
     /// Write a red pipeline's round, `findings-<round>.md`, of the CI
     /// wait's `failed` lines; print `infra <url>` and write nothing for an
-    /// all-infrastructure red.
+    /// all-infrastructure red. Protocol 3 reads the run at `--head` itself,
+    /// every fault of every failed job, and exits 3 while a job has yet to end.
     Red(RedArgs),
+    /// Take one commit as the push that repairs a red round (protocol 3).
+    Repair(RepairArgs),
     /// Print `same <before> <head>` when the new head leaves the agreed
     /// change as it was, else `changed <before> <head>`.
     Same(SameArgs),
@@ -119,8 +126,10 @@ struct RedArgs {
     round: String,
     /// The unchanged output of the CI wait or of the landing that ended red,
     /// in a file.
-    #[arg(long)]
-    ci: PathBuf,
+    #[arg(long, required_unless_present = "head", conflicts_with = "head")]
+    ci: Option<PathBuf>,
+    #[command(flatten)]
+    target: TargetArgs,
 }
 
 pub fn checks(args: &ChecksArgs) -> Verb {
@@ -131,6 +140,7 @@ pub fn checks(args: &ChecksArgs) -> Verb {
         ChecksCommand::After(args) => after(args),
         ChecksCommand::Exhausted(args) => exhausted(args),
         ChecksCommand::Red(args) => red(args),
+        ChecksCommand::Repair(args) => repair(args),
         ChecksCommand::Same(args) => same(args),
     }
 }
@@ -149,13 +159,14 @@ pub fn step_dir_of(args: &ChecksArgs) -> Option<&Path> {
         | ChecksCommand::Merge(MergeArgs { dir, .. })
         | ChecksCommand::After(MergeArgs { dir, .. })
         | ChecksCommand::Exhausted(ExhaustedArgs { dir, .. })
-        | ChecksCommand::Red(RedArgs { dir, .. }) => Some(dir),
+        | ChecksCommand::Red(RedArgs { dir, .. })
+        | ChecksCommand::Repair(RepairArgs { dir, .. }) => Some(dir),
         ChecksCommand::Substitute(_) | ChecksCommand::Same(_) => None,
     }
 }
 
 /// The run and step of a step directory, refused for a protocol-1 run.
-fn protocol_two(dir: &Path) -> Result<(super::Run, String), String> {
+pub(super) fn protocol_two(dir: &Path) -> Result<(super::Run, String), String> {
     let (run, step) = step_of(dir)?;
     run.protocol()?;
     Ok((run, step))
@@ -178,7 +189,7 @@ fn write_once(dir: &Path, name: &str, text: &str) -> Result<&'static str, String
 }
 
 /// A round: a whole number, 1 or more, with no leading zero.
-fn whole(text: &str, name: &str) -> Result<u32, String> {
+pub(super) fn whole(text: &str, name: &str) -> Result<u32, String> {
     match text.parse::<u32>() {
         Ok(round) if round > 0 && !text.starts_with(['0', '+']) => Ok(round),
         _ => Err(format!("{name} `{text}` is no whole number")),
@@ -272,8 +283,17 @@ fn exhausted(args: &ExhaustedArgs) -> Verb {
 
 fn red(args: &RedArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
-    protocol_two(&args.dir)?;
-    match checks::red(&read_file(&args.ci)?)? {
+    let (run, _) = protocol_two(&args.dir)?;
+    if protocol::reads_every_fault(run.protocol()?) {
+        let target = args.target.red()?.ok_or(
+            "protocol 3 reads the red run itself: `--pr <PR> --head <commit>`, or `--project <project> --branch <branch> --head <commit>`",
+        )?;
+        return with_forge(&run.epic(), async |forge, pace| {
+            whole_red(forge, pace, &args.dir, round, &target).await
+        });
+    }
+    let ci = args.ci.as_ref().ok_or("protocol 2 takes `--ci <file>`")?;
+    match checks::red(&read_file(ci)?)? {
         checks::Red::Infra(url) => Ok(Outcome::ok(vec![format!("infra {url}")])),
         checks::Red::Findings { text, jobs } => {
             let name = format!("findings-{round}.md");

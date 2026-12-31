@@ -293,6 +293,29 @@ trim keeps the composed path `//`-free if the parent is ever `/`.
 `LARCH_BINARY` must be an absolute, regular executable. Its version and target
 self-check must match the active plugin and host.
 
+To work in Claude Code with the local build, start a session with both, from
+the repository you want to work on:
+
+```bash
+LARCH_BINARY=/path/to/larch/target/release/larch claude --plugin-dir /path/to/larch
+```
+
+`--plugin-dir` puts the clone in place of an installed larch in this session
+alone, and every larch command there runs `LARCH_BINARY`. To see that both are in
+use, type this in the session:
+
+```text
+! echo "$LARCH_BINARY"
+/larch:status
+```
+
+The first line prints the build's path. Claude Code shows the path of each script
+it runs for `/larch:status`: it has to lie in your clone. The version alone
+proves nothing, since a build has the version of the last release. A new run of
+`/implement-epic` also names the clone in its `pinned` line. Build again after
+each change, and don't change the clone or the build while an epic runs from it:
+the run then refuses to go on.
+
 See the [bootstrap and atomic-installation security contract](security/supply-chain-credentials-and-services.md#bootstrap-and-atomic-installation)
 for archive validation, rollback, and same-UID limitations.
 

@@ -844,3 +844,32 @@ fn the_second_place_of_a_lint_has_its_name_too() {
     let row = |place| ["lint", "clippy::len-zero", place, "length comparison to zero"];
     assert_eq!(rows(&found), [row("a.rs:1:2"), row("a.rs:2:2")]);
 }
+
+#[test]
+fn a_python_traceback_names_no_lint() {
+    let found = github(concat!(
+        "tests/test_a.py:140: in test_mean\n",
+        "    frame.mean()\n",
+        "core/frame.py:12: in <module>\n",
+        "core/frame.py:13 in mean\n",
+        "core/frame.py:729: RuntimeWarning: invalid value encountered\n",
+        "core/frame.py:88: numpy.exceptions.AxisError\n",
+        "core/frame.py:90: Failed: DID NOT RAISE",
+    ));
+    assert_eq!(faults(&found), [[""; 4]; 0]);
+    assert_eq!(why(&found), "no known form of a fault");
+    // Beside a fault that is read, it says that there is more.
+    for words in ["in test_Warning", "Failed: expected UserWarning", "RuntimeWarning"] {
+        let known = "error[E0425]: no x\n --> a.rs:1:2\n\n";
+        let found = github(&format!("{known}tests/test_a.py:9: {words}"));
+        assert_eq!(faults(&found).len(), 1);
+        assert!(why(&found).starts_with("beside the faults these lines look like an error too"));
+    }
+    // The rows of a linter and of a type checker stay faults.
+    let found = github(concat!(
+        "core/frame.py:3:1: F401 'os' imported but unused\n",
+        "core/frame.py:9: error: Incompatible return value type",
+    ));
+    let places: Vec<_> = rows(&found).iter().map(|row| row[2].to_owned()).collect();
+    assert_eq!(places, ["core/frame.py:3:1", "core/frame.py:9"]);
+}

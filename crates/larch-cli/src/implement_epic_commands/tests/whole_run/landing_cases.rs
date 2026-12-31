@@ -1,6 +1,6 @@
 //! Event sequences played on the landing model and on larch side by side
 //! (#9521): the fixed ones of defects found before, and generated ones, whose
-//! seeds are numbers. `docs/implement-epic-protocol-2.md` says how to run more of them.
+//! seeds are numbers. `docs/implement-epic.md` says how to run more of them.
 use super::{
     coverage::spawn_in_test,
     harness::Harness,
@@ -232,7 +232,7 @@ mod landing_tests {
             match played {
                 Ok(true) => {}
                 Ok(false) => panic!(
-                    "seed {seed}: git's answers are not stored, see *The landing model* in docs/implement-epic-protocol-2.md"
+                    "seed {seed}: git's answers are not stored, see *The landing model* in docs/implement-epic.md"
                 ),
                 Err(TestError::Fail(_, shrunk)) => panic!(
                     "seed {seed} fails: add it to `SEEDS`. The shortest sequence that fails:\n\n{}",

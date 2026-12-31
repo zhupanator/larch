@@ -14,9 +14,10 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
-            Reply, RunsOn, Spent, State,
+            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Missed,
+            Next, Ran, Reply, RunsOn, Spent, State,
         },
+        material::earlier_file,
         record::{Record, read, write},
         subject::Unit,
     },
@@ -33,7 +34,8 @@ pub const CONVERSATION: &str = "conversation.json";
 /// The files a call reads, in its directory.
 const STAGE: &str = "stage";
 
-/// The files of a call launched so, by their paths. The text says why the last
+/// The files of a call launched so, by their paths, beside those of
+/// [`Launch::unseen`], which [`drive`] adds. The text says why the last
 /// attempt's answer could not be read.
 pub type Files<'a> = dyn Fn(&Launch, Option<&str>) -> Vec<(String, String)> + 'a;
 
@@ -159,6 +161,29 @@ pub fn drive<T>(
     }
 }
 
+/// Record in the conversation in `dir` that the reviewer of `call` is out at
+/// that work, and `why`.
+///
+/// # Errors
+/// Another call runs in the conversation, or its record can't be read or
+/// written.
+pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
+    let _held = held(dir)?;
+    let kept = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    let mut conversation = kept.unwrap_or_else(|| Conversation::new(call));
+    conversation.miss(call, why)?;
+    save(dir, CONVERSATION, &conversation)
+}
+
+/// Why the reviewer of `call` was out at that work, if it is on record.
+///
+/// # Errors
+/// The record can't be read.
+pub fn missed(dir: &Path, call: &CallId) -> Result<Option<Missed>, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.and_then(|kept| kept.missed.into_iter().find(|it| it.call == *call)))
+}
+
 /// The conversation and where it is kept.
 struct Kept<'a> {
     dir: &'a Path,
@@ -205,7 +230,12 @@ impl<'a> Kept<'a> {
     ) -> Result<(), String> {
         self.save()?;
         let refused = self.conversation.refused_before(id);
-        let stage = stage(self.dir, id, &(work.files)(chosen, refused))?;
+        let mut files = (work.files)(chosen, refused);
+        for of in &chosen.unseen {
+            let earlier = reply(self.dir, of)?.ok_or_else(|| format!("{of} has no reply"))?;
+            files.push((earlier_file(of), earlier.answer));
+        }
+        let stage = stage(self.dir, id, &files)?;
         let of = self.conversation.start(id)?;
         self.save()?;
         let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {

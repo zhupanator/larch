@@ -55,6 +55,12 @@ pub struct Raised {
     pub older: Option<String>,
 }
 
+impl AsRef<CallId> for Checked {
+    fn as_ref(&self) -> &CallId {
+        &self.call
+    }
+}
+
 impl Record for Checked {
     const KIND: &'static str = "review-checked";
     const VERSION: u32 = 1;
@@ -107,7 +113,8 @@ impl Checked {
     }
 
     /// Its new claims as the judge gets them, undecided. The same check always
-    /// gives the same inventory, so they are judged once.
+    /// gives the same inventory, so they are judged once. Without a new claim
+    /// there is nothing to decide, and no judge is called.
     #[must_use]
     pub fn inventory(&self) -> Inventory {
         let claims = (1..).zip(&self.raised).filter_map(|(number, raised)| {
@@ -131,7 +138,15 @@ impl Checked {
             answered: vec![self.call.clone()],
             coverage: Vec::new(),
             claims: claims.collect(),
-            sorting: Sorting::Pending,
+            sorting: if self.raised.is_empty() {
+                Sorting::Ended {
+                    calls: Vec::new(),
+                    groups: Vec::new(),
+                    maybe_same: Vec::new(),
+                }
+            } else {
+                Sorting::Pending
+            },
         }
     }
 }

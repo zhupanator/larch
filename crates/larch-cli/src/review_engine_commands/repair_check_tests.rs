@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod review_engine_repair_check_tests {
     use super::super::{
+        covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended},
         repair_check::{Asked, check, since},
     };
@@ -13,11 +14,12 @@ mod review_engine_repair_check_tests {
             checked::Checked,
             claims::Sorting,
             conversation::{
-                Began, Conversation, ConversationId, End, Launch, Launched, Ran, RunsOn, Setup,
-                Spent,
+                Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply, RunsOn,
+                Setup, Spent,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
+            panel::Panel,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
             subject::{Assignment, Commit, ItemId, Party, Place, Revision, Severity, Unit},
@@ -178,6 +180,16 @@ mod review_engine_repair_check_tests {
                 launches: RefCell::default(),
             };
             reviewer.keep(&conversation);
+            let found = Reply {
+                of: nth(&search, 1),
+                ran: Ran::Answered,
+                answer: "the lock stays".to_owned(),
+                session: Some(THREAD.to_owned()),
+                spent: spent(THREAD, 100),
+            };
+            let kept = reviewer.path().join("search-1-1/child-generic-1");
+            fs::create_dir_all(&kept).expect("a directory");
+            fs::write(kept.join("reply-1.json"), write(&found).expect("written")).expect("kept");
             reviewer
         }
 
@@ -643,6 +655,50 @@ mod review_engine_repair_check_tests {
         assert_eq!(ended, Ok(Ended::Uncertain(Box::new(nth(&id, 2)))));
         let (used, open) = reviewer.conversation().used();
         assert_eq!((used.input, open), (120, 1));
+    }
+
+    /// The frontier reviewer checks every repair, whoever found the defect.
+    /// When it fails twice, its stand-in checks them all in the same round,
+    /// after reading what the search found. The proposer is never asked.
+    #[test]
+    fn a_stand_in_checks_every_repair() {
+        let first = round(1, 'c', "none: it writes nothing");
+        let panel = Panel::shipped().expect("a panel");
+        let reviewer = Reviewer::new();
+        let with = Cover {
+            dir: reviewer.path(),
+            panel: &panel,
+            runs_on: &|_| Ok(runs_on("a")),
+            takes_part: &[],
+        };
+        let covered = cover(&call(2, Duty::Check), &with, &mut |id, _| {
+            reviewer.check((&first, id, "a"), None, &|launch, stage| {
+                if launch.began != Began::StandIn {
+                    return Ok(brought(THREAD, String::new(), 110));
+                }
+                let read = |name| fs::read_to_string(stage.join(name)).expect("staged");
+                assert_eq!(
+                    read("earlier/search-1-1-child-generic.md"),
+                    "the lock stays"
+                );
+                let brief = read("brief.md");
+                assert!(brief.contains("the repository's rules in full"), "{brief}");
+                Ok(brought("s2", says('c', DONE), 40))
+            })
+        });
+        let Ok(Covered::Answered { answer, instead_of }) = covered else {
+            panic!("{covered:?}");
+        };
+        assert_eq!(answer.verdicts.len(), first.repairs.due.len());
+        assert_eq!(answer.call.reviewer.as_str(), "child-generic-substitute");
+        assert_eq!(answer.call.place.round, 2);
+        let out = instead_of.expect("who was out");
+        assert_eq!(out.call.reviewer.as_str(), "child-generic");
+        assert_eq!(reviewer.launched(), 3);
+        let mut proposer = call(2, Duty::Check);
+        proposer.reviewer = Party::new("child-proposer").expect("party");
+        let refused = cover::<Checked>(&proposer, &with, &mut |_, _| panic!("no call"));
+        assert!(refused.expect_err("no right").contains("may not check"));
     }
 
     fn commit_file(dir: &Path, name: &str, text: &str, subject: &str) -> Commit {

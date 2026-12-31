@@ -2,9 +2,9 @@
 
 use super::{
     checked::form,
-    conversation::{Began, Launch},
+    conversation::{Began, Launch, Launched},
     repairs::{Repairs, asked},
-    subject::{Commit, Revision},
+    subject::{Commit, Revision, Unit},
 };
 use crate::implement_epic::brief::shared_text;
 use std::fmt::Write as _;
@@ -121,6 +121,7 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
         });
         text.push_str(" Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n");
     }
+    text.push_str(&earlier(launch));
     if let Some(why) = refused {
         let _ = writeln!(
             text,
@@ -130,6 +131,37 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");
+    text
+}
+
+/// The file with the answer of an earlier call of the same role.
+#[must_use]
+pub fn earlier_file(of: &Launched) -> String {
+    let call = &of.call;
+    let below = match &call.place.unit {
+        Unit::Repairs { check, .. } => format!("{check}/"),
+        Unit::Child { .. } | Unit::Epic { .. } | Unit::Resolution { .. } | Unit::Closing { .. } => {
+            String::new()
+        }
+    };
+    let duty = format!("{:?}", call.duty).to_lowercase();
+    format!(
+        "earlier/{below}{duty}-{}-{}-{}.md",
+        call.place.round, call.part, call.reviewer
+    )
+}
+
+/// What a session is told of the answers that its role gave without it.
+fn earlier(launch: &Launch) -> String {
+    if launch.unseen.is_empty() {
+        return String::new();
+    }
+    let mut text =
+        "\nYour role gave these answers in this review without this session. They stand. Read them, and go on from them:\n\n"
+            .to_owned();
+    for of in &launch.unseen {
+        let _ = writeln!(text, "- `{}`, by {}", earlier_file(of), of.call.reviewer);
+    }
     text
 }
 

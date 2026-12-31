@@ -1,0 +1,191 @@
+//! The failed tests of pytest and `go test`.
+//!
+//! Such a run is read in full only when the runner's own total agrees with the tests that
+//! were found. `go test` gives no total.
+
+use super::{FaultKind, Output, TRACEBACK, fault, pattern, said};
+use regex::Regex;
+use std::{collections::HashMap, ops::Range, sync::LazyLock};
+
+static PYTEST_START: LazyLock<Regex> = LazyLock::new(|| pattern(r"^=+ test session starts =+$"));
+static PYTEST_ROWS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^=+ short test summary info =+$"));
+static PYTEST_END: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^=+ (.+) in [\d.]+s(?: \([\d:]+\))? =+$"));
+static PYTEST_COUNT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(\d+) (?:failed|errors?)\b"));
+static PYTEST_ROW: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:FAILED|ERROR) (\S.*)$"));
+/// The title of one test's output, or a line of `=`.
+static PYTEST_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:_+ (?:ERROR (?:at \w+ of|collecting) )?([^\s_].*|_\S.*) _+|=+ .+ =+)$")
+});
+static PYTEST_STOPPED: LazyLock<Regex> = LazyLock::new(|| pattern(r"^!+ (.+?) !+$"));
+
+static GO_TEST: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*--- FAIL: (\S+) \([\d.]+s\)$"));
+static GO_PACKAGE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(ok  |FAIL|\?   )\t(\S+)(?:\t[\d.]+s| \[(.+)\])?"));
+static GO_PLACE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s+(\S+\.go:\d+): "));
+
+pub(super) fn test_runners(output: &mut Output<'_>) {
+    pytest(output);
+    go(output);
+}
+
+/// Read the runs of pytest. One within another is what a test of that one printed.
+fn pytest(output: &mut Output<'_>) {
+    let mut runs = Vec::new();
+    let (mut depth, mut start, mut last) = (0, 0, None);
+    for (index, line) in output.free() {
+        if PYTEST_START.is_match(line) {
+            if depth == 0 {
+                (start, last) = (index, None);
+            }
+            depth += 1;
+        } else if depth > 0 && PYTEST_END.is_match(line) {
+            depth -= 1;
+            last = Some(index);
+            if depth == 0 {
+                runs.push(start..index);
+            }
+        }
+    }
+    if depth > 0 {
+        let why = "a run of pytest has no end, or one that isn't known";
+        output.whys.push(why.to_owned());
+        runs.extend(last.map(|last| start..last));
+    }
+    for run in runs {
+        pytest_run(output, run);
+    }
+}
+
+/// Read the run whose last line, with its total, is the end of `run`.
+fn pytest_run(output: &mut Output<'_>, run: Range<usize>) {
+    let lines = output.lines;
+    let total = PYTEST_END.captures(lines[run.end]);
+    let total = total.map_or_default(|total| total[1].to_owned());
+    let count = PYTEST_COUNT.captures_iter(&total);
+    let count: usize = count
+        .filter_map(|count| count[1].parse::<usize>().ok())
+        .sum();
+    // Rows before the end of an inner run belong to that one.
+    let marks = |at: &usize| PYTEST_ROWS.is_match(lines[*at]) || PYTEST_END.is_match(lines[*at]);
+    let rows = run.clone().rev().find(marks);
+    let rows = rows.filter(|at| PYTEST_ROWS.is_match(lines[*at]));
+    let rows = rows.map_or(run.end, |rows| rows + 1);
+    let failed = |at: usize| Some((at, PYTEST_ROW.captures(lines[at])?.get(1)?.as_str()));
+    let failed: Vec<(usize, &str)> = (rows..run.end).filter_map(failed).collect();
+    let stopped = |at: &usize| PYTEST_STOPPED.captures(lines[*at]);
+    if let Some(stopped) = run.clone().rev().take(3).find_map(|at| stopped(&at)) {
+        output.whys.push(format!("pytest stopped: {}", &stopped[1]));
+    }
+    if count == 0 && failed.is_empty() {
+        return;
+    }
+    output.count(count, failed.len());
+    let coverage = |at: usize| lines[at].starts_with("FAIL Required test coverage");
+    if run.clone().any(coverage) {
+        output
+            .whys
+            .push("the coverage of the tests is too low".to_owned());
+    }
+    let places = pytest_places(&lines[run.start..rows]);
+    for (at, row) in failed {
+        // The parameters of a test can have a dash too.
+        let is_name = |(end, _): &(usize, &str)| {
+            let name = &row[..*end];
+            name.matches('[').count() == name.matches(']').count()
+        };
+        let end = row.match_indices(" - ").find(is_name);
+        let (test, message) = end.map_or((row, ""), |(end, dash)| {
+            (&row[..end], &row[end + dash.len()..])
+        });
+        let title = test.split_once("::").map_or(test, |(_, title)| title);
+        let place = places.get(&title.replace("::", "."));
+        let place = place.map_or_default(Clone::clone);
+        output
+            .faults
+            .push((at, fault(FaultKind::Test, test, &place, message)));
+    }
+    output.take(run.start..run.end + 1);
+}
+
+/// Where the test under each title failed. A title that comes twice has no place.
+fn pytest_places(lines: &[&str]) -> HashMap<String, String> {
+    let mut places: HashMap<String, String> = HashMap::new();
+    let mut title: Option<String> = None;
+    for line in lines {
+        if let Some(found) = PYTEST_TITLE.captures(line) {
+            title = found.get(1).map(|title| title.as_str().to_owned());
+            if let Some(twice) = title.take_if(|title| places.contains_key(title)) {
+                places.insert(twice, String::new());
+            } else if let Some(title) = &title {
+                places.insert(title.clone(), String::new());
+            }
+        } else if let Some(title) = &title
+            && TRACEBACK.is_match(line)
+            && let Some((place, words)) = line.split_once(": ")
+            && !words.starts_with("in ")
+        {
+            places.insert(title.clone(), place.to_owned());
+        }
+    }
+    places
+}
+
+/// Read what `go test` says of the packages that failed, and of their tests.
+fn go(output: &mut Output<'_>) {
+    let lines = output.lines;
+    let mut tests: Vec<(usize, &str)> = Vec::new();
+    let mut found = Vec::new();
+    let rows: Vec<(usize, &str)> = output.free().collect();
+    for (at, line) in rows {
+        if let Some(test) = GO_TEST.captures(line).and_then(|test| test.get(1)) {
+            tests.push((at, test.as_str()));
+        } else if let Some(package) = GO_PACKAGE.captures(line) {
+            let own = std::mem::take(&mut tests);
+            if &package[1] == "FAIL" {
+                found.push((at, package[2].to_owned(), package.get(3), own));
+            }
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let why = "go test gives no total of the tests that failed";
+    output.whys.push(why.to_owned());
+    for (at, package, stopped, tests) in found {
+        if tests.is_empty() {
+            let (kind, words) = stopped.map_or(
+                (
+                    FaultKind::Test,
+                    "the package failed, and no test has a name",
+                ),
+                |stopped| (FaultKind::Compile, stopped.as_str()),
+            );
+            output.faults.push((at, fault(kind, &package, "", words)));
+        }
+        output.take(at..at + 1);
+        for (at, test) in &tests {
+            let block = output.block(*at, |line| {
+                (line.is_empty() || line.starts_with([' ', '\t'])) && !GO_TEST.is_match(line)
+            });
+            let within = |(_, other): &(usize, &str)| {
+                other
+                    .strip_prefix(test)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            };
+            // A test with a failed one in it has failed because of that one.
+            if !tests.iter().any(within) {
+                let said_by = &lines[at + 1..block.end];
+                let place = said_by.iter().rev();
+                let place = place.filter_map(|line| Some(GO_PLACE.captures(line)?[1].to_owned()));
+                let place = place.take(1).next().unwrap_or_default();
+                let name = format!("{package} {test}");
+                let words = said(said_by).1;
+                output
+                    .faults
+                    .push((*at, fault(FaultKind::Test, &name, &place, &words)));
+            }
+            output.take(block);
+        }
+    }
+}

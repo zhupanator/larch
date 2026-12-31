@@ -1484,9 +1484,25 @@ Durable state records queue acceptance only after bounded GraphQL read-back
 observes the same head in a queue entry or completed merge.
 It distinguishes that acceptance from completion, and post-merge work waits
 for an observed `MERGED` state. A policy-read failure stops before mutation.
-Direct admin merge remains the no-queue fallback. The development-only release
-command follows the normal queue path, then resolves and tags GitHub's recorded
-post-merge commit. It does not request an admin merge, a queue bypass, or a
+Direct admin merge remains the no-queue fallback.
+
+`merge pr` judges the CI at the verified head once more right before each merge
+try, by the same read as `/implement-epic`
+([check producers](#implement-epic-check-producers)): what classic protection
+and the rulesets of the PR's own base branch require, each check bound to its
+app, and every other check at the head. A required check without a result, and
+any check that failed, was cancelled, still runs or waits for an approval, stops
+the try, and the answer names it. `ci wait` names it in `OPEN_CHECKS` when every
+check that GitHub shows is green. A skipped or neutral check counts as passed, as
+it does for GitHub. Where GitHub refuses to show the whole protection or the
+rules, no admin merge is tried: the ordinary one is, which GitHub's own state of
+the PR can refuse. A read that fails otherwise, and an answer that can't be
+understood, stop the merge. The token has to be allowed to read the
+repository's Actions runs, also where other providers give the checks. `ci status` and `ci wait` call a
+head passed only by the same rule.
+
+The development-only release command follows the normal queue path, then
+resolves and tags GitHub's recorded post-merge commit. It does not request an admin merge, a queue bypass, or a
 repository or ruleset change.
 
 Under protocol 2, `/implement-epic` may merge a GitHub PR that owes only an

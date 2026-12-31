@@ -234,7 +234,7 @@ mod review_engine_launching_tests {
             let reviews = ["a", "b", "c"].map(review);
             until("six calls wait", || calls() == 8);
             assert_eq!(recorded(&run.dir), 0, "a waiting call is on record");
-            assert!(codex.runs.lock().expect("runs").2.is_empty());
+            assert_eq!(codex.runs.lock().expect("runs").2.len(), 0);
             drop(one);
             until("three calls ran", || {
                 codex.runs.lock().expect("runs").2.len() >= 3

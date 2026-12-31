@@ -1,0 +1,1166 @@
+//! The resolution of an epic (#9568), carried out on both fake forges, with the
+//! answers of the driver and the reviewers played by the test.
+#[cfg(test)]
+mod grand_resolution_tests {
+    use super::super::{Names, block_on, grand_findings::grand_findings_tests::Epic};
+    use crate::{
+        implement_epic_commands::{
+            Verb,
+            checkpoint::{composed, durable},
+            epic_check::Frozen,
+            epic_driver::{dir, position, standing, take},
+            epic_resolution::{Does, WORK, has_work, ledger, resolve_at},
+            epic_snapshot, progress,
+        },
+        review_engine_commands::{
+            driving::Brought,
+            grand::{Calls, MAP, judged_map},
+            grand_tests::review_engine_grand_tests::{brought, frozen, judged, positions, runs_on},
+            keeping_tests::review_engine_keeping_tests::ledger as prices,
+        },
+    };
+    use larch_core::{
+        implement_epic::{
+            epic_snapshot::{Pinned, Snapshot},
+            forge::{ChangeState, ForgeKind},
+            going_on::{Harm, LateChecked, late_place},
+            landed::{How, Landed, Landing, Paths, Sure},
+            phases::Phase,
+            repair_children::repaired_by,
+            resolution::{Means, Outcome, Series, State, Write},
+            settings::Settings,
+            table::{Step, StepState, WaitingKind, WaitingRow},
+        },
+        review_engine::{
+            asking::REQUEST,
+            call::{CallId, Duty},
+            claims::{Inventory, Sorting},
+            conversation::Ran,
+            ledger::Status,
+            material::{Origin, PrChange},
+            record::{Record as _, take as read, write},
+            remedies::Choice,
+            subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
+        },
+    };
+    use std::{
+        collections::BTreeMap,
+        fmt::Write as _,
+        fs,
+        os::unix::fs::symlink,
+        path::{Path, PathBuf},
+        sync::Mutex,
+        time::{Duration, SystemTime},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// What becomes of the children of an operation.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Lands {
+        Merged,
+        Dropped,
+        /// It is ready but for an approval.
+        Unapproved,
+    }
+
+    /// What a check says of the merged result.
+    #[derive(Clone, Copy, Debug)]
+    struct Said {
+        holds: bool,
+        meets: bool,
+        /// A new claim, by its title.
+        new: &'static str,
+    }
+
+    const GOOD: Said = Said {
+        holds: true,
+        meets: true,
+        new: "",
+    };
+    const FAILS: Said = Said {
+        holds: false,
+        ..GOOD
+    };
+
+    /// The words of the choice that is better for a harm, none for its documentation.
+    type Wants = dyn Fn(&str, &[String]) -> &'static str + Sync;
+
+    /// Everything that isn't the command's.
+    struct Script {
+        wants: Box<Wants>,
+        lands: Box<dyn Fn(u16) -> Lands + Sync>,
+        says: Box<dyn Fn(u16) -> Said + Sync>,
+        /// The path of a harm, by its defect.
+        at: fn(&str) -> &'static str,
+    }
+
+    impl Script {
+        fn new() -> Self {
+            Self {
+                wants: Box::new(|_, options| {
+                    let first = |it: &str| options.first().is_some_and(|one| one == it);
+                    let all = ["repair", "smaller", "off", "revert", "undo", "disable"];
+                    all.into_iter().find(|it| first(it)).unwrap_or("")
+                }),
+                lands: Box::new(|_| Lands::Merged),
+                says: Box::new(|_| GOOD),
+                at: |_| "unknown",
+            }
+        }
+    }
+
+    /// An epic in its resolution.
+    struct Play {
+        epic: Epic,
+        snapshot: Snapshot,
+        harms: Vec<Harm>,
+        script: Script,
+        launched: Mutex<Vec<String>>,
+        /// Where the calls of each question read the code.
+        read: Mutex<BTreeMap<String, PathBuf>>,
+        settings: Settings,
+    }
+
+    impl Play {
+        fn new(kind: ForgeKind, script: Script) -> Self {
+            let epic = Epic::new(kind);
+            let (run, n) = (&epic.world.run, epic.names());
+            epic.world.forge.add_issue(n.epic, "the epic", "");
+            progress::begin(run, "r1", None).expect("progress");
+            let mut now = progress::of_run(run).expect("read").expect("one");
+            (now.position.phase, now.position.cycle) = (Phase::Resolution, 1);
+            now.position.round = 1;
+            run.write("progress", &now.render()).expect("moved");
+            fs::write(run.path("landed"), Landed::default().render()).expect("landed");
+            // The epic holds that already.
+            let (known, state) = (BTreeMap::new(), durable(run).expect("the state"));
+            let forge = &*epic.world.forge;
+            let written = block_on(composed(forge, run, state, "", (false, None), &known));
+            let (body, _, _) = written.expect("a body");
+            forge.add_issue(n.epic, "the epic", &body);
+            let snapshot = freeze(&epic_snapshot::folder(run), &n);
+            Self {
+                epic,
+                snapshot,
+                harms: Vec::new(),
+                script,
+                launched: Mutex::default(),
+                read: Mutex::default(),
+                settings: Settings::default(),
+            }
+        }
+
+        fn names(&self) -> Names {
+            self.epic.names()
+        }
+
+        /// The defect `name` was found in the change of a PR in each of `projects`.
+        fn harm(mut self, name: &str, projects: &[&str], why: &str) -> Self {
+            let harm = self.found(name, projects, why);
+            self.harms.push(harm);
+            self
+        }
+
+        /// A focused check found it.
+        fn found(&self, name: &str, projects: &[&str], why: &str) -> Harm {
+            let harm = Harm {
+                defect: ItemId::new(name).expect("item"),
+                severity: Severity::Blocking,
+                private: false,
+                findings: Vec::new(),
+                why: why.to_owned(),
+            };
+            let folder = epic_snapshot::folder(&self.epic.world.run);
+            let number = (1..99)
+                .find(|it| !folder.join(format!("@closing.late-{it}")).exists())
+                .expect("a number");
+            let own = folder.join(format!("@closing.late-{number}"));
+            fs::create_dir_all(&own).expect("folder");
+            let place = late_place(&self.epic.world.run.epic(), number);
+            let revisions: Vec<Revision> = self.revisions();
+            let claims = Inventory {
+                place: place.clone(),
+                revisions: revisions.clone(),
+                answered: vec![CallId {
+                    place: place.clone(),
+                    reviewer: Party::new("epic-generic").expect("party"),
+                    stands_for: None,
+                    assignment: Assignment::new("whole").expect("whole"),
+                    duty: Duty::Check,
+                    part: 1,
+                    attempt: 1,
+                }],
+                coverage: Vec::new(),
+                claims: Vec::new(),
+                known: Vec::new(),
+                sorting: Sorting::Ended {
+                    calls: Vec::new(),
+                    groups: Vec::new(),
+                    maybe_same: Vec::new(),
+                    same: Vec::new(),
+                },
+            };
+            fs::write(own.join("claims.json"), write(&claims).expect("text")).expect("claims");
+            let done = LateChecked {
+                place,
+                revisions,
+                prs: (projects.iter())
+                    .map(|it| self.pr(it, 30 + u32::try_from(number).expect("few")))
+                    .collect(),
+                harms: vec![harm.clone()],
+            };
+            fs::write(own.join("outcome.json"), write(&done).expect("text")).expect("outcome");
+            harm
+        }
+
+        fn pr(&self, project: &str, number: u32) -> String {
+            format!("{project}{}{number}", self.names().change)
+        }
+
+        fn revisions(&self) -> Vec<Revision> {
+            let own = self.snapshot.revisions.iter();
+            own.map(Pinned::revision).collect()
+        }
+
+        fn state(&self) -> State {
+            let ledger = ledger(&self.epic.world.run).expect("the ledger");
+            ledger.state().expect("a state")
+        }
+
+        fn series(&self, name: &str) -> Series {
+            let all = self.state().series.expect("an inventory");
+            let one = all.into_iter().find(|it| it.name == name);
+            one.unwrap_or_else(|| panic!("no {name}"))
+        }
+
+        /// The job once.
+        fn job(&self) -> Verb {
+            let trees = epic_snapshot::cycle_dir(&self.epic.world.run, 1).join("trees");
+            let does = Does {
+                harms: &|_| Ok(self.harms.clone()),
+                freeze: &|_, dir, _| {
+                    let own = dir.join("trees");
+                    if !own.exists() {
+                        fs::create_dir_all(dir).expect("folder");
+                        symlink(&trees, &own).expect("the trees");
+                    }
+                    let changes = self.revisions().into_iter().map(|now| PrChange {
+                        reviewed: now.clone(),
+                        now,
+                        goes_on: true,
+                        pushes: Vec::new(),
+                        files: vec![(Origin::Own, "src/a.rs".to_owned())],
+                        own: "+two\n".to_owned(),
+                        target: String::new(),
+                        resolutions: String::new(),
+                    });
+                    Ok(Frozen {
+                        revisions: self.revisions(),
+                        changes: changes.collect(),
+                        trees: own,
+                        moves: 0,
+                    })
+                },
+                calls: &|trees, (_, lost), act| {
+                    act(&Calls {
+                        runs_on: &runs_on,
+                        holds: &|_| Ok(true),
+                        ledger: prices(),
+                        lost,
+                        // No session is there to be priced.
+                        begin: &|_| Ok(None),
+                        launch: &|call, _, stage| {
+                            let name = format!("{:?} {call}", call.duty);
+                            let at = (call.place.to_string(), trees(call)?);
+                            self.read.lock().expect("read").extend([at]);
+                            self.launched.lock().expect("launched").push(name);
+                            Ok(self.answers(call, stage))
+                        },
+                    })
+                },
+            };
+            let world = &self.epic.world;
+            resolve_at(&world.run, &[], &does, (&world.pace, &self.settings))
+        }
+
+        /// What a reviewer says.
+        fn answers(&self, call: &CallId, stage: &Path) -> Brought {
+            let Unit::Resolution { check } = &call.place.unit else {
+                panic!("{call}");
+            };
+            let answer = match call.duty {
+                Duty::Check => {
+                    let number = check.trim_start_matches('x').parse().expect("a number");
+                    self.checks(stage, (self.script.says)(number))
+                }
+                Duty::Sort => "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
+                _ => {
+                    let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                    if check.starts_with('x') {
+                        self.wanted(&request, check, call.reviewer.as_str())
+                    } else {
+                        self.weighs(&request)
+                    }
+                }
+            };
+            brought(Ran::Answered, answer)
+        }
+
+        fn tree(&self) -> String {
+            self.revisions()[0].of.clone()
+        }
+
+        fn checks(&self, stage: &Path, said: Said) -> String {
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            let form = brief.rsplit_once("<<<IMPLEMENT-EPIC-ANSWER");
+            let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
+            for line in form.expect("a form").1.lines() {
+                if line.starts_with("heads: ") {
+                    let _ = write!(answer, "\n{line}\n");
+                }
+                let name = line.strip_prefix("## ").and_then(|it| it.split_once(". "));
+                if let Some((name, _)) = name.filter(|(name, _)| !name.starts_with("new")) {
+                    let done = if name.starts_with("target") {
+                        said.holds
+                    } else {
+                        said.meets
+                    };
+                    let word = if done { "done" } else { "not done" };
+                    let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                }
+            }
+            if !said.new.is_empty() {
+                let tree = self.tree();
+                let _ = write!(
+                    answer,
+                    "## new 1. {}\nat: {tree}/src/a.rs:2\nA stop leaves it: {}\nAssumption: none\nRepair: drop it\n",
+                    said.new, said.new
+                );
+            }
+            let count = usize::from(!said.new.is_empty());
+            let _ = write!(answer, "new: {count}\nIMPLEMENT-EPIC-ANSWER>>>");
+            answer
+        }
+
+        /// A position on the one new defect of the check `check`.
+        fn wanted(&self, request: &str, check: &str, by: &str) -> String {
+            let id = format!("resolution-{check}-R1-B001");
+            assert!(request.contains(&id), "{id} in {request}");
+            let tree = self.tree();
+            let own = format!(
+                "## {id}. repair blocking\nfailure: a stop loses the page\nrequired: keep it\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: way {by}\n"
+            );
+            positions(request, &own)
+        }
+
+        /// How anybody judges what is left for a harm.
+        fn weighs(&self, request: &str) -> String {
+            let after = |heading: &str| -> &str {
+                let rest = request.split_once(heading).map_or("", |(_, it)| it);
+                rest.split("\n# ").next().unwrap_or_default()
+            };
+            let harm = after("# The harm `").split('`').next().expect("a name");
+            let left = [after("# What has to go\n"), after("# What else is left\n")].concat();
+            let mut own: Vec<&str> = Vec::new();
+            let first = left.lines().find_map(|it| it.strip_prefix("## "));
+            let defect = first.and_then(|it| it.split(' ').next()).expect("a defect");
+            let at = (self.script.at)(defect).rsplit_once("main/");
+            let changes = at.map_or("src/z.rs", |(_, path)| path);
+            for line in left.lines().filter_map(|it| it.strip_prefix("## ")) {
+                let project = line.rsplit_once(" in ").expect("a project").1;
+                own.push(project.split(',').next().expect("a name"));
+            }
+            own.sort_unstable();
+            own.dedup();
+            let options: Vec<String> = (after("# What you judge now\n").lines())
+                .filter_map(|it| it.strip_prefix("- `")?.split('`').next())
+                .map(str::to_owned)
+                .collect();
+            let landed: Vec<&str> = (after("# The PRs that landed\n").lines())
+                .filter_map(|it| it.strip_prefix("- ")?.split(' ').next())
+                .collect();
+            let choice = (self.script.wants)(harm, &options);
+            let mut text = String::new();
+            for option in options.iter().filter(|it| *it != "document") {
+                if option != choice {
+                    let _ = writeln!(text, "## {option}\njudgment: worse: no\nbreaks: all");
+                    continue;
+                }
+                let _ = writeln!(text, "## {option}\njudgment: better: yes\nbreaks: nothing");
+                for project in &own {
+                    let _ = writeln!(
+                        text,
+                        "## {option} in {project}\ntitle: {option} the page of {harm}\ndo: {option} it\nchanges: {changes}"
+                    );
+                    if option == "revert" {
+                        for pr in landed.iter().filter(|it| it.starts_with(project)) {
+                            let _ = writeln!(text, "reverts: {pr}");
+                        }
+                    }
+                }
+            }
+            if options.iter().any(|it| it == "document") {
+                let criterion = after("# The exit criteria\n").split('`').nth(1);
+                let _ = writeln!(
+                    text,
+                    "## document\nremains: it stops\nunmet: {}",
+                    criterion.expect("a criterion")
+                );
+                for project in &own {
+                    let _ = writeln!(
+                        text,
+                        "## document in {project}\ntitle: The page stops\neffect: it stops at {harm}\nmitigation: ask twice\nchanges: docs/a.md"
+                    );
+                }
+            }
+            positions(request, &text)
+        }
+
+        /// What the driver says to the question `name`.
+        fn driver(&self, name: &str, request: &str) -> String {
+            if name.starts_with("harms-") {
+                let mut text = String::new();
+                let names = request.lines().filter_map(|it| it.strip_prefix("## "));
+                let mut names: Vec<&str> = names
+                    .filter_map(|it| Some(it.split_once(" in ")?.0))
+                    .collect();
+                names.dedup();
+                for (number, name) in (1..).zip(names) {
+                    let at = (self.script.at)(name);
+                    let _ = writeln!(text, "## {number}\nharm: {name}\npath: {at}");
+                }
+                return positions(request, &text);
+            }
+            let Some((check, what)) = name.strip_prefix('x').and_then(|it| it.split_once('-'))
+            else {
+                return self.weighs(request);
+            };
+            let check = format!("x{check}");
+            if what.starts_with("choice") {
+                let id = format!("resolution-{check}-R1-B001");
+                return positions(request, &format!("## {id}. as 2\n"));
+            }
+            if what.starts_with("words") {
+                let (tree, app) = (self.tree(), self.names().app);
+                let own = format!(
+                    "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\ncase: a stop\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n"
+                );
+                return positions(request, &own);
+            }
+            assert!(what.starts_with("positions"), "{name}: {request}");
+            self.wanted(request, &check, "driver")
+        }
+
+        /// Answer what the job asked. Whether it asked anything.
+        fn answer(&self) -> bool {
+            let run = &self.epic.world.run;
+            let own = dir(run, 1);
+            let stand = standing(run, &own, WORK).expect("read").expect("a stand");
+            assert_eq!(stand.held, None);
+            for one in &stand.questions {
+                let file = epic_snapshot::folder(run).join(&one.file);
+                let request = fs::read_to_string(&file).expect("request");
+                let answer = self.driver(&one.name, &request);
+                take(run, 1, &format!("{WORK}/{}", one.name), &answer).expect("answered");
+            }
+            !stand.questions.is_empty()
+        }
+
+        /// The steps that the resolution filed: each with its operation.
+        fn steps(&self) -> Vec<(u16, Step)> {
+            let table = self.epic.world.run.table().expect("table");
+            let of = |step: Step| {
+                let name = repaired_by(&step).first()?.name();
+                let number = name.strip_prefix('X')?.split('-').next()?;
+                Some((number.parse().ok()?, step))
+            };
+            let mut all: Vec<(u16, Step)> = table.steps.into_iter().filter_map(of).collect();
+            all.sort_by_key(|(number, _)| *number);
+            all
+        }
+
+        fn set(&self, name: &str, state: StepState, prs: &[String]) {
+            let run = &self.epic.world.run;
+            let mut table = run.table().expect("table");
+            let step = table.get_mut(name).expect("step");
+            step.state = state;
+            step.mr = prs.to_vec();
+            step.head = prs.iter().map(|_| "5ea1ed0".to_owned()).collect();
+            run.save_table(&table).expect("table");
+        }
+
+        /// The PR of `step`, which makes operation `number`.
+        fn own_pr(&self, number: u16, step: &Step) -> String {
+            self.pr(&repaired_by(step)[0].project, 100 + u32::from(number))
+        }
+
+        /// Let the children go on. Whether one did.
+        fn land(&self) -> bool {
+            let mut went = false;
+            for (number, step) in self.steps() {
+                if step.state != StepState::Todo {
+                    continue;
+                }
+                let pr = self.own_pr(number, &step);
+                match (self.script.lands)(number) {
+                    Lands::Merged => self.set(&step.name, StepState::Done, &[pr]),
+                    Lands::Dropped => self.set(&step.name, StepState::Dropped, &[]),
+                    Lands::Unapproved => {
+                        self.epic.world.forge.add_change(&pr, "fix", "5ea1ed0");
+                        self.set(&step.name, StepState::Agreed, std::slice::from_ref(&pr));
+                        let row = WaitingRow {
+                            kind: WaitingKind::Approval,
+                            reference: pr,
+                            holds: vec![step.name],
+                            since: "2026-01-01T00:00:00Z".to_owned(),
+                            why: "a review".to_owned(),
+                        };
+                        let run = &self.epic.world.run;
+                        let mut rows = run.waiting().expect("rows");
+                        rows.push(row);
+                        run.save_waiting(&rows).expect("rows");
+                    }
+                }
+                went = true;
+            }
+            went
+        }
+
+        /// Go on until nothing changes any more.
+        fn play(&self) {
+            for _ in 0..80 {
+                let lines = self.job().expect("grand-resolve").lines;
+                assert!(!lines.iter().any(|it| it.starts_with("held")), "{lines:?}");
+                let (answered, landed) = (self.answer(), self.land());
+                if !answered && !landed {
+                    return;
+                }
+                assert!(self.has_work(), "after {lines:?}");
+            }
+            panic!("it never ends: {:?}", self.state());
+        }
+
+        fn has_work(&self) -> bool {
+            has_work(&self.epic.world.run).expect("read")
+        }
+
+        /// The operations of the series `name`, each with whether it did what it had to.
+        fn went(&self, name: &str) -> Vec<(Choice, &'static str)> {
+            let all = self.series(name).operations;
+            let word = |it: &Option<Outcome>| match it {
+                None => "open",
+                Some(Outcome::Unlanded(_)) => "unlanded",
+                Some(Outcome::Done) => "done",
+                Some(Outcome::Failed(_)) => "failed",
+                Some(Outcome::Harmful(_)) => "harmful",
+                Some(Outcome::Documented(_)) => "told",
+            };
+            all.iter()
+                .map(|it| (it.choice, word(&it.outcome)))
+                .collect()
+        }
+
+        /// Where people are told of what the series `name` leaves.
+        fn told(&self, name: &str) -> Vec<Write> {
+            match self.series(name).operations.pop().and_then(|it| it.outcome) {
+                Some(Outcome::Documented(all)) => all,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// How often each kind of call was launched.
+        fn calls(&self) -> BTreeMap<String, usize> {
+            let mut all = BTreeMap::new();
+            for name in self.launched.lock().expect("launched").iter() {
+                *all.entry(name.clone()).or_default() += 1;
+            }
+            all
+        }
+
+        /// The issues that were made, with their texts.
+        fn issues(&self) -> Vec<(String, String)> {
+            let issues = self.epic.world.forge.state().issues.clone();
+            let made = issues.into_iter().filter(|(name, _)| {
+                let number = name.rsplit_once('#').map(|(_, it)| it.len());
+                number.is_some_and(|it| it > 2)
+            });
+            made.map(|(name, it)| (name, format!("{}\n{}", it.title, it.body)))
+                .collect()
+        }
+    }
+
+    /// Freeze cycle 1 of an epic of two projects in `folder`, with its map.
+    fn freeze(folder: &Path, n: &Names) -> Snapshot {
+        let (snapshot, _) = frozen(folder);
+        let own = |text: &str| {
+            text.replace("a/app#1", "THE-EPIC")
+                .replace("a/app", n.app)
+                .replace("a~app", &n.app.replace('/', "~"))
+                .replace("THE-EPIC", n.epic)
+        };
+        let cycle = folder.join("cycle-1");
+        let mut snapshot: Snapshot = {
+            let text = own(&serde_json::to_string(&snapshot).expect("text"));
+            serde_json::from_str(&text).expect("a snapshot")
+        };
+        let other = folder.join("other");
+        let mut lib = frozen(&other).0.revisions.remove(0);
+        n.lib.clone_into(&mut lib.project);
+        let trees = cycle.join("trees");
+        let app = trees.join(snapshot.revisions[0].tree());
+        if !app.exists() {
+            fs::rename(trees.join("a~app@main"), &app).expect("the tree");
+        }
+        let its = other.join("cycle-1/trees/a~app@main");
+        fs::rename(its, trees.join(lib.tree())).expect("the other tree");
+        snapshot.revisions.push(lib);
+        let text = write(&snapshot).expect("text");
+        let id = Digest::of(&text);
+        fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
+        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
+        let judged = own(&judged(&snapshot, &id, Status::Satisfied));
+        let map = judged_map(&judged, &snapshot, &id, &trees).expect("a map");
+        fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
+        let again: Snapshot = {
+            let text = fs::read_to_string(cycle.join("snapshot.json")).expect("text");
+            read("snapshot.json", &text).expect("a snapshot")
+        };
+        assert_eq!(again.id(), snapshot.id());
+        snapshot
+    }
+
+    const LOST: &str = "a page is lost";
+
+    /// Acceptance 1 of #9568, with the inventory frozen once.
+    #[test]
+    fn each_remedy_ends_a_harm() {
+        for (at, choice) in Choice::REMEDIES.into_iter().enumerate() {
+            for kind in KINDS {
+                let mut script = Script::new();
+                let word = choice.word();
+                script.wants = Box::new(move |_, _| word);
+                let play = Play::new(kind, script);
+                assert!(position(&play.epic.world.run).expect("read").is_some());
+                let n = play.names();
+                if choice == Choice::Revert {
+                    landed(&play, &[(play.pr(n.app, 11), "s1")]);
+                }
+                let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+                play.play();
+                assert_eq!(play.went("h1"), [(choice, "done")]);
+                assert_eq!(play.series("h1").spent.len(), at + 1);
+                assert!(play.state().is_over());
+                assert_eq!(play.steps().len(), 1);
+                let account = play.state().account();
+                assert!(account.left.is_empty() && account.open.is_empty());
+            }
+        }
+    }
+
+    /// The PRs that the epic landed: each with its step.
+    fn landed(play: &Play, all: &[(String, &str)]) {
+        let own = all.iter().map(|(pr, step)| Landing {
+            pr: pr.clone(),
+            step: (*step).to_owned(),
+            branch: "main".to_owned(),
+            how: How::Unseen,
+            reviewed: None,
+            head: None,
+            before: None,
+            last: None,
+            sure: Sure::Unknown("a test".to_owned()),
+            within: None,
+            identity: None,
+            undo: None,
+            paths: Paths::of(&[], false),
+            text: None,
+            left: Vec::new(),
+        });
+        let landed = Landed {
+            landings: own.collect(),
+            ..Landed::default()
+        };
+        fs::write(play.epic.world.run.path("landed"), landed.render()).expect("landed");
+    }
+
+    /// Acceptance 3: a failed repair that changed something is on record, and the next
+    /// choice follows it, never the same.
+    #[test]
+    fn a_failed_repair_is_followed_by_the_next_choice() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.says = Box::new(|number| if number == 1 { FAILS } else { GOOD });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            play.play();
+            let went = [(Choice::Repair, "failed"), (Choice::Smaller, "done")];
+            assert_eq!(play.went("h1"), went);
+            let first = play.own_pr(1, &play.steps()[0].1);
+            assert_eq!(play.series("h1").operations[0].prs, [first]);
+            // The next question tells what was done, and shows the code with it.
+            let read = play.read.lock().expect("read").clone();
+            let of = |own: &str| read.iter().find(|(name, _)| name.contains(own));
+            assert!(of("h1-1-").expect("the first").1.ends_with("cycle-1/trees"));
+            assert_eq!(
+                of("h1-2-").expect("the second").1,
+                of("x1").expect("a check").1
+            );
+            let text = play.series("h1").history();
+            assert!(text.contains("repair"), "{text}");
+            assert!(!play.has_work());
+            let before = play.calls();
+            assert!(
+                play.job()
+                    .expect("again")
+                    .lines
+                    .contains(&"done".to_owned())
+            );
+            assert_eq!(play.calls(), before);
+        }
+    }
+
+    /// Acceptance 4: the revert takes along what was built on the change.
+    #[test]
+    fn a_revert_names_its_dependents_in_each_project() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "revert");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let run = &play.epic.world.run;
+            let mut table = run.table().expect("table");
+            for step in &mut table.steps {
+                step.state = StepState::Done;
+            }
+            table.steps[1].blocked_by = vec!["s1".to_owned()];
+            run.save_table(&table).expect("table");
+            let (own, below) = (play.pr(n.app, 11), play.pr(n.lib, 12));
+            landed(&play, &[(own.clone(), "s1"), (below.clone(), "s2")]);
+            let play = play.harm("late-1-R1-B001", &[n.app, n.lib], LOST);
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Revert, "done")]);
+            assert_eq!(play.steps().len(), 2);
+            for (name, body) in play.issues() {
+                let (is, other) = if name.starts_with(n.app) {
+                    (&own, &below)
+                } else {
+                    (&below, &own)
+                };
+                assert!(body.contains(&format!("Take back: {is}")), "{name}: {body}");
+                assert!(!body.contains(other.as_str()), "{name}: {body}");
+            }
+        }
+    }
+
+    /// Acceptance 5 and 13: what needs an approval is taken back at once, and an
+    /// approval that comes later lands nothing.
+    #[test]
+    fn an_unapproved_remedy_is_taken_back() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.lands = Box::new(|number| {
+                if number == 1 {
+                    Lands::Unapproved
+                } else {
+                    Lands::Merged
+                }
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            // The forge closes the PR, and its answer is lost.
+            let lost = "close_change".to_owned();
+            play.epic.world.forge.state().lost_answers.insert(lost);
+            play.play();
+            let went = [(Choice::Repair, "unlanded"), (Choice::Smaller, "done")];
+            assert_eq!(play.went("h1"), went);
+            let (_, step) = play.steps().remove(0);
+            assert_eq!(step.state, StepState::Dropped);
+            assert_eq!(play.epic.world.run.waiting(), Ok(Vec::new()));
+            let pr = play.own_pr(1, &step);
+            let state = play.epic.world.forge.state().changes[&pr].state;
+            assert_eq!(state, ChangeState::Closed);
+        }
+    }
+
+    /// A child that ended without a PR changes nothing, and needs no check.
+    #[test]
+    fn a_remedy_that_lands_nothing_is_passed_over() {
+        let mut script = Script::new();
+        script.lands = Box::new(|number| {
+            if number < 3 {
+                Lands::Dropped
+            } else {
+                Lands::Merged
+            }
+        });
+        let play = Play::new(ForgeKind::GitLab, script).harm("late-1-R1-B001", &["g/app"], LOST);
+        play.play();
+        let went = [
+            (Choice::Repair, "unlanded"),
+            (Choice::Smaller, "unlanded"),
+            (Choice::Off, "done"),
+        ];
+        assert_eq!(play.went("h1"), went);
+    }
+
+    /// A remedy that merged before it could be taken back counts.
+    #[test]
+    fn a_remedy_that_merged_meanwhile_is_checked() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.lands = Box::new(|_| Lands::Unapproved);
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            while !play.land() {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            let (_, step) = play.steps().remove(0);
+            let pr = play.own_pr(1, &step);
+            let forge = &play.epic.world.forge;
+            forge.state().changes.get_mut(&pr).expect("a PR").state = ChangeState::Merged;
+            play.job().expect("grand-resolve");
+            assert_eq!(play.went("h1"), [(Choice::Repair, "open")]);
+            assert_eq!(play.steps()[0].1.state, StepState::Agreed);
+            play.epic.world.run.save_waiting(&[]).expect("rows");
+            assert!(!play.has_work(), "its landing goes on");
+            play.set(&step.name, StepState::Done, &[pr]);
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        }
+    }
+
+    /// Acceptance 6: nothing is worth it, so people are told, and the final report
+    /// can say where.
+    #[test]
+    fn a_harm_that_is_left_is_told() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Document, "told")]);
+            let account = play.state().account();
+            let [left] = &account.left[..] else {
+                panic!("{account:?}");
+            };
+            assert_eq!(
+                (left.name.as_str(), &*left.project),
+                ("late-1-R1-B001", n.app)
+            );
+            assert!(!left.unmet.is_empty(), "{left:?}");
+            assert_eq!(left.told.len(), 2, "{left:?}");
+            let told = play.told("h1");
+            let means: Vec<Means> = told.iter().map(|it| it.means).collect();
+            assert_eq!(means, [Means::Issue, Means::Docs]);
+            let issue = told[0].there.clone().expect("an issue");
+            let all = play.issues();
+            let (_, body) = all
+                .iter()
+                .find(|(it, _)| *it == issue)
+                .expect("it is there");
+            assert!(
+                body.contains("ask twice") && body.contains("exit:1"),
+                "{body}"
+            );
+            let docs = play.own_pr(1, &play.steps()[0].1);
+            assert_eq!(told[1].there, Ok(docs));
+            // One for the harm and one for the child that writes the note.
+            assert_eq!(all.len(), 2);
+            let of_epic = play.epic.world.run.table().expect("table");
+            assert!(
+                of_epic
+                    .steps
+                    .iter()
+                    .all(|it| it.issue.as_ref() != Some(&issue))
+            );
+        }
+    }
+
+    /// The text of a private harm stays on this machine, whatever is done about it.
+    #[test]
+    fn a_private_harm_reaches_no_public_place() {
+        for kind in KINDS {
+            for leaves in [false, true] {
+                let mut script = Script::new();
+                script.wants = Box::new(move |_, _| if leaves { "" } else { "repair" });
+                let play = Play::new(kind, script);
+                let n = play.names();
+                let mut play = play.harm("late-1-R1-B001", &[n.app], "the token is shown");
+                play.harms[0].private = true;
+                play.play();
+                for (name, body) in play.issues() {
+                    assert!(!body.contains("token is shown"), "{name}: {body}");
+                    assert!(!body.contains("the page of"), "{name}: {body}");
+                    assert!(!body.contains("ask twice"), "{name}: {body}");
+                }
+                if leaves {
+                    assert_eq!(play.issues(), []);
+                    let left = &play.state().account().left[0];
+                    assert!(left.private && left.what.is_none(), "{left:?}");
+                    let write = play.told("h1").remove(0);
+                    assert_eq!(write.means, Means::Private);
+                    let told = write.there.expect("a file");
+                    assert!(
+                        told.contains("left-x1-") && !told.contains("/Users"),
+                        "{told}"
+                    );
+                }
+            }
+        }
+    }
+
+    const HARMFUL: [&str; 4] = [
+        "The lock stays",
+        "The list ends early",
+        "The name is cut",
+        "The clock goes back",
+    ];
+
+    /// Acceptance 8: every remedy does harm, and each undo holds.
+    #[test]
+    fn four_harmful_remedies_end_after_eight_checks() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.says = Box::new(|number| Said {
+                holds: number % 2 == 0,
+                new: if number % 2 == 0 {
+                    ""
+                } else {
+                    HARMFUL[usize::from(number / 2)]
+                },
+                meets: true,
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            landed(&play, &[(play.pr(n.app, 11), "s1")]);
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            play.play();
+            let mut went = Vec::new();
+            for choice in Choice::REMEDIES {
+                went.extend([(choice, "harmful"), (Choice::Undo, "done")]);
+            }
+            went.push((Choice::Document, "told"));
+            assert_eq!(play.went("h1"), went);
+            let calls = play.calls();
+            let checks = calls.keys().filter(|it| it.starts_with("Check "));
+            assert_eq!(checks.count(), 16, "two reviewers, eight times");
+            assert_eq!(play.state().account().left.len(), 1);
+            assert_eq!(play.steps().len(), 9);
+            assert_eq!(play.issues().len(), 10);
+        }
+    }
+
+    /// Acceptance 9: the undo does harm as well, or nobody approves it. The series
+    /// ends, and all that is left is told.
+    #[test]
+    fn a_recovery_that_harms_or_is_barred_ends_the_series() {
+        for kind in KINDS {
+            for barred in [false, true] {
+                let mut script = Script::new();
+                script.lands = Box::new(move |number| {
+                    if barred && number == 2 {
+                        Lands::Unapproved
+                    } else {
+                        Lands::Merged
+                    }
+                });
+                script.says = Box::new(|number| Said {
+                    new: HARMFUL[usize::from(number - 1)],
+                    ..GOOD
+                });
+                let play = Play::new(kind, script);
+                let n = play.names();
+                let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+                play.play();
+                let second = if barred { "unlanded" } else { "harmful" };
+                assert_eq!(
+                    play.went("h1"),
+                    [
+                        (Choice::Repair, "harmful"),
+                        (Choice::Undo, second),
+                        (Choice::Document, "told")
+                    ]
+                );
+                assert_ne!(play.state().account().left.len(), 0);
+                assert_eq!(play.steps().len(), 3);
+            }
+        }
+    }
+
+    /// Acceptance 10: an empty inventory stays that, and a later discovery has one
+    /// revert at most.
+    #[test]
+    fn a_later_discovery_has_one_revert_at_most() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "revert");
+            script.says = Box::new(|_| FAILS);
+            let play = Play::new(kind, script);
+            assert!(play.has_work());
+            play.play();
+            assert!(play.state().is_over() && !play.has_work());
+            play.play();
+            assert_eq!(play.state().series, Some(Vec::new()));
+            assert_eq!(play.calls(), BTreeMap::new());
+
+            let n = play.names();
+            let run = &play.epic.world.run;
+            let mut now = progress::of_run(run).expect("read").expect("one");
+            // It is found in the closing, which no move leads out of.
+            now.position.phase = Phase::Closing;
+            run.write("progress", &now.render()).expect("moved");
+            landed(&play, &[(play.pr(n.app, 31), "s1")]);
+            play.found("closing-late-1-R1-B001", &[n.app], LOST);
+            assert!(play.has_work());
+            play.play();
+            let went = [(Choice::Revert, "failed"), (Choice::Document, "told")];
+            assert_eq!(play.went("l1"), went);
+            assert_eq!(play.state().account().left.len(), 1);
+        }
+    }
+
+    /// Acceptance 11: two harms that can't meet go on together, and one that shares
+    /// an interface waits. What becomes of the one doesn't stop the other.
+    #[test]
+    fn harms_that_cannot_meet_go_on_together() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            let app = kind == ForgeKind::GitHub;
+            script.at = if app {
+                |defect| match defect {
+                    "late-2-R1-B001" => "a~lib@main/src/a.rs",
+                    _ => "a~app@main/src/a.rs",
+                }
+            } else {
+                |defect| match defect {
+                    "late-2-R1-B001" => "g~lib@main/src/a.rs",
+                    _ => "g~app@main/src/a.rs",
+                }
+            };
+            script.says = Box::new(|number| if number == 1 { FAILS } else { GOOD });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play
+                .harm("late-1-R1-B001", &[n.app], LOST)
+                .harm("late-2-R1-B001", &[n.lib], LOST)
+                .harm("late-3-R1-B001", &[n.app], LOST);
+            while play.steps().len() < 2 {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            let begun = |name: &str| play.series(name).operations.len();
+            assert_eq!([begun("h1"), begun("h2"), begun("h3")], [1, 1, 0]);
+            assert!(play.state().series.is_some_and(|it| it.len() == 3));
+            play.play();
+            assert_eq!(play.went("h1").len(), 2);
+            assert_eq!(play.went("h2"), [(Choice::Repair, "done")]);
+            assert_eq!(play.went("h3"), [(Choice::Repair, "done")]);
+        }
+    }
+
+    /// Acceptance 7: whatever the job did, a stop comes before its ledger is kept,
+    /// and each write of the forge loses its reply. Nothing is done twice.
+    #[test]
+    fn a_stop_at_any_point_doubles_nothing() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.says = Box::new(|number| Said {
+                new: if number == 1 { HARMFUL[0] } else { "" },
+                ..if number < 3 { GOOD } else { FAILS }
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            landed(&play, &[(play.pr(n.app, 11), "s1")]);
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            let run = &play.epic.world.run;
+            let own = epic_snapshot::folder(run).join("resolution/ledger.json");
+            let mut cuts = 0;
+            for _ in 0..80 {
+                let before = fs::read(&own).ok();
+                play.job().expect("grand-resolve");
+                let after = fs::read(&own).ok();
+                if before != after {
+                    // As if it had stopped before it could keep it.
+                    match &before {
+                        Some(text) => fs::write(&own, text).expect("ledger"),
+                        None => fs::remove_file(&own).expect("ledger"),
+                    }
+                    play.job().expect("again");
+                    assert_eq!(fs::read(&own).ok(), after);
+                    cuts += 1;
+                }
+                let (answered, landed) = (play.answer(), play.land());
+                if !answered && !landed {
+                    break;
+                }
+            }
+            assert!(cuts > 8, "{cuts}");
+            assert!(play.state().is_over());
+            let twice = play.calls().into_iter().find(|(_, count)| *count > 1);
+            assert_eq!(twice, None);
+            // Each operation has one child, and what is left has its issue.
+            let steps = play.steps().len();
+            assert_eq!(steps, play.series("h1").operations.len());
+            assert_eq!(play.issues().len(), steps + 1);
+        }
+    }
+
+    /// Acceptance 7: nobody knows whether the forge made an issue. It is not made again
+    /// before the forge's list would have it.
+    #[test]
+    fn an_issue_without_a_reply_is_waited_for() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            for _ in 0..2 {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            let run = &play.epic.world.run;
+            let forge = &play.epic.world.forge;
+            // The child that writes the note, and then the issue of the harm.
+            for count in 0..2 {
+                let create = "create_issue".to_owned();
+                if count == 1 {
+                    forge.state().pass_first.insert(create.clone(), 1);
+                }
+                forge.state().fail_times.insert(create, 1);
+                for _ in 0..2 {
+                    play.job().expect("grand-resolve");
+                    assert_eq!(play.issues().len(), count);
+                }
+                let mut late = 0;
+                for own in [
+                    epic_snapshot::folder(run).join("repairs/X1"),
+                    epic_snapshot::folder(run).join("resolution"),
+                ] {
+                    for entry in fs::read_dir(own).expect("folder") {
+                        let path = entry.expect("entry").path();
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        if name.starts_with("pending-") {
+                            let file = fs::File::options().write(true).open(&path);
+                            let then = SystemTime::now() - Duration::from_mins(11);
+                            file.expect("file").set_modified(then).expect("older");
+                            late += 1;
+                        }
+                    }
+                }
+                assert_eq!(late, 1);
+            }
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Document, "told")]);
+            assert_eq!(play.issues().len(), 2);
+            assert!(play.state().is_over());
+        }
+    }
+}

@@ -46,6 +46,7 @@ mod found_v2;
 mod gating;
 mod grand_driver;
 pub mod grand_findings;
+mod grand_resolution;
 mod grants;
 mod handback_v2;
 mod handles;

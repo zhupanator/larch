@@ -58,6 +58,12 @@ impl Lines {
         })
     }
 
+    /// The file.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     fn meets(&self, other: &Self) -> bool {
         let apart = match (self.from_to, other.from_to) {
             (Some((from, to)), Some((its_from, its_to))) => to < its_from || its_to < from,

@@ -8,6 +8,8 @@
 //! for the same harm never brings a spent choice back. Every series ends: each
 //! of its four remedies runs once at most, each with one recovery at most.
 
+pub mod carrying;
+
 use super::{epic_snapshot::map::Interface, grand_review::operation};
 use crate::review_engine::{
     record::Record,
@@ -941,6 +943,14 @@ impl Resolution {
         Ok(state)
     }
 
+    /// The operations whose result was checked, in the order of their checks.
+    pub fn checked(&self) -> impl Iterator<Item = u16> + '_ {
+        self.events.iter().filter_map(|event| match event {
+            Event::Checked { number, .. } => Some(*number),
+            _ => None,
+        })
+    }
+
     /// Add `events`, all or none.
     ///
     /// # Errors
@@ -973,6 +983,28 @@ impl State {
     pub fn is_over(&self) -> bool {
         let all = self.series.as_ref();
         all.is_some_and(|it| it.iter().all(Series::is_over))
+    }
+
+    /// Each defect that it was ever about, by its first name: every harm, and all that
+    /// an operation did.
+    #[must_use]
+    pub fn known(&self) -> BTreeSet<ItemId> {
+        let mut all: Vec<Series> = self.series.clone().unwrap_or_default();
+        let all = all.iter_mut().flat_map(Series::defects);
+        all.map(|it| it.key().0.clone()).collect()
+    }
+
+    /// Whether the defect of this first name is open, or people were told of it.
+    #[must_use]
+    pub fn is_open(&self, defect: &ItemId) -> bool {
+        let all = self.series.iter().flatten();
+        let mut open = all.flat_map(|it| {
+            let running = it.operations.iter();
+            let running = running.filter(|it| it.choice == Choice::Document || it.is_open());
+            let targets = running.flat_map(|it| &it.targets);
+            it.left.iter().chain(&it.did).chain(targets)
+        });
+        open.any(|it| it.key().0 == defect)
     }
 
     /// All that may begin or go on now, at the same time.

@@ -14,7 +14,7 @@ use super::{
     binding::{Pace, with_forge},
     bindings,
     clone::Git,
-    epic_check,
+    epic_check, epic_resolution,
     epic_snapshot::{self, TREES},
     grand_findings, one_owner,
     programs::handed_on,
@@ -86,13 +86,13 @@ const JSON: &str = ".json";
 /// The first word of the work that files the repairs of a round or check.
 const FILING: &str = "file-";
 /// The question which findings one child repairs.
-const REPAIRS: &str = "repairs";
+pub(super) const REPAIRS: &str = "repairs";
 /// The launches that count as failed, whose end nobody knows.
 const LOST: &str = "lost.json";
 const HANDBACK: &str = "handback-";
 /// How long the job asks again whether the forge made an issue, and how often.
-const PENDING_SECONDS: i64 = 15 * 60;
-const EVERY_SECONDS: u64 = 60;
+pub(super) const PENDING_SECONDS: i64 = 15 * 60;
+pub(super) const EVERY_SECONDS: u64 = 60;
 /// How often one that files repairs beside a round looks for the driver's answer.
 const LOOK_SECONDS: u64 = 5;
 
@@ -112,7 +112,7 @@ pub(super) fn dirs(run: &Run) -> Vec<(String, PathBuf)> {
 }
 
 /// Where the epic is while its review needs a driver, `None` at other times. In the
-/// closing it does while late work is checked.
+/// closing it does while late work is checked, and what that found is settled.
 ///
 /// # Errors
 /// As [`progress::of_run`].
@@ -121,7 +121,13 @@ pub(super) fn position(run: &Run) -> Result<Option<Position>, String> {
     let at = progress::of_run(run)?.map(|progress| progress.position);
     Ok(match at {
         Some(at) if at.phase == Children => None,
-        Some(at) if at.phase == Closing && !epic_check::is_checking(run, at.cycle)? => None,
+        Some(at)
+            if at.phase == Closing
+                && !epic_check::is_checking(run, at.cycle)?
+                && !epic_resolution::is_open(run, at.cycle)? =>
+        {
+            None
+        }
         at => at,
     })
 }
@@ -678,7 +684,7 @@ pub(super) fn waiting(run: &Run, stand: &Stand) -> Result<Standing, String> {
     }
 }
 
-fn why(held: &Held) -> String {
+pub(super) fn why(held: &Held) -> String {
     match held {
         Held::Incomplete(gaps) => {
             let mut text = format!("{} obligation(s) were examined by nobody", gaps.len());

@@ -1,0 +1,1338 @@
+//! `grand-resolve` (#9568): carries the resolution of an epic out, from the first
+//! inventory of what is left after the last cycle to the disposition of each harm.
+//!
+//! The ledger alone says what is due. Everything here can be done again after a
+//! stop: a question goes on from its calls, a child or an issue is looked for
+//! before it is made, and a choice is on record before anything follows from it.
+//! Remedies are ordinary repair children, so nothing here lands a change.
+
+use super::{
+    GrandReviewArgs, Outcome, Run, Verb,
+    binding::{Pace, with_forge},
+    epic_check::{self, Frozen, course},
+    epic_driver::{
+        self, EVERY_SECONDS, PENDING_SECONDS, REPAIRS, answer_file, answered, answered_again,
+        asked, begins, count_lost, keep, lost, shown, standing, stops, unread, waiting, with_calls,
+    },
+    epic_snapshot::{self, TREES},
+    finding::marked_issue,
+    landed, progress, relocating,
+    repair_children::{Reviewed, file_groups, still_late},
+    steps::{settle_two, step_op},
+    write_atomic,
+};
+use crate::review_engine_commands::{
+    driving::{Work, drive, save, written},
+    grand::{
+        Calls, GENERIC, Held, MAP, PEER, Question as ToDriver, Stand, material, take_judgment,
+    },
+    keeping::{Keeper, REVIEWS},
+    records::{LEDGER, OWING, RESOLUTION, Records},
+    sorting::{Begin, at_once},
+    verifying::{Check, Merged, Several},
+};
+use crate::run_and_debug_commands::review::held_in_turn;
+use larch_core::{
+    implement_epic::{
+        already_done,
+        epic_snapshot::{Criterion, Pinned, Snapshot, TreePath, map::Map, renamed, tree_name},
+        forge::{ChangeState, Failure, FailureKind, RunForge},
+        found::{FoundKind, labels_for},
+        going_on::{Action, Harm as Left, LateChecked},
+        grand_driver::{Asked, Standing},
+        grand_review::{Finding, named, operation},
+        ops::Op,
+        phases::{Phase, Position},
+        repair_children::repaired_by,
+        resolution::{
+            Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series, State, Write,
+            built_on,
+            carrying::{Owing, found_late, repaired},
+            touches,
+        },
+        settings::Settings,
+        table::{Step, StepState, WaitingRow},
+    },
+    read_optional_text,
+    review_engine::{
+        asking::files,
+        call::{CallId, Duty},
+        conversation::{ATTEMPTS, Launched},
+        panel::Panel,
+        remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
+        subject::{Digest, Party, Place, Revision, Unit},
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
+
+/// The name of the work among those of the driver.
+pub(super) const WORK: &str = RESOLUTION;
+/// The folder of the code that a check reads, in its own.
+const FROZEN: &str = "frozen";
+const INPUTS: &str = "inputs.json";
+/// How many of the checks of late work the ledger has.
+const LATE: &str = "late";
+const DRIVER: &str = "driver";
+const UNCERTAIN: &str = "nobody knows yet whether the forge made an issue";
+
+/// Gives the folder in which a call works.
+type Trees<'a> = dyn Fn(&CallId) -> Result<PathBuf, String> + Sync + 'a;
+type Act<'a> = dyn Fn(&Calls<'_>) -> Result<Vec<Said>, String> + 'a;
+type WithCalls<'a> = dyn Fn(&Trees<'_>, (&Begin<'_>, &[Launched]), &Act<'_>) -> Result<Vec<Said>, String>
+    + Sync
+    + 'a;
+
+type Freeze<'a> = dyn Fn(&Run, &Path, &[Revision]) -> Result<Frozen, String> + Sync + 'a;
+
+/// What the job takes from others, or a test in their place.
+pub(super) struct Does<'a> {
+    /// What the review's records call serious and open after the last cycle.
+    pub harms: &'a (dyn Fn(&Run) -> Result<Vec<Left>, String> + Sync),
+    /// Freeze the target branches in a check's folder, since the given revisions.
+    /// Asked again it gives the same.
+    pub freeze: &'a Freeze<'a>,
+    pub calls: &'a WithCalls<'a>,
+}
+
+/// The ledger of the run's epic, by the names that its projects have now. An empty
+/// one before the resolution began.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn ledger(run: &Run) -> Result<Resolution, String> {
+    let path = folder(run).join(LEDGER);
+    let none = || Ok(Resolution::new(&run.epic()));
+    written::<Resolution>(&path)?.map_or_else(none, |it| renamed(&it, &relocating::moves(run)?))
+}
+
+fn folder(run: &Run) -> PathBuf {
+    epic_snapshot::folder(run).join(WORK)
+}
+
+/// The steps that make operation `number`.
+fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
+    let place = operation(&run.epic(), number);
+    let own = |step: &Step| {
+        repaired_by(step)
+            .iter()
+            .any(|it| *it == repaired(&it.project, &place.subject, number))
+    };
+    Ok(run.table()?.steps.into_iter().filter(own).collect())
+}
+
+/// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the closing of #9574 is its first caller")
+)]
+fn wait_for_a_person(run: &Run, steps: &[Step]) -> Result<bool, String> {
+    let waiting = run.waiting()?;
+    let held = |step: &Step| waiting.iter().any(|row| row.holds.contains(&step.name));
+    Ok(steps.iter().any(held))
+}
+
+/// Whether `grand-resolve` has anything to do now, for who starts it. It has nothing
+/// while all that is left waits for children that land.
+///
+/// # Errors
+/// Records that can't be read.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the closing of #9574 is its first caller")
+)]
+pub(super) fn has_work(run: &Run) -> Result<bool, String> {
+    let state = ledger(run)?.state()?;
+    if state.series.is_none() || late(run)?.len() > taken_late(run)? {
+        return Ok(true);
+    }
+    for due in state.due() {
+        let Due::Carry { operation, .. } = due else {
+            return Ok(true);
+        };
+        let steps = steps_of(run, operation.number)?;
+        let is_new = match operation.choice {
+            // What people are told has no next choice, so it waits for them too.
+            Choice::Document => operation.outcome.is_none(),
+            _ => wait_for_a_person(run, &steps)?,
+        };
+        if is_new || steps.iter().all(|it| it.state.is_finished()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn late(run: &Run) -> Result<Vec<LateChecked>, String> {
+    let (folder, moves, epic) = (
+        epic_snapshot::folder(run),
+        relocating::moves(run)?,
+        run.epic(),
+    );
+    let records = Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &epic,
+    };
+    Ok(records.late()?.into_iter().map(|(it, _)| it).collect())
+}
+
+fn taken_late(run: &Run) -> Result<usize, String> {
+    let path = folder(run).join(LATE);
+    let Some(text) = read_optional_text(&path)? else {
+        return Ok(0);
+    };
+    let count = text.trim().parse();
+    count.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+// ---- the job -----------------------------------------------------------
+
+/// `grand-resolve`: the resolution, as far as it goes now.
+///
+/// # Errors
+/// Refuses an epic that isn't in its resolution, and a launch that it didn't name.
+/// What holds it is kept for the session.
+pub fn resolve(args: &GrandReviewArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let cycle = cycle(&run)?;
+    let panel = Panel::shipped()?;
+    let does = Does {
+        harms: &left,
+        freeze: &|run, dir, before| {
+            with_forge(&run.epic(), async |forge, _| {
+                epic_check::freeze(forge, run, dir, before).await
+            })
+        },
+        calls: &|trees, went, act| with_calls(&run, (cycle, &panel), trees, went, act),
+    };
+    resolve_at(&run, &args.lost, &does, (&Pace::real(), &Run::settings()?))
+}
+
+/// What the review's records call serious and open now that its last cycle is over.
+fn left(run: &Run) -> Result<Vec<Left>, String> {
+    let due = course(run)?.due.into_iter();
+    let mut all = due.filter_map(|it| match it {
+        Action::Resolve(harms) => Some(harms),
+        _ => None,
+    });
+    all.next()
+        .ok_or_else(|| "the review's last cycle is not over".to_owned())
+}
+
+/// Whether the resolution can have a question for the driver.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn is_open(run: &Run, cycle: u8) -> Result<bool, String> {
+    let stand = standing(run, &epic_driver::dir(run, cycle), WORK)?;
+    Ok(stand.is_some_and(|it| !it.done))
+}
+
+fn cycle(run: &Run) -> Result<u8, String> {
+    // Work can land in the closing too, and its check can find something.
+    let is_due = |at: &Position| matches!(at.phase, Phase::Resolution | Phase::Closing);
+    let at = progress::of_run(run)?.map(|it| it.position).filter(is_due);
+    Ok(at
+        .ok_or("the epic is neither in its resolution nor in its closing")?
+        .cycle)
+}
+
+pub(super) fn resolve_at(
+    run: &Run,
+    count: &[String],
+    does: &Does<'_>,
+    (pace, settings): (&Pace, &Settings),
+) -> Verb {
+    let cycle = cycle(run)?;
+    let (dir, own) = (epic_driver::dir(run, cycle), folder(run));
+    for one in [&dir, &own] {
+        fs::create_dir_all(one).map_err(|error| unread(one, &error))?;
+    }
+    // One job at a time, whichever session asks.
+    let _held = held_in_turn(&dir)?;
+    if !count.is_empty() {
+        return count_lost(run, &dir, WORK, count);
+    }
+    if !is_open(run, cycle)? {
+        // From here on the driver can be asked, in the closing too.
+        keep(run, &dir, WORK, Standing::asking(Vec::new()))?;
+    }
+    let before = answered(&dir)?;
+    let goes = || {
+        let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
+        let (snapshot, map) = read(run, cycle, &moves)?;
+        let job = Job {
+            run,
+            cycle,
+            epic: run.epic(),
+            root: folder.join(REVIEWS),
+            folder,
+            snapshot,
+            map,
+            moves,
+            panel: Panel::shipped()?,
+            does,
+            pace,
+            told: Mutex::new(BTreeMap::new()),
+        };
+        job.go(&begins(run, settings, pace, cycle), &lost(&dir)?)
+    };
+    let now = goes().unwrap_or_else(|why| Standing::held(&why, Vec::new()));
+    let now = answered_again(WORK, &before, now);
+    let lines = shown(&now);
+    let code = u8::from(now.held.is_some());
+    keep(run, &dir, WORK, now)?;
+    Ok(Outcome::with_code(lines, code))
+}
+
+/// What the last cycle froze, by the names of the projects after `moves`.
+fn read(run: &Run, cycle: u8, moves: &[(String, String)]) -> Result<(Snapshot, Map), String> {
+    let snapshot = epic_snapshot::of_cycle(run, cycle)?;
+    let (snapshot, _) = snapshot.ok_or_else(|| format!("cycle {cycle} has no snapshot"))?;
+    let map = written::<Map>(&epic_snapshot::cycle_dir(run, cycle).join(MAP))?;
+    let map = map.ok_or_else(|| format!("cycle {cycle} has no map"))?;
+    Ok((renamed(&snapshot, moves)?, renamed(&map, moves)?))
+}
+
+/// One work that goes on beside the others, and what came of it.
+enum Task<'a> {
+    Weigh(Asking<'a>),
+    Check(u16, Owing, Frozen),
+}
+
+pub(super) enum Said {
+    /// The events that follow, in their order.
+    Events(Vec<Event>),
+    Asked(Vec<Asked>),
+    Held(Held),
+}
+
+/// What a question shows of the epic. It is kept, so that the question stays the
+/// same while others land.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Inputs {
+    before: String,
+    landed: Vec<Landed>,
+    /// The operation whose check froze the code last: none since the last cycle.
+    code: Option<u16>,
+}
+
+/// One question to the three.
+struct Asking<'a> {
+    name: String,
+    series: &'a Series,
+    open: Vec<Open>,
+    also: Vec<Open>,
+    options: Vec<Choice>,
+    leaving: bool,
+    inputs: Inputs,
+    /// The code as it is now, with what earlier choices left in it.
+    trees: PathBuf,
+}
+
+/// The answer of one negotiator.
+struct Judged {
+    call: CallId,
+    weighed: Weighed,
+}
+
+impl AsRef<CallId> for Judged {
+    fn as_ref(&self) -> &CallId {
+        &self.call
+    }
+}
+
+/// What the forge's part of a turn came to.
+#[derive(Default)]
+struct Carried {
+    events: Vec<Event>,
+    /// The operations whose changes are there and wait for their check.
+    ready: Vec<(u16, Vec<String>)>,
+    lines: Vec<String>,
+    held: Option<String>,
+}
+
+struct Job<'a> {
+    run: &'a Run,
+    cycle: u8,
+    epic: String,
+    /// That of the epic's review.
+    folder: PathBuf,
+    root: PathBuf,
+    snapshot: Snapshot,
+    map: Map,
+    moves: Vec<(String, String)>,
+    panel: Panel,
+    does: &'a Does<'a>,
+    pace: &'a Pace,
+    /// The driver's open questions, by the work that asks.
+    told: Mutex<BTreeMap<String, Vec<Asked>>>,
+}
+
+impl Job<'_> {
+    fn go(&self, begin: &Begin<'_>, lost: &[Launched]) -> Result<Standing, String> {
+        let mut ledger = ledger(self.run)?;
+        let (since, mut lines) = (self.pace.now(), Vec::new());
+        if ledger.state()?.series.is_none() {
+            match self.inventory()? {
+                Ok(harms) => {
+                    let late = late(self.run)?.len();
+                    ledger = self.add(ledger, vec![Event::Froze { harms }])?;
+                    self.took(late)?;
+                }
+                Err(asked) => return Ok(Standing::asking(vec![asked])),
+            }
+        }
+        loop {
+            ledger = self.discoveries(ledger)?;
+            let state = ledger.state()?;
+            if state.is_over() {
+                return Ok(Standing::over().telling(lines));
+            }
+            let carried = self.carried(&state)?;
+            for line in carried.lines {
+                // How long a creation is waited for matters to nobody later.
+                if !line.starts_with("wait\t") && !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            if !carried.events.is_empty() {
+                ledger = self.add(ledger, carried.events)?;
+                continue;
+            }
+            let mut tasks = Vec::new();
+            for due in state.due() {
+                if let Due::Ask {
+                    series,
+                    open,
+                    also,
+                    options,
+                    leaving,
+                } = due
+                {
+                    tasks.push(Task::Weigh(self.asking(
+                        &ledger,
+                        series,
+                        (open, also),
+                        (options, leaving),
+                    )?));
+                }
+            }
+            // One after another: a check has to know what the last one found.
+            if let Some((number, prs)) = carried.ready.into_iter().next() {
+                let (owing, frozen) = self.owing((&ledger, &state), number, prs)?;
+                tasks.push(Task::Check(number, owing, frozen));
+            }
+            let said = if tasks.is_empty() {
+                Vec::new()
+            } else {
+                self.at_once(&tasks, &state, (begin, lost))?
+            };
+            let (mut events, mut asked, mut held) = (Vec::new(), Vec::new(), None);
+            for one in said {
+                match one {
+                    Said::Events(all) => events.push(all),
+                    Said::Asked(all) => asked.extend(all),
+                    Said::Held(why) => held = held.or(Some(why)),
+                }
+            }
+            if !events.is_empty() {
+                for one in events {
+                    ledger = self.add(ledger, one)?;
+                }
+                continue;
+            }
+            let uncertain = carried.held.as_deref() == Some(UNCERTAIN);
+            if uncertain
+                && (asked.is_empty() && held.is_none())
+                && self.pace.now() - since < PENDING_SECONDS
+            {
+                with_forge(&self.epic, async |_, _| {
+                    self.pace.sleep(EVERY_SECONDS).await;
+                    Ok(())
+                })?;
+                continue;
+            }
+            let mut now = match (held, carried.held) {
+                (Some(held), _) => waiting(self.run, &Stand::Held(held))?,
+                (None, Some(why)) if asked.is_empty() => Standing::held(&why, Vec::new()),
+                _ => Standing::asking(Vec::new()),
+            };
+            now.questions = asked;
+            return Ok(now.telling(lines));
+        }
+    }
+
+    /// Put `events` on record, before anything follows from them.
+    fn add(&self, ledger: Resolution, events: Vec<Event>) -> Result<Resolution, String> {
+        let ledger = ledger.with(events)?;
+        save(&folder(self.run), LEDGER, &ledger)?;
+        Ok(ledger)
+    }
+
+    fn took(&self, count: usize) -> Result<(), String> {
+        write_atomic(&folder(self.run).join(LATE), &format!("{count}\n"))
+    }
+
+    fn records(&self) -> Records<'_> {
+        Records {
+            folder: &self.folder,
+            root: &self.root,
+            moves: &self.moves,
+            epic: &self.epic,
+        }
+    }
+
+    // ---- questions to the driver ---------------------------------------
+
+    /// What the driver said to the question `name`, checked by `take`, or the
+    /// question. An answer with a fault is asked for again under another name, with
+    /// the fault.
+    fn driver<T>(
+        &self,
+        name: &str,
+        text: &str,
+        take: impl Fn(&str) -> Result<T, String>,
+    ) -> Result<Result<T, Asked>, String> {
+        let dir = epic_driver::dir(self.run, self.cycle);
+        let mut fault = None;
+        for version in 1.. {
+            let name = format!("{name}-{version}");
+            if let Some(answer) = read_optional_text(&dir.join(answer_file(WORK, &name)))? {
+                match take(&answer) {
+                    Ok(taken) => return Ok(Ok(taken)),
+                    Err(why) => fault = Some(why),
+                }
+                continue;
+            }
+            let file = dir.join(format!("request-{WORK}-{name}.md"));
+            let again = fault.map_or_else(String::new, |why| {
+                format!("\n# Your last answer\n\nIt was refused. Answer anew: {why}\n")
+            });
+            write_atomic(&file, &format!("{text}{again}"))?;
+            return asked(self.run, &name, &file).map(Err);
+        }
+        Err("the driver gave no answer".to_owned())
+    }
+
+    /// Tell the driver of `questions` of the work `of` while others still go on.
+    fn tell(&self, of: &str, questions: Vec<Asked>) -> Result<(), String> {
+        let all = {
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            told.insert(of.to_owned(), questions);
+            told.values().flatten().cloned().collect()
+        };
+        let dir = epic_driver::dir(self.run, self.cycle);
+        keep(self.run, &dir, WORK, Standing::asking(all))
+    }
+
+    // ---- the inventory --------------------------------------------------
+
+    /// The first inventory, once the driver has said what belongs together.
+    fn inventory(&self) -> Result<Result<Vec<Harm>, Asked>, String> {
+        let left = (self.does.harms)(self.run)?;
+        let open = self.open(&left)?;
+        if open.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let trees = epic_snapshot::cycle_dir(self.run, self.cycle).join(TREES);
+        let is_there = |path: &TreePath| fs::symlink_metadata(trees.join(path.as_str())).is_ok();
+        let inventory = Inventory {
+            open: &open,
+            is_there: &is_there,
+        };
+        let request = inventory.request()?;
+        let related = self.driver("harms", &request.text, |answer| {
+            let taken = inventory.take(&request, answer);
+            taken.map_err(|fault| fault.to_string())
+        })?;
+        let landed = self.landed()?;
+        Ok(related.map(|all| {
+            let harms = all.into_iter().map(|one| Harm {
+                open: (open.iter())
+                    .filter(|it| one.defects.contains(it.key().0))
+                    .cloned()
+                    .collect(),
+                touches: self.touched(one.paths.iter().map(TreePath::as_str), &landed),
+            });
+            harms.collect()
+        }))
+    }
+
+    /// What of `left` each project was told.
+    fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
+        let read = self.records().read()?;
+        let (mut all, projects) = (Vec::new(), self.projects());
+        for harm in left {
+            if harm.findings.is_empty() {
+                let of = |it: &&LateChecked| it.harms.iter().any(|one| one.defect == harm.defect);
+                let prs = read.late_checked.iter().rfind(of).map(|it| &it.prs[..]);
+                all.extend(found_late(harm, prs.unwrap_or_default(), &projects));
+                continue;
+            }
+            for reference in &harm.findings {
+                let finding = named(&read.findings, reference);
+                let finding = finding.ok_or_else(|| format!("{reference} is not on record"))?;
+                all.push(Open {
+                    project: reference.project.clone(),
+                    finding: Finding {
+                        severity: harm.severity,
+                        private: harm.private,
+                        ..finding.clone()
+                    },
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    /// Take in what the checks of late work found since.
+    fn discoveries(&self, mut ledger: Resolution) -> Result<Resolution, String> {
+        let all = late(self.run)?;
+        for (at, one) in all.iter().enumerate().skip(taken_late(self.run)?) {
+            for harm in &one.harms {
+                if ledger.state()?.is_open(&harm.defect) {
+                    continue;
+                }
+                let found = Event::Found {
+                    harm: Harm {
+                        open: found_late(harm, &one.prs, &self.projects()),
+                        // Nobody has said where it lies.
+                        touches: BTreeSet::new(),
+                    },
+                    change: match &one.prs[..] {
+                        [only] => Some(only.clone()),
+                        _ => None,
+                    },
+                };
+                ledger = self.add(ledger, vec![found])?;
+            }
+            self.took(at + 1)?;
+        }
+        Ok(ledger)
+    }
+
+    /// Every PR of the epic that landed, with those that were built on it and the
+    /// paths that it changed, below the names of their trees.
+    fn landed(&self) -> Result<Vec<(Landed, Vec<String>)>, String> {
+        let landed = landed::of_run(self.run)?.unwrap_or_default();
+        let mut names = Vec::new();
+        let mut paths = Vec::new();
+        for one in &landed.landings {
+            names.push((one.pr.clone(), one.project().to_owned(), one.step.clone()));
+            let read = self
+                .snapshot
+                .gathered
+                .changes
+                .iter()
+                .find(|it| it.pr == one.pr);
+            paths.push(read.map_or_else(
+                || {
+                    let tree = tree_name(one.project(), &one.branch);
+                    let own = one.paths.names.iter().flatten();
+                    own.map(|path| format!("{tree}/{path}")).collect()
+                },
+                |it| {
+                    let own = it.paths.iter();
+                    own.map(|it| it.path.as_str().to_owned()).collect()
+                },
+            ));
+        }
+        let table = self.run.table()?;
+        let blocked_by = table.steps.iter();
+        let blocked_by = blocked_by.map(|it| (it.name.clone(), it.blocked_by.clone()));
+        let all = built_on(&names, &blocked_by.collect());
+        Ok(all.into_iter().zip(paths).collect())
+    }
+
+    fn touched<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p str>,
+        landed: &[(Landed, Vec<String>)],
+    ) -> BTreeSet<String> {
+        let interfaces = self.map.interfaces.all();
+        touches(paths, interfaces, landed)
+    }
+
+    // ---- what is done about a harm --------------------------------------
+
+    fn asking<'s>(
+        &self,
+        ledger: &Resolution,
+        series: &'s Series,
+        (open, also): (Vec<Open>, Vec<Open>),
+        (options, leaving): (Vec<Choice>, bool),
+    ) -> Result<Asking<'s>, String> {
+        let keys = |all: &[Open]| -> Vec<(String, String, bool)> {
+            let each = all.iter().map(|it| {
+                let (name, project) = it.key();
+                (name.to_string(), project.to_owned(), it.finding.private)
+            });
+            each.collect()
+        };
+        // Another text only when something else is to be judged.
+        let of = (keys(&open), keys(&also), &options, leaving);
+        let of = serde_json::to_string(&of).map_err(|error| error.to_string())?;
+        let name = format!(
+            "{}-{}-{}",
+            series.name,
+            series.operations.len() + 1,
+            &Digest::of(&of).as_str()[..8]
+        );
+        let dir = self.dir(&place(&self.epic, &name));
+        let path = dir.join(INPUTS);
+        let inputs: Inputs = if let Some(text) = read_optional_text(&path)? {
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?
+        } else {
+            let inputs = Inputs {
+                before: series.history(),
+                landed: self.landed()?.into_iter().map(|(it, _)| it).collect(),
+                code: ledger.checked().last(),
+            };
+            fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            let text = serde_json::to_string_pretty(&inputs).map_err(|error| error.to_string())?;
+            write_atomic(&path, &text)?;
+            inputs
+        };
+        let trees = match inputs.code {
+            Some(number) => self.freeze(number, &[])?.trees,
+            None => epic_snapshot::cycle_dir(self.run, self.cycle).join(TREES),
+        };
+        Ok(Asking {
+            name,
+            series,
+            open,
+            also,
+            options,
+            leaving,
+            inputs,
+            trees,
+        })
+    }
+
+    /// The folder of the check or question at `place`.
+    fn dir(&self, place: &Place) -> PathBuf {
+        self.records().dir(place)
+    }
+
+    /// The epic's exit criteria: id and text.
+    fn criteria(&self) -> Vec<(String, String)> {
+        let own = self.snapshot.criteria.iter();
+        let own = own.filter(|it| it.source == self.epic);
+        let text = |it: &Criterion| {
+            let source = self.snapshot.gathered.sources.iter();
+            let source = source.filter(|one| one.reference == it.source);
+            let body = source.map(|one| epic_snapshot::lines_of(&one.body, it));
+            (it.id.clone(), body.collect::<String>())
+        };
+        own.map(text).collect()
+    }
+
+    fn projects(&self) -> Vec<String> {
+        let all = self.snapshot.revisions.iter().map(|it| it.project.clone());
+        all.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Have all `tasks` go on at the same time.
+    fn at_once(
+        &self,
+        tasks: &[Task<'_>],
+        state: &State,
+        (begin, lost): (&Begin<'_>, &[Launched]),
+    ) -> Result<Vec<Said>, String> {
+        let act = |calls: &Calls<'_>| {
+            let all = at_once(tasks, |task| match task {
+                Task::Weigh(asking) => self.weigh(asking, calls),
+                Task::Check(number, owing, frozen) => {
+                    self.check(*number, (owing, frozen), state, calls)
+                }
+            });
+            all.into_iter().collect()
+        };
+        let trees = |call: &CallId| {
+            let own = tasks.iter().find_map(|task| match task {
+                Task::Check(_, owing, frozen) => {
+                    (owing.place == call.place).then_some(&frozen.trees)
+                }
+                Task::Weigh(asking) => {
+                    (place(&self.epic, &asking.name) == call.place).then_some(&asking.trees)
+                }
+            });
+            own.cloned()
+                .ok_or_else(|| format!("{call} belongs to no work"))
+        };
+        (self.does.calls)(&trees, (begin, lost), &act)
+    }
+
+    /// Have the three judge what is left for a harm.
+    fn weigh(&self, asking: &Asking<'_>, calls: &Calls<'_>) -> Result<Said, String> {
+        let (criteria, projects) = (self.criteria(), self.projects());
+        let question = Question {
+            harm: &asking.series.name,
+            open: &asking.open,
+            also: &asking.also,
+            change: asking.series.change.as_deref(),
+            options: &asking.options,
+            leaving: asking.leaving,
+            before: &asking.inputs.before,
+            projects: &projects,
+            landed: &asking.inputs.landed,
+            criteria: &criteria,
+        };
+        let request = question.request(&Party::new(DRIVER)?)?;
+        let text = with_code(&request.text, &asking.trees);
+        let own = self.driver(&asking.name, &text, |answer| {
+            let taken = question.take(&request, answer);
+            taken.map_err(|fault| fault.to_string())
+        })?;
+        if let Err(asked) = &own {
+            self.tell(&asking.name, vec![asked.clone()])?;
+        }
+        let place = place(&self.epic, &asking.name);
+        let keeper = Keeper {
+            root: &self.root,
+            subject: &self.epic,
+            unit: &place.unit,
+        };
+        let several = Several {
+            place: &place,
+            duty: Duty::Position,
+            keeper: &keeper,
+            panel: &self.panel,
+            calls,
+        };
+        let material = material(&self.snapshot, &self.map)?;
+        let roles = [Party::new(GENERIC)?, Party::new(PEER)?];
+        let others = several.answers(&roles, &|dir, call, runs_on, lost| {
+            let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
+            let request = question.request(role)?;
+            let bound = Digest::of(&request.text);
+            let work = Work {
+                dir,
+                call,
+                runs_on,
+                bound: bound.as_str(),
+                files: &|launch, refused| files(&request, &material, launch, refused),
+                read: &|reply| {
+                    Ok(Judged {
+                        call: reply.of.call.clone(),
+                        weighed: question.take(&request, &reply.answer)?,
+                    })
+                },
+                lost,
+                holds: &|session| (calls.holds)(session),
+                ledger: calls.ledger,
+                most: ATTEMPTS,
+                restored: &|_| Ok(None),
+            };
+            drive(&work, &mut |call, launch, stage| {
+                (calls.launch)(call, launch, stage)
+            })
+        })?;
+        let others = match others {
+            Ok(others) => others,
+            Err(held) => return Ok(Said::Held(held)),
+        };
+        let own = match own {
+            Ok(own) => own,
+            Err(asked) => return Ok(Said::Asked(vec![asked])),
+        };
+        let mut weighed = vec![own];
+        weighed.extend(others.into_iter().map(|it| it.weighed));
+        let choice = chosen(&weighed, &asking.options);
+        Ok(Said::Events(vec![Event::Judged {
+            series: asking.series.name.clone(),
+            touches: self.touched_by(&weighed, choice)?,
+            weighed,
+        }]))
+    }
+
+    /// Where the plans for `choice` lie.
+    fn touched_by(
+        &self,
+        weighed: &[Weighed],
+        choice: Option<Choice>,
+    ) -> Result<BTreeSet<String>, String> {
+        let mut paths = Vec::new();
+        for plan in choice.map_or(&[][..], |it| plans(weighed, it)) {
+            let own = self.snapshot.revisions.iter();
+            for tree in own.filter(|it| it.project == plan.project) {
+                let lines = plan.changes.iter();
+                paths.extend(lines.map(|it| format!("{}/{}", tree.tree(), it.path())));
+            }
+        }
+        let landed = self.landed()?;
+        Ok(self.touched(paths.iter().map(String::as_str), &landed))
+    }
+
+    // ---- the check of a remedy ------------------------------------------
+
+    /// What the check of operation `number` reads. It is fixed once.
+    fn owing(
+        &self,
+        (ledger, state): (&Resolution, &State),
+        number: u16,
+        prs: Vec<String>,
+    ) -> Result<(Owing, Frozen), String> {
+        let place = operation(&self.epic, number);
+        let dir = self.dir(&place);
+        // By the names that the projects had then, as the branches are.
+        if let Some(owing) = written::<Owing>(&dir.join(OWING))? {
+            return Ok((owing, self.freeze(number, &[])?));
+        }
+        let trees = dir.join(FROZEN);
+        if trees.exists() {
+            // Nobody has read them, and more can have landed since.
+            fs::remove_dir_all(&trees).map_err(|error| unread(&trees, &error))?;
+        }
+        let frozen = self.freeze(number, &self.read_last(ledger)?)?;
+        let all = state.series.iter().flatten().flat_map(|it| &it.operations);
+        let own = all.into_iter().find(|it| it.number == number);
+        let own = own.ok_or_else(|| format!("nobody chose operation {number}"))?;
+        let owing = Owing {
+            place,
+            revisions: frozen.revisions.clone(),
+            prs,
+            targets: own.targets.clone(),
+            criteria: self.criteria(),
+        };
+        save(&dir, OWING, &owing)?;
+        Ok((owing, frozen))
+    }
+
+    /// The target branches as the check of operation `number` reads them, with what
+    /// changed since `before`.
+    fn freeze(&self, number: u16, before: &[Revision]) -> Result<Frozen, String> {
+        let dir = self.dir(&operation(&self.epic, number)).join(FROZEN);
+        (self.does.freeze)(self.run, &dir, before)
+    }
+
+    /// The commits of the target branches that were read last: by the last check of
+    /// an operation, or else for the last cycle.
+    fn read_last(&self, ledger: &Resolution) -> Result<Vec<Revision>, String> {
+        if let Some(before) = ledger.checked().last() {
+            let place = operation(&self.epic, before);
+            let owing = written::<Owing>(&self.dir(&place).join(OWING))?;
+            let owing = owing.ok_or_else(|| format!("what {place} read is gone"))?;
+            return renamed(&owing.revisions, &self.moves);
+        }
+        let read = self.snapshot.revisions.iter();
+        Ok(read.map(Pinned::revision).collect())
+    }
+
+    fn check(
+        &self,
+        number: u16,
+        (owing, frozen): (&Owing, &Frozen),
+        state: &State,
+        calls: &Calls<'_>,
+    ) -> Result<Said, String> {
+        // All by the names that the projects had when it was frozen.
+        let moves = self.moves.split_at_checked(frozen.moves);
+        let (moves, since) = moves.ok_or("the run lost a change of name")?;
+        let (snapshot, map) = read(self.run, self.cycle, moves)?;
+        let records = Records {
+            moves,
+            epic: &owing.place.subject,
+            ..self.records()
+        };
+        let merged = Merged {
+            records: &records,
+            panel: &self.panel,
+            snapshot: &snapshot,
+            map: &map,
+            changes: &frozen.changes,
+            trees: &frozen.trees,
+        };
+        let (repairs, note) = (owing.repairs()?, owing.note());
+        let of = Check {
+            place: &owing.place,
+            roles: &[GENERIC, PEER],
+            repairs: &repairs,
+            note: &note,
+        };
+        let name = |one: &str| format!("x{number}-{one}");
+        let tell = |all: &[ToDriver]| {
+            let driver = epic_driver::dir(self.run, self.cycle);
+            let mut open = Vec::new();
+            for one in all {
+                let first = format!("{}-1", name(&one.name));
+                if !driver.join(answer_file(WORK, &first)).exists() {
+                    let text = with_code(&super::read_file(&one.file)?, &frozen.trees);
+                    let asked = self.driver(&name(&one.name), &text, |_| Ok(()))?;
+                    open.extend(asked.err());
+                }
+            }
+            self.tell(&format!("x{number}"), open)
+        };
+        loop {
+            let (outcome, findings) = match merged.worded(&of, calls, &tell)? {
+                Ok(outcome) => outcome,
+                Err(Stand::Asked(all)) => {
+                    let mut open = Vec::new();
+                    for one in &all {
+                        let text = with_code(&super::read_file(&one.file)?, &frozen.trees);
+                        let taken = self.driver(&name(&one.name), &text, |answer| {
+                            take_judgment(&records, &owing.place, &one.name, answer)
+                        })?;
+                        open.extend(taken.err());
+                    }
+                    if open.len() < all.len() {
+                        continue;
+                    }
+                    return Ok(Said::Asked(open));
+                }
+                Err(Stand::Held(held)) => return Ok(Said::Held(held)),
+                Err(Stand::Done(_)) => return Err("a check gives no round's result".to_owned()),
+            };
+            let told = (&outcome.verdicts[..], &outcome.confirmed[..], &findings[..]);
+            let (checked, older) = renamed(&owing.events(number, told, state)?, since)?;
+            let mut events = vec![checked];
+            events.extend(older.into_iter().map(|open| Event::Found {
+                harm: Harm {
+                    open,
+                    touches: BTreeSet::new(),
+                },
+                change: None,
+            }));
+            return Ok(Said::Events(events));
+        }
+    }
+
+    // ---- the forge ------------------------------------------------------
+
+    /// Take every operation as far as the forge lets it go now.
+    fn carried(&self, state: &State) -> Result<Carried, String> {
+        let mut carried = Carried::default();
+        let due: Vec<(&Series, &Operation)> = (state.due().into_iter())
+            .filter_map(|it| match it {
+                Due::Carry { series, operation } => Some((series, operation)),
+                Due::Ask { .. } => None,
+            })
+            .collect();
+        if due.is_empty() {
+            return Ok(carried);
+        }
+        if let Some(why) = stops(self.run) {
+            carried.held = Some(why);
+            return Ok(carried);
+        }
+        with_forge(&self.epic, async |forge, _| {
+            for (series, operation) in due {
+                let done = if operation.choice == Choice::Document {
+                    self.documented(forge, series, operation, &mut carried)
+                        .await
+                } else {
+                    self.remedied(forge, operation, &mut carried).await
+                };
+                // The others go on.
+                if let Err(why) = done {
+                    carried.held.get_or_insert(why);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(carried)
+    }
+
+    /// See that `operation` has its children, and give their steps. `None` while
+    /// nobody knows whether an issue was made.
+    async fn children(
+        &self,
+        forge: &dyn RunForge,
+        operation: &Operation,
+        carried: &mut Carried,
+    ) -> Result<Option<Vec<Step>>, String> {
+        let revisions: Vec<Revision> = (self.snapshot.revisions.iter())
+            .map(Pinned::revision)
+            .collect();
+        let Some(handed) = operation.children(&self.epic, &revisions)? else {
+            return Ok(Some(Vec::new()));
+        };
+        let reviewed = Reviewed {
+            place: &handed.grouping.place,
+            all: &handed.findings,
+            projects: &self.projects(),
+        };
+        let steps = steps_of(self.run, operation.number)?;
+        if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
+            return Ok(Some(steps));
+        }
+        let all = self.folder.join(REPAIRS);
+        fs::create_dir_all(&all).map_err(|error| unread(&all, &error))?;
+        // `grand-check` files there too, and neither would see the other's children.
+        let _one = held_in_turn(&all)?;
+        let (filed, lines) = file_groups(forge, self.run, &reviewed, &handed.grouping).await?;
+        carried.lines.extend(lines);
+        if filed {
+            return steps_of(self.run, operation.number).map(Some);
+        }
+        carried.held.get_or_insert_with(|| UNCERTAIN.to_owned());
+        Ok(None)
+    }
+
+    async fn remedied(
+        &self,
+        forge: &dyn RunForge,
+        operation: &Operation,
+        carried: &mut Carried,
+    ) -> Result<(), String> {
+        let Some(steps) = self.children(forge, operation, carried).await? else {
+            return Ok(());
+        };
+        let refused = self.taken_back(forge, &steps, carried).await?;
+        let steps = steps_of(self.run, operation.number)?;
+        if steps.iter().any(|it| !it.state.is_finished()) {
+            return Ok(());
+        }
+        let prs = self.prs_of(&steps)?;
+        if !prs.is_empty() {
+            carried.ready.push((operation.number, prs));
+            return Ok(());
+        }
+        let why = if refused {
+            "it waits for a person, such as for an approval that nobody has given"
+        } else {
+            "its children ended and landed nothing"
+        };
+        carried.events.push(Event::Unlanded {
+            number: operation.number,
+            why: why.to_owned(),
+        });
+        Ok(())
+    }
+
+    /// The PRs that `steps` landed.
+    fn prs_of(&self, steps: &[Step]) -> Result<Vec<String>, String> {
+        let landed = landed::of_run(self.run)?.unwrap_or_default();
+        let mut all = Vec::new();
+        for step in steps {
+            let own = landed.landings.iter().filter(|it| it.step == step.name);
+            let mut own: Vec<String> = own.map(|it| it.pr.clone()).collect();
+            if own.is_empty() && step.state != StepState::Dropped {
+                own.clone_from(&step.mr);
+                own.extend(already_done::of(&step.note).map(str::to_owned));
+            }
+            all.extend(own);
+        }
+        Ok(all)
+    }
+
+    /// End each of `steps` that waits for a person, so that nothing late lands it.
+    /// One that merged meanwhile goes on to its landing. Whether one was ended.
+    async fn taken_back(
+        &self,
+        forge: &dyn RunForge,
+        steps: &[Step],
+        carried: &mut Carried,
+    ) -> Result<bool, String> {
+        let mut ended = steps.iter().any(|it| it.state == StepState::Dropped);
+        for step in steps {
+            let own = |row: &WaitingRow| row.holds.contains(&step.name);
+            let rows = self.run.waiting()?;
+            if !rows.iter().any(own) {
+                continue;
+            }
+            let mut merged = false;
+            for pr in step.mr.iter().filter(|_| !step.state.is_finished()) {
+                merged |= closed(forge, pr).await? == ChangeState::Merged;
+            }
+            if merged {
+                continue;
+            }
+            if !step.state.is_finished() {
+                let done = step_op(forge, self.run, &step.name, &Op::Drop).await?;
+                carried.lines.extend(done.lines);
+            }
+            let names: Vec<&String> = steps.iter().map(|it| &it.name).collect();
+            let only = |row: &&WaitingRow| row.holds.iter().all(|it| names.contains(&it));
+            for row in rows.iter().filter(|it| own(it)).filter(only) {
+                let why = "the resolution went on to its next choice";
+                settle_two(self.run, &row.reference, None, Some(why), self.pace)?;
+            }
+            ended = true;
+        }
+        Ok(ended)
+    }
+
+    /// Tell people of the harm that `operation` leaves, as far as that goes now.
+    async fn documented(
+        &self,
+        forge: &dyn RunForge,
+        series: &Series,
+        operation: &Operation,
+        carried: &mut Carried,
+    ) -> Result<(), String> {
+        let before = match &operation.outcome {
+            Some(Ended::Documented(writes)) => &writes[..],
+            _ => &[],
+        };
+        let Some(steps) = self.children(forge, operation, carried).await? else {
+            return Ok(());
+        };
+        let mut writes: Vec<Write> = Vec::new();
+        for (project, private) in operation.told_in() {
+            let there = |means: Means| {
+                let own = before.iter().filter(|it| it.project == project);
+                own.clone()
+                    .find(|it| it.means == means && it.there.is_ok())
+                    .cloned()
+            };
+            let write = |means, there| Write {
+                project: project.clone(),
+                means,
+                there,
+            };
+            if private {
+                writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));
+                writes.push(write(
+                    Means::Private,
+                    Ok(self.kept(series, operation, &project)?),
+                ));
+                continue;
+            }
+            writes.push(match there(Means::Issue) {
+                Some(there) => there,
+                None => write(Means::Issue, self.issue(forge, operation, &project).await?),
+            });
+            writes.push(match there(Means::Docs) {
+                Some(there) => there,
+                None => write(Means::Docs, self.docs(&steps, operation, &project)?),
+            });
+        }
+        if writes != before {
+            carried.events.push(Event::Documented {
+                number: operation.number,
+                writes: writes.clone(),
+            });
+        }
+        let is_gone = |it: &Step| it.state == StepState::Dropped;
+        if let Some(why) = writes.iter().find_map(|it| it.there.as_ref().err())
+            && (steps.iter().all(|it| it.state.is_finished()) || steps.iter().any(is_gone))
+        {
+            carried.held.get_or_insert_with(|| why.clone());
+        }
+        Ok(())
+    }
+
+    /// Keep the private text of the harm in `project`, and say where, in words that
+    /// anybody may read.
+    fn kept(&self, series: &Series, one: &Operation, project: &str) -> Result<String, String> {
+        let name = format!("left-x{}-{}.md", one.number, project.replace('/', "~"));
+        let text = one.private_file(project, &series.history());
+        let path = folder(self.run).join(&name);
+        if read_optional_text(&path)?.as_ref() != Some(&text) {
+            write_atomic(&path, &text)?;
+        }
+        Ok(format!("the file {name} on the machine that ran the epic"))
+    }
+
+    /// The issue that tells `project` of the harm, made unless it is there, or why
+    /// it isn't.
+    async fn issue(
+        &self,
+        forge: &dyn RunForge,
+        one: &Operation,
+        project: &str,
+    ) -> Result<Result<String, String>, String> {
+        let (title, body) = one.issue(&self.epic, project)?;
+        let marker = one.marker(&self.epic);
+        let open = match forge.open_issues(project).await {
+            Ok(open) => open,
+            Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),
+        };
+        if let Some(there) = marked_issue(forge, &open, &marker).await? {
+            return Ok(Ok(there));
+        }
+        let name = format!("pending-x{}-{}", one.number, project.replace('/', "~"));
+        let pending = folder(self.run).join(name);
+        if pending.exists() && still_late(&pending)?.is_some() {
+            return Ok(Err(UNCERTAIN.to_owned()));
+        }
+        write_atomic(&pending, &title)?;
+        let labels = labels_for(FoundKind::Bug, &[]);
+        Ok(
+            match forge.create_issue(project, &title, &body, &labels).await {
+                Ok(issue) => Ok(issue),
+                Err(why) => {
+                    if !matches!(
+                        why.kind,
+                        FailureKind::Timeout | FailureKind::Other | FailureKind::Conflict
+                    ) {
+                        fs::remove_file(&pending).map_err(|error| error.to_string())?;
+                    }
+                    Err(outstanding("the forge didn't make it", &why))
+                }
+            },
+        )
+    }
+
+    /// The PR with the note in the docs of `project`, or why it isn't there.
+    fn docs(
+        &self,
+        steps: &[Step],
+        one: &Operation,
+        project: &str,
+    ) -> Result<Result<String, String>, String> {
+        let finding = repaired(project, &self.epic, one.number);
+        let step = steps.iter().find(|it| repaired_by(it).contains(&finding));
+        let Some(step) = step else {
+            // The operator moved it out of the epic.
+            return Ok(Err(format!(
+                "the child of {finding} is no part of the epic any more"
+            )));
+        };
+        let issue = step.issue.as_deref().unwrap_or("-");
+        if !step.state.is_finished() {
+            return Ok(Err(format!("{issue} is under way")));
+        }
+        let prs = self.prs_of(std::slice::from_ref(step))?;
+        let gone = || format!("{issue} ended without it: the operator can have it written there");
+        Ok(prs.into_iter().next().ok_or_else(gone))
+    }
+}
+
+/// `request` for the driver, whose brief names the trees of the cycle alone.
+fn with_code(request: &str, trees: &Path) -> String {
+    let trees = trees.display();
+    format!("{request}\n# The code\n\nRead the code for this question in `{trees}`.\n")
+}
+
+fn outstanding(what: &str, why: &Failure) -> String {
+    format!("{what}, and whoever may write to the project can settle it: {why}")
+}
+
+/// Close `pr` unless it has merged, and give what it is then.
+async fn closed(forge: &dyn RunForge, pr: &str) -> Result<ChangeState, String> {
+    let failed = |why: Failure| format!("{pr}: {why}");
+    let state = forge.read_change(pr).await.map_err(failed)?.state;
+    if state != ChangeState::Open {
+        return Ok(state);
+    }
+    // Its reply can be lost, or the merge can be faster: what it is now counts.
+    let told = forge.close_change(pr).await;
+    let state = forge.read_change(pr).await.map_err(failed)?.state;
+    match told {
+        Err(why) if state == ChangeState::Open => Err(failed(why)),
+        _ if state == ChangeState::Open => Err(format!("{pr} is still open")),
+        _ => Ok(state),
+    }
+}
+
+fn place(epic: &str, name: &str) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Resolution {
+            check: name.to_owned(),
+        },
+        round: 1,
+    }
+}

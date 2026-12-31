@@ -132,6 +132,31 @@ fn cause(kind: &str, number: usize) -> Result<Cause, String> {
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
 
+/// The answer that `reference` was landed for a condition with so many `cases`, and
+/// what that was for. Nobody claims that it holds.
+pub(super) fn landed_as(head: &Commit, reference: &str, cases: usize, change: &str) -> Answer {
+    let unsaid = "nobody claims anything about it here";
+    let not = |why: &str| Shown::Not {
+        why: why.to_owned(),
+    };
+    let shown = Evidence {
+        kind: EvidenceKind::Code,
+        reference: reference.to_owned(),
+        shows: "what was landed for it".to_owned(),
+    };
+    Answer::Fixed(Box::new(Fix {
+        commit: head.clone(),
+        change: change.to_owned(),
+        failed: not(unsaid),
+        cases: vec![vec![shown]; cases],
+        nearby: not(unsaid),
+        recovery: not(unsaid),
+        elsewhere: unsaid.to_owned(),
+        no_test: Some("look for the test in the change".to_owned()),
+        left: None,
+    }))
+}
+
 impl Subject {
     fn prs_of(&self, step: &str) -> &[String] {
         let own = self.repairs.iter().find(|it| it.step == step);
@@ -206,27 +231,8 @@ impl Subject {
             let change = format!("{what}\nThe repair {step} landed as {prs}");
             (prs, change)
         };
-        let not = |why: &str| Shown::Not {
-            why: why.to_owned(),
-        };
-        let unsaid = "nobody claims anything about it here";
         let head: &Commit = &self.revisions.first().ok_or("no revision is read")?.head;
-        let shown = Evidence {
-            kind: EvidenceKind::Code,
-            reference,
-            shows: "what was landed for it".to_owned(),
-        };
-        Ok(Answer::Fixed(Box::new(Fix {
-            commit: head.clone(),
-            change,
-            failed: not(unsaid),
-            cases: vec![vec![shown]; cases],
-            nearby: not(unsaid),
-            recovery: not(unsaid),
-            elsewhere: unsaid.to_owned(),
-            no_test: Some("look for the test in the change".to_owned()),
-            left: None,
-        })))
+        Ok(landed_as(head, &reference, cases, &change))
     }
 
     /// What the checkers are told of the subject, as their `note.md`.

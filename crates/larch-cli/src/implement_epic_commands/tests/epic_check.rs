@@ -370,6 +370,29 @@ mod epic_check_tests {
         assert_eq!(epic.checked(), ["done"]);
     }
 
+    /// #9568: a repair that fell short in the last cycle is a harm of the resolution,
+    /// with the condition that was settled for it.
+    #[test]
+    fn what_the_last_cycle_left_is_the_first_inventory() {
+        let mut epic = Reviewed::new();
+        epic.repaired();
+        epic.holds = false;
+        epic.to_the_end(1, || epic.checked());
+        epic.moved(Phase::Resolution, (1, 2));
+        let done = epic.epic.verb("grand-resolve").expect("grand-resolve");
+        assert_eq!(done, ["asked harms-1"]);
+        let run = &epic.epic.run;
+        let asked = open(run, &dir(run, 1)).expect("read");
+        let (_, asked) = asked_in(&asked[0]).expect("a question");
+        let request = fs::read_to_string(folder(run).join(&asked.file)).expect("request");
+        for line in [
+            format!("## C1-R1-B001 in {APP}"),
+            "> required: refuse it".to_owned(),
+        ] {
+            assert!(request.contains(&line), "{line} in {request}");
+        }
+    }
+
     /// Every project is frozen where the forge shows it, and stays so in its folder.
     fn a_check_reads_every_project(kind: ForgeKind) {
         let mut review = Landed::landed(kind);

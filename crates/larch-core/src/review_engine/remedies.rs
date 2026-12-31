@@ -235,7 +235,8 @@ impl Open {
 }
 
 /// A PR of the epic that landed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Landed {
     pub pr: String,
     pub project: String,

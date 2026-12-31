@@ -1073,7 +1073,9 @@ fn appended(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larch_core::{CheckBucket, DuplicatePolicy, GitHubActionsError, KvDocument, ParseOptions, ProcessError};
+    use larch_core::{
+        CheckBucket, DuplicatePolicy, GitHubActionsError, KvDocument, ParseOptions, ProcessError,
+    };
     use larch_test_support::{
         FakeProcessRunner, GitFixture, GitRepository, NeverCancelled, ProcessOutputBuilder,
     };

@@ -9,6 +9,7 @@ const _: &str = env!(
 
 #[cfg(unix)]
 mod accounts;
+mod audit_ledger;
 mod audit_panel;
 mod cargo_workspace;
 mod cleanup_roots;
@@ -41,6 +42,7 @@ mod vendor;
 
 #[cfg(unix)]
 pub use accounts::{ClaudeProject, Invented};
+pub use audit_ledger::audit_ledger;
 pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, codex_answers};
 pub use cargo_workspace::{stored_cargo_metadata, write_cargo_workspace};
 pub use cleanup_roots::{CLEANUP_TMP_ROOT, assert_cleanup_stays_in};

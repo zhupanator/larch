@@ -1,16 +1,21 @@
 #[cfg(test)]
 mod epic_snapshot_tests {
     use super::super::{
-        map::{Answer, By, Drawn, Interface, Judged, Kind, Map, Match},
+        map::{Answer, By, Drawn, Interface, Judged, Kind, Linked, Map, inventory},
         *,
     };
     use crate::{
+        AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
         implement_epic::landed::{How, Paths},
         review_engine::{
+            ledger::{
+                At, Kind as Why, Ledger, Status, Violation,
+                tests::ledger_tests::{covered, each_line, excluded},
+            },
             record,
             repairs::{Due, Fix, Shown},
             settled::{Disagreement, Settled},
-            subject::{Assignment, Evidence, EvidenceKind, Party, Severity},
+            subject::{Assignment, Evidence, EvidenceKind, Obligation, Party, Severity},
         },
     };
 
@@ -90,7 +95,7 @@ mod epic_snapshot_tests {
                 source(
                     Role::Epic,
                     EPIC,
-                    "What.\n\n## Exit\n\n1. All of it.\n2. Fast.\n",
+                    "What.\n\n## Exit\n\n1. All of it.\n2. Fast.\n\n---\n",
                 ),
                 source(Role::Child, "a/app#2", "## Acceptance\n\n1. One.\n"),
                 source(Role::Child, "a/app#3", "Only prose.\n"),
@@ -160,25 +165,49 @@ mod epic_snapshot_tests {
         Answer::Found(vec![one])
     }
 
+    /// Each obligation is met by `a.rs`, and no test shows it.
+    fn examine(ledger: &mut Ledger) {
+        for entry in &mut ledger.obligations {
+            entry.status = Status::Gap;
+            entry.read_at = found(At {
+                project: "a/app".to_owned(),
+                revision: commit(9).to_string(),
+            });
+            entry.code_evidence = found("a~app@main/src/a.rs:3-9: it is kept".to_owned());
+            entry.test_evidence = Answer::None("there is none".to_owned());
+            entry.reason = "no test shows it".to_owned();
+        }
+    }
+
     /// Every question of `snapshot` answered, in two areas.
     fn judged(snapshot: &Snapshot) -> Judged {
-        let mut judged = Judged::open(snapshot, &id_of(snapshot));
-        for (id, answer) in &mut judged.criteria {
-            *answer = if id.ends_with("exit:2") {
-                let none = || "nobody measured it".to_owned();
-                Match {
-                    children: Answer::None(none()),
-                    paths: Answer::None(none()),
-                    tests: Answer::None(none()),
-                }
-            } else {
-                Match {
-                    children: found("a/app#2".to_owned()),
-                    paths: found(path("a~app@main/src/a.rs")),
-                    tests: Answer::None("there is none".to_owned()),
-                }
-            };
+        let id = id_of(snapshot);
+        let mut judged = Judged::open(snapshot, &id);
+        examine(&mut judged.ledger);
+        let known: Vec<String> = judged
+            .ledger
+            .coverage
+            .iter()
+            .map(|it| it.items.clone())
+            .collect();
+        for item in inventory(snapshot, id.as_str()).items() {
+            if !known.contains(&item.id) {
+                let record = excluded(&item.id, Why::Context);
+                judged.ledger.coverage.push(record);
+            }
         }
+        // The issue that lists no criterion demands something all the same.
+        judged
+            .ledger
+            .coverage
+            .retain(|it| it.items != "a/app#3:title");
+        judged
+            .ledger
+            .coverage
+            .push(covered("a/app#3:title", &["prose"]));
+        let mut prose = judged.ledger.obligations[0].clone();
+        "prose".clone_into(&mut prose.id);
+        judged.ledger.obligations.push(prose);
         judged.interfaces = found(Interface {
             name: "run".to_owned(),
             kind: Kind::Command,
@@ -436,14 +465,39 @@ After the list.
         );
         assert_eq!(app.carried[0].as_str(), "s2.unread-q3");
         assert_eq!(map.unsure[0].pr, "a/app#12");
-        assert_eq!(map.requirements[0].by, By::Judgment);
+        let row = &map.requirements[0];
+        assert_eq!((row.id.as_str(), row.by), ("a-app-1-exit-1", By::Judgment));
+        assert_eq!(row.criteria, ["a/app#1:exit:1"]);
+        assert_eq!(row.sources, ["a/app#1:body:5"]);
+        // Both of these changed the file.
+        assert_eq!(row.children, ["a/app#2", "a/app#3"]);
+        assert_eq!(row.paths, [path("a~app@main/src/a.rs")]);
+        assert_eq!(row.interfaces, ["run"]);
+        let own = Linked {
+            item: ItemId::new("s2.unread-q3").expect("an id"),
+            by: By::Program,
+        };
+        assert_eq!(row.carried, [own]);
+        assert_eq!(row.areas, [Assignment::new("app").expect("a name")]);
+        assert_eq!(app.obligations.len(), map.ledger.obligations.len());
+        let last = map.requirements.last().expect("prose");
+        assert_eq!(
+            (last.id.as_str(), last.criteria.as_slice()),
+            ("prose", &["a/app#3:whole".to_owned()][..])
+        );
+        assert_eq!(last.children, ["a/app#2", "a/app#3"]);
         assert_eq!(map.children[2].changes, ["a/lib#11"]);
 
-        let harms: [(&str, Harm); 14] = [
-            ("criterion", |it| drop(it.requirements.remove(0))),
-            ("criterion", |it| {
+        let harms: [(&str, Harm); 18] = [
+            ("obligation", |it| drop(it.requirements.remove(0))),
+            ("obligation", |it| {
                 it.requirements.push(it.requirements[0].clone());
             }),
+            ("what belongs to it", |it| it.requirements[0].paths.clear()),
+            ("obligation of area", |it| {
+                drop(it.areas[0].obligations.pop());
+            }),
+            ("constraint=coverage", |it| drop(it.ledger.coverage.pop())),
             ("changed path", |it| drop(it.areas[0].paths.remove(1))),
             ("changed path", |it| {
                 let one = it.areas[0].paths[0].clone();
@@ -455,17 +509,24 @@ After the list.
             ("children", |it| it.children[0].changes.clear()),
             ("uncertain", |it| it.unsure.clear()),
             ("leaves out run", |it| it.areas[1].interfaces.clear()),
-            ("not answered", |it| {
-                it.requirements[0].answer.tests = Answer::Open;
-            }),
             ("interface that a PR names", |it| {
                 it.interfaces = Answer::None("none".to_owned());
             }),
             ("no child", |it| {
-                it.requirements[0].answer.children = found("s1".to_owned());
+                it.requirements[0].said = found("s1".to_owned());
             }),
             ("no tree", |it| {
-                it.requirements[0].answer.tests = found(path("b@main/x"));
+                let one = &mut it.ledger.obligations[0];
+                one.test_evidence = found("b@main/x".to_owned());
+            }),
+            ("no tree", |it| {
+                // Its project is not named.
+                let one = &mut it.ledger.obligations[0];
+                one.test_evidence = found("a~lib@main/lib.go".to_owned());
+            }),
+            ("is no `<tree>/<path>`", |it| {
+                let one = &mut it.ledger.obligations[0];
+                one.test_evidence = found("cargo test".to_owned());
             }),
         ];
         for (why, harm) in harms {
@@ -479,14 +540,299 @@ After the list.
         let why = map.check_paths(&snapshot, |_| false);
         assert_eq!(why, Ok(()), "a path that the epic changed may be gone");
         let mut other = judged(&snapshot);
-        let first = other.criteria.values_mut().next().expect("one");
-        first.paths = found(path("a~lib@main/old.go"));
+        // A child's own criterion: its child is known without a change.
+        let mut entries = other.ledger.obligations.iter_mut();
+        let own = entries.find(|it| it.id == "a-app-2-acceptance-1");
+        own.expect("one").code_evidence = found("a~app@main/old.go".to_owned());
         let map = Map::of(&snapshot, &id, other).expect("a map");
         assert!(map.check_paths(&snapshot, |_| true).is_ok());
         let why = map
             .check_paths(&snapshot, |_| false)
             .expect_err("no such file");
         assert!(why.contains("old.go"), "{why}");
+    }
+
+    /// The questions name each criterion and each line that is only form. An
+    /// obligation that nobody examined leaves the map incomplete, and a line that
+    /// nobody judged is refused by name.
+    #[test]
+    fn what_nobody_judged_is_told() {
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let open = Judged::open(&snapshot, &id).ledger;
+        assert_eq!(open, Judged::open(&snapshot, &id).ledger);
+        assert!(
+            open.obligations
+                .iter()
+                .all(|it| it.status == Status::Blocked)
+        );
+        assert!(open.coverage.iter().any(|it| it.excluded.is_some()));
+        // Another status alone is no answer.
+        let mut unread = Judged::open(&snapshot, &id);
+        for (status, said) in [
+            (Status::Blocked, Answer::Open),
+            (Status::NotApplicable, Answer::Open),
+            (
+                Status::NotApplicable,
+                Answer::None("it is of no project".to_owned()),
+            ),
+        ] {
+            for entry in &mut unread.ledger.obligations {
+                entry.status = status;
+                entry.read_at = said.clone();
+            }
+            let why = Map::of(&snapshot, &id, unread.clone()).expect_err("unread");
+            assert!(why.contains("entry=a-app-1-exit-1"), "{why}");
+        }
+        let mut lines = Judged::open(&snapshot, &id);
+        examine(&mut lines.ledger);
+        let why = Map::of(&snapshot, &id, lines).expect_err("open lines");
+        assert!(why.contains("constraint=coverage uncovered="), "{why}");
+        assert!(why.contains("a/app#1:title"), "{why}");
+
+        // A criterion of which no line gives an obligation.
+        let mut judged = judged(&snapshot);
+        judged
+            .ledger
+            .coverage
+            .retain(|it| it.items != "a/app#3:title");
+        judged
+            .ledger
+            .coverage
+            .push(excluded("a/app#3:title", Why::Context));
+        judged.ledger.obligations.pop();
+        let why = Map::of(&snapshot, &id, judged).expect_err("a criterion");
+        assert!(why.contains("a/app#3:whole"), "{why}");
+    }
+
+    /// The program names the children that it can. For another, somebody says who
+    /// answers, or that nobody does.
+    #[test]
+    fn an_obligation_without_a_known_child_is_asked_for() {
+        let mut snapshot = snapshot();
+        let row = snapshot
+            .gathered
+            .changes
+            .iter_mut()
+            .filter(|it| it.child != "a/app#3");
+        row.for_each(|it| it.paths.clear());
+        let id = id_of(&snapshot);
+        let exit = "a-app-1-exit-2";
+        let ask = |answer: Option<Answer<String>>| {
+            let mut judged = judged(&snapshot);
+            let mut entries = judged.ledger.obligations.iter_mut();
+            let entry = entries.find(|it| it.id == exit).expect("the exit");
+            entry.code_evidence = found("a~app@main/other.rs".to_owned());
+            if let Some(answer) = answer {
+                judged.children.insert(exit.to_owned(), answer);
+            }
+            Map::of(&snapshot, &id, judged)
+        };
+        let why = ask(None).expect_err("nobody");
+        assert!(why.contains(exit), "{why}");
+        ask(Some(Answer::None("it was there before".to_owned()))).expect("a reason");
+        let map = ask(Some(found("a/app#3".to_owned()))).expect("a child");
+        let row = map
+            .requirements
+            .iter()
+            .find(|it| it.id == exit)
+            .expect("a row");
+        assert_eq!(
+            (&row.children[..], row.said.all()),
+            (&[][..], &["a/app#3".to_owned()][..])
+        );
+        // The link rests on the child that somebody named.
+        let link = &row.carried[0];
+        assert_eq!(
+            (link.item.as_str(), link.by),
+            ("s2.unread-q3", By::Judgment)
+        );
+    }
+
+    /// A gap that names its obligation belongs to it. Whatever else the review of the
+    /// epic left is asked for.
+    #[test]
+    fn what_the_last_cycle_left_is_linked() {
+        let mut snapshot = snapshot();
+        let party = Party::new("codex").expect("a name");
+        let gap = |what: Option<Obligation>, assignment: &str| Gap {
+            reviewer: party.clone(),
+            assignment: Assignment::new(assignment).expect("a name"),
+            what,
+            why: "nobody took it".to_owned(),
+        };
+        let exit = "a-app-1-exit-2";
+        let left = Left {
+            place: place(EPIC, 1),
+            revisions: Vec::new(),
+            repairs: Vec::new(),
+            disagreements: Vec::new(),
+            open: Vec::new(),
+            gaps: vec![
+                gap(Some(Obligation::Requirement(exit.to_owned())), "one"),
+                gap(None, "two"),
+            ],
+        };
+        snapshot.gathered.carried = carried_from(&left).expect("items");
+        let [named, whole] = snapshot.gathered.carried.clone().try_into().expect("two");
+        let id = id_of(&snapshot);
+        let ask = |obligation: Option<&str>| {
+            let mut judged = judged(&snapshot);
+            let mut entries = judged.ledger.obligations.iter_mut();
+            let entry = entries.find(|it| it.id == exit).expect("the exit");
+            entry.read_at = found(At {
+                project: "a/lib".to_owned(),
+                revision: commit(9).to_string(),
+            });
+            entry.code_evidence = found("a~lib@main/lib.go".to_owned());
+            if let Some(name) = obligation {
+                let said = found(name.to_owned());
+                judged.about.insert(whole.id.to_string(), said);
+                // It is somewhere else too, and stays where its own obligation is.
+                let other = found("a-app-1-exit-1".to_owned());
+                judged.about.insert(named.id.to_string(), other);
+            }
+            Map::of(&snapshot, &id, judged)
+        };
+        let why = ask(None).expect_err("nobody");
+        assert!(why.contains(whole.id.as_str()), "{why}");
+        assert!(!why.contains(named.id.as_str()), "{why}");
+        let why = ask(Some("other")).expect_err("unknown");
+        assert!(why.contains("`other` is no obligation"), "{why}");
+        let map = ask(Some(exit)).expect("a map");
+        let mut rows = map.requirements.iter();
+        let row = rows.find(|it| it.id == exit).expect("a row");
+        let links: Vec<_> = row.carried.iter().map(|it| (&it.item, it.by)).collect();
+        assert_eq!(links, [(&named.id, By::Program), (&whole.id, By::Judgment)]);
+        // Both are where that obligation is.
+        assert_eq!(map.areas[1].carried, [named.id, whole.id]);
+    }
+
+    /// A proposal says all of its criterion, or that somebody has to.
+    #[test]
+    fn a_proposal_cuts_nothing_off() {
+        let mut snapshot = snapshot();
+        let long = "x".repeat(9_000);
+        let body = format!("## Exit\n\n1. Refuse it\n   unless CI is green.\n2. {long}\n");
+        snapshot.gathered.sources[0] = source(Role::Epic, EPIC, &body);
+        snapshot.criteria = criteria(&snapshot.gathered.sources);
+        let open = Judged::open(&snapshot, &id_of(&snapshot)).ledger;
+        let said = |at: usize| open.obligations[at].requirement.as_str();
+        assert_eq!(said(0), "Refuse it unless CI is green.");
+        assert_eq!(said(1), "", "somebody has to write it");
+    }
+
+    /// The sources of `snapshot` as `/audit-epic` reads them.
+    fn audited(snapshot: &Snapshot) -> AuditSnapshot {
+        let named = |role: Role| match role {
+            Role::Epic => ["epic", "epic"],
+            Role::Child | Role::Earlier => ["leaf", "native"],
+            Role::Control | Role::Reference => ["control", "control"],
+        };
+        let sources = snapshot.gathered.sources.iter();
+        let sources: Vec<AuditSource> = (1..)
+            .zip(sources)
+            .map(|(number, source)| AuditSource {
+                id: format!("{}:{number}", named(source.role)[0]),
+                roles: vec![named(source.role)[1].to_owned()],
+                issue: AuditIssue {
+                    number,
+                    id: number,
+                    title: source.title.clone(),
+                    body: source.body.clone(),
+                    state: "open".to_owned(),
+                    updated_at: "2026-08-11T12:00:00Z".to_owned(),
+                    url: "https://github.com/a/app/issues/1".to_owned(),
+                    reference: String::new(),
+                },
+            })
+            .collect();
+        AuditSnapshot {
+            version: 1,
+            repository: "a/app".to_owned(),
+            default_branch: "main".to_owned(),
+            audited_sha: commit(9).to_string(),
+            epic: sources[0].issue.clone(),
+            sources,
+            historical_leaf_numbers: Vec::new(),
+        }
+    }
+
+    /// Acceptance 5: `/audit-epic` and the map take and refuse the same ledgers.
+    #[test]
+    fn both_callers_give_a_ledger_the_same_outcome() {
+        type Change = fn(&mut Ledger);
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let audit = audited(&snapshot);
+        let changes: [(Option<&str>, Change); 10] = [
+            (None, |_| {}),
+            (Some("coverage"), |it| drop(it.coverage.pop())),
+            (Some("coverage-record"), |it| {
+                it.coverage[0].obligations.clear();
+            }),
+            (Some("unknown-obligation"), |it| {
+                it.coverage[0].obligations.push("other".to_owned());
+            }),
+            (Some("duplicate-source-item"), |it| {
+                it.coverage.push(it.coverage[0].clone());
+            }),
+            (Some("duplicate-entry-id"), |it| {
+                it.obligations.push(it.obligations[0].clone());
+            }),
+            (Some("satisfied-evidence"), |it| {
+                it.obligations[0].status = Status::Satisfied;
+            }),
+            (Some("snapshot-binding"), |it| it.snapshot_sha256.push('0')),
+            // The epic's first criterion is all context.
+            (Some("criterion-without-obligation"), |it| {
+                let lost = it
+                    .coverage
+                    .iter_mut()
+                    .find(|it| it.items.ends_with("1:body:5"));
+                let lost = lost.expect("the criterion");
+                *lost = excluded(&lost.items, Why::Context);
+            }),
+            (None, |it| {
+                let one = &mut it.obligations[0];
+                one.status = Status::Blocked;
+                one.code_evidence = Answer::Open;
+                one.test_evidence = Answer::Open;
+            }),
+        ];
+        for (constraint, change) in changes {
+            let mut own = each_line(&inventory(&snapshot, id.as_str()), id.as_str());
+            examine(&mut own);
+            let mut theirs = own.clone();
+            theirs.snapshot_sha256 = audit_snapshot_sha256(&audit);
+            for record in &mut theirs.coverage {
+                let mut both = snapshot.gathered.sources.iter().zip(&audit.sources);
+                let place = both.find_map(|(source, theirs)| {
+                    let place = record.items.strip_prefix(&source.reference)?;
+                    Some(format!("{}{place}", theirs.id))
+                });
+                record.items = place.expect("a source");
+            }
+            change(&mut own);
+            change(&mut theirs);
+            let own = Map::of(
+                &snapshot,
+                &id,
+                Judged {
+                    ledger: own,
+                    ..judged(&snapshot)
+                },
+            );
+            let theirs = diagnose_audit_ledger(&audit, &theirs);
+            match (constraint, own, theirs) {
+                (None, Ok(map), Ok(summary)) => assert_eq!(map.ledger.summary(), summary),
+                (Some(name), Err(own), Err(Violation { constraint, .. })) => {
+                    assert_eq!(constraint, name);
+                    assert!(own.contains(&format!("constraint={name}")), "{own}");
+                }
+                (name, own, theirs) => panic!("{name:?}: {own:?} {theirs:?}"),
+            }
+        }
     }
 
     /// An interface is also where the side lies that nobody changed.
@@ -514,7 +860,7 @@ After the list.
             change(&landing(pr, step, 1), child, "", &[(file, lines)])
         };
         two.gathered.changes = vec![
-            one("a/app#11", "s1", "a/app#2", "a.rs", 2_000),
+            one("a/app#11", "s1", "a/app#2", "src/a.rs", 2_000),
             one("a/lib#11", "s3", "a/lib#4", "lib.go", 3_000),
         ];
         let mut open = judged(&two);
@@ -524,7 +870,7 @@ After the list.
         let paths: Vec<&[TreePath]> = map.areas.iter().map(|it| it.paths.as_slice()).collect();
         assert_eq!(
             paths,
-            [[path("a~app@main/a.rs")], [path("a~lib@main/lib.go")]]
+            [[path("a~app@main/src/a.rs")], [path("a~lib@main/lib.go")]]
         );
     }
 
@@ -533,12 +879,12 @@ After the list.
     fn an_earlier_child_can_answer() {
         let mut snapshot = snapshot();
         let mut judged = judged(&snapshot);
-        let first = judged.criteria.values_mut().next().expect("one");
-        first.children = found("a/old#8".to_owned());
+        let first = judged.ledger.obligations[0].id.clone();
+        judged.children.insert(first, found("a/old#8".to_owned()));
         let why = Map::of(&snapshot, &id_of(&snapshot), judged.clone()).expect_err("unknown");
         assert!(why.contains("no child"), "{why}");
         snapshot.earlier.push(child("a/old#8", "s0"));
-        judged.snapshot = id_of(&snapshot);
+        judged.ledger.snapshot_sha256 = id_of(&snapshot).to_string();
         let map = Map::of(&snapshot, &id_of(&snapshot), judged).expect("a map");
         assert_eq!(map.children.len(), 3, "it is not read anew");
         snapshot.earlier.push(child("a/app#2", "s1"));

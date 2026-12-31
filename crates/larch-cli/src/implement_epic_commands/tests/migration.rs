@@ -116,6 +116,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                     comments: comments_from(&issue["comments"]),
                     closer,
                     parent: optional(&issue["parent"]),
+                    blocked_by: Vec::new(),
                     author: Some(run_account()),
                     edits: Vec::new(),
                     edits_unreadable: false,

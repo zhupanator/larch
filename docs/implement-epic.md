@@ -558,7 +558,7 @@ The boundary: one machine writes an epic's records at a time. The locks are loca
 - **Read again, make again.** Inside the lock, each try reads the epic, runs the later-session guard, composes the body from that read, and writes it with the compare-before-write. A body that changed since the read (a person's edit, a writer on another machine) is made again on a new read. After 5 reads that each found it changed, the checkpoint is refused with `the epic's description changed between the read and the write, 5 times: the epic is left as it is; run it again`, writing nothing.
 - **A write whose answer was lost.** When the write fails with a timeout or another failure that is neither a refusal nor a change since the read, the checkpoint reads the epic again. Its own body there means the write went through. Anything else is made again on that read, and the try counts. When all 5 tries end this way and no read found the body changed, the forge is failing, not another writer: the checkpoint is refused with `the epic's description could not be written: 5 tries failed (<last error>); the epic is left as it is; run it again`, writing nothing. A run of tries in which any read found the body changed keeps the refusal above.
 - **The later-session guard.** The state block's first line is a hidden writer line, `<!-- implement-epic:writer <session key> <started> -->`, `<started>` being when the session's run started, `YYYY-MM-DDTHH:MM:SSZ`. Every protocol-2 checkpoint writes it. On every read, the checkpoint is refused, writing nothing, when the writer line or a trusted per-session comment whose key begins with a start time (`YYYYMMDDTHHMMSSZ`) names another session that started strictly later: `refused later session <key> started <time>: this session's state is behind it, so the epic is left as it is; end this session`. A session that sees it starts nothing and ends at once. Comment keys of another form are ignored, and a tie is not later.
-- **One loop per epic.** `loop-start` takes the loop lock under the write lock before it writes anything into the loop directory or takes a session number. The loop's process is `LOOP_PID`, else the nearest ancestor of the larch process whose command name is none of `sh bash zsh dash ash ksh mksh busybox env nice nohup`. The lock's line is `<pid>`, `-`, `<loop directory>`, `started <identity>` and a mark of this start's own pid and a random token, tab-separated. The identity is the kernel's record of the process's birth, as in the other locks ([Who holds a lock](#who-holds-a-lock)); its cell is missing when it can't be read. A lock naming another loop's live process of that birth refuses the start: `a live loop of <epic> runs: process <pid>, loop <dir>, holds <path>. Go on in that session, or end it first: a loop whose process is gone is taken over`. No lock, the loop's own process, a gone process, or a pid now held by another process is taken. A start that fails, or is stopped by `TERM`, `INT` or `HUP`, before printing its prompt puts the lock back as it found it, under the write lock, and only while the lock still holds its own line. `loop-end` lets go of it, when it holds this loop's process, at every end but `start`.
+- **One loop per epic.** `loop-start` takes the loop lock under the write lock before it writes anything into the loop directory or takes a session number. The loop's process is `LOOP_PID`, else the nearest ancestor of the larch process whose command name is none of `sh bash zsh dash ash ksh mksh busybox env nice nohup`. The lock's line is `<pid>`, `-`, `<loop directory>`, `started <identity>` and a mark of this start's own pid and a random token, tab-separated. The identity is the kernel's record of the process's birth, as in the other locks ([Who holds a lock](#who-holds-a-lock)); its cell is missing when it can't be read. A line without all its cells, or with more, tells no identity, and `loop-start` refuses a loop directory with a tab or a line break in its name. A lock naming another loop's live process of that birth refuses the start: `a live loop of <epic> runs: process <pid>, loop <dir>, holds <path>. Go on in that session, or end it first: a loop whose process is gone is taken over`. No lock, the loop's own process, a gone process, or a pid now held by another process is taken. A start that fails, or is stopped by `TERM`, `INT` or `HUP`, before printing its prompt puts the lock back as it found it, under the write lock, and only while the lock still holds its own line. `loop-end` lets go of it, when it holds this loop's process, at every end but `start`.
 
 #### Transcripts
 
@@ -808,8 +808,8 @@ Tab-separated with a header, `-` for empty:
 | `step` | the plan's name (`7b`, `b42` for a found bug, `w…` work, `p…` person) |
 | `kind` | `issue`, `skill`, `person`, `chore`, `reformat` |
 | `issue` | `<owner>/<repo>#<n>` or `-` |
-| `blocked_by` | steps that must be merged or done before this one starts (comma list) |
-| `merge_after` | steps that must be merged before this one's PR merges |
+| `blocked_by` | steps that must be merged or done before this one starts (comma list), because it can't be written or tested without them |
+| `merge_after` | steps that must be merged before this one's PR merges; they hold no start |
 | `state` | `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped` |
 | `mr` | every PR of the step, in stack order: `<owner>/<repo>#<n>[,…]` |
 | `head` | one SHA per PR: the commit the review agreed to |
@@ -1005,6 +1005,46 @@ At session 1 the epic has no state block.
    - **Warning** (the draft is still accepted): an issue step whose PR is in another repo than its issue, or whose note names another repo's PR or issue, or names two or more of the table's repos. Read the issue and split the step, or say why it holds.
 5. Fix the draft and validate again until it passes. Then go on with no approval step.
 
+<a id="blockers-and-order"></a>**Blockers and order (#10466).** A plan is as wide as its blockers let it be, so each one needs a reason.
+
+- **A blocker** (`blocked_by`) means that the step can't be written or tested before the other has landed. Its reason names what the step needs: a function, a format, a page.
+- **An order** (`merge_after`) means that both can be written now, but one must merge first. It holds back the merge, never the start.
+- **An agreed interface** replaces a wait: when a step only needs to know how the other's part will look, the plan writes that down in both and neither waits.
+
+`draft --blockers <file>` takes one tab-separated row for each blocker, `<step>`, `<blocker>`, source and reason (`-` for none):
+
+| Source | Meaning | `draft` checks |
+|---|---|---|
+| `stated` | an issue or the plan says so | the blocker is still in `blocked_by` |
+| `ordered` | the operator ordered it | the same |
+| `inferred` | the session agent concluded it | the same |
+| `merge_after` | it was inferred, but only gives an order | it is in `merge_after`, not in `blocked_by`, and has a reason |
+| `dropped` | it was inferred, and nothing needs it | it is not in `blocked_by`, and has a reason |
+
+The session agent looks once at each inferred blocker of the longest chain. It changes the ones that only give an order, and keeps the rest and any it is unsure of. It asks nobody.
+
+`draft` also reads the forge's own blocking links between the epic's open children, whatever the file says:
+
+- **Fault**: the step of a linked issue doesn't name the step of its open blocker in `blocked_by`. A row `stated` or `ordered` with `<step>:agreed` lets it wait for the agreement only. Where an issue has several steps, the blocker waits for one of them and another one waits for the blocker, the first is left out.
+- **Warning**: a linked blocker is open and no unfinished step works on it.
+- **Warning**: an issue's text seems to state a blocker (`Blocked by #N`, or a `Depends on` or `Blocked by` section that names another step's issue) that neither `blocked_by` nor a row has.
+
+A blocker without a row or a reason stays. So a plan filed before this rule runs unchanged, and its reasonless blockers are only listed.
+
+An accepted draft prints the plan's figures, counting unfinished steps and `blocked_by` alone, then what changed and what has no reason:
+
+```text
+longest-chain 10 of 17: s1 > s2 > …
+can-start 5
+layers 5 3 2 1 1 1 1 1 1 1
+hint …
+changed s4 lands after s3, and doesn't wait for it to start: <why>
+no-reason s6 waits for s5 (stated)
+draft <steps> <warnings>
+```
+
+A layer is the steps whose blockers all lie in earlier layers. The hint comes when the longest chain holds more than a third of the steps. The run's log keeps these lines, and the timeline takes them to the epic.
+
 The draft can declare no skill step: either a plan line `Skill steps: none` (any case, may be bold or a list item) or an operator flag. That line is kept in the state block from then on.
 
 ### The scheduler
@@ -1043,6 +1083,10 @@ An epic's plan can cap how many of one project's steps are under way at once, fo
 - The first word is the project path, optionally wrapped whole in backticks, matching `^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`. GitLab paths may have more than two parts (`acme/tools/widgets`). The second word is `n`, matching `^[1-9][0-9]*$`.
 
 Lines that don't open with the label, such as `Parallel steps: one at a time` or `In parallel: acme/widgets 0`, are no `Parallel:` lines. No other `*` or backtick is stripped, so `Parallel: acme/widgets 1*2` and `Parallel: acme/widgets 2**` are malformed.
+
+**A reason.** Write a line only for a reason the plan names beside it, such as a small CI: it slows every other plan down.
+
+**Time held (#10466).** Each time the steps that a line alone holds back change, `next` writes `parallel <project> holds <steps>` or `parallel <project> holds none` into the run's log. A step counts when it is ready, no waiting row, limit or drain holds it, and, if it needs an agent, a slot is free. The timeline takes the notes to the epic. `finish-epic` adds them up over all sessions and ends the summary with the line ``The line `Parallel: <project>` held ready steps back for <h> h <m> min.``, for a minute or more. It says `at least` when a session's timeline can't be read.
 
 **Drafting.** `draft` reads the lines of the epic body it read. A malformed line is the fault `fault "<the line>" is no line Parallel: <project> <n>, a project's path and a number of its steps under way at once, 1 or more`, and a project given on two lines is `fault <project> given twice`. A well-formed line naming a project that no issue or reformat step of the draft is in (dropped steps don't count) is the warning `warning parallel: <project> is the project of no issue or reformat step of the draft, so its line caps nothing until a step has an issue there`, and the draft is still taken: another repo's part of an issue is drafted on the first repo's issue until its own issue is filed.
 
@@ -2675,6 +2719,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 | `trees/<project>@<branch>/` | A whole clone at the frozen commit, with `~` for each `/` of the names. A path in the records begins with this folder's name |
 | `changes/<PR>.patch`, `changes/later-<commit>.patch` | What each PR landed, and later commits of others on the same files |
 | `sources/<issue>.md`, `criteria.md` | The texts read, and the criteria with their ids |
+| `items.tsv` | Each title and each line of the texts that isn't blank, with its id: what the [ledger](#the-ledger-of-obligations) accounts for |
 | `to-judge.json` | The questions of the map, with a proposal for the areas |
 | `said.txt` | The lines of the freeze, which the command prints again |
 
@@ -2684,7 +2729,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 - **Carried items.** What the landing records name, and what each child's review left, read from the [file that its row names](#protocol-3s-rounds-and-what-they-leave): last repairs that nobody checked, disagreements, open defects and missing coverage. A file that can't be read is missing evidence. A reviewed step whose row names no file gives the item `<step>.no-remainder`. A later cycle also needs the `review-left` record of the one before, as `--left <file>`.
 - **What can't be read** gives a line `missing <name>: <why>`, and the snapshot is `incomplete`. Run it again: the branches keep the commits they had, and a PR that landed since is left out with a line `later <PR>`. An issue on another forge than the epic's can't be read either, and is named by its page. An issue that no longer exists, or that has nothing to do with the epic, is left out by `--without <issue> '<why>'`, and the record keeps the reason. A target branch, a child or the epic can't be left out.
 - **A complete snapshot is never made again.** The same command, in any later session, makes the trees and files that are gone at the same commits, and gives the same id. If evidence is gone from the forge, it names it and says `incomplete`. A record that doesn't match its id is refused. After `loop-relocate` a record stays as it was written, with its id, and is compared under the present names.
-- **A later cycle** needs the complete snapshot and the map of each earlier one. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.
+- **A later cycle** needs the complete snapshot and the complete map of each earlier one: an obligation that was blocked there would not be asked for again. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.
 
 The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `folder <path>` stands before it.
 
@@ -2692,11 +2737,56 @@ The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `fo
 
 **`epic-map --run <run> --cycle <n> --judged <file>`** checks the judgment and writes `map.json`. The file is `to-judge.json` with every question answered:
 
-- `criteria`: for each one the `children` that answer it, the `paths` and the `tests`. Each answer is `{"found": [...]}` or `{"none": "<why>"}`. `"open"` is refused.
+- `ledger`: the [ledger of obligations](#the-ledger-of-obligations). The proposal has one obligation for each listed criterion, with all of its text, or with none when it doesn't fit into a line, and excludes the lines that are only form. What it leaves out has to be added. An obligation is refused until somebody says where it applies and how it stands. A piece of evidence is `<tree>/<path>`, with `:<line>` or `:<line>-<line>` and `: <what it shows>` after it as needed.
+- `children`: by an obligation's id, the children that answer it besides those that the program finds, as `{"found": [...]}` or `{"none": "<why>"}`. It is demanded for a satisfied obligation or a gap for which the program finds none.
+- `about`: by a carried item's id, the obligations that it is about besides those that the program finds, in the same form. It is demanded for an item for which the program finds none.
 - `interfaces`: each changed command, file format, schema, API, message or stored state, with its `producers` and `consumers` in every project, and in `said` the ids of the PRs' words that tell of it. Words that tell of none go to `no_interface` with the reason.
 - `areas`: one to six, each with a name, a title and the folders or files in it. A changed path belongs to the area that names the longest beginning of it, and to the last of two that name the same. The proposal is one area for a small epic, else the largest folders.
 
-The program adds the rest: each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. It refuses a map that leaves out or doubles a criterion, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. The last line is `map <digest>` with whether its snapshot is complete.
+The program adds the rest: what belongs to each obligation, each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. An item that the epic's own review left is in the first area of its obligation, first of all of the one that it names. It refuses a ledger that doesn't hold, and a map that leaves out or doubles an obligation, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. What belongs to an obligation is judgment, since it goes by the ledger. A refusal is one short line, and a long text in it loses its middle. A line `obligations <n> satisfied=<n> gap=<n> untested=<n> not-applicable=<n> blocked=<n>` counts them. The last line is `map <digest> complete`, or `incomplete` when the snapshot is or an obligation is blocked.
+
+For each obligation the map has:
+
+- the lines that it comes from, and the exit and acceptance criteria that these belong to. Each criterion has at least one obligation;
+- the children whose own texts demand it or whose PRs changed a path of its evidence, and apart from them the children that the judgment names;
+- the changed paths and the interfaces that belong to it;
+- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. It is judgment when it goes by a child or an obligation that somebody named;
+- its areas: those of its evidence, else the one where its children changed the most. Whoever is assigned an area has to examine its obligations. A reviewer gets these with the references to their lines, and doesn't sort the lines again.
+
+#### The ledger of obligations
+
+It accounts for every line of the sources, not only for the numbered criteria: a demand can stand in any sentence (#9710). The final review of an epic and `/audit-epic` have the same form and the same check, `Ledger::check` in `crates/larch-core/src/review_engine/ledger.rs`.
+
+```json
+{
+  "version": 2,
+  "snapshot_sha256": "<the snapshot's id>",
+  "coverage": [
+    {"items": "<source>:title", "excluded": {"kind": "context", "reason": "<why>"}},
+    {"items": "<source>:body:4-9", "obligations": ["<id>", "<id>"]}
+  ],
+  "obligations": [
+    {
+      "id": "<id>",
+      "requirement": "<what is demanded, in one line>",
+      "status": "gap",
+      "read_at": {"found": [{"project": "<project>", "revision": "<full commit>"}]},
+      "code_evidence": {"found": ["<path>:<line>: <what it shows>"]},
+      "test_evidence": {"none": "<where you looked, and what no test shows>"},
+      "reason": "<what is missing>"
+    }
+  ]
+}
+```
+
+- **Items.** The program derives them from the frozen texts: `<source>:title`, and `<source>:body:<n>` for each line that isn't blank, counted from 1 with the blank ones. `<source>:body:<n>-<m>` names all of them from `<n>` to `<m>`, neither of which is blank. An earlier cycle's child is not asked again.
+- **Coverage.** Each item has one record. It names the obligations that the item gives, or excludes it with a reason as `formatting` or `context`. Several lines can give one obligation, and one line several. Only a rule, a bare tag, or a line that opens or closes a fence passes as `formatting`. A heading can demand something, and so can a comment, a link and every line within a fence: somebody judges them. Each exit and acceptance criterion gives at least one obligation. What couldn't be read can't be excluded: a missing source leaves the snapshot incomplete, and a section that nobody can make out is a `blocked` obligation.
+- **Obligations.** Each has an id that stays as long as it means the same: at most 128 letters, digits, `.`, `_` and `-`. `read_at` names the projects that it is about, at the snapshot's commits, or says as `none` why none can be named.
+  - `satisfied`: `read_at`, code and a test are all found, and `reason` is empty.
+  - `gap`: `read_at` is found. Code and test are each found, or `none` with the reason. `reason` says what is missing. A gap is a finding, and the examination is complete with it.
+  - `not_applicable` and `blocked`: no evidence, and a `reason`. A blocked one makes the examination incomplete.
+- **A missing test** is always written down as `none`. The count `untested` has those.
+- **A refusal** is one line, `ledger-violation constraint=<name>`, with `entry=<the obligation or the items>`, `uncovered=<n> unknown=<n>` `first=<up to ten names>` and `detail=<what the reader of the form says>` where they apply. A ledger of a wrong form is refused as `json`, `version` or `shape`, the last with the record that has it. A correction keeps the snapshot's id.
 
 ### Post-merge
 

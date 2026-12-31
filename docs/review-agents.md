@@ -134,6 +134,10 @@ Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversa
 
 Once the review of a step has ended, the same reviewer confirms the owner's lists of the checks that the repository demands, and the owner's word for each check whose output larch can't judge, by the brief `skills/shared/review/confirm.md`. Neither opens the landing gate before that. The rules are in [Protocol 3's landing gate](implement-epic.md#protocol-3s-landing-gate).
 
+### What the final review accounts for under protocol 3
+
+Protocol 3 can't be chosen yet. In it, the final review of an epic starts from a [map](implement-epic.md#the-epics-snapshot-and-map) with a [ledger of obligations](implement-epic.md#the-ledger-of-obligations). Every line of the epic, its children and the issues that they name gives obligations or is excluded with a reason. Numbered criteria alone are not taken for the whole: a demand can stand in any sentence. Each obligation has the code and the test that show it, or says what is missing, and belongs to an area. A reviewer gets the obligations of its areas with the lines that they come from, and answers for each. `/audit-epic` writes the same ledger, and one check decides on both.
+
 ## Migration from legacy agent slugs
 
 The previous two archetypes `general-reviewer` and `deep-analysis-reviewer` have been replaced by the single unified `code-reviewer`. Consumers that invoked those older agent slugs directly (via `--agents` or subagent_type references in downstream docs/scripts) must switch to `larch:code-reviewer`.

@@ -200,6 +200,25 @@ Independent pieces remain independent. A child issue still requires its own
 `/design` and Gate C approval before it is `[DESIGNED]` or ready for
 `/implement`.
 
+### Blockers, order and agreed interfaces
+
+These rules hold for a plan of several issues, such as an epic's:
+
+- A piece is blocked by another only when it can't be written or tested before
+  that one has landed. The blocked piece names what it needs from it.
+- When only the order of merging matters, the later piece says after which it
+  merges and why. `/implement-epic` reads that as `merge_after`, which holds
+  back the merge and never the start.
+- When a piece only needs to know how another's part will look, both state the
+  agreed interface, and neither waits.
+
+`/epic` writes each drafted dependency's reason into the blocked leaf as a
+`## Blocked by` section. Before approval it shows the plan's figures: the
+longest chain, how many leaves can start at once and the leaves per layer.
+`/implement-epic` shows the same of its draft
+([Blockers and order](implement-epic.md#blockers-and-order)). Older issues
+without a reason stay valid.
+
 ### Command migration evidence
 
 A command-migration leaf uses its canonical `larch:owners` block to carry one

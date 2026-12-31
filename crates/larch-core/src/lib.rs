@@ -43,6 +43,7 @@ pub mod implement_epic;
 mod issue;
 pub use issue::epic_lift_removal;
 pub use issue::epic_parts;
+pub use issue::epic_reasons;
 mod issue_mutation;
 mod logging_util;
 mod main_cache;
@@ -55,6 +56,7 @@ mod optional_read;
 mod ordered_json;
 mod outcome;
 mod plan_scope;
+pub mod plan_shape;
 mod process;
 mod process_identity;
 mod progress;
@@ -125,23 +127,22 @@ pub use attestation::{
     present_repository,
 };
 pub use audit_epic::{
-    AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,
-    AuditDependencyNode, AuditEpicRefusal, AuditGraphState, AuditIssue, AuditIssueFingerprint,
-    AuditLeaf, AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry, AuditLedgerSummary,
-    AuditLedgerViolation, AuditProposal, AuditProposalDraft, AuditProposalViolation, AuditSnapshot,
-    AuditSource, AuditSourceItem, INVALID_AUDIT_LEDGER, INVALID_AUDIT_PROPOSAL,
+    AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency, AuditDependencyNode,
+    AuditEpicRefusal, AuditGraphState, AuditIssue, AuditIssueFingerprint, AuditLeaf,
+    AuditLeafDraft, AuditLeafState, AuditProposal, AuditProposalDraft, AuditProposalViolation,
+    AuditSnapshot, AuditSource, INVALID_AUDIT_LEDGER, INVALID_AUDIT_PROPOSAL,
     INVALID_AUDIT_SNAPSHOT, MAX_AUDIT_ARTIFACT_BYTES, MAX_AUDIT_LEAF_BODY_BYTES,
     MAX_AUDIT_LEAF_TITLE_BYTES, MAX_AUDIT_PROPOSAL_LEAVES, MAX_AUDIT_REQUIREMENTS,
-    MAX_AUDIT_SOURCES, RequirementStatus, STALE_AUDIT_PROPOSAL, audit_epic_label,
+    MAX_AUDIT_SOURCES, STALE_AUDIT_PROPOSAL, audit_epic_label, audit_inventory,
     audit_issue_fingerprint, audit_leaf_identity, audit_leaf_prefix,
-    audit_leaf_requiring_redaction, audit_ledger_sha256, audit_proposal_epic_label,
-    audit_proposal_existing_numbers, audit_snapshot_sha256, audit_source_items,
+    audit_leaf_requiring_redaction, audit_ledger_refusal, audit_ledger_sha256,
+    audit_proposal_epic_label, audit_proposal_existing_numbers, audit_snapshot_sha256,
     build_audit_proposal, diagnose_audit_ledger, diagnose_audit_proposal,
     mark_audit_graph_in_flight, mark_audit_leaf_in_flight, mark_audit_proposal_complete,
     parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved,
     record_audit_leaf_resolved_at, render_audit_ledger, render_audit_proposal,
     render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
-    validate_audit_ledger, validate_audit_proposal_binding,
+    validate_audit_proposal_binding,
 };
 pub use bgjob::{
     BGJOB_COMPLETION_ENV_SUFFIX, BGJOB_COMPLETION_STAGE_SUFFIX, BGJOB_DAEMON_STATUS_SUFFIX,

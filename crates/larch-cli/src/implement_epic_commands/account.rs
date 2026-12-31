@@ -131,7 +131,7 @@ impl EpicAccount {
         let own = std::process::id();
         let birth = processes.birth(own);
         let mark = selection(decision);
-        let line = loop_line(own, birth.as_deref(), &self.directory, &mark);
+        let line = loop_line(own, birth.as_deref(), &self.directory, &mark)?;
         let name = format!("{RUNNING}{own}");
         self.write(&name, line.trim_end())?;
         Ok(Some(Running(self.directory.join(name))))

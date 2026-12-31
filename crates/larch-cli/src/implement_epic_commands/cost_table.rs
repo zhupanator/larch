@@ -16,7 +16,7 @@ use larch_core::implement_epic::{
     cost_table::{Charged, Inputs, StepInput, none_line, render},
     forge::RunForge,
     handback::recording::known_count,
-    parse_utc,
+    parse_utc, protocol,
     records::{CostRow, Costs, gather, parse_costs},
     reviewed::reviewer_file,
     sorting::measure::rounds_of,
@@ -302,7 +302,9 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
                 .flat_map(|session| &session.timeline)
                 .chain(&own_logs),
         );
-        inputs.steps = steps(forge, &state, &levels).await;
+        // Only a short hand-back calls a count unknown: any other note is words.
+        let unknown = protocol::names_requests(run.protocol()?);
+        inputs.steps = steps(forge, &state, &levels, unknown).await;
         measure(run, &state, &mut inputs);
         Ok(render(&inputs))
     })
@@ -314,7 +316,15 @@ async fn steps(
     forge: &dyn RunForge,
     state: &StateTable,
     levels: &BTreeMap<String, (i64, String)>,
+    unknown: bool,
 ) -> Vec<StepInput> {
+    let known = |step, name, count| {
+        if unknown {
+            known_count(step, name, count)
+        } else {
+            Some(count)
+        }
+    };
     let mut steps = Vec::new();
     for step in &state.steps {
         let kind = match step.kind {
@@ -338,10 +348,10 @@ async fn steps(
             kind,
             lines,
             counts: [
-                known_count(step, "rounds", step.rounds),
-                known_count(step, "blocking", step.blocking),
-                known_count(step, "other", step.other),
-                known_count(step, "capped", step.capped),
+                known(step, "rounds", step.rounds),
+                known(step, "blocking", step.blocking),
+                known(step, "other", step.other),
+                known(step, "capped", step.capped),
                 step.decided_alone,
             ],
         });

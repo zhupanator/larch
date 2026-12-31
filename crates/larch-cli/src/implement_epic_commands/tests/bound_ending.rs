@@ -242,7 +242,7 @@ mod bound_ending_tests {
         for kind in KINDS {
             for many in [1, 70] {
                 let n = names(kind);
-                let host = Host::new(kind, &[("a", "")]).begun();
+                let mut host = Host::new(kind, &[("a", "")]).begun();
                 let child = |at: u32| format!("{}#{}", n.app, 900 + at);
                 let forge = &host.looped.world.forge;
                 for at in 1..=many {
@@ -262,7 +262,39 @@ mod bound_ending_tests {
                 }
                 let back = fs::read_to_string(hand_back_file(&host, 1)).expect("hand-back");
                 assert!(back.contains(&format!("nostep {}", child(1))), "{back}");
+                // The next session settles none of it, and says each once.
+                host.looped.end();
+                host.run = Host::session(&host.looped, 2, None);
+                host.read_on();
+                host.run.write("draining", "\n").expect("drain");
+                let ended = (0..6).any(|_| host.next() == "end wind-down");
+                assert!(ended);
+                let text = host.run.read("continue.md");
+                for at in [1, many] {
+                    let told = format!("nostep {} ", child(at));
+                    assert_eq!(text.matches(&told).count(), 1, "{text}");
+                }
             }
+        }
+    }
+
+    /// A question that the last checkpoint asks is on the epic when the session
+    /// ends.
+    #[test]
+    fn a_question_of_the_last_checkpoint_is_published() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
+            let table = host.run.table().expect("table");
+            let issue = table.get("b").expect("b").issue.clone().expect("issue");
+            let forge = &host.looped.world.forge;
+            forge.state().issues.get_mut(&issue).expect("child").open = false;
+            host.run.write("draining", "\n").expect("drain");
+            assert_eq!(host.next(), "end wind-down");
+            let rows = host.run.waiting().expect("rows");
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            let body = forge.state().issues[names(kind).epic].body.clone();
+            assert!(rows[0].why.contains("closed by a person"), "{rows:?}");
+            assert!(body.contains(&rows[0].why), "{body}");
         }
     }
 

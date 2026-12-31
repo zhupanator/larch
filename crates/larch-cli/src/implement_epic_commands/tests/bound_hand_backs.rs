@@ -17,6 +17,7 @@ mod bound_hand_backs_tests {
         advance::HEADINGS,
         forge::ChangeState,
         requests::{Back, Cause, Request},
+        skill_step::parse_for,
         table::{Step, StepKind, StepState, WaitingKind},
     };
     use std::fs;
@@ -241,7 +242,8 @@ mod bound_hand_backs_tests {
             let asked = requests_of(&host.step_dir("k")).expect("requests");
             let answer = || back(&host.run, &host.step_dir("k"), &asked[0]);
             let cut = whole.replace("end: handback\n", "");
-            let long = "step: k\nfinished: yes\nmerged: -\nwaiting: -\ntargets: 0\nstopped: none\n";
+            let long = "step: k\nfinished: yes\nmerged: none\nwaiting: none\nstopped: none\nissues: none\n";
+            assert!(parse_for(long, "k", 3).is_ok(), "only its frame is wrong");
             for text in [cut.as_str(), long] {
                 fs::write(&file, text).expect("out of form");
                 assert_eq!(answer(), Ok(Back::Unrecorded));

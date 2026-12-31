@@ -513,7 +513,7 @@ When nothing is ready and nothing is under way, `session` ends the session in th
 1. The run's file `ending` keeps the cause, why, and what isn't settled.
 2. Each step still on the running list is given up, its state and PR kept, and the jobs left by owners are stopped.
 3. `continue.md` is written and checked. The phase, the verdict, the steps by state and the directories come from the run's records. The entries of the continuation that the session read, and that nobody marked done, follow in their own words. A reason that a continuation can't hold is left to the hand-back. A result that still waits for the session's `--done` comes along with its step's directory, and the next session is asked the same. Each other action given and not settled is an entry under `#### First`.
-4. The last checkpoint is made. When it finds an approval that is still lifted, or trips the wire, that becomes the cause, and the steps from 1 on are made again. What it leaves to a session, such as `nostep <issue> <status>`, is in the end, the hand-back and the continuation, which is then checkpointed once more.
+4. The last checkpoint is made. When it finds an approval that is still lifted, or trips the wire, that becomes the cause, and the steps from 1 on are made again. What it leaves to a session, such as `nostep <issue> <status>`, is in the end, the hand-back and the continuation, and both are made again until nothing new is asked, of the session or of the operator.
 5. The hand-back `session-<n>.md` is written in the loop's directory, and `ending` is removed.
 
 | Cause | Verdict |

@@ -235,10 +235,10 @@ impl Driver<'_> {
         }
         let file = self.run.dir.join("continue.md");
         let path = file.display().to_string();
-        // The continuation says what the checkpoint asks for, so it is written
-        // again until both say the same.
+        // The continuation says what the checkpoint asks for, and the epic has the
+        // questions it asked: both are written again until nothing is new.
         for _ in 0..PASSES {
-            let before = self.run.read_kept(ASKED)?;
+            let before = (self.run.read_kept(ASKED)?, self.run.waiting()?);
             write_atomic(&file, &self.continuation_text(ending)?)?;
             let kept = self.verb(&["continuation", "--run", &run, "--file", &path])?;
             if let Some(left) = kept.lines.iter().find(|line| line.starts_with("left ")) {
@@ -246,7 +246,7 @@ impl Driver<'_> {
             }
             let done = self.verb(&["checkpoint", "--run", &run])?;
             let asked = self.keep_asked(&done.lines)?;
-            if self.run.read_kept(ASKED)? == before {
+            if (self.run.read_kept(ASKED)?, self.run.waiting()?) == before {
                 return Ok(asked);
             }
         }
@@ -283,7 +283,19 @@ impl Driver<'_> {
         // The next session settles what this one was asked and didn't answer. A
         // line that no continuation can hold is in the hand-back.
         let mut unsettled = Vec::new();
+        // One that the session read, and didn't settle, may stand among others.
+        let read = |open: &str| {
+            first.iter().any(|entry| {
+                let entry = entry.strip_prefix("- ").unwrap_or(entry);
+                entry
+                    .strip_prefix(UNSETTLED)
+                    .is_some_and(|all| format!("; {all}; ").contains(&format!("; {open}; ")))
+            })
+        };
         for open in self.unsettled(ending)? {
+            if read(&open) {
+                continue;
+            }
             let entry = format!("- {UNSETTLED}{open}");
             let held = holds(&render([
                 stands(&ending.cause)?,

@@ -363,6 +363,7 @@ mod kept_installation_tests {
                 ImplementEpicCommand::LoopEnd(LoopEndArgs {
                     dir: kept.dir(),
                     cancel: false,
+                    ended: false,
                 })
             };
             assert_eq!(
@@ -458,6 +459,7 @@ mod kept_installation_tests {
                 let end = ImplementEpicCommand::LoopEnd(LoopEndArgs {
                     dir: kept.dir(),
                     cancel: false,
+                    ended: false,
                 });
                 let why = dispatch(end).expect_err("no pin");
                 assert!(why.contains("only `loop-start` can establish"), "{why}");

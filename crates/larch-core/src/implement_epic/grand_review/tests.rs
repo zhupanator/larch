@@ -722,6 +722,41 @@ mod told_tests {
 
     /// Acceptance 8 and 10 of #9565, as the projects are told them.
     #[test]
+    fn a_defect_that_is_back_is_kept_open_as_it_was() {
+        let (first, second, third) = (place(1, 1), place(1, 2), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let told = one.findings(None).expect("findings");
+        let empty = |at: &Place| {
+            let mut record = told[0].clone();
+            record.place = at.clone();
+            record.findings.clear();
+            vec![record]
+        };
+        let back = |it: &ItemId, _: &str| *it == id(&first, 2);
+        let mut same = empty(&second);
+        keep_open(&mut same, &told, back);
+        assert_eq!(same[0].findings, [], "its repair is under way");
+        let mut check = third.clone();
+        check.unit = Unit::Repairs {
+            cycle: 1,
+            check: "repairs".to_owned(),
+        };
+        for at in [third, check] {
+            let mut own = empty(&at);
+            for _ in 0..2 {
+                keep_open(&mut own, &told, back);
+            }
+            let [kept] = &own[0].findings[..] else {
+                panic!("one finding")
+            };
+            let was = &told[0].findings[1];
+            assert_eq!((kept.number, &kept.defect), (1, &was.defect));
+            assert_eq!(kept.told, was.told, "its condition is the same");
+            assert_eq!(own[0].check(), Ok(()));
+        }
+    }
+
+    #[test]
     fn a_repair_of_the_driver_has_to_be_checked() {
         let at = place(1, 1);
         let mut round = Round::new(&at, &[APP], &["a", "b", "c"]);

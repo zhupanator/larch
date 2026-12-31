@@ -7,9 +7,10 @@
 //! same time: the repairs of a round start while the next one searches.
 
 use super::{
+    epic_snapshot::{TreePath, map::Interface},
     grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
     phases::{LIMIT, Phase, Position},
-    repair_children::{Left, left, repaired_by},
+    repair_children::{Left, left, moved_defects, repaired_by},
     table::{StateTable, Step},
 };
 use crate::review_engine::{
@@ -60,7 +61,7 @@ pub struct Repaired {
     /// The PRs that it landed. One that was dropped has none.
     pub prs: Vec<String>,
     /// The shared contracts, stored formats, trust boundaries and recovery that it
-    /// changed, or why nobody can tell. Empty when both checkers say it changed none.
+    /// changed, or why nobody can tell: see [`boundaries`].
     pub boundaries: Vec<String>,
 }
 
@@ -86,6 +87,29 @@ fn bound(place: &Place, revisions: &[Revision], ours: bool) -> Result<(), String
     place.check()
 }
 
+/// What a repair that changed `paths` changed of the shared `interfaces` in the
+/// epic's map, and what its checkers `saw` beside that.
+///
+/// The checkers can only add: a map has no trust boundary and no recovery. Paths
+/// that nobody could tell, with the reason, count as a changed boundary.
+#[must_use]
+pub fn boundaries(
+    interfaces: &[Interface],
+    paths: Result<&BTreeMap<&TreePath, usize>, &str>,
+    saw: &[String],
+) -> Vec<String> {
+    let mut all: Vec<String> = match paths {
+        Ok(paths) => (interfaces.iter())
+            .filter(|it| it.is_touched(paths))
+            .map(|it| it.name.clone())
+            .collect(),
+        Err(why) => vec![format!("its changed paths are unknown: {why}")],
+    };
+    all.extend(saw.iter().cloned());
+    all.dedup();
+    all
+}
+
 impl Record for Verified {
     const KIND: &'static str = "review-epic-verified";
     const VERSION: u32 = 1;
@@ -106,9 +130,9 @@ impl Record for Verified {
         for one in &self.conditions {
             filled(&one.finding.to_string(), "reason", &one.why)?;
             let own = self.repairs.iter().find(|it| it.step == one.step);
-            if own.is_none_or(|it| one.done && it.prs.is_empty()) {
+            if own.is_none() {
                 return Err(format!(
-                    "{}: {} repaired nothing that was checked",
+                    "{}: {} is no repair that was checked",
                     one.finding, one.step
                 ));
             }
@@ -169,13 +193,24 @@ pub struct Harm {
     pub why: String,
 }
 
+/// A finished round. One that isn't complete has no figures, and so is none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Round {
+    pub place: Place,
+    pub new: New,
+    /// The defects of earlier rounds that it raised again: see
+    /// [`back`](super::grand_review::back). Its findings, or those of an earlier
+    /// round of its cycle, have each: see
+    /// [`keep_open`](super::grand_review::keep_open).
+    pub back: BTreeSet<ItemId>,
+}
+
 /// All that the decision is taken from.
 pub struct Review<'a> {
     /// The last cycle whose snapshot is frozen, 0 before the first.
     pub cycle: u8,
-    /// Each finished round of every cycle, in order. A round that isn't complete
-    /// has no figures and isn't here.
-    pub rounds: &'a [(Place, New)],
+    /// Of every cycle, in order.
+    pub rounds: &'a [Round],
     /// The findings of all rounds and checks.
     pub findings: &'a [Findings],
     /// In the order of their cycles.
@@ -187,6 +222,8 @@ pub struct Review<'a> {
     /// which has checks of its own.
     pub late: &'a [Late],
     pub late_checked: &'a [LateChecked],
+    /// The resolution has begun. No cycle follows any more.
+    pub resolving: bool,
 }
 
 /// Something that is due now.
@@ -233,6 +270,18 @@ pub fn check_place(epic: &str, cycle: u8) -> Place {
     }
 }
 
+/// Whether the round or check at `one` comes before that at `other`.
+fn is_before(one: &Place, other: &Place) -> bool {
+    let at = |it: &Place| {
+        let round = match it.unit {
+            Unit::Repairs { .. } => u8::MAX,
+            _ => it.round,
+        };
+        (cycle_of(it), round)
+    };
+    at(one) < at(other)
+}
+
 const fn cycle_of(place: &Place) -> u8 {
     match place.unit {
         Unit::Epic { cycle } | Unit::Repairs { cycle, .. } => cycle,
@@ -250,13 +299,13 @@ impl Review<'_> {
         self.check()?;
         let mut decided = Vec::new();
         for cycle in 1..=self.cycle {
-            let own = |it: &&(Place, New)| cycle_of(&it.0) == cycle;
-            for (place, new) in self.rounds.iter().filter(own) {
+            let own = |it: &&Round| cycle_of(&it.place) == cycle;
+            for Round { place, new, .. } in self.rounds.iter().filter(own) {
                 decided.push((place.clone(), said(place.round, *new)));
             }
             let over = cycle < self.cycle || self.is_over(cycle);
             if over && let Some(line) = self.said(cycle) {
-                decided.push((check_place(&self.rounds[0].0.subject, cycle), line));
+                decided.push((check_place(&self.rounds[0].place.subject, cycle), line));
             }
         }
         let (position, due) = self.now();
@@ -268,8 +317,8 @@ impl Review<'_> {
     }
 
     fn of(&self, cycle: u8) -> impl Iterator<Item = New> + use<'_> {
-        let own = move |it: &&(Place, New)| cycle_of(&it.0) == cycle;
-        self.rounds.iter().filter(own).map(|(_, new)| *new)
+        let own = move |it: &&Round| cycle_of(&it.place) == cycle;
+        self.rounds.iter().filter(own).map(|it| it.new)
     }
 
     /// The round that the cycle searches, `None` when it is enough.
@@ -296,7 +345,7 @@ impl Review<'_> {
             if let Some(of) = self.verified(cycle) {
                 return read(of, step);
             }
-            let due = |it: &Reference| it.cycle + u8::from(it.round == 0) <= cycle;
+            let due = |it: &Reference| it.repaired_in() <= cycle;
             !self.verified.iter().any(|of| read(of, step)) && repaired_by(step).iter().all(due)
         };
         self.table.steps.iter().filter(own).collect()
@@ -361,7 +410,7 @@ impl Review<'_> {
             }
             return (repairs, due);
         }
-        if cycle < LIMIT && !self.reasons(cycle).is_empty() {
+        if cycle < LIMIT && !self.resolving && !self.reasons(cycle).is_empty() {
             due.push(Action::Freeze { cycle: cycle + 1 });
             return (repairs, due);
         }
@@ -473,7 +522,7 @@ impl Review<'_> {
             "another cycle"
         } else if reasons.is_empty() {
             "enough"
-        } else if cycle < LIMIT {
+        } else if cycle < LIMIT && !self.resolving {
             "another cycle"
         } else {
             "the last cycle"
@@ -506,10 +555,11 @@ impl Review<'_> {
                 last.insert((defect, &record.project), (reference, finding));
             }
         }
+        let gone = moved_defects(self.findings, self.moved);
         let mut harms: Vec<Harm> = Vec::new();
         for ((defect, project), (reference, finding)) in last {
             let verdict = verdicts.get(&(defect, project));
-            if self.moved.contains(&reference)
+            if gone.contains(&(project, defect))
                 || verdict.is_some_and(|it| it.done && it.finding == reference)
             {
                 continue;
@@ -537,13 +587,38 @@ impl Review<'_> {
         harms
     }
 
+    /// Refuse findings of `place` that aren't those of its figures: a defect that
+    /// only a figure tells of would be lost.
+    fn has_all(&self, place: &Place, new: New) -> Result<(), String> {
+        let is_own = |it: &&Findings| it.place == *place;
+        let all = |own: bool| {
+            let records = self.findings.iter().filter(move |it| is_own(it) == own);
+            let records = records.filter(move |it| own || is_before(&it.place, place));
+            records.flat_map(|it| &it.findings)
+        };
+        let known: BTreeSet<&ItemId> = all(false).map(Finding::known_as).collect();
+        let mut found: BTreeMap<&ItemId, Severity> = BTreeMap::new();
+        for finding in all(true).filter(|it| !known.contains(it.known_as())) {
+            found.insert(finding.known_as(), finding.severity);
+        }
+        let count = |severity| found.values().filter(|it| **it == severity).count();
+        let there = [Severity::Critical, Severity::Blocking].map(count);
+        if there == [new.critical, new.blocking].map(|it| it as usize) {
+            return Ok(());
+        }
+        Err(format!(
+            "{place} confirmed C{} B{}, and its findings have C{} B{}",
+            new.critical, new.blocking, there[0], there[1]
+        ))
+    }
+
     /// Whether the records follow from each other.
     fn check(&self) -> Result<(), String> {
         if self.cycle > LIMIT {
             return Err(format!("an epic's review has at most {LIMIT} cycles"));
         }
         let mut before = (0, 0);
-        for (place, _) in self.rounds {
+        for Round { place, new, back } in self.rounds {
             if !matches!(place.unit, Unit::Epic { .. }) {
                 return Err(format!("{place} is no round of an epic's review"));
             }
@@ -554,6 +629,15 @@ impl Review<'_> {
                 return Err(format!("nothing asked for {place}"));
             }
             before = at;
+            self.has_all(place, *new)?;
+            let cycle = |it: &&Findings| repaired_in(&it.place) == at.0;
+            let here = self.findings.iter().filter(cycle);
+            let here: BTreeSet<&ItemId> = here
+                .flat_map(|it| it.findings.iter().map(Finding::known_as))
+                .collect();
+            if let Some(lost) = back.iter().find(|it| !here.contains(it)) {
+                return Err(format!("{place}: {lost} is back and no finding has it"));
+            }
         }
         for cycle in 1..=self.cycle {
             let done = self.of(cycle).count();
@@ -580,6 +664,7 @@ impl Review<'_> {
                 return Err(format!("nothing asked for the {}", one.place));
             }
             last = cycle;
+            self.has_all(&one.place, one.new)?;
             for failed in one.conditions.iter().filter(|it| !it.done) {
                 let known = named(self.findings, &failed.finding).map(Finding::known_as);
                 let mut own = self

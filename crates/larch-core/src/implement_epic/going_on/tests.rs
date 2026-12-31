@@ -1,17 +1,22 @@
 #[cfg(test)]
 mod going_on_tests {
     use super::super::{
-        Action, Condition, Course, Harm, Late, LateChecked, Repaired, Review, Verified,
-        check_place, score,
+        Action, Condition, Course, Harm, Late, LateChecked, Repaired, Review, Round, Verified,
+        boundaries, check_place, score,
     };
     use crate::{
         implement_epic::{
-            grand_review::{Finding, Findings, New, Reference, Repair, Told},
+            epic_snapshot::{
+                TreePath,
+                map::{Interface, Kind},
+            },
+            grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open},
             phases::Phase,
             repair_children::noted,
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
+            ledger::Answer,
             left::Cause,
             record::Record,
             repairs::Due,
@@ -48,13 +53,14 @@ mod going_on_tests {
     #[derive(Default)]
     struct Played {
         cycle: u8,
-        rounds: Vec<(Place, New)>,
+        rounds: Vec<Round>,
         findings: Vec<Findings>,
         verified: Vec<Verified>,
         steps: Vec<Step>,
         moved: BTreeSet<Reference>,
         late: Vec<Late>,
         late_checked: Vec<LateChecked>,
+        resolving: bool,
     }
 
     impl Played {
@@ -68,11 +74,15 @@ mod going_on_tests {
         /// The next round, with this many new defects.
         fn round(&mut self, critical: u32, blocking: u32) -> &mut Self {
             let done = self.rounds.iter();
-            let done = done.filter(|(it, _)| it.unit == Unit::Epic { cycle: self.cycle });
+            let done = done.filter(|it| it.place.unit == Unit::Epic { cycle: self.cycle });
             let round = u8::try_from(done.count()).expect("few") + 1;
             let at = place(self.cycle, round);
             self.found(&at, critical, blocking);
-            self.rounds.push((at, New { critical, blocking }));
+            self.rounds.push(Round {
+                place: at,
+                new: New { critical, blocking },
+                back: BTreeSet::new(),
+            });
             self
         }
 
@@ -184,6 +194,7 @@ mod going_on_tests {
                 moved: &self.moved,
                 late: &self.late,
                 late_checked: &self.late_checked,
+                resolving: self.resolving,
             }
             .course()
         }
@@ -238,6 +249,14 @@ mod going_on_tests {
         }
     }
 
+    fn quiet(cycle: u8, round: u8) -> Round {
+        Round {
+            place: place(cycle, round),
+            new: New::default(),
+            back: BTreeSet::new(),
+        }
+    }
+
     const fn search(cycle: u8, round: u8) -> Action {
         Action::Search { cycle, round }
     }
@@ -273,9 +292,9 @@ mod going_on_tests {
                 .any(|it| matches!(it, Action::Search { .. }))
         );
         // Nobody can put a round behind one that was enough, or a fourth one.
-        one.rounds.push((place(1, 2), New::default()));
+        one.rounds.push(quiet(1, 2));
         assert!(one.try_course().is_err());
-        three.rounds.push((place(1, 4), New::default()));
+        three.rounds.push(quiet(1, 4));
         assert!(three.try_course().is_err());
     }
 
@@ -285,12 +304,21 @@ mod going_on_tests {
         played.round(0, 2);
         let at = place(1, 2);
         played.found(&at, 0, 2);
-        for finding in &mut played.findings[1].findings {
-            finding.first = Some(finding.defect.clone());
-            finding.defect = ItemId::new(&format!("{}x", finding.defect)).expect("item");
+        played.rounds.push(quiet(1, 2));
+        let refused = played.try_course().expect_err("two that are new");
+        assert!(
+            refused.contains("C0 B0, and its findings have C0 B2"),
+            "{refused}"
+        );
+        for number in [0, 1] {
+            let first = played.findings[0].findings[number].defect.clone();
+            played.findings[1].findings[number].first = Some(first);
         }
-        played.rounds.push((at, New::default()));
         assert_eq!(played.last(), "round 2: C0 B0 = 0, enough");
+        // One that a finder raised in the same words has no finding of its own.
+        let back = &mut played.rounds[1].back;
+        back.insert(ItemId::new("C1-R1-B001").expect("item"));
+        assert!(played.try_course().is_ok());
     }
 
     #[test]
@@ -370,6 +398,14 @@ mod going_on_tests {
         assert!(format.last().ends_with("b1 changed a shared boundary"));
         let mut new = small();
         new.verify(&[], |it| it.new.blocking = 1);
+        let refused = new.try_course().expect_err("no finding has it");
+        assert!(
+            refused.contains("C0 B1, and its findings have C0 B0"),
+            "{refused}"
+        );
+        let mut found = finding(&place(1, 3), 1, Severity::Blocking);
+        found.number = 1;
+        new.findings[1].findings.push(found);
         assert_eq!(new.due(), next);
         let mut work = small();
         work.verify(&[], |_| ()).lands("b1");
@@ -377,6 +413,84 @@ mod going_on_tests {
         work.lands("s4");
         assert_eq!(work.due(), next);
         assert!(work.last().ends_with("new work: acme/app!s4"));
+        // Once the resolution has begun, it is checked and no cycle follows.
+        work.resolving = true;
+        let late = vec![format!("{APP}!s4")];
+        assert_eq!(work.due(), [Action::CheckLate(late)]);
+        assert_eq!(work.course().position.phase, Phase::Resolution);
+    }
+
+    #[test]
+    fn a_repaired_defect_that_is_back_is_repaired_again() {
+        let mut played = Played::new();
+        played.round(1, 0).round(0, 0);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        played.verify(&[], |_| ()).freeze().round(0, 0);
+        let defect = played.findings[0].findings[0].defect.clone();
+        played.rounds[2].back.insert(defect.clone());
+        let refused = played.try_course().expect_err("nothing has it");
+        assert!(
+            refused.contains("is back and no finding has it"),
+            "{refused}"
+        );
+        let (before, own) = played.findings.split_at_mut(3);
+        keep_open(own, before, |it, _| *it == defect);
+        assert_eq!(
+            played.due(),
+            [Action::Repair(place(2, 1))],
+            "it scores nothing"
+        );
+        played.child("b2", &["C2-R1-F1"], StepState::Done);
+        assert_eq!(played.due(), [Action::Verify { cycle: 2 }]);
+    }
+
+    #[test]
+    fn a_position_can_always_be_written() {
+        let mut played = Played::new();
+        let mut at = played.course().position;
+        let mut move_on = |played: &Played| {
+            let next = played.course().position;
+            if next != at {
+                assert_eq!(at.may_become(next), Ok(()));
+                at = next;
+            }
+            next.phase
+        };
+        move_on(played.round(1, 0));
+        assert_eq!(move_on(played.round(0, 0)), Phase::Repairs);
+        move_on(played.child("b1", &["C1-R1-F1"], StepState::Done));
+        assert_eq!(move_on(played.verify(&[], |_| ())), Phase::Repairs);
+        assert_eq!(move_on(played.freeze()), Phase::GrandReview);
+        assert_eq!(
+            move_on(played.round(0, 0)),
+            Phase::Resolution,
+            "a quiet cycle has no repairs"
+        );
+    }
+
+    #[test]
+    fn a_boundary_is_told_by_the_map_and_the_paths() {
+        let path = |it: &str| TreePath::new(&format!("acme~app@main/{it}")).expect("path");
+        let of = |it: &str| Answer::Found(vec![path(it)]);
+        let ledger = Interface {
+            name: "the ledger's file".to_owned(),
+            kind: Kind::FileFormat,
+            producers: of("write.rs"),
+            consumers: of("read.rs"),
+            said: Vec::new(),
+        };
+        let (one, other) = (path("read.rs"), path("page.rs"));
+        let all = [ledger];
+        let told = |paths: &[&TreePath], saw: &[String]| {
+            let paths = paths.iter().map(|it| (*it, 1)).collect();
+            boundaries(&all, Ok(&paths), saw)
+        };
+        assert_eq!(told(&[&one], &[]), ["the ledger's file"]);
+        assert_eq!(told(&[&other], &[]).len(), 0);
+        let saw = ["who may read a page".to_owned()];
+        assert_eq!(told(&[&other], &saw), saw);
+        let unknown = boundaries(&all, Err("nobody read them"), &[]);
+        assert_eq!(unknown.len(), 1, "what nobody can tell counts");
     }
 
     #[test]
@@ -490,7 +604,11 @@ mod going_on_tests {
             played.freeze().round(0, 0);
         }
         assert_eq!(played.harms()[0].why, "no repair was possible");
-        // The operator took it out of the epic.
+        // The operator took it out of the epic, however often it is found.
+        let mut again = played.findings[0].findings[0].clone();
+        again.first = Some(again.defect.clone());
+        again.defect = ItemId::new("C3-R1-B001").expect("item");
+        played.findings[2].findings.push(again);
         played.moved.insert(name("C1-R1-F1"));
         assert_eq!(played.harms(), []);
     }
@@ -501,13 +619,15 @@ mod going_on_tests {
         played.round(0, 1);
         played.child("b1", &["C1-R1-F1"], StepState::Done);
         played.verify(&[], |_| ());
-        let good = played.verified[0].clone();
+        let mut good = played.verified[0].clone();
+        // Another change repaired it, so its child was done without a PR.
+        good.repairs[0].prs.clear();
+        assert_eq!(good.check(), Ok(()));
         let refused = |change: &dyn Fn(&mut Verified)| {
             let mut own = good.clone();
             change(&mut own);
             own.check().expect_err("refused")
         };
-        refused(&|it| it.repairs[0].prs.clear());
         refused(&|it| it.repairs.clear());
         refused(&|it| it.revisions.clear());
         refused(&|it| it.place = place(1, 1));

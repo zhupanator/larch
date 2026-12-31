@@ -457,7 +457,7 @@ An epic has a protocol number, and so have its loop and its runs. Protocol 2 is 
 Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does, keeps where the epic stands (#9548) and [what it landed](#what-landed) (#9561), has [one command for the session](#the-session-command), and [binds each result and each checkpoint](#what-a-result-and-a-checkpoint-are-bound-to) to what they answer (#9740).
 
 - **The phase.** The state block has three more lines above its tables: `Phase: <phase> cycle <c> round <r>`, `Outstanding: <references, or none>` and `Run: <run> on <machine>`. The phases are `children`, `grand-review`, `repairs`, `resolution` and `closing`. Cycle and round are 0 with the children, and 1 to 3 after them. They stay in the block's head when its tables [overflow](#size-and-overflow-parts). A block without one of the lines is damaged and refused.
-- **Moves.** `Position::next` in `crates/larch-core/src/implement_epic/phases.rs` lists the legal ones: `children` to the first round of cycle 1, a round to the next one or to `repairs`, `repairs` to the first round of the next cycle or to `resolution`, and `resolution` to `closing`. A checkpoint writes the phase as it is or one move on. It refuses any other move, naming both, and writes nothing.
+- **Moves.** `Position::next` in `crates/larch-core/src/implement_epic/phases.rs` lists the legal ones: `children` to the first round of cycle 1, a round to the next one, to `repairs`, or to `resolution` when it leaves nothing to repair, `repairs` to the first round of the next cycle or to `resolution`, and `resolution` to `closing`. A checkpoint writes the phase as it is or one move on. It refuses any other move, naming both, and writes nothing.
 - **Who writes it.** Only `checkpoint`, from the run's `progress` file, which `start-run` takes from the state block. The run is named after the session that began the epic, and each later session keeps that name. A checkpoint of another run is refused.
 - **The machine.** larch gives each machine a made-up name, in the file `machine` of its `implement-epic` state directory. An epic is refused on every machine but the one its state names. An unreadable name is refused too, and never made anew.
 - **The first checkpoint** comes before any work: `brief`, `chore`, `reformat-do` and `step start` are refused until then. It begins with the children.
@@ -2022,7 +2022,7 @@ A confirmed finding of protocol 3's final review is repaired by a child of the e
 - **The limit of children.** When the forge takes no more, two groups of one project that change the same lines and wait for the same have to become one, as far as the limits above allow it. If the limit is met while a round is filed, the driver groups the rest anew. Every other group is filed too, and is a step with the mark `no: child limit`.
 - **Room.** Whether the epic's description has room for all new steps is found out before the first issue is filed. If not, nothing is filed.
 - **A stop.** The checked groups are kept before the first filing, and the same command goes on where it stopped. If the reply to a creation is lost, the issue is looked for by its marker. Another one is made only when ten minutes have passed and the list of open issues still lacks it. Until then no other answer is taken. A machine that lacks the groups first looks for findings that were added to a repair's issue and for issues with such a marker that no step records. The issue names what it waits for by digests, so the order is kept. If a repair that it waits for has no step and isn't listed, the issue gets no step either, and the command says what to do. An issue that belongs to another epic by now is left alone. Then the rest is grouped anew.
-- **A child that was moved** out of the epic isn't taken back, and its findings get no other child. A line names them.
+- **A child that was moved** out of the epic isn't taken back, and its findings get no other child, also when a later round or cycle finds them again. A line names them.
 - **Private findings** reach no forge: see [Repair children of a final review](security/artifacts-redaction-and-publication.md#repair-children-of-a-final-review).
 
 ### Another round, another cycle, or enough
@@ -2032,14 +2032,14 @@ The program decides whether protocol 3's final review goes on (#9567, inactive u
 - **Another round.** C and B are the critical and blocking defects that a round confirmed and that were not known before. When `12C + 4B >= 8`, another round follows, up to three in a cycle. One blocker is 4 and ends the search, two are 8, and one critical defect is 12. Claims that are filed or discarded don't count. A round that isn't complete has no figures, so it is completed first.
 - **Rounds and repairs overlap.** All rounds of a cycle search the same frozen state. The repairs of a round begin at once, and the next round doesn't wait for them.
 - **The check of the repairs** begins when the search is over and every repair of the cycle is done or dropped. It says for each finding whether its condition holds on the merged result, also in the third cycle.
-- **A failed repair** leaves the defect open. The check's own findings have it again, unchanged, as `C1-V-F2` in place of `C1-R1-F3`. The next cycle repairs it by a new child, against the same condition. Nobody judges it anew.
+- **A failed repair** leaves the defect open. The check's own findings have it again, unchanged, as `C1-V-F2` in place of `C1-R1-F3`. The next cycle repairs it by a new child, against the same condition. Nobody judges it anew. The same holds when a later cycle raises a repaired defect again in the same words.
 - **Another cycle**, up to three, follows for each of these reasons:
   - a repair of a critical defect landed;
   - at least three repairs landed. A repair is one child, however many defects it repairs;
-  - a repair changed a shared contract, a stored format, a trust boundary or recovery, or nobody can tell whether it did;
+  - a repair changed a shared contract, a stored format, a trust boundary or recovery. It did when it changed a path of an interface in the epic's map, when nobody can tell its paths, and when a checker saw such a change that the map lacks;
   - the check confirmed a new defect;
   - a serious defect is still open, with or without a repair;
-  - other work landed after the cycle's snapshot.
+  - other work landed after the cycle's snapshot, unless the resolution has begun.
 - **After the third cycle** serious defects that are still open go to the resolution, each with the reason why it is open. A review without any goes there too, with an empty list.
 - **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. In the third cycle it may run beside the check of the repairs.
 - **The log** has one line for each decision, with its figures:
@@ -2049,7 +2049,7 @@ round 2: C0 B2 = 8, another round
 cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, new C0 B0 = another cycle: serious and still open: 1
 ```
 
-Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, and a failed repair that no finding keeps open.
+Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, a failed repair or a returned defect that no finding keeps open, and figures that differ from the findings.
 
 ### Protocol 3's repairs and their check
 
@@ -2816,7 +2816,7 @@ For each obligation the map has:
 - the lines that it comes from, and the exit and acceptance criteria that these belong to. Each criterion has at least one obligation;
 - the children whose own texts demand it or whose PRs changed a path of its evidence, and apart from them the children that the judgment names;
 - the changed paths and the interfaces that belong to it;
-- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. It is judgment when it goes by a child or an obligation that somebody named;
+- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. A gap of the last cycle names the obligation whose criterion still has the same text, whatever its number is now. It is judgment when it goes by a child or an obligation that somebody named;
 - its areas: those of its evidence, else the one where its children changed the most. Whoever is assigned an area has to examine its obligations. A reviewer gets these with the references to their lines, and doesn't sort the lines again.
 
 #### The ledger of obligations

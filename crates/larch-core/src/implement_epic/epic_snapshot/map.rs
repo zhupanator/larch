@@ -794,6 +794,7 @@ fn requirements(
         let sources = sources.get(id).map_or(&[][..], Vec::as_slice);
         let criteria = snapshot.criteria.iter();
         let criteria = criteria.filter(|it| sources.iter().any(|item| it.has(item)));
+        let its: Vec<&Criterion> = criteria.clone().collect();
         let is_own = |child: &str| {
             let mut sources = sources.iter().filter_map(|it| it.strip_prefix(child));
             let demands = sources.any(|it| it == ":title" || it.starts_with(":body:"));
@@ -826,7 +827,7 @@ fn requirements(
         let is_near = |path: &TreePath| evidence.contains(path);
         let near = interfaces.all().iter().filter(|it| it.paths().any(is_near));
         let carried = gathered.carried.iter().filter_map(|item| {
-            let by = links(item, id, [own_steps, &steps], about)?;
+            let by = links(item, (id, &its), [own_steps, &steps], about)?;
             let item = item.id.clone();
             Some(Linked { item, by })
         });
@@ -864,16 +865,44 @@ fn requirements(
     Ok(rows)
 }
 
-/// Who says that `item` has to do with the obligation `id`, whose children had the
-/// `steps`: first those that the program found, then all of them.
+impl Carried {
+    /// Keep which criteria of `snapshot`, the last cycle's, the obligation comes from
+    /// that this names by the id it has in `map`, the map of that cycle.
+    pub fn bind(&mut self, snapshot: &Snapshot, map: &Map) {
+        if let Some(name) = self.obligation() {
+            let row = map.requirements.iter().find(|it| it.id == name);
+            let is_own = |it: &&Criterion| row.is_some_and(|row| row.criteria.contains(&it.id));
+            let own = snapshot.criteria.iter().filter(is_own);
+            self.criteria = Some(own.map(|it| it.digest.clone()).collect());
+        }
+    }
+
+    /// The obligation that a gap names.
+    fn obligation(&self) -> Option<&str> {
+        match &self.what {
+            Handed::Gap(gap) => match &gap.what {
+                Some(Obligation::Requirement(name)) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Who says that `item` has to do with the obligation `id` of these criteria, whose
+/// children had the `steps`: first those that the program found, then all of them.
 fn links(
     item: &Carried,
-    id: &str,
+    (id, criteria): (&str, &[&Criterion]),
     steps: [&[&String]; 2],
     about: &BTreeMap<String, Answer<String>>,
 ) -> Option<By> {
-    let is_named = matches!(&item.what, Handed::Gap(gap)
-        if matches!(&gap.what, Some(Obligation::Requirement(name)) if name == id));
+    let is_named = item.obligation().is_some_and(|name| {
+        let was = item.criteria.as_ref();
+        was.map_or(name == id, |was| {
+            criteria.iter().any(|it| was.contains(&it.digest))
+        })
+    });
     let [own, all] = steps.map(|it| item.step.as_ref().is_some_and(|step| it.contains(&step)));
     let is_said = |said: &Answer<String>| said.all().iter().any(|it| it == id);
     if is_named || own {

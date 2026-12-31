@@ -803,6 +803,11 @@ pub struct Carried {
     /// The step it comes from; `None` for the epic's own review.
     pub step: Option<String>,
     pub what: Handed,
+    /// For a gap of the last cycle in an obligation, the digests of the criteria
+    /// that the obligation came from. Its id goes by their numbers, which are
+    /// others when somebody adds a criterion above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Vec<Digest>>,
 }
 
 /// `parts` as one item's id: whatever an id can't hold becomes `-`.
@@ -823,6 +828,7 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             id: item_id(&[&landing.step, name])?,
             step: Some(landing.step.clone()),
             what: Handed::Named(name.clone()),
+            criteria: None,
         })
     };
     let names = landing.left.iter();
@@ -843,6 +849,7 @@ pub fn unknown_rest(step: &str) -> Result<Carried, String> {
         id: item_id(&[step, NAME])?,
         step: Some(step.to_owned()),
         what: Handed::Named(NAME.to_owned()),
+        criteria: None,
     })
 }
 
@@ -871,6 +878,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
             id,
             step: step.clone(),
             what,
+            criteria: None,
         });
         Ok::<_, String>(())
     };

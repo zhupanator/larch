@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod epic_snapshot_tests {
     use super::super::{
-        map::{Answer, By, Drawn, Interface, Judged, Kind, Linked, Map, inventory},
+        map::{Answer, By, Drawn, Interface, Judged, Kind, Linked, Map, Requirement, inventory},
         *,
     };
     use crate::{
@@ -675,9 +675,8 @@ After the list.
         };
         snapshot.gathered.carried = carried_from(&left).expect("items");
         let [named, whole] = snapshot.gathered.carried.clone().try_into().expect("two");
-        let id = id_of(&snapshot);
-        let ask = |obligation: Option<&str>| {
-            let mut judged = judged(&snapshot);
+        let ask = |snapshot: &Snapshot, obligation: Option<&str>| {
+            let mut judged = judged(snapshot);
             let mut entries = judged.ledger.obligations.iter_mut();
             let entry = entries.find(|it| it.id == exit).expect("the exit");
             entry.read_at = found(At {
@@ -692,20 +691,43 @@ After the list.
                 let other = found("a-app-1-exit-1".to_owned());
                 judged.about.insert(named.id.to_string(), other);
             }
-            Map::of(&snapshot, &id, judged)
+            Map::of(snapshot, &id_of(snapshot), judged)
         };
-        let why = ask(None).expect_err("nobody");
+        let why = ask(&snapshot, None).expect_err("nobody");
         assert!(why.contains(whole.id.as_str()), "{why}");
         assert!(!why.contains(named.id.as_str()), "{why}");
-        let why = ask(Some("other")).expect_err("unknown");
+        let why = ask(&snapshot, Some("other")).expect_err("unknown");
         assert!(why.contains("`other` is no obligation"), "{why}");
-        let map = ask(Some(exit)).expect("a map");
+        let map = ask(&snapshot, Some(exit)).expect("a map");
         let mut rows = map.requirements.iter();
         let row = rows.find(|it| it.id == exit).expect("a row");
         let links: Vec<_> = row.carried.iter().map(|it| (&it.item, it.by)).collect();
         assert_eq!(links, [(&named.id, By::Program), (&whole.id, By::Judgment)]);
         // Both are where that obligation is.
-        assert_eq!(map.areas[1].carried, [named.id, whole.id]);
+        assert_eq!(map.areas[1].carried, [named.id.clone(), whole.id.clone()]);
+        // The next cycle's exit 1 has the text that exit 2 had, so the gap is of that.
+        let was = snapshot.clone();
+        for item in &mut snapshot.gathered.carried {
+            item.bind(&was, &map);
+        }
+        assert_eq!(snapshot.gathered.carried[1].criteria, None);
+        let digest = |at: usize| was.criteria[at].digest.clone();
+        let own = snapshot.gathered.carried[0].criteria.clone();
+        assert_eq!(own, Some(vec![digest(1)]));
+        snapshot.gathered.carried[0].criteria = Some(vec![digest(0)]);
+        let map = ask(&snapshot, Some(exit)).expect("a map");
+        let is_named = |row: &&Requirement| {
+            let mut links = row.carried.iter();
+            links.any(|it| it.item == named.id && it.by == By::Program)
+        };
+        let rows: Vec<&str> = (map.requirements.iter().filter(is_named))
+            .map(|it| it.id.as_str())
+            .collect();
+        assert_eq!(rows, ["a-app-1-exit-1"]);
+        // A text that is nowhere now has to be placed by somebody.
+        snapshot.gathered.carried[0].criteria = Some(Vec::new());
+        let why = ask(&snapshot, None).expect_err("nobody");
+        assert!(why.contains(named.id.as_str()), "{why}");
     }
 
     /// A proposal says all of its criterion, or that somebody has to.

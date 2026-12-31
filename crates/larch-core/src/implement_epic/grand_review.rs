@@ -23,7 +23,11 @@ use crate::review_engine::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, fmt, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    str::FromStr,
+};
 
 /// What one round found that one project has to change.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -138,6 +142,14 @@ impl Reference {
             round => round,
         };
         (self.cycle, round)
+    }
+
+    /// The cycle whose repairs are for it.
+    pub(super) const fn repaired_in(&self) -> u8 {
+        match self.round {
+            0 => self.cycle + 1,
+            _ => self.cycle,
+        }
     }
 }
 
@@ -655,6 +667,42 @@ pub fn back(
         }
     }
     all
+}
+
+/// Add to `own`, the records of one round or check, each defect that `is_open`
+/// there in a project, by its first name.
+///
+/// It is unchanged, as the last of the records `before` has it. So it is repaired
+/// again, against the condition that it had. One that the same cycle's repairs are for already is left out.
+pub fn keep_open(
+    own: &mut [Findings],
+    before: &[Findings],
+    is_open: impl Fn(&ItemId, &str) -> bool,
+) {
+    for record in own {
+        let mut last: BTreeMap<&ItemId, (Reference, &Finding)> = BTreeMap::new();
+        for known in before.iter().filter(|it| it.project == record.project) {
+            for finding in &known.findings {
+                let at = known.reference(finding.number);
+                let held = last.get(finding.known_as());
+                if held.is_none_or(|(it, _)| it.order() < at.order()) {
+                    last.insert(finding.known_as(), (at, finding));
+                }
+            }
+        }
+        let cycle = repaired_in(&record.place);
+        for (defect, (at, finding)) in last {
+            let there = |it: &Finding| it.known_as() == defect;
+            if is_open(defect, &record.project)
+                && at.repaired_in() < cycle
+                && !record.findings.iter().any(there)
+            {
+                let number = record.findings.last().map_or(0, |it| it.number) + 1;
+                let finding = finding.clone();
+                record.findings.push(Finding { number, ..finding });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

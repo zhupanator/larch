@@ -180,6 +180,23 @@ pub enum Left<'a> {
     Moved(Reference),
 }
 
+/// The defects, each with its project, whose child the operator moved out of the
+/// epic. They are no longer the epic's, also when a later round finds them again.
+pub(super) fn moved_defects<'a>(
+    all: &'a [Findings],
+    moved: &BTreeSet<Reference>,
+) -> BTreeSet<(&'a str, &'a ItemId)> {
+    let mut gone = BTreeSet::new();
+    for record in all {
+        for finding in &record.findings {
+            if moved.contains(&record.reference(finding.number)) {
+                gone.insert((record.project.as_str(), finding.known_as()));
+            }
+        }
+    }
+    gone
+}
+
 /// What of the findings at `place` no step of `table` repairs yet. `all` are the
 /// findings of every round, whole, and `moved` those of children that left the epic.
 #[must_use]
@@ -209,17 +226,7 @@ pub fn left<'a>(
             }
         }
     }
-    let mut gone: BTreeSet<(&str, &ItemId)> = BTreeSet::new();
-    for record in all.iter().filter(cycle) {
-        for finding in &record.findings {
-            if moved.contains(&record.reference(finding.number)) {
-                gone.insert((
-                    &record.project,
-                    finding.first.as_ref().unwrap_or(&finding.defect),
-                ));
-            }
-        }
-    }
+    let gone = moved_defects(all, moved);
     let mut found = Vec::new();
     for record in all.iter().filter(|it| it.place == *place) {
         for finding in &record.findings {
@@ -231,7 +238,7 @@ pub fn left<'a>(
                 continue;
             }
             found.push(
-                if moved.contains(&reference) || gone.contains(&(&record.project, first)) {
+                if moved.contains(&reference) || gone.contains(&(record.project.as_str(), first)) {
                     Left::Moved(reference)
                 } else if open {
                     Left::Open(reference)

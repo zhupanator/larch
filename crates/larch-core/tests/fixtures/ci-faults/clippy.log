@@ -1,0 +1,92 @@
+2026-12-30T07:09:35.3608765Z ##[start-action display=Check the formatting and run Clippy;id=__self_4.__run]
+2026-12-30T07:09:35.3626486Z ##[group]Run set -euo pipefail
+2026-12-30T07:09:35.3626823Z [36;1mset -euo pipefail[0m
+2026-12-30T07:09:35.3627093Z [36;1munset CARGO_PROFILE_TEST_OPT_LEVEL[0m
+2026-12-30T07:09:35.3689058Z ##[endgroup]
+2026-12-30T07:09:46.9179451Z warning: failed to connect to jobserver from environment variable `MAKEFLAGS="k -j2 -Otarget --jobserver-auth=3,4"`: cannot open file descriptor 3 from the jobserver environment variable value: Bad file descriptor (os error 9)
+2026-12-30T07:09:46.9180833Z cargo fmt --all -- --check
+2026-12-30T07:10:45.7676952Z warning: failed to connect to jobserver from environment variable `MAKEFLAGS="k -j2 -Otarget --jobserver-auth=3,4"`: cannot open file descriptor 3 from the jobserver environment variable value: Bad file descriptor (os error 9)
+2026-12-30T07:10:45.7710518Z cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+2026-12-30T07:10:45.7831071Z error: used `assert!` to check that a value is not empty
+2026-12-30T07:10:45.7831474Z     --> crates/larch-cli/tests/ci_workflow_contract.rs:2636:5
+2026-12-30T07:10:45.7831809Z      |
+2026-12-30T07:10:45.7832008Z 2636 |     assert!(!heads.is_empty());
+2026-12-30T07:10:45.7832321Z      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-30T07:10:45.7832562Z      |
+2026-12-30T07:10:45.7833254Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#assert_is_empty
+2026-12-30T07:10:45.7837883Z      = note: `-D clippy::assert-is-empty` implied by `-D clippy::pedantic`
+2026-12-30T07:10:45.7838454Z      = help: to override `-D clippy::pedantic` add `#[allow(clippy::assert_is_empty)]`
+2026-12-30T07:10:45.7838924Z help: use `assert_ne!` to show the value on failure
+2026-12-30T07:10:45.7839232Z      |
+2026-12-30T07:10:45.7839438Z 2636 -     assert!(!heads.is_empty());
+2026-12-30T07:10:45.7840202Z 2636 +     assert_ne!(heads, [] as [&str; 0]);
+2026-12-30T07:10:45.7840501Z      |
+2026-12-30T07:10:45.7840606Z
+2026-12-30T07:10:45.7840733Z error: `format!(..)` appended to existing `String`
+2026-12-30T07:10:45.7841115Z     --> crates/larch-cli/tests/ci_workflow_contract.rs:2640:9
+2026-12-30T07:10:45.7841436Z      |
+2026-12-30T07:10:45.7841619Z 2640 | /         wanted += &format!(
+2026-12-30T07:10:45.7841995Z 2641 | |             "          - part: {part}\n            base: {base}\n            head: {head}\n"
+2026-12-30T07:10:45.7842374Z 2642 | |         );
+2026-12-30T07:10:45.7842575Z      | |_________^
+2026-12-30T07:10:45.7842761Z      |
+2026-12-30T07:10:45.7843013Z      = note: you may need to import the `std::fmt::Write` trait
+2026-12-30T07:10:45.7843639Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#format_push_string
+2026-12-30T07:10:45.7844298Z      = note: `-D clippy::format-push-string` implied by `-D clippy::pedantic`
+2026-12-30T07:10:45.7844824Z      = help: to override `-D clippy::pedantic` add `#[allow(clippy::format_push_string)]`
+2026-12-30T07:10:45.7845291Z help: consider using `write!` to avoid the extra allocation
+2026-12-30T07:10:45.7845604Z      |
+2026-12-30T07:10:45.7845797Z 2640 -         wanted += &format!(
+2026-12-30T07:10:45.7846157Z 2641 -             "          - part: {part}\n            base: {base}\n            head: {head}\n"
+2026-12-30T07:10:45.7846538Z 2642 -         );
+2026-12-30T07:10:45.7846920Z 2640 +         let _ = write!(wanted, "          - part: {part}\n            base: {base}\n            head: {head}\n");
+2026-12-30T07:10:45.7847357Z      |
+2026-12-30T07:10:45.7847462Z
+2026-12-30T07:10:45.7847688Z error: could not compile `larch-cli` (test "integration") due to 2 previous errors
+2026-12-30T07:10:45.7848147Z warning: build failed, waiting for other jobs to finish...
+2026-12-30T07:10:45.7848510Z make: *** [Makefile:122: rust-clippy] Error 101
+2026-12-30T07:10:45.7866326Z ##[warning]a check failed; checking again without the compile state of main and the parallel front end
+2026-12-30T07:10:46.2507101Z      Removed 609 files, 2.9GiB total
+2026-12-30T07:10:57.9008300Z cargo fmt --all -- --check
+2026-12-30T07:12:51.0870783Z cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+2026-12-30T07:12:51.0882751Z error: used `assert!` to check that a value is not empty
+2026-12-30T07:12:51.0883168Z     --> crates/larch-cli/tests/ci_workflow_contract.rs:2636:5
+2026-12-30T07:12:51.0883501Z      |
+2026-12-30T07:12:51.0883715Z 2636 |     assert!(!heads.is_empty());
+2026-12-30T07:12:51.0883981Z      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-30T07:12:51.0884240Z      |
+2026-12-30T07:12:51.0884716Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#assert_is_empty
+2026-12-30T07:12:51.0885418Z      = note: `-D clippy::assert-is-empty` implied by `-D clippy::pedantic`
+2026-12-30T07:12:51.0885931Z      = help: to override `-D clippy::pedantic` add `#[allow(clippy::assert_is_empty)]`
+2026-12-30T07:12:51.0886373Z help: use `assert_ne!` to show the value on failure
+2026-12-30T07:12:51.0886682Z      |
+2026-12-30T07:12:51.0886884Z 2636 -     assert!(!heads.is_empty());
+2026-12-30T07:12:51.0887179Z 2636 +     assert_ne!(heads, [] as [&str; 0]);
+2026-12-30T07:12:51.0887459Z      |
+2026-12-30T07:12:51.0887570Z
+2026-12-30T07:12:51.0887698Z error: `format!(..)` appended to existing `String`
+2026-12-30T07:12:51.0888074Z     --> crates/larch-cli/tests/ci_workflow_contract.rs:2640:9
+2026-12-30T07:12:51.0888422Z      |
+2026-12-30T07:12:51.0888617Z 2640 | /         wanted += &format!(
+2026-12-30T07:12:51.0889008Z 2641 | |             "          - part: {part}\n            base: {base}\n            head: {head}\n"
+2026-12-30T07:12:51.0889389Z 2642 | |         );
+2026-12-30T07:12:51.0889791Z      | |_________^
+2026-12-30T07:12:51.0890130Z      |
+2026-12-30T07:12:51.0890397Z      = note: you may need to import the `std::fmt::Write` trait
+2026-12-30T07:12:51.0891015Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#format_push_string
+2026-12-30T07:12:51.0891691Z      = note: `-D clippy::format-push-string` implied by `-D clippy::pedantic`
+2026-12-30T07:12:51.0892221Z      = help: to override `-D clippy::pedantic` add `#[allow(clippy::format_push_string)]`
+2026-12-30T07:12:51.0892706Z help: consider using `write!` to avoid the extra allocation
+2026-12-30T07:12:51.0893023Z      |
+2026-12-30T07:12:51.0893221Z 2640 -         wanted += &format!(
+2026-12-30T07:12:51.0893765Z 2641 -             "          - part: {part}\n            base: {base}\n            head: {head}\n"
+2026-12-30T07:12:51.0894142Z 2642 -         );
+2026-12-30T07:12:51.0894526Z 2640 +         let _ = write!(wanted, "          - part: {part}\n            base: {base}\n            head: {head}\n");
+2026-12-30T07:12:51.0894955Z      |
+2026-12-30T07:12:51.0895059Z
+2026-12-30T07:12:51.0895285Z error: could not compile `larch-cli` (test "integration") due to 2 previous errors
+2026-12-30T07:12:51.0895752Z warning: build failed, waiting for other jobs to finish...
+2026-12-30T07:12:51.0896116Z make: *** [Makefile:122: rust-clippy] Error 101
+2026-12-30T07:12:51.0899197Z ##[error]Process completed with exit code 2.
+2026-12-30T07:12:51.0907504Z ##[end-action id=__self_4.__run;outcome=failure;conclusion=failure;duration_ms=195729]
+2026-12-30T07:12:51.3317170Z Cleaning up orphan processes

@@ -57,7 +57,7 @@ pub fn set_test_var(name: &str, value: &str) {
 }
 
 /// What a test sets with [`set_test_var`] to be a larch that runs protocols up to
-/// this one, and begins new epics on it.
+/// this one, and begins new epics on it unless [`TEST_ACTIVE_PROTOCOL`] says another.
 #[cfg(test)]
 pub const TEST_NEWEST_PROTOCOL: &str = "newest protocol of this test";
 
@@ -75,7 +75,7 @@ pub fn runs() -> Runs {
     let (active, newest) = {
         let set = |name| test_env()?.get(name)?.parse().ok();
         let only = set(TEST_NEWEST_PROTOCOL);
-        let begun = only.or_else(|| set(TEST_ACTIVE_PROTOCOL));
+        let begun = set(TEST_ACTIVE_PROTOCOL).or(only);
         (
             begun.unwrap_or_else(|| active.min(2)),
             only.unwrap_or(newest),

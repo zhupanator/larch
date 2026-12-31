@@ -1782,6 +1782,7 @@ pub(super) fn checked_list(
     dir: &Path,
     round: u32,
 ) -> Result<Compiled, String> {
+    protocol::check_vote(run.protocol()?)?;
     let migrated = super::checkpoint::migrated(run, step);
     let compiled = compiled::check(round, &settle_files(dir)?, migrated)
         .map_err(|faults| faults.join("; "))?;
@@ -1977,13 +1978,15 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
 /// Its `settled` line goes to the step's log.
 pub fn settle(args: &SettleArgs) -> Verb {
     let step = step_of(&args.dir).ok();
+    if let Some((run, _)) = &step {
+        protocol::check_vote(run.protocol()?)?;
+    }
     let migrated = step
         .as_ref()
         .is_some_and(|(run, step)| super::checkpoint::migrated(run, step));
     let lines = tally::settle(args.round, &settle_files(&args.dir)?, migrated)
         .map_err(|faults| faults.join("; "))?;
     if let Some((run, step)) = &step {
-        run.protocol()?;
         // The line that a cut between the post and it left out.
         let triage = format!("triage-{}.md", args.round);
         let text = read_file(&args.dir.join(&triage))?;

@@ -70,7 +70,7 @@ use larch_core::{
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
         panel_sessions::{self, Disposition, SessionChoice, Writer},
-        read_evidence, rounds,
+        protocol, read_evidence, rounds,
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
             counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
@@ -580,12 +580,15 @@ pub async fn review_cli(
     setup: &CallSetup<'_>,
     stop: impl Future<Output = ()> + Send,
 ) -> Verb {
-    run.protocol()?;
+    let protocol = run.protocol()?;
     let seconds = round_lock_seconds_setting(bindings::env)?;
     if args.work.is_some() || args.inputs.is_some() {
         return work::review_cli(run, args, setup, seconds, stop).await;
     }
     let mut request = check_args(args, forge, setup.pins)?;
+    if request.role == Role::Discuss {
+        protocol::check_vote(protocol)?;
+    }
     named_step(&run.table()?, &request.step)?;
     let dir = run.step_dir(&request.step)?;
     owner_voted(&dir, &request)?;

@@ -66,6 +66,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Owner],
         "log --run <run> --step <step> --phase <phase> --text <text>",
     ),
+    (&[Owner], "wait --run <run> --step <step> --job <job>"),
     (&[Owner], "view --run <run> --step <step>"),
     (
         &[Owner, Session],
@@ -225,11 +226,19 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Session],
-        "brief --run <run> --work <q> --role <role> --template <file> [--number <n>] [--context-file <file>] [--findings-file <file>] [--set <key=value>]",
+        "brief --run <run> --work <q> --role <role> --template <file> [--number <n>] [--context-file <file>] [--set <key=value>]",
+    ),
+    (
+        &[],
+        "brief --run <run> --step <step> --role <role> --template <file> [--why <why>] [--number <n>] [--context-file <file>] [--findings-file <file>] [--set <key=value>] [--size <size>] [--reviewer <cli>]",
     ),
     (
         &[Session],
         "review-cli --run <run> --work <q> --cli <cli> --role review --brief <file> --round <n> --attempt <n> --inputs <files>",
+    ),
+    (
+        &[],
+        "review-cli --run <run> --step <step> --cli <cli> --role <role> --brief <file> --clone <clone> --round <round> --attempt <n> --prs <PRs> [--findings <file>] [--answers <file>] [--before <commits>] [--only <numbers>] [--for <cli>] [--thread <file>] [--paths <paths>] [--post <PR>]",
     ),
     (
         &[Session],

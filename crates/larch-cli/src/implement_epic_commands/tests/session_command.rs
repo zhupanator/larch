@@ -50,7 +50,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     }
 
     /// The repository, whose templates the briefs are filled from.
-    fn root() -> String {
+    pub(in crate::implement_epic_commands) fn root() -> String {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::canonicalize(here).expect("root").display().to_string()
     }

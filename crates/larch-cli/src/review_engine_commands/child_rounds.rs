@@ -7,6 +7,7 @@
 use super::{
     discussing::SETTLEMENT,
     driving::{load, save, text},
+    keeping::REVIEWS,
     repair_check::{equivalent, moved_files},
     sorting::{CLAIMS, SORTED},
 };
@@ -19,6 +20,7 @@ use larch_core::{
     review_engine::{
         checked::Checked,
         claims::Inventory,
+        evidence::unit_name,
         gate::Agreed,
         left::{Change, Gaps, Touched},
         material::Origin,
@@ -145,8 +147,8 @@ impl Child {
 
     /// The keys of the owner's hand-back that the review fills, once it has ended. A
     /// defect that came back counts once. `reviewers` says of each round who answered
-    /// for whom and who was out, and names the records and the remainder that have the
-    /// rest.
+    /// for whom and who was out. It names the records and the remainder in the step's
+    /// directory, and in that of the run which called them every attempt of every call.
     #[must_use]
     pub fn hand_back(&self) -> Vec<(&'static str, String)> {
         let who = self.rounds.iter().zip(1..).filter_map(|(round, number)| {
@@ -176,8 +178,9 @@ impl Child {
         let rounds = self.rounds.len();
         let last = u32::try_from(rounds).unwrap_or(u32::MAX);
         let reviewers = format!(
-            "{}; critical {critical}; records review-1 to review-{rounds}; left {}",
+            "{}; {critical} of the blocking critical; records review-1 to review-{rounds}; calls {REVIEWS}/{}; left {}",
             who.collect::<Vec<_>>().join(", "),
+            unit_name(&self.first.unit),
             file_name(last, 1)
         );
         vec![

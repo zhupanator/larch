@@ -9,7 +9,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS, parsed, verb},
+        session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
@@ -22,7 +22,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         },
         session_requests::{requests_of, save},
     };
-    use crate::review_engine_commands::confirming;
+    use crate::review_engine_commands::{confirming, driving::CONVERSATION};
     use larch_core::implement_epic::{
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
@@ -35,6 +35,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub child: Child,
         /// The owner at work: its id and description.
         pub owner: Cell<(&'static str, &'static str)>,
+        /// How many repairs the reviewer's check still refuses.
+        pub refuses: Cell<u8>,
         _demands: Demanded,
     }
 
@@ -54,6 +56,14 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
     }
 
+    /// The words after the launcher of the installation, which a job's command begins with.
+    fn called(words: &[String]) -> Vec<&str> {
+        assert_eq!(words[0], format!("{}/scripts/larch.sh", root()));
+        assert!(Path::new(&words[0]).is_file());
+        assert_eq!(words[1], "implement-epic");
+        words[2..].iter().map(String::as_str).collect()
+    }
+
     impl Whole {
         pub fn new(kind: ForgeKind) -> Self {
             let host = Host::new(kind, &[("s1", "")]);
@@ -62,6 +72,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 host: host.begun(),
                 child,
                 owner: Cell::new(("id-1", "s1 own")),
+                refuses: Cell::new(0),
                 _demands: Demanded::new(),
             }
         }
@@ -69,7 +80,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         /// Do what each live job does, and end it.
         pub fn jobs(&self) {
             for (name, words) in self.host.live_jobs() {
-                let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+                let words = called(&words);
                 let done = if words[0] == "advance" {
                     Self::advance(&words)
                 } else {
@@ -93,14 +104,14 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         /// starts, by its own words too.
         pub fn advance(words: &[&str]) -> Result<Outcome, String> {
             let start = |_: &Path, job: &str, words: &[String], _: u32| {
-                let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+                let words = called(words);
                 // A reviewer's call is a process of this one, not of the host's.
                 let hosts = test_processes();
                 set_test_processes(None);
                 let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
                     panic!("{words:?}");
                 };
-                let done = review_first_at(&args, Some("/larch"), &NO_JOB);
+                let done = review_first_at(&args, Some(&root()), &NO_JOB);
                 let done = done.expect("the reviewers' job");
                 set_test_processes(hosts);
                 assert_eq!(done.code, 0, "{:?}", done.lines);
@@ -113,8 +124,9 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let ImplementEpicCommand::Advance(args) = parsed(words) else {
                 panic!("{words:?}");
             };
+            let root = root();
             let ports = Ports {
-                root: Some("/larch"),
+                root: Some(&root),
                 effects: &effects,
                 acting: &|_, _| Ok(Vec::new()),
             };
@@ -277,13 +289,28 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 evidence: said(&turn, "review evidence ").into(),
             };
             if asks.id.starts_with("repair-") {
-                let head = self.child.pushes(pr, "fn login() { keep_both() }\n");
+                let left = self.refuses.get();
+                let change = if left > 0 {
+                    "fn login() { keep_one() }\n"
+                } else {
+                    "fn login() { keep_both() }\n"
+                };
+                let head = self.child.pushes(pr, change);
                 self.ci(pr, Conclusion::Success);
                 let answer = repaired(ITEM, &head);
                 self.child.answers(&asks.id, &answer).expect("the repair");
-                let done = format!("heads: {head}\n## {ITEM}. done: it is\nnew: 0");
-                self.child.says("codex", &done);
-                self.confirms();
+                let end = if left > 0 {
+                    "not done: one is lost"
+                } else {
+                    "done: it is"
+                };
+                let checked = format!("heads: {head}\n## {ITEM}. {end}\nnew: 0");
+                self.child.says("codex", &checked);
+                if left > 0 {
+                    self.refuses.set(left - 1);
+                } else {
+                    self.confirms();
+                }
             } else {
                 let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
                 let again = "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
@@ -307,20 +334,44 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     }
 
     impl Whole {
-        /// The disputed child has merged, by the calls that one without a break has,
-        /// and its record counts the one finding once.
-        pub fn lands_once(&self) {
+        /// The disputed child has merged after `rounds`, by the calls that one without a
+        /// break has, and its record counts the one finding once.
+        pub fn lands_once(&self, rounds: u32) {
             assert_eq!(self.host.next(), "judge s1");
             assert_eq!(self.state(), StepState::Merged);
-            assert_eq!(self.child.machine.panel.reads().len(), 7);
+            assert_eq!(
+                self.child.machine.panel.reads().len(),
+                usize::try_from(rounds).expect("few") + 5
+            );
             let state = self.child.looped.world.forge.state();
             let merges = state.calls.iter().filter(|call| call.starts_with("merge "));
             assert_eq!(merges.count(), 1);
             drop(state);
             let table = self.host.run.table().expect("table");
             let row = &table.steps[0];
-            assert_eq!((row.rounds, row.blocking, row.other), (2, 1, 0));
-            assert!(row.note.contains("review left review-remainder-2.md:"));
+            assert_eq!((row.rounds, row.blocking, row.other), (rounds, 1, 0));
+            let remainder = format!("review-remainder-{rounds}.md");
+            assert!(row.note.contains(&format!("review left {remainder}:")));
+            // Whoever comes later finds the records by what the hand-back names.
+            let dir = self.host.step_dir("s1");
+            let text = fs::read_to_string(dir.join("handback.md")).expect("the hand-back");
+            let named = |label: &str| {
+                let (_, rest) = text.split_once(label).expect(label);
+                rest.split([';', '\n']).next().expect("a name")
+            };
+            assert_eq!(named("; records "), format!("review-1 to review-{rounds}"));
+            let there = |round: u32| dir.join(format!("review-{round}")).is_dir();
+            assert!((1..=rounds).all(there));
+            assert_eq!(named("; left "), remainder);
+            assert!(dir.join(remainder).is_file());
+            // The calls stay in the run that made them, which a later one may not repeat.
+            let calls = Path::new(named("; calls ")).join("child-generic/whole");
+            let runs = self.host.run.dir.parent().expect("the loop's runs");
+            let runs = fs::read_dir(runs).expect("the runs");
+            let of = |run: fs::DirEntry| run.path().join(&calls).join(CONVERSATION);
+            let mut found = runs.filter_map(|run| fs::read_to_string(of(run.ok()?)).ok());
+            let first = found.next().expect("the calls");
+            assert!(first.contains("\"attempt\""), "{first}");
         }
     }
 
@@ -352,7 +403,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 next = whole.on();
             }
             assert_eq!(next, "judge s1");
-            whole.lands_once();
+            whole.lands_once(2);
             // Its two positions and its repair, each with its evidence.
             assert_eq!(
                 whole.turns(),
@@ -386,7 +437,37 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 whole.jobs();
             }
         }
-        whole.lands_once();
+        whole.lands_once(2);
+    }
+
+    /// Acceptance 2 in the third round: the check refuses the first repair, and the
+    /// session breaks off before each turn and job from the second repair to the landing.
+    #[test]
+    fn a_child_that_was_stopped_in_its_third_round_is_finished() {
+        for kind in KINDS {
+            let mut whole = Whole::new(kind);
+            whole.refuses.set(1);
+            disputed(&whole.child);
+            let pr = whole.opened();
+            let mut session = 1;
+            while whole.state() != StepState::Merged {
+                // One break in the landing: a session has to read what its job came to.
+                if whole.turns().len() > 3 && session < 6 {
+                    session += 1;
+                    whole.breaks(session);
+                }
+                let next = whole.host.next();
+                println!("session {session}: {next}");
+                if next.starts_with("wake ") {
+                    whole.owner_answers(&next, &pr);
+                } else if next != "judge s1" {
+                    assert!(next.starts_with("wait"), "{next}");
+                    whole.jobs();
+                }
+            }
+            assert_eq!(session, 6);
+            whole.lands_once(3);
+        }
     }
 
     /// Acceptance 2: an owner whose conversation is lost has one successor, which
@@ -408,7 +489,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             whole.owner_answers(&next, &pr);
             next = whole.on();
         }
-        whole.lands_once();
+        whole.lands_once(2);
         assert_eq!(
             whole.turns(),
             [

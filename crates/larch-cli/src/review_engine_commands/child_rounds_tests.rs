@@ -423,7 +423,7 @@ mod review_engine_child_rounds_tests {
         let severities = || {
             let child = Child::load(&review.dir(), &place(1)).expect("the review");
             let keys = child.hand_back();
-            let critical = ["critical 0", "critical 1"].map(|of| keys[0].1.contains(of));
+            let critical = ["; 0 of", "; 1 of"].map(|of| keys[0].1.contains(of));
             (critical, keys[3].1.clone())
         };
         assert_eq!(severities(), ([true, false], "1".to_owned()));
@@ -576,7 +576,8 @@ mod review_engine_child_rounds_tests {
         let (records, name) = (of("reviewers").split_once("; records "))
             .and_then(|(_, rest)| rest.split_once("; left "))
             .expect("the references");
-        assert_eq!(records, "review-1 to review-3");
+        let of_the_rounds = "review-1 to review-3; calls reviews/";
+        assert!(records.starts_with(of_the_rounds), "{records}");
         let read = read_remainder(name, Some(&files[0]), &place(3));
         assert_eq!(read, Ok(Some(left)));
     }

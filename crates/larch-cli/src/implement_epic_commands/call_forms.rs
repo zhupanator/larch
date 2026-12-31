@@ -397,6 +397,9 @@ fn made_form(verb: &str, command: &Command) -> String {
     form
 }
 
+/// Names the operator's question whose work a call is for.
+const WORK: &str = "--work";
+
 /// Whether the forms of `fits` differ in the word of an argument that `given`
 /// lacks, as `--kind`.
 fn undecided(fits: &[Fit], given: &Given) -> bool {
@@ -443,6 +446,11 @@ fn candidates(verb: &str, given: &Given) -> Vec<Fit> {
     let of_two = |(name, _): &(String, Option<String>)| all.contains(name) && !used.contains(name);
     if fits.iter().any(|(used, _)| *used) && !given.flags.iter().any(of_two) {
         fits.retain(|(used, _)| *used);
+    }
+    // Work outside the steps is named by its question, whatever else is given.
+    if given.has(WORK) {
+        let of_work = |(_, fit): &(bool, Fit)| !fit.other.iter().any(|name| name == WORK);
+        fits.retain(of_work);
     }
     let least = fits.iter().map(|(_, fit)| fit.other.len()).min();
     let fits = fits.into_iter().map(|(_, fit)| fit);

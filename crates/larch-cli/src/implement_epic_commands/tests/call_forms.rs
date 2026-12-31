@@ -146,7 +146,7 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 23] = [
+        const OTHERS: [&str; 9] = [
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
             // Protocol 2's.
@@ -158,22 +158,8 @@ mod call_forms_tests {
             "round --dir",
             "round-post --what",
             "waiting-settle --answer",
-            // A step's call, which nobody makes under protocol 3.
-            "brief --step",
-            "brief --why",
-            "brief --size",
-            "brief --reviewer",
-            "review-cli --step",
-            "review-cli --clone",
-            "review-cli --prs",
-            "review-cli --findings",
-            "review-cli --answers",
-            "review-cli --before",
-            "review-cli --only",
-            "review-cli --for",
-            "review-cli --thread",
-            "review-cli --paths",
-            "review-cli --post",
+            // Protocol 2's wait finds the transcripts itself.
+            "wait --transcripts",
         ];
         let root = root();
         let verbs: BTreeSet<Vec<&str>> = FORMS.iter().map(|(_, form)| verb_of(form)).collect();
@@ -196,6 +182,28 @@ mod call_forms_tests {
             }
         }
         assert_eq!(lost, Vec::<String>::new());
+    }
+
+    /// A call for work outside the steps and one for a step are each told by their own
+    /// form, and what doesn't go with it all at once.
+    #[test]
+    fn work_and_a_step_have_forms_of_their_own() {
+        let told = |call: &str| refused(&call.split(' ').collect::<Vec<_>>()).join("\n");
+        let step = told("brief --run r --step s --role owner");
+        assert!(step.contains("missing: --template\n"), "{step}");
+        assert!(!step.contains("--work"), "{step}");
+        let cli = told("review-cli --run r --step s --cli codex --role review");
+        assert!(cli.contains("--clone") && !cli.contains("--work"), "{cli}");
+        let work = "brief --run r --work q1 --role w --template f --step s --why y --size z";
+        let work = told(work);
+        assert!(
+            work.contains("not in this call: --step, --why, --size"),
+            "{work}"
+        );
+        assert!(
+            work.contains("form: implement-epic brief --run <run> --work"),
+            "{work}"
+        );
     }
 
     #[test]

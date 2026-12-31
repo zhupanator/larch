@@ -11,6 +11,7 @@ mod child_ends_tests {
     use crate::implement_epic_commands::{binding::Pace, looping::record_answer};
     use larch_core::implement_epic::{
         brief::lint_filled,
+        epic_snapshot::said,
         forge::ForgeKind,
         table::{Step, StepKind, WaitingKind},
     };
@@ -139,7 +140,7 @@ mod child_ends_tests {
             assert_eq!(host.next(), "wake a.2");
             host.woken("a.2", "id-a", "a own");
             let asked = verb(&["owner-turn", "--run", &run, "--step", "a"]).expect("turn");
-            let told = asked.lines.iter().find(|line| line.starts_with("note "));
+            let told = (asked.lines.iter()).find(|line| line.starts_with("step-note "));
             assert!(
                 told.is_some_and(|it| it.contains(decided)),
                 "{:?}",
@@ -222,6 +223,16 @@ mod child_ends_tests {
         let host = at_work(ForgeKind::GitLab, &["a"]);
         let owner = fs::read_to_string(host.step_dir("a").join("brief-own.md")).expect("brief");
         assert_eq!(lint_filled(&owner), [""; 0]);
+        // The final review reads the interfaces of a PR's description in this form.
+        let (_, form) = owner.split_once("```markdown\n").expect("the form");
+        let (form, _) = form.split_once("```").expect("its end");
+        let read = said("a/app#1", form);
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(
+            read[0]
+                .text
+                .contains("producers <files>; consumers <files>")
+        );
         let filled = host.looped.dir().join("session-1-brief.md");
         let session = fs::read_to_string(filled).expect("the session's");
         assert!(session.len() > 10_000 && session.len() <= 29_000);

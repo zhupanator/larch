@@ -534,7 +534,7 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     // What the operator decided stands in the note, which its brief had before.
     let decided = |one: &Due| matches!(one.cause, Cause::Unblocked | Cause::Answered);
     if due.iter().any(decided) {
-        lines.push(format!("note {}", one_line(&row.note)));
+        lines.push(format!("step-note {}", one_line(&row.note)));
     }
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {

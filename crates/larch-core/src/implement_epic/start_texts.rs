@@ -152,7 +152,7 @@ mod tests {
         );
     }
 
-    /// A new brief of protocol 3 has to be here too. The fixer is protocol 2's.
+    /// A new brief of protocol 3 has to be here too. Two agents are protocol 2's.
     #[test]
     fn every_text_of_the_two_folders_and_each_agent_is_checked() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -164,7 +164,8 @@ mod tests {
             for entry in fs::read_dir(root.join(folder)).expect("folder") {
                 let name = entry.expect("entry").file_name();
                 let agent = name.to_string_lossy();
-                let is_ours = agent.starts_with("epic-") && agent != "epic-fixer.md";
+                let is_old = ["epic-fixer.md", "epic-owner.md"].contains(&&*agent);
+                let is_ours = agent.starts_with("epic-") && !is_old;
                 if folder == "agents" && !is_ours {
                     continue;
                 }

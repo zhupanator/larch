@@ -1658,13 +1658,13 @@ pub(super) fn first_context_line(
     Ok(Some(line))
 }
 
-/// Protocol 2's owner wait: at a job's first wait, the owner's context line
+/// An owner's wait: under protocol 2 at a job's first wait the owner's context line
 /// (kept as `<job>.context` in the step directory), then one `bgjob wait`
 /// of at most `AWAIT_SECONDS` with the step directory as its tmpdir, answered
 /// as [`super::job_answer`] says.
 pub fn job_wait(args: &JobWaitArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    run.protocol()?;
+    let protocol = run.protocol()?;
     if !is_token(&args.job) {
         return Err(format!("`{}` is no job name", args.job));
     }
@@ -1672,12 +1672,15 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
     let dir = run.step_dir(&args.step)?;
     let mut lines = Vec::new();
     let kept = dir.join(format!("{}.context", args.job));
-    lines.extend(first_context_line(
-        &run,
-        &args.step,
-        args.transcripts.as_deref(),
-        &kept,
-    )?);
+    // An owner that keeps its step is never replaced for its context's length.
+    if !protocol::keeps_owner(protocol) {
+        lines.extend(first_context_line(
+            &run,
+            &args.step,
+            args.transcripts.as_deref(),
+            &kept,
+        )?);
+    }
     let arguments: Vec<OsString> = [
         "--step".to_owned(),
         args.job.clone(),

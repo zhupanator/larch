@@ -409,6 +409,9 @@ fn hold_to_evidence(
     }
     // Protocol 3 has neither.
     (handback.owner.capped, handback.decided_alone) = (0, 0);
+    // The landing counts its red ends, and the records know every count.
+    handback.owner.red_after = 0;
+    handback.unknown.clear();
     let review = Child::load(dir, &remainders::place(run, &row.name, 1));
     // The gate says what is wrong with a review whose records can't be read.
     let known = review.map_or_else(|_| Vec::new(), |child| child.hand_back());
@@ -421,10 +424,11 @@ fn hold_to_evidence(
         owner.rounds = of("rounds").unwrap_or(0);
         // Without a round of review there is nothing to count.
         let begun = owner.rounds > 0;
-        owner.blocking = owner
-            .blocking
-            .and_then(|_| of("blocking").filter(|_| begun));
-        owner.other = owner.other.and_then(|_| of("other").filter(|_| begun));
+        // One that the owner of an unfinished step leaves out moves nothing.
+        let unfinished = matches!(owner.verdict, Verdict::More | Verdict::Escalate);
+        let given = |own: Option<u32>| begun && (own.is_some() || !unfinished);
+        owner.blocking = of("blocking").filter(|_| given(owner.blocking));
+        owner.other = of("other").filter(|_| given(owner.other));
         handback.contested = of("contested").unwrap_or(0);
         handback.reviewers = (known.into_iter())
             .find(|(key, _)| begun && *key == "reviewers")

@@ -112,6 +112,7 @@ impl Operation {
             return each.collect();
         }
         let public = self.told_in().into_iter().filter(|(_, private)| !private);
+        let public = public.filter(|(project, _)| !self.noted.contains(project));
         let notes = public.filter_map(|(project, _)| self.note(&project));
         let each = notes.map(|note| Part {
             project: &note.project,
@@ -317,23 +318,6 @@ impl Operation {
         let title = redacted(&note.title).map_err(|error| error.to_string())?;
         let text = redacted(&text).map_err(|error| error.to_string())?;
         Ok((title.trim().to_owned(), text))
-    }
-
-    /// What the driver is asked when the child that had to write the note in the docs of
-    /// `project` ended without one.
-    ///
-    /// # Errors
-    /// No note for the project.
-    pub fn wanted(&self, project: &str) -> Result<String, String> {
-        let note = self.note(project);
-        let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
-        let at: Vec<String> = note.changes.iter().map(ToString::to_string).collect();
-        Ok(format!(
-            "# A note in the docs that is missing\n\nThe review of the epic left a harm in {project}. The child that had to tell its users of it ended without a PR. Have the note below written there, by a PR that merges as every other does. No other change belongs in it.\n\nWhat fails: {}\nWhat a user can do: {}\nWhere: {}\n\nThen answer with one line, and not before it has merged: `pr: <the PR>`.\n",
-            note.effect,
-            note.mitigation,
-            at.join(", ")
-        ))
     }
 
     /// All that is known of the harm of `of` in `project`, for the private file.

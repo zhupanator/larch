@@ -7,14 +7,15 @@
 //! Remedies are ordinary repair children, so nothing here lands a change.
 
 use super::{
-    GrandReviewArgs, Outcome, Run, Verb,
+    GrandReviewArgs, Run, Verb,
     binding::{Pace, with_forge},
     epic_check::{self, Frozen, course},
     epic_driver::{
         self, EVERY_SECONDS, PENDING_SECONDS, REPAIRS, answer_file, answered, answered_again,
-        asked, begins, count_lost, keep, lost, shown, standing, stops, unread, waiting, with_calls,
+        asked, begins, count_lost, in_turn, keep, lost, standing, stands, stops, unread, waiting,
+        with_calls,
     },
-    epic_snapshot::{self, TREES},
+    epic_snapshot,
     finding::marked_issue,
     landed::{self, in_git},
     lifting, progress, relocating,
@@ -24,9 +25,7 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::{Work, drive, save, written},
-    grand::{
-        Calls, GENERIC, Held, MAP, PEER, Question as ToDriver, Stand, material, take_judgment,
-    },
+    grand::{Calls, GENERIC, Held, PEER, Question as ToDriver, Stand, material, take_judgment},
     keeping::{Keeper, REVIEWS},
     local_findings::past,
     records::{LEDGER, OWING, RESOLUTION, Records},
@@ -53,7 +52,7 @@ use larch_core::{
             touches,
         },
         settings::Settings,
-        table::{Step, StepState, WaitingRow, project_of},
+        table::{Step, StepState, WaitingRow},
     },
     read_optional_text,
     review_engine::{
@@ -83,6 +82,8 @@ const LATE: &str = "late";
 const DRIVER: &str = "driver";
 const UNCERTAIN: &str = "nobody knows yet whether the forge made an issue";
 
+/// A PR that landed, with the paths that it changed where somebody can tell them.
+type Changed = (Landed, Option<Vec<String>>);
 /// Gives the folder in which a call works.
 type Trees<'a> = dyn Fn(&CallId) -> Result<PathBuf, String> + Sync + 'a;
 type Act<'a> = dyn Fn(&Calls<'_>) -> Result<Vec<Said>, String> + 'a;
@@ -253,12 +254,9 @@ pub(super) fn resolve_at(
     (pace, settings): (&Pace, &Settings),
 ) -> Verb {
     let cycle = cycle(run)?;
-    let (dir, own) = (epic_driver::dir(run, cycle), folder(run));
-    for one in [&dir, &own] {
-        fs::create_dir_all(one).map_err(|error| unread(one, &error))?;
-    }
-    // One job at a time, whichever session asks.
-    let _held = held_in_turn(&dir)?;
+    let (dir, _held) = in_turn(run, cycle)?;
+    let own = folder(run);
+    fs::create_dir_all(&own).map_err(|error| unread(&own, &error))?;
     if !count.is_empty() {
         return count_lost(run, &dir, WORK, count);
     }
@@ -288,18 +286,12 @@ pub(super) fn resolve_at(
     };
     let now = goes().unwrap_or_else(|why| Standing::held(&why, Vec::new()));
     let now = answered_again(WORK, &before, now);
-    let lines = shown(&now);
-    let code = u8::from(now.held.is_some());
-    keep(run, &dir, WORK, now)?;
-    Ok(Outcome::with_code(lines, code))
+    stands(run, (cycle, &dir), WORK, now)
 }
 
 /// What the last cycle froze, by the names of the projects after `moves`.
 fn read(run: &Run, cycle: u8, moves: &[(String, String)]) -> Result<(Snapshot, Map), String> {
-    let snapshot = epic_snapshot::of_cycle(run, cycle)?;
-    let (snapshot, _) = snapshot.ok_or_else(|| format!("cycle {cycle} has no snapshot"))?;
-    let map = written::<Map>(&epic_snapshot::cycle_dir(run, cycle).join(MAP))?;
-    let map = map.ok_or_else(|| format!("cycle {cycle} has no map"))?;
+    let (snapshot, map) = epic_snapshot::mapped(run, cycle, moves)?;
     Ok((renamed(&snapshot, moves)?, renamed(&map, moves)?))
 }
 
@@ -357,7 +349,6 @@ struct Carried {
     /// The operations whose changes are there and wait for their check.
     ready: Vec<(u16, Vec<String>)>,
     lines: Vec<String>,
-    asked: Vec<Asked>,
     held: Option<String>,
 }
 
@@ -428,12 +419,12 @@ impl Job<'_> {
             }
             // One after another: a check has to know what the last one found. One that
             // began goes on first.
-            let began = |(number, _): &(u16, Vec<String>)| {
+            let is_begun = |(number, _): &(u16, Vec<String>)| {
                 let place = operation(&self.epic, *number);
                 self.dir(&place).join(OWING).exists()
             };
             let mut ready = carried.ready;
-            ready.sort_by_key(|it| !began(it));
+            ready.sort_by_key(|it| !is_begun(it));
             if let Some((number, prs)) = ready.into_iter().next() {
                 let (owing, frozen) = self.owing(&state, number, prs)?;
                 tasks.push(Task::Check(number, owing, frozen));
@@ -443,7 +434,7 @@ impl Job<'_> {
             } else {
                 self.at_once(&tasks, &state, (begin, lost))?
             };
-            let (mut events, mut asked, mut held) = (Vec::new(), carried.asked, None);
+            let (mut events, mut asked, mut held) = (Vec::new(), Vec::new(), None);
             for one in said {
                 match one {
                     Said::Events(all) => events.push(all),
@@ -598,6 +589,7 @@ impl Job<'_> {
                 let finding = named(&read.findings, reference);
                 let finding = finding.ok_or_else(|| format!("{reference} is not on record"))?;
                 all.push(Open {
+                    unworded: false,
                     project: reference.project.clone(),
                     finding: Finding {
                         severity: harm.severity,
@@ -641,7 +633,7 @@ impl Job<'_> {
     /// Every PR of the epic that landed, with those that were built on it and the
     /// paths that it changed, below the names of their trees. `None` where neither a
     /// record nor `frozen` tells them.
-    fn landed(&self, frozen: &Frozen) -> Result<Vec<(Landed, Option<Vec<String>>)>, String> {
+    fn landed(&self, frozen: &Frozen) -> Result<Vec<Changed>, String> {
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let mut names = Vec::new();
         let mut paths = Vec::new();
@@ -683,7 +675,7 @@ impl Job<'_> {
     fn touched<'p>(
         &self,
         paths: impl IntoIterator<Item = &'p str>,
-        landed: &[(Landed, Option<Vec<String>>)],
+        landed: &[Changed],
     ) -> BTreeSet<String> {
         let interfaces = self.map.interfaces.all();
         touches(paths, interfaces, landed)
@@ -966,7 +958,10 @@ impl Job<'_> {
     /// What `frozen` holds, by the names that the projects have now.
     fn today(&self, frozen: &Frozen) -> Result<Vec<Revision>, String> {
         let since = self.moves.get(frozen.moves..);
-        renamed(&frozen.revisions, since.ok_or("the run lost a change of name")?)
+        renamed(
+            &frozen.revisions,
+            since.ok_or("the run lost a change of name")?,
+        )
     }
 
     fn check(
@@ -1184,8 +1179,7 @@ impl Job<'_> {
             rows.retain(|row| row.holds.contains(&step.name));
             let mut is_barred = is_dropped;
             for row in &rows {
-                is_barred =
-                    is_barred || lifting::is_unmet(forge, self.run, row, &names).await?;
+                is_barred = is_barred || lifting::is_unmet(forge, self.run, row, &names).await?;
             }
             if !is_barred {
                 continue;
@@ -1259,21 +1253,14 @@ impl Job<'_> {
             }
             writes.push(match there(Means::Issue) {
                 Some(there) => there,
-                None => write(Means::Issue, self.issue(forge, (series, operation), &project).await?),
+                None => write(
+                    Means::Issue,
+                    self.issue(forge, (series, operation), &project).await?,
+                ),
             });
             writes.push(match there(Means::Docs) {
                 Some(there) => there,
-                None => {
-                    let docs = self.docs(forge, &steps, operation, &project);
-                    match docs.await? {
-                        Ok(there) => write(Means::Docs, there),
-                        Err(asked) => {
-                            carried.asked.push(asked);
-                            let why = "nobody has written it yet".to_owned();
-                            write(Means::Docs, Err(why))
-                        }
-                    }
-                }
+                None => write(Means::Docs, self.docs(&steps, operation, &project)?),
             });
         }
         if writes != before {
@@ -1282,11 +1269,17 @@ impl Job<'_> {
                 writes: writes.clone(),
             });
         }
-        let is_gone = |it: &Step| it.state == StepState::Dropped;
+        // Once every child has ended, none of them writes any more.
+        let is_over = steps.iter().all(|it| it.state.is_finished());
         if let Some(why) = writes.iter().find_map(|it| it.there.as_ref().err())
-            && (steps.iter().all(|it| it.state.is_finished()) || steps.iter().any(is_gone))
+            && is_over
         {
-            carried.held.get_or_insert_with(|| why.clone());
+            if carried.events.is_empty() && operation.may_go_on() {
+                let number = operation.number;
+                carried.events.push(Event::Again { number });
+            } else {
+                carried.held.get_or_insert_with(|| why.clone());
+            }
         }
         Ok(())
     }
@@ -1344,54 +1337,30 @@ impl Job<'_> {
         )
     }
 
-    /// The PR with the note in the docs of `project`, or why it isn't there. A child that
-    /// ended without one never writes it any more, so the driver is asked for another.
-    async fn docs(
+    /// The PR with the note in the docs of `project`, or why it isn't there.
+    fn docs(
         &self,
-        forge: &dyn RunForge,
         steps: &[Step],
         one: &Operation,
         project: &str,
-    ) -> Result<Result<Result<String, String>, Asked>, String> {
+    ) -> Result<Result<String, String>, String> {
         let finding = repaired(project, &self.epic, one.number);
         let step = steps.iter().find(|it| repaired_by(it).contains(&finding));
-        if let Some(step) = step {
-            if !step.state.is_finished() {
-                let issue = step.issue.as_deref().unwrap_or("its child");
-                return Ok(Ok(Err(format!("{issue} is under way"))));
-            }
-            let prs = self.prs_of(std::slice::from_ref(step))?;
-            if let Some(pr) = prs.into_iter().next() {
-                return Ok(Ok(Ok(pr)));
-            }
+        let Some(step) = step else {
+            // The operator moved it out of the epic.
+            return Ok(Err(format!(
+                "the child of {finding} is no part of the epic any more"
+            )));
+        };
+        let issue = step.issue.as_deref().unwrap_or("-");
+        if !step.state.is_finished() {
+            return Ok(Err(format!("{issue} is under way")));
         }
-        let name = format!("docs-x{}-{}", one.number, project.replace('/', "~"));
-        let text = one.wanted(project)?;
-        // Each PR that doesn't have it, with why.
-        let mut refused: BTreeMap<String, String> = BTreeMap::new();
-        loop {
-            let said = self.driver(&name, &text, |answer| {
-                let mut lines = answer.lines().filter_map(|it| it.strip_prefix("pr: "));
-                let pr = lines.next().ok_or("it has no `pr:` line")?.trim().to_owned();
-                refused.get(&pr).map_or(Ok(pr), |why| Err(why.clone()))
-            })?;
-            let pr = match said {
-                Ok(pr) => pr,
-                Err(asked) => return Ok(Err(asked)),
-            };
-            if project_of(&pr) != Some(project) {
-                refused.insert(pr.clone(), format!("{pr} is no PR of {project}"));
-                continue;
-            }
-            match forge.read_change(&pr).await {
-                Ok(read) if read.state == ChangeState::Merged => return Ok(Ok(Ok(pr))),
-                Ok(_) => refused.insert(pr.clone(), format!("{pr} hasn't merged")),
-                Err(why) if why.kind == FailureKind::NotFound => {
-                    refused.insert(pr.clone(), format!("{pr} isn't there"))
-                }
-                Err(why) => return Err(format!("{pr}: {why}")),
-            };
-        }
+        let prs = self.prs_of(std::slice::from_ref(step))?;
+        Ok(prs
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("{issue} ended without it")))
     }
 }
 

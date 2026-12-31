@@ -497,7 +497,9 @@ pub(super) async fn is_unmet(
         && carried.is_none_or(|(it, _)| stays(&it))
         && let Some(id) = read_pairs(&run.dir.join(RUN_TSV)).get("loop_id")
         && let Some(project) = project_of(pr)
-        && Evidence::<Grant>::read(dir)?.taking(id, project, None).is_ok()
+        && Evidence::<Grant>::read(dir)?
+            .taking(id, project, None)
+            .is_ok()
     {
         return Ok(false);
     }

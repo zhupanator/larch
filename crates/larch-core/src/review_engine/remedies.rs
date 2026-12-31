@@ -602,7 +602,10 @@ fn needs(one: &Opinion, what: &str, faults: &mut Vec<String>) -> bool {
         for (on, _) in &plan.needs {
             if !one.plans.iter().any(|it| it.project == *on) {
                 let on = quoted(on);
-                faults.push(format!("{what} in {} needs {on}, which it doesn't change", plan.project));
+                faults.push(format!(
+                    "{what} in {} needs {on}, which it doesn't change",
+                    plan.project
+                ));
             }
         }
         if waits_for(&one.plans, &plan.project).contains(&*plan.project) {

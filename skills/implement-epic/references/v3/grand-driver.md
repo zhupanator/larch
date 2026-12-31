@@ -170,7 +170,7 @@ Three negotiators answer this at the same time, and none sees another's answer. 
 - `disable`: the last remedy stays, and what of it does the harm is switched off.
 - `document`: the harm is left, and people are told.
 
-The program takes the first choice in this order that two of you call better, and never comes back to one that was passed over. So judge each by itself, and read the code before you do. Take the present code as it is, with what earlier attempts left in it.
+The program takes the first choice in this order that two of you call better, and never comes back to one that was passed over. So judge each by itself, and read the code before you do. Take the present code as it is, with what earlier attempts left in it: the request says where it is.
 
 Give one heading to each choice, such as `## repair`. Below it write:
 

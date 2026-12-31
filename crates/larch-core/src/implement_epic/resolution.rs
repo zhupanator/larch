@@ -17,9 +17,7 @@ use crate::review_engine::{
     subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Related harms that one series of choices is for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -70,6 +68,9 @@ pub enum Event {
     /// The harm is left, and people are told as far as `writes` says. Once more
     /// while one of them is outstanding: those that are there stay.
     Documented { number: u16, writes: Vec<Write> },
+    /// The child that had to write the notes of operation `number` ended without them.
+    /// The operation goes on under the next number, so that another child writes them.
+    Again { number: u16 },
 }
 
 /// Whether a defect's condition holds in one project.
@@ -153,11 +154,30 @@ pub struct Operation {
     /// How many of the targets there were when it was chosen. Its check can have begun
     /// before the others came.
     chosen: usize,
+    /// How many children ended without the notes that they had to write.
+    replaced: u8,
+    /// The projects that had their note before the last of them.
+    noted: Vec<String>,
 }
 
 impl Operation {
     const fn is_open(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    /// Whether notes in the docs are all that is outstanding of what it had to write.
+    fn lacks_notes(&self) -> bool {
+        let Some(Outcome::Documented(all)) = &self.outcome else {
+            return false;
+        };
+        let mut open = all.iter().filter(|it| it.there.is_err()).peekable();
+        open.peek().is_some() && open.all(|it| it.means == Means::Docs)
+    }
+
+    /// Whether another child may write the notes that its own didn't.
+    #[must_use]
+    pub fn may_go_on(&self) -> bool {
+        self.lacks_notes() && self.replaced < REPLACED
     }
 
     /// Whether `pr` is one that it landed, its note in the docs included.
@@ -223,14 +243,24 @@ pub enum Due<'a> {
     },
 }
 
+/// So many further children may write the notes of one harm.
+const REPLACED: u8 = 2;
+
+/// The number of the operation after `all`.
+fn next(all: &[Series]) -> u16 {
+    let numbers = all.iter().flat_map(|it| &it.operations).map(|it| it.number);
+    numbers.max().unwrap_or(0) + 1
+}
+
 /// Whether two harms or operations can affect each other.
 fn meet(one: &BTreeSet<String>, other: &BTreeSet<String>) -> bool {
     one.is_empty() || other.is_empty() || !one.is_disjoint(other)
 }
 
 /// `paths` with each of the `interfaces` that they produce or consume, and each PR
-/// of `landed` that changed one of them or was built on such a PR. `landed` names
-/// the paths that each changed, `None` when nobody can tell: that one may connect
+/// of `landed` that changed one of them or was built on such a PR.
+///
+/// `landed` names the paths that each changed, `None` when nobody can tell: that one may connect
 /// any two places, so nobody can tell what these touch.
 #[must_use]
 pub fn touches<'a>(
@@ -353,9 +383,19 @@ impl Series {
         let open: BTreeSet<_> = open.into_iter().map(Open::key).collect();
         // It is still there, and private from now on.
         let is_told = |it: &&Open| open.contains(&it.key());
-        let private: Vec<ItemId> = harm.open.iter().filter(is_told).map(|it| it.key().0.clone()).collect();
+        let private: Vec<ItemId> = harm
+            .open
+            .iter()
+            .filter(is_told)
+            .map(|it| it.key().0.clone())
+            .collect();
         let fresh = Harm {
-            open: harm.open.iter().filter(|it| !is_told(it)).cloned().collect(),
+            open: harm
+                .open
+                .iter()
+                .filter(|it| !is_told(it))
+                .cloned()
+                .collect(),
             touches: harm.touches.clone(),
         };
         for one in self.defects().filter(|it| private.contains(it.key().0)) {
@@ -466,7 +506,11 @@ impl Series {
             } else {
                 format!(", {}", one.prs.join(", "))
             };
-            let why = if why.is_empty() { why } else { format!(": {why}") };
+            let why = if why.is_empty() {
+                why
+            } else {
+                format!(": {why}")
+            };
             let of = format!("operation {}, `{}`", one.number, one.choice);
             all.push((format!("{of}: {told}"), format!("{of}{prs}: {told}{why}")));
         }
@@ -487,7 +531,9 @@ fn passed(all: &[Weighed], choice: Choice) -> String {
         let own = it.opinions.iter().filter(|it| it.choice == choice);
         own.map(|one| format!("{} by {}: {}", one.judgment.word(), it.by, one.why))
     });
-    let judged = all.iter().filter_map(|it| it.opinions.iter().find(|it| it.choice == choice));
+    let judged = all
+        .iter()
+        .filter_map(|it| it.opinions.iter().find(|it| it.choice == choice));
     let mut words: Vec<&str> = judged.map(|it| it.judgment.word()).collect();
     words.sort_unstable();
     words.dedup();
@@ -609,7 +655,28 @@ impl State {
             }
             Event::Checked { .. } => self.checked(event),
             Event::Documented { number, writes } => self.told(*number, writes),
+            Event::Again { number } => self.again(*number),
         }
+    }
+
+    fn again(&mut self, number: u16) -> Result<(), String> {
+        let all = self.all()?;
+        let next = next(all);
+        let mut own = all.iter_mut().filter_map(|it| it.operations.last_mut());
+        let one = own.find(|it| it.number == number);
+        let one = one.ok_or_else(|| format!("operation {number} isn't under way"))?;
+        if !one.may_go_on() {
+            return Err(format!("operation {number} takes no other child"));
+        }
+        one.number = next;
+        if let Some(Outcome::Documented(all)) = &one.outcome {
+            let there = all
+                .iter()
+                .filter(|it| it.means == Means::Docs && it.there.is_ok());
+            one.noted = there.map(|it| it.project.clone()).collect();
+        }
+        one.replaced += 1;
+        Ok(())
     }
 
     fn told(&mut self, number: u16, writes: &[Write]) -> Result<(), String> {
@@ -737,8 +804,7 @@ impl State {
         (touches, read): (&BTreeSet<String>, &[Revision]),
     ) -> Result<(), String> {
         let all = self.all()?;
-        let next = (1..).zip(all.iter().flat_map(|it| &it.operations));
-        let next = next.last().map_or(1, |(at, _)| at + 1);
+        let next = next(all);
         let series = all.iter_mut().find(|it| it.name == name);
         let series = series.ok_or_else(|| format!("`{name}` is no harm of the inventory"))?;
         let recovers = series.stage == Stage::Recover;
@@ -811,6 +877,8 @@ impl State {
             outcome: None,
             open: Vec::new(),
             chosen: 0,
+            replaced: 0,
+            noted: Vec::new(),
         });
         series.stage = Stage::Carry;
         // A change has one revert, whoever asked for it.

@@ -1,0 +1,29 @@
+2026-12-30T22:54:30.4453808Z ##[group]Run set -euo pipefail
+2026-12-30T22:54:30.4454110Z [36;1mset -euo pipefail[0m
+2026-12-30T22:54:30.4454390Z [36;1mkit="$RUNNER_TEMP/rust-coverage-report"[0m
+2026-12-30T22:54:30.4511761Z ##[endgroup]
+2026-12-30T22:54:32.2278868Z no scenario asks now: git diff --no-ext-diff 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab 880ed5d6c5d73f8a3ce465c88927fa2421066936
+2026-12-30T22:54:32.2279409Z no scenario asks now: git diff --no-ext-diff --name-only
+2026-12-30T22:54:32.2279721Z no scenario asks now: git diff --no-ext-diff --name-only
+2026-12-30T22:54:32.2280072Z no scenario asks now: git branch --set-upstream-to origin/s3-branch s3-branch
+2026-12-30T22:54:32.2280464Z no scenario asks now: git checkout -B s4-branch origin/s4-branch
+2026-12-30T22:54:32.2280786Z no scenario asks now: git checkout -B s3-branch origin/s3-branch
+2026-12-30T22:54:32.2281206Z no scenario asks now: git diff --no-ext-diff 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab 880ed5d6c5d73f8a3ce465c88927fa2421066936
+2026-12-30T22:54:32.2281664Z no scenario asks now: git checkout --detach 880ed5d6c5d73f8a3ce465c88927fa2421066936
+2026-12-30T22:54:32.2282038Z no scenario asks now: git checkout --detach 880ed5d6c5d73f8a3ce465c88927fa2421066936
+2026-12-30T22:54:32.2282410Z no scenario asks now: git checkout --detach de03372801159d3b747f1933e3cd661145ef1518
+2026-12-30T22:54:32.2282866Z no scenario asks now: git diff --no-ext-diff 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab de03372801159d3b747f1933e3cd661145ef1518
+2026-12-30T22:54:32.2283551Z no scenario asks now: git checkout -B s4-branch origin/s4-branch
+2026-12-30T22:54:32.2284270Z no scenario asks now: git diff --no-ext-diff --name-only
+2026-12-30T22:54:32.2284605Z no scenario asks now: git branch --set-upstream-to origin/s3-branch s3-branch
+2026-12-30T22:54:32.2284935Z no scenario asks now: git diff --no-ext-diff --name-only
+2026-12-30T22:54:32.2285265Z no scenario asks now: git checkout --detach de03372801159d3b747f1933e3cd661145ef1518
+2026-12-30T22:54:32.2285711Z no scenario asks now: git diff --no-ext-diff 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab de03372801159d3b747f1933e3cd661145ef1518
+2026-12-30T22:54:32.2286148Z no scenario asks now: git branch --set-upstream-to origin/s4-branch s4-branch
+2026-12-30T22:54:32.2286488Z no scenario asks now: git checkout -B s3-branch origin/s3-branch
+2026-12-30T22:54:32.2287086Z no scenario asks now: git clone --reference-if-able s3-1 --dissociate @SCRATCH@/served/@0@ @TARGET@
+2026-12-30T22:54:32.2287670Z no scenario asks now: git branch --set-upstream-to origin/s4-branch s4-branch
+2026-12-30T22:54:32.2288055Z no scenario asks now: git clone --reference-if-able s4-1 --dissociate @SCRATCH@/served/@0@ @TARGET@
+2026-12-30T22:54:32.2311287Z test_data/git/whole-run.txt differs: run `make store-whole-run-git`
+2026-12-30T22:54:32.2707284Z ##[error]Process completed with exit code 1.
+2026-12-30T22:54:32.2780794Z Cleaning up orphan processes

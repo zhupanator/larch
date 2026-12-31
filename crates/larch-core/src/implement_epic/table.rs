@@ -11,6 +11,7 @@
 //! `issue found_in against filed adopt`, `waiting.tsv` takes `author` rows,
 //! and `blocked_by` and `merge_after` take `<step>:agreed` items.
 
+use super::shared_notes::SharedNotes;
 use super::{is_token, protocol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -231,7 +232,13 @@ pub struct Step {
     pub other: u32,
     pub capped: u32,
     pub red_after: u32,
+    /// The step's whole note, its shared notes included.
     pub note: String,
+    /// The shared notes in it, in order (#10051).
+    pub shared: Vec<String>,
+    /// Why its note can't be made whole: `note` is then the row's cell as it
+    /// is, and the step is held.
+    pub note_fault: Option<String>,
     /// Findings the owner settled alone after the review cap (protocol 2);
     /// `None` is `-`, unknown: a step version 58 worked.
     pub decided_alone: Option<u32>,
@@ -257,6 +264,8 @@ impl Step {
             capped: 0,
             red_after: 0,
             note: String::new(),
+            shared: Vec::new(),
+            note_fault: None,
             decided_alone: Some(0),
         }
     }
@@ -346,6 +355,8 @@ impl Step {
             capped: count(capped, "capped")?,
             red_after: count(red_after, "red_after")?,
             note: optional(note).unwrap_or_default(),
+            shared: Vec::new(),
+            note_fault: None,
             decided_alone,
         })
     }
@@ -447,6 +458,8 @@ pub struct StateTable {
     pub steps: Vec<Step>,
     /// The protocol whose rules it follows.
     pub protocol: u8,
+    /// The notes that several steps share (#10051); protocol 1 has none.
+    pub shared: SharedNotes,
 }
 
 impl Default for StateTable {
@@ -464,8 +477,12 @@ impl StateTable {
 
     /// A protocol-1 table of `steps`.
     #[must_use]
-    pub const fn new(steps: Vec<Step>) -> Self {
-        Self { steps, protocol: 1 }
+    pub fn new(steps: Vec<Step>) -> Self {
+        Self {
+            steps,
+            protocol: 1,
+            shared: SharedNotes::default(),
+        }
     }
 
     /// Parse `state.tsv`.
@@ -493,15 +510,30 @@ impl StateTable {
     /// # Errors
     /// Refuses a wrong header or a malformed row.
     pub fn parse_rows_for(text: &str, protocol: u8) -> Result<Self, String> {
+        let (shared, text) = if protocol::has_named_records(protocol) {
+            SharedNotes::split(text)
+        } else {
+            (SharedNotes::default(), text)
+        };
         let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
-        let steps = rows
+        let mut steps = rows
             .iter()
             .map(|cells| {
                 let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
                 Step::from_cells(&cells)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { steps, protocol })
+        if protocol::has_named_records(protocol) {
+            for step in &mut steps {
+                let cell = std::mem::take(&mut step.note);
+                shared.open(step, cell);
+            }
+        }
+        Ok(Self {
+            steps,
+            protocol,
+            shared,
+        })
     }
 
     /// Render `state.tsv` under the table's own protocol.
@@ -513,12 +545,18 @@ impl StateTable {
     /// Render `state.tsv` as a writer of `protocol` writes it.
     #[must_use]
     pub fn render_for(&self, protocol: u8) -> String {
-        let columns: &[&str] = if protocol::has_named_records(protocol) {
-            &STATE_COLUMNS_V2
-        } else {
-            &STATE_COLUMNS
-        };
-        render_rows(columns, self.steps.iter().map(|step| step.cells(protocol)))
+        if !protocol::has_named_records(protocol) {
+            return render_rows(
+                &STATE_COLUMNS,
+                self.steps.iter().map(|step| step.cells(protocol)),
+            );
+        }
+        let rows = self.steps.iter().map(|step| {
+            let mut kept = step.clone();
+            kept.note = self.shared.cell(step);
+            kept.cells(protocol)
+        });
+        self.shared.render() + &render_rows(&STATE_COLUMNS_V2, rows)
     }
 
     /// Whether one `blocked_by` or `merge_after` item is freed: a plain step
@@ -781,7 +819,7 @@ fn validate_row(step: &Step, protocol: u8) -> Result<(), String> {
     } else if let Some(head) = step.head.iter().find(|head| !is_sha(head)) {
         return Err(format!("step `{}`: `{head}` is no commit SHA", step.name));
     }
-    if step.note.contains('|') {
+    if step.note_fault.is_none() && step.note.contains('|') {
         return Err(format!("step `{}`: the note holds a `|`", step.name));
     }
     check_text("note", &step.note)

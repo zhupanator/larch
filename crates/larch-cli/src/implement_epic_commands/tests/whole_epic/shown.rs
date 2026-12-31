@@ -94,6 +94,8 @@ pub(in super::super) mod shown_tests {
         let form = format!(r"^owner-turn --run [^\s<]+ --step [^\s<]+{rest}$");
         let form = Regex::new(&form).expect("a pattern");
         let calls = told.lines().filter_map(|it| it.split_once(&launcher));
+        // It is a line of its own in a brief, and what a wake says to do.
+        let calls = calls.filter(|(before, _)| before.is_empty() || before.ends_with("prints: "));
         let mut calls = calls.map(|it| it.1).filter(|it| form.is_match(it));
         match (calls.next(), calls.next()) {
             (Some(call), None) => Ok(call.split(' ').map(str::to_owned).collect()),
@@ -228,6 +230,7 @@ pub(in super::super) mod shown_tests {
             assert!(turn(root, &wake.replace(wrong, "x")).is_err(), "{wrong}");
         }
         assert!(turn(root, &format!("{wake} --invalid")).is_err());
+        assert!(turn(root, &wake.replace("prints: ", "prints: echo ")).is_err());
         let first = format!(
             "{} implement-epic {}\n",
             format_args!("\"{root}/scripts/larch.sh\""),

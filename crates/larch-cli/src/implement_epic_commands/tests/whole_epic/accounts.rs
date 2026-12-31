@@ -168,6 +168,17 @@ mod accounts_tests {
         /// No confirmed write to the forge was repeated, and no comment is there twice.
         fn nothing_was_done_twice(&self) {
             let state = self.host.looped.world.forge.state();
+            // The fake keeps each new issue as it was filed, and every one of these runs
+            // is a repair or a remedy, whose own writer marked it.
+            let filed = state
+                .calls
+                .iter()
+                .filter(|it| it.starts_with("create-issue "));
+            assert_eq!(filed.count(), state.created.len());
+            for [name, _, text] in &state.created {
+                let is_marked = |it: &str| MARKS.iter().any(|mark| it.starts_with(mark));
+                assert!(text.lines().any(is_marked), "{name} has no mark: {text}");
+            }
             let calls = written(&state.calls, &state.created);
             let issues = state.issues.values().map(|it| &it.comments);
             let all = issues.chain(state.changes.values().map(|it| &it.comments));
@@ -203,7 +214,7 @@ mod accounts_tests {
             let tried = [format!("enqueue {pr}"), format!("lift {pr}")];
             forge.state().calls.extend(tried);
             self.nothing_was_done_twice();
-            forge.state().calls = calls;
+            forge.state().calls.clone_from(&calls);
 
             let created = forge.state().created.clone();
             for mark in MARKS {
@@ -211,14 +222,25 @@ mod accounts_tests {
                     let text = format!("Lost.\n\n{mark}{which} in {project}#1 -->\n");
                     [format!("{project}#{number}"), title.to_owned(), text]
                 };
+                let files = |two: [[String; 3]; 2]| {
+                    let mut state = forge.state();
+                    let named = two
+                        .iter()
+                        .map(|it| format!("create-issue {} {}", it[0], it[1]));
+                    state.calls.extend(named);
+                    state.created.extend(two);
+                    drop(state);
+                };
                 let two = [made(901, "Lost", "1"), made(902, "Gone", "1")];
-                forge.state().created.extend(two);
+                files(two);
                 is_seen("a repair");
                 forge.state().created.clone_from(&created);
+                forge.state().calls.clone_from(&calls);
                 let two = [made(901, "Lost", "1"), made(902, "Lost", "2")];
-                forge.state().created.extend(two);
+                files(two);
                 self.nothing_was_done_twice();
                 forge.state().created.clone_from(&created);
+                forge.state().calls.clone_from(&calls);
             }
             let mut state = forge.state();
             let comments = &mut state.changes.get_mut(&pr).expect("the PR").comments;

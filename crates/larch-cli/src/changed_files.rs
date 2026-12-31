@@ -233,6 +233,20 @@ fn committed_names(
     names(repository, &changed)
 }
 
+/// The merge base of `commit` with the default branch.
+///
+/// # Errors
+/// Returns why it can't be established.
+pub fn default_merge_base(
+    repository: &GixRepository,
+    commit: &ObjectId,
+) -> Result<ObjectId, ChangedFilesError> {
+    let (name, base) = resolve_base(repository, None)?;
+    repository
+        .merge_base(&base, commit)
+        .map_err(|_| ChangedFilesError::NoMergeBase(name))
+}
+
 fn commit_tree(
     repository: &GixRepository,
     commit: &ObjectId,

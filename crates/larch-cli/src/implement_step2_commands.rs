@@ -531,6 +531,66 @@ mod commands_tests {
         assert!(published.contains("STATUS=complete"));
     }
 
+    /// Answers name themselves to the adapter, so that the finished work of other
+    /// ones is never taken for theirs. Ones that can't be read launch nothing.
+    #[test]
+    #[cfg(unix)]
+    fn each_launch_with_answers_names_them_as_its_inputs() {
+        use larch_core::ProcessStatus;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = run_dispatch_stub_fixture("");
+        let answers = dir.path().join("answers.json");
+        test_write_fixture(&answers, "{}\n");
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let sink = std::sync::Arc::clone(&observed);
+        crate::implement_child_seam::declare_plugin_root(&dir.path().join("plugin-root"));
+        crate::implement_dispatch_commands::install_test_larch(move |_cwd, _root, arguments| {
+            sink.lock()
+                .expect("adapter argv lock")
+                .push(render_arguments(arguments));
+            let status = ProcessStatus::new(true, Some(0));
+            let started = b"BGJOB_STATUS=STARTED\n".to_vec();
+            Ok(ProcessOutput::new(
+                status,
+                started,
+                Vec::new(),
+                false,
+                false,
+            ))
+        });
+        let tmpdir = dir.path().to_str().expect("utf8");
+        let path = answers.to_str().expect("utf8");
+        let launch = |more: &[&str]| {
+            let common = ["--implement-tmpdir", tmpdir, "--coder", "codex"];
+            format!(
+                "{:?}",
+                run_dispatch(&test_arguments(&[common.as_slice(), more].concat()))
+            )
+        };
+        let mut codes = vec![
+            launch(&[]),
+            launch(&["--answers", ""]),
+            launch(&["--answers", path]),
+            launch(&["--answers", path]),
+        ];
+        test_write_fixture(&answers, "{\"q1\": \"yes\"}\n");
+        codes.push(launch(&["--answers", path]));
+        fs::set_permissions(&answers, fs::Permissions::from_mode(0o000)).expect("mode");
+        let unread = launch(&["--answers", path]);
+        crate::implement_dispatch_commands::clear_test_hooks();
+
+        assert_eq!(codes, vec![format!("{:?}", ExitCode::SUCCESS); 5]);
+        assert_eq!(unread, format!("{:?}", ExitCode::from(2)));
+        let calls = observed.lock().expect("adapter argv lock").clone();
+        assert_eq!(calls.len(), 5);
+        assert!(!calls[0].contains(&"--input-fingerprint".to_owned()));
+        let inputs = |call: usize| option_value(&calls[call], "--input-fingerprint");
+        assert_eq!(inputs(2), inputs(3));
+        assert_ne!(inputs(1), inputs(2));
+        assert_ne!(inputs(2), inputs(4));
+    }
+
     #[test]
     #[cfg(unix)]
     fn run_dispatch_parent_routes_answers_through_the_step2_bgjob_adapter() {

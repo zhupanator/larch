@@ -26,6 +26,8 @@ use larch_core::{
     write_bytes_atomic,
 };
 
+use sha2::{Digest as _, Sha256};
+
 use crate::{
     argparse_compat::{ParsedCommandLine, choice_error, parse_required_with_help, usage_error},
     checks_identity_commands::{live_identity, validate_repo_root},
@@ -431,8 +433,31 @@ pub fn run_bgjob_adapt(
         public_args,
         repo_root,
         replace_completed_result,
+        "",
         None,
     )
+}
+
+/// What tells one launch with answers from another: its arguments and what the
+/// file `answers` says. The adapter returns the finished work of a dead daemon
+/// only to a launch of the same inputs, so new answers are never lost to it.
+/// A relative path is the implementer's, who reads it in `repo_root`.
+fn answered_fingerprint(
+    public_args: &[OsString],
+    repo_root: &Path,
+    answers: &str,
+) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    for argument in public_args {
+        digest.update(argument.as_encoded_bytes());
+        digest.update([0]);
+    }
+    if !answers.is_empty() {
+        let text = fs::read(repo_root.join(answers))
+            .map_err(|error| format!("--answers can't be read: {error}"))?;
+        digest.update(text);
+    }
+    Ok(larch_core::hex_lower(&digest.finalize()))
 }
 
 /// Launch or reattach the Rust-owned Step 2 dispatcher adapter.
@@ -462,6 +487,11 @@ pub fn run_step2_dispatch_adapter(
     if answers_present {
         public_args.extend([OsString::from("--answers"), OsString::from(answers)]);
     }
+    let fingerprint = if answers_present {
+        answered_fingerprint(&public_args, repo_root, answers)?
+    } else {
+        String::new()
+    };
     let owner_pid = step2_owner_pid_string();
     run_bgjob_adapt_with_owner(
         tmpdir,
@@ -473,6 +503,7 @@ pub fn run_step2_dispatch_adapter(
         &public_args,
         Some(repo_root),
         answers_present,
+        &fingerprint,
         Some(&owner_pid),
     )
 }
@@ -493,6 +524,7 @@ pub fn run_bgjob_adapt_with_owner(
     public_args: &[OsString],
     repo_root: Option<&Path>,
     replace_completed_result: bool,
+    input_fingerprint: &str,
     explicit_owner_pid: Option<&str>,
 ) -> Result<ExitCode, String> {
     let root = resolve_plugin_root()?;
@@ -528,6 +560,9 @@ pub fn run_bgjob_adapt_with_owner(
     }
     if replace_completed_result {
         argv.push("--replace-completed-result".into());
+    }
+    if !input_fingerprint.is_empty() {
+        argv.extend(["--input-fingerprint".into(), input_fingerprint.into()]);
     }
     argv.extend([
         "--".into(),

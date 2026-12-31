@@ -225,6 +225,21 @@ fn read_options(
 }
 
 impl CheckCommand {
+    /// [`Self::parse`], for a check in the checkout's top directory or below it.
+    ///
+    /// # Errors
+    /// Why the check isn't supported there.
+    pub fn parse_in(words: &[String], at_top: bool) -> Result<Self, String> {
+        let command = Self::parse(words)?;
+        if command.program() == CheckProgram::Make && !at_top {
+            return Err(
+                "make: it runs in the checkout's top directory alone; another one has another makefile"
+                    .to_owned(),
+            );
+        }
+        Ok(command)
+    }
+
     /// Read a check from its words.
     ///
     /// # Errors

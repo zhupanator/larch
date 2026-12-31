@@ -325,7 +325,7 @@ fn run_precommit(
     let mut request = request;
     if rust_changed {
         request = request
-            .with_environment(ChildEnvironment::CargoIncremental, OsString::from("0"))
+            .with_environment(ChildEnvironment::CargoIncremental, OsString::from("1"))
             .with_environment(ChildEnvironment::CargoProfileDevDebug, OsString::from("0"))
             .with_environment(ChildEnvironment::CargoProfileTestDebug, OsString::from("0"));
     }

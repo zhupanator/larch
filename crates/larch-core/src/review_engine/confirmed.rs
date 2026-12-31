@@ -63,8 +63,8 @@ pub struct Demands {
     /// The lists by name, as the owner wrote them; `None` for one that isn't there.
     pub lists: Vec<(String, Option<String>)>,
     pub words: Vec<OwnersWord>,
-    /// Each listed check whose failure accounts for a repair that no round checks,
-    /// and where it failed.
+    /// For each repair that no round checks and that a listed check accounts for, the
+    /// failed runs of it.
     pub repaired: Vec<String>,
     /// Where the PRs are.
     pub revisions: Vec<Revision>,

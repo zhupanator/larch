@@ -120,7 +120,6 @@ mod review_engine_gate_tests {
         let last = agreed(&child).expect("agreed");
         assert_eq!(last.permitted(true), Permitted::LastRepair);
         assert_eq!(last.outside, [vec![], vec![job("CI/test")]]);
-        assert_eq!(last.repaired(), [(job("CI/test"), at('d'))]);
         let now = Revision {
             base: commit('9'),
             ..at('f').remove(0)

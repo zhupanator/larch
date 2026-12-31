@@ -29,6 +29,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
     };
     use larch_core::{
+        checked_run::{CHECK_SCHEMA_VERSION, CheckEnd, Verdict as Failure},
         implement_epic::{
             advance::HEADINGS,
             ci::{CheckState, Conclusion},
@@ -925,6 +926,60 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 fs::write(&file, text.replace(&from, &to)).expect("changed");
                 step.blocks('d', &["no record of job pipeline"]);
             }
+        }
+    }
+
+    /// Acceptance 10: the reviewer gets the very runs of a listed check that a repair
+    /// after the last round rests on, and none where a red CI accounts for it.
+    #[test]
+    fn a_repair_by_a_check_names_its_failed_runs() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            let words = ["make", "lint"];
+            let of = |directory: &str| serde_json::json!({"rule": "AGENTS.md:1", "words": words, "directory": directory});
+            let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [of(""), of("web")]});
+            fs::write(step.dir().join("demanded.json"), list.to_string()).expect("list");
+            // One failed on the head that the review left, the other elsewhere.
+            for (number, (directory, head)) in (1..).zip([("web", 'c'), ("", 'a')]) {
+                let mut record = serde_json::json!({
+                    "schema_version": CHECK_SCHEMA_VERSION,
+                    "command": words,
+                    "repo_root": "/clone",
+                    "working_directory": "/clone",
+                    "head": sha(head),
+                    "started_at": 1,
+                    "subject": {"tree": "t", "directory": directory, "tools": "now"},
+                });
+                let place = step.dir().join(format!("checks/{number}"));
+                fs::create_dir_all(&place).expect("record");
+                fs::write(place.join("start.json"), record.to_string()).expect("start");
+                let ended = serde_json::json!({
+                    "seconds": 1, "end": CheckEnd::Exited(1), "verdict": Failure::Failed,
+                    "why": "", "exit": 1, "log_complete": true, "stdout_bytes": 0,
+                    "stderr_bytes": 0, "warnings": 0, "held": true, "vouchable": false,
+                });
+                let fields = record.as_object_mut().expect("fields");
+                fields.extend(ended.as_object().expect("fields").clone());
+                fs::write(place.join("result.json"), record.to_string()).expect("result");
+            }
+            fs::write(step.dir().join("checks/lock"), "").expect("lock");
+            step.repair(1, 'd', Cause::job("make lint"));
+            step.publish();
+            TEST_DEMANDS.set(Some(Arc::new(|of| {
+                Err(format!("rests on {:?}", of.repaired))
+            })));
+            let run = format!(
+                "[\"the failed check `make lint` in `web` at {}\"]",
+                sha('c')
+            );
+            step.blocks('d', &[&run]);
+            let red = serde_json::json!({"pr": step.pr, "head": sha('c'), "jobs": ["make lint"]});
+            fs::write(step.dir().join("landing-red-1.json"), red.to_string()).expect("red");
+            step.blocks('d', &["rests on []"]);
+            TEST_DEMANDS.set(None);
         }
     }
 

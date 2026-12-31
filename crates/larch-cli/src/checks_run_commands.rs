@@ -1305,6 +1305,12 @@ fn open_view(directory: &Path) -> io::Result<View> {
     for line in BufReader::new(&file).lines() {
         shape.add(&line?);
     }
+    if shape.stdout_lines > shape.lines {
+        return Err(io::Error::other(format!(
+            "{VIEW_FILE} has {} lines, and {} were written of standard output alone",
+            shape.lines, shape.stdout_lines
+        )));
+    }
     Ok(View { file, shape })
 }
 

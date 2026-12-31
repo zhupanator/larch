@@ -17,7 +17,6 @@ use larch_core::{
         checks::Demand,
         confirmed::{Confirmed, Demands, OwnersWord},
         conversation::{Launch, Launched, RunsOn},
-        left::Cause,
         subject::{Place, Revision},
     },
 };
@@ -55,10 +54,12 @@ pub struct Stands<'a> {
     pub step_dir: &'a Path,
     /// The step's clones, those of its earlier sessions too.
     pub clones: &'a [PathBuf],
+    /// Where more of them may be, and why that can't be read.
+    pub unread: &'a [String],
     /// Its PRs' heads.
     pub revisions: &'a [Revision],
-    /// What was repaired after the last round, and where the PRs stood before.
-    pub repaired: &'a [(Cause, Vec<Revision>)],
+    /// As in [`Demands::repaired`].
+    pub repaired: &'a [String],
 }
 
 /// The demanded checks of a step.
@@ -82,18 +83,10 @@ pub fn demands(of: &Stands<'_>) -> Result<Demands, String> {
             words.extend(stands_at(of, name, at)?);
         }
     }
-    let checks = listed(of.step_dir)?;
-    let mut repaired = Vec::new();
-    for (cause, before) in of.repaired {
-        if (checks.iter()).any(|it| Cause::job(&it.words.join(" ")) == *cause) {
-            let heads: Vec<String> = before.iter().map(|it| it.head.to_string()).collect();
-            repaired.push(format!("{cause}, at {}", heads.join(" or ")));
-        }
-    }
     Ok(Demands {
         lists,
         words,
-        repaired,
+        repaired: of.repaired.to_vec(),
         revisions: of.revisions.to_vec(),
     })
 }
@@ -106,6 +99,12 @@ fn stands_at(of: &Stands<'_>, name: &str, at: &Revision) -> Result<Vec<OwnersWor
         "no clone of the step has {}, so its demanded checks can't be told",
         at.head
     );
+    if !of.unread.is_empty() {
+        why = format!(
+            "{why}; more may be where larch can't read: {}",
+            of.unread.join("; ")
+        );
+    }
     for clone in of.clones {
         // What is no checkout has no commit either.
         let Ok(place) = asked_place(clone, None, of.step_dir) else {

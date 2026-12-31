@@ -136,19 +136,6 @@ impl Agreed {
         self.left.revisions.iter().find(|it| it.of == pr)
     }
 
-    /// The failed jobs and conflicts that a push repaired after the last round, each
-    /// with where the PRs stood before it.
-    #[must_use]
-    pub fn repaired(&self) -> Vec<(Cause, Vec<Revision>)> {
-        let mut before = &self.reviewed;
-        let mut repaired = Vec::new();
-        for (push, outside) in self.pushes.iter().zip(&self.outside) {
-            repaired.extend(outside.iter().map(|it| (it.clone(), before.clone())));
-            before = &push.repairs.revisions;
-        }
-        repaired
-    }
-
     /// What may become of a change after the review, by whether something
     /// `failed` where the review left the PR.
     #[must_use]

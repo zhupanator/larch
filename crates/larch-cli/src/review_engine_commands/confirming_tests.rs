@@ -119,11 +119,12 @@ mod review_engine_confirming_tests {
         fn demands_at(
             &self,
             revisions: &[Revision],
-            repaired: &[(Cause, Vec<Revision>)],
+            repaired: &[String],
         ) -> Result<Demands, String> {
             demands(&Stands {
                 step_dir: self.folder.path(),
                 clones: &[self.checkout()],
+                unread: &["/earlier/clones denied".to_owned()],
                 revisions,
                 repaired,
             })
@@ -188,6 +189,7 @@ mod review_engine_confirming_tests {
         let missing = step.demands_at(&[elsewhere], &[]);
         let missing = missing.expect_err("no clone has it");
         assert!(missing.contains(gone.as_str()), "{missing}");
+        assert!(missing.contains("/earlier/clones denied"), "{missing}");
     }
 
     /// Only a demanded check's failure is a cause of a last repair.
@@ -210,13 +212,6 @@ mod review_engine_confirming_tests {
         assert!(refused.contains("no record of job make lint"), "{refused}");
         step.list("demanded.json", &[&LINT]);
         assert_eq!(hold(), Ok(()));
-
-        // Whether it is demanded is for the reviewer to say, who gets it with its place.
-        step.ran(&LINT, Verdict::Passed, None, None);
-        let job = |name: &str| (Cause::job(name), before.clone());
-        let demands = step.demands_at(&now, &[job("make lint"), job("a CI job")]);
-        let named = format!("job make lint, at {}", before[0].head);
-        assert_eq!(demands.expect("passed").repaired, [named]);
     }
 
     fn call() -> CallId {
@@ -296,6 +291,10 @@ mod review_engine_confirming_tests {
         step.list("demanded.json", &[&LINT]);
         step.ran(&LINT, Verdict::Unverified, None, Some("it says all fine"));
         let first = step.demands().expect("vouched");
+        let shape = step.folder.path().join("checks/1/redacted.shape");
+        fs::write(&shape, "80").expect("damaged");
+        step.missing("72 lines, and 80 were written");
+        fs::write(&shape, "2").expect("repaired");
         let output = first.words[0].output.clone().expect("an output");
         let shown = output
             .streams

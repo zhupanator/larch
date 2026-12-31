@@ -106,33 +106,39 @@ impl Checked {
         repairs.due.iter().filter(open).cloned().collect()
     }
 
+    /// The full reference of its new claim `number`, counted from 1.
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses: such a check is not referred to.
+    pub fn reference(&self, number: u32) -> Result<FindingRef, String> {
+        self.call.raised(number, self)
+    }
+
     /// Its new claims as the judge gets them, undecided. The same check always
     /// gives the same inventory, so they are judged once.
-    #[must_use]
-    pub fn inventory(&self) -> Inventory {
-        let claims = (1..).zip(&self.raised).filter_map(|(number, raised)| {
-            Some(Claim {
-                id: ClaimId::new(&format!("B{number:03}")).ok()?,
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses.
+    pub fn inventory(&self) -> Result<Inventory, String> {
+        self.check()?;
+        let claims = (1..).zip(&self.raised).map(|(number, raised)| {
+            Ok(Claim {
+                id: ClaimId::new(&format!("B{number:03}"))?,
                 title: raised.title.clone(),
                 at: raised.at.clone(),
                 texts: vec![raised.text.clone()],
-                from: vec![FindingRef {
-                    place: self.call.place.clone(),
-                    finder: self.call.reviewer.clone(),
-                    assignment: self.call.assignment.clone(),
-                    number,
-                }],
+                from: vec![self.reference(number)?],
                 older: raised.older.clone(),
             })
         });
-        Inventory {
+        Ok(Inventory {
             place: self.call.place.clone(),
             revisions: self.revisions.clone(),
             answered: vec![self.call.clone()],
             coverage: Vec::new(),
-            claims: claims.collect(),
+            claims: claims.collect::<Result<_, String>>()?,
             sorting: Sorting::Pending,
-        }
+        })
     }
 }
 

@@ -5,12 +5,13 @@ mod review_engine_checked_tests {
         checked::{Checked, form, read_answer},
         claims::{Group, Outcome, Sorting},
         conversation::{Began, Launch, RunsOn, Setup},
+        evidence::Texts,
         figures::{Checks, figures},
         left::Cause,
         material::{Material, Origin, PrChange, Push, files},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
-        subject::{Assignment, ClaimId, Commit, ItemId, Party, Place, Revision, Severity, Unit},
+        subject::{Assignment, Commit, ItemId, Party, Place, Revision, Severity, Unit},
     };
     use crate::{VendorProgram, implement_epic::sorting::Decision};
 
@@ -121,7 +122,7 @@ new: 1";
             checked.verdicts[0].why,
             "an empty tail still passes\n  as src/a.rs:9 shows"
         );
-        let inventory = checked.inventory();
+        let inventory = checked.inventory().expect("inventory");
         assert_eq!(inventory.sorting, Sorting::Pending);
         assert_eq!(inventory.claims.len(), 1);
         assert_eq!(inventory.claims[0].at, "src/a.rs:20");
@@ -135,17 +136,46 @@ new: 1";
                 "After a refusal the lock stays.\nAssumption: none\nRepair: let it go on every way out"
             ]
         );
-        assert_eq!(check(SPLIT).expect("again").inventory(), inventory);
+        assert_eq!(
+            check(SPLIT).expect("again").inventory().expect("inventory"),
+            inventory
+        );
         write(&inventory).expect("an inventory its reader takes");
         let text = write(&checked).expect("written");
         assert_eq!(read("check", Some(&text), &call()), Ok(Some(checked)));
+    }
+
+    /// A claim's reference leads to the check that raised it, and to no other.
+    #[test]
+    fn a_claim_of_a_check_resolves_to_the_checkers_own_text() {
+        let checked = check(SPLIT).expect("read");
+        let inventory = checked.inventory().expect("inventory");
+        let name = &inventory.claims[0].from[0];
+        let texts = Texts::of([], [&checked]).expect("texts");
+        let source = texts.resolve(name).expect("there");
+        assert_eq!(source.text, checked.raised[0].text);
+        assert_eq!(source.revisions, checked.revisions);
+        let mut other = checked.clone();
+        other.revisions[0].head = commit('e');
+        for left in [&[][..], &[other]] {
+            let texts = Texts::of([], left).expect("texts");
+            let why = texts.resolve(name).expect_err("the check is gone");
+            assert!(
+                why.contains("child-generic-1") && why.contains("missing"),
+                "{why}"
+            );
+        }
     }
 
     #[test]
     fn a_check_with_nothing_new_leaves_nothing_due() {
         let checked = check("## 7b-1. done: a\n## 7b-2. done: b\nnew: 0").expect("read");
         assert_eq!(checked.still_due(&repairs().0), []);
-        assert_eq!(checked.inventory().claims, []);
+        assert_eq!(checked.inventory().expect("inventory").claims, []);
+        let mut foreign = checked;
+        foreign.repairs.place.subject = "acme/widgets#8".to_owned();
+        foreign.inventory().expect_err("of another review");
+        Texts::of([], [&foreign]).expect_err("of another review");
     }
 
     #[test]
@@ -294,29 +324,33 @@ new: 1";
     }
 
     /// #9830's figures, against a count by hand: in round 2 the first repair
-    /// falls short and two claims come up, one of them older. Round 3 finds
-    /// both repairs done.
+    /// falls short and two claims come up, one of them older. A second part of
+    /// that check raises the same two. Round 3 finds both repairs done.
     #[test]
     fn the_figures_agree_with_a_hand_count() {
         let (first, named) = repairs();
-        let second = check(SPLIT).expect("round 2");
-        let mut judged = second.inventory();
-        judged.claims.push(judged.claims[0].clone());
-        judged.claims[1].id = ClaimId::new("B002").expect("claim id");
-        judged.claims[1].from[0].number = 2;
-        judged.claims[1].older = None;
-        let group = |at: usize| Group {
-            claims: vec![judged.claims[at].id.clone()],
-            outcome: Outcome::Decided {
-                decision: Decision::KeepHarm,
-                fact: "it does".to_owned(),
-            },
-        };
-        judged.sorting = Sorting::Ended {
-            calls: Vec::new(),
-            groups: vec![group(0), group(1)],
-            maybe_same: Vec::new(),
-        };
+        let mut second = check(SPLIT).expect("round 2");
+        let mut newer = second.raised[0].clone();
+        newer.older = None;
+        second.raised.push(newer);
+        let mut part = second.clone();
+        part.call.part = 2;
+        let judged = [&second, &part].map(|check| {
+            let mut judged = check.inventory().expect("inventory");
+            let groups = judged.claims.iter().map(|claim| Group {
+                claims: vec![claim.id.clone()],
+                outcome: Outcome::Decided {
+                    decision: Decision::KeepHarm,
+                    fact: "it does".to_owned(),
+                },
+            });
+            judged.sorting = Sorting::Ended {
+                calls: Vec::new(),
+                groups: groups.collect(),
+                maybe_same: Vec::new(),
+            };
+            judged
+        });
         let mut third = second.clone();
         third.call.place = place(3);
         third.repairs = named;
@@ -329,7 +363,16 @@ new: 1";
         conflict.due[0].cause = Cause::Conflict(commit('e'));
         conflict.due.truncate(1);
         conflict.answers.truncate(1);
-        let figures = figures(&[first, conflict], &[second, third], &[judged]);
+        let mut replaced = part.clone();
+        replaced.raised[1].text = "another".to_owned();
+        let without = [second.clone(), replaced, third.clone()];
+        let why = figures(&[], &without, &judged).expect_err("a check is gone");
+        assert!(
+            why.contains("child-generic-2") && why.contains("missing"),
+            "{why}"
+        );
+        let checks = [second, part, third];
+        let figures = figures(&[first, conflict], &checks, &judged).expect("figures");
         // The job that main has too, and the conflict.
         assert_eq!((figures.target, figures.infrastructure), (2, 0));
         let role = Party::new("child-generic").expect("party");
@@ -339,7 +382,7 @@ new: 1";
             Checks {
                 repaired: 2,
                 reopened: 1,
-                regressions: 1,
+                regressions: 2,
                 additional_rounds: 1,
             }
         );

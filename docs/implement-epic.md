@@ -1789,6 +1789,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | Record | Type | Holds |
 |---|---|---|
 | `review-call` | `call::CallId` | One call: its place, the reviewer and whom it stands for, its assignment, its duty (search, sort, join, position, discuss, check), its part and its attempt |
+| `review-findings` | `evidence::Findings` | What one search found, in the finder's words, with the call that answered, its CLI, model and effort, the version of its brief and the revisions it read |
 | `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, who examined which requirement, interface and carried item of an epic, and the judge's groups, each with one decision or marked unfiltered |
 | `review-discussion` | `discussion::Discussion` | A round's discussion as it was begun: its claims, the lead, the independent negotiators and their stand-ins, and the size of a part |
 | `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, whom it stands in for and why, with its evidence, what it refutes and what changed its mind, the first positions that it was shown and, for an epic, the repairs it supports or calls adequate |
@@ -1854,6 +1855,22 @@ Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a 
 - **Billing.** Codex is `metered` when the call signs in by an API key: a live `OPENAI_API_KEY` that no managed account excludes, or a key stored in its home. Else it is `subscription` (a `codex login`). An earlier Cursor call is `subscription`. Sonnet, Opus and Fable are `metered`, priced at list prices like every other Claude request the run records. A call is priced by its model and this mode (see [Prices](#prices)).
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
+
+### Protocol 3's evidence
+
+Inactive: protocol 3 can't be chosen yet. Protocol 2's files, markers and finding ids stay as they are: they name a reviewer by its CLI, and there that name is its id.
+
+Under protocol 3 everything a reviewer writes goes by its id, never by its CLI (#9550). So five specialists on one CLI have five files in a round. The names are in `crates/larch-core/src/review_engine/evidence.rs`.
+
+- **An answer's file** is `<kind>-<round>[-<part>]-<reviewer>[.<assignment>][.for.<role>].md`. The kinds are `findings`, `sort`, `join`, `position`, `discuss` and `check`.
+  - The assignment is there where a reviewer has several in one round, as `epic-generic` has one for each area. `findings-1-epic-generic.area-2.md` is an example.
+  - A substitute's file names both: `findings-1-child-generic-substitute.for.child-generic.md`.
+  - The attempt isn't in the name, since one answer decides. The record inside tells which attempt gave it.
+- **A comment's marker** is `<!-- implement-epic:<review>:<file> -->`. The review is a child's step, or `@cycle-<n>`, `@repairs-<n>.<check>`, `@resolution.<check>` or `@closing.<check>` for an epic. No step's name begins with `@`.
+- **A finding's short id** is `<reviewer>-<number>`. The number follows the last hyphen, so `child-requirements-12` is finding 12 of `child-requirements`. Its full reference adds the subject, the round, the assignment and the digest of the record that raised it, which also holds the revisions read.
+- **References.** A later record names a finding by its full reference. `review-claims` also holds the wording that the judge and the negotiators were shown, frozen with the round; the reference still leads to the finder's own text. A reference whose very answer is gone is refused by name, also when another answer has taken its place. So is a short id that several assignments share.
+- **The public form.** Secrets are taken out once, before an answer is kept. The file and the comment then hold the same text, and an answer in another form isn't posted. One with the BEGIN mark of a private key is refused whole, naming the finding and the line, since taking the key out would cut the finding there.
+- **Restoring.** The findings of a review come back from its comments. As under protocol 2, only comments of the run's own accounts count, and of several for one file the first that can be read. Each other one is named with the reason it doesn't count, so an unreadable answer never passes for one without findings.
 
 ### Protocol 3's reviewers
 

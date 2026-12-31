@@ -1,0 +1,57 @@
+2026-12-30T06:56:28.9634489Z ##[start-action display=Run this shard's tests;id=__self_3.__run]
+2026-12-30T06:56:28.9648686Z ##[group]Run set -euo pipefail
+2026-12-30T06:56:28.9649123Z [36;1mset -euo pipefail[0m
+2026-12-30T06:56:28.9649364Z [36;1mfor ((tenths = 0; tenths < 1200; tenths++)); do[0m
+2026-12-30T06:56:28.9698124Z ##[endgroup]
+2026-12-30T06:56:29.0270793Z info: using target runner `/home/runner/work/larch/larch/crates/larch-test-support/isolation/run-test.sh` defined by `target.cfg(unix).runner` within `/home/runner/work/larch/larch/.cargo/config.toml`
+2026-12-30T06:56:29.0511595Z ────────────
+2026-12-30T06:56:29.0512102Z  Nextest run ID cef12a16-c51e-4ab4-9d29-16a4b910ea83 with nextest profile: default
+2026-12-30T06:56:29.0512870Z     Starting 256 tests across 1 binary (1284 tests skipped)
+2026-12-30T06:56:34.9224153Z         FAIL [   0.063s] ( 55/256) larch-cli::integration ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too
+2026-12-30T06:56:34.9383207Z   stdout ───
+2026-12-30T06:56:34.9472196Z
+2026-12-30T06:56:34.9622578Z     running 1 test
+2026-12-30T06:56:34.9697369Z     test ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too ... FAILED
+2026-12-30T06:56:34.9759428Z
+2026-12-30T06:56:34.9862980Z     failures:
+2026-12-30T06:56:34.9954063Z
+2026-12-30T06:56:35.0031987Z     failures:
+2026-12-30T06:56:35.0100122Z         ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too
+2026-12-30T06:56:35.0187601Z
+2026-12-30T06:56:35.0239896Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1539 filtered out; finished in 0.01s
+2026-12-30T06:56:35.0299386Z
+2026-12-30T06:56:35.0326956Z   stderr ───
+2026-12-30T06:56:35.0414512Z
+2026-12-30T06:56:35.0430307Z     thread 'ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too' (7666) panicked at crates/larch-cli/tests/ci_workflow_contract.rs:2532:5:
+2026-12-30T06:56:35.0520103Z     assertion failed: prompts.contains("      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n")
+2026-12-30T06:56:35.0562573Z     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-30T06:56:35.0605031Z
+2026-12-30T06:56:35.0676087Z         FAIL [   0.103s] ( 59/256) larch-cli::integration ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile
+2026-12-30T06:56:35.0739794Z   stdout ───
+2026-12-30T06:56:35.0769176Z
+2026-12-30T06:56:35.0883209Z     running 1 test
+2026-12-30T06:56:35.0894051Z     test ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile ... FAILED
+2026-12-30T06:56:35.0919253Z
+2026-12-30T06:56:35.1002463Z     failures:
+2026-12-30T06:56:35.1069147Z
+2026-12-30T06:56:35.1110098Z     failures:
+2026-12-30T06:56:35.1141725Z         ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile
+2026-12-30T06:56:35.1173503Z
+2026-12-30T06:56:35.1219432Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1539 filtered out; finished in 0.01s
+2026-12-30T06:56:35.1271283Z
+2026-12-30T06:56:35.1312783Z   stderr ───
+2026-12-30T06:56:35.1329299Z
+2026-12-30T06:56:35.1383002Z     thread 'ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile' (7723) panicked at crates/larch-cli/tests/ci_workflow_contract.rs:1133:5:
+2026-12-30T06:56:35.1411877Z     assertion `left == right` failed
+2026-12-30T06:56:35.1496971Z       left: ["rust-lint", "rust-lint", "build", "prompt-text"]
+2026-12-30T06:56:35.1501758Z      right: ["rust-lint", "build", "prompt-text", "rust-lint"]
+2026-12-30T06:56:35.1559762Z     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-30T06:56:35.1609100Z
+2026-12-30T06:56:39.9848089Z ────────────
+2026-12-30T06:56:39.9848567Z      Summary [  10.934s] 256 tests run: 254 passed, 2 failed, 1284 skipped
+2026-12-30T06:56:39.9849801Z         FAIL [   0.063s] ( 55/256) larch-cli::integration ci_workflow_contract::main_from_nothing_checks_the_plain_larch_too
+2026-12-30T06:56:39.9850718Z         FAIL [   0.103s] ( 59/256) larch-cli::integration ci_workflow_contract::rust_dependency_cache_consumers_match_the_published_profile
+2026-12-30T06:56:39.9886784Z error: test run failed
+2026-12-30T06:56:39.9917307Z ##[error]Process completed with exit code 100.
+2026-12-30T06:56:39.9923232Z ##[end-action id=__self_3.__run;outcome=failure;conclusion=failure;duration_ms=11028]
+2026-12-30T06:56:41.5644925Z Cleaning up orphan processes

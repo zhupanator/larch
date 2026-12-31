@@ -1,0 +1,7 @@
+2026-12-30T23:27:34.9287542Z ##[group]Run set -euo pipefail
+2026-12-30T23:27:34.9288235Z [36;1mset -euo pipefail[0m
+2026-12-30T23:27:34.9288771Z [36;1mlint_result="success"[0m
+2026-12-30T23:27:35.0221378Z ##[endgroup]
+2026-12-30T23:27:35.0445962Z ##[error]rust-full shard result=failure
+2026-12-30T23:27:35.0463966Z ##[error]Process completed with exit code 1.
+2026-12-30T23:27:35.0615617Z Cleaning up orphan processes

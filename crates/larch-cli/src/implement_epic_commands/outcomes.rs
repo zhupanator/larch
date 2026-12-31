@@ -101,13 +101,15 @@ pub(super) fn forget(dir: &Path, name: &str) -> Result<(), String> {
 /// scheduler or the waiting list tells by itself does not, and a line that isn't
 /// known here does.
 fn asks(line: &str) -> bool {
-    const TOLD: [&str; 6] = [
+    const TOLD: [&str; 7] = [
         "replay ",
         "remainder linked ",
         "question ",
         "resolved ",
         "mr ",
         "landed ",
+        // A job of the owner's that its log names too.
+        "stopped ",
     ];
     // A skill whose work is done has its step closed.
     let next = line

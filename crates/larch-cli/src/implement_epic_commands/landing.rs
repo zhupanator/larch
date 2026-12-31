@@ -3496,11 +3496,12 @@ const LATE_LOOKS: u32 = 3;
 /// this one goes on (#9792). The limit is the first wait's. A wait that begins
 /// past it looks once and retries nothing: what is not settled then stays
 /// unknown, as does what the forge still refuses to show. Before the limit a
-/// refusal is asked again. A read that fails otherwise leaves the check owed,
-/// past the limit [`LATE_LOOKS`] times in all.
+/// refusal is asked again. A read that fails otherwise leaves the check owed;
+/// of the calls past the limit, the [`LATE_LOOKS`]th ends it as unknown.
 ///
 /// # Errors
-/// A read that fails past its patient tries, and a failed `keep`.
+/// A read that fails past its patient tries before the limit, and a failed
+/// `keep`.
 pub(super) async fn post_merge_wait(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -3523,7 +3524,7 @@ pub(super) async fn post_merge_wait(
             start + limit
         };
         let last = late && progress.missed + 1 >= LATE_LOOKS;
-        let times = (start, limit_at, late, last);
+        let times = (start, limit_at, late);
         let failure = match post_merge_look(forge, pace, at, times, progress, keep, emit).await {
             Ok(settled) => return Ok(settled),
             Err(PostMergeStop::Unkept(why)) => return Err(why),
@@ -3534,8 +3535,10 @@ pub(super) async fn post_merge_wait(
             return Ok(Some(Settled::unknown("the forge does not show it")));
         }
         if late {
+            eprintln!("post-merge on {}: {failure}: ask again", at.1);
             progress.missed += 1;
             keep(progress)?;
+            return Ok(None);
         }
         if !lasts(failure.kind) {
             return Err(failure.to_string());
@@ -3557,7 +3560,7 @@ async fn post_merge_look(
     forge: &dyn RunForge,
     pace: &Pace,
     (project, commit): (&str, &str),
-    (start, limit_at, late, last): (i64, i64, bool, bool),
+    (start, limit_at, late): (i64, i64, bool),
     progress: &mut Progress,
     keep: Keep<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
@@ -3638,18 +3641,22 @@ async fn post_merge_look(
         &fetches,
     )
     .await;
+    let mut unread = false;
     let diagnosed = match diagnosed {
-        // The red is known: what caused it is not.
-        Err(failure) if last || lasts(failure.kind) => fetches
-            .iter()
-            .map(|check| (check.job.clone(), format!("{failure}: undetermined")))
-            .collect(),
+        // The red is known, and stays: the session looks for what caused it.
+        Err(failure) if late || lasts(failure.kind) => {
+            unread = true;
+            fetches
+                .iter()
+                .map(|check| (check.job.clone(), format!("{failure}: undetermined")))
+                .collect()
+        }
         read => read?,
     };
     let lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
     let ends = if verdict != CiVerdict::Red {
         Ends::Clear
-    } else if ci::infrastructure_red(&read.checks, &diagnosed) {
+    } else if !unread && ci::infrastructure_red(&read.checks, &diagnosed) {
         Ends::Infrastructure
     } else {
         Ends::Judged

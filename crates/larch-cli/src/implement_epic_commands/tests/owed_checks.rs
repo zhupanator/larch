@@ -126,18 +126,6 @@ mod owed_checks_tests {
             self.wait_on(&self.pace, self.app(), commit)
         }
 
-        /// Why a call for the app's `commit` failed.
-        fn fails(&self, commit: char) -> String {
-            block_on(post_merge(
-                self.looped.world.dyn_forge(),
-                &self.pace,
-                &self.run,
-                &self.args(self.app(), commit, None),
-                &mut |_| {},
-            ))
-            .expect_err("no result")
-        }
-
         fn args(&self, project: &str, commit: char, reported: Option<&str>) -> PostMergeArgs {
             PostMergeArgs {
                 run: self.run.dir.clone(),
@@ -502,12 +490,28 @@ mod owed_checks_tests {
             let forge = &fixture.looped.world.forge;
             forge.state().failing.insert("default_ci".to_owned());
             for _ in 0..2 {
-                assert!(fixture.fails('a').contains("502"));
+                assert_eq!(fixture.wait('a').code, 3);
                 assert_eq!(fixture.standings(), [Standing::Owed]);
             }
             let outcome = fixture.wait('a');
             assert!(outcome.lines[0].starts_with("pipeline unknown "));
             assert_eq!(fixture.anomalies(), 1);
+
+            // A known red stays one, whatever its logs would tell.
+            let fixture = Fixture::new(kind);
+            fixture.lands();
+            fixture.lib_is_green();
+            let mut fetch = infra();
+            fetch.infra = Some("get_sources_failure".to_owned());
+            let mut spent = read(vec![fetch]);
+            spent.retries.insert("ci/build".to_owned(), 2);
+            fixture.shows(fixture.app(), 'a', vec![Some(spent)]);
+            let forge = &fixture.looped.world.forge;
+            forge.script_refusal("landed_files", FailureKind::NotFound, "gone");
+            let said = fixture.wait('a').lines;
+            assert!(said.iter().any(|line| line.ends_with(": undetermined")));
+            assert!(said.last().expect("line").starts_with("unreported "));
+            assert_eq!(fixture.anomalies(), 0);
         }
     }
 
@@ -541,7 +545,10 @@ mod owed_checks_tests {
             fixture.shows(fixture.app(), 'a', vec![Some(read(vec![red()]))]);
             assert!(fixture.bug("Early").is_err(), "no red is known yet");
             let said = fixture.wait('a').lines;
-            assert!(fixture.bug("a | b").is_err(), "a refused title is not kept");
+            assert!(
+                fixture.bug("a | b").is_err(),
+                "a refused title is not used again"
+            );
             let unreported = format!("unreported {} {}", fixture.app(), sha('a'));
             assert!(said[1].starts_with("failed build-1 "), "{said:?}");
             assert_eq!(said.last(), Some(&unreported));

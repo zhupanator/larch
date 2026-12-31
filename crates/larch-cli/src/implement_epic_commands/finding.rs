@@ -28,7 +28,7 @@ use larch_core::implement_epic::{
 use std::collections::BTreeMap;
 
 /// What the checks before filing settled.
-pub(super) struct Checked {
+struct Checked {
     against: String,
     new: NewStep,
     /// The issue to comment on: `--issue`, a retry's step's issue, or an open
@@ -49,7 +49,15 @@ pub async fn file_found(
     kind: FoundKind,
     body: &str,
 ) -> Verb {
-    let checked = checked(forge, run, args, kind).await?;
+    let table = run.table()?;
+    // One that can't be read refuses before the issue is filed.
+    run.found()?;
+    let checked = check(forge, &table, args, kind).await?;
+    // A person step's row is written after the issue and the step.
+    if kind == FoundKind::Person {
+        question_reads(run)?;
+    }
+    room(forge, run, args, kind, &checked).await?;
     let (line, issue) = file(forge, args, kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
     // What was read before the forge calls may have changed since.
@@ -88,28 +96,6 @@ pub async fn file_found(
     drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
-}
-
-/// All that [`file_found`] checks before it files anything.
-///
-/// # Errors
-/// Refuses what the checks refuse.
-pub(super) async fn checked(
-    forge: &dyn RunForge,
-    run: &Run,
-    args: &FoundArgs,
-    kind: FoundKind,
-) -> Result<Checked, String> {
-    let table = run.table()?;
-    // One that can't be read refuses before the issue is filed.
-    run.found()?;
-    let checked = check(forge, &table, args, kind).await?;
-    // A person step's row is written after the issue and the step.
-    if kind == FoundKind::Person {
-        question_reads(run)?;
-    }
-    room(forge, run, args, kind, &checked).await?;
-    Ok(checked)
 }
 
 /// Check that the description has room for the step before its issue is filed;

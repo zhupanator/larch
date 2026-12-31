@@ -429,9 +429,16 @@ pub(super) fn found(run: &Run, args: &FoundArgs, commit: &str, body: &str) -> Ve
         if progress.reported.is_some() {
             return conclude(run, &place, &mut progress);
         }
-        if progress.title.is_none() {
-            // A refused title is not kept: the next call gives another.
-            finding::checked(forge, run, args, FoundKind::Bug).await?;
+        // The kept title goes on where an issue has it, and else was refused.
+        let filed = match &progress.title {
+            Some(title) => forge
+                .find_open_issue(&args.project, title)
+                .await
+                .map_err(|error| error.to_string())?
+                .is_some(),
+            None => false,
+        };
+        if !filed {
             progress.title = Some(args.title.clone());
             place.keep(&progress)?;
         }

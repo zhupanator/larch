@@ -17,6 +17,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
+        recovering::recovering_tests::{Says, agent},
     };
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
@@ -998,6 +999,53 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         let line = Line::try_parse_from(std::iter::once("implement-epic").chain(argv.to_vec()))
             .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
         lines(dispatch(line.verb))
+    }
+
+    /// #10624: a driver that took the launch of the session's agent for its
+    /// end runs `loop-end` while the agent works. Nothing ends, however often
+    /// it asks, and the session's own hand-back counts afterwards. An agent
+    /// that ended without one, by the host's records or, with `--ended`, its
+    /// word, breaks the session as before.
+    #[test]
+    fn a_session_whose_agent_works_has_no_end() {
+        let step = driver_text();
+        for rule in [
+            "A call that returns at once, saying that the agent was started, is no end",
+            "- `working <why>`: the agent still works, and nothing ended.",
+        ] {
+            assert!(step.contains(rule), "{rule}");
+        }
+        for (n, kind) in KINDS.into_iter().enumerate() {
+            let looped = Loop::new(kind);
+            let pid = std::process::id().to_string();
+            set_test_var("LARCH_IMPLEMENT_EPIC_LOOP_PID", &pid);
+            let run = session(&looped, 1, &looped.start());
+            let dir = looped.dir().display().to_string();
+            let end = ["loop-end", "--loop", &dir];
+            let ledger = || fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            let before = ledger();
+            agent(&looped, "a", "session 1", None, Says::Working);
+            for _ in 0..3 {
+                let printed = verb(&end);
+                assert_eq!(printed.len(), 1, "{printed:?}");
+                assert!(printed[0].starts_with("working\t"), "{printed:?}");
+            }
+            assert_eq!(ledger(), before);
+            hand_back(&looped, 1, &run, "next");
+            assert!(verb(&end)[0].starts_with("start\t"));
+
+            looped.start();
+            agent(&looped, "b", "session 2", None, Says::Working);
+            assert!(verb(&end)[0].starts_with("working\t"));
+            let ended: &[&str] = if n == 0 {
+                agent(&looped, "b", "session 2", None, Says::Ended);
+                &[]
+            } else {
+                &["--ended"]
+            };
+            let printed = verb(&[&end, ended].concat());
+            assert!(printed[0].starts_with("start\tbroken\t"), "{printed:?}");
+        }
     }
 
     /// The operator pastes a rule, and the driver gives it without the

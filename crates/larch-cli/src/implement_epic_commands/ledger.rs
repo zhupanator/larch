@@ -1335,6 +1335,29 @@ fn read_handback(
     Ok(handback)
 }
 
+/// The `working` line of a `loop-end` that comes too early (#10624): the last
+/// session of the loop in `dir` has no end and no valid hand-back, and the
+/// host's records show its agent at work.
+///
+/// # Errors
+/// Why the agent's end can't be told, or the ledger can't be read.
+pub(super) fn still_working(dir: &Path) -> Result<Option<String>, String> {
+    let rows = ledger(dir)?;
+    let Some(last) = rows.last().filter(|last| last.verdict == "-") else {
+        return Ok(None);
+    };
+    let n = last.session;
+    let epic = read(dir, "epic").trim().to_owned();
+    let limited = !matches!(loop_limit(dir, &epic, &rows), Ok(None));
+    if read_handback(dir, &epic, n, &last.id, limited).is_ok() {
+        return Ok(None);
+    }
+    let agent = super::addressing::session_working(n)?;
+    Ok(agent.map(|id| {
+        format!("working\tthe agent {id} of session {n} has not ended and has not handed back: nothing ended")
+    }))
+}
+
 /// Keep the question rows of the session's `run` for the operator's answers
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into

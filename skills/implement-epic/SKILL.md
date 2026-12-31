@@ -60,7 +60,7 @@ A new loop's first `loop-start` refuses when neither Codex nor Sonnet can review
 
 ## Step 2: One session
 
-Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Where `loop-start` printed `agent-type`, `model` and `effort` lines, the call takes those instead. Never resume a session agent; every session is a new Agent call. Wait for its hand-back: the call returns when the session ends.
+Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Where `loop-start` printed `agent-type`, `model` and `effort` lines, the call takes those instead. Never resume a session agent; every session is a new Agent call. Wait for the agent's end, which the call's result or a notice tells. A call that returns at once, saying that the agent was started, is no end: end your turn, poll nothing, and until the notice take the operator's words (*Messages*).
 
 ## Step 3: Its end
 
@@ -70,6 +70,7 @@ Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `descripti
 
 Act on its first line:
 
+- `working <why>`: the agent still works, and nothing ended. Wait as in Step 2. Only if the host had told you of its end, run it again with `--ended`.
 - `start <file>`: relay the hand-back's report in a few lines, then go to Step 1's later pass (`loop-start` with the epic alone).
 - `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session records the broken one's costs and holds its steps until its agents and jobs have ended, and may ask the operator to confirm that an agent stopped.
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
@@ -161,7 +162,7 @@ It prints `ended <g>` lines, or `ended none`; the hold is kept for the session e
 
 ## Verification
 
-`loop-start` printed `protocol`, `loop`, `session`, `id`, `description` and `prompt` lines, and the session's Agent call returned before `loop-end` ran. Runtime prerequisites are in `${CLAUDE_PLUGIN_ROOT}/docs/installation-and-setup.md`.
+`loop-start` printed `protocol`, `loop`, `session`, `id`, `description` and `prompt` lines, and `loop-end` ran after the agent's end. Runtime prerequisites are in `${CLAUDE_PLUGIN_ROOT}/docs/installation-and-setup.md`.
 
 ## Step 4: Finish
 

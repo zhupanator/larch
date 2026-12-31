@@ -742,6 +742,16 @@ fn conclude_trial(dir: &Path, epic_now: ledger::EpicNow<'_>) -> Result<Vec<Strin
 }
 
 pub fn end(args: &LoopEndArgs) -> Verb {
+    // Before anything is written, so that asking too early costs nothing.
+    if !args.cancel && !args.ended {
+        match ledger::still_working(&args.dir) {
+            Ok(None) => {}
+            Ok(Some(line)) => return Ok(Outcome::ok(vec![line])),
+            Err(why) => {
+                eprintln!("whether the session's agent has ended can't be told: {why}");
+            }
+        }
+    }
     let lookup = |name: &str| super::bindings::env(name);
     end_printed(&args.dir, &lookup, &Pace::real(), args.cancel).map(Outcome::ok)
 }

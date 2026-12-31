@@ -2191,7 +2191,7 @@ The program decides whether protocol 3's final review goes on (#9567, inactive u
   - a serious defect is still open, with or without a repair;
   - other work landed after the cycle's snapshot, unless the resolution has begun.
 - **After the third cycle** serious defects that are still open go to the resolution, each with the reason why it is open. A review without any goes there too, with an empty list.
-- **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. In the third cycle it may run beside the check of the repairs.
+- **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. So does a documentation note that a resolution's `document` wrote: an operation's own check reads the PRs of every other remedy, and a note has no such check. In the third cycle it may run beside the check of the repairs.
 - **The log** of the cycle, under `@cycle-<c>`, has one line for each decision, with its figures:
 
 ```text
@@ -3636,9 +3636,16 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 
 #### Upgrades, and a package without `/implement`
 
-`whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are copies of the packaged plugin without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
+`whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are packages that the release's own generator (`release_plugin_runtime.rs`) makes, without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
 
 #### The inventory of outside writes
+
+Whole runs under protocol 3 are in `tests/whole_epic.rs` (#9576). They run on the package that a release ships, without `skills/implement/`, in a project of another language with its own rules and CI:
+
+- **The host** does what an action's lines say, and nothing else. It starts and wakes agents by the printed arguments, runs each job by its own words, and gives the session's calls in the forms that the installed `session.md` shows. An unknown action, a missing line or a wait that nothing ends fails the run. So a schedule, the order of the phases or a retry can only come from the command.
+- **The judgments** are played by a `Plot`: what the reviewers find and where, what the judge says of it, which checks fail, and which remedy is better. The owner and the driver answer the requests that they are shown.
+- **Jobs and Git** run in the test's own process. `test_data/git-answers/whole_epic.json` has [what Git said](rust-testing.md).
+- **At the end of each run** `whole_epic/accounts.rs` reads the run's own records. Every child was searched before it landed, its last repair was checked, and the epic's review read the merged result. Owners and drivers were woken for a judgment alone, and the counts in the summary are those of the run. Nothing was written to the forge twice.
 
 `outside_writes.tsv` beside `whole_run/` lists what a run writes to a forge (#9576), and `outside_writes.rs` compares it with the code. A new operation, request or call that writes fails there until the list has it:
 

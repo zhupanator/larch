@@ -56,9 +56,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::canonicalize(here).expect("root").display().to_string()
     }
 
-    fn acted(verb: ImplementEpicCommand) -> Verb {
+    /// Do `verb` as the installation at `root` does.
+    fn acted(root: &str, verb: ImplementEpicCommand) -> Verb {
         match verb {
-            ImplementEpicCommand::Brief(args) => steps::brief_at(&args, Some(&root())),
+            ImplementEpicCommand::Brief(args) => steps::brief_at(&args, Some(root)),
             verb => dispatch(verb),
         }
     }
@@ -70,7 +71,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     }
 
     pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
-        acted(parsed(words))
+        acted(&root(), parsed(words))
     }
 
     /// The jobs the command started, each with its words, and those that live.
@@ -88,6 +89,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
         pub settings: Settings,
+        /// The installation that the session runs: the repository, or a package of it.
+        pub root: String,
         /// Does what a started job would, at once: its exit code. `None` leaves it live.
         pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
@@ -174,6 +177,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                     await_seconds: 10,
                     ..Settings::default()
                 },
+                root: root(),
                 given: RefCell::default(),
                 first: RefCell::default(),
                 no_move: RefCell::default(),
@@ -183,6 +187,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         pub fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
+            Self::handed(looped, n, limit).0
+        }
+
+        /// [`Self::session`], and the handle that its start printed.
+        pub fn handed(looped: &Loop, n: u32, limit: Option<&str>) -> (Run, String) {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
@@ -211,7 +220,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             // As `session --host wakes` keeps it: one_owner.rs tests the question.
             run.write("owner-mode", "wakes\t-\n").expect("mode");
-            run
+            let handle = lines.iter().find_map(|it| it.strip_prefix("handle "));
+            (run, handle.expect("handle").to_owned())
         }
 
         /// The run past its first checkpoint.
@@ -239,7 +249,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             let acted = |verb| match verb {
                 ImplementEpicCommand::Next(_) => {
-                    let mut done = acted(verb)?;
+                    let mut done = acted(&self.root, verb)?;
                     done.lines.splice(0..0, self.first.borrow().clone());
                     Ok(done)
                 }
@@ -248,9 +258,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 }
                 ImplementEpicCommand::Checkpoint(_) => {
                     let next = self.no_checkpoints.borrow_mut().pop().flatten();
-                    next.map_or_else(|| acted(verb), |why| Err(why.to_owned()))
+                    next.map_or_else(|| acted(&self.root, verb), |why| Err(why.to_owned()))
                 }
-                verb => acted(verb),
+                verb => acted(&self.root, verb),
             };
             let start = |dir: &Path, job: &str, words: &[String], _: u32| {
                 if let Some(why) = self.no_job.take() {
@@ -275,7 +285,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let ports = Ports {
                 verb: &acted,
                 start: &start,
-                root: &root(),
+                root: &self.root,
             };
             let done = session_at(&self.run, &args, &ports, pace, &self.settings);
             if let Ok(Outcome { lines, .. }) = &done {

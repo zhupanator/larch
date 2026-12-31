@@ -15,7 +15,10 @@ use crate::implement_epic::{
     reviewed::reviewer_file,
     rounds,
 };
-use crate::review_engine::{claims, subject::ClaimRef};
+use crate::{
+    review_engine::{claims, subject::ClaimRef},
+    triage_text_is_security_sensitive,
+};
 use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
 
 type Files = BTreeMap<String, String>;
@@ -416,57 +419,125 @@ impl Older {
     }
 }
 
-/// What the judge of protocol 3 sent to be filed (#9553), each group once.
+/// One issue that protocol 3's judge sent to be filed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Filing {
+    pub older: Older,
+    /// It is about security, or may be. Then it goes to no forge: it stays in
+    /// the review's own record.
+    pub private: bool,
+}
+
+/// What the judge of protocol 3 sent to be filed (#9553).
 ///
-/// Those held back beside a kept claim are left out, but for the ones that
-/// settlement `released`.
+/// Before settlement, with `None`, this leaves out every claim held back. After
+/// it, a claim held beside a kept one is filed only when settlement `released`
+/// it. Claims that may be one defect, because the call for duplicates failed,
+/// are one issue.
 ///
 /// # Errors
 /// Claims not sorted to the end, and a released claim that was not held back.
 pub fn to_file(
     inventory: &claims::Inventory,
-    released: &[&ClaimRef],
-) -> Result<Vec<Older>, String> {
-    let routed = inventory.routed()?;
-    let mut groups = routed.file;
-    for one in released.iter().filter(|it| it.place == inventory.place) {
-        let held = (routed.held.iter()).find(|it| it.claims.first() == Some(&one.claim));
-        groups.push(held.ok_or_else(|| format!("{} was not held back", one.claim))?);
-    }
-    let older = groups.into_iter().filter_map(|group| {
-        let all: Vec<&claims::Claim> = group
-            .claims
-            .iter()
-            .filter_map(|id| inventory.claim(id))
+    released: Option<&[&ClaimRef]>,
+) -> Result<Vec<Filing>, String> {
+    let claims::Routed {
+        kept,
+        file: mut due,
+        held,
+        ..
+    } = inventory.routed()?;
+    let claims::Sorting::Ended { maybe_same, .. } = &inventory.sorting else {
+        return Ok(Vec::new());
+    };
+    let linked = |one: &claims::Group, other: &claims::Group| {
+        let heads = (&one.claims[0], &other.claims[0]);
+        (maybe_same.iter()).any(|(a, b)| (a, b) == heads || (b, a) == heads)
+    };
+    if let Some(released) = released {
+        let released: Vec<_> = (released.iter())
+            .filter(|it| it.place == inventory.place)
+            .map(|it| &it.claim)
             .collect();
-        let first = all.first()?;
-        let line = match &group.outcome {
+        if let Some(other) = released
+            .iter()
+            .find(|id| !held.iter().any(|it| it.claims[0] == ***id))
+        {
+            return Err(format!("{other} was not held back"));
+        }
+        due.extend(held.into_iter().filter(|group| {
+            released.contains(&&group.claims[0]) || !kept.iter().any(|it| linked(it, group))
+        }));
+    }
+    let mut issues: Vec<Vec<&claims::Group>> = Vec::new();
+    for group in due {
+        let (with, apart): (Vec<_>, Vec<_>) =
+            (issues.into_iter()).partition(|issue| issue.iter().any(|other| linked(other, group)));
+        let mut one = with.concat();
+        one.push(group);
+        one.sort_by(|a, b| a.claims[0].cmp(&b.claims[0]));
+        issues = apart;
+        issues.push(one);
+    }
+    issues.sort_by(|a, b| a[0].claims[0].cmp(&b[0].claims[0]));
+    Ok((issues.iter())
+        .filter_map(|issue| filing(inventory, issue))
+        .collect())
+}
+
+/// The one issue of `groups`.
+fn filing(inventory: &claims::Inventory, groups: &[&claims::Group]) -> Option<Filing> {
+    let ids = groups.iter().flat_map(|group| &group.claims);
+    let all: Vec<&claims::Claim> = ids.filter_map(|id| inventory.claim(id)).collect();
+    let first = all.first()?;
+    let lines: Vec<String> = (groups.iter())
+        .filter_map(|group| match &group.outcome {
             claims::Outcome::Decided { decision, fact } => {
                 let (decision, reason) = decision.words();
-                format!("{} | {decision} | {reason} | {fact}", first.id)
+                let id = &group.claims[0];
+                Some(format!("{id} | {decision} | {reason} | {fact}"))
             }
-            claims::Outcome::Unfiltered => return None,
-        };
-        let text = |claim: &&claims::Claim| {
+            claims::Outcome::Unfiltered => None,
+        })
+        .collect();
+    let mut texts: Vec<String> = (all.iter())
+        .map(|claim| {
             let mut text = format!("{}\n\n{}", claim.at, claim.texts.join("\n\n"));
             if let Some(older) = &claim.older {
                 let _ = write!(text, "\n\nOlder than the change: {older}");
             }
             text
-        };
-        Some(Older {
+        })
+        .collect();
+    let titles = all.iter().map(|claim| claim.title.as_str());
+    let whole: Vec<&str> = (titles.chain(texts.iter().map(String::as_str)))
+        .chain(lines.iter().map(String::as_str))
+        .collect();
+    let whole = whole.join("\n");
+    let private = triage_text_is_security_sensitive(&whole)
+        || whole.to_lowercase().contains("security")
+        || (all.iter().flat_map(|claim| &claim.from)).any(|from| from.finder.as_str() == SECURITY);
+    if groups.len() > 1 {
+        let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
+        texts.insert(0, note.to_owned());
+    }
+    Some(Filing {
+        older: Older {
             round: u32::from(inventory.place.round),
             claim: Claim {
                 id: first.id.to_string(),
                 title: first.title.clone(),
-                texts: all.iter().map(text).collect(),
+                texts,
                 from: Vec::new(),
             },
-            line,
-        })
-    });
-    Ok(older.collect())
+            line: lines.join("\n"),
+        },
+        private,
+    })
 }
+
+/// The specialist whose every finding is about security.
+const SECURITY: &str = "epic-security";
 
 /// The most characters of an issue's title, under the 255 both forges take.
 const TITLE_LIMIT: usize = 200;

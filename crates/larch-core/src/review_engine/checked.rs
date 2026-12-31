@@ -121,12 +121,13 @@ impl Checked {
     }
 
     /// Its new claims as the judge gets them, undecided. The same check always
-    /// gives the same inventory, so they are judged once. Without a new claim
-    /// there is nothing to decide, and no judge is called.
+    /// gives the same inventory, so they are judged once. One that repeats a
+    /// claim of `before`, the review's earlier inventories, isn't judged again.
+    /// Without a new claim there is nothing to decide, and no judge is called.
     ///
     /// # Errors
     /// What [`Record::check`] refuses.
-    pub fn inventory(&self) -> Result<Inventory, String> {
+    pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
         self.check()?;
         let proposals = (1..).zip(&self.raised).map(|(number, raised)| {
             Ok(Proposal {
@@ -142,6 +143,7 @@ impl Checked {
             vec![self.call.clone()],
             Vec::new(),
             proposals.collect::<Result<_, String>>()?,
+            before,
         )
     }
 }

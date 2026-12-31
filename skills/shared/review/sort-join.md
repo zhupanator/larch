@@ -16,4 +16,4 @@ For each claim that is the same as another one give one line, nothing else:
 
 `B007 | SAME | B003 | <why they are the same defect, at most 25 words>`
 
-Of several claims about one defect, all but one name that one. Never name a claim that has a line itself. When no two are the same, answer with the one line `none`.
+Of several claims about one defect, all but one name that one. Never name a claim that has a line itself. The claims of one part were kept apart by the judge who had them all, so one defect never holds two of them, not even through a third. When no two are the same, answer with the one line `none`.

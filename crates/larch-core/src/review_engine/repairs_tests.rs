@@ -310,6 +310,7 @@ elsewhere: every caller of `read`: none other took a short read
             answered: Vec::new(),
             coverage: Vec::new(),
             claims: Vec::new(),
+            known: Vec::new(),
             sorting: Sorting::Pending,
         };
         let known = |_: &RecordRef| Ok(positions.clone());

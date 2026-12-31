@@ -94,6 +94,7 @@ mod review_engine_discussion_tests {
                     older: None,
                 })
                 .collect(),
+            known: Vec::new(),
             sorting: Sorting::Ended {
                 calls: vec![call("child-judge", Duty::Sort)],
                 groups: (groups.iter())

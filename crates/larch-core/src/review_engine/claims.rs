@@ -10,7 +10,7 @@ use super::{
     decision::{Decision, Route},
     record::Record,
     subject::{
-        Assignment, ClaimId, Evidence, FindingRef, Obligation, Party, Place, Revision,
+        Assignment, ClaimId, ClaimRef, Evidence, FindingRef, Obligation, Party, Place, Revision,
         check_evidence, distinct, filled,
     },
 };
@@ -31,7 +31,19 @@ pub struct Inventory {
     /// reviewer reads the whole change.
     pub coverage: Vec<Coverage>,
     pub claims: Vec<Claim>,
+    /// Each finding that repeats a claim of an earlier round or check. That
+    /// claim was judged, so this one isn't.
+    pub known: Vec<Known>,
     pub sorting: Sorting,
+}
+
+/// A finding of a defect that the review knows already. When that claim was
+/// kept and its repair was found done, the defect is back and due again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub from: FindingRef,
+    pub claim: ClaimRef,
 }
 
 /// One obligation of one reviewer, and what came of it.
@@ -179,9 +191,10 @@ pub struct Routed<'a> {
     pub kept: Vec<&'a Group>,
     /// To the caller's deduplicated filing route.
     pub file: Vec<&'a Group>,
-    /// To be filed unless settlement finds them to be one defect with a kept
-    /// one. [`Settlement::released`](super::settled::Settlement::released) then
-    /// names those that go on to be filed.
+    /// To be filed once settlement has said which of those beside a kept one are
+    /// one defect with it.
+    /// [`Settlement::released`](super::settled::Settlement::released) names the
+    /// others.
     pub held: Vec<&'a Group>,
     /// Nowhere. Only the count and the judge's lines are told.
     pub discarded: Vec<&'a Group>,
@@ -241,6 +254,10 @@ impl Inventory {
     /// the title included, are one claim. The judge names the other duplicates.
     /// Without a claim there is nothing to decide.
     ///
+    /// A proposal with the place and the failure of a claim of `before`, the
+    /// review's earlier inventories, is that claim, whatever its title: nothing
+    /// is judged twice.
+    ///
     /// The same proposals give the same inventory, in whatever order they come.
     ///
     /// # Errors
@@ -250,16 +267,38 @@ impl Inventory {
         answered: Vec<CallId>,
         coverage: Vec<Coverage>,
         mut proposals: Vec<Proposal<'_>>,
+        before: &[Self],
     ) -> Result<Self, String> {
         proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
+        let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut earlier: BTreeMap<(String, String), ClaimRef> = BTreeMap::new();
+        for inventory in before.iter().filter(|it| it.place != *place) {
+            for claim in &inventory.claims {
+                for text in &claim.texts {
+                    let key = (even(&claim.at), failure(text));
+                    earlier.entry(key).or_insert_with(|| ClaimRef {
+                        place: inventory.place.clone(),
+                        claim: claim.id.clone(),
+                    });
+                }
+            }
+        }
         let mut claims: Vec<Claim> = Vec::new();
-        let mut known: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+        let mut known = Vec::new();
+        let mut seen: BTreeMap<(String, String, String), usize> = BTreeMap::new();
         for one in proposals {
-            let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let key = (even(one.at), even(one.title), failure(one.text));
+            let (at, failure) = (even(one.at), failure(one.text));
+            if let Some(claim) = earlier.get(&(at.clone(), failure.clone())) {
+                known.push(Known {
+                    from: one.from,
+                    claim: claim.clone(),
+                });
+                continue;
+            }
+            let key = (at, even(one.title), failure);
             let text = one.text.trim().to_owned();
             let older = one.older.map(|it| it.trim().to_owned());
-            if let Some(at) = known.get(&key).copied() {
+            if let Some(at) = seen.get(&key).copied() {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
                 if !claim.texts.contains(&text) {
@@ -273,7 +312,7 @@ impl Inventory {
                 };
                 continue;
             }
-            known.insert(key, claims.len());
+            seen.insert(key, claims.len());
             claims.push(Claim {
                 id: ClaimId::new(&format!("B{:03}", claims.len() + 1))?,
                 title: one.title.trim().to_owned(),
@@ -299,6 +338,7 @@ impl Inventory {
                 Sorting::Pending
             },
             claims,
+            known,
         };
         Record::check(&inventory)?;
         Ok(inventory)
@@ -315,16 +355,31 @@ impl Inventory {
         else {
             return Err(format!("the claims of {} are not sorted yet", self.place));
         };
-        let kept = |id: &ClaimId| {
-            let mut all = groups.iter();
-            all.any(|it| it.claims.first() == Some(id) && it.outcome.route() == Route::Keep)
+        // A claim to be filed is held back beside a kept one, and so is every
+        // other to be filed that may be one defect with a held one.
+        let route = |id: &ClaimId| {
+            let own = groups.iter().find(|it| it.claims.first() == Some(id));
+            own.map(|it| it.outcome.route())
         };
+        let mut waits: BTreeSet<&ClaimId> = BTreeSet::new();
+        loop {
+            let before = waits.len();
+            for (one, other) in maybe_same {
+                for (own, beside) in [(one, other), (other, one)] {
+                    if route(own) == Some(Route::File)
+                        && (route(beside) == Some(Route::Keep) || waits.contains(beside))
+                    {
+                        waits.insert(own);
+                    }
+                }
+            }
+            if waits.len() == before {
+                break;
+            }
+        }
         let mut routed = Routed::default();
         for group in groups {
-            let first = group.claims.first();
-            let held = maybe_same.iter().any(|(one, other)| {
-                (Some(one) == first && kept(other)) || (Some(other) == first && kept(one))
-            });
+            let held = group.claims.first().is_some_and(|id| waits.contains(id));
             match group.outcome.route() {
                 Route::Keep => routed.kept.push(group),
                 Route::File if held => routed.held.push(group),
@@ -411,8 +466,14 @@ impl Record for Inventory {
                 return Err(format!("{what} was raised in another round"));
             }
         }
+        for one in &self.known {
+            if one.from.place != self.place || one.claim.place == self.place {
+                return Err("a known claim is one of this round, or raised in another".to_owned());
+            }
+        }
         let raised = self.claims.iter().flat_map(|claim| &claim.from);
-        distinct("a finding", raised)?;
+        let known = self.known.iter().map(|one| &one.from);
+        distinct("a finding", raised.chain(known))?;
         let Sorting::Ended {
             calls,
             groups,

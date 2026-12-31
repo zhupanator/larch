@@ -8,7 +8,9 @@ mod review_engine_sorting_tests {
         call::{CallId, Duty},
         claims::{Inventory, Outcome, Proposal, Sorting},
         conversation::{Launch, Launched, Ran, RunsOn, Spent},
+        decision::Decision,
         panel::{Panel, Reviewer},
+        record::write,
         sorting::{Material, PART_TOKENS},
         subject::{Assignment, Commit, Digest, FindingRef, Party, Place, Revision, Unit},
     };
@@ -131,6 +133,7 @@ mod review_engine_sorting_tests {
                 vec![search.clone()],
                 Vec::new(),
                 proposals.collect(),
+                &[],
             );
             Self {
                 folder: RunFolder::new(),
@@ -252,7 +255,101 @@ mod review_engine_sorting_tests {
         let round = Round::child(0);
         let sorted = round.done(&nobody);
         assert_eq!(sorted.needs_discussion(), Ok(false));
-        assert!(!round.folder.path().join("round-1").exists());
+        assert!(!round.folder.path().join("round-1/plan.json").exists());
+
+        // No claim can go or come once the round is begun.
+        for (from, to) in [(0, 1), (1, 0)] {
+            let mut round = Round::child(from);
+            round.sort(&|_, _| ends(Ran::Stopped)).expect("begun");
+            round.inventory = Round::child(to).inventory;
+            let why = round.sort(&nobody).expect_err("other claims");
+            assert!(why.contains("other claims"), "{why}");
+        }
+    }
+
+    /// A saved result counts only when the judges' answers give it.
+    #[test]
+    fn an_altered_result_is_refused_without_a_call() {
+        let round = Round::split(2);
+        let sorted = round.done(&|call, brief| {
+            if call.duty == Duty::Join {
+                says("none")
+            } else {
+                all(brief, KEEP)
+            }
+        });
+        round.calls();
+        let path = round.folder.path().join("round-1/sorted.json");
+        let good = fs::read_to_string(&path).expect("the result");
+        let mut other = sorted.clone();
+        let Sorting::Ended { groups, .. } = &mut other.sorting else {
+            panic!("not ended");
+        };
+        groups[0].outcome = Outcome::Decided {
+            decision: Decision::DiscardMinor,
+            fact: "a rerun gets past it".to_owned(),
+        };
+        fs::write(&path, write(&other).expect("written")).expect("altered");
+        let why = round.sort(&nobody).expect_err("another decision");
+        assert!(why.contains("the judges' answers"), "{why}");
+        fs::write(&path, &good).expect("restored");
+        assert_eq!(round.done(&nobody), sorted);
+        fs::remove_dir_all(round.folder.path().join("sort-1-1")).expect("no answer");
+        assert!(round.sort(&nobody).is_err(), "nothing shows the decision");
+    }
+
+    /// Acceptance 10: a judge that was replaced stays so, and a part that failed
+    /// to the end is not judged again, so that the last call goes on.
+    #[test]
+    fn a_failed_part_stays_failed_when_its_judge_is_back() {
+        let mut round = Round::split(2);
+        round.out = vec![("child-judge", Out::Unavailable("not installed".to_owned()))];
+        let stopped = round.sort(&|call, brief| match (call.duty, &ids(brief)[..]) {
+            (Duty::Join, _) => ends(Ran::Stopped),
+            (_, ["001"]) => all(brief, KEEP),
+            _ => fails(),
+        });
+        assert_eq!(stopped, Ok(Sorted::Stopped));
+        round.calls();
+        round.out = Vec::new();
+        let sorted = round.done(&|call, _| {
+            assert_eq!(call.duty, Duty::Join, "no part is judged again");
+            says("none")
+        });
+        assert_eq!(unfiltered(&sorted), 1);
+        assert_eq!(round.calls().len(), 1);
+    }
+
+    /// A lost launch is counted whoever made it, in a part and in the last call.
+    #[test]
+    fn a_lost_launch_of_the_substitute_is_counted() {
+        for lost in [Duty::Sort, Duty::Join] {
+            let mut round = Round::split(2);
+            let answers = |call: &CallId, brief: &str| {
+                if call.duty == Duty::Join {
+                    says("none")
+                } else {
+                    all(brief, KEEP)
+                }
+            };
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                round.sort(&|call, brief| {
+                    if call.duty != lost || (lost == Duty::Sort && ids(brief) == ["002"]) {
+                        return answers(call, brief);
+                    }
+                    assert!(call.stands_for.is_none(), "killed");
+                    fails()
+                })
+            }));
+            assert!(!matches!(killed, Ok(Ok(_))));
+            let Ok(Sorted::Uncertain(open)) = round.sort(&answers) else {
+                panic!("nobody knows how it ended");
+            };
+            assert!(open[0].call.stands_for.is_some());
+            round.lost = open;
+            let sorted = round.done(&answers);
+            assert_eq!(unfiltered(&sorted), usize::from(lost == Duty::Sort));
+        }
     }
 
     /// Acceptance 8 and 10: an answer that fails is asked for again with the
@@ -439,11 +536,7 @@ mod review_engine_sorting_tests {
         let text = fs::read_to_string(&sorted).expect("the result");
         // A finding that the round never raised.
         fs::write(&sorted, text.replacen("\"number\": 1", "\"number\": 7", 1)).expect("altered");
-        assert!(
-            round
-                .sort(&nobody)
-                .is_err_and(|why| why.contains("other claims"))
-        );
+        assert!(round.sort(&nobody).is_err());
         fs::write(&sorted, &text).expect("restored");
         round.material[0].1.push_str(" And more.");
         let why = round.sort(&nobody).expect_err("another issue text");

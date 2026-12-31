@@ -9,9 +9,7 @@ use super::{
     covering::{Cover, Covered, cover},
     discussing::Held as Discussed,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{
-        Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material, take_judgment,
-    },
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material},
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
@@ -22,7 +20,7 @@ use larch_core::{
     implement_epic::{
         epic_check::{Began, Confirmed, Subject, confirmed_new, returning, verdicts},
         epic_snapshot::{Snapshot, map::Map},
-        going_on::{LateChecked, Verified},
+        going_on::{Harm, LateChecked, Verified},
         grand_review::Findings,
     },
     review_engine::{
@@ -40,7 +38,7 @@ use larch_core::{
 use std::path::Path;
 
 /// What a check reads, kept before its first call.
-const SUBJECT: &str = "subject.json";
+pub const SUBJECT: &str = "subject.json";
 /// Whose claims it reads, kept then too.
 const BEGAN: &str = "began.json";
 
@@ -378,6 +376,7 @@ impl Merged<'_> {
             repairs,
             conditions,
             new: confirmed_new(&outcome.confirmed),
+            left: subject.harms(&outcome.verdicts)?,
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))
@@ -404,21 +403,15 @@ impl Merged<'_> {
             Ok(outcome) => outcome,
             Err(stand) => return Ok(Err(stand)),
         };
+        let mut harms = subject.harms(&outcome.verdicts)?;
+        harms.extend(outcome.confirmed.into_iter().map(Harm::from));
         let done = LateChecked {
             place: subject.place.clone(),
             revisions: subject.revisions.clone(),
             prs: subject.prs.clone(),
-            harms: outcome.confirmed.into_iter().map(Into::into).collect(),
+            harms,
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))
-    }
-
-    /// Take the driver's `answer` to the question `name` of the check at `place`.
-    ///
-    /// # Errors
-    /// As [`Review::answer`](super::grand::Review::answer).
-    pub fn answer(&self, place: &Place, name: &str, answer: &str) -> Result<(), String> {
-        take_judgment(self.records, place, name, answer)
     }
 }

@@ -378,7 +378,7 @@ pub mod review_engine_grand_tests {
         clippy::unnecessary_wraps,
         reason = "it stands in for a probe that can fail"
     )]
-    pub(in super::super) fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
+    pub fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
         Ok(RunsOn {
             setup: one.setup.clone(),
             account: "own".to_owned(),

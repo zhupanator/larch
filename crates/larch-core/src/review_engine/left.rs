@@ -1,6 +1,7 @@
 //! What is left when a review's last round has ended.
 
 use super::{
+    position::View,
     record::Record,
     repairs::{Due, Fix},
     settled::{Disagreement, Settled},
@@ -137,6 +138,28 @@ pub struct Carried {
     pub about: Vec<String>,
     pub outcome: Settled,
     pub disagreement: Disagreement,
+}
+
+impl Carried {
+    /// The grade of its outcome, else the highest that a side gives it.
+    #[must_use]
+    pub fn severity(&self) -> Option<Severity> {
+        let outcome = match &self.outcome {
+            Settled::Repair { severity, .. } => Some(*severity),
+            Settled::NotNeeded { severity } | Settled::File { severity } => *severity,
+            Settled::Refuted => None,
+        };
+        let sides = self
+            .disagreement
+            .views
+            .iter()
+            .filter_map(|it| match &it.view {
+                View::Repair { severity, .. } => Some(*severity),
+                View::Older { severity } | View::NotNeeded { severity, .. } => *severity,
+                View::NoDefect => None,
+            });
+        outcome.or_else(|| sides.max())
+    }
 }
 
 /// A serious defect that is still there.

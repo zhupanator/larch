@@ -21,6 +21,8 @@ use super::{
 use crate::review_engine_commands::{
     driving::written,
     grand::{MAP, TO_JUDGE, as_read, judged_map},
+    keeping::REVIEWS,
+    records::Records,
 };
 use clap::Args;
 use larch_core::{
@@ -29,14 +31,15 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria, file_name,
-            is_elsewhere, is_group_epic, is_source, later_edits,
+            found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
+        going_on::Harm,
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
-        table::{StateTable, StepKind, StepState, project_of},
+        table::{StateTable, Step, StepKind, StepState, project_of},
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
@@ -153,6 +156,43 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     let at = place(&run.epic(), cycle);
     let found = saved(&cycle_dir(run, cycle), &at, &relocating::moves(run)?)?;
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
+}
+
+/// The whole snapshot of `cycle` with its map, the one that its reviewers read, both
+/// as they were written.
+///
+/// # Errors
+/// One that is missing, and a map of something else.
+pub(super) fn mapped(run: &Run, cycle: u8, moves: &Moves) -> Result<(Snapshot, Map), String> {
+    let (dir, at) = (cycle_dir(run, cycle), place(&run.epic(), cycle));
+    let (snapshot, id) = saved(&dir, &at, moves)?
+        .filter(|(snapshot, _)| snapshot.is_complete())
+        .ok_or_else(|| format!("cycle {cycle} has no complete snapshot"))?;
+    let map: Map =
+        kept(&dir.join(MAP), &at, moves)?.ok_or_else(|| format!("cycle {cycle} has no map"))?;
+    map.check(&snapshot, &id)?;
+    as_read(&dir, &map)?;
+    Ok((snapshot, map))
+}
+
+/// What the review of `step` left, for whoever reviews the epic.
+///
+/// # Errors
+/// A record that can't be read.
+pub(super) async fn left_by(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Vec<Carried>, String> {
+    // Nobody reviews the others in rounds.
+    if step.kind != StepKind::Issue {
+        return Ok(Vec::new());
+    }
+    let left = remainders::read(forge, run, &step.name).await?;
+    left.map_or_else(
+        || Ok(vec![unknown_rest(&step.name)?]),
+        |left| carried_from(&left),
+    )
 }
 
 /// Record `snapshot`, and then its id: a stop between them leaves none.
@@ -280,14 +320,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     let mut interfaces: BTreeMap<String, Interface> = BTreeMap::new();
     let mut last = None;
     for cycle in 1..args.cycle {
-        let (dir, at) = (cycle_dir(&run, cycle), place(&epic, cycle));
-        let (snapshot, id) = saved(&dir, &at, &moves)?
-            .filter(|(snapshot, _)| snapshot.is_complete())
-            .ok_or_else(|| format!("cycle {cycle} has no complete snapshot"))?;
-        let map: Map = kept(&dir.join(MAP), &at, &moves)?
-            .ok_or_else(|| format!("cycle {cycle} has no map"))?;
-        map.check(&snapshot, &id)?;
-        as_read(&dir, &map)?;
+        let (snapshot, map) = mapped(&run, cycle, &moves)?;
         let blocked = map.ledger.summary().blocked;
         if blocked != 0 {
             return Err(format!(
@@ -330,6 +363,14 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             item.demands = renamed(&item.demands, &moves)?;
         }
     }
+    let folder = folder(&run);
+    let records = Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &epic,
+    };
+    let checked = records.verified(args.cycle.saturating_sub(1))?;
     // The commits that were read stay those of the cycle.
     let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {
@@ -342,6 +383,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         pinned: known.transpose()?,
         moves: &moves,
         left,
+        harms: checked.map_or_else(Vec::new, |it| it.left),
         without: without(args)?,
     };
     let read = with_forge(&epic, async |forge, _| freeze.read(forge, &landed).await)?;
@@ -412,9 +454,9 @@ fn last_left(epic: &str, args: &EpicSnapshotArgs, moves: &Moves) -> Result<Vec<C
 }
 
 /// Where to clone each project from, with its present name, or why nobody knows.
-type Clones = BTreeMap<String, Result<(String, String), String>>;
+pub(super) type Clones = BTreeMap<String, Result<(String, String), String>>;
 
-async fn clones<'a>(
+pub(super) async fn clones<'a>(
     forge: &dyn RunForge,
     projects: impl Iterator<Item = &'a str>,
     moves: &Moves,
@@ -438,7 +480,7 @@ async fn clones<'a>(
 }
 
 /// The frozen tree of `pinned` beneath `dir`, there already or made.
-fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
+pub(super) fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
     let (url, project) = match clones.get(&pinned.project) {
         Some(Ok((url, now))) => (Ok(url.as_str()), now.as_str()),
         Some(Err(why)) => (Err(why.as_str()), pinned.project.as_str()),
@@ -578,6 +620,9 @@ struct Freeze<'a> {
     moves: &'a Moves,
     /// What the last cycle hands on.
     left: Vec<Carried>,
+    /// What the check of the last cycle's repairs found wrong in what their reviews
+    /// left.
+    harms: Vec<Harm>,
     without: Vec<LeftOut>,
 }
 
@@ -791,14 +836,11 @@ impl Freeze<'_> {
             .map(|it| it.step.as_str())
             .collect();
         for step in new {
-            // Nobody reviews the others in rounds.
-            let reviewed = self.table.get(step);
-            if reviewed.is_none_or(|it| it.kind != StepKind::Issue) {
+            let Some(row) = self.table.get(step) else {
                 continue;
-            }
-            match remainders::read(forge, self.run, step).await {
-                Ok(Some(left)) => read.carried.extend(carried_from(&left)?),
-                Ok(None) => read.carried.push(unknown_rest(step)?),
+            };
+            match left_by(forge, self.run, row).await {
+                Ok(left) => read.carried.extend(left),
                 Err(why) => {
                     let what = format!("what the review of {step} left");
                     read.missing.push(missing(what, why));
@@ -889,6 +931,7 @@ impl Freeze<'_> {
         let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
         all.carried.extend(rest);
         all.carried.extend(self.left.iter().cloned());
+        found_wrong(&mut all.carried, &self.harms);
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {

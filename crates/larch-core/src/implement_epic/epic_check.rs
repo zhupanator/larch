@@ -8,8 +8,10 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
+    epic_snapshot::{Carried, Handed},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
+    sorting::record::is_private,
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
@@ -46,6 +48,10 @@ pub struct Subject {
     pub owed: Vec<Owed>,
     /// The late PRs of a focused check.
     pub prs: Vec<String>,
+    /// What the reviews of the children that are checked left. No round of the epic
+    /// has read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Carried>,
 }
 
 impl Record for Subject {
@@ -77,6 +83,7 @@ impl Record for Subject {
             "a condition",
             self.owed.iter().map(|it| (&it.finding, &it.step)),
         )?;
+        distinct("a thing that was left", self.left.iter().map(|it| &it.id))?;
         let own = |it: &&Owed| self.repairs.iter().any(|one| one.step == it.step);
         if let Some(other) = self.owed.iter().find(|it| !own(it)) {
             return Err(format!("{} is no repair of this check", other.step));
@@ -129,11 +136,59 @@ fn cause(kind: &str, number: usize) -> Result<Cause, String> {
     ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
 }
 
+fn told<'a>(verdicts: &'a [Verdict], kind: &str, number: usize) -> Result<&'a Verdict, String> {
+    let cause = cause(kind, number)?;
+    let own = verdicts.iter().find(|it| it.cause == cause);
+    own.ok_or_else(|| format!("nobody judged {cause}"))
+}
+
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
+const LEFT: &str = "left";
+
+/// What the checkers judge of `one`, which a child's review left, and what they are
+/// told that was done about it.
+fn left_due(one: &Carried, number: usize) -> Result<(Due, String), String> {
+    let cause = cause(LEFT, number)?;
+    if let Handed::Repair(repair) = &one.what {
+        let due = Due {
+            cause,
+            ..repair.due.clone()
+        };
+        let what = "This is the last repair of its review, and no reviewer checked it";
+        return Ok((due, format!("{what}\n{}", repair.fix.change.trim())));
+    }
+    let severity = match &one.what {
+        Handed::Open(open) => open.severity,
+        Handed::Disagreement(one) => one.severity().unwrap_or(Severity::Blocking),
+        _ => Severity::Blocking,
+    };
+    let kind = match &one.what {
+        Handed::Disagreement(_) => "ended without an agreement on this",
+        Handed::Open(_) => "left this open",
+        Handed::Gap(_) => "didn't examine this",
+        Handed::Named(_) | Handed::Repair(_) => "left something that only its name tells",
+    };
+    let due = Due {
+        cause,
+        severity,
+        failure: format!("The review of the child {kind}:\n{}", one.what.facts().join("\n")),
+        required: "The code as it is now has no serious defect there".to_owned(),
+        cases: Vec::new(),
+        proof: "Look at it yourself. Answer `done` when nothing serious is wrong there, else `not done` with what goes wrong. When you can't tell, it is `not done`".to_owned(),
+        evidence: Vec::new(),
+    };
+    Ok((
+        due,
+        "Nobody says that anything was done about it".to_owned(),
+    ))
+}
 
 impl Subject {
     fn prs_of(&self, step: &str) -> &[String] {
+        if self.repairs.is_empty() {
+            return &self.prs;
+        }
         let own = self.repairs.iter().find(|it| it.step == step);
         own.map_or(&[], |it| &it.prs)
     }
@@ -186,6 +241,12 @@ impl Subject {
             let what = "The map of the epic shows no interface that it touches";
             answers.push(self.landed(&one.step, 1, what)?);
         }
+        for (number, one) in (1..).zip(&self.left) {
+            let (asks, what) = left_due(one, number)?;
+            let step = one.step.as_deref().unwrap_or_default();
+            answers.push(self.landed(step, asks.all_cases().len(), &what)?);
+            due.push(asks);
+        }
         Ok(Repairs {
             place: self.place.clone(),
             revisions: self.revisions.clone(),
@@ -236,9 +297,10 @@ impl Subject {
         if matches!(self.place.unit, Unit::Closing { .. }) {
             let _ = writeln!(
                 text,
-                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
+                "These PRs landed after the final review of the epic had read its code: {}. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
                 self.prs.join(", ")
             );
+            self.note_left(&mut text);
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
@@ -252,7 +314,44 @@ impl Subject {
                 one.step
             );
         }
+        self.note_left(&mut text);
         text
+    }
+
+    fn note_left(&self, text: &mut String) {
+        if self.left.is_empty() {
+            return;
+        }
+        text.push_str("\nThe reviews of the child issues left these. Judge each like a condition, and don't raise it as a claim as well:\n\n");
+        for (number, one) in (1..).zip(&self.left) {
+            let step = one.step.as_deref().unwrap_or("the epic");
+            let _ = writeln!(text, "- `{LEFT}-{number}`: {}, of {step}", one.id);
+        }
+    }
+
+    /// What the children's reviews left and the `verdicts` don't clear. No finding has
+    /// it.
+    ///
+    /// # Errors
+    /// A verdict that is missing.
+    pub fn harms(&self, verdicts: &[Verdict]) -> Result<Vec<Harm>, String> {
+        let mut all = Vec::new();
+        for (number, one) in (1..).zip(&self.left) {
+            let told = told(verdicts, LEFT, number)?;
+            if told.done {
+                continue;
+            }
+            let (due, _) = left_due(one, number)?;
+            let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
+            all.push(Harm {
+                defect: one.id.clone(),
+                severity: due.severity,
+                private: is_private(&why, []),
+                findings: Vec::new(),
+                why,
+            });
+        }
+        Ok(all)
     }
 
     /// What the `verdicts` on [`Self::repairs`] come to: each repair with its
@@ -261,14 +360,9 @@ impl Subject {
     /// # Errors
     /// A verdict that is missing.
     pub fn judged(&self, verdicts: &[Verdict]) -> Result<(Vec<Repaired>, Vec<Condition>), String> {
-        let told = |kind: &str, number: usize| {
-            let cause = cause(kind, number)?;
-            let own = verdicts.iter().find(|it| it.cause == cause);
-            own.ok_or_else(|| format!("nobody judged {cause}"))
-        };
         let mut conditions = Vec::new();
         for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
-            let told = told(REPAIR, number)?;
+            let told = told(verdicts, REPAIR, number)?;
             conditions.push(Condition {
                 finding: finding.clone(),
                 step: step.clone(),
@@ -279,7 +373,7 @@ impl Subject {
         let mut repairs = self.repairs.clone();
         let unsure = repairs.iter_mut().filter(|it| Self::is_unsure(it));
         for (number, one) in (1..).zip(unsure) {
-            let told = told(BOUNDARY, number)?;
+            let told = told(verdicts, BOUNDARY, number)?;
             if !told.done {
                 one.boundaries.push(told.why.clone());
             }

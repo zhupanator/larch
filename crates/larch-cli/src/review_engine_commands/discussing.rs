@@ -18,12 +18,14 @@ use larch_core::review_engine::{
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
-    settled::Settlement,
+    settled::{Choices, Settlement},
     subject::{Assignment, Digest, Party},
 };
 use std::path::{Path, PathBuf};
 
 const DISCUSSION: &str = "discussion.json";
+const CHOICES: &str = "choices.json";
+const CHOICE_REQUEST: &str = "request-choice-lead.md";
 pub(super) const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
@@ -45,6 +47,9 @@ pub enum Step {
         /// each.
         others: Vec<Party>,
     },
+    /// No repair of some items has two supporters: the lead alone chooses, in
+    /// answer to this request.
+    Choose(PathBuf),
     Settled(Box<Settlement>),
 }
 
@@ -186,6 +191,14 @@ impl<'a> Held<'a> {
         let table = Table::new(&self.discussion, self.inventory, &given)?;
         let Some(exchange) = self.exchange(&table)? else {
             let place = &self.discussion.place;
+            let choices = load::<Choices>(self.dir, CHOICES, place)?;
+            let table = if let Some(choices) = &choices {
+                table.with_choices(RecordRef::of(choices, &write(choices)?), choices)?
+            } else if let Some(request) = table.choice_request()? {
+                return self.requested(CHOICE_REQUEST, &request).map(Step::Choose);
+            } else {
+                table
+            };
             let before = load::<Settlement>(self.dir, SETTLEMENT, place)?;
             let settled = if let Some(before) = before {
                 table.verify(&before)?;
@@ -201,15 +214,7 @@ impl<'a> Held<'a> {
         let lead = &self.discussion.lead;
         let lead = if owes(lead)? {
             let request = lead_request(&table, lead, exchange)?;
-            let name = request_file(exchange);
-            let file = self.dir.join(&name);
-            // The lead may have read a changed one, so it isn't put right here.
-            if text(&file)?.is_some() {
-                unchanged(&file, &request)?;
-            } else {
-                keep(self.dir, &name, request.text.as_bytes())?;
-            }
-            Some(file)
+            Some(self.requested(&request_file(exchange), &request)?)
         } else {
             None
         };
@@ -224,6 +229,52 @@ impl<'a> Held<'a> {
             lead,
             others,
         })
+    }
+
+    /// Write `request` to the lead as `name`, unless it is there.
+    fn requested(&self, name: &str, request: &Request) -> Result<PathBuf, String> {
+        let file = self.dir.join(name);
+        // The lead may have read a changed one, so it isn't put right here.
+        if text(&file)?.is_some() {
+            unchanged(&file, request)?;
+        } else {
+            keep(self.dir, name, request.text.as_bytes())?;
+        }
+        Ok(file)
+    }
+
+    /// Take the lead's `answer` to [`Step::Choose`]. The same answer again
+    /// changes nothing.
+    ///
+    /// # Errors
+    /// As [`Self::lead_answers`].
+    pub fn lead_chooses(&self, answer: &str) -> Result<Choices, String> {
+        let given = self.given()?;
+        let table = Table::new(&self.discussion, self.inventory, &given)?;
+        let request = (table.choice_request()?).ok_or("no repair is left to choose")?;
+        unchanged(&self.dir.join(CHOICE_REQUEST), &request)?;
+        let choices = (table.take_choices(&request, answer)).map_err(|fault| fault.to_string())?;
+        self.keep_choices(&choices)?;
+        Ok(choices)
+    }
+
+    /// Keep the lead's `choices`, also those that came back from a comment.
+    ///
+    /// # Errors
+    /// They don't answer the positions here, or others are kept.
+    pub fn keep_choices(&self, choices: &Choices) -> Result<(), String> {
+        let _held = held_in_turn(self.dir)?;
+        let given = self.given()?;
+        let record = RecordRef::of(choices, &write(choices)?);
+        Table::new(&self.discussion, self.inventory, &given)?.with_choices(record, choices)?;
+        match load::<Choices>(self.dir, CHOICES, &self.discussion.place)? {
+            Some(before) if before == *choices => Ok(()),
+            Some(_) => Err(format!(
+                "{} has already chosen otherwise",
+                self.discussion.lead
+            )),
+            None => save(self.dir, CHOICES, choices),
+        }
     }
 
     /// Take the lead's `answer` in `exchange`. The same answer again changes

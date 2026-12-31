@@ -126,7 +126,7 @@ Protocol 3 can't be chosen yet. In it, an independent judge decides every new cl
 
 ### The discussion under protocol 3
 
-Protocol 3 can't be chosen yet. In it nobody votes on a contested finding. The change's owner and the independent reviewer each take a position on every kept claim before they see the other's, by the brief `skills/shared/review/discuss.md`, and discuss only what stays disputed, once. Evidence decides, and a disagreement that stays goes on record. The rules are in [Protocol 3's discussion of a review's claims](implement-epic.md#protocol-3s-discussion-of-a-reviews-claims).
+Protocol 3 can't be chosen yet. In it nobody votes on a contested finding. The change's owner and the independent reviewer each take a position on every kept claim before they see the other's, by the brief `skills/shared/review/discuss.md`, and discuss only what stays disputed, once. Evidence decides, and a disagreement that stays goes on record. In the review of a whole epic the driver, the generic reviewer and its peer do so, and they choose the repairs too, by `choose.md`. The rules are in [Protocol 3's discussion of a review's claims](implement-epic.md#protocol-3s-discussion-of-a-reviews-claims).
 
 ### The check of repairs under protocol 3
 

@@ -381,6 +381,7 @@ mod review_engine_child_rounds_tests {
                 against: Vec::new(),
                 changed: None,
                 same: Vec::new(),
+                known: None,
             }],
         };
         save(&round, "positions-1-child-generic.json", &positions).expect("positions");
@@ -388,6 +389,7 @@ mod review_engine_child_rounds_tests {
             place: place(1),
             claims: named(&claims),
             positions: vec![named(&positions)],
+            choices: None,
             items: vec![Item {
                 id: item.clone(),
                 claims: of,
@@ -404,6 +406,7 @@ mod review_engine_child_rounds_tests {
                 unfiltered: false,
                 beside: Vec::new(),
                 disagreement: None,
+                known: None,
             }],
         };
         save(&round, "settlement.json", &settlement).expect("settlement");

@@ -241,8 +241,10 @@ async fn changes(
                 pr: Some(opened.pr.clone()),
                 title: change.title.clone(),
                 description: change.description.clone(),
-                left: (change.merge_base.clone())
-                    .zip((change.merge_base_head.clone()).or_else(|| Some(change.head.clone()))),
+                left: change
+                    .merge_base
+                    .clone()
+                    .zip(change.merge_base_head.clone()),
             });
         } else {
             let file = texts.next().ok_or_else(|| {
@@ -413,7 +415,7 @@ pub async fn fix(
         let own_rules = rule_files(&copy, &stood, &touched)?;
         let its = (own.source.as_str(), own.branch.as_str());
         accepted.insert(its, stood.base);
-        rules.extend((own_rules.into_iter()).map(|(path, text)| (number, path, text)));
+        rules.push(own_rules);
         changes.push(FixedChange {
             project: own.project.clone(),
             source: own.source.clone(),
@@ -429,7 +431,7 @@ pub async fn fix(
         place: place.clone(),
         changes,
         texts: kept(&texts_dir, &texts)?,
-        rules: kept(&texts_dir.join(RULES), &named(&all, rules))?,
+        rules: kept(&texts_dir.join(RULES), &named(rules))?,
     };
     save(&dir, INPUTS, &fixed)?;
     Ok(Inputs {
@@ -439,27 +441,17 @@ pub async fn fix(
     })
 }
 
-/// The rules of `all`, each with the number of the change that goes by it, under
-/// names of their own: by their paths, or, where the changes don't share them,
-/// all of them by their changes too.
-fn named(all: &[Own], rules: Vec<(usize, String, String)>) -> Vec<(String, String)> {
-    let apart = all.iter().any(|it| it.project != all[0].project)
-        || rules.iter().any(|(_, path, text)| {
-            let mut others = rules.iter();
-            others.any(|(_, other, its)| other == path && its != text)
-        });
-    let mut named: Vec<(String, String)> = Vec::new();
-    for (number, path, text) in rules {
-        let name = if apart {
-            format!("change-{number}/{path}")
-        } else {
-            path
-        };
-        if named.iter().all(|(other, _)| *other != name) {
-            named.push((name, text));
-        }
+/// The rules of each change under names of their own: by their paths, or, where
+/// the changes don't have the same ones, all of them by their changes too.
+fn named(rules: Vec<Vec<(String, String)>>) -> Vec<(String, String)> {
+    if rules.iter().all(|own| *own == rules[0]) {
+        return rules.into_iter().next().unwrap_or_default();
     }
-    named
+    let by_change = |(number, own): (usize, Vec<(String, String)>)| {
+        let under = move |(path, text)| (format!("change-{number}/{path}"), text);
+        own.into_iter().map(under)
+    };
+    (1..).zip(rules).flat_map(by_change).collect()
 }
 
 /// Take over what an earlier run of the loop has of the round `place`: its
@@ -486,26 +478,40 @@ pub fn adopt(
         let run = step_dir.ancestors().nth(2).unwrap_or(step_dir);
         run.join(REVIEWS).join(step)
     };
-    let mut earlier = Vec::new();
+    let read = |fixed: &Fixed| -> Vec<(Commit, Commit)> {
+        (fixed.revisions().into_iter())
+            .map(|it| (it.base, it.head))
+            .collect()
+    };
+    let (mut found, mut has_them) = (None::<(PathBuf, Inputs)>, None);
+    // No further back than needed: an older record may be damaged.
     for dir in earlier_dirs(run, step)?.into_iter().rev() {
-        let inputs = Inputs::of(&dir, place)?;
-        earlier.extend(inputs.map(|inputs| (dir, inputs)));
+        let Some(inputs) = Inputs::of(&dir, place)? else {
+            continue;
+        };
+        let commits = inputs.commits.clone();
+        let of = read(&inputs.fixed);
+        // A run between may have carried the inputs alone, and called nobody.
+        if found.is_none() && (commits.is_dir() || answers(&dir).is_dir()) {
+            found = Some((dir, inputs));
+        }
+        if commits.is_dir() && (found.as_ref()).is_some_and(|(_, it)| read(&it.fixed) == of) {
+            has_them = Some(commits);
+            break;
+        }
     }
-    // A run between may have carried the inputs alone, and called nobody.
-    let took_part =
-        |(dir, inputs): &&(PathBuf, Inputs)| inputs.commits.is_dir() || answers(dir).is_dir();
-    let Some((dir, theirs)) = earlier.iter().find(took_part) else {
+    let Some((dir, theirs)) = found else {
         return Ok(None);
     };
     if own.is_some_and(|own| own.fixed != theirs.fixed) {
         return Ok(None);
     }
-    let _held = still(dir)?;
+    let _held = still(&dir)?;
     // A job that was started and hasn't got the lock yet.
-    if !under_way(run, step, dir, effects)?.is_empty() {
-        return Err(at_work(dir));
+    if !under_way(run, step, &dir, effects)?.is_empty() {
+        return Err(at_work(&dir));
     }
-    let (from, into) = (answers(dir), answers(&step_dir));
+    let (from, into) = (answers(&dir), answers(&step_dir));
     if from.is_dir() && !into.exists() {
         let new = run.dir.join(REVIEWS).join(format!(".{step}.new"));
         removed(&new)?;
@@ -515,16 +521,7 @@ pub fn adopt(
     let ours = folder(&step_dir, place.round);
     copy_files(&theirs.dir.join(TEXTS), &ours.join(TEXTS))?;
     save(&ours, INPUTS, &theirs.fixed)?;
-    let read = |fixed: &Fixed| -> Vec<(Commit, Commit)> {
-        (fixed.revisions().into_iter())
-            .map(|it| (it.base, it.head))
-            .collect()
-    };
-    let has_them = |(_, inputs): &&(PathBuf, Inputs)| {
-        inputs.commits.is_dir() && read(&inputs.fixed) == read(&theirs.fixed)
-    };
-    let from = earlier.iter().find(has_them);
-    Ok(from.map(|(_, inputs)| (inputs.commits.clone(), to)))
+    Ok(has_them.map(|from| (from, to)))
 }
 
 /// Hold the first review of the step in `dir`, of an earlier run, so that none

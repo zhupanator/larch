@@ -471,6 +471,7 @@ mod child_panel_tests {
         let mut child = Child::new();
         let head = child.head();
         child.first();
+        let oldest = child.step_dir();
         child.machine.killed.store(true, Ordering::SeqCst);
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &head);
@@ -514,10 +515,12 @@ mod child_panel_tests {
         assert!(early.is_err_and(|why| why.contains("still runs")));
 
         // With both answers nobody is called, and they count for no PR yet. A
-        // session that only carried the inputs hides nothing.
+        // session that only carried the inputs hides nothing, and nor does an older
+        // record that is damaged.
         let name = "review-1/inputs.json";
         let inputs = fs::read_to_string(before.join(name)).expect("inputs");
         write(&child.step_dir(), name, &inputs);
+        write(&oldest, name, "{");
         child.next_session();
         let after = child.first();
         assert!(
@@ -641,6 +644,33 @@ mod child_panel_tests {
             let read = fs::read_to_string(rules.join(name)).expect("rules");
             assert_eq!(read, text, "{name}");
         }
+    }
+
+    /// A rule that one destination alone has is given as that one's.
+    #[test]
+    fn a_rule_of_one_destination_is_not_the_others() {
+        let child = Child::new();
+        let at = child.own.parent().expect("folder");
+        let served = at.join("served.git").display().to_string();
+        git(at, &["clone", "-q", &served, "older"]);
+        let older = at.join("older");
+        git(&older, &["checkout", "-q", "-b", "old"]);
+        write(&older, "src/AGENTS.md", "Say who logs in.\n");
+        commit(&older, "A rule for the source");
+        git(&older, &["checkout", "-q", "-b", "back"]);
+        write(&older, "src/auth.rs", "fn login() { back() }\n");
+        commit(&older, "Keep it there too");
+        let args = ReviewFirstArgs {
+            clone: vec![child.own.clone(), older],
+            pr_text: vec![at.join("pr.md"); 2],
+            target: vec!["main".to_owned(), "old".to_owned()],
+            ..child.args()
+        };
+        child.first_by(&args, &[]).expect("fixed");
+        let rules = child.step_dir().join("review-1/inputs/rules");
+        assert_eq!(files(&rules).len(), 3);
+        assert!(rules.join("change-2/src/AGENTS.md").is_file());
+        assert!(!rules.join("change-1/src").exists());
     }
 
     /// Acceptance 6: a reviewer whose records can't be read takes no line from

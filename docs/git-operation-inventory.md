@@ -26,7 +26,10 @@ Issue #9202 adds two closed families for `implement-epic lift-carry`:
 merge-tree --write-tree --name-only --no-messages -z` of two validated
 revisions). `lift-carry` runs both in a bare clone it made, with system and
 user configuration off. The records of what an epic landed (#9561) run
-`MergeTreeRequest` in the same kind of clone.
+`MergeTreeRequest` in the same kind of clone. The snapshot of an epic (#9562)
+keeps whole clones: it runs `CloneRequest`, `CheckoutRequest` to a commit and
+`ExactDiffRequest`, with the user's configuration as `clone` does. No request
+family is new.
 
 Issue #9190 adds the `shared` option to `CloneRequest` for `implement-epic
 checks same`'s replay. It emits only the fixed `--shared --no-checkout`

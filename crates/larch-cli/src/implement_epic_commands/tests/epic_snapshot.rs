@@ -1,0 +1,417 @@
+//! The frozen snapshot of an epic and its map (#9562), on both fake forges and
+//! real repositories.
+#[cfg(test)]
+mod epic_snapshot_tests {
+    use super::super::{landed::landed_tests::Epic, names};
+    use crate::implement_epic_commands::{epic_snapshot, programs::set_test_programs};
+    use larch_core::{
+        implement_epic::{
+            epic_snapshot::{
+                Role, Snapshot,
+                map::{Answer, Interface, Judged, Kind, Map, Match},
+                place, tree_name,
+            },
+            forge::{Branch, ForgeKind},
+            table::{Step, StepKind},
+        },
+        review_engine::record,
+    };
+    use larch_test_support::{RecordedGit, git};
+    use std::{fs, path::PathBuf, sync::Arc};
+
+    const BODY: &str = "What it is.\n\n## Exit\n\n1. All of it.\n2. Fast.\n";
+
+    /// An epic with three children, the last of them in another project.
+    struct Review {
+        epic: Epic,
+        steps: Vec<Step>,
+    }
+
+    impl Review {
+        fn new(kind: ForgeKind) -> Self {
+            let epic = Epic::new(kind);
+            set_test_programs(Arc::new(RecordedGit::new("epic_snapshot")));
+            let steps = Vec::new();
+            let review = Self { epic, steps };
+            let (app, lib) = review.projects();
+            // GitHub numbers a PR as an issue; on GitLab they are apart.
+            let prose = match kind {
+                ForgeKind::GitHub => "Only prose, after #9 and #11.\n",
+                ForgeKind::GitLab => "Only prose, after #9 and !11, for &7.\n",
+            };
+            for (issue, body) in [
+                (format!("{app}#2"), "## Acceptance\n\n1. One.\n2. Two.\n"),
+                (format!("{app}#3"), prose),
+                (format!("{lib}#4"), "## Acceptance\n\n- Lib.\n"),
+                (format!("{app}#9"), "Something else.\n"),
+            ] {
+                review
+                    .epic
+                    .looped
+                    .world
+                    .forge
+                    .add_issue(&issue, "Child", body);
+                if !issue.ends_with("#9") {
+                    review.issue(&issue, |it| it.parent = Some(review.epic.run.epic()));
+                }
+            }
+            if kind == ForgeKind::GitLab {
+                let other = format!("{}&7", app.split_once('/').expect("a group").0);
+                review
+                    .epic
+                    .looped
+                    .world
+                    .forge
+                    .add_issue(&other, "Another", "Its aim.\n");
+            }
+            review.issue(&review.epic.run.epic(), |it| BODY.clone_into(&mut it.body));
+            review
+        }
+
+        fn projects(&self) -> (&'static str, &'static str) {
+            (self.epic.app(), names(self.epic.kind).lib)
+        }
+
+        fn issue(&self, name: &str, change: impl FnOnce(&mut larch_test_support::FakeIssue)) {
+            let mut state = self.epic.looped.world.forge.state();
+            change(state.issues.get_mut(name).expect("an issue"));
+        }
+
+        /// PR `number` of `project` lands `files` for `issue`, and is recorded.
+        fn land(&mut self, project: &str, issue: u32, number: u32, files: &[(&str, &str)]) {
+            let commit = self.epic.squashed(project, number, files);
+            assert_eq!(commit.len(), 40);
+            let name = format!("s{issue}-{number}");
+            let mut step = self
+                .epic
+                .step_in(project, &name, StepKind::Issue, &[number]);
+            step.issue = Some(format!("{project}#{issue}"));
+            self.steps.push(step);
+            self.epic.save(self.steps.clone());
+            self.epic.record();
+        }
+
+        /// All three children landed.
+        fn landed(kind: ForgeKind) -> Self {
+            let mut review = Self::new(kind);
+            let (app, lib) = review.projects();
+            review.land(app, 2, 11, &[("src/one.txt", "e1\n")]);
+            review.land(app, 3, 12, &[("a.txt", "a\nb\nc\ne2\n")]);
+            review.land(lib, 4, 11, &[("lib.txt", "l1\n")]);
+            review
+        }
+
+        fn dir(&self, cycle: u8) -> PathBuf {
+            let lines = self.freeze(cycle, "");
+            PathBuf::from(value(&lines, "folder "))
+        }
+
+        fn freeze(&self, cycle: u8, more: &str) -> Vec<String> {
+            let words = format!("epic-snapshot --cycle {cycle}{more}");
+            self.epic.verb(&words).expect("a snapshot")
+        }
+
+        fn snapshot(&self, cycle: u8) -> Snapshot {
+            let path = self.dir(cycle).join("snapshot.json");
+            let text = fs::read_to_string(path).expect("snapshot");
+            let at = place(&self.epic.run.epic(), cycle);
+            let read = record::read("it", Some(&text), &at).expect("a record");
+            read.expect("a snapshot")
+        }
+
+        /// Every question of the cycle answered with none, but for `interfaces`.
+        fn judge(&self, cycle: u8, interfaces: Answer<Interface>) -> Map {
+            let dir = self.dir(cycle);
+            let text = fs::read_to_string(dir.join("to-judge.json")).expect("questions");
+            let mut judged: Judged = serde_json::from_str(&text).expect("questions");
+            for one in judged.criteria.values_mut() {
+                let children = match std::mem::take(&mut one.children) {
+                    Answer::Open => none(),
+                    known => known,
+                };
+                *one = Match {
+                    children,
+                    paths: none(),
+                    tests: none(),
+                };
+            }
+            if judged.interfaces == Answer::Open {
+                judged.interfaces = interfaces;
+            }
+            let file = dir.join("judged.json");
+            let text = serde_json::to_string(&judged).expect("judged");
+            fs::write(&file, text).expect("judged");
+            let words = format!("epic-map --cycle {cycle} --judged {}", file.display());
+            let lines = self.epic.verb(&words).expect("a map");
+            assert!(lines.last().expect("a line").ends_with(" complete"));
+            let text = fs::read_to_string(dir.join("map.json")).expect("map");
+            let at = place(&self.epic.run.epic(), cycle);
+            record::read("it", Some(&text), &at)
+                .expect("a map")
+                .expect("a map")
+        }
+
+        fn url(&self, project: &str, url: String) {
+            let mut state = self.epic.looped.world.forge.state();
+            state.settings.get_mut(project).expect("project").clone_url = url;
+        }
+
+        fn break_off(&self, project: &str) {
+            self.url(project, "/nonexistent/lib".to_owned());
+        }
+
+        fn mend(&self, project: &str) {
+            self.url(project, self.epic.repo(project).display().to_string());
+        }
+    }
+
+    fn none<T>() -> Answer<T> {
+        Answer::None("nobody found one".to_owned())
+    }
+
+    fn value<'a>(lines: &'a [String], start: &str) -> &'a str {
+        let mut found = lines.iter().filter_map(|line| line.strip_prefix(start));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("no {start}: {lines:?}"))
+    }
+
+    /// Acceptance 1, 2, 7 and 8: every child's work once, at commits that stay
+    /// when the branches move on and the trees are deleted.
+    fn a_snapshot_stays_as_it_was(kind: ForgeKind) {
+        let review = Review::landed(kind);
+        let (app, lib) = review.projects();
+        let epic = &review.epic;
+        let (at_app, at_lib) = (epic.shown(app), epic.shown(lib));
+        let lines = review.freeze(1, "");
+        assert!(
+            !lines.iter().any(|it| it.starts_with("changed ")),
+            "{lines:?}"
+        );
+        let id = value(&lines, "snapshot ").to_owned();
+        assert!(id.ends_with(" complete"), "{lines:?}");
+
+        let snapshot = review.snapshot(1);
+        let changes = &snapshot.gathered.changes;
+        let prs: Vec<&str> = changes.iter().map(|it| it.pr.as_str()).collect();
+        assert_eq!(prs, [epic.pr(app, 11), epic.pr(app, 12), epic.pr(lib, 11)]);
+        let paths: Vec<String> = snapshot.paths().keys().map(ToString::to_string).collect();
+        let trees = [app, lib].map(|it| tree_name(it, "main"));
+        let expected = [
+            format!("{}/a.txt", trees[0]),
+            format!("{}/src/one.txt", trees[0]),
+            format!("{}/lib.txt", trees[1]),
+        ];
+        assert_eq!(paths, expected);
+        assert_eq!(snapshot.criteria.len(), 6);
+        let referred = snapshot.gathered.sources.iter();
+        let referred = referred.filter(|it| it.role == Role::Reference);
+        assert_eq!(referred.count(), 1);
+        let control = snapshot.gathered.sources.iter();
+        let control = control.filter(|it| it.role == Role::Control).count();
+        assert_eq!(control, usize::from(kind == ForgeKind::GitLab));
+        let map = review.judge(1, none());
+        assert_eq!(map.areas.len(), 1);
+
+        // The branches move on, and the clones are gone.
+        epic.on_main(app, "other", &[("a.txt", "z\n")]);
+        let dir = review.dir(1);
+        fs::remove_dir_all(dir.join("trees")).expect("trees");
+        fs::remove_dir_all(dir.join("changes")).expect("patches");
+        let lines = review.freeze(1, "");
+        assert_eq!(value(&lines, "snapshot "), id);
+        assert_eq!(review.snapshot(1), snapshot);
+        for (tree, head) in trees.iter().zip([&at_app, &at_lib]) {
+            let there = git(&dir.join("trees").join(tree), &["rev-parse", "HEAD"]);
+            assert_eq!(there, *head);
+        }
+        let file = format!("{}-12.patch", app.replace('/', "~"));
+        let patch = fs::read_to_string(dir.join("changes").join(file)).expect("a patch");
+        assert!(patch.contains("\n+e2"), "{patch}");
+
+        // What can't be made again is named, and the id is the same.
+        fs::remove_dir_all(dir.join("trees").join(&trees[1])).expect("tree");
+        review.break_off(lib);
+        let lines = review.freeze(1, "");
+        assert!(value(&lines, "missing ").starts_with(&format!("{lib} main: ")));
+        assert_eq!(
+            value(&lines, "snapshot "),
+            id.replace(" complete", " incomplete")
+        );
+
+        // A record that was changed is refused.
+        let record = dir.join("snapshot.json");
+        let text = fs::read_to_string(&record).expect("snapshot");
+        fs::write(&record, text.replace("Only prose", "No prose")).expect("snapshot");
+        let why = epic.verb("epic-snapshot --cycle 1").expect_err("changed");
+        assert!(why.contains("is not the snapshot"), "{why}");
+    }
+
+    #[test]
+    fn a_snapshot_stays_as_it_was_on_github() {
+        a_snapshot_stays_as_it_was(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_snapshot_stays_as_it_was_on_gitlab() {
+        a_snapshot_stays_as_it_was(ForgeKind::GitLab);
+    }
+
+    /// Acceptance 4 and 7: a project that can't be read is named, and what was
+    /// read of the others is fixed. Two branches of one project are two trees.
+    #[test]
+    fn an_unreadable_project_is_incomplete_by_name() {
+        let mut review = Review::landed(ForgeKind::GitLab);
+        let (app, lib) = review.projects();
+        let head = review.epic.shown(app);
+        // A landing on another branch of the same project.
+        review.epic.git(app, &["branch", "release", "main~1"]);
+        let at = review.epic.git(app, &["rev-parse", "release"]);
+        let files: &[(&str, &str)] = &[("r.txt", "e3\n")];
+        review.epic.open(app, 13, "release", &[files]);
+        review.epic.git(app, &["checkout", "-q", "release"]);
+        let commit = review.epic.commit(app, "squash 13", files);
+        review.epic.git(app, &["checkout", "-q", "main"]);
+        let release = Branch {
+            head: commit.clone(),
+            protected: false,
+            default: false,
+        };
+        let mut state = review.epic.looped.world.forge.state();
+        state.branches.insert(format!("{app}:release"), release);
+        drop(state);
+        review.epic.merged(app, 13, &commit);
+        review
+            .steps
+            .push(review.epic.step("s13", StepKind::Issue, &[13]));
+        review.epic.save(review.steps.clone());
+        review.epic.record();
+
+        review.break_off(lib);
+        let lines = review.freeze(1, "");
+        assert!(
+            lines
+                .iter()
+                .any(|it| it.starts_with(&format!("missing {lib} main: ")))
+        );
+        assert!(lines.last().expect("a line").ends_with(" incomplete"));
+        let first = review.snapshot(1);
+        assert!(!first.is_complete());
+
+        // It can be read again, and another PR landed meanwhile.
+        review.mend(lib);
+        review.land(app, 2, 14, &[("late.txt", "e4\n")]);
+        let lines = review.freeze(1, "");
+        let late = format!(
+            "later {}: it landed after the freeze",
+            review.epic.pr(app, 14)
+        );
+        assert!(lines.contains(&late), "{lines:?}");
+        assert!(
+            lines.last().expect("a line").ends_with(" complete"),
+            "{lines:?}"
+        );
+        let whole = review.snapshot(1);
+        assert_eq!(whole.revisions, first.revisions);
+        let main = whole.revision(app, "main").expect("main");
+        let release = whole.revision(app, "release").expect("release");
+        assert_eq!(
+            (main.head.as_str(), release.head.as_str()),
+            (&*head, &*commit)
+        );
+        assert_eq!(release.start.as_str(), at);
+        assert_eq!(whole.gathered.changes.len(), 4);
+    }
+
+    /// Acceptance 8: what landed unseen, a PR's text and a criterion that changed
+    /// after they were recorded are each found.
+    #[test]
+    fn the_freeze_finds_what_the_landings_did_not_bring() {
+        let mut review = Review::new(ForgeKind::GitHub);
+        let (app, lib) = review.projects();
+        review.land(app, 2, 11, &[("one.txt", "e1\n")]);
+        let grown = epic_snapshot::folder(&review.epic.run).join("grown.json");
+        fs::remove_file(grown).expect("lost");
+        review.land(app, 3, 12, &[("two.txt", "e2\n")]);
+        review.land(lib, 4, 11, &[("lib.txt", "l1\n")]);
+        let (one, two) = (review.epic.pr(app, 11), review.epic.pr(app, 12));
+        let mut state = review.epic.looped.world.forge.state();
+        state.changes.get_mut(&two).expect("12").description = "Other words.".to_owned();
+        drop(state);
+        let issue = format!("{lib}#4");
+        review.issue(&issue, |it| it.body = it.body.replace("Lib.", "Another."));
+        review.issue(&format!("{app}#9"), |it| {
+            it.title = "[EPIC] More".to_owned();
+        });
+        review.issue(&format!("{app}#3"), |it| {
+            it.body = "After #9 and #77.\n".to_owned();
+        });
+        let lines = review.freeze(1, "");
+        for line in [
+            format!("changed {one}: it was left out"),
+            format!("changed {two}: its text"),
+            format!("changed {issue}: {issue}:acceptance:1"),
+        ] {
+            assert!(lines.contains(&line), "{line}: {lines:?}");
+        }
+        // An issue that nobody can read, until somebody says that it is none.
+        assert!(value(&lines, "missing ").starts_with(&format!("{app}#77: ")));
+        let words = ["epic-snapshot", "--cycle", "1", "--without"];
+        let words = format!("{} {app}#77=gone", words.join(" "));
+        let lines = review.epic.verb(&words).expect("a snapshot");
+        assert_eq!(value(&lines, "left-out "), format!("{app}#77: gone"));
+        assert!(
+            lines.last().expect("a line").ends_with(" complete"),
+            "{lines:?}"
+        );
+        let sources = review.snapshot(1).gathered.sources;
+        assert_eq!(
+            sources.iter().filter(|it| it.role == Role::Control).count(),
+            1
+        );
+    }
+
+    /// Acceptance 3: the second cycle reads the repairs, what they touch, and
+    /// every criterion of the epic's end.
+    #[test]
+    fn a_second_cycle_reads_what_is_new() {
+        let mut review = Review::landed(ForgeKind::GitHub);
+        let (app, lib) = review.projects();
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("no first");
+        assert!(why.contains("cycle 1 has no complete snapshot"), "{why}");
+        let interface = |name: &str, path: String| Interface {
+            name: name.to_owned(),
+            kind: Kind::FileFormat,
+            producers: Answer::Found(vec![path.try_into().expect("a path")]),
+            consumers: none(),
+            said: Vec::new(),
+        };
+        let tree = |project: &str, path: &str| format!("{}/{path}", tree_name(project, "main"));
+        let both = vec![
+            interface("letters", tree(app, "a.txt")),
+            interface("words", tree(lib, "lib.txt")),
+        ];
+        let first = review.snapshot(1);
+        review.judge(1, Answer::Found(both));
+
+        review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+        let second = review.snapshot(2);
+        let changes = &second.gathered.changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].pr, review.epic.pr(app, 15));
+        let paths: Vec<String> = second.paths().keys().map(ToString::to_string).collect();
+        assert_eq!(paths, [tree(app, "a.txt")]);
+        let touches: Vec<&str> = second.touches.iter().map(|it| it.name.as_str()).collect();
+        assert_eq!(touches, ["letters"]);
+        let criteria: Vec<&str> = second.criteria.iter().map(|it| it.id.as_str()).collect();
+        let exit = [1, 2].map(|it| format!("{}:exit:{it}", review.epic.run.epic()));
+        assert_eq!(criteria, exit);
+        let head = |it: &Snapshot| it.revision(app, "main").expect("main").clone();
+        assert_eq!(head(&second).start, head(&first).head);
+        let map = review.judge(2, none());
+        assert_eq!(map.areas[0].interfaces, ["letters"]);
+    }
+}

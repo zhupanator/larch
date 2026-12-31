@@ -354,7 +354,7 @@ pub(super) fn check_evidence(
 }
 
 /// Refuse a blank `text`, the `part` of `what`.
-pub(super) fn filled(what: &str, part: &str, text: &str) -> Result<(), String> {
+pub(crate) fn filled(what: &str, part: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         Err(format!("{what}: the {part} is blank"))
     } else {
@@ -363,7 +363,7 @@ pub(super) fn filled(what: &str, part: &str, text: &str) -> Result<(), String> {
 }
 
 /// Refuse an entry of `items` that is there twice.
-pub(super) fn distinct<T: Ord>(
+pub(crate) fn distinct<T: Ord>(
     what: &str,
     items: impl IntoIterator<Item = T>,
 ) -> Result<(), String> {

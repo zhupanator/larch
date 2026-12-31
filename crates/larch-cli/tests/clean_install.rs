@@ -1693,6 +1693,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "landed",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-epic-snapshot",
+        "implement-epic",
+        "epic-snapshot",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-epic-map",
+        "implement-epic",
+        "epic-map",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clean",
         "implement-epic",
         "clean",

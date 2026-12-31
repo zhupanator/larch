@@ -1,0 +1,995 @@
+//! `epic-snapshot` and `epic-map` (#9562): what a cycle of the review of a whole
+//! epic reads, frozen, and the map of it.
+//!
+//! The rules live in [`larch_core::implement_epic::epic_snapshot`]. This module
+//! reads the forge, checks the frozen trees out and keeps the records in the
+//! folder `epic-review` of the loop, which all its sessions share. They hold
+//! text of every project of the epic, so they stay on this machine.
+
+use super::{
+    Outcome, Run, Verb,
+    binding::{epic_host, with_forge},
+    landed,
+    lift_carry::{Bare, BareGit},
+    lifting::loop_dir,
+    programs::programs,
+    recording::{RecordLock, StateLock},
+    review_cli::ReviewClone,
+    write_atomic,
+};
+use clap::Args;
+use larch_core::{
+    implement_epic::{
+        blocks::without_blocks,
+        epic_snapshot::{
+            Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
+            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
+            is_group_epic, later_edits,
+            map::{Interface, Judged, Map},
+            named_in, place,
+        },
+        forge::{EpicView, ForgeKind, Issue, RunForge},
+        landed::{Landed, LandedGit as _},
+        lift_carry::CarryGit as _,
+        table::{StateTable, StepState, project_of},
+    },
+    is_controlling_epic_title,
+    review_engine::{
+        left::Left,
+        record::{self, Record},
+        subject::{Commit, Digest, Place, Unit},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+/// `epic-snapshot`'s arguments.
+#[derive(Args)]
+pub struct EpicSnapshotArgs {
+    #[arg(long)]
+    pub(super) run: PathBuf,
+    /// Which review of the epic it is for, from 1.
+    #[arg(long)]
+    cycle: u8,
+    /// The record of what a child's review, or the last cycle's, left open.
+    #[arg(long)]
+    left: Vec<PathBuf>,
+    /// An issue that the epic or a child names and that is no source of its
+    /// requirements, as `<reference>=<why>`.
+    #[arg(long)]
+    without: Vec<String>,
+}
+
+/// `epic-map`'s arguments.
+#[derive(Args)]
+pub struct EpicMapArgs {
+    #[arg(long)]
+    pub(super) run: PathBuf,
+    #[arg(long)]
+    cycle: u8,
+    /// `to-judge.json` of the cycle's folder with every question answered.
+    #[arg(long)]
+    judged: PathBuf,
+}
+
+/// The files of a cycle's folder.
+const SNAPSHOT: &str = "snapshot.json";
+const SNAPSHOT_ID: &str = "snapshot.id";
+const TO_JUDGE: &str = "to-judge.json";
+const MAP: &str = "map.json";
+const TREES: &str = "trees";
+/// Beside the cycles: what the landings brought so far.
+const GROWN: &str = "grown.json";
+
+/// Where the records of the epic's review are.
+pub(super) fn folder(run: &Run) -> PathBuf {
+    let shared = loop_dir(run).unwrap_or_else(|| run.dir.clone());
+    shared.join("epic-review")
+}
+
+fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
+    folder(run).join(format!("cycle-{cycle}"))
+}
+
+fn text_of(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// The record at `path` of `place`.
+fn kept<T: Record<Id = Place>>(path: &Path, place: &Place) -> Result<Option<T>, String> {
+    let text = text_of(path)?;
+    record::read(&path.display().to_string(), text.as_deref(), place).map_err(|why| why.to_string())
+}
+
+/// The snapshot recorded in `dir`, with its id. One whose id was not written
+/// was never finished.
+///
+/// # Errors
+/// One that is damaged, or not the one that its id names.
+fn saved(dir: &Path, place: &Place) -> Result<Option<(Snapshot, Digest)>, String> {
+    let path = dir.join(SNAPSHOT);
+    let Some(id) = text_of(&dir.join(SNAPSHOT_ID))? else {
+        return Ok(None);
+    };
+    let Some(text) = text_of(&path)? else {
+        return Err(format!("{} is gone, and its id is there", path.display()));
+    };
+    let found = Digest::of(&text);
+    if found.to_string() != id.trim() {
+        let path = path.display();
+        return Err(format!("{path} is not the snapshot {}", id.trim()));
+    }
+    Ok(kept(&path, place)?.map(|snapshot| (snapshot, found)))
+}
+
+/// Record `snapshot`, and then its id: a stop between them leaves none.
+fn save(dir: &Path, snapshot: &Snapshot) -> Result<Digest, String> {
+    let text = record::write(snapshot)?;
+    let id = Digest::of(&text);
+    let path = dir.join(SNAPSHOT_ID);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return Err(format!("{}: {error}", path.display()));
+        }
+        _ => {}
+    }
+    write_atomic(&dir.join(SNAPSHOT), &text)?;
+    write_atomic(&path, &format!("{id}\n"))?;
+    Ok(id)
+}
+
+/// A reference as the name of a file.
+fn file_name(reference: &str) -> String {
+    reference.replace('/', "~").replace(['#', '!', '&'], "-")
+}
+
+/// The name in the snapshot of the child that `step` builds.
+pub(super) fn child_of(table: &StateTable, step: &str) -> String {
+    let issue = table.get(step).and_then(|step| step.issue.clone());
+    issue.unwrap_or_else(|| step.to_owned())
+}
+
+fn child(table: &StateTable, name: &str) -> Child {
+    let of = |step: &&larch_core::implement_epic::table::Step| child_of(table, &step.name) == name;
+    let steps = table.steps.iter().filter(of);
+    Child {
+        name: name.to_owned(),
+        steps: steps.map(|step| step.name.clone()).collect(),
+    }
+}
+
+fn source(role: Role, reference: &str, issue: &Issue) -> Source {
+    let body = issue.body.clone();
+    Source::new(role, reference, &issue.url, &issue.title, body)
+}
+
+/// The epic `reference`, without the blocks that larch keeps in it.
+fn of_epic(role: Role, reference: &str, view: &EpicView) -> Source {
+    let body = without_blocks(&view.body);
+    Source::new(role, reference, &view.url, &view.title, body)
+}
+
+/// The group whose epics a text of `reference` names by their number alone, on
+/// GitLab.
+fn group_of<'a>(forge: &dyn RunForge, reference: &'a str) -> Option<&'a str> {
+    if forge.kind() != ForgeKind::GitLab {
+        return None;
+    }
+    let project = || project_of(reference)?.rsplit_once('/');
+    reference
+        .split_once('&')
+        .or_else(project)
+        .map(|(group, _)| group)
+}
+
+/// Add to the epic's growing record what a landing `brought`: its change, and the
+/// text of its child and of the epic as they are now. Gives a line for each text
+/// that can't be read: the freeze reads it anew.
+///
+/// # Errors
+/// The record can't be read or written.
+pub(super) async fn grow(
+    forge: &dyn RunForge,
+    run: &Run,
+    mut brought: Gathered,
+) -> Result<Vec<String>, String> {
+    let epic = run.epic();
+    let table = run.table()?;
+    let mut lines = Vec::new();
+    let names: BTreeSet<String> = brought.changes.iter().map(|it| it.child.clone()).collect();
+    let mut unread = |what: &str, why: String| {
+        lines.push(format!("grown unrecorded: {what} can't be read: {why}"));
+    };
+    for name in names {
+        if project_of(&name).is_some() {
+            match forge.read_issue(&name).await {
+                Ok(issue) => brought.sources.push(source(Role::Child, &name, &issue)),
+                Err(error) => unread(&name, error.to_string()),
+            }
+        }
+        brought.children.push(child(&table, &name));
+    }
+    match forge.read_epic(&epic).await {
+        Ok(view) => brought.sources.push(of_epic(Role::Epic, &epic, &view)),
+        Err(error) => unread(&epic, error.to_string()),
+    }
+
+    let _lock = StateLock::take(run, "grown")?;
+    let path = folder(run).join(GROWN);
+    let place = place(&epic, 1);
+    let mut grown = kept(&path, &place)?.unwrap_or_else(|| Grown {
+        place,
+        gathered: Gathered::default(),
+    });
+    grown.gathered.take(brought);
+    write_atomic(&path, &record::write(&grown)?)?;
+    Ok(lines)
+}
+
+/// `epic-snapshot`: freeze what the cycle reads, or make the trees of the
+/// complete snapshot that is there again.
+///
+/// # Errors
+/// Refuses protocol 2, a cycle whose earlier ones have no complete snapshot and
+/// map, a damaged record, and a file error. What can't be read of the epic is
+/// said in the snapshot, which is incomplete then.
+pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let landed = landed::of_run(&run)?
+        .ok_or("an epic of protocol 2 has no snapshot: it keeps no record of what it landed")?;
+    let epic = run.epic();
+    let at = place(&epic, args.cycle);
+    at.check()?;
+    let dir = cycle_dir(&run, args.cycle);
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let _lock = RecordLock::take(dir.join("lock"), "snapshot", &args.cycle.to_string())?;
+    let mut earlier = Vec::new();
+    let mut interfaces: BTreeMap<String, Interface> = BTreeMap::new();
+    for cycle in 1..args.cycle {
+        let (dir, at) = (cycle_dir(&run, cycle), place(&epic, cycle));
+        let (snapshot, id) = saved(&dir, &at)?
+            .filter(|(snapshot, _)| snapshot.is_complete())
+            .ok_or_else(|| format!("cycle {cycle} has no complete snapshot"))?;
+        let map: Map =
+            kept(&dir.join(MAP), &at)?.ok_or_else(|| format!("cycle {cycle} has no map"))?;
+        map.check(&snapshot, &id)?;
+        let all = map.interfaces.all().iter().cloned();
+        interfaces.extend(all.map(|one| (one.name.clone(), one)));
+        earlier.push(snapshot);
+    }
+    let known = saved(&dir, &at)?;
+    if let Some((snapshot, id)) = &known
+        && snapshot.is_complete()
+    {
+        if !(args.left.is_empty() && args.without.is_empty()) {
+            return Err(format!(
+                "the snapshot {id} is complete, and is not made again from other files"
+            ));
+        }
+        let clones = with_forge(&epic, async |forge, _| {
+            Ok(clones(
+                forge,
+                snapshot.revisions.iter().map(|it| it.project.as_str()),
+            )
+            .await)
+        })?;
+        let missing = landed::in_git(|| again(&dir, snapshot, &clones))?;
+        return Ok(Outcome::ok(answer(&dir, Vec::new(), &missing, id)));
+    }
+    let left = lefts(&run, args)?;
+    let freeze = Freeze {
+        run: &run,
+        table: run.table()?,
+        at,
+        dir: &dir,
+        earlier: &earlier,
+        interfaces,
+        // The commits that were read stay those of the cycle.
+        pinned: known.map(|(snapshot, _)| snapshot.revisions),
+        left,
+        without: without(args)?,
+    };
+    let read = with_forge(&epic, async |forge, _| freeze.read(forge, &landed).await)?;
+    let (snapshot, mut lines, missing) = landed::in_git(|| freeze.complete(read))?;
+    let id = save(&dir, &snapshot)?;
+    let open = serde_json::to_string_pretty(&Judged::open(&snapshot, &id));
+    let open = open.map_err(|error| error.to_string())?;
+    write_atomic(&dir.join(TO_JUDGE), &(open + "\n"))?;
+    for one in &snapshot.left_out {
+        lines.push(format!("left-out {}: {}", one.reference, one.why));
+    }
+    Ok(Outcome::ok(answer(&dir, lines, &missing, &id)))
+}
+
+/// The lines of an answer. Its last one says whether the snapshot is whole.
+fn answer(dir: &Path, mut lines: Vec<String>, missing: &[Missing], id: &Digest) -> Vec<String> {
+    let one = |it: &Missing| format!("missing {}: {}", it.what, it.why.replace('\n', " "));
+    lines.extend(missing.iter().map(one));
+    lines.push(format!("folder {}", dir.display()));
+    lines.push(format!("snapshot {id} {}", whole(missing.is_empty())));
+    lines
+}
+
+const fn whole(complete: bool) -> &'static str {
+    if complete { "complete" } else { "incomplete" }
+}
+
+/// The issues that `--without` leaves out, each with its reason.
+fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
+    let one = |text: &String| {
+        let parts = text
+            .split_once('=')
+            .map(|(name, why)| (name.trim(), why.trim()));
+        parts
+            .filter(|(name, why)| {
+                (project_of(name).is_some() || is_group_epic(name)) && !why.is_empty()
+            })
+            .map(|(name, why)| LeftOut {
+                reference: name.to_owned(),
+                why: why.to_owned(),
+            })
+            .ok_or_else(|| format!("`{text}` is no `<reference>=<why>`"))
+    };
+    args.without.iter().map(one).collect()
+}
+
+/// What the reviews in the `--left` files hand on.
+fn lefts(run: &Run, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String> {
+    let table = run.table()?;
+    let mut all = Vec::new();
+    for path in &args.left {
+        let name = path.display().to_string();
+        let text = text_of(path)?.ok_or_else(|| format!("{name} is not there"))?;
+        let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
+        let of_epic = match &left.place.unit {
+            Unit::Child { step } => table.get(step).is_some(),
+            Unit::Epic { cycle } => left.place.subject == run.epic() && *cycle + 1 == args.cycle,
+            _ => false,
+        };
+        if !of_epic {
+            let place = &left.place;
+            return Err(format!("{name}: {place} hands nothing on to this cycle"));
+        }
+        all.extend(carried_from(&left)?);
+    }
+    Ok(all)
+}
+
+/// Where to clone each project from, or why nobody knows.
+type Clones = BTreeMap<String, Result<String, String>>;
+
+async fn clones<'a>(forge: &dyn RunForge, projects: impl Iterator<Item = &'a str>) -> Clones {
+    let mut all = Clones::new();
+    for project in projects {
+        if !all.contains_key(project) {
+            let settings = forge.settings(project).await;
+            let url = settings.map(|it| it.clone_url).map_err(|it| it.to_string());
+            all.insert(project.to_owned(), url);
+        }
+    }
+    all
+}
+
+/// The frozen tree of `pinned` beneath `dir`, there already or made.
+fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
+    let project = pinned.project.as_str();
+    let url = match clones.get(project) {
+        Some(Ok(url)) => Ok(url.as_str()),
+        Some(Err(why)) => Err(why.as_str()),
+        None => Err("its settings were not read"),
+    };
+    let to = dir.join(TREES).join(pinned.tree());
+    Bare::checked_out((url, project), &to, pinned.head.as_str())
+}
+
+fn missing(what: impl Into<String>, why: impl Into<String>) -> Missing {
+    Missing {
+        what: what.into(),
+        why: why.into(),
+    }
+}
+
+/// The frozen trees that could be made, by their names.
+type Trees = BTreeMap<String, Bare>;
+
+/// How a target branch is named where it is missing.
+fn target_name(pinned: &Pinned) -> String {
+    format!("{} {}", pinned.project, pinned.branch)
+}
+
+/// Make the trees and the reading files of `snapshot` again, and name what of its
+/// evidence is gone.
+fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing>, String> {
+    let mut gone = Vec::new();
+    for pinned in &snapshot.revisions {
+        let bare = match tree(dir, pinned, clones) {
+            Ok(bare) => bare,
+            Err(why) => {
+                gone.push(missing(target_name(pinned), why));
+                continue;
+            }
+        };
+        let git = BareGit::open(&bare)?;
+        let name = pinned.tree();
+        let changes = snapshot.gathered.changes.iter();
+        for change in changes.filter(|it| it.tree == name && !it.paths.is_empty()) {
+            if let Err(why) = change.again(&git, pinned.head.as_str()) {
+                gone.push(missing(&change.pr, why));
+            }
+        }
+        gone.extend(patches(dir, snapshot, pinned, true)?);
+    }
+    texts(dir, snapshot)?;
+    Ok(gone)
+}
+
+/// Write the patch of each change, and of each later commit, of the tree of
+/// `pinned`; with `keep` only those that are not there. Gives those that git can't
+/// show.
+fn patches(
+    dir: &Path,
+    snapshot: &Snapshot,
+    pinned: &Pinned,
+    keep: bool,
+) -> Result<Vec<Missing>, String> {
+    let name = pinned.tree();
+    let runner = programs();
+    let clone = ReviewClone::new(&dir.join(TREES).join(&name), &runner);
+    let runtime = larch_adapters::runtime::LarchRuntime::new().map_err(|it| it.to_string())?;
+    let mut gone = Vec::new();
+    let mut write = |file: String, what: &str, from: &str, to: &str| {
+        let path = dir.join("changes").join(file);
+        if keep && path.exists() {
+            return Ok(());
+        }
+        match runtime.block_on(clone.diff(from, to, &[], false)) {
+            Ok(diff) => write_atomic(&path, &String::from_utf8_lossy(&diff)),
+            Err(why) => {
+                gone.push(missing(what, why));
+                Ok(())
+            }
+        }
+    };
+    let changes = snapshot.gathered.changes.iter();
+    for change in changes.filter(|it| it.tree == name && !it.paths.is_empty()) {
+        if let (Some(before), Some(last)) = (&change.before, &change.last) {
+            let file = format!("{}.patch", file_name(&change.pr));
+            write(file, &change.pr, before.as_str(), last.as_str())?;
+        }
+    }
+    for edit in snapshot.later.iter().filter(|it| it.tree == name) {
+        let commit = edit.commit.as_str();
+        let file = format!("later-{commit}.patch");
+        write(file, commit, &format!("{commit}^"), commit)?;
+    }
+    Ok(gone)
+}
+
+/// Write the sources and the inventory of criteria as a reader wants them.
+fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    for source in &snapshot.gathered.sources {
+        let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
+        let file = format!("{}.md", file_name(&source.reference));
+        write_atomic(&dir.join("sources").join(file), &text)?;
+    }
+    let mut all = String::from("# Criteria\n");
+    for criterion in &snapshot.criteria {
+        let mut sources = snapshot.gathered.sources.iter();
+        let source = sources.find(|it| it.reference == criterion.source);
+        let body = source.map_or("", |it| it.body.as_str());
+        let _ = write!(
+            all,
+            "\n## {}\n\n{}\n",
+            criterion.id,
+            lines_of(body, criterion)
+        );
+    }
+    write_atomic(&dir.join("criteria.md"), &all)
+}
+
+fn lines_of(body: &str, criterion: &Criterion) -> String {
+    let [first, last] = criterion.lines;
+    let lines = body.lines().skip(first - 1).take(last + 1 - first);
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// One freeze of a cycle.
+struct Freeze<'a> {
+    run: &'a Run,
+    table: StateTable,
+    at: Place,
+    dir: &'a Path,
+    earlier: &'a [Snapshot],
+    /// By name, those of the earlier cycles' maps.
+    interfaces: BTreeMap<String, Interface>,
+    /// The commits of an incomplete snapshot of the cycle.
+    pinned: Option<Vec<Pinned>>,
+    left: Vec<Carried>,
+    without: Vec<LeftOut>,
+}
+
+/// What the forge gave of an epic.
+struct Read {
+    look: landed::Look,
+    revisions: Vec<Pinned>,
+    clones: Clones,
+    sources: Vec<Source>,
+    /// How many of the epic's children there are.
+    listed: usize,
+    /// How many others are named and were asked for.
+    named: usize,
+    left_out: Vec<LeftOut>,
+    missing: Vec<Missing>,
+    /// `github` or `gitlab`.
+    forge: &'static str,
+    host: String,
+    lines: Vec<String>,
+}
+
+impl Freeze<'_> {
+    /// Whether an earlier cycle read `child` with the text that it has now.
+    fn was_read(&self, child: &Source) -> bool {
+        let mut all = self
+            .earlier
+            .iter()
+            .rev()
+            .flat_map(|it| &it.gathered.sources);
+        // The newest look counts.
+        all.find(|it| {
+            it.reference == child.reference && matches!(it.role, Role::Child | Role::Earlier)
+        })
+        .is_some_and(|it| it.digest == child.digest)
+    }
+
+    /// Read the forge: the issues, how each PR stands, and the target branches.
+    async fn read(&self, forge: &dyn RunForge, before: &Landed) -> Result<Read, String> {
+        let look = landed::look(forge, self.run, &self.table, before).await?;
+        let mut read = Read {
+            missing: look
+                .failed
+                .iter()
+                .map(|(pr, why)| missing(pr, why))
+                .collect(),
+            lines: look.changed.clone(),
+            look,
+            revisions: Vec::new(),
+            clones: Clones::new(),
+            sources: Vec::new(),
+            listed: 0,
+            named: 0,
+            left_out: Vec::new(),
+            forge: forge.kind().as_str(),
+            host: epic_host(&self.at.subject)?,
+        };
+        self.requirements(forge, &mut read).await;
+        self.references(forge, &mut read).await;
+        self.targets(forge, &mut read).await?;
+        let projects = read.revisions.iter().map(|it| it.project.as_str());
+        read.clones = clones(forge, projects).await;
+        Ok(read)
+    }
+
+    /// The epic, and its children: those the forge lists, and the issues of its
+    /// steps.
+    async fn requirements(&self, forge: &dyn RunForge, read: &mut Read) {
+        let epic = &self.at.subject;
+        match forge.read_epic(epic).await {
+            Ok(view) => read.sources.push(of_epic(Role::Epic, epic, &view)),
+            Err(error) => read.missing.push(missing(epic, error.to_string())),
+        }
+        let mut children = Vec::new();
+        match forge.epic_children(epic).await {
+            Ok(issues) => {
+                for issue in issues {
+                    children.push(source(Role::Child, &issue.reference, &issue));
+                }
+            }
+            Err(error) => {
+                let what = format!("the children of {epic}");
+                read.missing.push(missing(what, error.to_string()));
+            }
+        }
+        read.listed = children.len();
+        let mut asked: BTreeSet<&str> = BTreeSet::new();
+        for step in &self.table.steps {
+            let Some(issue) = step.issue.as_deref() else {
+                continue;
+            };
+            let known = children.iter().any(|it| it.reference == issue);
+            if known || issue == epic || !asked.insert(issue) {
+                continue;
+            }
+            read.listed += 1;
+            match forge.read_issue(issue).await {
+                Ok(found) => children.push(source(Role::Child, issue, &found)),
+                Err(error) => read.missing.push(missing(issue, error.to_string())),
+            }
+        }
+        children.sort_by(|one, other| one.reference.cmp(&other.reference));
+        for mut child in children {
+            if self.was_read(&child) {
+                child.role = Role::Earlier;
+            }
+            read.sources.push(child);
+        }
+    }
+
+    /// The other issues that the epic and its children name.
+    async fn references(&self, forge: &dyn RunForge, read: &mut Read) {
+        let issues = self.table.steps.iter().filter_map(|it| it.issue.as_ref());
+        let all = std::iter::once(&self.at.subject).chain(issues);
+        let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
+        let mut names: Vec<String> = Vec::new();
+        for source in &read.sources {
+            if source.role == Role::Earlier {
+                continue;
+            }
+            let own = project_of(&source.reference).into_iter();
+            let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
+            let text = format!("{}\n\n{}", source.title, source.body);
+            for name in named_in(&text, &projects, group_of(forge, &source.reference)) {
+                let there = read.sources.iter().map(|it| &it.reference).chain(&names);
+                let mut there = there.chain(read.missing.iter().map(|it| &it.what));
+                if !there.any(|it| it.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+        for one in &self.without {
+            if !names
+                .iter()
+                .any(|it| it.eq_ignore_ascii_case(&one.reference))
+            {
+                read.lines
+                    .push(format!("unused --without {}", one.reference));
+            }
+        }
+        for name in names {
+            let mut without = self.without.iter();
+            if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
+                read.left_out.push(one.clone());
+                continue;
+            }
+            let is_pr = |reference| LeftOut {
+                reference,
+                why: "it is a PR".to_owned(),
+            };
+            // GitHub numbers issues and PRs together.
+            if read.look.landed.get(&name).is_some() {
+                read.left_out.push(is_pr(name));
+                continue;
+            }
+            if is_group_epic(&name) {
+                read.named += 1;
+                match forge.read_epic(&name).await {
+                    Ok(view) => read.sources.push(of_epic(Role::Control, &name, &view)),
+                    Err(error) => read.missing.push(missing(name, error.to_string())),
+                }
+                continue;
+            }
+            match forge.read_issue(&name).await {
+                Ok(issue)
+                    if ["/pull/", "/merge_requests/"]
+                        .iter()
+                        .any(|it| issue.url.contains(it)) =>
+                {
+                    read.left_out.push(is_pr(name));
+                }
+                Ok(issue) => {
+                    let role = if is_controlling_epic_title(&issue.title) {
+                        Role::Control
+                    } else {
+                        Role::Reference
+                    };
+                    read.named += 1;
+                    read.sources.push(source(role, &name, &issue));
+                }
+                Err(error) => {
+                    read.named += 1;
+                    read.missing.push(missing(name, error.to_string()));
+                }
+            }
+        }
+    }
+
+    /// The commit of each target branch: the one the cycle has already, else
+    /// the one its landings were just read at, else where the forge shows it.
+    async fn targets(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
+        for target in &read.look.landed.targets {
+            let (project, branch) = (target.project.as_str(), target.branch.as_str());
+            let is = |it: &&Pinned| (it.project.as_str(), it.branch.as_str()) == (project, branch);
+            let pinned = self.pinned.iter().flatten().find(is);
+            if let Some(pinned) = pinned {
+                read.revisions.push(pinned.clone());
+                continue;
+            }
+            let landings = &read.look.landed.landings;
+            let failed = |pr: &String| read.look.failed.iter().any(|(it, _)| it == pr);
+            let looked = landings.iter().any(|it| {
+                it.range().is_some()
+                    && it.within.is_none()
+                    && (it.project(), it.branch.as_str()) == (project, branch)
+                    && !failed(&it.pr)
+            });
+            let head = if looked {
+                target.seen.clone()
+            } else {
+                let what = format!("{project} {branch}");
+                match forge.branch(project, branch).await {
+                    Ok(Some(found)) => found.head,
+                    Ok(None) => {
+                        read.missing.push(missing(what, "the branch is gone"));
+                        continue;
+                    }
+                    Err(error) => {
+                        read.missing.push(missing(what, error.to_string()));
+                        continue;
+                    }
+                }
+            };
+            let last = self.earlier.last();
+            let start = match last.and_then(|it| it.revision(project, branch)) {
+                Some(last) => last.head.clone(),
+                None => Commit::new(&target.start)?,
+            };
+            read.revisions.push(Pinned {
+                project: project.to_owned(),
+                branch: branch.to_owned(),
+                start,
+                head: Commit::new(&head)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether a landing is one that no earlier cycle read.
+    fn is_new(&self, landing: &larch_core::implement_epic::landed::Landing) -> bool {
+        let mut read = self.earlier.iter().flat_map(|it| &it.gathered.changes);
+        // One that was unknown then can be known now.
+        !read.any(|it| it.pr == landing.pr && (it.last.is_some() || landing.range().is_none()))
+    }
+
+    /// Check the trees out, read the changes in them and make the snapshot of all
+    /// that was `read`. Gives also the lines on what differs from the landings'
+    /// records, and what is missing.
+    fn complete(&self, mut read: Read) -> Result<(Snapshot, Vec<String>, Vec<Missing>), String> {
+        let mut trees = Trees::new();
+        for pinned in &read.revisions {
+            match tree(self.dir, pinned, &read.clones) {
+                Ok(bare) => drop(trees.insert(pinned.tree(), bare)),
+                Err(why) => read.missing.push(missing(target_name(pinned), why)),
+            }
+        }
+        let mut all = Gathered {
+            sources: std::mem::take(&mut read.sources),
+            ..Gathered::default()
+        };
+        self.changes(&mut read, &trees, &mut all)?;
+        all.carried.extend(self.left.iter().cloned());
+        self.children(&mut all);
+        let later = self.later(&mut read, &trees, &mut all)?;
+        let mut snapshot = Snapshot {
+            place: self.at.clone(),
+            forge: read.forge.to_owned(),
+            host: read.host,
+            criteria: criteria(&all.sources),
+            revisions: read.revisions,
+            gathered: all,
+            collected: Collected {
+                children: read.listed,
+                named: read.named,
+            },
+            left_out: read.left_out,
+            later,
+            touches: Vec::new(),
+            missing: Vec::new(),
+        };
+        let changed = snapshot.paths();
+        let touches = self.interfaces.values();
+        let touches = touches.filter(|it| it.is_touched(&changed));
+        let touches = touches.map(|it| Interface {
+            // The words of the earlier cycles' PRs.
+            said: Vec::new(),
+            ..it.clone()
+        });
+        snapshot.touches = touches.collect();
+        let mut gone = read.missing;
+        for pinned in &snapshot.revisions {
+            if trees.contains_key(&pinned.tree()) {
+                gone.extend(patches(self.dir, &snapshot, pinned, false)?);
+            }
+        }
+        texts(self.dir, &snapshot)?;
+        snapshot.missing.clone_from(&gone);
+        let path = folder(self.run).join(GROWN);
+        let grown: Option<Grown> = kept(&path, &place(&self.at.subject, 1))?;
+        let grown = grown.map_or_else(Gathered::default, |it| it.gathered);
+        let mut lines = read.lines;
+        for line in snapshot.gathered.differences(&grown, self.earlier) {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        Ok((snapshot, lines, gone))
+    }
+
+    /// Add to `all` each landing that no earlier cycle read, as the `trees` show
+    /// it.
+    fn changes(&self, read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<(), String> {
+        let landed = &read.look.landed;
+        let late = self.late(landed, &read.revisions, trees)?;
+        for landing in landed.landings.iter().filter(|it| self.is_new(it)) {
+            if late.contains(&landing.pr) {
+                let line = format!("later {}: it landed after the freeze", landing.pr);
+                read.lines.push(line);
+                continue;
+            }
+            let child = child_of(&self.table, &landing.step);
+            let text = read.look.texts.get(&landing.pr).map_or("", String::as_str);
+            let on = (landing.project(), landing.branch.as_str());
+            let mut pinned = read.revisions.iter();
+            let pinned = pinned.find(|it| (it.project.as_str(), it.branch.as_str()) == on);
+            let of = (landed, landing);
+            let change = match pinned.and_then(|it| Some((it, trees.get(&it.tree())?))) {
+                Some((pinned, bare)) => {
+                    let git = BareGit::open(bare)?;
+                    Change::of(&git, of, &child, text, pinned.head.as_str())
+                }
+                None => Change::with(of, &child, text, &[]),
+            };
+            let change = change.or_else(|why| {
+                if !read.missing.iter().any(|it| it.what == landing.pr) {
+                    read.missing.push(missing(&landing.pr, why));
+                }
+                Change::with(of, &child, text, &[])
+            })?;
+            all.take(Gathered {
+                changes: vec![change],
+                carried: carried_by(landing)?,
+                ..Gathered::default()
+            });
+        }
+        Ok(())
+    }
+
+    /// The commits of others on what the epic landed, that no earlier cycle read.
+    /// The changes in `all` take their landing order.
+    fn later(
+        &self,
+        read: &mut Read,
+        trees: &Trees,
+        all: &mut Gathered,
+    ) -> Result<Vec<LaterEdit>, String> {
+        let mut later = Vec::new();
+        for pinned in &read.revisions {
+            let name = pinned.tree();
+            let Some(bare) = trees.get(&name) else {
+                continue;
+            };
+            let git = BareGit::open(bare)?;
+            match git.line(pinned.start.as_str(), pinned.head.as_str()) {
+                Ok(line) => all.order(&name, &line),
+                Err(why) => read.missing.push(missing(target_name(pinned), why)),
+            }
+            // What an earlier cycle read can be edited since too.
+            let before = self.earlier.iter().flat_map(|it| &it.gathered.changes);
+            let changes: Vec<Change> = before.chain(&all.changes).cloned().collect();
+            let known = self.earlier.iter().flat_map(|it| &it.later);
+            let known: BTreeSet<(&String, &Commit)> =
+                known.map(|it| (&it.tree, &it.commit)).collect();
+            let on = (pinned.project.as_str(), pinned.branch.as_str());
+            for edit in later_edits(&git, &read.look.landed, on, &changes)? {
+                if !known.contains(&(&edit.tree, &edit.commit))
+                    && git.is_ancestor(edit.commit.as_str(), pinned.head.as_str())?
+                {
+                    later.push(edit);
+                }
+            }
+        }
+        Ok(later)
+    }
+
+    /// The PRs that landed after the commits that the cycle has already.
+    fn late(
+        &self,
+        landed: &Landed,
+        revisions: &[Pinned],
+        trees: &Trees,
+    ) -> Result<BTreeSet<String>, String> {
+        let mut late = BTreeSet::new();
+        if self.pinned.is_none() {
+            return Ok(late);
+        }
+        for pinned in revisions {
+            let Some(bare) = trees.get(&pinned.tree()) else {
+                continue;
+            };
+            let git = BareGit::open(bare)?;
+            for landing in &landed.landings {
+                let on = (landing.project(), landing.branch.as_str());
+                if on == (pinned.project.as_str(), pinned.branch.as_str())
+                    && let Some((_, last)) = landing.range()
+                    // A commit that isn't in the clone isn't in the branch.
+                    && !git.is_ancestor(last, pinned.head.as_str()).unwrap_or(false)
+                {
+                    late.insert(landing.pr.clone());
+                }
+            }
+        }
+        for landing in &landed.landings {
+            if landing
+                .within
+                .as_ref()
+                .is_some_and(|outer| late.contains(outer))
+            {
+                late.insert(landing.pr.clone());
+            }
+        }
+        Ok(late)
+    }
+
+    /// Name the children that the cycle reads: those whose criteria it asks, and
+    /// those that changed something.
+    fn children(&self, all: &mut Gathered) {
+        let own = all.sources.iter().filter(|it| it.role == Role::Child);
+        let mut names: Vec<String> = own.map(|it| it.reference.clone()).collect();
+        if self.earlier.is_empty() {
+            for step in &self.table.steps {
+                if step.issue.is_none() && step.state != StepState::Dropped {
+                    names.push(step.name.clone());
+                }
+            }
+        }
+        names.extend(all.changes.iter().map(|it| it.child.clone()));
+        // An issue that couldn't be read is a child too.
+        for name in names {
+            if !all.children.iter().any(|it| it.name == name) {
+                all.children.push(child(&self.table, &name));
+            }
+        }
+    }
+}
+
+/// `epic-map`: check the judgment on a cycle's snapshot, and write its map.
+///
+/// # Errors
+/// Refuses protocol 2, a cycle without a snapshot, and a judgment that leaves
+/// something out, names something twice, or names what isn't there.
+pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if landed::of_run(&run)?.is_none() {
+        return Err("an epic of protocol 2 has no map".to_owned());
+    }
+    let dir = cycle_dir(&run, args.cycle);
+    let at = place(&run.epic(), args.cycle);
+    let (snapshot, id) =
+        saved(&dir, &at)?.ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
+    let name = args.judged.display();
+    let text = text_of(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
+    let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
+    let map = Map::of(&snapshot, &id, judged).map_err(|why| format!("{name}: {why}"))?;
+    let trees = dir.join(TREES);
+    map.check_paths(&snapshot, |path| {
+        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
+    })
+    .map_err(|why| format!("{name}: {why}"))?;
+    let text = record::write(&map)?;
+    write_atomic(&dir.join(MAP), &text)?;
+    let mut lines: Vec<String> = map
+        .areas
+        .iter()
+        .map(|area| format!("area {} {} {}", area.name, area.paths.len(), area.title))
+        .collect();
+    let complete = whole(snapshot.is_complete());
+    lines.push(format!("map {} {complete}", Digest::of(&text)));
+    Ok(Outcome::ok(lines))
+}

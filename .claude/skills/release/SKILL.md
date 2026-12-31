@@ -255,7 +255,8 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 If one of these two fences fails:
 
 - With `CANDIDATE_COMMITTED`, repeat only the second fence. It finds a PR that
-  is already open. - With only `CANDIDATE_BRANCH_CREATED`, this run left an incomplete branch.
+  is already open.
+- With only `CANDIDATE_BRANCH_CREATED`, this run left an incomplete branch.
   Remove it as described under "Abandon a candidate" below. Then run both fences
   again.
 - With neither, creation was not confirmed. If the branch or worktree exists, it
@@ -399,8 +400,10 @@ until the next build there replaces it. The release worktree and branch stay too
 
 **Abandon a candidate** only while its PR is not merged, and only a candidate of
 this run or one that the operator named. Close the PR if there
-is one, and delete its remote branch: `gh pr close "$PR_NUMBER" --repo "$REPO" --delete-branch`.
-Otherwise the next candidate of this version can't be pushed. Run `git worktree remove --force` on the release worktree, then
+is one. If `git ls-remote origin "refs/heads/release/v${NEW_VERSION}"` still names the
+candidate's commit, also with no PR or a closed one, run
+`git push origin --delete "release/v${NEW_VERSION}"`: the next candidate of this
+version can't be pushed otherwise. Run `git worktree remove --force` on the release worktree, then
 `git branch -D "release/v${NEW_VERSION}"`. Delete the `.env` file of its
 recovery record too. Before a new `/release`, also run
 `git checkout main`.
@@ -456,6 +459,7 @@ LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/rel
   -- "$PWD/scripts/larch.sh" release mac-tests --commit "$MAC_TESTS_COMMIT"
 ```
 
+Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-mac-tests`.
 Wait for them only through this command, with Bash `timeout: 330000`:
 
 ```bash
@@ -465,7 +469,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
   --max-wait-s 270
 ```
 
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, continue only when `BGJOB_RC=0`. Tell the operator the result from `$NOTES_DIR/bgjob/release-mac-tests.stdout.log`: `MAC_TESTS_SECONDS`, which includes the wait in the queue, and the `PASS` line.
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-mac-tests.result.env`. Continue only when `BGJOB_RC=0`. Tell the operator `MAC_TESTS` from `$NOTES_DIR/bgjob/release-mac-tests.stdout.log`, and after a run also `MAC_TESTS_SECONDS`, which includes the wait in the queue.
 
 Otherwise stop, and show the operator the failed tests, which
 `$NOTES_DIR/bgjob/release-mac-tests.stderr.log` names. Nothing is published
@@ -476,8 +480,10 @@ A fault of the code needs a repair on `main`:
 - The candidate isn't merged: abandon it, as Step 5 says. After the repair start
   `/release` again.
 - It is merged: its commit can't get the repair any more. Leave it untagged. If it has
-  a tag and a draft already, follow "Rollback before publication" in
-  `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. The
+  a tag and a draft already, delete them with the one command under "Rollback before
+  publication" in
+  `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`, and
+  follow nothing else there. The
   operator merges the repair and a revert of the release PR, which takes the version
   back. Remove the release worktree, branch and record as for an abandoned
   candidate, then start `/release` again.

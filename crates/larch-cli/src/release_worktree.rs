@@ -74,21 +74,21 @@ impl Worktrees<'_> {
 
     /// Have a worktree at `path` with the files of `commit`, a new one if none is there.
     pub fn keep_at(&self, path: &Path, commit: &str) -> Result<(), String> {
-        if fs::symlink_metadata(path).is_err() {
+        let found = fs::symlink_metadata(path);
+        if matches!(&found, Err(error) if error.kind() == io::ErrorKind::NotFound) {
             // Git may still know one that is gone.
             let _unknown = self.remove(path);
             return self.add(path, commit);
         }
         let moved = || {
-            if !path.join(".git").is_file() {
+            let found = found.map_err(|error| error.to_string())?;
+            if !found.is_dir() || !path.join(".git").is_file() {
                 return Err("it is no worktree".to_owned());
             }
             let target = GitRef::new(commit).map_err(|error| error.to_string())?;
+            let move_there = CheckoutRequest::DetachKeepingIgnored { target };
             self.runtime
-                .block_on(
-                    self.git(path)?
-                        .checkout(CheckoutRequest::Detach { target }, self.cancellation),
-                )
+                .block_on(self.git(path)?.checkout(move_there, self.cancellation))
                 .map_err(|error| error.to_string())?;
             require_pristine(path)
         };

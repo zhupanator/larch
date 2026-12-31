@@ -5,7 +5,7 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
-    issuing::{Numbering, occurrence},
+    issuing::{Numbering, occurrence, read_issued},
     lifting::loop_dir,
     operator_answers::{consume, drop_marks, hold_run_ledger, settling},
     posting,
@@ -15,7 +15,7 @@ use super::{
 use larch_core::implement_epic::{
     evidence::Evidence,
     forge::{ChangeState, Mergeability, RunForge},
-    operator_answers::{Answered, shown_as},
+    operator_answers::{Answered, Issued, shown_as},
     ops::Op,
     scheduler::waiting_line,
     table::{
@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     utc_now,
     waiting::{self, AddedTwo, Change, Request},
 };
-use std::{fs, io::ErrorKind};
+use std::{fs, io::ErrorKind, path::Path};
 
 /// The run file recording each question ref an add gave, written before
 /// its row, so a retry knows the ref is its own.
@@ -174,6 +174,68 @@ pub(super) fn ask_once_locked(
         (row.reference.as_str(), row.holds.as_slice())
     });
     add_row_locked(run, lock, WaitingKind::Question, reference, holds, why)
+}
+
+/// Ask the question of a skill step's stop once (#9740), and say which it is:
+/// `question <q>` while it is open, `resolved <q>` once it is settled. Its
+/// words begin with `begins`, which names the stop, so a hand-back recorded
+/// again finds it. Another stop gets the next number of the epic.
+///
+/// # Errors
+/// As [`add_row_locked`].
+pub(super) fn ask_stop(
+    run: &Run,
+    lock: &StateLock,
+    holds: &[String],
+    begins: &str,
+    question: &str,
+) -> Result<String, String> {
+    let of_stop = |row: &WaitingRow| {
+        row.kind == WaitingKind::Question && row.holds == holds && row.why.starts_with(begins)
+    };
+    let mut rows = run.waiting()?;
+    let listed = rows.iter().find(|row| of_stop(row)).cloned();
+    let issued = match (&listed, loop_dir(run)) {
+        (None, Some(dir)) => read_issued(&dir)?
+            .iter()
+            .rev()
+            .map(Issued::row)
+            .find(of_stop)
+            .map(|row| (dir, row)),
+        _ => None,
+    };
+    let row = match (listed, issued) {
+        (Some(row), _) => row,
+        (None, Some((dir, row))) => {
+            if resolved(run, &dir, &row)? {
+                return Ok(format!("resolved {}", row.reference));
+            }
+            // Issued, and cut short before it was listed.
+            rows.push(row.clone());
+            run.save_waiting(&rows)?;
+            row
+        }
+        (None, None) => {
+            let kind = WaitingKind::Question;
+            let added = add_row_locked(run, lock, kind, "", holds, question)?;
+            return Ok(format!("question {}", added.reference));
+        }
+    };
+    finish_ask(run, lock, &row)?;
+    Ok(format!("question {}", row.reference))
+}
+
+/// Whether the question `row` of the loop at `dir` was settled: its log has the
+/// answer, which a settle writes before the row leaves the list, or the
+/// operator's answer to it was used in another run.
+fn resolved(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
+    let step = row.holds.first().map_or("-", String::as_str);
+    if waiting::answered_since(&log_text(run, step)?, &row.since, &row.reference) {
+        return Ok(true);
+    }
+    let asked = occurrence(dir, Some(&run.dir), row)?;
+    let answers = Evidence::<Answered>::read(dir)?;
+    Ok(answers.last(&asked).is_some_and(|answer| !answer.open()))
 }
 
 /// Record what each unfinished person step whose note says nothing of its

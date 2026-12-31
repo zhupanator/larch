@@ -473,12 +473,17 @@ pub fn logged_since(log: &str, since: &str, line: &str) -> bool {
 /// settle under way, which no `ask` may follow.
 #[must_use]
 pub fn logged_asking(log: &str, since: &str, reference: &str, line: &str) -> bool {
+    logged_since(log, since, line) || answered_since(log, since, reference)
+}
+
+/// Whether `log` has the `answer` of a settle of the question `reference` at
+/// `since` or later.
+#[must_use]
+pub fn answered_since(log: &str, since: &str, reference: &str) -> bool {
     let answer = format!("answer: {reference} holds ");
-    logged_since(log, since, line)
-        || log
-            .lines()
-            .filter_map(|line| line.strip_prefix("- ")?.split_once(' '))
-            .any(|(time, text)| time >= since && text.starts_with(&answer))
+    log.lines()
+        .filter_map(|line| line.strip_prefix("- ")?.split_once(' '))
+        .any(|(time, text)| time >= since && text.starts_with(&answer))
 }
 
 /// Protocol 2's one-line summary of the list: `waitlist <rows> <refs>`,

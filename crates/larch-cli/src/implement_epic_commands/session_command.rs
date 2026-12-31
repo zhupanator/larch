@@ -508,6 +508,8 @@ impl Driver<'_> {
     }
 
     fn go_on(&self) -> Verb {
+        // The answer can have waited for a lock.
+        self.is_the_newest()?;
         price_now(self.run, self.settings, self.pace)?;
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
@@ -536,6 +538,8 @@ impl Driver<'_> {
                 return self.give(&act, &notes);
             }
             let mut view = self.look()?;
+            // The look can have waited for the forge.
+            self.is_the_newest()?;
             if view.taken {
                 // What was recorded changes what every step is due.
                 continue;
@@ -596,7 +600,9 @@ impl Driver<'_> {
             self.sleep()?;
             // Another one can have taken the epic over since.
             self.is_the_newest()?;
-            if self.look()?.mark() != mark {
+            let changed = self.look()?.mark() != mark;
+            self.is_the_newest()?;
+            if changed {
                 return Ok(true);
             }
             let now = self.pace.now();

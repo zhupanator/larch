@@ -15,13 +15,14 @@ mod broken_epic_tests {
         Run,
         binding::{Pace, set_test_pace},
         handles::expand,
+        ledger::LEDGER,
         progress,
     };
     use larch_core::implement_epic::{
         forge::{Closer, ForgeKind},
         phases::Phase,
     };
-    use larch_test_support::git;
+    use larch_test_support::{CallHook, git};
     use std::{cell::Cell, ffi::OsString, fs, mem::replace, path::Path, rc::Rc};
 
     /// What the review of the epic, its repair and the check of it take, once each.
@@ -393,6 +394,45 @@ mod broken_epic_tests {
             "{refused}"
         );
         assert_eq!(forge.state().calls, before);
+        assert_eq!(whole.host.live_jobs(), []);
+        whole.in_session(second);
+        whole.goes_to_its_end();
+        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 7)]);
+    }
+
+    /// The first session is taken over while it reads the PR that its landing merged: it
+    /// starts nothing more, and tells the epic nothing.
+    #[test]
+    fn a_session_that_is_taken_over_while_it_looks_starts_nothing() {
+        let app = names(ForgeKind::GitHub).app;
+        let steps = [("s1", app, ""), ("s2", app, "")];
+        let plot = Plot::default();
+        let mut whole = Whole::answered("broken_epic", ForgeKind::GitHub, &steps, plot);
+        whole.stops_at("s1:land-1");
+        let mut jobs = whole.host.live_jobs().into_iter();
+        let (job, words) = jobs.find(|(name, _)| name == "s1:land-1").expect("one");
+        let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+        let done = whole.does(&job, &words);
+        whole.host.ended(&job, &done);
+        let ledger = whole.host.looped.dir().join(LEDGER);
+        let alone = fs::read_to_string(&ledger).expect("the ledger");
+        let first = (whole.host.run.clone(), whole.handle.clone());
+        whole.takes_over();
+        let taken = fs::read_to_string(&ledger).expect("the ledger");
+        let second = whole.in_session(first);
+        // The loop's own record of it comes only while the first session reads.
+        fs::write(&ledger, alone).expect("the ledger");
+        let forge = whole.host.looped.world.forge.clone();
+        let epic = whole.host.looped.epic;
+        let before = format!("{:?}", forge.state().issues[epic]);
+        let comes = move || fs::write(&ledger, &taken).expect("the ledger");
+        let hook = CallHook(Box::new(comes));
+        forge.state().before.insert("read_change".to_owned(), hook);
+        let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
+        let refused = refused.map(drop).expect_err("the first session goes on");
+        assert_eq!(refused, "session 1 has ended: nothing was started");
+        assert!(forge.state().before.is_empty(), "it read nothing");
+        assert_eq!(format!("{:?}", forge.state().issues[epic]), before);
         assert_eq!(whole.host.live_jobs(), []);
         whole.in_session(second);
         whole.goes_to_its_end();

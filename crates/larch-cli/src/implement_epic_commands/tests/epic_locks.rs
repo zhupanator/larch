@@ -11,16 +11,17 @@ mod epic_locks_tests {
     use crate::implement_epic_commands::{
         Run,
         bindings::set_test_var,
-        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, write_failed},
-        ledger::v2_loop_dir,
+        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, queue_behind, write_failed},
+        ledger::{issue_start, v2_loop_dir},
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
-            set_test_locks,
+            lock_dir, set_test_locks,
             stand_ins::{StandIn, gone_pid},
             take_loop,
         },
         looping::{LoopPlace, Stops, end_loop, start_loop},
     };
+    use crate::launcher_support::{unread_stays, unreadable_stays};
     use larch_core::implement_epic::{
         blocks,
         forge::{Comment, ForgeKind},
@@ -760,6 +761,185 @@ mod epic_locks_tests {
         );
     }
 
+    /// #9945: only a lock that isn't there is free. One that can't be read or
+    /// names no process refuses the start, is named, and stays as it is.
+    #[test]
+    fn a_loop_lock_that_tells_no_holder_admits_no_loop() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let loops = Loops::new(kind);
+            let a = StandIn::new();
+            let lock = loops.locks().looping;
+            fs::create_dir_all(lock.parent().expect("dir")).expect("dir");
+            for bytes in [
+                &b"7\tnow\t/d\xff\tm\n"[..],
+                b"no process\n",
+                b"0\t-\t/d\tm\n",
+                b"7\t\t/d\tm\n",
+                b"",
+            ] {
+                fs::write(&lock, bytes).expect("lock");
+                let refused = loops.start("one", a.pid()).expect_err("refused");
+                assert!(refused.contains(&lock.display().to_string()), "{refused}");
+                assert_eq!(fs::read(&lock).expect("lock"), bytes);
+            }
+            fs::write(&lock, "7\tnow\t/d\tm\n").expect("lock");
+            unreadable_stays(&lock, || loops.start("one", a.pid())).expect_err("refused");
+            // A lock whose holder is gone is taken over as before.
+            fs::write(&lock, format!("{}\t-\t/gone\tmark\n", gone_pid())).expect("lock");
+            loops.start("one", a.pid()).expect("taken over");
+        }
+    }
+
+    /// #9945: a loop that an older larch started holds its lock where that one
+    /// kept them, and is seen there until its process is gone.
+    #[test]
+    fn an_older_larchs_loop_admits_no_second_one() {
+        let kind = ForgeKind::GitHub;
+        let loops = Loops::new(kind);
+        let a = StandIn::new();
+        let older = StandIn::new();
+        let temporary = loops.scratch("temporary");
+        set_test_var("TMPDIR", &temporary.display().to_string());
+        let dir = temporary.join(format!("implement-epic-locks.{}", nix::unistd::geteuid()));
+        let lock = EpicLocks::new(&dir, kind, "forge.test", names(kind).epic).looping;
+        fs::create_dir_all(&dir).expect("dir");
+        let line = format!("{}\t-\t/older\tmark\n", older.pid());
+        for text in [line.as_str(), "no process\n"] {
+            fs::write(&lock, text).expect("lock");
+            let refused = loops.start("one", a.pid()).expect_err("refused");
+            assert!(refused.contains(&lock.display().to_string()), "{refused}");
+            assert_eq!(loops.lock(), None);
+        }
+        fs::write(&lock, &line).expect("lock");
+        drop(older);
+        loops.start("one", a.pid()).expect("its process is gone");
+        assert_eq!(fs::read_to_string(&lock).expect("left"), line);
+    }
+
+    /// #9945: a change of the plan that another checkpoint queued while this
+    /// one wrote the epic is posted and not dropped.
+    #[test]
+    fn a_change_queued_meanwhile_is_posted() {
+        let kind = ForgeKind::GitHub;
+        let world = World::new(kind, names(kind).epic);
+        world
+            .forge
+            .add_issue(names(kind).epic, "[EPIC] Ship it", "Plan.\n");
+        let note = world.run.dir.join("plan-note.md");
+        let queued = note.clone();
+        world.forge.state().before.insert(
+            "write_epic_body".to_owned(),
+            CallHook(Box::new(move || {
+                fs::write(queued, "- theirs\n").expect("queued");
+            })),
+        );
+        checkpoint_on(&world, &world.run, &super::super::Pace::fake(0)).expect("checkpoint");
+        let comments = &world.forge.state().issues[names(kind).epic].comments;
+        assert!(
+            comments
+                .iter()
+                .any(|comment| comment.body.contains("- theirs"))
+        );
+        assert!(!note.exists());
+    }
+
+    /// #9945: a named pipe in the queue's place is refused and not waited on.
+    #[test]
+    fn a_named_pipe_in_place_of_the_queue_is_refused_at_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let pipe = dir.path().join("plan-note.md");
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        let (told, tells) = std::sync::mpsc::channel();
+        std::thread::spawn(move || told.send(queue_behind(&pipe, "- a change\n")));
+        let ended = tells.recv_timeout(std::time::Duration::from_secs(10));
+        ended.expect("no wait").expect_err("refused");
+    }
+
+    /// #9945: a queue that can't be read once the epic is written keeps the
+    /// changes too, which no later checkpoint sees.
+    #[test]
+    fn a_change_is_queued_behind_what_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kind = ForgeKind::GitHub;
+        let world = World::new(kind, names(kind).epic);
+        world
+            .forge
+            .add_issue(names(kind).epic, "[EPIC] Ship it", "Plan.\n");
+        let step = Step::new(
+            "s1",
+            StepKind::Issue,
+            Some(&format!("{}#2", names(kind).app)),
+        );
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        let note = world.run.dir.join("plan-note.md");
+        fs::write(&note, "- theirs\n").expect("queued");
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let unread = note.clone();
+        world.forge.state().before.insert(
+            "write_epic_body".to_owned(),
+            CallHook(Box::new(move || set_mode(&unread, 0o200))),
+        );
+        checkpoint_on(&world, &world.run, &super::super::Pace::fake(0)).expect("checkpoint");
+        set_mode(&note, 0o600);
+        let queued = fs::read_to_string(&note).expect("queued");
+        assert!(queued.starts_with("- theirs\n- "), "{queued}");
+        assert_eq!(queued.lines().count(), 2, "{queued}");
+    }
+
+    /// #9945: two sessions of a user with different `TMPDIR`s share the
+    /// default lock directory, which is private. `LAND_LOCKS` still names
+    /// another.
+    #[test]
+    fn the_default_lock_directory_does_not_depend_on_the_temporary_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let world = World::new(ForgeKind::GitHub, names(ForgeKind::GitHub).epic);
+        set_test_locks(None);
+        let place = || lock_dir(&Run::settings().expect("settings")).expect("locks");
+        set_test_var("TMPDIR", "/one");
+        let first = place();
+        set_test_var("TMPDIR", "/two");
+        assert_eq!(place(), first);
+        let state = world.scratch().join("home/.local/state/larch");
+        assert_eq!(first, state.join("implement-epic/locks"));
+        let mode = fs::metadata(&first).expect("made").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        set_test_var("LARCH_IMPLEMENT_EPIC_LAND_LOCKS", "/named");
+        assert_eq!(place(), Path::new("/named"));
+    }
+
+    /// #9945: a last start that can't be read or is no second is no missing
+    /// one: a session issued beside it could be older than the last.
+    #[test]
+    fn a_start_is_issued_only_after_the_last_one_is_known() {
+        let kind = ForgeKind::GitHub;
+        let world = World::new(kind, names(kind).epic);
+        let locks = locks(&world, kind);
+        let start = |now| issue_start(&super::super::Pace::fake(0), &locks, "e", "k", now);
+        assert_eq!(start(100), Ok(100));
+        assert_eq!(start(100), Ok(101));
+        let state = world
+            .scratch()
+            .join("home/.local/state/larch/implement-epic");
+        let path = fs::read_dir(&state)
+            .expect("state")
+            .map(|entry| entry.expect("entry").path().join("last-start"))
+            .find(|path| path.exists())
+            .expect("last start");
+        for refused in unread_stays(&path, || start(50)) {
+            let refused = refused.expect_err("refused");
+            assert!(refused.contains("last-start"), "{refused}");
+        }
+        assert_eq!(start(50), Ok(102));
+        fs::write(&path, "soon\n").expect("malformed");
+        assert!(start(50).expect_err("refused").contains("last-start"));
+        assert_eq!(fs::read_to_string(&path).expect("kept"), "soon\n");
+    }
+
     /// Acceptance 7: put back as found after a failure, and when stopped.
     fn put_back(kind: ForgeKind) {
         let loops = Loops::new(kind);
@@ -948,6 +1128,7 @@ mod epic_locks_tests {
             dir: "/d".to_owned(),
         };
         assert_eq!(loop_holder(None, 5, &Fixed), LoopHolder::Free);
+        assert_eq!(loop_holder(Some("now"), 5, &Fixed), LoopHolder::Unknown);
         assert_eq!(loop_holder(Some("7\tnow\t/d\tm\n"), 5, &Fixed), live);
         assert_eq!(loop_holder(Some("7\t-\t/d\tm\n"), 5, &Fixed), live);
         assert_eq!(

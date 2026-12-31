@@ -190,7 +190,9 @@ mod timeline_tests {
     /// lock; the holder lets go once the step's log shows `released_by`.
     fn land_behind_a_holder(world: &World, project: &str, released_by: &str) -> String {
         let settings = Run::settings().expect("settings");
-        let lock = lock_dir(&settings, &world.run.dir).join(lock_name("forge.test", project));
+        let lock = lock_dir(&settings)
+            .expect("locks")
+            .join(lock_name("forge.test", project));
         fs::create_dir_all(lock.parent().expect("lock dir")).expect("lock dir");
         fs::write(
             &lock,

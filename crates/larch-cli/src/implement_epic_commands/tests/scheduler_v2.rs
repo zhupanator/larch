@@ -124,7 +124,7 @@ mod scheduler_v2_tests {
 
     /// Put `step` on the running list, as an agent's brief does.
     fn running(world: &World, step: &str) {
-        let mut lists = world.run.lists();
+        let mut lists = world.run.lists().expect("lists");
         add(&mut lists.running, step);
         world.run.save_lists(&lists).expect("running");
     }

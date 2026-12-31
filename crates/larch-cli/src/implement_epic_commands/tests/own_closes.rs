@@ -119,10 +119,8 @@ mod own_closes_tests {
             .save_table(&StateTable::new(steps))
             .expect("table");
         world.run.write("running", "s3\ns7\ns8\n").expect("running");
-        let locks = lock_dir(
-            &crate::implement_epic_commands::Run::settings().expect("settings"),
-            &world.run.dir,
-        );
+        let locks = lock_dir(&crate::implement_epic_commands::Run::settings().expect("settings"))
+            .expect("locks");
         std::fs::create_dir_all(&locks).expect("locks");
         std::fs::write(
             locks.join(lock_name("forge.test", n.app)),

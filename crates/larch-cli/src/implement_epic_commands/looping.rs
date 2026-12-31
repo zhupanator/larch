@@ -7,8 +7,8 @@ use super::binding::{Pace, epic_host, is_gitlab};
 use super::installation::{self, Admitted};
 use super::ledger::{self, Located, SessionStart};
 use super::locks::{
-    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
-    take_loop,
+    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, older_locks,
+    release_loop, take_loop,
 };
 use super::{
     LoopAnswerArgs, LoopEndArgs, LoopStartArgs, Outcome, Run, Verb,
@@ -278,7 +278,6 @@ fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<S
 /// The epic's locks, as the settings read through `lookup` place them.
 pub(super) fn epic_locks(
     epic: &str,
-    owned: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<EpicLocks, String> {
     let settings = Settings::from_lookup(lookup)?;
@@ -287,12 +286,11 @@ pub(super) fn epic_locks(
     } else {
         ForgeKind::GitHub
     };
-    Ok(EpicLocks::new(
-        &lock_dir(&settings, owned),
-        kind,
-        &epic_host(epic)?,
-        epic,
-    ))
+    let host = epic_host(epic)?;
+    let mut locks = EpicLocks::new(&lock_dir(&settings)?, kind, &host, epic);
+    locks.older_looping =
+        older_locks(&settings).map(|dir| EpicLocks::new(&dir, kind, &host, epic).looping);
+    Ok(locks)
 }
 
 /// The loop's process: `LOOP_PID`, else the nearest ancestor that is no
@@ -472,7 +470,7 @@ fn start_two(
     let admitted = admit_panel(two, &settings, panel)?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
-    let locks = epic_locks(site.epic, site.scratch, lookup)?;
+    let locks = epic_locks(site.epic, lookup)?;
     stops.watch()?;
     let taken = take_loop(
         pace,
@@ -713,7 +711,7 @@ fn end_loop_as(
 ) -> Result<Ended, String> {
     check_loop_pin(dir)?;
     let epic = read(dir, "epic").trim().to_owned();
-    let locks = epic_locks(&epic, dir, lookup)?;
+    let locks = epic_locks(&epic, lookup)?;
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let (lines, terminal) = if dir.join(ledger::LEDGER).exists() {

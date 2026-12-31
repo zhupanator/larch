@@ -280,7 +280,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             use larch_core::implement_epic::landing::lock_name;
             let locks = self.world.scratch().join("locks");
             set_test_locks(Some(locks.clone()));
-            let lock = lock_dir(&Run::settings().expect("settings"), &self.world.run.dir)
+            let lock = lock_dir(&Run::settings().expect("settings"))
+                .expect("locks")
                 .join(lock_name("forge.test", self.lib()));
             set_test_locks(None);
             fs::create_dir_all(lock.parent().expect("dir")).expect("lock dir");

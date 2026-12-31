@@ -81,21 +81,21 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         world
     }
 
-    fn locks(world: &World) -> PathBuf {
-        lock_dir(&Run::settings().expect("settings"), &world.run.dir)
+    fn locks() -> PathBuf {
+        lock_dir(&Run::settings().expect("settings")).expect("locks")
     }
 
-    fn lock(world: &World, project: &str) -> PathBuf {
-        locks(world).join(lock_name("forge.test", project))
+    fn lock(project: &str) -> PathBuf {
+        locks().join(lock_name("forge.test", project))
     }
 
-    fn tickets(world: &World, project: &str) -> PathBuf {
-        locks(world).join(tickets_name("forge.test", project))
+    fn tickets(project: &str) -> PathBuf {
+        locks().join(tickets_name("forge.test", project))
     }
 
     /// Hold `project`'s lock as step `s9` of this test's own live process.
     fn hold(world: &World, project: &str) -> PathBuf {
-        let path = lock(world, project);
+        let path = lock(project);
         fs::create_dir_all(path.parent().expect("dir")).expect("lock dir");
         fs::write(
             &path,
@@ -120,7 +120,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
     fn spawn(world: &World, step: &str, who: As) -> JoinHandle<Result<Vec<String>, String>> {
         let forge: Arc<FakeRunForge> = world.forge.clone();
         let run = world.run.clone();
-        let locks = locks(world);
+        let locks = locks();
         let home = world.scratch().join("home").display().to_string();
         let step = step.to_owned();
         std::thread::spawn(move || {
@@ -288,11 +288,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             }
             notes_parse(&world, "s1");
             notes_parse(&world, "s2");
-            assert_eq!(
-                count_tickets(&tickets(&world, n.lib)),
-                0,
-                "no ticket is left"
-            );
+            assert_eq!(count_tickets(&tickets(n.lib)), 0, "no ticket is left");
         }
     }
 
@@ -323,9 +319,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                     )
                 })
                 .collect();
-            until("three tickets", || {
-                count_tickets(&tickets(&world, n.lib)) == 3
-            });
+            until("three tickets", || count_tickets(&tickets(n.lib)) == 3);
             let behind = format!(", behind the ticket of s1 of {}", world.run.epic());
             until("s2's wait behind s1", || {
                 log(&world, "s2").contains(&behind)
@@ -363,9 +357,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 )
             })
             .collect();
-            until("three tickets", || {
-                count_tickets(&tickets(&world, n.lib)) == 3
-            });
+            until("three tickets", || count_tickets(&tickets(n.lib)) == 3);
             fs::remove_file(&held).expect("let go");
             for thread in threads {
                 assert!(last(&thread.join().expect("thread").expect("land")).starts_with("merged"));
@@ -384,7 +376,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let world = world(kind, &[("s1", n.lib)]);
             let epic = world.run.epic();
             let held = hold(&world, n.lib);
-            let queue = tickets(&world, n.lib);
+            let queue = tickets(n.lib);
             fs::create_dir_all(&queue).expect("queue");
             let dead = gone_pid();
             let dead_ticket = queue.join(format!("{}.{dead}", START - 10));
@@ -466,7 +458,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib), ("s2", n.lib)]);
             let held = hold(&world, n.lib);
-            let queue = tickets(&world, n.lib);
+            let queue = tickets(n.lib);
             let (one, two) = (StandIn::new(), StandIn::new());
             let first = spawn(
                 &world,
@@ -522,7 +514,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
             let epic = world.run.epic();
-            let path = lock(&world, n.lib);
+            let path = lock(n.lib);
             fs::create_dir_all(path.parent().expect("dir")).expect("lock dir");
             let dead = gone_pid();
             fs::write(&path, format!("{dead} s8 of {epic}\n")).expect("dead lock");
@@ -632,8 +624,8 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let epic = world.run.epic();
             let process = StandIn::new();
             let pid = process.pid();
-            let path = lock(&world, n.lib);
-            let queue = tickets(&world, n.lib);
+            let path = lock(n.lib);
+            let queue = tickets(n.lib);
             fs::create_dir_all(&queue).expect("queue");
             let ticket = queue.join(format!("1.{pid}"));
             let holds = format!("{pid} s8 of {epic}\n");
@@ -777,7 +769,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 if freed {
                     fs::remove_file(&held).expect("let go");
                 }
-                let queue = tickets(&world, n.lib);
+                let queue = tickets(n.lib);
                 if ticket_gone {
                     fs::remove_file(queue.join(format!("{START}.{}", process.pid())))
                         .expect("remove");
@@ -839,7 +831,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             );
             assert_eq!(clock.now() - START, 7_200);
             assert!(fs::read_to_string(&path).map_or(true, |text| text == dead));
-            assert_eq!(count_tickets(&tickets(&world, n.lib)), 0);
+            assert_eq!(count_tickets(&tickets(n.lib)), 0);
             notes_parse(&world, "s1");
         }
     }
@@ -858,7 +850,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 format!("blocked landing queue timeout {}", n.lib)
             );
             assert_eq!(world.pace.now() - start, 7_200);
-            assert_eq!(count_tickets(&tickets(&world, n.lib)), 0);
+            assert_eq!(count_tickets(&tickets(n.lib)), 0);
             assert_eq!(fs::read_to_string(&held).expect("lock"), holder);
             let text = log(&world, "s1");
             assert!(text.contains(", after 7200s: queue timeout"), "{text}");

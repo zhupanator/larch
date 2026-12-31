@@ -301,7 +301,7 @@ fn answered(
         settle_reads(run)?;
         let mut rows = run.waiting()?;
         let mut table = run.table()?;
-        let mut lists = run.lists();
+        let mut lists = run.lists()?;
         if !rows.contains(row) {
             return Err(changed());
         }

@@ -90,7 +90,7 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
     let host = epic_host(&epic)?;
     let loop_dir = v2_loop_dir(&scratch, &host, &epic);
     check_begun(&loop_dir)?;
-    let locks = epic_locks(&epic, &scratch, &|name: &str| std::env::var(name).ok())?;
+    let locks = epic_locks(&epic, &|name: &str| std::env::var(name).ok())?;
     let request = Request {
         epic: &epic,
         scratch: &scratch,

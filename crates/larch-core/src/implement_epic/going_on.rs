@@ -1,0 +1,613 @@
+//! Whether an epic's final review goes on: another round, another cycle, or
+//! enough (contract 19 of #10465, #9567).
+//!
+//! All of it follows from the records of the review and the epic's table. Nothing
+//! counts beside them and nobody gives a score, so every session that reads them
+//! goes on at the same place. What may be done at the same time is due at the
+//! same time: the repairs of a round start while the next one searches.
+
+use super::{
+    grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
+    phases::{LIMIT, Phase, Position},
+    repair_children::{Left, left, repaired_by},
+    table::{StateTable, Step},
+};
+use crate::review_engine::{
+    record::Record,
+    subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
+/// The score from which another round follows.
+const ENOUGH: u32 = 8;
+/// So many completed repairs start another cycle.
+const REPAIRS: usize = 3;
+/// The name of the one check that a cycle's repairs get.
+pub const CHECK: &str = "repairs";
+
+/// `12C + 4B` of the `new` defects of a round.
+#[must_use]
+pub const fn score(new: New) -> u32 {
+    12 * new.critical + 4 * new.blocking
+}
+
+/// What the check of a cycle's repairs found, on the merged result.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verified {
+    /// Of the unit [`Unit::Repairs`].
+    pub place: Place,
+    /// Each target branch: from the cycle's snapshot to what was checked.
+    pub revisions: Vec<Revision>,
+    /// Every repair of the cycle.
+    pub repairs: Vec<Repaired>,
+    /// One for each finding of a repair. One that doesn't hold is a finding of this
+    /// check again, unchanged, and so stays open against its own condition.
+    pub conditions: Vec<Condition>,
+    /// The new defects that were confirmed.
+    pub new: New,
+}
+
+/// One repair child, as it was checked.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repaired {
+    pub step: String,
+    /// The PRs that it landed. One that was dropped has none.
+    pub prs: Vec<String>,
+    /// The shared contracts, stored formats, trust boundaries and recovery that it
+    /// changed, or why nobody can tell. Empty when both checkers say it changed none.
+    pub boundaries: Vec<String>,
+}
+
+/// Whether a finding's own condition holds.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Condition {
+    pub finding: Reference,
+    pub step: String,
+    pub done: bool,
+    /// What shows it, or what is missing.
+    pub why: String,
+}
+
+impl Record for Verified {
+    const KIND: &'static str = "review-epic-verified";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !matches!(self.place.unit, Unit::Repairs { .. }) {
+            return Err(format!("{} checks no repairs of a cycle", self.place));
+        }
+        self.place.check()?;
+        if self.revisions.is_empty() {
+            return Err("the check is bound to no revision".to_owned());
+        }
+        distinct("a repair", self.repairs.iter().map(|it| &it.step))?;
+        distinct(
+            "a condition",
+            self.conditions.iter().map(|it| (&it.finding, &it.step)),
+        )?;
+        for one in &self.conditions {
+            filled(&one.finding.to_string(), "reason", &one.why)?;
+            let own = self.repairs.iter().find(|it| it.step == one.step);
+            if own.is_none_or(|it| one.done && it.prs.is_empty()) {
+                return Err(format!(
+                    "{}: {} repaired nothing that was checked",
+                    one.finding, one.step
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A PR that landed after the last snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Late {
+    pub pr: String,
+    pub step: String,
+}
+
+/// The focused check of work that landed after the last snapshot.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateChecked {
+    /// Of the unit [`Unit::Closing`].
+    pub place: Place,
+    pub revisions: Vec<Revision>,
+    /// The PRs whose change was read.
+    pub prs: Vec<String>,
+    /// The serious defects that were confirmed.
+    pub harms: Vec<Harm>,
+}
+
+impl Record for LateChecked {
+    const KIND: &'static str = "review-epic-late";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !matches!(self.place.unit, Unit::Closing { .. }) {
+            return Err(format!("{} checks no late work", self.place));
+        }
+        self.place.check()?;
+        if self.revisions.is_empty() || self.prs.is_empty() {
+            return Err("the check names no revision or no PR".to_owned());
+        }
+        distinct("a PR", &self.prs)?;
+        distinct("a harm", self.harms.iter().map(|it| &it.defect))
+    }
+}
+
+/// A serious defect whose condition doesn't hold.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harm {
+    /// Under its first name.
+    pub defect: ItemId,
+    pub severity: Severity,
+    /// What each project that it is still open in was told last.
+    pub findings: Vec<Reference>,
+    pub why: String,
+}
+
+/// All that the decision is taken from.
+pub struct Review<'a> {
+    /// The last cycle whose snapshot is frozen, 0 before the first.
+    pub cycle: u8,
+    /// Each finished round of every cycle, in order. A round that isn't complete
+    /// has no figures and isn't here.
+    pub rounds: &'a [(Place, New)],
+    /// The findings of all rounds and checks.
+    pub findings: &'a [Findings],
+    /// In the order of their cycles.
+    pub verified: &'a [Verified],
+    pub table: &'a StateTable,
+    /// The findings of children that the operator moved out of the epic.
+    pub moved: &'a BTreeSet<Reference>,
+    /// What landed after the last snapshot, but for the remedies of the resolution,
+    /// which has checks of its own.
+    pub late: &'a [Late],
+    pub late_checked: &'a [LateChecked],
+}
+
+/// Something that is due now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Action {
+    /// Freeze the state that this cycle reads.
+    Freeze { cycle: u8 },
+    /// Search this round, or go on with it.
+    Search { cycle: u8, round: u8 },
+    /// Turn what is left of this round or check into repair children.
+    Repair(Place),
+    /// These repairs have to land first.
+    Wait(Vec<String>),
+    /// Check the cycle's repairs on the merged result.
+    Verify { cycle: u8 },
+    /// Check the change of these PRs and the interfaces that it touches.
+    CheckLate(Vec<String>),
+    /// The review's loop is over, and this is still serious.
+    Resolve(Vec<Harm>),
+}
+
+/// Where the review stands.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Course {
+    pub position: Position,
+    /// All of it may begin now.
+    pub due: Vec<Action>,
+    /// Each decision with its figures, from the first on, at its round or at the
+    /// check of its cycle's repairs. Only the newest cycle's names all its reasons,
+    /// so a log takes the line of a place once.
+    pub decided: Vec<(Place, String)>,
+}
+
+/// The place of the check of the repairs of `cycle`.
+#[must_use]
+pub fn check_place(epic: &str, cycle: u8) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Repairs {
+            cycle,
+            check: CHECK.to_owned(),
+        },
+        round: 1,
+    }
+}
+
+const fn cycle_of(place: &Place) -> u8 {
+    match place.unit {
+        Unit::Epic { cycle } | Unit::Repairs { cycle, .. } => cycle,
+        _ => 0,
+    }
+}
+
+impl Review<'_> {
+    /// Where the review stands and all that is due.
+    ///
+    /// # Errors
+    /// Records that don't follow from each other, such as a round that nothing
+    /// asked for, or a fourth one.
+    pub fn course(&self) -> Result<Course, String> {
+        self.check()?;
+        let mut decided = Vec::new();
+        for cycle in 1..=self.cycle {
+            let own = |it: &&(Place, New)| cycle_of(&it.0) == cycle;
+            for (place, new) in self.rounds.iter().filter(own) {
+                decided.push((place.clone(), said(place.round, *new)));
+            }
+            let over = cycle < self.cycle || self.is_over(cycle);
+            if over && let Some(line) = self.said(cycle) {
+                decided.push((check_place(&self.rounds[0].0.subject, cycle), line));
+            }
+        }
+        let (position, due) = self.now();
+        Ok(Course {
+            position,
+            due,
+            decided,
+        })
+    }
+
+    fn of(&self, cycle: u8) -> impl Iterator<Item = New> + use<'_> {
+        let own = move |it: &&(Place, New)| cycle_of(&it.0) == cycle;
+        self.rounds.iter().filter(own).map(|(_, new)| *new)
+    }
+
+    /// The round that the cycle searches, `None` when it is enough.
+    fn searches(&self, cycle: u8) -> Option<u8> {
+        let done = u8::try_from(self.of(cycle).count()).unwrap_or(LIMIT);
+        let Some(last) = self.of(cycle).last() else {
+            return Some(1);
+        };
+        (done < LIMIT && score(last) >= ENOUGH).then_some(done + 1)
+    }
+
+    fn verified(&self, cycle: u8) -> Option<&Verified> {
+        self.verified.iter().find(|it| cycle_of(&it.place) == cycle)
+    }
+
+    /// The repairs of `cycle`: those that its check read, or before it all that no
+    /// earlier check read.
+    fn repairs(&self, cycle: u8) -> Vec<&Step> {
+        let read = |of: &Verified, step: &Step| of.repairs.iter().any(|it| it.step == step.name);
+        let own = |step: &&Step| {
+            if repaired_by(step).is_empty() {
+                return false;
+            }
+            if let Some(of) = self.verified(cycle) {
+                return read(of, step);
+            }
+            let due = |it: &Reference| it.cycle + u8::from(it.round == 0) <= cycle;
+            !self.verified.iter().any(|of| read(of, step)) && repaired_by(step).iter().all(due)
+        };
+        self.table.steps.iter().filter(own).collect()
+    }
+
+    /// The rounds and checks with findings that still have to become children in
+    /// `cycle`.
+    fn unfiled(&self, cycle: u8) -> Vec<Place> {
+        let mut all: Vec<Place> = Vec::new();
+        for record in self.findings {
+            let due = repaired_in(&record.place) <= cycle;
+            if due && !all.contains(&record.place) {
+                all.push(record.place.clone());
+            }
+        }
+        all.retain(|place| {
+            let left = left(self.findings, place, self.table, self.moved);
+            (left.iter()).any(|it| matches!(it, Left::Group(..) | Left::Again(..)))
+        });
+        all
+    }
+
+    /// Whether the cycle's search, its repairs and their check are done.
+    fn is_over(&self, cycle: u8) -> bool {
+        self.searches(cycle).is_none()
+            && (self.verified(cycle).is_some()
+                || self.repairs(cycle).is_empty() && self.unfiled(cycle).is_empty())
+    }
+
+    fn now(&self) -> (Position, Vec<Action>) {
+        let cycle = self.cycle;
+        let round = u8::try_from(self.of(cycle).count()).unwrap_or(LIMIT);
+        let at = |phase, round| Position {
+            phase,
+            cycle,
+            round,
+        };
+        if cycle == 0 {
+            return (Position::START, vec![Action::Freeze { cycle: 1 }]);
+        }
+        let mut due: Vec<Action> = Vec::new();
+        if !self.is_over(cycle) {
+            due.extend(self.unfiled(cycle).into_iter().map(Action::Repair));
+        }
+        if let Some(round) = self.searches(cycle) {
+            due.push(Action::Search { cycle, round });
+            return (at(Phase::GrandReview, round), due);
+        }
+        let repairs = at(Phase::Repairs, round);
+        if !self.is_over(cycle) {
+            let open = self.repairs(cycle).into_iter();
+            let open = open.filter(|it| !it.state.is_finished());
+            let open: Vec<String> = open.map(|it| it.name.clone()).collect();
+            if !open.is_empty() {
+                due.push(Action::Wait(open));
+            } else if due.is_empty() {
+                due.push(Action::Verify { cycle });
+                let late = self.unread(true);
+                if cycle == LIMIT && !late.is_empty() {
+                    due.push(Action::CheckLate(late));
+                }
+            }
+            return (repairs, due);
+        }
+        if cycle < LIMIT && !self.reasons(cycle).is_empty() {
+            due.push(Action::Freeze { cycle: cycle + 1 });
+            return (repairs, due);
+        }
+        let resolution = at(Phase::Resolution, round);
+        let late = self.unread(false);
+        if !late.is_empty() {
+            due.push(Action::CheckLate(late));
+            return (resolution, due);
+        }
+        let mut harms = self.harms();
+        for late in self.late_checked.iter().flat_map(|it| &it.harms) {
+            if harms.iter().all(|it| it.defect != late.defect) {
+                harms.push(late.clone());
+            }
+        }
+        due.push(Action::Resolve(harms));
+        (resolution, due)
+    }
+
+    /// The late work that neither the check of a cycle's repairs nor a focused one
+    /// read. With `coming`, the repairs that the next check reads don't count.
+    fn unread(&self, coming: bool) -> Vec<String> {
+        let own: Vec<&str> = if coming {
+            let own = self.repairs(self.cycle).into_iter();
+            own.map(|it| it.name.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+        let read = self.late_checked.iter().flat_map(|it| &it.prs);
+        let mut all: Vec<&String> = read.collect();
+        let repairs = self.verified.iter().flat_map(|it| &it.repairs);
+        all.extend(repairs.flat_map(|it| &it.prs));
+        let is_new = |it: &&Late| !all.contains(&&it.pr) && !own.contains(&it.step.as_str());
+        let new = self.late.iter().filter(is_new);
+        new.map(|it| it.pr.clone()).collect()
+    }
+
+    /// What asks for a cycle after `cycle`, which is over.
+    fn reasons(&self, cycle: u8) -> Vec<String> {
+        let mut all = Vec::new();
+        let landed = self.landed(cycle);
+        if self.critical(&landed) > 0 {
+            all.push("a critical defect was repaired".to_owned());
+        }
+        if landed.len() >= REPAIRS {
+            all.push(format!("{} repairs were completed", landed.len()));
+        }
+        let verified = self.verified(cycle);
+        for one in verified.iter().flat_map(|it| &it.repairs) {
+            if !one.boundaries.is_empty() {
+                all.push(format!("{} changed a shared boundary", one.step));
+            }
+        }
+        if verified.is_some_and(|it| it.new != New::default()) {
+            all.push("the check of the repairs found a new defect".to_owned());
+        }
+        if cycle < self.cycle {
+            return all;
+        }
+        let open = self.harms().len();
+        if open > 0 {
+            all.push(format!("serious and still open: {open}"));
+        }
+        let late = self.unread(false);
+        if !late.is_empty() {
+            all.push(format!("new work: {}", late.join(", ")));
+        }
+        all
+    }
+
+    /// The repairs of `cycle` that landed, however many findings each has.
+    fn landed(&self, cycle: u8) -> Vec<&Repaired> {
+        let all = self.verified(cycle).into_iter().flat_map(|it| &it.repairs);
+        all.filter(|it| !it.prs.is_empty()).collect()
+    }
+
+    fn critical(&self, repairs: &[&Repaired]) -> usize {
+        let is_critical = |reference: &Reference| {
+            let found = named(self.findings, reference);
+            found.is_some_and(|it| it.severity == Severity::Critical)
+        };
+        let steps = self.table.steps.iter();
+        let own = steps.filter(|step| repairs.iter().any(|it| it.step == step.name));
+        own.filter(|it| repaired_by(it).iter().any(is_critical))
+            .count()
+    }
+
+    /// The figures of `cycle`, which is over, and what follows from them.
+    fn said(&self, cycle: u8) -> Option<String> {
+        self.of(cycle).next()?;
+        let landed = self.landed(cycle);
+        let mut line = format!(
+            "cycle {cycle}: repairs {}, critical {}",
+            landed.len(),
+            self.critical(&landed)
+        );
+        if let Some(verified) = self.verified(cycle) {
+            let changed = verified.repairs.iter();
+            let changed = changed.filter(|it| !it.boundaries.is_empty()).count();
+            let failed = verified.conditions.iter().filter(|it| !it.done).count();
+            let New { critical, blocking } = verified.new;
+            let _ = write!(
+                line,
+                ", boundaries changed by {changed}, conditions not met {failed}, new C{critical} B{blocking}"
+            );
+        }
+        let reasons = self.reasons(cycle);
+        let then = if cycle < self.cycle {
+            "another cycle"
+        } else if reasons.is_empty() {
+            "enough"
+        } else if cycle < LIMIT {
+            "another cycle"
+        } else {
+            "the last cycle"
+        };
+        let _ = write!(line, " = {then}");
+        if !reasons.is_empty() {
+            let _ = write!(line, ": {}", reasons.join("; "));
+        }
+        Some(line)
+    }
+
+    /// Every serious defect whose condition doesn't hold, by what the latest review
+    /// or check of each of its projects says.
+    #[must_use]
+    pub fn harms(&self) -> Vec<Harm> {
+        let conditions = self.verified.iter().flat_map(|it| &it.conditions);
+        let mut verdicts: BTreeMap<(&ItemId, &str), &Condition> = BTreeMap::new();
+        for one in conditions {
+            if let Some(finding) = named(self.findings, &one.finding) {
+                verdicts.insert((finding.known_as(), &one.finding.project), one);
+            }
+        }
+        let mut records: Vec<&Findings> = self.findings.iter().collect();
+        records.sort_by_key(|it| it.reference(1).order());
+        let mut last: BTreeMap<(&ItemId, &str), (Reference, &Finding)> = BTreeMap::new();
+        for record in records {
+            for finding in &record.findings {
+                let defect = finding.known_as();
+                let reference = record.reference(finding.number);
+                last.insert((defect, &record.project), (reference, finding));
+            }
+        }
+        let mut harms: Vec<Harm> = Vec::new();
+        for ((defect, project), (reference, finding)) in last {
+            let verdict = verdicts.get(&(defect, project));
+            if self.moved.contains(&reference)
+                || verdict.is_some_and(|it| it.done && it.finding == reference)
+            {
+                continue;
+            }
+            let open = (finding.told.as_ref())
+                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
+            let why = match verdict {
+                Some(it) if it.done => format!("it is back after its repair by {}", it.step),
+                Some(it) => format!("its repair by {} doesn't hold: {}", it.step, it.why),
+                None if open => "no repair was possible".to_owned(),
+                None => "nobody has repaired it".to_owned(),
+            };
+            if let Some(known) = harms.iter_mut().find(|it| it.defect == *defect) {
+                known.severity = known.severity.max(finding.severity);
+                known.findings.push(reference);
+            } else {
+                harms.push(Harm {
+                    defect: defect.clone(),
+                    severity: finding.severity,
+                    findings: vec![reference],
+                    why,
+                });
+            }
+        }
+        harms
+    }
+
+    /// Whether the records follow from each other.
+    fn check(&self) -> Result<(), String> {
+        if self.cycle > LIMIT {
+            return Err(format!("an epic's review has at most {LIMIT} cycles"));
+        }
+        let mut before = (0, 0);
+        for (place, _) in self.rounds {
+            if !matches!(place.unit, Unit::Epic { .. }) {
+                return Err(format!("{place} is no round of an epic's review"));
+            }
+            place.check()?;
+            let at = (cycle_of(place), place.round);
+            let follows = at == (before.0, before.1 + 1) || at.0 > before.0 && at.1 == 1;
+            if !follows || at.0 > self.cycle {
+                return Err(format!("nothing asked for {place}"));
+            }
+            before = at;
+        }
+        for cycle in 1..=self.cycle {
+            let done = self.of(cycle).count();
+            for (round, new) in (1..).zip(self.of(cycle)).take(done.saturating_sub(1)) {
+                if score(new) < ENOUGH {
+                    return Err(format!(
+                        "cycle {cycle} went on after round {round}, whose score is {}",
+                        score(new)
+                    ));
+                }
+            }
+            if cycle < self.cycle && !self.is_over(cycle) {
+                return Err(format!(
+                    "cycle {} began before cycle {cycle} was over",
+                    cycle + 1
+                ));
+            }
+        }
+        let mut last = 0;
+        for one in self.verified {
+            one.check()?;
+            let cycle = cycle_of(&one.place);
+            if cycle <= last || cycle > self.cycle || self.searches(cycle).is_some() {
+                return Err(format!("nothing asked for the {}", one.place));
+            }
+            last = cycle;
+            for failed in one.conditions.iter().filter(|it| !it.done) {
+                let known = named(self.findings, &failed.finding).map(Finding::known_as);
+                let mut own = self
+                    .findings
+                    .iter()
+                    .filter(|it| it.place == one.place && it.project == failed.finding.project);
+                let is_kept = own.any(|it| {
+                    let mut all = it.findings.iter();
+                    all.any(|it| Some(it.known_as()) == known)
+                });
+                if known.is_none() || !is_kept {
+                    return Err(format!("{} failed and is kept nowhere", failed.finding));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The score of a round and what follows from it.
+fn said(round: u8, new: New) -> String {
+    let New { critical, blocking } = new;
+    let score = score(new);
+    let then = if score < ENOUGH {
+        "enough"
+    } else if round < LIMIT {
+        "another round"
+    } else {
+        "the last round"
+    };
+    format!("round {round}: C{critical} B{blocking} = {score}, {then}")
+}
+
+#[cfg(test)]
+mod tests;

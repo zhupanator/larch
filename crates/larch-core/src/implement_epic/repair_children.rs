@@ -7,7 +7,7 @@
 
 use super::{
     forge::Issue,
-    grand_review::{Finding, Findings, Reference, Repair},
+    grand_review::{Finding, Findings, Reference, Repair, repaired_in},
     lift::{note_parts, with_note},
     sorting::record::{fit_in, is_private},
     table::{StateTable, Step, StepState, project_of},
@@ -170,7 +170,7 @@ impl Waits {
 pub enum Left<'a> {
     /// To be grouped.
     Group(Reference, &'a Finding),
-    /// The same defect was found before in this cycle, and this step repairs it.
+    /// The same defect was found before, and this step of the same cycle repairs it.
     Again(Reference, &'a Finding, String),
     /// No repair is possible: it stays open.
     Open(Reference),
@@ -197,8 +197,9 @@ pub fn left<'a>(
                 .map(|it| (it, step.name.as_str())),
         );
     }
-    // A cycle's rounds read the same frozen code.
-    let cycle = |it: &&Findings| it.place.same_unit(place);
+    // A cycle's rounds read the same frozen code, which lacks the repairs of what
+    // the check before it left.
+    let cycle = |it: &&Findings| repaired_in(&it.place) == repaired_in(place);
     let mut before: BTreeMap<(&str, &ItemId), &str> = BTreeMap::new();
     for record in all.iter().filter(cycle) {
         for finding in &record.findings {

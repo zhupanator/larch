@@ -101,12 +101,14 @@ impl Repair {
     }
 }
 
-/// A finding's full name: `acme/app C1-R2-F3`.
+/// A finding's full name: `acme/app C1-R2-F3`, or `acme/app C1-V-F3` for one that
+/// the check of the cycle's repairs found.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Reference {
     pub project: String,
     pub cycle: u8,
+    /// 0 for the check of the cycle's repairs.
     pub round: u8,
     pub number: u32,
 }
@@ -121,7 +123,21 @@ impl Reference {
             number,
             ..
         } = self;
-        format!("C{cycle}-R{round}-F{number}")
+        match round {
+            0 => format!("C{cycle}-V-F{number}"),
+            _ => format!("C{cycle}-R{round}-F{number}"),
+        }
+    }
+}
+
+impl Reference {
+    /// Its cycle and its round, the check of a cycle's repairs after its rounds.
+    pub(crate) const fn order(&self) -> (u8, u8) {
+        let round = match self.round {
+            0 => u8::MAX,
+            round => round,
+        };
+        (self.cycle, round)
     }
 }
 
@@ -137,12 +153,14 @@ impl FromStr for Reference {
         let read = || {
             let (project, name) = text.split_once(' ')?;
             let mut parts = name.split('-');
-            let mut part = |mark: char| parts.next()?.strip_prefix(mark);
             Some(Self {
                 project: project.to_owned(),
-                cycle: part('C')?.parse().ok()?,
-                round: part('R')?.parse().ok()?,
-                number: part('F')?.parse().ok()?,
+                cycle: parts.next()?.strip_prefix('C')?.parse().ok()?,
+                round: match parts.next()? {
+                    "V" => 0,
+                    round => round.strip_prefix('R')?.parse().ok()?,
+                },
+                number: parts.next()?.strip_prefix('F')?.parse().ok()?,
             })
         };
         // Written again it is the same, so a name has one form.
@@ -161,6 +179,16 @@ impl TryFrom<String> for Reference {
 impl From<Reference> for String {
     fn from(name: Reference) -> Self {
         name.to_string()
+    }
+}
+
+/// The cycle that repairs what `place` found: what the check of a cycle's repairs
+/// leaves is for the next one.
+pub(super) const fn repaired_in(place: &Place) -> u8 {
+    match place.unit {
+        Unit::Epic { cycle } => cycle,
+        Unit::Repairs { cycle, .. } => cycle + 1,
+        _ => 0,
     }
 }
 
@@ -184,6 +212,12 @@ impl fmt::Display for FindingsId {
 }
 
 impl Finding {
+    /// The first name of its defect.
+    #[must_use]
+    pub fn known_as(&self) -> &ItemId {
+        self.first.as_ref().unwrap_or(&self.defect)
+    }
+
     fn check(&self, number: u32) -> Result<(), String> {
         let what = &self.defect;
         if self.number != number {
@@ -237,15 +271,16 @@ impl Findings {
     /// The full name of its finding `number`.
     #[must_use]
     pub fn reference(&self, number: u32) -> Reference {
-        let cycle = match self.place.unit {
-            Unit::Epic { cycle } => cycle,
+        let (cycle, round) = match self.place.unit {
+            Unit::Epic { cycle } => (cycle, self.place.round),
+            Unit::Repairs { cycle, .. } => (cycle, 0),
             // `check` refuses any other.
-            _ => 0,
+            _ => (0, 0),
         };
         Reference {
             project: self.project.clone(),
             cycle,
-            round: self.place.round,
+            round,
             number,
         }
     }
@@ -507,7 +542,8 @@ fn repeated_by_security(inventory: &Inventory, claims: &[ClaimRef]) -> bool {
 
 /// The new defects of a round, which decide on another one. A defect of several
 /// projects is one, and one that is back is none.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct New {
     pub critical: u32,
     pub blocking: u32,

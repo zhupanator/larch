@@ -220,8 +220,10 @@ fn names(text: &str, other: &str, own: &str) -> bool {
 /// Refuse a place that is no round of an epic's final review.
 pub(crate) fn of_an_epic(place: &Place) -> Result<(), String> {
     match place.unit {
-        Unit::Epic { .. } => Ok(()),
-        _ => Err(format!("{place} is no round of an epic's review")),
+        Unit::Epic { .. } | Unit::Repairs { .. } => Ok(()),
+        _ => Err(format!(
+            "{place} is neither a round of an epic's review nor a check of its repairs"
+        )),
     }
 }
 

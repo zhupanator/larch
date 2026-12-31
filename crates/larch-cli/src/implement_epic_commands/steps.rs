@@ -326,6 +326,7 @@ pub(super) fn step_local(
     let mut table = run.table()?;
     if *op == Op::Start {
         super::progress::check_start(run)?;
+        super::landed::check_start(run, &table, named_step(&table, name)?)?;
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
     }
     if *op == Op::Drop {

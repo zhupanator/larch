@@ -10,6 +10,7 @@
 //! ... past 65,000 characters. Each part ends with a publication line, which
 //! names the one write it belongs to and that write's part count.
 
+use super::landed::Landed;
 use super::limit::StateLimit;
 use super::phases::Progress;
 use super::protocol::{self, Runs};
@@ -144,9 +145,11 @@ pub struct DurableState {
     pub migrated: Option<String>,
     /// Where the epic stands (protocol 3): always there under it.
     pub progress: Option<Progress>,
+    /// What the epic landed (protocol 3): always there under it.
+    pub landed: Option<Landed>,
 }
 
-fn fence_for(text: &str) -> String {
+pub(super) fn fence_for(text: &str) -> String {
     "`".repeat(longest_run(text).max(2) + 1)
 }
 
@@ -210,6 +213,9 @@ fn render_tables(state: &DurableState, protocol: u8) -> String {
         let fence = fence_for(&table);
         let _ = write!(text, "{fence}{info}\n{table}{fence}\n\n");
     }
+    if let Some(landed) = &state.landed {
+        text.push_str(&landed.render());
+    }
     text.trim_end().to_owned() + "\n"
 }
 
@@ -256,6 +262,9 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
         },
         progress: protocol::keeps_phases(protocol)
             .then(|| Progress::parse(content))
+            .transpose()?,
+        landed: protocol::keeps_landings(protocol)
+            .then(|| Landed::parse(content))
             .transpose()?,
     })
 }

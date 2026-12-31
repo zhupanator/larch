@@ -40,7 +40,7 @@ on:
   merge_group:
     types: [checks_requested]
   # Each merge runs everything once more, in the `after-merge`, `rust-full` and
-  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`, and `receipt-recall` looks at the checks of the open pull requests.
+  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`.
   push:
     branches:
       - main
@@ -73,30 +73,6 @@ jobs:
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml
-
-  # A receipt's checks stay good at an unchanged head. This sets them back to
-  # waiting where main now has another validation. It is here so that a failure
-  # makes the `CI` run of main red. See docs/validate.md.
-  receipt-recall:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-      checks: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          # The next step fetches from the remote, so the checkout keeps its token.
-          fetch-depth: 0
-          filter: blob:none
-      - name: Take back what main no longer accepts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          make --no-print-directory target/validate/larch-validate
-          target/validate/larch-validate recall
 
   # External-tool linters only: markdownlint, jsonlint, and actionlint.
   # Local bash linters run in the parallel `lint-local` job.

@@ -177,6 +177,8 @@ fn start_run_with(
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, &transcript, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
+        let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
+        super::landed::begin(&run, loaded.as_ref(), earlier)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
         }
@@ -643,6 +645,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         broken_limit,
         migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
         progress: progress::of_run(run)?,
+        landed: super::landed::of_run(run)?,
     })
 }
 
@@ -1596,6 +1599,7 @@ pub async fn checkpoint_with(
     let timeline_text = timeline(run)?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
+    let owed = super::landed::record_owed(forge, run).await?;
     let done = instructions::unkept(run);
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
@@ -1609,6 +1613,7 @@ pub async fn checkpoint_with(
             .map(|why| format!("entries unkept {}", one_line_of(&why))),
     );
     lines.extend(counted);
+    lines.extend(owed);
     lines.push(blocks::steps_line(&run.table()?));
     let rows = notes
         .lines()

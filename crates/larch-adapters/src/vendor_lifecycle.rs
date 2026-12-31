@@ -157,21 +157,44 @@ impl From<io::Error> for StartupLockError {
 /// Owned startup-lock state. Dropping an unreleased lock removes it immediately.
 #[derive(Debug)]
 pub struct StartupLockState {
-    path: Option<crate::ConfinedPath>,
+    lock: Option<OwnedLock>,
+}
+
+/// A lock directory that this launch made. A later launch takes over a lock past
+/// its TTL. The directory at the path is then its own, and was made later.
+#[derive(Clone, Debug)]
+struct OwnedLock {
+    path: crate::ConfinedPath,
+    made: SystemTime,
+}
+
+impl OwnedLock {
+    fn remove(&self) -> Result<(), StartupLockError> {
+        match lock_time(&self.path) {
+            Ok(made) if made == self.made => remove_lock(&self.path),
+            Ok(_) => Ok(()),
+            Err(error) => absent_is_success(Err(error)).map_err(Into::into),
+        }
+    }
+}
+
+/// When the lock directory was made: nothing is ever written into it.
+fn lock_time(path: &crate::ConfinedPath) -> io::Result<SystemTime> {
+    fs::symlink_metadata(path.path())?.modified()
 }
 
 impl StartupLockState {
     /// Return whether this invocation acquired the lock.
     #[must_use]
     pub const fn is_acquired(&self) -> bool {
-        self.path.is_some()
+        self.lock.is_some()
     }
 }
 
 impl Drop for StartupLockState {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _removed = remove_lock(&path);
+        if let Some(lock) = self.lock.take() {
+            let _removed = lock.remove();
         }
     }
 }
@@ -188,7 +211,7 @@ pub fn external_startup_lock_acquire(
     config: &StartupLockConfig,
 ) -> Result<StartupLockState, StartupLockError> {
     if !config.enabled() {
-        return Ok(StartupLockState { path: None });
+        return Ok(StartupLockState { lock: None });
     }
     let lock_path = temporary_root.path().join(config.basename());
     for _ in 0..config.tries {
@@ -201,16 +224,20 @@ pub fn external_startup_lock_acquire(
         }
         match builder.create(candidate.path()) {
             Ok(()) => {
-                let acquired = match temporary_root.confine(&lock_path, PathIntent::Cache) {
-                    Ok(acquired) => acquired,
+                let acquired = temporary_root
+                    .confine(&lock_path, PathIntent::Cache)
+                    .map_err(StartupLockError::from)
+                    .and_then(|path| {
+                        let made = lock_time(&path)?;
+                        Ok(OwnedLock { path, made })
+                    });
+                return match acquired {
+                    Ok(lock) => Ok(StartupLockState { lock: Some(lock) }),
                     Err(error) => {
                         let _removed = remove_lock(&candidate);
-                        return Err(error.into());
+                        Err(error)
                     }
                 };
-                return Ok(StartupLockState {
-                    path: Some(acquired),
-                });
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if lock_is_stale(&candidate, config.ttl) && remove_lock(&candidate).is_ok() {
@@ -223,14 +250,13 @@ pub fn external_startup_lock_acquire(
             thread::sleep(config.retry_delay);
         }
     }
-    Ok(StartupLockState { path: None })
+    Ok(StartupLockState { lock: None })
 }
 
 fn lock_is_stale(path: &crate::ConfinedPath, ttl: Duration) -> bool {
     path.revalidate().is_ok()
-        && fs::symlink_metadata(path.path())
+        && lock_time(path)
             .ok()
-            .and_then(|metadata| metadata.modified().ok())
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age >= ttl)
 }
@@ -300,20 +326,20 @@ pub fn external_startup_lock_release_after(
     mut state: StartupLockState,
     config: &StartupLockConfig,
 ) -> Result<StartupLockRelease, StartupLockError> {
-    let Some(path) = state.path.take() else {
+    let Some(lock) = state.lock.take() else {
         return Ok(StartupLockRelease { handle: None });
     };
     let delay = config.release_delay;
-    let release_path = path.clone();
+    let released = lock.clone();
     let handle = match thread::Builder::new()
         .name("larch-vendor-startup-lock-release".to_owned())
         .spawn(move || {
             thread::sleep(delay);
-            remove_lock(&release_path)
+            released.remove()
         }) {
         Ok(handle) => handle,
         Err(error) => {
-            let _removed = remove_lock(&path);
+            let _removed = lock.remove();
             return Err(error.into());
         }
     };

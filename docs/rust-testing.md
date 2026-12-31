@@ -846,8 +846,7 @@ that commit:
 - `test-harnesses`, `agent-sync` and `contains-pins`, also as for a pull request, with
   the `larch` of the integration build;
 - `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
-  format, Clippy, dependency policy, and both secret scans over the full history;
-- `receipt-recall` ([Validation on the Mac](validate.md)).
+  format, Clippy, dependency policy, and both secret scans over the full history.
 
 Beside it, the same push starts `Main from nothing`
 (`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from

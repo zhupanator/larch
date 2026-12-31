@@ -10,7 +10,9 @@ use super::{
     record_session::{Late, record},
     recovering::{COSTS, run_gone, settle, still_acting, uncounted},
 };
-use larch_core::implement_epic::{forge::RunForge, ledger::LedgerRow, table::one_line};
+use larch_core::implement_epic::{
+    cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, table::one_line,
+};
 use std::path::Path;
 
 /// The run file of the ids of the broken sessions whose costs were missing when
@@ -135,7 +137,7 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
 
 /// Carry the costs again once the work of a session that `run` waits for has
 /// ended, and again after a recording that failed: the carry's lines, none
-/// while there is no such session.
+/// while there is no such session or when nothing came of it.
 ///
 /// # Errors
 /// Names a file of the loop or of a run that can't be read.
@@ -144,5 +146,9 @@ pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
         return Ok(Vec::new());
     }
     let (_, key) = run.session();
-    Ok(carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await)
+    let before = run.read_kept(CARRIED_PARTIAL_FILE)?;
+    let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
+    let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE)? == before
+        && !lines.iter().any(|line| line.starts_with("recorded "));
+    Ok(if nothing_new { Vec::new() } else { lines })
 }

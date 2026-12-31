@@ -35,6 +35,7 @@ mod instructions;
 mod issuing;
 mod job_answer;
 mod land_check;
+mod landed;
 mod landing;
 mod landing_left;
 mod late_costs;
@@ -100,6 +101,7 @@ pub use rows::RowsArgs;
 #[cfg(test)]
 mod tests;
 
+use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
@@ -296,6 +298,9 @@ pub enum ImplementEpicCommand {
     /// Record a landing's outcome (section 6, The landing's course).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
+    /// Protocol 3: read again from the forge what the epic landed, and print it
+    /// (section 6, What landed).
+    Landed(RunArgs),
     /// Delete a merged step's clones and their build output.
     Clean(CleanArgs),
     /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).
@@ -1955,8 +1960,9 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     recovering::admit(&command)?;
     unfinished::admit(&command)?;
     progress::admit_work(&command)?;
+    landed::before(&command)?;
     let step = round_names::step_of(&command);
-    round_names::in_result(step, dispatch_verb(command))
+    round_names::in_result(step, landed::after(command, dispatch_verb))
 }
 
 /// The protocol check before each command, the one place that refuses for all
@@ -2075,6 +2081,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Add(AddArgs { run, .. })
         | C::Show(RunArgs { run, .. })
         | C::Next(RunArgs { run, .. })
+        | C::Landed(RunArgs { run, .. })
         | C::Sync(RunArgs { run, .. })
         | C::WaitingCheck(RunArgs { run, .. })
         | C::WaitingShow(RunArgs { run, .. })
@@ -2146,10 +2153,9 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
             .as_deref()
             .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
-        C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
-            dir.parent().and_then(Path::parent)
-        }
-        C::Reports(ReportsArgs { step_dir, .. }) => step_dir.parent().and_then(Path::parent),
+        C::Settle(SettleArgs { dir, .. })
+        | C::Decide(DecideArgs { dir, .. })
+        | C::Reports(ReportsArgs { step_dir: dir, .. }) => dir.parent().and_then(Path::parent),
         C::Checks(args) => checks::run_of(args),
         // The loop verbs are `named_loop`'s; the rest name no run.
         // No catch-all: a new verb must be placed here.
@@ -2171,8 +2177,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
 
 /// `next`: the scheduler's lines, those of a red default branch first.
 fn next_steps(run: &Run) -> Verb {
-    let enter = &crate::red_main_commands::enter_for_epic;
-    red_main::before_steps(run, steps::next(run)?, enter)
+    red_main::before_steps(run, steps::next(run)?, &enter_for_epic)
 }
 
 fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
@@ -2218,6 +2223,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Approvals(ApprovalsCommand::Restore(args)) => approvals::approvals_restore(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
+        C::Landed(args) => landed::landed(&args),
         C::Clean(args) => cleaning::clean(&args),
         C::PostMerge(args) => landing::post_merge_verb(&args),
         C::ReformatDo(args) => scripted::reformat_do(&args),

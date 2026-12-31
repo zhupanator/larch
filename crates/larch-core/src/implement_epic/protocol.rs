@@ -109,6 +109,12 @@ pub const fn keeps_phases(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether the epic's state holds what the epic landed.
+#[must_use]
+pub const fn keeps_landings(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether no step starts before the first checkpoint, which makes the epic
 /// itself hold its protocol.
 #[must_use]

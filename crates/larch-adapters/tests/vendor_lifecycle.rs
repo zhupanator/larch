@@ -84,6 +84,35 @@ fn concurrent_startups_serialize_until_delayed_release() {
     );
 }
 
+/// Past its TTL a lock goes to the next launch. The slow one before it then frees
+/// nothing, neither by its delayed release nor at its end.
+#[test]
+fn a_launch_past_the_ttl_leaves_the_lock_of_the_next_one() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = temporary_root(directory.path());
+    let config = config(VendorProgram::Codex);
+    let lock = directory.path().join("larch-external-startup-tester.lock");
+    for delayed in [true, false] {
+        let slow = external_startup_lock_acquire(&root, &config).expect("slow lock");
+        assert!(slow.is_acquired());
+        // What a launch does that finds the lock too old, far later than here. Some
+        // file systems count the time in steps of a few milliseconds.
+        fs::remove_dir(&lock).expect("take the old lock away");
+        thread::sleep(Duration::from_millis(30));
+        let next = external_startup_lock_acquire(&root, &config).expect("next lock");
+        assert!(next.is_acquired());
+        if delayed {
+            let release = external_startup_lock_release_after(slow, &config).expect("release");
+            release.wait().expect("nothing to release is no error");
+        } else {
+            drop(slow);
+        }
+        assert!(lock.is_dir(), "the next launch lost its lock, {delayed}");
+        drop(next);
+        assert!(!lock.exists());
+    }
+}
+
 #[test]
 fn stall_channels_track_stdout_file_and_tree_markers() {
     let directory = tempfile::tempdir().expect("temporary directory");

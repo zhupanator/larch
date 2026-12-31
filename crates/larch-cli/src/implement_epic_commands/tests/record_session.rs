@@ -410,6 +410,8 @@ mod record_session_tests {
                         ..StateTable::new(Vec::new())
                     },
                     progress: (protocol == 3).then_some(progress),
+                    landed: (protocol == 3)
+                        .then(larch_core::implement_epic::landed::Landed::default),
                     ..DurableState::default()
                 };
                 blocks::render_state_for(&state, protocol)

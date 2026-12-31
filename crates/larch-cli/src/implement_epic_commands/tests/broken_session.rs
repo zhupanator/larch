@@ -242,7 +242,8 @@ mod broken_session_tests {
         fs::write(looped.dir().join(RECOVERED), settled).expect("settled");
         for n in [3, 4] {
             let (later, said) = started(&looped, n);
-            assert_eq!(said.len(), 1, "{said:?}");
+            // The third session's run is gone: what it spent is unknown too.
+            assert_eq!(said.len(), n as usize - 2, "{said:?}");
             let why = format!("carried unread session {id}: no agent described `session 1`");
             assert!(said[0].starts_with(&why), "{said:?}");
             assert_eq!(carried(&later), (0, false));
@@ -256,10 +257,19 @@ mod broken_session_tests {
 
     const FIRST: &str = "- Post the note on\n  the epic.\n- Start s2.";
 
-    fn on_epic(looped: &Loop, kind: ForgeKind, first: &str) {
-        let text = format!(
+    fn text_of(first: &str) -> String {
+        format!(
             "#### Where the run stands\nUnder way.\n#### First\n{first}\n#### Instructions\nnone.\n"
-        );
+        )
+    }
+
+    fn save(looped: &Loop, run: &Run) {
+        let forge = looped.world.dyn_forge();
+        block_on(checkpoint(forge, run, None, false, false)).expect("checkpoint");
+    }
+
+    fn on_epic(looped: &Loop, kind: ForgeKind, first: &str) {
+        let text = text_of(first);
         let mut state = looped.world.forge.state();
         let body = &mut state.issues.get_mut(names(kind).epic).expect("epic").body;
         *body = write_block(body, "continuation", Some(&text)).expect("block");
@@ -329,6 +339,9 @@ mod broken_session_tests {
                 "{printed:?}"
             );
             agent(&looped, "c1", "session 3", None, Says::Ended);
+            save(&looped, &third);
+            marked(&third, 2, Some("s2 is in this run's state")).expect("done");
+            assert!(entries(&third)[1].starts_with("entry 2 done "));
             break_off(&looped);
 
             let fourth = session(&looped, kind, 4);
@@ -364,10 +377,7 @@ mod broken_session_tests {
         marked(&run, 1, Some("comment 12")).expect("done");
         let file = run.dir.join("new.md");
         let keep = |first: &str| {
-            let text = format!(
-                "#### Where the run stands\nx\n#### First\n{first}\n#### Instructions\nnone.\n"
-            );
-            fs::write(&file, text).expect("file");
+            fs::write(&file, text_of(first)).expect("file");
             lines(continuation(&FileArgs {
                 run: run.dir.clone(),
                 file: file.clone(),
@@ -382,6 +392,100 @@ mod broken_session_tests {
         end_in_order(&looped);
         let run = session(&looped, kind, 3);
         assert!(entries(&run)[0].starts_with("entry 1 owed "));
+    }
+
+    /// An entry that may have been done stays so in the continuation the
+    /// session writes, after an end in order and after a break. Its whole text
+    /// is shown.
+    #[test]
+    fn an_unsure_entry_stays_unsure_in_the_next_continuation() {
+        let kind = ForgeKind::GitHub;
+        let whole = format!("Start s2 {}unless s1 is red.", "with care, ".repeat(20));
+        let (looped, _) = first(kind);
+        on_epic(&looped, kind, &format!("- {whole}"));
+        looped.hand_back(1, "next", &looped.dir(), "none", "none");
+        end_in_order(&looped);
+        let run = session(&looped, kind, 2);
+        assert_eq!(entries(&run), [format!("entry 1 owed - {whole}")]);
+        marked(&run, 1, None).expect("begun");
+        let next = format!("- Wait.\n- {whole}");
+        let file = run.dir.join("new.md");
+        fs::write(&file, text_of(&next)).expect("file");
+        let printed = lines(continuation(&FileArgs { run: run.dir, file }));
+        assert_eq!(printed, ["continuation ok"]);
+        on_epic(&looped, kind, &next);
+        end_in_order(&looped);
+        let kept = [
+            "entry 1 owed - Wait.".to_owned(),
+            format!("entry 2 unsure - {whole}"),
+        ];
+        assert_eq!(entries(&session(&looped, kind, 3)), kept);
+        break_off(&looped);
+        let run = session(&looped, kind, 4);
+        assert!(entries(&run)[1].starts_with("entry 2 unsure "));
+    }
+
+    /// Nothing tells what a session did whose run is gone: what it read may
+    /// have been done.
+    #[test]
+    fn a_lost_run_makes_what_it_read_unsure() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        on_epic(&looped, kind, FIRST);
+        entries(&run);
+        fs::remove_dir_all(&run.dir).expect("its run");
+        break_off(&looped);
+        let run = session(&looped, kind, 2);
+        for entry in entries(&run) {
+            assert!(entry.contains(" unsure "), "{entry}");
+        }
+    }
+
+    /// Behavior 6: the calls of a run that is gone are unknown, and those the
+    /// comment had stay.
+    #[test]
+    fn a_lost_run_leaves_the_costs_incomplete() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        let id = id_of(&run);
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        call(&run, 1);
+        save(&looped, &run);
+        let again = Run {
+            dir: looped.run(1, &id),
+        };
+        fs::create_dir_all(again.dir.join("steps/s1")).expect("step");
+        call(&again, 2);
+        fs::remove_dir_all(&run.dir).expect("its run");
+        break_off(&looped);
+        let second = session(&looped, kind, 2);
+        assert_eq!(carried(&second), (100, false));
+        let mark = second.read("carried-partial");
+        assert!(
+            mark.contains("a run directory of the session is gone"),
+            "{mark}"
+        );
+    }
+
+    /// Behavior 5: a recording that failed is tried again in the same run, and
+    /// says nothing while it fails the same way.
+    #[test]
+    fn a_failed_recording_is_tried_again() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        let id = id_of(&run);
+        call(&run, 1);
+        break_off(&looped);
+        let settled = format!("{id}\t-\tthe operator's word\n");
+        fs::write(looped.dir().join(RECOVERED), settled).expect("settled");
+        let (second, said) = started(&looped, 2);
+        assert!(said[0].contains("no agent described"), "{said:?}");
+        let late = |line: &String| line.starts_with("recorded ") || line.contains("unread");
+        assert!(!recovered(&second).iter().any(late));
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        let line = format!("recorded {id} 0.50 {}", looped.epic);
+        assert!(recovered(&second).contains(&line));
+        assert_eq!(carried(&second), (50, true));
     }
 
     /// End the session under way as one that ended in order.

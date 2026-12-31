@@ -3706,6 +3706,20 @@ impl GitHubRunForge<'_> {
         ready(Ok(Recovery::Clear(Vec::new())))
     }
 
+    /// GitHub's lift changes no setting, so it leaves nothing to file.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn file_left_behind(
+        &self,
+        _project: u64,
+        _title: &str,
+        _body: &str,
+    ) -> Ready<Result<String, Failure>> {
+        ready(Err(Failure::new(
+            FailureKind::Other,
+            "a GitHub lift leaves nothing to file",
+        )))
+    }
+
     /// Whether a review is still owed: the PR's review decision.
     async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
         let (repository, number) = parts(change)?;

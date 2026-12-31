@@ -22,15 +22,34 @@ use tempfile::TempDir;
 
 /// Where the record is in the repository of one call.
 const HERE: &str = "refs/larch/claim";
-/// What Git says when the project takes no push of the ref from this login. Any
-/// other failure may pass.
-const REFUSALS: [&str; 6] = [
-    "[remote rejected]",
-    "denied",
+/// What the server says of a push that it doesn't take, beside
+/// `[remote rejected]`: as text of its own, and as the answer to the login.
+const SERVER_REFUSALS: [&str; 5] = [
     "not allowed",
-    "403",
+    "denied",
+    "prohibited",
+    "don't have permission",
     "protected",
+];
+const LOGIN_REFUSALS: [&str; 3] = [
+    "the requested url returned error: 403",
     "authentication failed",
+    "permission denied (",
+];
+/// Git found no name or password for the push. Reading needs none in a public
+/// project, and no later try in the run finds one.
+const NO_LOGIN: [&str; 2] = ["could not read username", "could not read password"];
+/// The reasons of a `[remote rejected]` that say no to this ref. Any other, as a
+/// ref that can't be locked or an object that can't be stored, may pass.
+const REJECTIONS: [&str; 4] = ["hook declined", "hidden ref", "not allowed", "prohibited"];
+/// A hook that declines because GitLab itself fails.
+const HOOK_FAILURES: [&str; 6] = [
+    "internal",
+    "unreachable",
+    "timeout",
+    "timed out",
+    "unavailable",
+    "try again",
 ];
 
 /// The records of the projects by the URL of their repository.
@@ -68,7 +87,8 @@ fn write(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWr
         };
         // The answer was a refusal or was lost. The ref itself says who won.
         let now = repository.tip().await?;
-        let why = printed(&error);
+        let lines = printed_lines(&error);
+        let why = joined(&error, &lines);
         Ok(if now == next {
             if next.is_some() {
                 ClaimWrite::Written
@@ -77,7 +97,7 @@ fn write(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWr
             }
         } else if now.as_deref() != before {
             ClaimWrite::Lost
-        } else if is_refusal(&why) {
+        } else if is_refusal(&lines) {
             ClaimWrite::Refused(format!("{CLAIM_REF} can't be pushed: {why}"))
         } else {
             return Err(failed(why));
@@ -85,9 +105,30 @@ fn write(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWr
     })
 }
 
-fn is_refusal(why: &str) -> bool {
-    let why = why.to_ascii_lowercase();
-    REFUSALS.iter().any(|text| why.contains(text))
+/// Whether `lines`, which Git printed about a push, name a refusal that the next
+/// try would meet too: the server's, or that this login has no password.
+fn is_refusal(lines: &[String]) -> bool {
+    let has = |line: &str, texts: &[&str]| texts.iter().any(|text| line.contains(text));
+    let lines: Vec<String> = lines.iter().map(|line| without_addresses(line)).collect();
+    let remote = || lines.iter().filter_map(|line| line.strip_prefix("remote:"));
+    if remote().any(|line| has(line, &HOOK_FAILURES)) {
+        return false;
+    }
+    remote().any(|line| has(line, &SERVER_REFUSALS))
+        || lines.iter().any(|line| {
+            has(line, &LOGIN_REFUSALS)
+                || has(line, &NO_LOGIN)
+                || line
+                    .split_once("[remote rejected]")
+                    .is_some_and(|(_, why)| has(why, &REJECTIONS))
+        })
+}
+
+/// `line` in lower case without its addresses and paths, whose names say nothing
+/// about an answer.
+fn without_addresses(line: &str) -> String {
+    let words = line.split_whitespace().filter(|word| !word.contains('/'));
+    words.collect::<Vec<_>>().join(" ").to_ascii_lowercase()
 }
 
 fn failed(error: impl Display) -> Failure {
@@ -292,8 +333,8 @@ impl Repository {
     }
 }
 
-/// What git printed, in one line.
-fn printed(error: &GitCliError) -> String {
+/// The lines that git printed.
+fn printed_lines(error: &GitCliError) -> Vec<String> {
     let output = match error {
         GitCliError::Failed(result) => Some(result.output()),
         GitCliError::Process(process) => process.output(),
@@ -301,10 +342,17 @@ fn printed(error: &GitCliError) -> String {
     };
     let text = output.map(ProcessOutput::safe_stderr);
     let text = text.iter().flat_map(|text| text.as_str().lines());
-    let lines: Vec<_> = text
-        .map(str::trim)
+    text.map(|line| line.trim().to_owned())
         .filter(|line| !line.is_empty())
-        .collect();
+        .collect()
+}
+
+/// What git printed, in one line.
+fn printed(error: &GitCliError) -> String {
+    joined(error, &printed_lines(error))
+}
+
+fn joined(error: &GitCliError, lines: &[String]) -> String {
     if lines.is_empty() {
         error.to_string()
     } else {
@@ -326,4 +374,49 @@ fn reference(name: &str) -> Result<GitRef, Failure> {
 
 fn refspec(text: &str) -> Result<GitRefspec, Failure> {
     GitRefspec::new(text).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_refusal;
+
+    fn says(text: &str) -> bool {
+        is_refusal(&text.lines().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_a_refusal_that_the_server_names_counts() {
+        for refused in [
+            "remote: GitLab: You are not allowed to push code to this project.\n ! [remote rejected] HEAD -> refs/larch-repair/v1 (pre-receive hook declined)",
+            " ! [remote rejected] HEAD -> refs/larch-repair/v1 (pre-receive hook declined)",
+            " ! [remote rejected] HEAD -> refs/larch-repair/v1 (deny updating a hidden ref)",
+            "remote: HTTP Basic: Access denied. The provided password or token is incorrect.\nfatal: Authentication failed for 'https://git.test/g/p.git/'",
+            "fatal: unable to access 'https://git.test/g/p.git/': The requested URL returned error: 403",
+            "git@git.test: Permission denied (publickey).",
+        ] {
+            assert!(says(refused), "{refused}");
+        }
+        for passing in [
+            "fatal: unable to access 'https://git.test/protected/403-denied.git/': Could not resolve host: git.test",
+            "fatal: unable to access 'https://git.test/not allowed/p.git/': The requested URL returned error: 502",
+            " ! [remote rejected] HEAD -> refs/larch-repair/v1 (failed to update ref)",
+            " ! [remote rejected] HEAD -> refs/larch-repair/v1 (unpacker error)",
+            "remote: GitLab: Internal API unreachable\n ! [remote rejected] HEAD -> refs/larch-repair/v1 (pre-receive hook declined)",
+            "fatal: the remote end hung up unexpectedly",
+            "",
+        ] {
+            assert!(!says(passing), "{passing}");
+        }
+    }
+
+    #[test]
+    fn a_login_without_a_password_is_a_refusal() {
+        for asked in ["Username", "Password"] {
+            for why in ["terminal prompts disabled", "Device not configured"] {
+                assert!(says(&format!(
+                    "fatal: could not read {asked} for 'https://git.test': {why}"
+                )));
+            }
+        }
+    }
 }

@@ -137,6 +137,10 @@ mod landing_v2_tests {
         }
 
         fn land_with(&self, workspace: &dyn Workspace) -> Vec<String> {
+            self.try_land(workspace).expect("land")
+        }
+
+        fn try_land(&self, workspace: &dyn Workspace) -> Result<Vec<String>, String> {
             block_on(land(
                 self.world.dyn_forge(),
                 &self.world.pace,
@@ -144,7 +148,6 @@ mod landing_v2_tests {
                 workspace,
                 "s1",
             ))
-            .expect("land")
         }
 
         fn land(&self) -> Vec<String> {
@@ -201,6 +204,8 @@ mod landing_v2_tests {
         forge: Arc<FakeRunForge>,
         pr: String,
         result: MergedTarget,
+        /// The push lands, and its answer is lost.
+        is_lost: bool,
     }
 
     impl Workspace for MergeIn {
@@ -223,7 +228,15 @@ mod landing_v2_tests {
                 item.mergeable = Mergeability::Clean;
                 drop(state);
             }
-            Box::pin(std::future::ready(Ok(self.result.clone())))
+            let pushed = Ok(self.result.clone()).and_then(|result| {
+                let lost = || "the push's answer was lost".to_owned();
+                if self.is_lost {
+                    Err(lost())
+                } else {
+                    Ok(result)
+                }
+            });
+            Box::pin(std::future::ready(pushed))
         }
 
         fn format_branch<'a>(
@@ -447,6 +460,7 @@ mod landing_v2_tests {
             forge: landing.world.forge.clone(),
             pr: pr.clone(),
             result: MergedTarget::Pushed(moved.clone()),
+            is_lost: false,
         };
         let lines = landing.land_with(&workspace);
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
@@ -468,6 +482,7 @@ mod landing_v2_tests {
             forge: landing.world.forge.clone(),
             pr: pr.clone(),
             result: MergedTarget::Conflict(vec!["src/x.rs".to_owned(), "src/y.rs".to_owned()]),
+            is_lost: false,
         };
         let lines = landing.land_with(&workspace);
         assert_eq!(
@@ -507,6 +522,7 @@ mod landing_v2_tests {
             forge: landing.world.forge.clone(),
             pr: pr.clone(),
             result: MergedTarget::Pushed(moved),
+            is_lost: false,
         };
         let lines = landing.land_with(&workspace);
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
@@ -533,6 +549,7 @@ mod landing_v2_tests {
             forge: landing.world.forge.clone(),
             pr: pr.clone(),
             result: MergedTarget::Pushed(moved.clone()),
+            is_lost: false,
         };
         let lines = landing.land_with(&workspace);
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
@@ -676,6 +693,59 @@ mod landing_v2_tests {
         assert_eq!(merges(&landing), [""; 0]);
     }
 
+    /// The target was brought in and nobody heard of it: the next landing takes
+    /// the head as one that it did not make, and merges once.
+    #[test]
+    fn an_update_whose_answer_was_lost_is_landed_by_the_next_call() {
+        for (kind, update) in [
+            (ForgeKind::GitHub, "update_branch"),
+            (ForgeKind::GitLab, "rebase"),
+        ] {
+            let moved = sha('f');
+            let landing = behind(kind, &moved);
+            landing.change(&moved, &["one", "two"]);
+            (landing.world.forge.state().lost_answers).insert(update.to_owned());
+            let lost = landing.try_land(&FakeWorkspace::default());
+            assert!(lost.expect_err("no answer").contains("answer was lost"));
+            assert_eq!(merges(&landing), Vec::<String>::new());
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            assert_eq!(merges(&landing).len(), 1);
+            let calls = landing.calls();
+            let updates = calls
+                .iter()
+                .filter(|call| call.starts_with("update ") || call.starts_with("rebase "));
+            assert_eq!(updates.count(), 1, "{calls:?}");
+        }
+    }
+
+    /// The same for the merge that larch makes and pushes itself.
+    #[test]
+    fn a_pushed_merge_whose_answer_was_lost_is_landed_by_the_next_call() {
+        let moved = sha('f');
+        let landing = behind(ForgeKind::GitHub, &moved);
+        let pr = landing.pr("7");
+        landing.change(&moved, &["one", "two"]);
+        (landing.world.forge.state().updates)
+            .insert(pr.clone(), [UpdateResult::Unavailable].into());
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr,
+            result: MergedTarget::Pushed(moved),
+            is_lost: true,
+        };
+        let lost = landing.try_land(&workspace);
+        let said = lost.map_or_else(|why| why, |lines| last(&lines).to_owned());
+        assert!(said.contains("answer was lost"), "{said}");
+        assert_eq!(merges(&landing), Vec::<String>::new());
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert_eq!(merges(&landing).len(), 1);
+        let pushes = landing.calls();
+        let pushes = pushes.iter().filter(|call| call.starts_with("merge-in "));
+        assert_eq!(pushes.count(), 1);
+    }
+
     #[test]
     fn a_head_somebody_else_moved_is_judged_and_never_taken_as_the_landings_update() {
         let moved = sha('e');
@@ -751,7 +821,12 @@ mod landing_v2_tests {
             forge: landing.world.forge.clone(),
             pr: pr.clone(),
             result: MergedTarget::Pushed(moved.clone()),
+            is_lost: false,
         };
+        // The squash is off, and nobody heard of it.
+        (landing.world.forge.state().lost_answers).insert("set_squash".to_owned());
+        let lost = landing.try_land(&workspace);
+        assert!(lost.expect_err("no answer").contains("answer was lost"));
         let lines = landing.land_with(&workspace);
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
         let calls = landing.calls();

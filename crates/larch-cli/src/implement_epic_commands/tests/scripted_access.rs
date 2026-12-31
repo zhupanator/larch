@@ -6,7 +6,7 @@ mod scripted_access_tests {
     use super::super::{FakeWorkspace, World, block_on, lines, names, rechecked};
     use crate::implement_epic_commands::{
         WaitingSettleArgs,
-        scripted::{reformat_make, run_chore},
+        scripted::{reformat_branch, reformat_make, run_chore},
         steps::waiting_settle,
     };
     use larch_core::implement_epic::{
@@ -254,6 +254,36 @@ mod scripted_access_tests {
                 // The run's own markers count by the same rule.
                 world.forge.set_tier(n.app, "run-bot", AccessTier::Write);
             }
+        }
+    }
+
+    /// The branch is there and nobody heard of it: no second push, and the step
+    /// goes to an owner.
+    #[test]
+    fn a_reformat_whose_push_lost_its_answer_pushes_once() {
+        for kind in KINDS {
+            let n = names(kind);
+            let world = world(kind, StepKind::Reformat, "```reformat\nmake fmt\n```\n");
+            let workspace = FakeWorkspace {
+                loses_push: true,
+                ..FakeWorkspace::default()
+            };
+            let make = || {
+                let made =
+                    reformat_make(world.dyn_forge(), &world.pace, &world.run, &workspace, "s1");
+                block_on(made).expect("make")
+            };
+            assert!(make()[0].contains("the push's answer was lost"));
+            let issue = format!("{}#8", n.app);
+            let pushed = Branch {
+                head: "a".repeat(40),
+                protected: false,
+                default: false,
+            };
+            (world.forge.state().branches)
+                .insert(format!("{}:{}", n.app, reformat_branch(&issue)), pushed);
+            assert_eq!(make(), ["full the branch exists with no open PR"]);
+            assert_eq!(workspace.pushed.load(Ordering::Relaxed), 1);
         }
     }
 

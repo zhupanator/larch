@@ -1135,7 +1135,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 The lines of the steps are a pure function of the run's state, made without an API call.
 
-`next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). [Workflow trust and mutations](security/workflow-trust-and-mutations.md#the-claim-on-the-repair-of-a-red-default-branch) says by what a branch is red, also in a repository without larch's workflows. On GitLab too, by the pipelines of the default branch (#10537). A project whose repair no session can claim, as one that takes no push of the claim's ref, is named once with the reason on standard error, and the run goes on without a claim or a line for it. It asks nothing in **drain** mode, under protocol 3 also not after the tripwire or while a lifted approval rule isn't back, nor about a project whose repair this session gave up after two attempts, and what it can't read holds nothing up.
+`next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). [Workflow trust and mutations](security/workflow-trust-and-mutations.md#the-claim-on-the-repair-of-a-red-default-branch) says by what a branch is red, also in a repository without larch's workflows. On GitLab too, by the pipelines of the default branch (#10537). A project whose repair no session can claim, as one that takes no push of the claim's ref or for which Git has no password, is named once with the reason on standard error, and the run goes on without a claim or a line for it. It asks nothing in **drain** mode, under protocol 3 also not after the tripwire or while a lifted approval rule isn't back, nor about a project whose repair this session gave up after two attempts, and what it can't read holds nothing up.
 
 - A step is **ready** when its `blocked_by` is free (**When a list is free** in [The scheduler](#the-scheduler)), the waiting list doesn't hold it, and it is not running.
 - Up to `AGENTS` (12) steps hold an agent at once, counting the steps this session started. An owner that is landing its step still holds its slot. Past the limit, ready steps wait in table order. A step added with "first" is row 1.
@@ -1557,7 +1557,7 @@ Run a checkpoint after every hand-back, every merge, every change of the waiting
 
 1. Price the session, check the tripwire, measure the session agent's context and set `draining` if over.
 2. Re-read the epic body and rewrite its three blocks, then this session's three comments ([Blocks in the epic body and comments](#blocks-in-the-epic-body-and-comments)). The costs comment gets this session's row, plus a driver line (time of last request, requests, context, dollars, steps finished), at most one line per 10 minutes plus the last one.
-3. Comment on the epic if the plan changed.
+3. Comment on the epic if the plan changed. A comment that failed is looked for before it is sent again, since only its answer may have been lost.
 4. Sync the child issues ([Child issue sync](#child-issue-sync)).
 
 Output:
@@ -3527,6 +3527,21 @@ For each named path git holds unmerged, it re-merges the three stages with `git 
 ### How protocol 2 is tested
 
 Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_epic_commands/tests/whole_run/` (#9210). Each scenario runs on the fake GitHub forge and on the fake GitLab forge. A scripted harness plays the loop driver, the session agent and each owner as the v2 briefs say. It calls `implement-epic` verbs by their command lines and records each Agent call's description and model, and every description must match the agents' grammar. The harness sets no protocol. No scenario runs protocol 1. Fake `codex` and `claude` programs stand first on the run's `PATH`, with no real one reachable. They list the shipped `reviewers.tsv` pins and report "logged in" unless a scenario logs them out. `loop-start`, `loop-end` and `reviewers` run their own code with that panel's probe. Every wait and poll runs on `LARCH_IMPLEMENT_EPIC_<NAME>` values shortened to seconds. The watchdogs of the panel's probe and of a reviewer call are longer ceilings, ten minutes each, that no answering call waits out; the scenario that times a call out shortens the call's to three seconds. `watch` and `await-file` run on a clock only the harness moves, so an owner can go past its deadline with no sleep. Each scenario ends by checking that no build output (`target/` or an `.rlib`) exists outside the step clones. A coverage gate fails when a verb the v2 briefs or `SKILL.md` name is called by no scenario. While scenarios are still being written, the gate lists the verbs they owe, and that list may only shrink. Each scenario's own test runs it once per forge, side by side, and compares the verbs it called and its work on the fake GitHub forge with its line in `fixtures/scenarios.txt`; where they differ, the test prints the new line. The gate runs nothing: it reads those lines, and fails when they make more than 3,500 calls together: verbs, calls of the fake programs and the harness's own git runs. The count is a limit on work, with five minutes on CI as the target: it can't enforce the time, since a slower call leaves it unchanged. It counts calls and not seconds, so a loaded machine can't fail it. Protocol 2 became the default once every scenario passed (#9211).
+
+#### Upgrades, and a package without `/implement`
+
+`whole_run/scenario_k.rs` begins an epic with an installed release and installs a newer one, which also knows protocol 3, between two sessions. The newer one gives way to the release that the run is pinned to. Once that is removed, `loop-start` and the run's verbs refuse and change nothing in the epic, and once it is back the run goes on to `done` under protocol 2. The installed releases are copies of the packaged plugin without `skills/implement/`, so the scenario also shows that a run needs nothing of `/implement`. That no text of `/implement-epic` names a file outside its package is a test beside it.
+
+#### The inventory of outside writes
+
+`outside_writes.tsv` beside `whole_run/` lists what a run writes to a forge (#9576), and `outside_writes.rs` compares it with the code. A new operation, request or call that writes fails there until the list has it:
+
+- **`op`**: every operation of the forges' traits, as a read or a write.
+- **`route`**: each function of the GitHub and GitLab adapters that sends a changing request, with the operations it is for. So nothing that is called a read writes.
+- **`call`**: each place in the code that writes, with the tests that interrupt it: the write is refused, its answer is lost after it landed, or the run stops there. Write such a test before you add the line. A push by git is listed as `git-push`. A line stands for all calls of the operation in that function, and the check sees only that the tests exist: that they interrupt the write is for the reader to see.
+- **`local`**: a call with such a name that changes only a clone on this machine.
+
+`lost_answers.rs` in `whole_run/` interrupts whole runs too. The fake forge loses the first answer to the writes that most runs make, after the write landed, and the caller gives a failed command again, as an agent does. `fixtures/writes.tsv` lists what each of these scenarios writes, in order. The plain run of the scenario and the one that loses answers both have to write exactly that. Edits of a comment aren't listed: one more changes nothing, and their number depends on the minute. After an intended change to such a scenario, the failing test prints the lines to put there.
 
 #### The landing model
 

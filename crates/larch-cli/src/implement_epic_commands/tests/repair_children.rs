@@ -540,6 +540,13 @@ mod repair_children_tests {
                 let mut again = some(2, 1, &[]);
                 again[0].first = Some(rounds.all[0].findings[0].defect.clone());
                 rounds.again(2, again);
+                if state == StepState::Doing {
+                    // The comment lands, and its answer is lost.
+                    let mut forge = rounds.epic.world.forge.state();
+                    forge.lost_answers.insert("post_comment".to_owned());
+                    drop(forge);
+                    rounds.next().expect_err("no answer");
+                }
                 assert_eq!(rounds.next().expect("next").0, Next::Filed);
                 assert_eq!(rounds.step(2, 1).name, step.name);
                 let issue = step.issue.clone().expect("issue");

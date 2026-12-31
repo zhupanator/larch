@@ -4,13 +4,17 @@
 use super::{
     Outcome, Run, Verb,
     binding::{Pace, is_gitlab},
-    bindings,
+    steps::log_anomaly,
 };
 use crate::red_main_commands::issues;
 use larch_core::{
-    ENV_LARCH_CLAUDE_PID,
-    implement_epic::{forge::RunForge, table::project_of},
+    implement_epic::{
+        forge::RunForge,
+        protocol,
+        table::{one_line, project_of},
+    },
     red_main::enter::{Entered, Entry},
+    sanitize_diagnostic_line,
 };
 use std::collections::BTreeMap;
 
@@ -22,21 +26,30 @@ const WAIT_SECONDS: i64 = 600;
 const LOOK_SECONDS: u64 = 60;
 
 /// Put a `red-main <project> <answer> <issues>` line for each red default
-/// branch of the run's projects before the lines of `next`.
+/// branch of the run's projects before the lines of `next`. Under the `session`
+/// command, whose agent reads no standard error, there is a line too for a project
+/// that can't be read, and `red-main unasked <why>` when `session`, the look for
+/// the session's process, failed: nobody can claim a repair then.
 ///
 /// # Errors
 /// A state table that can't be read.
 pub fn before_steps(
     run: &Run,
     mut next: Outcome,
+    session: Result<(), String>,
     enter: &dyn Fn(&str) -> Result<Entered, String>,
 ) -> Verb {
     // A run that winds down begins nothing.
     if run.exists("draining") {
         return Ok(next);
     }
-    if bindings::env(ENV_LARCH_CLAUDE_PID).is_none() {
-        eprintln!("red-main not asked: `next` needs {ENV_LARCH_CLAUDE_PID}=\"$PPID\"");
+    let is_driven = protocol::drives_session(run.protocol()?);
+    if let Err(why) = session {
+        if is_driven {
+            next.lines.insert(0, format!("red-main unasked {why}"));
+        } else {
+            eprintln!("red-main not asked: {why}");
+        }
         return Ok(next);
     }
     let table = run.table()?;
@@ -55,13 +68,24 @@ pub fn before_steps(
         match enter(project) {
             // As where a project takes no ref but branches and tags. Said once,
             // and the run goes on without a claim.
-            Ok(own) if own.entry == Entry::Refused && is_gitlab(&run.epic()) => {
-                let why = own.problem.unwrap_or_default();
-                eprintln!("red-main {project} is red, and no session can claim its repair: {why}");
+            Ok(own) if own.entry == Entry::Refused && (is_driven || is_gitlab(&run.epic())) => {
+                let why = sanitize_diagnostic_line(&own.problem.unwrap_or_default());
+                let what = format!(
+                    "red-main {project} is red, and no session can claim its repair: {why}"
+                );
+                if is_driven {
+                    let instead = "nobody repairs it from here, and the run goes on";
+                    log_anomaly(run, &what, "`next`", instead, "- no bug of larch reported")?;
+                } else {
+                    eprintln!("{what}");
+                }
                 let left = format!("{}{project}\n", run.read(LEFT));
                 run.write(LEFT, &left)?;
             }
             Ok(own) => lines.extend(line(project, &own)),
+            Err(why) if is_driven => {
+                lines.push(format!("red-main {project} unknown {}", one_line(&why)));
+            }
             Err(why) => eprintln!("red-main {project} unknown: {why}"),
         }
     }

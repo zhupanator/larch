@@ -35,6 +35,7 @@ use super::{
 };
 use clap::Parser;
 use larch_core::{
+    ENV_LARCH_CLAUDE_PID,
     implement_epic::{
         brief::Role,
         grand_driver::cycle_of,
@@ -1191,7 +1192,8 @@ impl Driver<'_> {
 #[derive(Default)]
 struct Pass {
     verdict: String,
-    /// Its `waiting` rows, as printed.
+    /// Its `waiting` rows, and those of a red default branch that asks nothing of
+    /// this session, as printed.
     rows: Vec<String>,
     /// Work is under way that no request or operation of a step shows.
     waits: bool,
@@ -1239,7 +1241,10 @@ impl Driver<'_> {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
+                ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
+                // Others repair it, or nobody can tell now: it is looked at again.
+                ["red-main", ..] => pass.rows.push(line.clone()),
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -1498,10 +1503,7 @@ impl Driver<'_> {
                 continue;
             }
             if made >= FAILED_STARTS {
-                let mut act = red_given_up((project, issues), made);
-                act.lines
-                    .push(format!("then session --run {}", self.run_dir()));
-                view.acts.push(act);
+                view.acts.push(self.red_given_up((project, issues), made));
                 continue;
             }
             let of = (RED, "red-main agent");
@@ -1518,6 +1520,33 @@ impl Driver<'_> {
             requests.push(request);
         }
         Ok(held)
+    }
+
+    /// What the session does when `line` says that its own process isn't known.
+    fn red_unasked(&self, line: &str) -> Act {
+        let why = line.trim_start_matches("red-main unasked ");
+        let lines = vec![
+            format!("why nobody looks whether a default branch is red: {why}"),
+            format!(
+                "then {ENV_LARCH_CLAUDE_PID}=\"$PPID\" session --run {}",
+                self.run_dir()
+            ),
+        ];
+        Act::new(Kind::Judge, "red-main", "unasked", lines)
+    }
+
+    /// What the session does once `made` repairs left `project` red.
+    fn red_given_up(&self, (project, issues): (&str, &str), made: usize) -> Act {
+        let (root, run) = (self.ports.root, self.run_dir());
+        let lines = vec![
+            format!(
+                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there in this session"
+            ),
+            format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
+            format!("write {project} on a line of its own at the end of {run}/red-main-left"),
+            format!("then session --run {run}"),
+        ];
+        Act::new(Kind::Judge, "red-main", &format!("{project} {made}"), lines)
     }
 
     /// The request after `requests`, those of `key`: a start of its `role`, due
@@ -1947,18 +1976,28 @@ impl Driver<'_> {
                 .push(self.checkpoint_act("the bug of a red default branch is to be told"));
             return Ok(Checking::default());
         }
-        let result = dir.join("bgjob").join(format!("{last}.result.env"));
-        let ended = super::read_optional_file(&result)?;
-        // At its limit, or cut off, it goes on. A failure would come again.
-        let fails = ended.lines().any(|line| {
-            let code = line.strip_prefix("BGJOB_RC=");
-            code.and_then(|code| code.parse::<i32>().ok())
-                .is_some_and(|code| code != 0 && code != 3)
-        });
+        let (mut failures, mut fails) = (0, false);
+        for number in 1..next {
+            let result = dir
+                .join("bgjob")
+                .join(format!("{verb}-{number}.result.env"));
+            // At its limit, or cut off, it goes on.
+            fails = super::read_optional_file(&result)?.lines().any(|line| {
+                let code = line.strip_prefix("BGJOB_RC=");
+                code.and_then(|code| code.parse::<i32>().ok())
+                    .is_some_and(|code| code != 0 && code != 3)
+            });
+            failures += usize::from(fails);
+        }
         if state == "red" || fails {
-            view.acts
-                .push(Act::judge(step, &format!("{line} {state}: see {last}")));
-            return Ok(Checking::default());
+            let act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            // Once the session has looked at a failure, the check is made once more.
+            let again =
+                state != "red" && failures < FAILED_STARTS && self.told()?.contains(&act.key);
+            if !again {
+                view.acts.push(act);
+                return Ok(Checking::default());
+            }
         }
         if halted(self.run) || self.stopping() {
             return Ok(Checking::default());
@@ -2200,18 +2239,6 @@ fn red_launch(root: &str, project: &str, made: usize) -> Launch {
         ),
         ..Launch::default()
     }
-}
-
-/// What the session does once `made` repairs left `project` red.
-fn red_given_up((project, issues): (&str, &str), made: usize) -> Act {
-    let lines = vec![
-        format!(
-            "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there in this session"
-        ),
-        format!("command red-main give-up --repo {project}"),
-        format!("then write {project} on a line of its own into the run's red-main-left"),
-    ];
-    Act::new(Kind::Judge, "red-main", &format!("{project} {made}"), lines)
 }
 
 /// The file with the ending `end` that the job of `operation` leaves.

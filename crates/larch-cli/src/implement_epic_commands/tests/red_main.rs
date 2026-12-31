@@ -2,9 +2,12 @@
 #[cfg(test)]
 mod red_main_tests {
     use super::super::{World, names};
-    use crate::implement_epic_commands::{Outcome, bindings::set_test_var, red_main::before_steps};
+    use crate::implement_epic_commands::{
+        Outcome,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        red_main::before_steps,
+    };
     use larch_core::{
-        ENV_LARCH_CLAUDE_PID,
         implement_epic::{
             forge::ForgeKind,
             table::{StateTable, Step, StepKind},
@@ -28,7 +31,7 @@ mod red_main_tests {
             })
         };
         let lines = vec!["start a issue".to_owned(), "acted".to_owned()];
-        let next = before_steps(&world.run, Outcome::ok(lines), &enter).expect("lines");
+        let next = before_steps(&world.run, Outcome::ok(lines), Ok(()), &enter).expect("lines");
         (next.lines, asked.into_inner())
     }
 
@@ -40,7 +43,6 @@ mod red_main_tests {
         let steps = steps.map(|(issue, name)| Step::new(name, StepKind::Issue, Some(issue)));
         let table = StateTable::new(steps.collect());
         world.run.save_table(&table).expect("table");
-        set_test_var(ENV_LARCH_CLAUDE_PID, "1");
         world
     }
 
@@ -83,6 +85,36 @@ mod red_main_tests {
         let own = ["start a issue", "acted"];
         assert_eq!(next(&world, &Ok(Entry::Refused)).0, own);
         assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
+    }
+
+    /// The `session` command's agent reads no standard error, so each answer is a line
+    /// or an entry of the run's.
+    #[test]
+    fn protocol_three_is_told_all_of_it() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind);
+            let mut table = world.run.table().expect("table");
+            table.protocol = 3;
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            world.run.write("protocol", "3\n").expect("protocol");
+            world.run.save_table(&table).expect("table");
+            let own = ["start a issue", "acted"];
+            let lines = next(&world, &Err("it is\ndown".to_owned())).0;
+            assert_eq!(lines[0], "red-main X/One unknown it is down");
+            assert_eq!(lines.len(), 4);
+            // Said in one entry for each project, and not asked about again.
+            assert_eq!(next(&world, &Ok(Entry::Refused)).0, own);
+            let told = world.run.read("anomalies.md");
+            assert_eq!(told.matches("no session can claim its repair").count(), 2);
+            assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
+
+            let enter = |_: &str| panic!("nobody may ask");
+            let lines = Outcome::ok(own.map(str::to_owned).to_vec());
+            let unknown = Err("no process".to_owned());
+            let next = before_steps(&world.run, lines, unknown, &enter).expect("lines");
+            assert_eq!(next.lines[0], "red-main unasked no process");
+            assert_eq!(next.lines[1..], own);
+        }
     }
 
     #[test]

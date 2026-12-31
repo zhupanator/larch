@@ -334,6 +334,140 @@ fn the_output_of_a_test_names_no_failure() {
     assert_eq!(found.faults[0].name, "a real");
 }
 
+#[test]
+fn the_whole_output_of_an_unread_step_can_be_kept() {
+    let token = format!("ghp_{}", "a".repeat(36));
+    let rows = "bad thing\n".repeat(400);
+    let found = github(&format!("{token}\n{rows}"));
+    assert_eq!(found.unread[0].end.len(), 80);
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("step.log");
+    let step = &found.unread[0];
+    let whole = step.keep(&file, root.path(), 1_000_000).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("Run make x\n"));
+    assert!(text.contains(&rows) && !text.contains(&token));
+    assert_eq!((whole.lines, whole.is_whole()), (text.lines().count(), true));
+    assert!(!whole.pointer("x/step.log").contains("not whole"));
+
+    // A part says so itself, in its first line.
+    let part = step.keep(&file, root.path(), 1000).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("[larch: this output is not whole: its last "));
+    assert_eq!(part.lines, text.lines().count() - 1);
+    assert_eq!(part.lines + part.left_out, whole.lines);
+    assert!(part.pointer("x/step.log").ends_with(" lines are left out"));
+    assert!(step.keep(&file, &root.path().join("other"), 1000).is_err());
+}
+
+#[test]
+fn a_warning_after_the_end_of_a_job_is_no_cut() {
+    let log = format!(
+        "##[group]Run make x\nmake x\n##[endgroup]\na.rs:1: too long\n{EXIT}\n{END}\n##[warning]Node.js 20 is deprecated.\n"
+    );
+    assert_eq!(rows(&read_job_faults(&log)).len(), 1);
+}
+
+#[test]
+fn a_log_that_its_forge_cut_is_never_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("step.log");
+    let ended = "Job's log exceeded limit of 4194304 bytes.\nJob execution will continue but no more output will be collected.\n";
+    for log in [
+        "##[group]Run make x\n##[endgroup]\na.rs:1: too long\n".to_owned(),
+        format!("section_start:1:step_script\na.rs:1: too long\n{ended}ERROR: Job failed: exit code 1\n"),
+    ] {
+        let found = read_job_faults(&log);
+        let unread = found.unread.last().unwrap();
+        let kept = unread.keep(&file, root.path(), 1_000_000).unwrap();
+        assert!(!kept.is_whole());
+        let text = std::fs::read_to_string(&file).unwrap();
+        let first = "[larch: this output is not whole: the log itself lacks a part, of unknown size]\n";
+        assert!(text.starts_with(first), "{text}");
+    }
+}
+
+#[test]
+fn a_harness_of_another_project_is_not_read_in_full() {
+    let found = github(concat!(
+        "--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1, want 2\n",
+        "FAIL\nFAIL\texample.com/parse\t0.004s\nFAIL\n",
+        "make: *** [Makefile:9: test-go] Error 1",
+    ));
+    assert!(why(&found).contains("the output of test-go can have more"));
+    assert!(found.unread[0].whole.contains("TestParse"));
+}
+
+#[test]
+fn an_unknown_error_beside_a_fault_is_said() {
+    for line in [
+        "tool: fatal: repository not found",
+        "src/a.ts(3,4): error TS2322: Type 'string' is not assignable",
+        "npm ERR! code ELIFECYCLE",
+        "npm error code ERESOLVE",
+        "sh: 1: eslint: not found",
+        "[ERROR] Failed to execute goal",
+        "panic: runtime error: index out of range",
+        "curl: (22) The requested URL returned an error",
+        "ValueError: no such key",
+        "--- FAIL: TestParse (0.00s)",
+        "FAILED tests/test_a.py::test_b - assert 1 == 2",
+        "Traceback (most recent call last):",
+        "x.sh: line 3: jq: command not found",
+        "thread 'main' panicked at src/main.rs:3:5",
+        "make: *** [Makefile:9: docs] Error 2",
+    ] {
+        let found = github(&format!(
+            "Diff in a.rs:5:\n-x\n+y\nmake: *** [Makefile:3: format] Error 1\nBuilding docs\n{line}"
+        ));
+        assert_eq!(faults(&found).len(), 1, "{line}");
+        assert!(why(&found).starts_with("beside the faults"), "{line}");
+        assert_eq!(found.unread[0].end, [line]);
+    }
+}
+
+#[test]
+fn nothing_hides_an_unknown_error() {
+    // A target without any output.
+    let make = "Diff in a.rs:5:\n-x\n+y\nmake: *** [Makefile:3: format] Error 1\nmake: *** [Makefile:9: docs] Error 2";
+    // A hook, and a compiler's block.
+    let hook = "Check words....Failed\n- hook id: words\n- exit code: 1\n\na.rs:1: bad\nValueError: missing key";
+    let block = "error[E0425]: cannot find value `x`\n  --> a.rs:1:2\nValueError: missing key";
+    // A fault is that of one target alone, and each target of an inner `make` counts.
+    let shared = "make: *** [Makefile:9: docs] Error 2\nDiff in a.rs:5:\n-x\n+y\nmake: *** [Makefile:3: format] Error 1";
+    let inner = "Diff in a.rs:5:\n-x\n+y\nmake[1]: *** [Makefile:3: format] Error 1\nmake[1]: *** [Makefile:9: docs] Error 2";
+    for output in [make, hook, block, shared, inner] {
+        let found = github(output);
+        assert_eq!(faults(&found).len(), 1, "{output}");
+        assert!(why(&found).contains("look like an error"), "{found:?}");
+        let whole = &found.unread[0].whole;
+        assert!(output.lines().all(|line| whole.contains(line)), "{found:?}");
+    }
+    // A group of the program that starts like the header of a step.
+    let found = github("before\n##[group]Run tests\n  FAIL src/a.test.js\n##[endgroup]\nafter");
+    let whole = "Run make x\nbefore\n##[group]Run tests\n  FAIL src/a.test.js\n##[endgroup]\nafter\n";
+    assert!(found.unread[0].whole.starts_with(whole), "{found:?}");
+}
+
+#[test]
+fn what_tells_of_a_known_fault_is_no_unknown_error() {
+    let found = github(concat!(
+        "warning: failed to connect to jobserver from environment variable\n",
+        "  Downloaded gix-error v0.5.3\n",
+        "PASS: ERROR is not written to the output\n",
+        "error[E0425]: cannot find value `x`\n  --> a.rs:1:2\n\n",
+        "For more information about this error, try `rustc --explain E0425`.\n",
+        "error: could not compile `larch-core` (lib) due to 1 previous error\n",
+        "warning: build failed, waiting for other jobs to finish...\n",
+        "src/foo.c:12:4: error: expected expression\n",
+        "make[1]: *** [Makefile:7: foo.o] Error 1\nmake[1]: Leaving directory 'src'\nmake: *** [Makefile:2: all] Error 2\n",
+        // Two streams: the line of `make` can come before the output of its target.
+        "make: *** [Makefile:119: rust-fmt] Error 1\n",
+        "Diff in a.rs:5:\n-x\n+y",
+    ));
+    assert_eq!(rows(&found).len(), 3);
+}
+
 /// The coverage build prints the logs of several checks one after the other.
 #[test]
 fn one_program_hides_no_fault_of_another() {

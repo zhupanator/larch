@@ -293,6 +293,7 @@ pub(super) fn session_at(
         began: pace.now(),
         tried: RefCell::default(),
     };
+    driver.is_the_newest()?;
     driver.answered(args)?;
     driver.go_on()
 }
@@ -507,7 +508,6 @@ impl Driver<'_> {
     }
 
     fn go_on(&self) -> Verb {
-        self.is_the_newest()?;
         price_now(self.run, self.settings, self.pace)?;
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
@@ -576,8 +576,6 @@ impl Driver<'_> {
             if !self.wait(&mark)? {
                 return self.give(&wait_act(&view, &verdict), &notes);
             }
-            // Another one can have taken the epic over since.
-            self.is_the_newest()?;
         }
     }
 
@@ -596,6 +594,8 @@ impl Driver<'_> {
         let mut priced = self.began;
         while self.pace.now() - self.began < most {
             self.sleep()?;
+            // Another one can have taken the epic over since.
+            self.is_the_newest()?;
             if self.look()?.mark() != mark {
                 return Ok(true);
             }

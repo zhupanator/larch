@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod accounts_tests {
     use super::super::whole_epic_tests::Whole;
-    use crate::implement_epic_commands::ledger::{RUN_TSV, read_pairs};
+    use crate::{
+        implement_epic_commands::ledger::{RUN_TSV, read_pairs},
+        review_engine_commands::driving::CONVERSATION,
+    };
     use larch_core::{
         implement_epic::{
             forge::Comment,
@@ -11,7 +14,9 @@ mod accounts_tests {
             table::StepState,
         },
         read_optional_text,
+        review_engine::{call::CallId, conversation::Call},
     };
+    use serde_json::Value;
     use std::{
         collections::BTreeSet,
         fmt::Debug,
@@ -81,8 +86,43 @@ mod accounts_tests {
             self.nothing_was_done_twice();
             // A later session looks again at what no checkpoint held.
             each_once("the job ran", &self.jobs.borrow());
-            // What costs or changes anything is done once, whichever session asked for it.
-            each_once("done", &self.plot.lock().expect("the plot").asked);
+            self.reviewers_answer_once();
+        }
+
+        /// No reviewer that has answered is asked the same again, by whichever session: each
+        /// duty has one attempt with an answer on record, and nobody gave another.
+        fn reviewers_answer_once(&self) {
+            let answered = self.answered_calls();
+            let duties = answered.iter().map(|call| CallId {
+                attempt: 1,
+                ..call.clone()
+            });
+            each_once("answered", &duties.collect::<Vec<_>>());
+            let given = self.plot.lock().expect("the plot").answers;
+            assert_eq!(answered.len(), given, "{answered:#?}");
+        }
+
+        /// The calls with an answer in the conversations of every session. A later one goes
+        /// on with a copy of what an earlier one had.
+        fn answered_calls(&self) -> BTreeSet<CallId> {
+            let mut answered = BTreeSet::new();
+            let mut dirs = vec![self.host.looped.scratch()];
+            while let Some(dir) = dirs.pop() {
+                for one in fs::read_dir(&dir).expect("a folder") {
+                    let at = one.expect("one").path();
+                    if at.is_dir() && !at.is_symlink() {
+                        dirs.push(at);
+                    } else if at.ends_with(CONVERSATION) {
+                        let text = fs::read_to_string(&at).expect("a conversation");
+                        let kept: Value = serde_json::from_str(&text).expect("a conversation");
+                        let calls = kept["body"]["calls"].clone();
+                        let calls: Vec<Call> = serde_json::from_value(calls).expect("its calls");
+                        let is_answered = |it: &Call| it.answered();
+                        answered.extend(calls.into_iter().filter(is_answered).map(|it| it.id));
+                    }
+                }
+            }
+            answered
         }
 
         /// Exit criterion 3: who read what before it landed, and before the closing.
@@ -257,6 +297,20 @@ mod accounts_tests {
             let mut state = forge.state();
             state.changes.get_mut(&pr).expect("the PR").comments.pop();
             drop(state);
+
+            // So is a job that runs again in its session, and an answer given once more.
+            let fails = |what: &str| {
+                let checked = catch_unwind(AssertUnwindSafe(|| self.accounts()));
+                assert!(checked.is_err(), "{what} twice, and nobody saw it");
+            };
+            let job = self.jobs.borrow().last().expect("a job").clone();
+            self.jobs.borrow_mut().push(job);
+            fails("a job");
+            self.jobs.borrow_mut().pop();
+            self.plot.lock().expect("the plot").answers += 1;
+            fails("an answer");
+            self.plot.lock().expect("the plot").answers -= 1;
+            self.accounts();
         }
     }
 }

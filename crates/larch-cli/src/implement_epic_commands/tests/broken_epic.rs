@@ -20,7 +20,6 @@ mod broken_epic_tests {
     use larch_core::implement_epic::{
         forge::{Closer, ForgeKind},
         phases::Phase,
-        table::{Step, StepKind},
     };
     use larch_test_support::git;
     use std::{cell::Cell, ffi::OsString, fs, mem::replace, path::Path, rc::Rc};
@@ -215,26 +214,33 @@ mod broken_epic_tests {
 
     impl Whole {
         /// The job at `place` runs, and holds what it can't begin any more: the session
-        /// ends as `end`, and the next one has the epic.
-        fn stops(&mut self, end: &str) {
+        /// ends as `end`, and the next one has the epic. It gives why.
+        fn stops(&mut self, end: &str) -> String {
             let lines = self.goes();
             assert_eq!(lines[0], format!("action end {end}"), "{lines:?}");
             let ended = self.ends();
             assert!(!ended[0].contains("\tbroken\t"), "{ended:?}");
             self.follows();
+            lines[1].clone()
+        }
+
+        /// How many PRs have landed.
+        fn landed(&self) -> usize {
+            let calls = self.plot.lock().expect("the plot").calls.clone();
+            calls.iter().filter(|it| it.starts_with("land ")).count()
         }
 
         /// At `place` the cost of `described` trips the run, whose session ends. The
         /// next one gets another limit.
         fn trips(&mut self, place: &'static str, described: &str, dollars: u64) {
             self.stops_at(place);
+            let landed = self.landed();
             costs(&self.host.looped.transcript, described, dollars);
-            self.stops("tripwire");
-            self.gets_a_limit(dollars);
-        }
-
-        /// The operator allows more than the `dollars` that were spent.
-        fn gets_a_limit(&self, dollars: u64) {
+            let why = self.stops("tripwire");
+            assert!(why.ends_with(&format!(" {dollars}.00")), "{why}");
+            assert_eq!(self.landed(), landed);
+            let epic = self.host.looped.epic;
+            assert!(self.host.looped.world.forge.state().issues[epic].open);
             let (run, set) = (self.host.dir(), (dollars + 50).to_string());
             verb(&["tripwire", "--run", &run, "--set", &set]).expect("another limit");
         }
@@ -266,29 +272,25 @@ mod broken_epic_tests {
     /// work: the epic stays open until the operator allows more.
     #[test]
     fn a_trip_in_the_last_phases_leaves_them_to_the_next_session() {
-        let is_open_in = |whole: &Whole, phase: Phase| {
-            let epic = whole.host.looped.epic;
-            assert!(whole.host.looped.world.forge.state().issues[epic].open);
+        let is_in = |whole: &Whole, phase: Phase| {
             let at = progress::of_run(&whole.host.run).expect("read");
             assert_eq!(at.expect("a phase").position.phase, phase);
         };
         let mut whole = one(ForgeKind::GitHub, &[]);
         whole.trips("@cycle-1:grand-resolve-1", "grand 1", 150);
-        is_open_in(&whole, Phase::Resolution);
+        is_in(&whole, Phase::Resolution);
         whole.stops_at("action end phase-done");
         let late = format!("{}#90", names(whole.kind).app);
         let forge = whole.host.looped.world.forge.clone();
         forge.add_issue(&late, "late", "A leaf.\n\n## Acceptance\n\n1. All of it.\n");
         let parent = Some(whole.host.looped.epic.to_owned());
         forge.state().issues.get_mut(&late).expect("child").parent = parent;
-        let mut table = whole.host.run.table().expect("table");
-        let mut step = Step::new("late", StepKind::Issue, Some(&late));
-        step.decided_alone = Some(0);
-        table.steps.push(step);
-        whole.host.run.save_table(&table).expect("table");
+        whole.by_the_text(
+            "add --handle <handle> --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>",
+            &[("<new>", "late"), ("<issue>", &late), ("<step>", "s1"), ("<note>", "late")],
+        );
         whole.trips("late:advance-1", "late own", 250);
-        is_open_in(&whole, Phase::Closing);
-        whole.did(&[("land late", 0)]);
+        is_in(&whole, Phase::Closing);
         whole.goes_to_its_end();
         whole.did(&[("land s1", 1), ("land late", 1), ("search late ", 2)]);
     }
@@ -376,7 +378,7 @@ mod broken_epic_tests {
         let first = (whole.host.run.clone(), whole.handle.clone());
         whole.takes_over();
         let second = whole.in_session(first);
-        let done = whole.land(&job, &words).expect("landed");
+        let done = whole.does(&job, &words);
         whole.host.ended(&job, &done);
         let forge = whole.host.looped.world.forge.clone();
         let before = forge.state().calls.clone();

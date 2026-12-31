@@ -142,6 +142,7 @@ pub mod whole_epic_tests {
         pub machine: Arc<Machine>,
         /// The actions given, but for waits.
         pub acts: RefCell<Vec<String>>,
+        /// Each job that ran, with its session.
         pub jobs: RefCell<Vec<(u32, String)>>,
         /// How often the session was told to wait.
         pub waits: Cell<usize>,
@@ -430,6 +431,24 @@ pub mod whole_epic_tests {
             }
         }
 
+        /// What the job `name` does by its `words`.
+        pub fn does(&self, name: &str, words: &[&str]) -> Outcome {
+            let session = self.host.run.session().0;
+            self.jobs.borrow_mut().push((session, name.to_owned()));
+            let done = match words[0] {
+                "advance" => self.advance(words),
+                "land" => self.land(name, words),
+                _ => {
+                    let hosts = test_processes();
+                    set_test_processes(None);
+                    let done = verb(words);
+                    set_test_processes(hosts);
+                    done
+                }
+            };
+            done.unwrap_or_else(|why| panic!("{name}: {why}"))
+        }
+
         /// Do what each live job does, and end it. `false` when it was stopped there.
         pub fn runs_jobs(&self) -> bool {
             for (name, words) in self.host.live_jobs() {
@@ -437,24 +456,9 @@ pub mod whole_epic_tests {
                     return false;
                 }
                 let words = called(&self.host.root, &words);
-                let session = self.host.run.session().0;
-                self.jobs.borrow_mut().push((session, name.clone()));
-                let done = match words[0] {
-                    "advance" => self.advance(&words),
-                    "land" => self.land(&name, &words),
-                    _ => {
-                        let hosts = test_processes();
-                        set_test_processes(None);
-                        let done = verb(&words);
-                        set_test_processes(hosts);
-                        done
-                    }
-                };
-                let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
+                let done = self.does(&name, &words);
                 println!("{name}: {}\n{}", done.code, done.lines.join("\n"));
                 if (self.halts.borrow_mut())(&format!("after {name}")) {
-                    // Nobody heard of it, so the next session has it run again.
-                    self.jobs.borrow_mut().pop();
                     return false;
                 }
                 // Nobody edits an issue here, so no snapshot may say so.
@@ -498,7 +502,7 @@ pub mod whole_epic_tests {
         }
 
         /// The landing of a step's PR, which the forge merges into what `main` is then.
-        pub fn land(&self, name: &str, words: &[&str]) -> Result<Outcome, String> {
+        fn land(&self, name: &str, words: &[&str]) -> Result<Outcome, String> {
             let step = name.split(':').next().expect("a step");
             let change = self.changes.borrow()[step].clone();
             let own = &change.own;
@@ -1067,9 +1071,8 @@ pub mod whole_epic_tests {
         /// What was done so far, and where: the reviewers' calls, the owners' answers
         /// and the landings.
         pub calls: Vec<String>,
-        /// The reviewers' calls that were answered, by the names that they keep in every
-        /// session.
-        pub asked: Vec<String>,
+        /// How many answers of reviewers can be used.
+        pub answers: usize,
     }
 
     impl Plot {
@@ -1277,13 +1280,8 @@ pub mod whole_epic_tests {
     fn answer(plot: &mut Plot, (program, stage): (&str, &Path), brief: &str) -> String {
         let place = place_of(stage);
         let request = file(stage, "request.md");
-        // A judge without a usable answer is asked once more.
-        if !plot.unsorted.contains(&place.as_str()) {
-            let call = stage.file_name().expect("a call").to_string_lossy();
-            let (call, _) = call.rsplit_once("-call").expect("its number");
-            plot.asked.push(format!("{place} {program} {call}"));
-        }
         let mut says = |duty: &str| plot.calls.push(format!("{duty} {place} {program}"));
+        plot.answers += 1;
         if !request.is_empty() {
             says("position");
             println!("---- {program} {place}\n{request}\n----");
@@ -1301,6 +1299,7 @@ pub mod whole_epic_tests {
         if !claims.is_empty() {
             says("sort");
             if plot.unsorted.contains(&place.as_str()) {
+                plot.answers -= 1;
                 return "It depends.".to_owned();
             }
             let judged = |claim: &&str| {

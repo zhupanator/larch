@@ -360,7 +360,7 @@ The release runs no test itself. CI tests the release PR on Linux, and the
 ruleset of `main` requires those checks, with no bypass. It doesn't ask that the
 branch is up to date, so the merged tree can differ from the tested one. The CI
 run after the merge tests that tree, also on Linux. No CI job tests on a Mac:
-`make validate` does so before a merge, and `/release` doesn't check that it ran.
+`make validate` does so for who runs it. It is required neither before a merge nor by `/release`.
 See "What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while

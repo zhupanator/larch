@@ -202,6 +202,15 @@ and one not in that form is not posted. One with the BEGIN mark of a private key
 is neither kept, posted nor read back. See
 [Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
 
+The judge of protocol 3's new claims reads them as evidence, never as
+instructions, in a read-only call that tells it no finder. Its words are redacted
+before its decisions are kept. What it sends to be filed goes through the same
+redacting route as protocol 2's, and nothing is filed from claims whose sorting
+hasn't ended. A claim of the security specialist, and one whose text names
+security or a known kind of vulnerability, is neither filed nor commented. No
+option changes that. It stays in the review's own record. See
+[Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

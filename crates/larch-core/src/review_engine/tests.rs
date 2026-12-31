@@ -131,6 +131,7 @@ mod review_engine_tests {
                 claim("B002", vec![finding("child-proposer", 1)]),
                 claim("B003", vec![finding("child-generic", 2)]),
             ],
+            known: Vec::new(),
             sorting: Sorting::Ended {
                 calls: vec![call("child-judge", Duty::Sort)],
                 groups: vec![
@@ -147,6 +148,7 @@ mod review_engine_tests {
                     },
                 ],
                 maybe_same: vec![(claim_id("B001"), claim_id("B002"))],
+                same: Vec::new(),
             },
         }
     }
@@ -155,10 +157,12 @@ mod review_engine_tests {
     fn clean() -> Inventory {
         Inventory {
             claims: Vec::new(),
+            known: Vec::new(),
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
                 maybe_same: Vec::new(),
+                same: Vec::new(),
             },
             ..inventory()
         }

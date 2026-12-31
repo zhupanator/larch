@@ -73,6 +73,7 @@ mod operator_answers;
 mod origins;
 mod outcomes;
 mod outstanding;
+mod owed_checks;
 mod pacing;
 mod panel_briefs;
 mod posting;
@@ -138,6 +139,7 @@ use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
+    owed_check,
     settings::Settings,
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
@@ -1552,6 +1554,10 @@ pub struct PostMergeArgs {
     project: String,
     #[arg(long)]
     commit: String,
+    /// The commit was red and is reported: the issue `<project>#<n>`, or the
+    /// run's anomaly `A<n>`. Waits for nothing.
+    #[arg(long)]
+    reported: Option<String>,
 }
 
 #[derive(Args)]
@@ -1578,7 +1584,7 @@ pub struct WatchArgs {
     tripped: bool,
 }
 
-#[derive(Args, Default)]
+#[derive(Args, Clone, Default)]
 pub struct FoundArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1621,6 +1627,10 @@ pub struct FoundArgs {
     /// The body's own line that tells a retry the filing is there already.
     #[arg(skip)]
     marker: Option<String>,
+    /// The landed commit of `--project` whose red default-branch CI the bug
+    /// is: `post-merge` gave its result.
+    #[arg(long)]
+    commit: Option<String>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
@@ -2556,7 +2566,8 @@ impl Run {
 
     /// Give each step the merges accepted without a review (#10275) that its
     /// saved row has, and no other: a note is free text that many commands
-    /// write, and only [`Self::save_accepting`] adds one.
+    /// write, and only [`Self::save_accepting`] adds one. The CI checks that
+    /// row owes (#9792) stay too: only [`Self::save_accepting`] ends one.
     ///
     /// # Errors
     /// Refuses a table without a step that has one, and a saved table that
@@ -2573,13 +2584,16 @@ impl Run {
             }
         }
         for step in &mut table.steps {
-            step.note = unreviewed::kept(saved.get(&step.name), &step.note);
+            let had = saved.get(&step.name);
+            step.note = unreviewed::kept(had, &step.note);
+            step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
         }
         Ok(())
     }
 
-    /// Save a state with the accepted merges it has: what the operator's
-    /// answer just settled, or what the epic holds.
+    /// Save a state with the accepted merges and the owed CI checks it has:
+    /// what the operator's answer or a check just settled, or what the epic
+    /// holds.
     ///
     /// # Errors
     /// Refuses an invalid table, writing nothing.

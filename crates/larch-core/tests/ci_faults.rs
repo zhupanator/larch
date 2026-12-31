@@ -129,13 +129,13 @@ fn real_logs_of_the_linters_give_each_row() {
             [
                 "lint",
                 "SC2178",
-                &format!("{script}:178"),
+                &format!("{script}:178:1"),
                 "Variable was used as an array but is now assigned a string.",
             ],
             [
                 "lint",
                 "SC2128",
-                &format!("{script}:184"),
+                &format!("{script}:184:11"),
                 "Expanding an array without an index only gives the first element.",
             ],
         ]
@@ -272,7 +272,8 @@ fn cargo_test_and_shell_harnesses_name_what_failed() {
         ],
     ];
     assert_eq!(rows(&github(cargo)), tests);
-    let missing = github(&cargo.replace("test t::one ... FAILED\n", ""));
+    let missing = cargo.replace("test t::one ... FAILED\n", "");
+    let missing = github(&missing.replace("    t::one\n", ""));
     assert_eq!(missing.faults.len(), 1);
     assert_eq!(why(&missing), "2 tests failed, and 1 have a name");
 
@@ -535,17 +536,19 @@ fn a_run_that_was_ended_borrows_nothing_from_the_next() {
         "running 2 tests\ntest a ... FAILED\ntest a ... FAILED\n\nfailures:\n\nfailures:\n    a\n    b\n\n",
         "test result: FAILED. 0 passed; 2 failed; 0 ignored",
     );
-    assert_eq!(why(&github(twice)), "2 tests failed, and 1 have a name");
+    assert_eq!(faults(&github(twice)).len(), 2);
+    let short = twice.replace("    b\n", "");
+    assert_eq!(why(&github(&short)), "2 tests failed, and 1 have a name");
 }
 
 #[test]
 fn a_harness_keeps_what_it_says_under_a_failure() {
     let found = github(concat!(
-        "error: cannot find `y`\n --> c.rs:1:2\n\nFAIL: x.sh - 2 failed\n  first case\n  second case\nLARCH_HARNESS_TIMING\tstep-7a-bash-harness\t0.2s\n",
+        "error: cannot find `y`\n --> c.rs:1:2\n\nFAIL: x differs\n  first case\n  second case\nLARCH_HARNESS_TIMING\tstep-7a-bash-harness\t0.2s\n",
         "make: *** [Makefile:6: step-7a-bash-harness] Error 1\nDATABASE ERROR no connection\n",
         "error[E0425]: no `x`\n --> b.rs:1:2\n\ndocs/a.md:17:3 error MD001 Heading levels",
     ));
-    let message = "FAIL: x.sh - 2 failed | first case | second case";
+    let message = "FAIL: x differs | first case | second case";
     assert_eq!(
         rows(&found),
         [
@@ -601,4 +604,73 @@ fn a_key_within_a_line_is_hidden_and_ends_with_its_step() {
     assert!(faults(&open).contains(&["lint", "", "a.rs:1", "x"]));
     let hidden = "a private key without an end hides a part of the log";
     assert!(open.unread.iter().any(|unread| unread.why.starts_with(hidden)));
+}
+
+/// The short rows of `cargo test --quiet`, and the marks of a test's mode.
+#[test]
+fn each_form_of_a_cargo_row_names_its_test() {
+    let program = |row: &str| {
+        format!(
+            "\nrunning 1 test\n{row}\nfailures:\n\n---- t::a stdout ----\nnote: no panic\n\nfailures:\n    t::a\n\n\
+             test result: FAILED. 0 passed; 1 failed; 0 ignored\n\nerror: test failed, to rerun pass `--lib`\n"
+        )
+    };
+    let next = "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored\n\nDiff in b.rs:4:\n";
+    let forms = [
+        "t::a --- FAILED\n",
+        "test t::a - should panic ... FAILED\n",
+        "a form of another day\n",
+    ];
+    for form in forms {
+        let found = github(&format!("{}{next}", program(form)));
+        let found = rows(&found);
+        assert_eq!(found[0], ["test", "t::a", "", "note: no panic"], "{form}");
+        assert_eq!(found.len(), 2);
+    }
+}
+
+#[test]
+fn a_test_that_failed_each_try_counts_once() {
+    let found = github(concat!(
+        "  TRY 1 FAIL [   1.0s] (1/1) a t::x\n  stderr ───\n\n    thread 't' (1) panicked at a.rs:1:2:\n    no\n\n",
+        "  TRY 2 FAIL [   1.0s] (1/1) a t::x\n  stderr ───\n\n    thread 't' (1) panicked at a.rs:1:2:\n    no\n\n",
+        "────────────\n     Summary [   2.0s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
+        "  TRY 2 FAIL [   1.0s] (1/1) a t::x\nerror: test run failed",
+    ));
+    assert_eq!(rows(&found), [["test", "a t::x", "a.rs:1:2", "no"]]);
+}
+
+#[test]
+fn a_sum_is_no_failure_of_its_own() {
+    let found = github(concat!(
+        "FAIL: one\nFAIL: test-x.sh (1 failures, 41 passes)\nLARCH_HARNESS_TIMING\ttest-x\t0.2s\n",
+        "make: *** [Makefile:4: test-x] Error 1\n",
+        "FAIL: test-y.sh - 2 failed, 3 passed, 0 skipped\n  two\n  three\nLARCH_HARNESS_TIMING\ttest-y\t0.2s\n",
+        "make: *** [Makefile:5: test-y] Error 1",
+    ));
+    let found: Vec<_> = rows(&found).iter().map(|row| [row[1], row[3]]).collect();
+    let expected = [["test-x", "FAIL: one"], ["test-y", "two"], ["test-y", "three"]];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_diagnostic_ends_where_its_lines_end() {
+    let found = github(concat!(
+        "In a.sh line 2:\ncp $1 $2\n   ^-- SC2086 (info): Double quote.\n      ^-- SC2086 (info): Double quote.\n\n",
+        "error[S062/large]: too large\nLint: 1 error(s), 0 warning(s)\nlarch 61.3.0\na.md:1: no owner",
+    ));
+    assert_eq!(
+        rows(&found),
+        [
+            ["lint", "SC2086", "a.sh:2:4", "Double quote."],
+            ["lint", "SC2086", "a.sh:2:7", "Double quote."],
+            ["lint", "S062/large", "", "too large"],
+            ["policy", "", "a.md:1", "no owner"],
+        ]
+    );
+    let body = "QUJDREVGR0hJSktMTU5PUA==";
+    let key = github(&format!(
+        "##[debug]-----BEGIN PRIVATE KEY-----\n##[debug]{body}\n##[debug]-----END PRIVATE KEY-----"
+    ));
+    assert!(!format!("{key:?}").contains(body));
 }

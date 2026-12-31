@@ -18,9 +18,9 @@ use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    collect_descendants, confirm_process_group_absent_by, confirmation_deadline, patience,
-    read_process_identity, rest_until_gone, signal_group_and_descendants, signal_group_from_anchor,
-    validate_process_identity_with_policy,
+    confirm_process_group_absent_by, confirmation_deadline, descendants_by_program, descendants_in,
+    patience, read_process_identity, rest_until_gone, signal_group_and_descendants,
+    signal_group_from_anchor, validate_process_identity_with_policy,
 };
 use std::{
     collections::BTreeSet,
@@ -486,13 +486,24 @@ impl<'a> JobGroups<'a> {
     }
 
     /// TERM to the worker's group, bound to the worker's own identity. One that
-    /// was not delivered is not noted, so the group is still to be asked.
+    /// was not delivered is not noted, so the group is still to be asked. It may
+    /// end a wrapper that is the one tie to a child started since the last look, so
+    /// whom the table shows just before is recorded first.
     fn ask_worker(
         &mut self,
         host: &dyn ProcessIdentityHost,
         request: &JobStopRequest<'_>,
     ) -> Result<ValidationResult, String> {
-        let descendants = collect_descendants(host, self.worker.pid);
+        let descendants = match host.process_table() {
+            Some(mut rows) => {
+                let descendants = descendants_in(host, &rows, self.worker.pid);
+                // Without a newer table whoever is new is known, not recorded.
+                let _ = self.learn_from(host, &mut rows);
+                self.save()?;
+                descendants
+            }
+            None => descendants_by_program(host, self.worker.pid),
+        };
         request.in_time(host)?;
         self.store_asking(self.worker.pgid)?;
         let signaled = signal_group_and_descendants(
@@ -581,32 +592,16 @@ impl<'a> JobGroups<'a> {
         {
             self.keep(row.pgid, row.sid, Some(self.worker.clone()));
         }
-        let mut possible = self.see(&rows);
-        for _ in 0..RECORD_ROUNDS {
-            let owned = self.owned(host, &rows);
-            let new: Vec<ProcessRow> = rows
-                .iter()
-                .filter(|row| owned.contains(&row.pid) && !self.is_recorded(host, row))
-                .copied()
-                .collect();
-            if new.is_empty() {
-                break;
+        let possible = match self.learn_from(host, &mut rows) {
+            Ok(possible) => possible,
+            Err(reason) => {
+                // This may be the stop's last look, and a later stop has no
+                // other trace of a group whose leader and parent are gone by
+                // then.
+                let _ = self.save();
+                return Err(reason);
             }
-            let recorded = self.record(host, &new);
-            self.know(&possible);
-            rows = match recorded {
-                Ok(newer) => newer,
-                Err(reason) => {
-                    // This may be the stop's last look, and a later stop has no
-                    // other trace of a group whose leader and parent are gone by
-                    // then.
-                    let _ = self.save();
-                    return Err(reason);
-                }
-            };
-            possible = self.see(&rows);
-        }
-        self.know(&possible);
+        };
         let mut live: Vec<LiveGroup> = self
             .groups
             .iter()
@@ -639,6 +634,38 @@ impl<'a> JobGroups<'a> {
             self.members = live.iter().map(members).collect();
         }
         Ok(live)
+    }
+
+    /// Record whom `rows` proves to be the job's, and know whoever may be. To
+    /// record somebody takes a newer table, which `rows` then is. Gives those in
+    /// it who may be the job's.
+    ///
+    /// # Errors
+    ///
+    /// The table cannot be read again. The groups are then known all the same.
+    fn learn_from(
+        &mut self,
+        host: &dyn ProcessIdentityHost,
+        rows: &mut Vec<ProcessRow>,
+    ) -> Result<Vec<ProcessRow>, String> {
+        let mut possible = self.see(rows);
+        for _ in 0..RECORD_ROUNDS {
+            let owned = self.owned(host, rows);
+            let new: Vec<ProcessRow> = rows
+                .iter()
+                .filter(|row| owned.contains(&row.pid) && !self.is_recorded(host, row))
+                .copied()
+                .collect();
+            if new.is_empty() {
+                break;
+            }
+            let recorded = self.record(host, &new);
+            self.know(&possible);
+            *rows = recorded?;
+            possible = self.see(rows);
+        }
+        self.know(&possible);
+        Ok(possible)
     }
 
     /// Whoever in `rows` may be the job's work: those in a session of the job, their
@@ -973,10 +1000,10 @@ fn is_same_process(
 
 #[cfg(test)]
 mod tests {
+    use super::super::collect_descendants;
     use super::{
         EVIDENCE_NOT_STORED, JOB_GROUPS_POLL, JobGroups, JobStopRequest, ProcessRow,
-        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT, collect_descendants,
-        rest_until_gone,
+        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT, rest_until_gone,
     };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
@@ -2220,6 +2247,19 @@ mod tests {
         assert_eq!(result.reason, "process-group-still-live:32");
         assert_eq!(table.stop(&worker, &daemon), "terminated");
         assert_eq!(table.signaled(), [(32, Term), (32, Kill)]);
+    }
+
+    /// The table read just before the TERM shows it first, when the look before
+    /// that had nobody new to record.
+    #[test]
+    fn a_child_that_starts_just_before_the_term_is_recorded_first() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        assert!(table.groups(&worker, &daemon).may_survive(&table));
+        table.before_table(2, |table| table.start(process(32, WRAPPER, 32, 32, None)));
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert!(table.row(32).is_none());
+        assert!(table.signaled().contains(&(32, Kill)));
     }
 
     /// One that the third table shows first is the next look's to record. Till

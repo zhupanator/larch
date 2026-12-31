@@ -787,9 +787,14 @@ fn validate_recorded_command(
 /// it is, when the table can't be read.
 #[must_use]
 pub fn collect_descendants(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
-    let Some(rows) = host.process_table() else {
-        return descendants_by_program(host, pid);
-    };
+    host.process_table().map_or_else(
+        || descendants_by_program(host, pid),
+        |rows| descendants_in(host, &rows, pid),
+    )
+}
+
+/// [`collect_descendants`] in the process table `rows`.
+fn descendants_in(host: &dyn ProcessIdentityHost, rows: &[ProcessRow], pid: i32) -> Vec<i32> {
     let row_of = |pid: i32| rows.iter().find(|row| row.pid == pid);
     let mut own = vec![host.current_pid()];
     while let Some(parent) = own.last().and_then(|pid| row_of(*pid)).map(|row| row.ppid)

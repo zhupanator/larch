@@ -685,7 +685,10 @@ mod tests {
             [test.as_path()]
         );
         // One that isn't there stands for no other.
-        assert!(temporary_roots_of(given(&path.join("none")), given(&tmpdir)).is_empty());
+        assert_eq!(
+            temporary_roots_of(given(&path.join("none")), given(&tmpdir)),
+            [] as [std::path::PathBuf; 0]
+        );
         assert!(temporary_roots_of(None, given(&tmpdir)).contains(&tmpdir));
     }
 

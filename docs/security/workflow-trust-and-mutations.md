@@ -827,8 +827,10 @@ missing (#10202). A table that does not get there within five seconds or the
 caller's limit, or that cannot be read, proves nothing. In each case the teardown fails as below. Whoever is in a session that a
 process of the job made, or may have made since a look saw it, is reported as
 unverified too. A look records whom its first process table shows, and then whom
-the table read after that shows. A descendant that only a later table shows is
-known, and the next look records it. A descendant that left the session and whose parent exited before
+the table read after that shows. The table read just before the first TERM is
+recorded from too. A descendant that only a later table shows is
+known, and the next look records it while a parent or a recorded process still
+ties it to the job. A descendant that left the session and whose parent exited before
 a look read the two of them is not found, and neither is a process that Linux hides from the user,
 with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
 

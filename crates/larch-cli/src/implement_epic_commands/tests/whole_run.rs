@@ -30,7 +30,7 @@ mod landing_play;
 mod merged_by_hand;
 mod migrated;
 #[cfg(test)]
-mod panel;
+pub mod panel;
 mod panel_by_role;
 #[cfg(test)]
 mod plan_to_done;

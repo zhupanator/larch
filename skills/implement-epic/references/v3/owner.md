@@ -23,6 +23,8 @@ You keep this step until it is merged, in this one conversation. You write the c
 - **If you are a successor**, the lines `before` and `account` say why the owner before you is gone and what it knew. Go on in its clone. If that is gone, or isn't at the PR's branch, clone again and start from the heads in the `pr` lines, and keep unpushed work that you find. Do only what is due: what is answered on record isn't asked again.
 - **You may be wrong, and so may a finding.** Defend correct behavior with evidence. The independent reviewer checks every repair of yours.
 
+A file `private-<finding>.md` in `{{step_dir}}` has the text of a finding that its issue calls private. Repair it as the others, and put nothing of it into an issue, a PR, a commit or a comment. Say there only that you repaired that finding.
+
 ## The hand-back
 
 The file in `expects` begins with its form, names the request it answers, and ends with its marker:

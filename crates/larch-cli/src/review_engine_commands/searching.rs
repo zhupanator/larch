@@ -156,25 +156,38 @@ pub fn together(ends: Ends) -> Result<Searched, String> {
     })
 }
 
-fn one(
-    asked: &Asked<'_>,
-    (finder, assignment): &(Party, Assignment),
-    launch: &Launcher<'_>,
-) -> Result<Covered<Findings>, String> {
-    let call = CallId {
-        place: asked.place.clone(),
+/// The first attempt of `finder` at its search in the round `place`.
+pub fn first_call(place: &Place, finder: &Party, assignment: &Assignment) -> CallId {
+    CallId {
+        place: place.clone(),
         reviewer: finder.clone(),
         stands_for: None,
         assignment: assignment.clone(),
         duty: Duty::Search,
         part: 1,
         attempt: 1,
-    };
+    }
+}
+
+/// What a search about `revisions` is bound to.
+///
+/// # Errors
+/// They can't be written.
+pub fn bound(revisions: &[Revision]) -> Result<String, String> {
+    serde_json::to_string_pretty(revisions).map_err(|error| error.to_string())
+}
+
+fn one(
+    asked: &Asked<'_>,
+    (finder, assignment): &(Party, Assignment),
+    launch: &Launcher<'_>,
+) -> Result<Covered<Findings>, String> {
+    let call = first_call(asked.place, finder, assignment);
     let dir = asked.keeper.conversation(finder, assignment);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let before = before(asked, &call)?;
     let revisions = asked.material.revisions;
-    let bound = serde_json::to_string_pretty(revisions).map_err(|error| error.to_string())?;
+    let bound = bound(revisions)?;
     let texts = Texts::of(&call)?;
     let version = texts.version();
     let with = Cover {

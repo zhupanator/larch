@@ -6,6 +6,7 @@
 //! through the forge: several steps may share one issue, so the status is
 //! computed over every step on that issue.
 
+use super::already_done;
 use super::elsewhere;
 use super::protocol;
 use super::scheduler::note_waits;
@@ -274,6 +275,9 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
         step.review = Review::None;
         step.note = unreviewed::noted(&step.note, entries);
     }
+    if let Op::AlreadyDone(pr) = op {
+        step.note = already_done::noted(&step.note, pr);
+    }
     step.state = to;
     Ok(())
 }
@@ -386,8 +390,8 @@ pub fn give_up(
     Ok(child_effect(table, name, &Op::GiveUp))
 }
 
-/// What a step already ended by [`Op::SettleMerged`] asks of the forge, for a
-/// settle made again.
+/// What a step already ended by [`Op::SettleMerged`] or [`Op::AlreadyDone`]
+/// asks of the forge, for the operation made again.
 #[must_use]
 pub fn settled_effect(table: &StateTable, name: &str) -> Effect {
     child_effect(table, name, &Op::SettleMerged(Vec::new()))

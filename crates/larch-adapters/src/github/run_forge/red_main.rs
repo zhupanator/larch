@@ -10,11 +10,12 @@ use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
     GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, GitHubRepositoryRef, WorkflowRun,
     implement_epic::{
-        ci::CheckState,
+        ci::{Check, CheckState},
         forge::{AccessTier, Failure, FailureKind, RunFuture},
     },
     red_main::{
         SCAN, WORKFLOWS, Workflow,
+        checks::{self, BranchState},
         claim::{ClaimWrite, Seen, StoredClaim},
         enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
@@ -54,14 +55,19 @@ impl<'a> GitHubRepair<'a> {
         format!("{}#{number}", self.project)
     }
 
-    /// The push runs of the default branch of each of `workflows`.
-    async fn push_runs(&self, workflows: &[Workflow]) -> Result<Vec<PushRun>, Failure> {
+    async fn default_branch(&self) -> Result<(GitHubRepositoryRef, String), Failure> {
         let (repository, value) = self.forge.repo(self.project).await?;
         let branch = text(&value, "default_branch");
         if branch.is_empty() {
             let detail = format!("{} names no default branch", self.project);
             return Err(failure(FailureKind::Other, detail));
         }
+        Ok((repository, branch))
+    }
+
+    /// The push runs of the default branch of each of `workflows`.
+    async fn push_runs(&self, workflows: &[Workflow]) -> Result<Vec<PushRun>, Failure> {
+        let (repository, branch) = self.default_branch().await?;
         let branch = encode_path_segment(&branch);
         let mut runs = Vec::new();
         for workflow in workflows {
@@ -358,6 +364,25 @@ impl RepairForge for GitHubRepair<'_> {
         Box::pin(self.push_runs(&[SCAN]))
     }
 
+    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
+        Box::pin(async move {
+            let (_, branch) = self.default_branch().await?;
+            checks::read(self.forge, self.project, &branch, beside).await
+        })
+    }
+
+    fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
+        Box::pin(async move {
+            // Another provider's check has no job, and its name says enough.
+            if check.job.parse::<u64>().is_err() {
+                return Ok(None);
+            }
+            // Nor does one too large, or one that can't be read now.
+            let log = self.forge.job_log(self.project, &check.job).await;
+            Ok(log.unwrap_or_default())
+        })
+    }
+
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
         Box::pin(self.failed(seen))
     }
@@ -431,7 +456,7 @@ impl RepairForge for GitHubRepair<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeNow, FailedJob, GitHubRepair, RepairForge as _, Retry, Seen};
+    use super::{BranchState, ChangeNow, FailedJob, GitHubRepair, RepairForge as _, Retry, Seen};
     use crate::github::run_forge::{GitHubRunForge, tests::github_run_forge_tests::scripted};
     use larch_core::implement_epic::forge::FailureKind;
     use serde_json::{Value, json};
@@ -509,6 +534,107 @@ mod tests {
         let answers = vec![repo(), ("GET", SCANS, 200, list(7, "CodeQL"))];
         let (runs, _) = ask!(answers, |own| own.scans());
         assert_eq!(runs.expect("runs")[0].run.database_id, 7);
+    }
+
+    /// The answers about a default branch of one commit: the runs with their
+    /// `jobs`, the `statuses` of other providers, and the `required` contexts.
+    fn commit(jobs: &Value, statuses: &Value, required: &Value) -> Vec<Answer> {
+        let run = json!({"id": 7, "name": "pipeline", "head_branch": "main", "event": "push",
+            "run_attempt": 1, "status": "completed", "conclusion": "success"});
+        let has_jobs = jobs.as_array().is_some_and(|jobs| !jobs.is_empty());
+        let runs = if has_jobs { json!([run]) } else { json!([]) };
+        let list = |key: &str, rows: &Value| {
+            let count = rows.as_array().map_or(0, Vec::len);
+            json!({"total_count": count, key: rows})
+        };
+        let protection = "/repos/o/r/branches/main/protection/required_status_checks";
+        let read = json!({"sha": "abc", "parents": []});
+        let mut answers = vec![
+            repo(),
+            repo(),
+            repo(),
+            ("GET", "/repos/o/r/commits/main", 200, read),
+            (
+                "GET",
+                "/repos/o/r/actions/runs",
+                200,
+                list("workflow_runs", &runs),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/runs/7/jobs",
+                200,
+                list("jobs", jobs),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/abc/check-runs",
+                200,
+                list("check_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/abc/status",
+                200,
+                list("statuses", statuses),
+            ),
+            ("GET", "/repos/o/r/check-runs/2/annotations", 200, json!([])),
+        ];
+        for _ in 0..2 {
+            answers.push((
+                "GET",
+                protection,
+                200,
+                json!({"contexts": required, "checks": []}),
+            ));
+            answers.push(("GET", "/repos/o/r/rules/branches/main", 200, json!([])));
+        }
+        answers
+    }
+
+    #[tokio::test]
+    async fn a_check_of_any_name_and_provider_decides_as_the_branch_requires_it() {
+        let status = |name: &str, state: &str| {
+            json!({"id": name.len(), "context": name, "state": state,
+                "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:05:00Z"})
+        };
+        let job = json!([{"id": 2, "name": "nightly", "status": "completed",
+            "conclusion": "failure", "runner_id": 1, "completed_at": "2026-12-01T10:01:00Z",
+            "steps": [{"name": "Run", "number": 2, "status": "completed", "conclusion": "failure"}]}]);
+        let (none, all) = (
+            json!([]),
+            json!([status("ci/build", "failure"), status("lint", "success")]),
+        );
+        for (jobs, statuses, required, failed) in [
+            // A provider without any workflow.
+            (&none, &all, &none, Some(vec!["ci/build"])),
+            (&none, &all, &json!(["ci/build"]), Some(vec!["ci/build"])),
+            (&none, &all, &json!(["lint"]), Some(vec![])),
+            // The run passed without this job, which may fail.
+            (
+                &job,
+                &json!([status("lint", "success")]),
+                &none,
+                Some(vec![]),
+            ),
+            (&job, &json!([status("lint", "pending")]), &none, None),
+            (&none, &all, &json!(["on pull requests alone"]), None),
+        ] {
+            let (state, log) = ask!(commit(jobs, statuses, required), |own| own.checks(None));
+            let state = state.unwrap_or_else(|error| panic!("{error:?}: {log:#?}"));
+            let found = match &state {
+                BranchState::Known(verdict) => {
+                    let names = verdict.failed.iter().map(|check| check.name.as_str());
+                    Some(names.collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            assert_eq!(found, failed, "{state:?}: {log:#?}");
+        }
+        let (state, _) = ask!(commit(&none, &none, &none), |own| own.checks(None));
+        assert_eq!(state, Ok(BranchState::Nothing));
+        let (state, _) = ask!(vec![repo()], |own| own.checks(None));
+        assert!(state.is_err());
     }
 
     #[tokio::test]

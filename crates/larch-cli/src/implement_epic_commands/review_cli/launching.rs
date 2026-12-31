@@ -5,14 +5,15 @@
 //! the call returned and its processes ended.
 
 use super::{
-    CallEnvironment, Stop, apart, require_vendor, run_call_by, still_admitted, vendor_handle,
+    CallEnvironment, Stop, apart, looping, require_vendor, run_call_by, still_admitted,
+    vendor_handle,
 };
 use crate::{
     implement_epic_commands::{
         Run,
         account::EpicAccount,
         admission::{Place, Places},
-        programs::programs_watched,
+        programs::{handed_on, programs_watched},
     },
     review_engine_commands::driving::Brought,
 };
@@ -30,7 +31,8 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, mpsc::channel},
+    thread,
 };
 use tokio::sync::watch;
 
@@ -45,7 +47,7 @@ pub struct Launching<'a> {
     pub clone: &'a (dyn Fn(&CallId) -> Result<PathBuf, String> + Sync),
     pub limits: &'a ProbeLimits,
     pub given: &'a CallEnvironment,
-    /// Turns true when the command is to stop.
+    /// Turns true when the command is to stop, as [`stoppable`] has it.
     pub stop: watch::Receiver<bool>,
     ready: Mutex<BTreeMap<CallId, Ready>>,
 }
@@ -190,4 +192,38 @@ fn files(stage: &Path) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(files)
+}
+
+/// Do `work` while `TERM`, `INT` and `HUP` end nothing, but turn what it is
+/// given true.
+///
+/// # Errors
+/// The signals can't be waited for.
+pub fn stoppable<T>(work: impl FnOnce(watch::Receiver<bool>) -> T) -> Result<T, String> {
+    let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+    let (stop, stopped) = watch::channel(false);
+    let (done, over) = watch::channel(false);
+    let (caught, catches) = channel();
+    Ok(thread::scope(|scope| {
+        let mut over = over;
+        scope.spawn(handed_on(move || {
+            runtime.block_on(async {
+                let signals = looping::stop_signals();
+                let _ = caught.send(());
+                let Some(signals) = signals else { return };
+                tokio::select! {
+                    () = signals => {
+                        let _ = stop.send(true);
+                        // The calls look at it for as long as they run.
+                        let _ = over.changed().await;
+                    }
+                    _ = over.changed() => {}
+                }
+            });
+        }));
+        let _ = catches.recv();
+        let given = work(stopped);
+        drop(done);
+        given
+    }))
 }

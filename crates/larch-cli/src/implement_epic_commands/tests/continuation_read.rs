@@ -58,7 +58,10 @@ mod continuation_read_tests {
     fn read(run: &Run, text: &str) -> Result<Vec<String>, String> {
         let file = run.dir.parent().expect("root").join("next.md");
         fs::write(&file, text).expect("continuation");
-        carrying::read(&run.dir, Some(&file)).map(|outcome| outcome.lines)
+        let mut lines = carrying::read(&run.dir, Some(&file))?.lines;
+        // Those of the entries (#9791) have tests of their own.
+        lines.retain(|line| !line.starts_with("entry "));
+        Ok(lines)
     }
 
     fn handback() -> String {

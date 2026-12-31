@@ -163,4 +163,21 @@ mod continuation_tests {
         let early: jiff::Timestamp = "2026-12-15T08:00:00Z".parse().expect("time");
         assert_eq!(trim_recorded(&text, early), None);
     }
+
+    #[test]
+    fn entries_are_list_items_and_paragraphs_of_the_last_two_headings() {
+        let text = "#### Where the run stands\n- no entry\n\n#### First\n\n- Post it on\n  the epic:\n\n  - with its link\n1. Land `s1`.\n2) Then wait.\n12 days are left,\nno more.\n\n```text\na\n\n- b\n```\n#### Instructions\n> Never on\n> Fridays.\n\nNone.\n";
+        assert_eq!(
+            entries(text),
+            [
+                "- Post it on\n  the epic:\n  - with its link",
+                "1. Land `s1`.",
+                "2) Then wait.\n12 days are left,\nno more.",
+                "```text\na\n- b\n```",
+                "> Never on\n> Fridays.",
+            ]
+        );
+        let none = entries("#### First\nnone.\n#### Instructions\n- none\n");
+        assert_eq!(none, [""; 0]);
+    }
 }

@@ -1,0 +1,783 @@
+//! The reviewers' records in comments, and their way back (#9550).
+//!
+//! A comment holds one record whole, under a marker that names the review and
+//! the file. What a session on another machine needs of a review comes back
+//! from the comments alone: every answer, and every conversation with its
+//! sessions, attempts and usage. The replies as the programs gave them, the
+//! files staged for a call and the programs' own sessions stay on the machine.
+
+use super::{
+    call::{CallId, Duty},
+    checked::Checked,
+    conversation::{Conversation, ConversationId, review_of},
+    evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
+    panel::{ROLES, Role},
+    position::Positions,
+    record::{Record, RecordRef, read, take, write},
+    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
+};
+use crate::{
+    implement_epic::{
+        panel_answer::{Fault, no_key_mark},
+        rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
+        settings::limits,
+    },
+    redact_issue_text_outbound,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{self, Write as _},
+};
+
+/// What the file name of a conversation begins with.
+const CONVERSATION: &str = "conversation-";
+
+/// The fields that name something of the caller's: a subject, a step, a check,
+/// a pull request or an assignment, or an item by one of them. A name can look
+/// like a key, and a changed one names something else.
+const NAMES: [&str; 7] = ["subject", "step", "check", "of", "assignment", "item", "id"];
+
+/// `record` with every text in it in its public form. Names stay as they are.
+///
+/// This is taken once, when an answer is read and before anything is kept or
+/// refers to it: the file and the comment then hold the same text, and a
+/// reference resolves alike in both.
+///
+/// # Errors
+/// A text whose secrets can't be taken out, such as one with the BEGIN mark of
+/// a private key: redacting would cut it there. And what [`Record::check`]
+/// refuses.
+pub fn public<T: Record>(record: &T) -> Result<T, Fault> {
+    record.check().map_err(Fault::new)?;
+    let failed = |error: serde_json::Error| Fault::new(error.to_string());
+    let mut value = serde_json::to_value(record).map_err(failed)?;
+    scrub(&mut value)?;
+    serde_json::from_value(value).map_err(failed)
+}
+
+fn scrub(value: &mut Value) -> Result<(), Fault> {
+    match value {
+        Value::String(text) => {
+            no_key_mark(text)?;
+            *text = redact_issue_text_outbound(text)
+                .map_err(|_| Fault::new("a secret in it can't be taken out".to_owned()))?;
+            Ok(())
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(scrub),
+        Value::Object(fields) => (fields.iter_mut())
+            .filter(|(name, value)| !(value.is_string() && NAMES.contains(&name.as_str())))
+            .try_for_each(|(_, value)| scrub(value)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+    }
+}
+
+/// A record that is the answer of a reviewer or negotiator.
+pub trait Answer: Record + Clone + PartialEq + Send + Sync {
+    /// The one file that holds it.
+    fn file(&self) -> AnswerFile;
+
+    /// The attempts that gave it. None gave the lead's own positions.
+    fn calls(&self) -> &[CallId];
+
+    /// What it was given about, where the record tells.
+    fn revisions(&self) -> &[Revision];
+
+    /// The records that it can't be read without.
+    fn needs(&self) -> Vec<&RecordRef> {
+        Vec::new()
+    }
+
+    /// The items it answers, where it answers some.
+    fn items(&self) -> BTreeSet<&ItemId> {
+        BTreeSet::new()
+    }
+
+    /// Whether it is `earlier` with more parts answered. It counts in its place.
+    fn extends(&self, _earlier: &Self) -> bool {
+        false
+    }
+
+    /// Those of its kind in `restored`.
+    fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self>;
+}
+
+impl Answer for Findings {
+    fn file(&self) -> AnswerFile {
+        AnswerFile::of(&self.call)
+    }
+
+    fn calls(&self) -> &[CallId] {
+        std::slice::from_ref(&self.call)
+    }
+
+    fn revisions(&self) -> &[Revision] {
+        &self.revisions
+    }
+
+    fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
+        &restored.findings
+    }
+}
+
+impl Answer for Checked {
+    fn file(&self) -> AnswerFile {
+        AnswerFile::of(&self.call)
+    }
+
+    fn calls(&self) -> &[CallId] {
+        std::slice::from_ref(&self.call)
+    }
+
+    fn needs(&self) -> Vec<&RecordRef> {
+        vec![&self.repairs]
+    }
+
+    fn revisions(&self) -> &[Revision] {
+        &self.revisions
+    }
+
+    fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
+        &restored.checks
+    }
+}
+
+impl Answer for Positions {
+    fn file(&self) -> AnswerFile {
+        AnswerFile {
+            duty: if self.exchange == 1 {
+                Duty::Position
+            } else {
+                Duty::Discuss
+            },
+            round: self.place.round,
+            part: 1,
+            reviewer: self.by.clone(),
+            assignment: (self.calls.first())
+                .map_or_else(Assignment::whole, |call| call.assignment.clone()),
+            stands_for: self.stands_for.as_ref().map(|it| it.role.clone()),
+        }
+    }
+
+    fn calls(&self) -> &[CallId] {
+        &self.calls
+    }
+
+    fn needs(&self) -> Vec<&RecordRef> {
+        std::iter::once(&self.claims).chain(&self.shown).collect()
+    }
+
+    fn revisions(&self) -> &[Revision] {
+        &[]
+    }
+
+    fn items(&self) -> BTreeSet<&ItemId> {
+        self.items.iter().map(|it| &it.item).collect()
+    }
+
+    fn extends(&self, earlier: &Self) -> bool {
+        self.items.len() > earlier.items.len()
+            && (self.file(), self.needs(), &self.stands_for)
+                == (earlier.file(), earlier.needs(), &earlier.stands_for)
+            && earlier.items.iter().all(|it| self.items.contains(it))
+            && self.calls.len() > earlier.calls.len()
+            && earlier.calls.iter().all(|it| self.calls.contains(it))
+    }
+
+    fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
+        &restored.positions
+    }
+}
+
+/// The file of a role's conversation on one assignment:
+/// `conversation-<role>[.<assignment>].md`.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ConversationFile {
+    pub role: Party,
+    pub assignment: Assignment,
+}
+
+impl ConversationFile {
+    /// Read a name back; `None` for a name of any other form.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let whose = name.strip_prefix(CONVERSATION)?.strip_suffix(".md")?;
+        let (role, assignment) = whose.split_once('.').unwrap_or((whose, WHOLE));
+        let file = Self {
+            role: worker(role)?,
+            assignment: Assignment::new(assignment).ok()?,
+        };
+        (file.to_string() == name).then_some(file)
+    }
+}
+
+impl fmt::Display for ConversationFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{CONVERSATION}{}", self.role)?;
+        if self.assignment.as_str() != WHOLE {
+            write!(f, ".{}", self.assignment)?;
+        }
+        f.write_str(".md")
+    }
+}
+
+/// The marker line of the comment that holds the file `name` of the review
+/// `unit`. Names that look like a key are spelled as in the record.
+#[must_use]
+pub fn marker(unit: &Unit, name: &str) -> String {
+    let line = |names: &str| format!("<!-- implement-epic:{names} -->");
+    let names = format!("{}:{name}", unit_name(unit));
+    let plain = line(&names);
+    if is_public(&plain) {
+        plain
+    } else {
+        line(&escaped(&names))
+    }
+}
+
+/// Whether the forge takes nothing out of `text`.
+fn is_public(text: &str) -> bool {
+    redact_issue_text_outbound(text).is_ok_and(|kept| kept == text)
+}
+
+/// Read a [`marker`] back: the review, and the name of a file, with
+/// `:<k>/<n>:<digest>` after it where the comment holds part `k` of `n`.
+#[must_use]
+pub fn parse_marker(line: &str) -> Option<(Unit, String)> {
+    let line = plain(line);
+    let (unit, name) = line
+        .strip_prefix("<!-- implement-epic:")?
+        .strip_suffix(" -->")?
+        .split_once(':')?;
+    Some((parse_unit(unit)?, name.to_owned()))
+}
+
+/// The answer that `text`, the content of `file`, holds: that of `place` alone,
+/// whichever attempt gave it.
+///
+/// # Errors
+/// What can't be read, and another record.
+pub fn read_answer<T: Answer>(place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
+    let answer: T = take(&file.to_string(), text).map_err(|fault| fault.to_string())?;
+    let id = answer.id();
+    if answer.file() == *file && id.as_ref() == place {
+        Ok(answer)
+    } else {
+        Err(format!("{file} is another record, {id}"))
+    }
+}
+
+/// The comments that hold `text`, the content of the file `name` of `unit`: one,
+/// or several where it is longer than a comment may be. The forge takes secrets
+/// out of a comment by itself, so what it would change isn't posted, nor what it
+/// would change in the whole: a secret that two parts share shows in neither.
+fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<String>, String> {
+    let shown = spelled(text)?;
+    let whole = frame(&marker(unit, name), what, &shown, "\n");
+    let mut are_public = is_public(&whole);
+    let bodies = if whole.len() <= limits::COMMENT_SPLIT {
+        vec![whole]
+    } else {
+        let digest = short(text);
+        let part = |k: usize, n: usize, text: &str| {
+            let marker = marker(unit, &format!("{name}:{k}/{n}:{digest}"));
+            frame(&marker, what, text, "\n")
+        };
+        let budget = limits::COMMENT_SPLIT - part(99_999, 99_999, "").len();
+        let mut chunks = Vec::new();
+        let mut rest = shown.as_str();
+        while !rest.is_empty() {
+            let mut cut = rest.floor_char_boundary(budget);
+            // Both fences are longer than the longest run of backticks in it.
+            loop {
+                let needed = cut + 2 * (longest_backtick_run(&rest[..cut]) + 3);
+                if needed <= budget {
+                    break;
+                }
+                cut = rest.floor_char_boundary(cut - (needed - budget).div_ceil(3));
+            }
+            let (chunk, after) = rest.split_at(cut);
+            // The reader takes this line's end off again.
+            chunks.push(format!("{chunk}\n"));
+            rest = after;
+        }
+        let n = chunks.len();
+        (chunks.iter().enumerate())
+            .map(|(at, chunk)| part(at + 1, n, chunk))
+            .collect()
+    };
+    are_public &= bodies.iter().all(|body| is_public(body));
+    if are_public {
+        Ok(bodies)
+    } else {
+        Err(format!(
+            "{name} is not in its public form: it was not posted"
+        ))
+    }
+}
+
+/// The start of the digest of `text`.
+fn short(text: &str) -> String {
+    Digest::of(text).as_str()[..16].to_owned()
+}
+
+/// `text`, a record's, with each name in it that redacting would change spelled
+/// otherwise in JSON. It is read as before.
+fn spelled(text: &str) -> Result<String, String> {
+    fn names<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| names(item, found)),
+            Value::Object(fields) => {
+                for (field, value) in fields {
+                    match value {
+                        Value::String(name) if NAMES.contains(&field.as_str()) => {
+                            found.insert(name);
+                        }
+                        _ => names(value, found),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let mut found = BTreeSet::new();
+    names(&value, &mut found);
+    let mut shown = text.to_owned();
+    for name in found {
+        let literal = serde_json::to_string(name).map_err(|error| error.to_string())?;
+        if !is_public(&literal) {
+            shown = shown.replace(&literal, &format!("\"{}\"", escaped(name)));
+        }
+    }
+    if plain(&shown) == text {
+        Ok(shown)
+    } else {
+        Err("it can't be spelled for a comment".to_owned())
+    }
+}
+
+/// `name` as [`spelled`] writes it, with an escape for each character. JSON as
+/// records are written has none for such a character: a text's own backslash is
+/// two there.
+fn escaped(name: &str) -> String {
+    (name.encode_utf16()).fold(String::new(), |mut text, unit| {
+        let _ = write!(text, "\\u{unit:04x}");
+        text
+    })
+}
+
+/// What [`escaped`] wrote at the start of `text`, one ASCII character of a name.
+fn unescaped(text: &str) -> Option<char> {
+    let code = text.strip_prefix("\\u00")?.get(..2)?;
+    let byte = u8::from_str_radix(code, 16).ok()?;
+    byte.is_ascii_graphic().then(|| char::from(byte))
+}
+
+fn plain(shown: &str) -> String {
+    let mut text = String::with_capacity(shown.len());
+    let mut rest = shown;
+    while let Some(at) = rest.find('\\') {
+        text.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(character) = unescaped(rest) {
+            text.push(character);
+            rest = &rest[6..];
+        } else {
+            let escape = rest.chars().take(2).map(char::len_utf8).sum();
+            text.push_str(&rest[..escape]);
+            rest = &rest[escape..];
+        }
+    }
+    text + rest
+}
+
+/// The comments that hold `answer`.
+///
+/// # Errors
+/// What [`Record::check`] refuses, and an answer not in its [`public`] form,
+/// which would come back as another.
+pub fn answer_comments<T: Answer>(answer: &T) -> Result<Vec<String>, String> {
+    let file = answer.file();
+    if public(answer).map_err(|fault| fault.to_string())? != *answer {
+        return Err(format!(
+            "{file} is not in its public form: it was not posted"
+        ));
+    }
+    let what = match file.duty {
+        Duty::Search => "Findings",
+        Duty::Sort | Duty::Join => "Decisions",
+        Duty::Position | Duty::Discuss => "Positions",
+        Duty::Check => "Check of the repairs by",
+    };
+    let of = if file.duty == Duty::Check { "" } else { "of " };
+    let whose = (file.stands_for.as_ref()).map_or_else(
+        || file.reviewer.to_string(),
+        |role| format!("{} for {role}", file.reviewer),
+    );
+    let id = answer.id();
+    let place = id.as_ref();
+    let what = format!("{what} {of}{whose} in round {}", place.round);
+    let name = file.to_string();
+    comments(&place.unit, &name, &what, &write(answer)?)
+}
+
+/// `conversation` as its comment holds it.
+///
+/// # Errors
+/// As [`public`].
+pub fn shown(conversation: &Conversation) -> Result<Conversation, Fault> {
+    public(&conversation.without_output())
+}
+
+/// The comments that hold `conversation` as [`shown`]. It is posted again as
+/// the conversation goes on.
+///
+/// # Errors
+/// As [`public`].
+pub fn conversation_comments(conversation: &Conversation) -> Result<Vec<String>, String> {
+    let shown = shown(conversation).map_err(|fault| fault.to_string())?;
+    let id = &shown.id;
+    let file = ConversationFile {
+        role: id.reviewer.clone(),
+        assignment: id.assignment.clone(),
+    };
+    comments(
+        &id.as_ref().unit,
+        &file.to_string(),
+        &format!(
+            "The conversation of {}, {} calls",
+            id.reviewer,
+            shown.calls.len()
+        ),
+        &write(&shown)?,
+    )
+}
+
+/// The comments that hold `record`, one that answers refer to, such as a round's
+/// claims or its repairs, and its name.
+///
+/// # Errors
+/// As [`answer_comments`].
+pub fn record_comments<T: Record>(record: &T) -> Result<(RecordRef, Vec<String>), String> {
+    let text = write(record)?;
+    let name = RecordRef::of(record, &text);
+    let what = format!("Record {} of round {}", name.record, name.place.round);
+    let comments = comments(&name.place.unit, &name.file(), &what, &text)?;
+    Ok((name, comments))
+}
+
+/// The file that holds what `call` answered. `None` for a judge's, which is in
+/// the round's claims.
+#[must_use]
+pub fn answer_file(call: &CallId) -> Option<AnswerFile> {
+    let file = AnswerFile::of(call);
+    match call.duty {
+        Duty::Search | Duty::Check => Some(file),
+        // Those of all parts are one record.
+        Duty::Position | Duty::Discuss => Some(AnswerFile { part: 1, ..file }),
+        Duty::Sort | Duty::Join => None,
+    }
+}
+
+/// What a review's comments hold.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Restored {
+    /// Of each file, the record of the first comment that counts.
+    pub findings: BTreeMap<AnswerFile, Findings>,
+    pub checks: BTreeMap<AnswerFile, Checked>,
+    pub positions: BTreeMap<AnswerFile, Positions>,
+    /// Of each conversation, the record that goes on from every other one.
+    pub conversations: BTreeMap<ConversationFile, Conversation>,
+    /// Why each other comment of the review doesn't count.
+    pub skipped: Vec<String>,
+    /// The text of each other record, by [`RecordRef::file`].
+    pub records: BTreeMap<String, String>,
+}
+
+/// A file as comments hold it.
+struct Held<'a> {
+    /// The comment that ends it.
+    id: &'a str,
+    unit: Unit,
+    name: String,
+    text: Result<String, String>,
+}
+
+/// The files that `comments` hold, in the order in which they became whole.
+fn held<'a>(comments: &'a [IdComment], accounts: &[&str]) -> Vec<Held<'a>> {
+    let mut ordered: Vec<(usize, &IdComment)> = comments.iter().enumerate().collect();
+    ordered.sort_by_key(|(index, comment)| order_key(*index, &comment.id));
+    let mut held = Vec::new();
+    let mut open: BTreeMap<String, Open<'_>> = BTreeMap::new();
+    for (_, comment) in ordered {
+        let Some((unit, marked)) = (comment.body.lines().next())
+            .map(str::trim_end)
+            .and_then(parse_marker)
+        else {
+            continue;
+        };
+        let id = comment.id.as_str();
+        let text = content(comment, accounts);
+        let (name, part) = marked.split_once(':').unwrap_or((&marked, ""));
+        let name = name.to_owned();
+        if part.is_empty() {
+            let text = text.map(|text| plain(&text));
+            held.push(Held {
+                id,
+                unit,
+                name,
+                text,
+            });
+            continue;
+        }
+        let of = part.split_once(':').and_then(|(numbers, digest)| {
+            let (k, n) = numbers.split_once('/')?;
+            let (k, n): (usize, usize) = (k.parse().ok()?, n.parse().ok()?);
+            (1..=n).contains(&k).then_some((k, n, digest))
+        });
+        let (Some((k, n, digest)), Ok(text)) = (of, &text) else {
+            let text = text.and_then(|_| Err("its marker names no part".to_owned()));
+            held.push(Held {
+                id,
+                unit,
+                name,
+                text,
+            });
+            continue;
+        };
+        let key = format!("{}:{name}:{n}:{digest}", unit_name(&unit));
+        let one = open.entry(key).or_insert_with(|| Open {
+            id,
+            unit,
+            name,
+            n,
+            parts: BTreeMap::new(),
+        });
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        one.parts.entry(k).or_insert_with(|| text.to_owned());
+        if one.parts.len() == n && !one.parts.contains_key(&0) {
+            let whole = plain(&one.parts.values().map(String::as_str).collect::<String>());
+            let text = if short(&whole) == digest {
+                Ok(whole)
+            } else {
+                Err("its parts are not those of one text".to_owned())
+            };
+            held.push(Held {
+                id,
+                unit: one.unit.clone(),
+                name: one.name.clone(),
+                text,
+            });
+            // A later one is the same again.
+            one.parts.insert(0, String::new());
+        }
+    }
+    held.extend(
+        (open.into_values())
+            .filter(|one| !one.parts.contains_key(&0))
+            .map(|one| {
+                let missing = (1..=one.n).find(|k| !one.parts.contains_key(k));
+                let k = missing.unwrap_or_default();
+                Held {
+                    text: Err(format!("part {k} of {} is missing", one.n)),
+                    id: one.id,
+                    unit: one.unit,
+                    name: one.name,
+                }
+            }),
+    );
+    held
+}
+
+/// A file of which not every part was seen.
+struct Open<'a> {
+    id: &'a str,
+    unit: Unit,
+    name: String,
+    n: usize,
+    parts: BTreeMap<usize, String>,
+}
+
+/// Read the answers in the review `unit` of `subject`, and the conversations
+/// they were given in, back from `comments`, those of its pull request or issue.
+///
+/// As under protocol 2, only what the run's own `accounts` wrote counts, and
+/// the first readable comment of an answer does, or a later one that has more
+/// parts of the same. An answer counts only if the reviewer's conversation is
+/// there and took it, which that of a replaced attempt never is. A comment that
+/// is there and doesn't count is told, so that a missing answer never passes for
+/// one that found nothing.
+#[must_use]
+pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&str]) -> Restored {
+    let mut restored = Restored::default();
+    let place = Place {
+        subject: subject.to_owned(),
+        unit: unit.clone(),
+        round: 1,
+    };
+    let review = review_of(&place);
+    let held = held(comments, accounts);
+    // Which attempts were replaced, the conversations say.
+    for one in held.iter().filter(|one| one.unit == review.unit) {
+        let Some(file) = ConversationFile::parse(&one.name) else {
+            continue;
+        };
+        let id = ConversationId::new(&place, &file.role, &file.assignment);
+        let found = one.text.clone().and_then(|text| {
+            read::<Conversation>(&one.name, Some(&text), &id)
+                .map_err(|fault| fault.to_string())?
+                .ok_or_else(|| "it is empty".to_owned())
+        });
+        let taken = found.and_then(|found| match restored.conversations.get(&file) {
+            Some(kept) if kept.goes_on_from(&found) => Ok(()),
+            Some(kept) if !found.goes_on_from(kept) => {
+                Err("another one doesn't go on from it, nor it from that".to_owned())
+            }
+            _ => {
+                restored.conversations.insert(file, found);
+                Ok(())
+            }
+        });
+        if let Err(why) = taken {
+            restored.skip(one, &why);
+        }
+    }
+    // The check of a cycle's repairs refers to records of the cycle.
+    let is_record = |one: &Held<'_>| one.name.starts_with("review-");
+    let of_review =
+        |one: &&Held<'_>| one.unit == *unit || one.unit == review.unit && is_record(one);
+    for one in held.iter().filter(of_review) {
+        let Some(file) = AnswerFile::parse(&one.name) else {
+            if is_record(one)
+                && let Err(why) = restored.record(one)
+            {
+                restored.skip(one, &why);
+            }
+            continue;
+        };
+        let place = Place {
+            round: file.round,
+            ..place.clone()
+        };
+        let text = one.text.clone();
+        let taken = match file.duty {
+            Duty::Search => text.and_then(|text| {
+                let answer = restored.answer(&place, &file, &text)?;
+                first(&mut restored.findings, file, answer)
+            }),
+            Duty::Check => text.and_then(|text| {
+                let answer = restored.answer(&place, &file, &text)?;
+                first(&mut restored.checks, file, answer)
+            }),
+            Duty::Position | Duty::Discuss => text.and_then(|text| {
+                let answer = restored.answer(&place, &file, &text)?;
+                first(&mut restored.positions, file, answer)
+            }),
+            // The judge's decisions are in the round's claims.
+            Duty::Sort | Duty::Join => continue,
+        };
+        if let Err(why) = taken {
+            restored.skip(one, &why);
+        }
+    }
+    restored
+}
+
+/// The text that `comment` holds, when it is one of the run's own `accounts`.
+fn content(comment: &IdComment, accounts: &[&str]) -> Result<String, String> {
+    if accounts.contains(&comment.author.as_str()) {
+        unframe(&comment.body).ok_or_else(|| "its text is cut".to_owned())
+    } else {
+        Err(format!(
+            "by {}, not the run's own account {}",
+            comment.author,
+            accounts.join(" or ")
+        ))
+    }
+}
+
+fn first<T: Answer>(
+    kept: &mut BTreeMap<AnswerFile, T>,
+    file: AnswerFile,
+    answer: T,
+) -> Result<(), String> {
+    if (kept.get(&file)).is_some_and(|earlier| !answer.extends(earlier)) {
+        return Err("an earlier comment of the name counts".to_owned());
+    }
+    kept.insert(file, answer);
+    Ok(())
+}
+
+impl Restored {
+    /// The answer that `call` gave, or gave a part of, as text.
+    #[must_use]
+    pub fn text(&self, call: &CallId) -> Option<String> {
+        fn of<T: Answer>(answers: &BTreeMap<AnswerFile, T>, call: &CallId) -> Option<String> {
+            let answer = answers.values().find(|it| it.calls().contains(call))?;
+            write(answer).ok()
+        }
+        of(&self.findings, call)
+            .or_else(|| of(&self.checks, call))
+            .or_else(|| of(&self.positions, call))
+    }
+
+    /// Whether the record that `name` refers to is there, unchanged.
+    #[must_use]
+    pub fn holds(&self, name: &RecordRef) -> bool {
+        let digest = |text: &String| Digest::of(text) == name.digest;
+        let mut positions = self.positions.values().filter_map(|it| write(it).ok());
+        self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
+    }
+
+    /// Take one that is no answer. Its name has its digest.
+    fn record(&mut self, one: &Held<'_>) -> Result<(), String> {
+        let text = one.text.clone()?;
+        if !one.name.ends_with(&format!("-{}.md", short(&text))) {
+            return Err("its text is not the one that its name tells".to_owned());
+        }
+        self.records.insert(one.name.clone(), text);
+        Ok(())
+    }
+
+    fn skip(&mut self, one: &Held<'_>, why: &str) {
+        let (name, id) = (&one.name, one.id);
+        (self.skipped).push(format!("skipped {name} comment {id}: {why}"));
+    }
+
+    /// The answer that `text` holds: that of `file` at `place` alone.
+    fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
+        let answer: T = read_answer(place, file, text)?;
+        self.counts(file, &answer)?;
+        Ok(answer)
+    }
+
+    /// Whether `answer`, that of `file`, counts here: its conversation is there
+    /// and took it.
+    ///
+    /// # Errors
+    /// Why it doesn't.
+    pub fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
+        // The lead alone answers without a call.
+        let is_called = |role: &Role| role.id == file.reviewer.as_str();
+        if answer.calls().is_empty() && ROLES.iter().any(is_called) {
+            return Err("it names no call that gave it".to_owned());
+        }
+        for call in answer.calls() {
+            let id = ConversationId::of(call);
+            let whose = ConversationFile {
+                role: id.reviewer,
+                assignment: id.assignment,
+            };
+            match self.conversations.get(&whose) {
+                Some(conversation) => conversation.takes(call)?,
+                None => {
+                    return Err(format!(
+                        "{whose} is not there, which tells whether it counts"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -169,8 +169,8 @@ mod review_engine_sorting_tests {
                     return Err(out.clone());
                 }
                 Ok(RunsOn {
-                    setup: larch_core::review_engine::conversation::Setup {
-                        program: one.setup.cli,
+                    setup: larch_core::review_engine::panel::Setup {
+                        cli: one.setup.cli,
                         model: one.setup.model.clone(),
                         effort: one.setup.effort.clone(),
                     },
@@ -183,6 +183,7 @@ mod review_engine_sorting_tests {
                 inventory: &self.inventory,
                 panel: &panel,
                 runs_on: &runs_on,
+                holds: &|_| Ok(true),
                 material: &Material {
                     scope: "`issue.md` is the issue.",
                     files: &self.material,

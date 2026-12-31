@@ -2082,6 +2082,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             if epics {
                 let read = fs::read_to_string(&own).expect("continued");
                 assert_eq!(read.trim(), says("Of the epic.").trim());
+                // It is older than what the lost one's session did (#9791).
+                let printed = lines(carrying::read(&run.dir, None));
+                assert!(printed.iter().any(|line| line.contains(" unsure ")));
+                assert!(!printed.iter().any(|line| line.contains(" owed ")));
             }
         }
     }

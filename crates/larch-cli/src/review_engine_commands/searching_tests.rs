@@ -364,8 +364,8 @@ mod review_engine_searching_tests {
             ("docs/deep.md", "deep"),
             ("CLAUDE.md", "```\n@web/AGENTS.md\n```\n"),
         ]);
-        let module = format!("160000,{},vendored", "1".repeat(40));
-        git(dir, &["update-index", "--add", "--cacheinfo", &module]);
+        let module = format!("160000 {} 0\tvendored", "1".repeat(40));
+        larch_test_support::index_info(dir, &[module.as_bytes()]);
         let linked = committed(dir);
         fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
         let head = commit(&[("AGENTS.md", "new")]);

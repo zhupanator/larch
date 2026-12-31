@@ -270,11 +270,12 @@ mod beside_ci_tests {
         let (child, pr) = Child::begun();
         let head = child.head();
         finds_nothing(&child);
-        ci(
-            &child,
-            &head,
-            vec![vec![check("test", Conclusion::Failure)]],
-        );
+        // A GitHub status has its context in its id.
+        let test = Check {
+            job: "status-integration tests".to_owned(),
+            ..check("test", Conclusion::Failure)
+        };
+        ci(&child, &head, vec![vec![test]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
         let id = next.strip_prefix("round 1 fix: ").expect("a repair");

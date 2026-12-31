@@ -163,7 +163,8 @@ impl Check {
     }
 }
 
-fn word(text: &str) -> String {
+/// `text` as one word of a wait's line.
+pub(super) fn word(text: &str) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join("_");
     if joined.is_empty() {
         "-".to_owned()

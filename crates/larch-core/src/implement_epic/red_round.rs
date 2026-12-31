@@ -7,7 +7,7 @@
 //! redacted when it was read.
 
 use super::{
-    ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional},
+    ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional, word},
     forge::{JobStep, StepEnd},
     settings::limits,
     settle,
@@ -747,13 +747,14 @@ impl RedRound {
     }
 
     /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
-    /// the same head has jobs of its own.
+    /// the same head has jobs of its own. A wait prints an id as one word.
     #[must_use]
     pub fn has(&self, failed: &[(String, String)]) -> bool {
         let others = self.repeats.iter().chain(&self.unchecked);
         let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
         failed.iter().all(|(id, url)| {
-            self.logged().any(|job| job.id == *id) || pages.contains(&clean(url).as_str())
+            self.logged().any(|job| word(&job.id) == word(id))
+                || pages.contains(&clean(url).as_str())
         })
     }
 

@@ -887,8 +887,10 @@ fn quiet(
     let held = blocks::read_block(body, "continuation").unwrap_or_default();
     // The hand-back's own file is on the epic word for word, or the epic's is
     // what the session handed back.
+    let whole = super::readers::whole(dir.parent(), body);
+    let whole = blocks::read_block(&whole, "continuation").unwrap_or_default();
     let written = last.continuation == "epic"
-        || fs::read_to_string(&last.continuation).is_ok_and(|text| text.trim() == held.trim());
+        || fs::read_to_string(&last.continuation).is_ok_and(|text| text.trim() == whole.trim());
     if held.trim().is_empty()
         || !written
         || ledger::choose_continuation(dir, epic, None, &rows, body)? != "epic"

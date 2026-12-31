@@ -48,6 +48,12 @@ fn entry(part: &str) -> Option<Named> {
     whole.then_some(Named { round, digests })
 }
 
+/// Whether `part` of a note is such an entry.
+#[must_use]
+pub fn is_entry(part: &str) -> bool {
+    entry(part).is_some()
+}
+
 /// `note` naming the file `named`, in place of any that it named before.
 #[must_use]
 pub fn noted(note: &str, named: &Named) -> String {

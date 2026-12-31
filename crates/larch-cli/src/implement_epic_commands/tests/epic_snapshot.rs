@@ -403,6 +403,79 @@ pub(super) mod epic_snapshot_tests {
         a_snapshot_stays_as_it_was(ForgeKind::GitLab);
     }
 
+    /// The record that `/epic` keeps in an epic, of a leaf whose repository has
+    /// another name now.
+    fn epic_record(kind: ForgeKind) -> String {
+        let page = match kind {
+            ForgeKind::GitHub => "issues",
+            ForgeKind::GitLab => "-/issues",
+        };
+        let url = format!("https://forge.test/gone/app/{page}/70");
+        let record = format!("{{\"leaves\":[{{\"title\":\"After #71\",\"url\":\"{url}\"}}]}}");
+        larch_core::with_epic_proposal_block("", &record).expect("a record")
+    }
+
+    /// #10615: what `/epic` records in an epic, in a child that is an epic and in one
+    /// that is named, names no issue and is no item. A damaged record is text.
+    fn the_record_of_epic_is_no_text(kind: ForgeKind) {
+        let review = Review::landed(kind);
+        let (app, _) = review.projects();
+        let epic = review.epic.run.epic();
+        let group = app.split_once('/').expect("a group").0;
+        let (child, named) = match kind {
+            ForgeKind::GitHub => (format!("{app}#2"), format!("{app}#9")),
+            ForgeKind::GitLab => (format!("{group}&8"), format!("{group}&7")),
+        };
+        if kind == ForgeKind::GitHub {
+            review.issue(&named, |it| "[EPIC] More".clone_into(&mut it.title));
+        }
+        let record = epic_record(kind);
+        let sources = [&epic, &child, &named];
+        for name in sources {
+            review.issue(name, |it| {
+                it.body = format!("{}\n{record}\nWritten after it.\n", it.body);
+            });
+        }
+        // A damaged one stays, and what it names is asked for.
+        let cut = record.replace("}]}", "");
+        review.issue(&epic, |it| it.body = it.body.replace(&record, &cut));
+        let lines = review.freeze(1, "");
+        assert!(
+            lines.iter().any(|it| it.starts_with("missing gone/app#70")),
+            "{lines:?}"
+        );
+        let whole = review.snapshot(1).gathered.sources;
+        let whole = whole.iter().find(|it| it.role == Role::Epic);
+        assert!(whole.expect("the epic").body.contains(&cut));
+
+        review.issue(&epic, |it| it.body = it.body.replace(&cut, &record));
+        let lines = review.freeze(1, "");
+        assert!(
+            lines.last().expect("a line").ends_with(" complete"),
+            "{lines:?}"
+        );
+        let snapshot = review.snapshot(1);
+        for name in sources {
+            let mut all = snapshot.gathered.sources.iter();
+            let source = all.find(|it| it.reference == *name).expect("a source");
+            assert!(!source.body.contains("larch:epic-proposal"), "{name}");
+            assert!(source.body.ends_with("\n\nWritten after it.\n"), "{name}");
+        }
+        let items = fs::read_to_string(review.dir(1).join("items.tsv")).expect("items");
+        assert!(items.contains("Written after it."), "{items}");
+        assert!(!items.contains("leaves"), "{items}");
+    }
+
+    #[test]
+    fn the_record_of_epic_is_no_text_on_github() {
+        the_record_of_epic_is_no_text(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_record_of_epic_is_no_text_on_gitlab() {
+        the_record_of_epic_is_no_text(ForgeKind::GitLab);
+    }
+
     /// Acceptance 4 and 7: a project that can't be read is named, and what was
     /// read of the others is fixed. Two branches of one project are two trees.
     #[test]
@@ -484,7 +557,8 @@ pub(super) mod epic_snapshot_tests {
         review.land(lib, 4, 11, &[("lib.txt", "l1\n")]);
         let (one, two) = (review.epic.pr(app, 11), review.epic.pr(app, 12));
         let mut state = review.epic.looped.world.forge.state();
-        state.changes.get_mut(&two).expect("12").description = "Other words.".to_owned();
+        "Other words.\n\n## Changed interfaces\n\n- `run` takes `--x`\n"
+            .clone_into(&mut state.changes.get_mut(&two).expect("12").description);
         drop(state);
         let issue = format!("{lib}#4");
         review.issue(&issue, |it| it.body = it.body.replace("Lib.", "Another."));
@@ -512,7 +586,14 @@ pub(super) mod epic_snapshot_tests {
             lines.last().expect("a line").ends_with(" complete"),
             "{lines:?}"
         );
-        let sources = review.snapshot(1).gathered.sources;
+        let gathered = review.snapshot(1).gathered;
+        // The map is made of the interfaces that the PR names now.
+        let named = gathered.changes.iter().find(|it| it.pr == two);
+        let named: Vec<&str> = (named.expect("12").said.iter())
+            .map(|it| it.text.as_str())
+            .collect();
+        assert_eq!(named, ["- `run` takes `--x`"]);
+        let sources = gathered.sources;
         assert_eq!(
             sources.iter().filter(|it| it.role == Role::Control).count(),
             1

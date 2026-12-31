@@ -543,6 +543,8 @@ mod record_session_tests {
                 )]),
                 ..DurableState::default()
             };
+            let issue = format!("{}#2", n.app);
+            world.forge.add_issue(&issue, "A step", "Do it.\n");
             let content = blocks::render_state_for(&state, 2);
             world.forge.state().issues.get_mut(epic).expect("epic").body =
                 blocks::write_block("Plan.\n", "state", Some(&content)).expect("body");

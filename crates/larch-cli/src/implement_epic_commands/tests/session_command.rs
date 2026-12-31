@@ -20,6 +20,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         session_requests::{dir_of, operation_of, reported, requests_of, save},
         steps,
     };
+    use crate::red_main_commands::TEST_ENTER;
     use clap::Parser;
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
@@ -33,6 +34,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
+    use larch_core::{
+        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
+        red_main::enter::{Entered, Entry},
+    };
+    use larch_test_support::FAKE_DAEMON_PID;
     use std::{
         cell::RefCell,
         fmt::Write as _,
@@ -164,6 +170,16 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let registry = looped.scratch().join("registry");
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
             set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
+            // As Claude Code does for each command. Every default branch is green.
+            set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
+            let green = |_: &str, _: &str| Entered {
+                entry: Entry::Green,
+                run: None,
+                commit: None,
+                claim: None,
+                problem: None,
+            };
+            TEST_ENTER.set(Some(Rc::new(green)));
         }
 
         /// The host of `run`, a session of `looped`.
@@ -196,16 +212,27 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
-            let id = value(&printed, "id").to_owned();
+            let protocol = value(&printed, "protocol").parse().expect("a protocol");
+            let limit = limit.map(|_| value(&printed, "limit").to_owned());
+            Self::loaded(looped, (n, value(&printed, "id")), protocol, limit)
+        }
+
+        /// What `start-run` loads for the session `n`, which the loop knows as `id`.
+        pub fn loaded(
+            looped: &Loop,
+            (n, id): (u32, &str),
+            protocol: u8,
+            limit: Option<String>,
+        ) -> (Run, String) {
             let lines = start_run(&StartRunArgs {
                 scratch: looped.scratch(),
                 epic: looped.epic.to_owned(),
                 session: n,
-                protocol: value(&printed, "protocol").parse().expect("a protocol"),
+                protocol,
                 transcript: Some(looped.transcript.clone()),
-                session_id: Some(id),
+                session_id: Some(id.to_owned()),
                 loop_dir: Some(looped.dir()),
-                limit: limit.map(|_| value(&printed, "limit").to_owned()),
+                limit,
             })
             .expect("start-run")
             .lines;
@@ -1263,7 +1290,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let older = host.step_dir("a").join("older.md");
         fs::write(
             &older,
-            "look 1 B001: not filed yet\nmaybe 1 B001 a/app#4 It\nword 1 B001: not filed yet\n",
+            "look 1 B001: not filed yet\nmaybe 1 B001 a/app#4 It\ndiscussion /own/review-1\n",
         )
         .expect("older");
         host.agent("id-a", "a own", Says::Working);
@@ -1278,8 +1305,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             host.dir()
         );
         assert!(told.contains(&command), "{told:?}");
-        let words = host.step_dir("a").join("review-1");
-        let words = format!("line a discussion {}", words.display());
+        let words = "line a discussion /own/review-1".to_owned();
         assert!(told.contains(&words), "{told:?}");
         assert_eq!(host.next(), "wait -");
         fs::write(&older, "").expect("older");
@@ -1392,10 +1418,18 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.next(), "start a.1");
         *host.first.borrow_mut() = vec![format!("{repair} claimed -")];
         let app = names(ForgeKind::GitHub).app;
-        assert_eq!(host.started("a.1", "id-a", "a own"), format!("judge {app}"));
+        // Another session repairs it, which asks nothing of this one.
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        for word in ["claimed", "retrying", "unknown"] {
+            let row = format!("red-main {app} {word} -");
+            *host.first.borrow_mut() = vec![row.clone()];
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action wait -");
+            assert!(lines.contains(&row), "{lines:?}");
+        }
         // The host's action, and the model that repairs.
         let counts = reported(&host.run, String::new()).expect("counts");
-        assert!(counts.contains("host: 5 (start 3, wait 2)"), "{counts}");
+        assert!(counts.contains("host: 9 (start 3, wait 6)"), "{counts}");
         let of_it = "Requests of the red-main agent: 1 (repair 1)";
         assert!(counts.contains(of_it), "{counts}");
     }
@@ -1417,7 +1451,89 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let again = format!("{repair} 2");
         assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
         host.agent("id-r2", &again, Says::Ended);
-        assert_eq!(host.next(), "judge red-main");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge red-main");
+        let app = names(ForgeKind::GitHub).app;
+        let (root, run) = (root(), host.dir());
+        for line in [
+            format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {app}"),
+            format!("write {app} on a line of its own at the end of {run}/red-main-left"),
+            format!("then session --run {run}"),
+        ] {
+            assert!(lines.contains(&line), "{line}: {lines:?}");
+        }
+    }
+
+    /// Without the session's process nobody could claim a repair: the session is told,
+    /// with the call that names it, and nothing else waits for that.
+    #[test]
+    fn a_session_whose_process_is_unknown_is_told_so() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        // No process has it.
+        set_test_var(ENV_CLAUDE_PID, "0");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge red-main", "{lines:?}");
+        assert!(lines[1].contains("CLAUDE_PID names the session's process"));
+        let (names_it, call) = lines[2]
+            .split_once(' ')
+            .and_then(|(_, it)| it.split_once(' '))
+            .expect("a call");
+        assert_eq!(call, format!("session --run {}", host.dir()));
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        let lines = host.call(&[]);
+        assert!(
+            lines
+                .iter()
+                .any(|it| it.starts_with("open judge red-main unasked"))
+        );
+        // The call as it is given.
+        assert_eq!(names_it, "LARCH_CLAUDE_PID=\"$PPID\"");
+        set_test_var(ENV_LARCH_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action wait -");
+        assert!(!lines.iter().any(|it| it.contains("red-main")), "{lines:?}");
+    }
+
+    /// A check of a landed commit that can't start or fails: the session is told of it,
+    /// it is made again, and a second failure stays.
+    #[test]
+    fn a_check_that_fails_is_told_of_and_made_once_more() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
+        let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
+        host.row("a", |step| {
+            step.state = StepState::Done;
+            step.note = format!("post-merge owed {app} {sha}");
+        });
+        let job = |number| format!("a:post-merge-{}-{number}", &sha[..12]);
+        *host.no_job.borrow_mut() = Some("no session owner");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge a");
+        assert!(lines[1].ends_with("could not be started: no session owner"));
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.jobs(), [job(1)]);
+        host.end_job(&job(1), 1);
+        *host.no_job.borrow_mut() = Some("no session owner");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge a");
+        assert!(
+            lines[1].ends_with(&format!(": see {}", &job(1)[2..])),
+            "{lines:?}"
+        );
+        // It can't be made again: that is told once too, and tried at each look.
+        let lines = host.call(&[]);
+        assert!(lines[1].ends_with("could not be started: no session owner"));
+        *host.no_job.borrow_mut() = Some("no session owner");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        let open = lines.iter().filter(|it| it.starts_with("open judge a "));
+        assert_eq!(open.count(), 2);
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.jobs(), [job(1), job(2)]);
+        host.end_job(&job(2), 1);
+        assert_eq!(host.next(), "judge a");
+        assert_eq!(host.next(), "end operator");
+        assert_eq!(host.jobs().len(), 2);
     }
 
     /// Another run of the same session finds the repair that is at work.

@@ -64,11 +64,12 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - `escalate stuck split <file>`: `split-start --handle <handle> --step <step>`. On `split refused` nothing more: its owner writes it again. On `split unsettled` a question row with the line.
 - `… rule … not dealt with: <why>`: the command files a rule that an owner wants changed, and asks the operator about one that it can't do without. Put right what `<why>` names, or do it yourself: `found --handle <handle> --kind work --outside --step <step> --project <project> --title <title> --body-file <file> --against none`, or a question row that holds the step. A change for another project than the step's is never filed for it: ask the operator.
 - `escalate stuck …` otherwise: nothing. Its owner is asked again with the reason.
-- `found …`: `found`, as above. `older …`: `found-sorted --handle <handle> --step <step>`.
+- `found …`: `found`, as above.
 - `remainder add <new> <issue> <step> <note>`: `add --handle <handle> --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
 - `approval <PR>`: *A missing approval*.
 - `landing blocked … moved …`, `left-lifted …`: nothing. The session ends `blocked`.
 - `blocked <step> … merged at <head>, not at <head>`, `<PR> is queued at …`, `… can't be read …`: a question row that holds the step, unless one is there.
+- `blocked <step> main is red <project> …`: nothing, it lands again. Where `<run>/red-main-left` names the project, a question row that holds the step.
 - `unanswered <step> <job> <pid>`: a job that may still run. Log an `anomaly` that names it, and run `stop-jobs --handle <handle> --step <step>`.
 - `refused <why>`, a name that ends in `:refused`: the result changed nothing. Repair what only you can, such as a question whose answer it waits for. The owner is asked again, or the job made again, after `--done`.
 
@@ -77,6 +78,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - `close <step>`: when the issue's Done-when holds, `step --handle <handle> close <step>`. Else add what is left to its note.
 - `person <step>`: `waiting-add --handle <handle> --kind person --reference <step> --why <why>`.
 - `post-merge … red`: read the job named. A failure that the merged code caused is a bug: `found --kind bug … --against <step> --commit <commit>`. Any other is an `anomaly`, then `post-merge --handle <handle> --project <project> --commit <commit> --reported <A<n>>`.
+- `post-merge … could not be started: <why>`, or `post-merge … owed: see <job>`: the check itself failed, not the code. Put right what `<why>`, or that job's log in the step's `bgjob` directory, names, else log an `anomaly`. larch checks again by itself, once after a failure.
 - `chore` done: when the issue's Done-when holds, close the step, else a question row. A chore not all done has asked its own question.
 - `held <step> …`, or a record or job that can't be read: put right the file named. Never write a guess in its place.
 
@@ -93,7 +95,11 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. Where it asked the operator whether agents have stopped, `recover --handle <handle> --confirmed <q>` goes only with a recorded answer that says so of every one.
 
-**`red-main`**: larch gave up two repairs of a red default branch. Run the command that the lines give, and tell the operator in a question row that holds the steps of that project.
+**`red-main`**: the repair of a red default branch. A `red-main` line of a `wait` asks nothing.
+
+- `after <n> repairs`: larch gave up. Do its `command` and `write` lines, and tell the operator in a question row that holds the steps of that project.
+- `nobody looks whether a default branch is red`: run the `then` line with what stands before `session`, and begin each later call so. When it comes again all the same, log an `anomaly`.
+- Any other names a repair's record that can't be read, and nothing starts before that: restore the file, or, once the agent `red-main <project>` has ended, move it away.
 
 **`superseded`**: another session went on. Start nothing, and run `start-run` again.
 
@@ -153,7 +159,7 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
-`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review, which hold up nothing. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
+`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review. No step waits for them, but the epic closes only when each is settled. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
 
 ```text
 ## <round> <claim>

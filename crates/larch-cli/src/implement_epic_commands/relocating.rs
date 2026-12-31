@@ -20,7 +20,9 @@ use super::{
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     lifting, locks,
     migrating::write_body,
-    moving, posting, real_path, recording, recovering, unfinished, write_atomic,
+    moving, posting, readers, real_path, recording, recovering,
+    round_files::write_durable,
+    unfinished, write_atomic,
 };
 use larch_adapters::{
     GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
@@ -390,7 +392,12 @@ impl Change {
         if now != text {
             self.lines.push(format!("file\t{}", path.display()));
             if self.write {
-                write_atomic(path, &now)?;
+                match path.parent().filter(|_| path.ends_with(readers::PUBLISHED)) {
+                    Some(dir) => {
+                        write_durable(dir, readers::PUBLISHED, now.as_bytes(), None)?;
+                    }
+                    None => write_atomic(path, &now)?,
+                }
                 wrote()?;
             }
         }
@@ -401,7 +408,11 @@ impl Change {
     /// for the caller's last write.
     fn files_in(&mut self, dir: &Path) -> Result<(), String> {
         for name in names_in(dir)? {
-            if name != "epic" && !is_history(&name) {
+            if name == readers::PUBLISHED {
+                self.file(&dir.join(name), |own, text| {
+                    readers::changed(text, |body| own.text(body))
+                })?;
+            } else if name != "epic" && !is_history(&name) {
                 self.file(&dir.join(name), Self::text)?;
             }
         }

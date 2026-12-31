@@ -46,6 +46,7 @@ pub(super) mod clean;
 pub mod dispatch;
 mod finish;
 
+pub(super) use child_older::sent;
 pub use child_older::{filed, waiting as older_waiting};
 use dispatch::{Collected, EFFECTS, Effects, Prepared};
 

@@ -12,7 +12,7 @@ pub(in crate::implement_epic_commands) mod of_epic;
 
 use super::{
     filed_by, issue_url, marked_issue,
-    sorted::{ROWS_FILE, issue, record_row, row},
+    sorted::{issue, record_row, row},
 };
 use crate::implement_epic_commands::{
     Outcome, Run, Verb, epic_snapshot, named_step, read_optional_file,
@@ -38,8 +38,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where a run keeps the rows of what the epic's own review sent to be filed: a
-/// file for each cycle and each check.
+/// Where a loop keeps the rows of what the reviews sent to be filed: a file for each
+/// step, each cycle and each check.
 const FILED: &str = "filed";
 
 /// What a row has in an issue's place when the session agent's words told that
@@ -70,8 +70,8 @@ struct Review {
     found: String,
 }
 
-/// Where the rows of the epic's own review are: beside its records, so that each
-/// session of the loop has them.
+/// Where the rows of every review are: beside the records of the epic's own, so that
+/// each session of the loop has them.
 fn filed_in(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(FILED)
 }
@@ -99,7 +99,7 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
                 .of;
             Ok(Review {
                 name: step.clone(),
-                rows: run.step_dir(step)?.join(ROWS_FILE),
+                rows: filed_in(run).join(rows_file(&format!("step-{step}"))),
                 found: format!(
                     "Found while {pr} was reviewed: older than that change, so not repaired there. The review says:"
                 ),
@@ -125,7 +125,7 @@ fn rows_file(name: &str) -> String {
 /// The older defects that a round sends to be filed.
 pub struct Due<'a> {
     inventory: &'a Inventory,
-    filings: Vec<Filing>,
+    pub(in crate::implement_epic_commands) filings: Vec<Filing>,
 }
 
 impl Looked {
@@ -241,10 +241,7 @@ struct There {
 async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<There, String> {
     let mut issues = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
     let mut recorded = BTreeSet::new();
-    let mut files = in_dir(&filed_in(run))?;
-    let steps = in_dir(&run.dir.join("steps"))?;
-    files.extend(steps.into_iter().map(|step| step.join(ROWS_FILE)));
-    for file in files.into_iter().filter(|it| it.is_file()) {
+    for file in in_dir(&filed_in(run))? {
         for row in read_optional_file(&file)?.lines() {
             let mut parts = row.split('\t');
             let (Some(round), Some(issue)) = (parts.next(), parts.nth(1)) else {

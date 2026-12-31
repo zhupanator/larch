@@ -15,7 +15,7 @@ use super::{
     panel::{ROLES, Role},
     position::Positions,
     record::{Record, RecordRef, read, take, write},
-    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
+    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
 };
 use crate::{
     implement_epic::{
@@ -107,11 +107,6 @@ pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The records that it can't be read without.
     fn needs(&self) -> Vec<&RecordRef> {
         Vec::new()
-    }
-
-    /// The items it answers, where it answers some.
-    fn items(&self) -> BTreeSet<&ItemId> {
-        BTreeSet::new()
     }
 
     /// Whether it is `earlier` with more parts answered. It counts in its place.
@@ -218,10 +213,6 @@ impl Answer for Positions {
 
     fn revisions(&self) -> &[Revision] {
         &[]
-    }
-
-    fn items(&self) -> BTreeSet<&ItemId> {
-        self.items.iter().map(|it| &it.item).collect()
     }
 
     fn extends(&self, earlier: &Self) -> bool {
@@ -1115,7 +1106,7 @@ impl Restored {
     ///
     /// # Errors
     /// Why it doesn't.
-    pub fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
+    fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
         // The lead alone answers without a call.
         let is_called = |role: &Role| role.id == file.reviewer.as_str();
         if answer.calls().is_empty() && ROLES.iter().any(is_called) {

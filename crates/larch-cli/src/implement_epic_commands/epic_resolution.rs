@@ -1383,7 +1383,17 @@ impl Job<'_> {
 
     /// Keep the private text of the harm in `project`, and say where, in words that
     /// anybody may read.
+    ///
+    /// # Errors
+    /// A finding whose own text isn't here: nobody could read what is left.
     fn kept(&self, series: &Series, one: &Operation, project: &str) -> Result<String, String> {
+        let mut own = one.targets.iter().filter(|it| it.project == project);
+        if let Some(gone) = own.find(|it| it.finding.told.is_none()) {
+            return Err(format!(
+                "the text of the private finding {} in {project} isn't on this machine",
+                gone.key().0
+            ));
+        }
         let name = format!("left-x{}-{}.md", one.number, project.replace('/', "~"));
         let text = one.private_file(series, &self.epic, project);
         let path = folder(self.run).join(&name);

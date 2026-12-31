@@ -71,7 +71,7 @@ pub fn limit_lines(run: &str, first: &str) -> Vec<String> {
 }
 
 /// Which sessions a table is over.
-enum Scope {
+pub(super) enum Scope {
     /// The run's own session.
     Own,
     /// Every session of the epic.
@@ -236,7 +236,11 @@ pub(super) async fn spent(
 }
 
 /// What the table of `run` over the sessions of `scope` is made from.
-async fn inputs(forge: &dyn RunForge, run: &Run, scope: &Scope) -> Result<Inputs, String> {
+pub(super) async fn inputs(
+    forge: &dyn RunForge,
+    run: &Run,
+    scope: &Scope,
+) -> Result<Inputs, String> {
     let all = matches!(scope, Scope::All);
     let wide = !matches!(scope, Scope::Own);
     if run.read("state.tsv").trim().is_empty() {

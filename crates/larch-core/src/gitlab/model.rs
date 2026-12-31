@@ -304,6 +304,9 @@ pub struct GitLabProject {
     /// Who can see the project's files, in the same words.
     #[serde(default)]
     pub repository_access_level: Option<String>,
+    /// Who can see the project's merge requests, in the same words.
+    #[serde(default)]
+    pub merge_requests_access_level: Option<String>,
 }
 
 open_enum!(
@@ -345,9 +348,10 @@ pub struct GitLabIssue {
     /// The RFC 3339 time of the issue's last change.
     #[serde(default)]
     pub updated_at: String,
-    /// Whether only project members with at least the Planner role can see it.
+    /// Whether only project members with at least the Planner role can see it;
+    /// `None` when GitLab doesn't say.
     #[serde(default)]
-    pub confidential: bool,
+    pub confidential: Option<bool>,
 }
 
 /// An issue or merge request note (comment).

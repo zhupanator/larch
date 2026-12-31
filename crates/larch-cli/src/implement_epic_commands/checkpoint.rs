@@ -14,7 +14,9 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
-    owed_checks, progress, revision,
+    owed_checks, progress,
+    readers::{self, Readers, projects_of},
+    revision,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -53,9 +55,10 @@ use larch_core::implement_epic::{
     table::{StateTable, Step, StepKind, WaitingKind, project_of},
     timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
+    withheld_words::{self, Hidden},
 };
 use larch_core::is_public_comment_of;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 fn compact(now: &str) -> String {
@@ -147,7 +150,9 @@ fn start_run_with(
             return Err(format!("{epic} is closed"));
         }
         let body = parts::unfold(forge, &epic, &view.body).await?;
-        let loaded = blocks::read_state(&body, &super::bindings::runs())?;
+        // What this session reads; what it may write over is judged as it is.
+        let read = readers::whole(Some(&args.scratch.join("implement-epic")), &body);
+        let mut loaded = blocks::read_state(&read, &super::bindings::runs())?;
         progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
         let slug = run_slug(&epic);
@@ -184,6 +189,9 @@ fn start_run_with(
         revision::bind(&run, &body)?;
         progress::begin(&run, &key, loaded.as_ref())?;
         let earlier = args.loop_dir.as_deref().map(|dir| (dir, args.session));
+        if let Some(landed) = loaded.as_mut().and_then(|state| state.landed.as_mut()) {
+            super::landed::name_branches(forge, landed).await;
+        }
         super::landed::begin(&run, loaded.as_ref(), earlier)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
@@ -192,6 +200,9 @@ fn start_run_with(
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
+        let unread = readable_continuation(&read).is_none()
+            && blocks::read_block(&read, "continuation").is_some();
+        let missing = readers::missing_line(loaded.as_ref(), unread);
         match loaded {
             Some(state) => {
                 save_state(&run, &state)?;
@@ -200,14 +211,16 @@ fn start_run_with(
             }
             None => lines.push("state none".to_owned()),
         }
-        relist(&run, args, &view.body)?;
+        lines.extend(missing);
+        relist(&run, args, &read)?;
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
         }
         lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
-        lines.push(keep_continuation(&run, &view.body)?);
-        if let Some(text) = blocks::read_block(&view.body, "continuation") {
+        let continuation = readable_continuation(&read);
+        lines.push(keep_continuation(&run, continuation.as_deref())?);
+        if let Some(text) = continuation {
             let whose = "the epic's continuation";
             lines.extend(progress::note_contradiction(&run, &text, whose)?);
         }
@@ -260,12 +273,18 @@ fn relist(run: &Run, args: &StartRunArgs, body: &str) -> Result<(), String> {
     run.save_waiting(&rows)
 }
 
+/// The continuation in `body`; none when all that is there is a mark for words
+/// that this machine lacks.
+fn readable_continuation(body: &str) -> Option<String> {
+    blocks::read_block(body, "continuation").filter(|text| !withheld_words::is_mark(text.trim()))
+}
+
 /// Keep the description's continuation in the run, and the line that says so.
-fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
-    let Some(text) = blocks::read_block(body, "continuation") else {
+fn keep_continuation(run: &Run, text: Option<&str>) -> Result<String, String> {
+    let Some(text) = text else {
         return Ok("continuation none".to_owned());
     };
-    run.write(carrying::EPIC_CONTINUATION, &text)?;
+    run.write(carrying::EPIC_CONTINUATION, text)?;
     let path = run.dir.join(carrying::EPIC_CONTINUATION);
     Ok(format!("continuation {}", path.display()))
 }
@@ -668,6 +687,16 @@ pub(super) fn session_start(run: &Run) -> Result<(String, String), String> {
     Ok((key, started))
 }
 
+/// An epic's new description, made of the one it had.
+pub(super) struct Composed {
+    pub(super) body: String,
+    /// The same with every word in its state and continuation.
+    whole: String,
+    /// The plan's changes.
+    pub(super) changes: Vec<String>,
+    notes: String,
+}
+
 /// The new body: the three blocks rewritten, everything else kept.
 async fn compose_body(
     forge: &dyn RunForge,
@@ -675,7 +704,7 @@ async fn compose_body(
     body: &str,
     epic_closed: bool,
     writer: Option<&str>,
-) -> Result<(String, Vec<String>, String), String> {
+) -> Result<Composed, String> {
     // A block that can't be read stops this before the run's files change.
     blocks::read_state(body, &super::bindings::runs())?;
     super::unfinished::persist(run)?;
@@ -728,11 +757,15 @@ pub(super) async fn composed(
     body: &str,
     (epic_closed, writer): (bool, Option<&str>),
     known: &BTreeMap<String, String>,
-) -> Result<(String, Vec<String>, String), String> {
+) -> Result<Composed, String> {
     let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
-    let what = blocks::known_what(body);
+    let mut readers = Readers::new(forge, &run.epic());
+    let hidden = readers.hidden(&state, Some(run)).await;
+    let marks = readers::marks(run, &hidden)?;
+    let shown = withheld_words::published(&state, &hidden, &marks);
+    let mut what = blocks::known_what(body);
     let (base, previous) = if first {
         (blocks::take_plan_table(body), Vec::new())
     } else {
@@ -740,6 +773,17 @@ pub(super) async fn composed(
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
         (body.to_owned(), previous)
     };
+    let repairs = plan_titles(&run.epic(), &state.table);
+    for step in state
+        .table
+        .steps
+        .iter()
+        .filter(|step| hidden.is(&step.name))
+    {
+        let repair = step.issue.as_ref().and_then(|issue| repairs.get(issue));
+        let text = repair.map_or(withheld_words::WHAT, String::as_str);
+        what.insert(step.name.clone(), text.to_owned());
+    }
     let mut titles = known.clone();
     for step in state
         .table
@@ -754,9 +798,9 @@ pub(super) async fn composed(
             titles.insert(issue.clone(), item.title);
         }
     }
-    titles.extend(plan_titles(&run.epic(), &state.table));
+    titles.extend(repairs);
     let rendered = blocks::render_blocks(
-        &state,
+        &shown,
         protocol,
         &Identity::running().version,
         writer,
@@ -768,17 +812,22 @@ pub(super) async fn composed(
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
+    let mut whole = readers::whole(run.dir.parent(), body);
     let before =
-        blocks::read_state(body, &super::bindings::runs())?.map_or_default(|state| state.table);
+        blocks::read_state(&whole, &super::bindings::runs())?.map_or_default(|state| state.table);
     changes.extend(larch_core::implement_epic::shared_notes::changes(
         &before,
         &state.table,
     ));
     let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
     updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
+    let version = &Identity::running().version;
+    let own = blocks::render_blocks(&state, protocol, version, writer, &what, &titles);
+    whole = blocks::write_block(&whole, "state", Some(&own.state))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
+        whole = blocks::write_block(&whole, "continuation", None)?;
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
@@ -788,13 +837,22 @@ pub(super) async fn composed(
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
+        whole = blocks::write_block(&whole, "continuation", Some(&continuation))?;
         "continuation written".to_owned()
     };
-    Ok((
-        updated,
+    // This session's, or another's that stays.
+    if hidden.any()
+        && let Some(text) = blocks::read_block(&updated, "continuation")
+    {
+        let text = marks.words(text.trim());
+        updated = blocks::write_block(&updated, "continuation", Some(&text))?;
+    }
+    Ok(Composed {
+        body: updated,
+        whole,
         changes,
-        format!("{continuation_line}\nplan-rows {}", rows.len()),
-    ))
+        notes: format!("{continuation_line}\nplan-rows {}", rows.len()),
+    })
 }
 
 /// Write one session comment as one publication, editing its parts in place.
@@ -857,6 +915,11 @@ pub(super) async fn write_comments(
 /// it, `None` for no update, or why the text could not be read.
 type Update = Result<Option<String>, String>;
 
+/// `text` of a comment about the whole session, as the epic shows it.
+pub(super) fn shown(hidden: &Hidden, withheld: fn(&str) -> String, text: String) -> String {
+    if hidden.any() { withheld(&text) } else { text }
+}
+
 /// A run file as an update of the comment it fills: `None` when the run has
 /// no such file, so there is nothing to publish, and empty when the file is
 /// blank, which retires what the comment held.
@@ -882,74 +945,65 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
 /// there and no table, and an error when a log can't be read.
 ///
 /// A step's log names the paths of a merge only where whoever reads the epic
-/// can read them ([`names_paths`]); elsewhere it counts them.
+/// can read them ([`names_paths`]); elsewhere it counts them. Of a `hidden` one
+/// it gives the forms alone.
 ///
 /// # Errors
 /// A malformed ledger, or a table that can't be read, which stops the
 /// checkpoint.
-async fn timeline(forge: &dyn RunForge, run: &Run) -> Result<Update, String> {
+async fn timeline(readers: &mut Readers<'_>, run: &Run, hidden: &Hidden) -> Result<Update, String> {
     let tables = skill_steps(run)?;
     let mut logs = read_logs(run);
     if let Some(fault) = logs.fault {
         return Ok(Err(fault));
     }
     let table = run.table()?;
-    let mut asked = BTreeMap::new();
+    // What holds a hidden step too, or is an item that not everyone can read:
+    // by the waiting list, and by the logs, which have what it no longer lists.
+    let rows = run.waiting()?.into_iter();
+    let mut held: BTreeSet<String> = rows
+        .filter(|row| hidden.asks(&row.reference, &row.holds))
+        .map(|row| row.reference)
+        .collect();
+    for (label, log) in &logs.parts {
+        let refs = withheld_words::held_refs(log);
+        held.extend(readers.closed(&refs).await);
+        held.extend(
+            refs.into_iter()
+                .filter(|of| hidden.is(label) || hidden.asks(of, std::slice::from_ref(label))),
+        );
+    }
     for (label, log) in &mut logs.parts {
-        if !names_paths(forge, run, table.get(label), log, &mut asked).await {
+        if hidden.is(label) {
+            *log = withheld_words::log(log);
+            continue;
+        }
+        if !names_paths(readers, table.get(label), log).await {
             *log = withheld_paths::withheld(log);
         }
+        *log = withheld_words::shown_log(log, hidden, &held);
     }
     let mut text = logs.text();
     if !tables.is_empty() {
-        text.push_str(&tables.render());
+        text.push_str(&withheld_words::tables(&tables, hidden).render());
     }
     Ok(Ok(
         (logs.any || !text.is_empty()).then(|| in_run(&run.dir, &text))
     ))
 }
 
-/// Whether the published `log` of `step` may name file paths: each project it
-/// or the step names is the epic's own, whose files its readers see, or one
-/// whose files anyone can read. One that the forge doesn't call so, or a log
-/// with paths of no known project, may not. `asked` keeps the forge's answers.
-async fn names_paths(
-    forge: &dyn RunForge,
-    run: &Run,
-    step: Option<&Step>,
-    log: &str,
-    asked: &mut BTreeMap<String, bool>,
-) -> bool {
+/// Whether the published `log` of `step` may name file paths: the `readers` can
+/// read each project it or the step names. A log with paths of no known project
+/// may not.
+async fn names_paths(readers: &mut Readers<'_>, step: Option<&Step>, log: &str) -> bool {
     let Some(mut projects) = withheld_paths::projects(log) else {
         return true;
     };
-    let named = step
-        .into_iter()
-        .flat_map(|step| step.mr.iter().chain(&step.issue));
-    projects.extend(
-        named
-            .filter_map(|named| project_of(named))
-            .map(str::to_owned),
-    );
-    let epic = run.epic();
-    let home = project_of(&epic);
-    for project in &projects {
-        if home.is_some_and(|home| home.eq_ignore_ascii_case(project)) {
-            continue;
-        }
-        let public = if let Some(public) = asked.get(project) {
-            *public
-        } else {
-            let settings = forge.settings(project).await;
-            let public = settings.is_ok_and(|settings| settings.public_files);
-            asked.insert(project.clone(), public);
-            public
-        };
-        if !public {
-            return false;
-        }
-    }
-    !projects.is_empty()
+    projects.extend(projects_of(
+        step.into_iter()
+            .flat_map(|step| step.mr.iter().chain(&step.issue)),
+    ));
+    readers.read_all(&projects).await
 }
 
 /// `text` with each path of the run directory `dir` relative to it, `dir`
@@ -1547,12 +1601,18 @@ async fn write_tries(
         blocks::read_state(&unfolded, &super::bindings::runs())?;
         revision::check(run, &unfolded)?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
-        let (composed, changes, notes) =
-            compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
+        let Composed {
+            body: composed,
+            whole,
+            changes,
+            notes,
+        } = compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
         // Made public first: the parts' hashes and the body's size are those
         // of the text the forge keeps.
         let composed = blocks::public_body(&composed)?;
         let plan = parts::plan_fold(&composed, forge.kind())?;
+        // Kept before anything of it is on the epic: a part holds state too.
+        readers::publishing(run, &unfolded, &composed, &whole)?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         let written = |body: String| Written {
@@ -1606,6 +1666,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
         run.write("epic.md", body)?;
     }
     run.note_saved(body)?;
+    readers::confirmed(run, body)?;
     revision::bind(run, body)?;
     run.write(
         "checkpointed",
@@ -1676,7 +1737,9 @@ pub async fn checkpoint_with(
     let (costs_text, price_lines, mut exit, loop_row) =
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
-    let timeline_text = timeline(forge, run).await?;
+    let mut readers = Readers::new(forge, &epic);
+    let hidden = readers.hidden(&readers::named(run)?, Some(run)).await;
+    let timeline_text = timeline(&mut readers, run, &hidden).await?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
     let owed = super::landed::record_owed(forge, run).await?;
@@ -1711,17 +1774,19 @@ pub async fn checkpoint_with(
             .filter(|line| line.starts_with("driver "))
             .cloned(),
     );
-    lines.push(
-        notes
-            .lines()
-            .next()
-            .unwrap_or("continuation none")
-            .to_owned(),
-    );
+    let continued = notes.lines().next();
+    lines.push(continued.unwrap_or("continuation none").to_owned());
     let comments = [
         ("timeline", timeline_text),
-        ("anomalies", update_from(run, "anomalies.md")),
-        ("costs", Ok(costs_text)),
+        (
+            "anomalies",
+            update_from(run, "anomalies.md")
+                .map(|text| text.map(|text| shown(&hidden, withheld_words::anomalies, text))),
+        ),
+        (
+            "costs",
+            Ok(costs_text.map(|text| shown(&hidden, withheld_words::costs, text))),
+        ),
     ];
     lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);

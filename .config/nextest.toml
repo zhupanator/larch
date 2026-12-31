@@ -12,7 +12,7 @@ threads-required = 13
 # alone: a test that is missing here runs too.
 [[profile.default.overrides]]
 filter = '''test(/^(clean_install|implement_epic_installation|implement_epic_stop_jobs|release_driver_checkout|account_setup)::/)
-  | test(/::(whole_run::coverage::scenarios|scripted_owner_tests::first_job|operator_rules_tests|whole_epic_tests|whole_child_tests|phase_order_tests)::/)
+  | test(/::(whole_run::coverage::scenarios|scripted_owner_tests::first_job|operator_rules_tests|broken_epic_tests|red_epic_tests|whole_epic_tests|whole_child_tests|phase_order_tests)::/)
   | test(=bgjob::claims::a_job_whose_registry_is_gone_ends_with_its_daemon)
   | test(=plan_review_dispatch::plan_review_dispatch_contract)
   | test(=implement_epic_reviewers::a_probe_past_its_limit_is_killed_with_what_it_started)

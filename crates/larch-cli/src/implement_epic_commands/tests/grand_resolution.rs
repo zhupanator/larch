@@ -9,7 +9,7 @@ mod grand_resolution_tests {
             checkpoint::{composed, durable},
             epic_check::Frozen,
             epic_driver::{dir, position, standing, take},
-            epic_resolution::{Does, WORK, has_work, ledger, resolve_at},
+            epic_resolution::{Does, WORK, folder, has_work, ledger, resolve_at},
             epic_snapshot, progress,
         },
         review_engine_commands::{
@@ -18,7 +18,7 @@ mod grand_resolution_tests {
             grand_tests::review_engine_grand_tests::{brought, frozen, judged, positions, runs_on},
             keeping::REVIEWS,
             keeping_tests::review_engine_keeping_tests::ledger as prices,
-            records::{OWING, Records},
+            records::{LEDGER, OWING, Records},
         },
     };
     use larch_core::{
@@ -153,7 +153,7 @@ mod grand_resolution_tests {
             let (known, state) = (BTreeMap::new(), durable(run).expect("the state"));
             let forge = &*epic.world.forge;
             let written = block_on(composed(forge, run, state, "", (false, None), &known));
-            let (body, _, _) = written.expect("a body");
+            let body = written.expect("a body").body;
             forge.add_issue(n.epic, "the epic", &body);
             let snapshot = freeze(&epic_snapshot::folder(run), &n);
             Self {
@@ -1099,6 +1099,56 @@ mod grand_resolution_tests {
         }
     }
 
+    /// #10618: a private harm stays open while its text is on another machine. Nothing
+    /// says that it was told, and it goes on once the text is there.
+    #[test]
+    fn a_private_harm_without_its_text_is_not_told() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let mut play = play.harm("late-1-R1-B001", &[n.app], "the token is shown");
+            play.harms[0].private = true;
+            let run = &play.epic.world.run;
+            let (path, drain) = (folder(run).join(LEDGER), run.dir.join("draining"));
+            // The session winds down once the choice is made, and before it is carried out.
+            let is_chosen = || {
+                let series = play.state().series.unwrap_or_default();
+                let mut all = series.iter().flat_map(|it| &it.operations);
+                all.any(|it| it.choice == Choice::Document)
+            };
+            for _ in 0..20 {
+                play.job().expect("grand-resolve");
+                play.answer();
+                fs::write(&drain, "5\n").expect("draining");
+                play.job().expect("grand-resolve");
+                let chosen = is_chosen();
+                fs::remove_file(&drain).expect("the next session");
+                if chosen {
+                    break;
+                }
+            }
+            assert!(is_chosen());
+            let whole = fs::read_to_string(&path).expect("the ledger");
+            let mut cut: serde_json::Value = serde_json::from_str(&whole).expect("json");
+            forget(&mut cut);
+            fs::write(&path, format!("{cut}\n")).expect("cut");
+            let lines = play.job().expect("grand-resolve").lines;
+            let held = lines.iter().find(|it| it.starts_with("held"));
+            let held = held.expect("it waits");
+            assert!(held.contains("the text of the private finding"), "{held}");
+            let is_told = || {
+                let left = play.state().account().left;
+                left.iter().any(|it| !it.told.is_empty())
+            };
+            assert!(!is_told());
+            fs::write(&path, whole).expect("the ledger");
+            play.play();
+            assert!(is_told());
+        }
+    }
+
     /// A plan can tell of a hole though the harm doesn't.
     #[test]
     fn a_plan_about_security_reaches_no_public_place() {
@@ -1118,6 +1168,20 @@ mod grand_resolution_tests {
     }
 
     /// Go on until the children of the first operation are there.
+    /// Take the text out of every finding in `value`.
+    fn forget(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(all) => {
+                if all.contains_key("private") && all.contains_key("told") {
+                    all.insert("told".to_owned(), serde_json::Value::Null);
+                }
+                all.values_mut().for_each(forget);
+            }
+            serde_json::Value::Array(all) => all.iter_mut().for_each(forget),
+            _ => {}
+        }
+    }
+
     fn first_child(play: &Play) -> Step {
         while play.steps().is_empty() {
             play.job().expect("grand-resolve");

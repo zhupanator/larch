@@ -157,7 +157,7 @@ pub fn moved(
 }
 
 /// The position that a note tells of: [`moved`] read back.
-fn told(note: &str) -> Option<Position> {
+pub(super) fn told(note: &str) -> Option<Position> {
     let (phase, at) = note.strip_prefix(MOVED)?.split_once(" C")?;
     let (cycle, round) = at.split_once("-R")?;
     Some(Position {

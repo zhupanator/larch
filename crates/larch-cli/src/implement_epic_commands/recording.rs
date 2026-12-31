@@ -988,6 +988,14 @@ impl Walk<'_> {
             return Ok(None);
         };
         let unread = |why: String| Stop::Failed(format!("its review unread: {why}"));
+        if reviewing::by_evidence(self.run, row).map_err(unread)? {
+            let named = evidence_gate::name_again(forge_of(forge)?, self.run, row).await;
+            named.map_err(unread)?;
+        }
+        let (table, _) = self.tried(at)?;
+        let row = table
+            .get(step)
+            .ok_or_else(|| unread(format!("no step `{step}`")))?;
         let carried = carries(self.run, row, &row.mr);
         let local = if carried {
             None

@@ -160,7 +160,8 @@ pub async fn comments_of(
 }
 
 /// Write `rel` below `dir` whole and durably: a crash leaves the file before
-/// it or the new one, with its bytes and its time, never a part.
+/// it or the new one, with its bytes and its time, never a part. Only its owner
+/// may read it.
 pub fn write_durable(
     dir: &Path,
     rel: &str,
@@ -171,7 +172,7 @@ pub fn write_durable(
     let failed = |why: String| format!("{}: {why}", path.display());
     let (root, target) = crate::launcher_support::confined_target(&path)
         .ok_or_else(|| failed("no file can be written there".to_owned()))?;
-    atomic_write_in_with(&root, &target, true, 0o644, |file| {
+    atomic_write_in_with(&root, &target, true, 0o600, |file| {
         file.write_all(bytes)?;
         modified.map_or(Ok(()), |time| file.set_modified(time))
     })

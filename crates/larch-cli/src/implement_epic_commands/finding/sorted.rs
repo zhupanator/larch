@@ -24,7 +24,7 @@ use std::{fmt::Write as _, path::Path};
 
 /// One `<round> <claim> <issue>` row, tab-separated, for each filing that is
 /// recorded.
-pub(super) const ROWS_FILE: &str = "sorted.tsv";
+const ROWS_FILE: &str = "sorted.tsv";
 
 pub fn found_sorted(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;

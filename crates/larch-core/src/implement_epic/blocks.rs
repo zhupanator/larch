@@ -21,7 +21,7 @@ use super::table::{
     parse_moved_for, parse_waiting_for, reference_step, render_found_for, render_moved,
     render_waiting,
 };
-use crate::{DescriptionWriter, check_shared_description_write};
+use crate::{DescriptionWriter, check_shared_description_write, without_epic_proposal};
 use std::collections::BTreeMap;
 use std::{fmt::Write as _, num::NonZeroU8};
 
@@ -63,7 +63,8 @@ pub fn read_block(body: &str, name: &str) -> Option<String> {
     Some(lines[start + 1..stop].concat())
 }
 
-/// `body` as its authors wrote it: without the blocks that larch keeps in it.
+/// `body` as its authors wrote it: without the blocks that larch keeps in it, the
+/// record of `/epic` included.
 #[must_use]
 pub fn without_blocks(body: &str) -> String {
     let mut text = body.to_owned();
@@ -73,7 +74,7 @@ pub fn without_blocks(body: &str) -> String {
             text = [lines[..start].concat(), lines[stop + 1..].concat()].concat();
         }
     }
-    text
+    without_epic_proposal(&text)
 }
 
 /// Replace, insert, or (with `None`) remove one block.
@@ -655,9 +656,11 @@ pub fn plan_rows(
 /// The mark a plan row's What carries while it is its step's note.
 pub const NO_TITLE: &str = " (the note: no title yet)";
 
-/// The What text the epic `body` already gives each step: its plan block's
-/// rows, less those still marked [`NO_TITLE`]; before the first checkpoint
-/// (no plan or state block), the body's own first `Step` table's.
+/// The What text the epic `body` already gives each step.
+///
+/// These are its plan block's rows, less those still marked [`NO_TITLE`] or
+/// withheld; before the first checkpoint (no plan or state block), the body's
+/// own first `Step` table's.
 #[must_use]
 pub fn known_what(body: &str) -> BTreeMap<String, String> {
     let plan = read_block(body, "plan");
@@ -666,7 +669,9 @@ pub fn known_what(body: &str) -> BTreeMap<String, String> {
     }
     plan.map_or_default(|text| parse_plan(&text))
         .into_iter()
-        .filter(|row| !row.what.ends_with(NO_TITLE.trim_start()))
+        .filter(|row| {
+            !row.what.ends_with(NO_TITLE.trim_start()) && row.what != super::withheld_words::WHAT
+        })
         .map(|row| (row.step, row.what))
         .collect()
 }

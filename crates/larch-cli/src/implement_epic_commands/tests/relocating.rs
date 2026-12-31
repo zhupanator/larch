@@ -473,6 +473,32 @@ mod relocating_tests {
         assert!(why.contains("nothing shows"), "{why}");
     }
 
+    /// What a run published goes on fitting its epic under the new name, and
+    /// stays the owner's alone.
+    #[test]
+    fn what_a_run_published_is_relocated_with_its_epic() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let stopped = stopped();
+        let state = blocks::read_block(&stopped.body(), "state").expect("state");
+        let shown = blocks::write_block("", "state", Some(state.trim_end())).expect("block");
+        let file = stopped.run.join("as-published.json");
+        let pair = [(&shown, &shown)];
+        fs::write(&file, serde_json::to_string(&pair).expect("text")).expect("published");
+        stopped.relocate("new/r", false).expect("loop-relocate");
+        let kept: Vec<(String, String)> =
+            serde_json::from_str(&fs::read_to_string(&file).expect("kept")).expect("pairs");
+        let [(shown, whole)] = &kept[..] else {
+            panic!("{kept:?}");
+        };
+        let now = blocks::read_block(&stopped.body(), "state").expect("state");
+        for text in [shown, whole] {
+            let state = blocks::read_block(text, "state").expect("state");
+            assert_eq!(state.trim_end(), now.trim_end());
+        }
+        let mode = fs::metadata(&file).expect("kept").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     /// Whatever the session with no end handed back, its end is `broken`, the
     /// loop is stopped and its standing grant is over. A continuation and a
     /// question that no checkpoint wrote are kept for the resumed loop.

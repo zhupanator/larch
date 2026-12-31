@@ -12,9 +12,10 @@ mod epic_snapshot_tests {
                 At, Kind as Why, Ledger, Status, Violation,
                 tests::ledger_tests::{covered, each_line, excluded},
             },
+            position::{Answer as Reply, Refutation, View},
             record,
             repairs::{Due, Fix, Shown},
-            settled::{Disagreement, Settled},
+            settled::{Disagreement, Settled, Stand},
             subject::{Assignment, Evidence, EvidenceKind, Obligation, Party, Severity},
         },
     };
@@ -715,12 +716,12 @@ After the list.
         let own = snapshot.gathered.carried[0].criteria.clone();
         assert_eq!(own, Some(vec![digest(1)]));
         snapshot.gathered.carried[0].criteria = Some(vec![digest(0)]);
-        let map = ask(&snapshot, Some(exit)).expect("a map");
+        let next = ask(&snapshot, Some(exit)).expect("a map");
         let is_named = |row: &&Requirement| {
             let mut links = row.carried.iter();
             links.any(|it| it.item == named.id && it.by == By::Program)
         };
-        let rows: Vec<&str> = (map.requirements.iter().filter(is_named))
+        let rows: Vec<&str> = (next.requirements.iter().filter(is_named))
             .map(|it| it.id.as_str())
             .collect();
         assert_eq!(rows, ["a-app-1-exit-1"]);
@@ -728,6 +729,28 @@ After the list.
         snapshot.gathered.carried[0].criteria = Some(Vec::new());
         let why = ask(&snapshot, None).expect_err("nobody");
         assert!(why.contains(named.id.as_str()), "{why}");
+
+        // Other names for the items leave a requirement of the same name alone.
+        let mut map = map;
+        let mut rows = map.requirements.iter_mut();
+        let row = rows.find(|it| it.id == exit).expect("a row");
+        row.id = whole.id.to_string();
+        let new = |name: &str| ItemId::new(name).expect("an id");
+        let renamed = [(named.id, new("carried-1")), (whole.id, new("carried-2"))];
+        let own = map.clone().with_items(&renamed.into());
+        let both = [new("carried-1"), new("carried-2")];
+        assert_eq!(
+            (&own.carried[..], &own.areas[1].carried[..]),
+            (&both[..], &both[..])
+        );
+        let ids = |map: &Map| {
+            map.requirements
+                .iter()
+                .map(|it| it.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&own), ids(&map));
+        assert!(own.about.contains_key("carried-2") && own.about.len() == map.about.len());
     }
 
     /// A proposal says all of its criterion, or that somebody has to.
@@ -1037,6 +1060,72 @@ After the list.
         assert_eq!(all.changes, gathered().changes);
     }
 
+    /// A judge learns what is there, and nothing of who judged it before.
+    #[test]
+    fn the_facts_name_no_judgment() {
+        let item = || ItemId::new("7b-1").expect("an item");
+        let shown = |reference: &str| Evidence {
+            kind: EvidenceKind::Test,
+            reference: reference.to_owned(),
+            shows: "it passes".to_owned(),
+        };
+        let refuted = |reference: &str| Refutation {
+            evidence: shown(reference),
+            grade: false,
+            judgment: "it can't happen".to_owned(),
+        };
+        let view = Stand {
+            by: Party::new("child-generic").expect("a party"),
+            view: View::NoDefect,
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Code,
+                reference: "src/a.rs:1".to_owned(),
+                shows: "it is kept".to_owned(),
+            }],
+            refutations: vec![refuted("a.rs::one")],
+            against: vec![Reply {
+                to: "test a.rs::none".to_owned(),
+                evidence: shown("a.rs::two"),
+            }],
+            changed: Some(shown("a.rs::three")),
+            same: Vec::new(),
+        };
+        let disagreement = Handed::Disagreement(left::Carried {
+            item: item(),
+            about: vec!["the write is lost".to_owned()],
+            outcome: Settled::Refuted,
+            disagreement: Disagreement {
+                views: vec![view],
+                decided_by: "a test".to_owned(),
+                refuted_by: vec![refuted("a.rs::one"), refuted("a.rs::four")],
+            },
+        });
+        assert_eq!(
+            disagreement.facts(),
+            [
+                "the write is lost",
+                "code src/a.rs:1: it is kept",
+                "test a.rs::three: it passes",
+                "test a.rs::one: it passes",
+                "test a.rs::two: it passes",
+                "test a.rs::four: it passes",
+            ]
+        );
+        let open = Handed::Open(Open {
+            item: item(),
+            severity: Severity::Blocking,
+            why: "no test shows it".to_owned(),
+        });
+        assert_eq!(open.facts(), ["no test shows it"]);
+        let gap = Handed::Gap(Gap {
+            reviewer: Party::new("epic-generic").expect("a reviewer"),
+            assignment: Assignment::new("whole").expect("a name"),
+            what: Some(Obligation::Interface("run".to_owned())),
+            why: "epic-generic was out".to_owned(),
+        });
+        assert_eq!(gap.facts(), ["the interface run was not examined"]);
+    }
+
     #[test]
     fn what_a_review_left_is_carried_by_name() {
         let evidence = vec![Evidence {
@@ -1098,6 +1187,9 @@ After the list.
                 why: "it was out".to_owned(),
             }],
         };
+        // The repair's own evidence is a fact too.
+        let facts = Handed::Repair(left.repairs[0].clone()).facts();
+        assert!(facts.contains(&"test a test: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");
             items.iter().map(|it| it.id.to_string()).collect()

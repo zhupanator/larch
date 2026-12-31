@@ -246,12 +246,14 @@ mod review_engine_searching_tests {
                     scope: "`issue.md` is the issue.",
                     files: &[],
                     spec: &[],
+                    known_as: &[],
                 },
                 lines: &|_| Ok(9),
                 limit: judging::PART_TOKENS,
                 holds: &|_| Ok(true),
                 ledger: ledger(),
                 lost: &[],
+                begin: None,
                 restored: None,
             };
             let sorted = sort(&asked, &|call: &CallId, chosen: &Launch, _: &Path| {

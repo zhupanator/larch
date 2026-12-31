@@ -18,9 +18,12 @@ use super::{
     review_cli::ReviewClone,
     write_atomic,
 };
+use crate::review_engine_commands::{
+    driving::written,
+    grand::{MAP, TO_JUDGE, as_read, judged_map},
+};
 use clap::Args;
 use larch_core::{
-    OrderedJson,
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
@@ -83,10 +86,8 @@ pub struct EpicMapArgs {
 /// The files of a cycle's folder.
 const SNAPSHOT: &str = "snapshot.json";
 const SNAPSHOT_ID: &str = "snapshot.id";
-const TO_JUDGE: &str = "to-judge.json";
 /// The lines of the freeze.
 const SAID: &str = "said.txt";
-const MAP: &str = "map.json";
 const TREES: &str = "trees";
 /// Beside the cycles: what the landings brought so far.
 const GROWN: &str = "grown.json";
@@ -111,14 +112,10 @@ fn kept<T: Record<Id = Place>>(
     place: &Place,
     moves: &Moves,
 ) -> Result<Option<T>, String> {
-    let Some(text) = read_optional_text(path)? else {
+    let Some(record) = written::<T>(path)? else {
         return Ok(None);
     };
-    let name = path.display().to_string();
-    // A key that is there twice could hide what the first one says.
-    OrderedJson::parse_unique(&text)
-        .map_err(|error| format!("{name}: {}", bounded(&error.to_string())))?;
-    let record: T = record::take(&name, &text).map_err(|why| why.to_string())?;
+    let name = path.display();
     let found = renamed(&record.id(), moves)?;
     if found == *place {
         Ok(Some(record))
@@ -285,6 +282,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let map: Map = kept(&dir.join(MAP), &at, &moves)?
             .ok_or_else(|| format!("cycle {cycle} has no map"))?;
         map.check(&snapshot, &id)?;
+        as_read(&dir, &map)?;
         let blocked = map.ledger.summary().blocked;
         if blocked != 0 {
             return Err(format!(
@@ -1080,18 +1078,6 @@ impl Freeze<'_> {
     }
 }
 
-/// The map of `snapshot`, whose id is `id` and whose frozen trees are in `trees`,
-/// as `text` judges it.
-fn judged_map(text: &str, snapshot: &Snapshot, id: &Digest, trees: &Path) -> Result<Map, String> {
-    OrderedJson::parse_unique(text).map_err(|error| error.to_string())?;
-    let judged: Judged = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let map = Map::of(snapshot, id, judged)?;
-    map.check_paths(snapshot, |path| {
-        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
-    })?;
-    Ok(map)
-}
-
 /// `epic-map`: check the judgment on a cycle's snapshot, and write its map.
 ///
 /// # Errors
@@ -1110,6 +1096,7 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
     let map = judged_map(&text, &snapshot, &id, &dir.join(TREES))
         .map_err(|why| format!("{name}: {}", bounded(&why)))?;
+    as_read(&dir, &map)?;
     let text = record::write(&map)?;
     write_atomic(&dir.join(MAP), &text)?;
     let mut lines: Vec<String> = map

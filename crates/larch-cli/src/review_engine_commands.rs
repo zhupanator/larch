@@ -8,6 +8,16 @@ pub mod checks;
         reason = "protocol 3's one command, #9738, is its first caller"
     )
 )]
+pub mod child_rounds;
+#[cfg(test)]
+mod child_rounds_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
 pub mod covering;
 #[cfg(test)]
 mod covering_tests;
@@ -49,6 +59,16 @@ mod keeping_tests;
 pub mod repair_check;
 #[cfg(test)]
 mod repair_check_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+pub mod searching;
+#[cfg(test)]
+mod searching_tests;
 #[cfg_attr(
     not(test),
     expect(

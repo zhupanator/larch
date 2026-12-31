@@ -94,6 +94,7 @@ mod review_engine_repair_check_tests {
     fn terms() -> Terms<'static> {
         let ledger = ledger();
         Terms {
+            session: ledger.session,
             run: ledger.run,
             at: "2026-01-01T00:00:00Z",
             rate: (ledger.prices.lookup("m", Billing::Metered)).expect("a price"),

@@ -193,9 +193,14 @@ pub struct Call {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
-    /// The caller's name for its run, a session's key. Another run that goes on
-    /// with the conversation doesn't charge it again.
+    /// The key of the session that launched it. Another one that goes on with
+    /// the conversation doesn't charge it again.
+    pub session: String,
+    /// The name of its run directory, of which a session can have several.
     pub run: String,
+    /// The index of the generation it ran in. The call can be planned again in
+    /// a later one.
+    pub generation: usize,
     pub began: String,
     /// `None` until its end is known.
     pub ended: Option<String>,
@@ -207,6 +212,8 @@ pub struct Execution {
 /// Who launches a call, when and at which price.
 #[derive(Clone, Copy, Debug)]
 pub struct Terms<'a> {
+    /// As in [`Execution`].
+    pub session: &'a str,
     pub run: &'a str,
     /// `YYYY-MM-DDTHH:MM:SSZ`.
     pub at: &'a str,
@@ -549,7 +556,9 @@ impl Conversation {
             return Err(format!("{id} was launched before"));
         }
         call.executions.push(Execution {
+            session: terms.session.to_owned(),
             run: terms.run.to_owned(),
+            generation: call.generation,
             began: terms.at.to_owned(),
             ended: None,
             rate: terms.rate,
@@ -970,8 +979,12 @@ impl Record for Conversation {
             }
             for one in &call.executions {
                 let times = std::iter::once(&one.began).chain(&one.ended);
-                if !is_token(&one.run) || !times.map(|at| parse_utc(at)).all(|at| at.is_some()) {
+                let named = is_token(&one.session) && is_token(&one.run);
+                if !named || !times.map(|at| parse_utc(at)).all(|at| at.is_some()) {
                     return Err(format!("a launch of {} names no run or time", call.id));
+                }
+                if one.generation > call.generation {
+                    return Err(format!("a launch of {} is of no session", call.id));
                 }
             }
             if call.resumes.is_some() && call.resumes != generation.session {

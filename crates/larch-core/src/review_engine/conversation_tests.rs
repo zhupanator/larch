@@ -18,6 +18,7 @@ mod review_engine_conversation_tests {
 
     /// Who launches in these tests, when and at which price.
     const TERMS: Terms<'static> = Terms {
+        session: "s-1",
         run: "run-1",
         at: "2026-01-01T00:00:00Z",
         rate: Rate {

@@ -32,7 +32,8 @@ const INCOMPLETE: &str = ", usage incomplete";
 
 /// The identity of one launch:
 /// `cli:<review>:<answer>:<attempt>.<launch>:<run>`, `<answer>` being the
-/// name of its [`AnswerFile`] without the ending.
+/// name of its [`AnswerFile`] without the ending, and `<run>` that of the run
+/// directory it was launched in.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionKey {
     pub unit: Unit,
@@ -101,32 +102,25 @@ pub fn conversation(name: &str, text: &str) -> Result<Conversation, String> {
     take(name, text).map_err(|fault| fault.to_string())
 }
 
-/// The cost rows of the launches in `conversation` that `run` made. Another
-/// run's are in the costs of its own session.
+/// The cost rows of the launches in `conversation` that `session` made. Another
+/// session's are in its own costs.
 #[must_use]
-pub fn rows(conversation: &Conversation, run: &str) -> Vec<AgentRow> {
-    let launches = conversation.calls.iter().flat_map(|call| {
-        let billing = conversation.generations.get(call.generation);
-        let on = billing.map(|it| &it.runs_on);
-        (1..)
-            .zip(&call.executions)
-            .filter_map(move |(launch, one)| {
-                let on = on?;
-                let model = &on.setup.model;
-                Some((call, launch, one, model, on.billing))
-            })
-    });
+pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
+    let launches = (conversation.calls.iter())
+        .flat_map(|call| (1..).zip(&call.executions).map(move |it| (call, it)));
     launches
-        .filter(|(_, _, one, ..)| one.run == run)
-        .map(|(call, launch, one, model, billing)| {
-            let key = key(&call.id, launch, run);
+        .filter(|(_, (_, one))| one.session == session)
+        .filter_map(|(call, (launch, one))| {
+            let on = &conversation.generations.get(one.generation)?.runs_on;
+            let (model, billing) = (&on.setup.model, on.billing);
+            let key = key(&call.id, launch, &one.run);
             let (usage, whole) = match one.charge {
                 Charge::Known(usage) => (usage, true),
                 Charge::AtLeast(usage) => (usage, false),
                 Charge::Unknown => (PanelUsage::default(), false),
             };
             let last = one.ended.as_ref().unwrap_or(&one.began);
-            AgentRow {
+            Some(AgentRow {
                 description: described(&key, ended(call, launch, one), whole),
                 item: unit_name(&key.unit),
                 role: format!("{}-{}", key.duty(), key.of.reviewer),
@@ -138,7 +132,7 @@ pub fn rows(conversation: &Conversation, run: &str) -> Vec<AgentRow> {
                     model,
                     (&one.began, last),
                 )
-            }
+            })
         })
         .collect()
 }

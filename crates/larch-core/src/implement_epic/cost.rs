@@ -952,6 +952,11 @@ fn turns<'a>(
     let is_session = |id: &str| {
         known(id).is_none_or(|file| file.unattributed || classify(&file.description).1 == "session")
     };
+    let mut turns = vec![Turn::default()];
+    // A session's own agent works for it alone.
+    if is_session(&file.id) {
+        return turns;
+    }
     let mut holder = parents.get(file.id.as_str());
     for _ in 0..=parents.len() {
         match holder {
@@ -960,7 +965,6 @@ fn turns<'a>(
         }
     }
     let mut holder = holder.map_or("", |id| agent_id(id));
-    let mut turns = vec![Turn::default()];
     let mut at = 0;
     let lines: Vec<&str> = if transcript.wakes.is_empty() {
         Vec::new()
@@ -1897,7 +1901,8 @@ fn seen_live(row: &AgentRow) -> once::Seen<'_> {
 /// a reviewer's own call and its substitute call in one round share it; its
 /// start and end to the second tell them apart (#9354). The key of a launch
 /// under protocol 3 names all of it, and its end may not be known yet.
-fn cli_identity(key: &str, first: &str, last: &str) -> String {
+#[must_use]
+pub fn cli_identity(key: &str, first: &str, last: &str) -> String {
     if crate::review_engine::costs::ExecutionKey::parse(key).is_some() {
         return key.to_owned();
     }

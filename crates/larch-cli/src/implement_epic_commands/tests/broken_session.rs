@@ -13,14 +13,15 @@ mod broken_session_tests {
         checkpoint::checkpoint,
         instructions::{INSTRUCTIONS, mark},
         ledger::read_pairs,
-        record_session::{Late, record},
+        record_session::{self, Late, record},
         recovering::{RECOVERED, recover},
         steps::{continuation, next},
         watching::step_inputs,
+        work,
     };
     use larch_core::implement_epic::{
         blocks::{comment_marker, write_block},
-        cost::{Amount, CARRIED_FILE, cli},
+        cost::{AgentRow, Amount, CARRIED_FILE, cli},
         forge::ForgeKind,
     };
     use serde_json::json;
@@ -256,6 +257,64 @@ mod broken_session_tests {
             let (second, _) = started(&looped, 2);
             assert_eq!(carried(&second), (150, true));
         }
+    }
+
+    /// B002 of #10543: a checkpoint lets a work's next call go only when the call
+    /// before it, in this very run directory, was priced.
+    #[test]
+    fn another_runs_calls_free_no_unpriced_one() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        let again = Run {
+            dir: looped.run(1, &id_of(&run)),
+        };
+        call(&run, 1);
+        let text = fs::read_to_string(run.dir.join("steps/s1").join(cli::USAGE_FILE));
+        let text = text.expect("usage").replace("\ns1\t", "\n@q6\t");
+        let dirs = [&run, &again].map(|run| run.dir.join("steps/@q6"));
+        for dir in &dirs {
+            fs::create_dir_all(dir).expect("work");
+            fs::write(dir.join(cli::USAGE_FILE), &text).expect("usage");
+        }
+        let priced = || work::priced(&again, &dirs[1]);
+        assert!(priced().is_err());
+        let forge = looped.world.dyn_forge();
+        block_on(checkpoint(forge, &again, None, false, false)).expect("checkpoint");
+        assert_eq!(priced(), Ok(()));
+        let row = text
+            .lines()
+            .last()
+            .expect("a row")
+            .replace("\t1\topus", "\t2\topus");
+        fs::write(dirs[1].join(cli::USAGE_FILE), format!("{text}{row}\n")).expect("usage");
+        assert!(priced().is_err(), "the second call isn't priced");
+    }
+
+    /// B012 of #10543: the row of a launch that has ended takes the place of the
+    /// one from before its end.
+    #[test]
+    fn an_ended_launch_replaces_its_open_row() {
+        let row = |key: &str, last: &str, cost: Amount| AgentRow {
+            cli_key: Some(key.to_owned()),
+            first: "2026-01-01T00:00:00Z".to_owned(),
+            last: last.to_owned(),
+            cost,
+            ..AgentRow::default()
+        };
+        let launch = "cli:s1:findings-1-child-generic:1.1:run-1";
+        let call = "cli:s1:check:1:opus:1:ok";
+        let (start, end) = ("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z");
+        let ended = [
+            row(launch, end, Amount::Known(5)),
+            row(call, end, Amount::Known(5)),
+        ];
+        let mut kept = vec![
+            row(launch, start, Amount::Unknown),
+            row(call, start, Amount::Known(5)),
+        ];
+        record_session::give_way(&mut kept, &ended);
+        assert_eq!(kept, [row(call, start, Amount::Known(5))], "another call");
     }
 
     /// #9551: a session that breaks off after it woke an earlier one's owner

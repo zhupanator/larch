@@ -1529,6 +1529,26 @@ mod known_cost_tests {
         );
     }
 
+    /// B020 of #10543: a sender whose metadata is unread may be anybody. It takes
+    /// nothing from a session's own agent, and what it takes from another one is
+    /// named.
+    #[test]
+    fn an_unread_sender_hides_no_spending() {
+        let mut files = family();
+        files[0].transcript = [paid("msg_s", 1, 1), wake("x", 5), paid("msg_t", 6, 2)].join("\n");
+        files[1].transcript = [paid("msg_a", 2, 2), wake("x", 5), paid("msg_b", 6, 4)].join("\n");
+        files.push(AgentFile {
+            unattributed: true,
+            gaps: vec!["its metadata is unread".to_owned()],
+            ..file("agent-x", "agent-x", None, &[paid("msg_x", 3, 8)])
+        });
+        let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
+        let members = session_members(&read_agents_in(&files, &table, &[]), 1, &[]);
+        assert_eq!(sum(&members), Amount::Known((1 + 2 + 2) * DOLLAR));
+        let named = |id: &str| members.gaps.iter().any(|gap| gap.contains(id));
+        assert!(named("x") && named("a.2"), "{:?}", members.gaps);
+    }
+
     #[test]
     fn unread_usage_is_a_named_gap_never_zero() {
         // #9472: the only line of usage is broken.

@@ -25,10 +25,10 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     cost::{
         AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
-        check_note, check_priced, cli::CALLS_GAP, dollars4, loop_missing_line, missing_lines,
-        parse_context_line, parse_drain, parse_trip_line, prices_read_line, read_agents_in,
-        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
-        session_kept, show_cents, transcript_line,
+        check_note, check_priced, cli::CALLS_GAP, cli_identity, dollars4, loop_missing_line,
+        missing_lines, parse_context_line, parse_drain, parse_trip_line, prices_read_line,
+        read_agents_in, recorded_late_line, render_agents, render_checkpoints, render_drains,
+        render_session, session_kept, show_cents, transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
@@ -382,20 +382,7 @@ fn price_session<'a>(
     let running = |call| format!("{CALLS_GAP}: under way {call}");
     members.gaps.extend(cli.under_way.into_iter().map(running));
     let calls = cli.rows;
-    // Each call kept of the earlier comment gives way to its own usage row.
-    let call = |row: &AgentRow| (row.cli_key.clone(), row.first.clone(), row.last.clone());
-    let shown = |row: &AgentRow| row.cost.show(dollars4);
-    for new in &calls {
-        // Two calls can agree in all but what they cost.
-        let kept = |cost: bool| {
-            members
-                .rows
-                .iter()
-                .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
-        };
-        let kept = kept(true).or_else(|| kept(false));
-        kept.map(|at| members.rows.remove(at));
-    }
+    give_way(&mut members.rows, &calls);
     members.rows.extend(calls);
     if run_gone {
         members.gaps.push(format!(
@@ -465,6 +452,26 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     with_forge(&epic, async |forge, pace| {
         record(forge, pace.now_millis(), &late).await
     })
+}
+
+/// Take out of `kept`, the rows of an earlier comment, each call that `calls`
+/// have a row of their own for.
+pub(super) fn give_way(kept: &mut Vec<AgentRow>, calls: &[AgentRow]) {
+    let call = |row: &AgentRow| {
+        let key = row.cli_key.as_deref()?;
+        Some(cli_identity(key, &row.first, &row.last))
+    };
+    let shown = |row: &AgentRow| row.cost.show(dollars4);
+    for new in calls {
+        // Two calls can agree in all but what they cost.
+        let found = |cost: bool| {
+            kept.iter()
+                .position(|row| call(row) == call(new) && (!cost || shown(row) == shown(new)))
+        };
+        if let Some(at) = found(true).or_else(|| found(false)) {
+            kept.remove(at);
+        }
+    }
 }
 
 /// A session to record late.

@@ -893,6 +893,8 @@ pub struct SessionCosts {
     pub gaps: Vec<String>,
     /// The panel's calls under way, priced once they end.
     pub under_way: Vec<String>,
+    /// The item of each of the panel's calls that this run directory holds.
+    pub own_calls: Vec<String>,
     /// Whether the rows of the pricing before were all read into these.
     earlier_read: bool,
 }
@@ -1040,7 +1042,10 @@ pub fn session_costs(
         gaps.push(format!("{}: {what}", cli::CALLS_GAP));
         Vec::new()
     });
-    let cli = calls_of(others.iter().chain([run]), pricing)?;
+    let mut cli = calls_of(&others, pricing)?;
+    let own = cli_costs(run, pricing)?;
+    let own_calls = own.rows.iter().map(|row| row.item.clone()).collect();
+    cli.add(own);
     rows.extend(cli.rows);
     gaps.extend(cli.gaps);
     Ok(SessionCosts {
@@ -1048,6 +1053,7 @@ pub fn session_costs(
         dir,
         gaps,
         under_way: cli.under_way,
+        own_calls,
         earlier_read,
     })
 }
@@ -1063,21 +1069,27 @@ pub fn calls_of<'a>(
 ) -> Result<CliCosts, String> {
     let mut all = CliCosts::default();
     for run in runs {
-        let cli = cli_costs(run, pricing)?;
-        for row in cli.rows {
+        all.add(cli_costs(run, pricing)?);
+    }
+    Ok(all)
+}
+
+impl CliCosts {
+    /// Add another run directory's calls.
+    fn add(&mut self, more: Self) {
+        for row in more.rows {
             let is_launch = |key: &str| costs::ExecutionKey::parse(key).is_some();
             let launch = row.cli_key.as_deref().filter(|key| is_launch(key));
             let same = |it: &&mut AgentRow| launch.is_some() && it.cli_key.as_deref() == launch;
-            match all.rows.iter_mut().find(same) {
+            match self.rows.iter_mut().find(same) {
                 Some(kept) if kept.cost.is_known() => {}
                 Some(kept) => *kept = row,
-                None => all.rows.push(row),
+                None => self.rows.push(row),
             }
         }
-        all.gaps.extend(cli.gaps);
-        all.under_way.extend(cli.under_way);
+        self.gaps.extend(more.gaps);
+        self.under_way.extend(more.under_way);
     }
-    Ok(all)
 }
 
 /// Protocol 2's `cli:` rows (#9183): one per row of each step's
@@ -1190,10 +1202,10 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     })
 }
 
-/// The cost rows of protocol 3's calls that the session `run` launched (#9551):
+/// The cost rows of protocol 3's calls that `session` launched (#9551):
 /// one for each launch in a conversation of the reviews in `root`, and what
 /// can't be read.
-fn conversed(root: &Path, run: &str) -> (Vec<AgentRow>, Vec<String>) {
+fn conversed(root: &Path, session: &str) -> (Vec<AgentRow>, Vec<String>) {
     let mut faults = Vec::new();
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
@@ -1224,7 +1236,7 @@ fn conversed(root: &Path, run: &str) -> (Vec<AgentRow>, Vec<String>) {
         let name = path.display().to_string();
         match fs::read_to_string(&path) {
             Ok(text) => match costs::conversation(&name, &text) {
-                Ok(conversation) => rows.extend(costs::rows(&conversation, run)),
+                Ok(conversation) => rows.extend(costs::rows(&conversation, session)),
                 Err(why) => faults.push(why),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

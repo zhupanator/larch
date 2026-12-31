@@ -1,0 +1,325 @@
+//! A child's review on disk (#9556): each round's records in a directory of its
+//! own, so that a new owner or session finds the same next operation.
+//!
+//! What a round needs next, and whether there may be another one, is
+//! [`History::next`]'s to say. Nobody gives a round's number.
+
+use super::{
+    discussing::SETTLEMENT,
+    driving::{load, save, text},
+    repair_check::{equivalent, since},
+    sorting::{CLAIMS, SORTED},
+};
+use crate::{
+    implement_epic_commands::review_cli::ReviewClone, run_and_debug_commands::review::held_in_turn,
+};
+use larch_core::review_engine::{
+    checked::Checked,
+    claims::Inventory,
+    left::{Change, Gaps, Left, Touched},
+    material::Origin,
+    position::Positions,
+    record::{Fault, RecordRef, read_at, write},
+    repairs::{Push, Repairs},
+    rounds::{History, Round},
+    subject::{Digest, Place, Revision},
+};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+const CHECKED: &str = "checked.json";
+const GAPS: &str = "gaps.json";
+
+/// The records of a child's review.
+pub struct Child {
+    first: Place,
+    rounds: Vec<Round>,
+    positions: Vec<(RecordRef, Positions)>,
+}
+
+/// The directory of round `round` in `dir`, which holds a child's review.
+#[must_use]
+pub fn folder(dir: &Path, round: u8) -> PathBuf {
+    dir.join(format!("review-{round}"))
+}
+
+fn repairs_file(number: usize) -> String {
+    format!("repairs-{number}.json")
+}
+
+impl Child {
+    /// Read the review that begins at `first`, whose rounds are in `dir`. None
+    /// is there before its first round.
+    ///
+    /// # Errors
+    /// A round or a push that is missing among the others, and a record that
+    /// can't be read or is another round's.
+    pub fn load(dir: &Path, first: &Place) -> Result<Self, String> {
+        let mut child = Self {
+            first: first.clone(),
+            rounds: Vec::new(),
+            positions: Vec::new(),
+        };
+        let mut begun = numbered(dir, "review-", "")?;
+        begun.sort_unstable();
+        for (round, found) in (1..).zip(begun) {
+            if usize::from(round) != found {
+                return Err(format!(
+                    "{}: round {round} is missing before round {found}",
+                    dir.display()
+                ));
+            }
+            let place = Place {
+                round,
+                ..first.clone()
+            };
+            let before: Vec<Inventory> = (child.rounds.iter())
+                .filter_map(|it| it.claims.clone())
+                .collect();
+            let of = child.round(&folder(dir, round), &place, &before)?;
+            child.rounds.push(of);
+        }
+        Ok(child)
+    }
+
+    fn round(&mut self, dir: &Path, place: &Place, before: &[Inventory]) -> Result<Round, String> {
+        let checked = kept::<Checked>(dir, CHECKED, place)?;
+        // Without a claim there is nothing to sort, and no file of it.
+        let claims = match load::<Inventory>(dir, SORTED, place)? {
+            Some(sorted) => Some(sorted),
+            None => match load::<Inventory>(dir, CLAIMS, place)? {
+                Some(claims) => Some(claims),
+                None => (checked.as_ref())
+                    .map(|it| it.inventory(before))
+                    .transpose()?,
+            },
+        };
+        let mut pushes = numbered(dir, "repairs-", ".json")?;
+        pushes.sort_unstable();
+        let mut repairs = Vec::new();
+        for (number, found) in (1..).zip(pushes) {
+            let name = repairs_file(number);
+            let one = if number == found {
+                load::<Push>(dir, &name, place)?
+            } else {
+                None
+            };
+            repairs
+                .push(one.ok_or_else(|| format!("{}: it isn't there", dir.join(name).display()))?);
+        }
+        for name in names(dir)? {
+            let positions = name.strip_prefix("positions-");
+            if positions.is_some_and(|it| it.strip_suffix(".json").is_some()) {
+                let positions = kept::<Positions>(dir, &name, place)?
+                    .ok_or_else(|| format!("{}: it isn't there", dir.join(&name).display()))?;
+                let named = RecordRef::of(&positions, &write(&positions)?);
+                self.positions.push((named, positions));
+            }
+        }
+        Ok(Round {
+            checked,
+            claims,
+            settlement: load(dir, SETTLEMENT, place)?,
+            repairs,
+            gaps: load::<Gaps>(dir, GAPS, place)?.map_or_else(Vec::new, |it| it.gaps),
+        })
+    }
+
+    /// Ask the review's history something, as for the next operation.
+    pub fn history<T>(&self, ask: impl FnOnce(&History<'_>) -> T) -> T {
+        let positions = |named: &RecordRef| {
+            let own = self.positions.iter().find(|(record, _)| record == named);
+            own.map(|(_, positions)| positions.clone())
+                .ok_or_else(|| Fault::Unreadable {
+                    name: "the positions that a settlement refers to".to_owned(),
+                    why: "they aren't there".to_owned(),
+                })
+        };
+        ask(&History {
+            place: &self.first,
+            rounds: &self.rounds,
+            positions: &positions,
+        })
+    }
+
+    /// What the review leaves, once it has ended.
+    ///
+    /// # Errors
+    /// As [`History::left`].
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method alone is not general over the lifetime of the history"
+    )]
+    pub fn left(&self) -> Result<Left, String> {
+        self.history(|history| history.left())
+    }
+}
+
+/// Keep the check that opens its round.
+///
+/// # Errors
+/// Another one is there, or it can't be written.
+pub fn keep_checked(dir: &Path, checked: &Checked) -> Result<(), String> {
+    let place = &checked.call.place;
+    let dir = begin(&folder(dir, place.round))?;
+    let _held = held_in_turn(&dir)?;
+    match kept::<Checked>(&dir, CHECKED, place)? {
+        None => save(&dir, CHECKED, checked),
+        Some(before) if before == *checked => Ok(()),
+        Some(_) => Err(format!("{place} was checked with another result")),
+    }
+}
+
+/// Keep the undecided claims of a round.
+///
+/// # Errors
+/// Others are there, or they can't be written.
+pub fn keep_claims(dir: &Path, claims: &Inventory) -> Result<(), String> {
+    let dir = begin(&folder(dir, claims.place.round))?;
+    let _held = held_in_turn(&dir)?;
+    match load::<Inventory>(&dir, CLAIMS, &claims.place)? {
+        None => save(&dir, CLAIMS, claims),
+        Some(before) if before == *claims => Ok(()),
+        Some(_) => Err(format!("{} has other claims", claims.place)),
+    }
+}
+
+/// Keep the assignments of a round that nobody took.
+///
+/// # Errors
+/// Others are there, or they can't be written.
+pub fn keep_gaps(dir: &Path, gaps: &Gaps) -> Result<(), String> {
+    let dir = begin(&folder(dir, gaps.place.round))?;
+    let _held = held_in_turn(&dir)?;
+    match load::<Gaps>(&dir, GAPS, &gaps.place)? {
+        None => save(&dir, GAPS, gaps),
+        Some(before) if before == *gaps => Ok(()),
+        Some(_) => Err(format!("{} has other gaps", gaps.place)),
+    }
+}
+
+/// Keep the answers to a push, after those of the pushes before, with what the
+/// push changed, `clone` having every commit. The same ones again change
+/// nothing.
+///
+/// # Errors
+/// The answers don't fit the review or what the push did, which nothing then
+/// keeps, so they can be given again. A change that can't be read, and records
+/// that can't be written.
+pub async fn keep_repairs(
+    dir: &Path,
+    clone: &ReviewClone<'_>,
+    repairs: &Repairs,
+) -> Result<(), String> {
+    let place = &repairs.place;
+    let own = begin(&folder(dir, place.round))?;
+    let _held = held_in_turn(&own)?;
+    let first = Place {
+        round: 1,
+        ..place.clone()
+    };
+    let mut child = Child::load(dir, &first)?;
+    let now = child.rounds.len();
+    let last = (child.rounds.last_mut())
+        .filter(|_| now == usize::from(place.round))
+        .ok_or_else(|| format!("{place} isn't the review's last round"))?;
+    if last.repairs.last().is_some_and(|it| it.repairs == *repairs) {
+        return Ok(());
+    }
+    let before = match (last.repairs.last(), &last.claims) {
+        (Some(push), _) => push.repairs.revisions.clone(),
+        (None, Some(claims)) => claims.revisions.clone(),
+        (None, None) => return Err(format!("{place}: nobody reviewed anything")),
+    };
+    let mut changes = Vec::new();
+    for now in &repairs.revisions {
+        if let Some(old) = before.iter().find(|it| it.of == now.of) {
+            changes.extend(touched(clone, old, now).await?);
+        }
+    }
+    let push = Push {
+        repairs: repairs.clone(),
+        changes,
+    };
+    last.repairs.push(push.clone());
+    let number = last.repairs.len();
+    child.history(|history| history.next(&[]))?;
+    save(&own, &repairs_file(number), &push)
+}
+
+fn begin(dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    Ok(dir.to_path_buf())
+}
+
+/// The record `name` of the round `place`, whoever in the round wrote it.
+fn kept<T: larch_core::review_engine::record::Record>(
+    dir: &Path,
+    name: &str,
+    place: &Place,
+) -> Result<Option<T>, String>
+where
+    T::Id: AsRef<Place>,
+{
+    let path = dir.join(name);
+    let found = read_at(name, text(&path)?.as_deref(), place);
+    found.map_err(|fault| fault.to_string())
+}
+
+/// What a push changed of a PR, `None` when it stands where it stood. What came
+/// from the target alone is named by no path.
+async fn touched(
+    clone: &ReviewClone<'_>,
+    old: &Revision,
+    now: &Revision,
+) -> Result<Option<Touched>, String> {
+    if old.head == now.head {
+        return Ok(None);
+    }
+    let change = since(clone, (old, now), &[]).await?;
+    let texts = [&change.own, &change.target, &change.resolutions];
+    let paths = change.files.iter();
+    Ok(Some(Touched {
+        change: Change {
+            pr: now.of.clone(),
+            from: old.head.clone(),
+            to: now.head.clone(),
+            digest: Digest::of(&texts.map(String::as_str).concat()),
+        },
+        paths: paths
+            .filter(|(origin, _)| *origin != Origin::Target)
+            .map(|(_, path)| path.clone())
+            .collect(),
+        equivalent: equivalent(clone, (old, now)).await?,
+    }))
+}
+
+/// The numbers of the entries of `dir` called `<before><number><after>`.
+fn numbered(dir: &Path, before: &str, after: &str) -> Result<Vec<usize>, String> {
+    let names = names(dir)?;
+    let numbers = names.iter().filter_map(|name| {
+        let number = name.strip_prefix(before)?.strip_suffix(after)?;
+        number.parse().ok()
+    });
+    Ok(numbers.collect())
+}
+
+/// The names in `dir`, in order; none when it isn't there.
+fn names(dir: &Path) -> Result<Vec<String>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(failed)?.file_name();
+        names.extend(name.into_string().ok());
+    }
+    names.sort();
+    Ok(names)
+}

@@ -56,7 +56,7 @@ mod review_engine_costs_tests {
     }
 
     /// `dollars` for each million tokens of input.
-    fn terms(run: &str, dollars: u64) -> Terms<'_> {
+    fn terms(session: &str, dollars: u64) -> Terms<'_> {
         let rate = Rate {
             input: dollars * 1_000_000,
             output: 0,
@@ -65,7 +65,12 @@ mod review_engine_costs_tests {
             write_1h: 0,
             long: None,
         };
-        Terms { run, at: AT, rate }
+        Terms {
+            session,
+            run: "run",
+            at: AT,
+            rate,
+        }
     }
 
     fn million(input: u64) -> PanelUsage {
@@ -314,6 +319,41 @@ mod review_engine_costs_tests {
         assert_eq!(rows(&all, "run-1"), before);
         assert_eq!(total(&before), Amount::Known(5 * DOLLAR));
         assert_eq!(costs(&rows(&all, "run-2")), [Amount::Known(15 * DOLLAR)]);
+    }
+
+    /// B008 of #10543: a launch keeps the model and billing it ran on when its
+    /// call is planned on another login.
+    #[test]
+    fn a_launch_keeps_what_it_ran_on() {
+        let first = call("epic-data", "whole", Duty::Search, 1, 1);
+        let second = call("epic-data", "whole", Duty::Search, 2, 1);
+        let mut all = Conversation::new(&first);
+        make(
+            &mut all,
+            &first,
+            terms("s-1", 1),
+            End::Answered,
+            Some(whole(1)),
+        );
+        all.plan(&second, &metered()).expect("planned");
+        all.start(&second, terms("s-1", 1)).expect("started");
+        (all.again(&reply(&second, 1, whole(5)))).expect("stopped");
+        let before = rows(&all, "s-1");
+        all.disown(&second.reviewer, |_| Ok(false))
+            .expect("no session");
+        all.generations[0].lost = Some("gone".to_owned());
+        let other = on(VendorProgram::Claude, Billing::Subscription);
+        all.plan(&second, &other).expect("planned again");
+        all.start(&second, terms("s-1", 0)).expect("started again");
+        let now = rows(&all, "s-1");
+        assert_eq!(now[..2], before);
+        assert_eq!(
+            costs(&now[..2]),
+            [1, 5].map(|cost| Amount::Known(cost * DOLLAR))
+        );
+        let billed: Vec<_> = now.iter().map(|row| row.billing).collect();
+        let [metered, subscription] = [Billing::Metered, Billing::Subscription].map(Some);
+        assert_eq!(billed, [metered, metered, subscription]);
     }
 
     /// Acceptance 5: a sort without any usable answer, its retry and its

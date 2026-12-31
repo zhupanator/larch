@@ -661,7 +661,9 @@ How each reviewer's command-line calls went, a row for each reviewer of the tabl
 
 A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
-A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
+A launch under protocol 3, which is inactive, has a key of its own form ([What protocol 3's reviewers cost](implement-epic.md#what-protocol-3s-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
+
+A cost row whose `cli:` key has yet another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
 ### *Skill steps*
 

@@ -70,7 +70,9 @@ pub struct Work<'a, T> {
 /// Whose calls are paid for, at which prices.
 #[derive(Clone, Copy)]
 pub struct Ledger<'a> {
-    /// The key of the session whose run launches them.
+    /// The key of the session that launches them.
+    pub session: &'a str,
+    /// The name of its run directory.
     pub run: &'a str,
     /// Those of the run's own installation.
     pub prices: &'a PriceTable,
@@ -205,6 +207,30 @@ pub fn drive<T>(
     }
 }
 
+/// Have work answered by `drive`, with each launch of `lost` counted that it
+/// meets. Whoever the work is asked of, the open launch may be another
+/// reviewer's at the same work.
+///
+/// # Errors
+/// Those of `drive`.
+pub fn counting<T>(
+    lost: &[Launched],
+    mut drive: impl FnMut(Option<&Launched>) -> Result<Ended<T>, String>,
+) -> Result<Ended<T>, String> {
+    let mut counted = None;
+    loop {
+        let ended = drive(counted)?;
+        let next = match &ended {
+            Ended::Uncertain(open) => lost.iter().find(|it| **it == **open),
+            _ => None,
+        };
+        if next.is_none() || next == counted {
+            return Ok(ended);
+        }
+        counted = next;
+    }
+}
+
 /// Record in the conversation in `dir` that the reviewer of `call` is out at
 /// that work, and `why`.
 ///
@@ -300,6 +326,7 @@ impl<'a> Kept<'a> {
         // One without a price is never launched.
         let on = &chosen.runs_on;
         let terms = Terms {
+            session: work.ledger.session,
             run: work.ledger.run,
             at: &(work.ledger.now)(),
             rate: (work.ledger.prices).lookup(&on.setup.model, on.billing)?,

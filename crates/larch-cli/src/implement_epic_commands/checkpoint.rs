@@ -1048,7 +1048,7 @@ fn costs(
     let (found, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
         Ok((found, pricing, loop_row)) => {
             // Each work's next call or agent waits for this (#9184).
-            super::work::mark_priced(run, &found.rows);
+            super::work::mark_priced(run, &found.own_calls);
             (found, pricing, loop_row)
         }
         Err(why) => {

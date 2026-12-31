@@ -188,6 +188,7 @@ new: 1";
         };
         conversation.plan(&checked.call, &on).expect("planned");
         let terms = Terms {
+            session: "s-1",
             run: "run-1",
             at: "2026-01-01T00:00:00Z",
             rate: Rate {

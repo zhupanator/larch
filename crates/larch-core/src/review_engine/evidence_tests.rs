@@ -54,6 +54,8 @@ mod by_reviewer_tests {
             .map(|(number, text)| Finding {
                 number,
                 title: format!("Finding {number}"),
+                at: format!("src/a.rs:{number}"),
+                older: None,
                 text: (*text).to_owned(),
             })
             .collect();
@@ -66,6 +68,7 @@ mod by_reviewer_tests {
             },
             brief: "1".to_owned(),
             revisions: Vec::new(),
+            read: Vec::new(),
             findings,
         }
     }
@@ -309,6 +312,7 @@ mod by_reviewer_tests {
             billing: Billing::Metered,
         };
         let terms = Terms {
+            session: "s-1",
             run: "run-1",
             at: "2026-01-01T00:00:00Z",
             rate: Rate {

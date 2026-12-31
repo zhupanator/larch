@@ -313,9 +313,9 @@ fn round_begun(
 ///
 /// # Errors
 /// Names one that can't be read or names no holder, or their directory.
-fn locks_told(run: &Run, dir: &Path) -> Result<(), String> {
+fn locks_told(dir: &Path) -> Result<(), String> {
     let mut locks = vec![dir.join("landing.lock")];
-    let projects = lock_dir(&Run::settings()?, &run.dir);
+    let projects = lock_dir(&Run::settings()?)?;
     let bad = |why: &dyn std::fmt::Display| format!("{}: {why}", projects.display());
     let entries = read_dir_optional(&projects)?;
     if entries.is_none() {
@@ -366,7 +366,7 @@ pub(super) async fn reconciled(
             "a landing or the owner of the step still runs: wait for its end".to_owned(),
         ));
     }
-    if let Err(why) = locks_told(run, &dir) {
+    if let Err(why) = locks_told(&dir) {
         return Ok(Err(format!(
             "whether a landing of it still runs can't be told: {why}: once no landing runs, mend or remove that lock, then record it again"
         )));

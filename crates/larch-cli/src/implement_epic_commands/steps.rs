@@ -2000,7 +2000,7 @@ pub(super) fn add_anomaly(
     instead: &str,
     filed: &str,
 ) -> Result<u32, String> {
-    let text = run.read("anomalies.md");
+    let text = run.read_kept("anomalies.md")?;
     let number = next_anomaly(&text);
     let mut updated = text;
     if !updated.is_empty() && !updated.ends_with("\n\n") {
@@ -2045,6 +2045,9 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let mut lists = run.lists();
     let mut rows = run.waiting()?;
     let moved = run.moved()?;
+    // Read before anything is saved, as every refusal is.
+    let ledger_path = dir.join(reports::HANDBACK_LEDGER);
+    let ledger = read_optional_file(&ledger_path)?;
     let next = if whole {
         skill_step::record_read(
             &mut table,
@@ -2075,10 +2078,8 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
     let row = handback.row(&skill_agent(&dir, &args.step));
-    let path = dir.join(reports::HANDBACK_LEDGER);
-    let ledger = fs::read_to_string(&path).unwrap_or_default();
     super::write_atomic(
-        &path,
+        &ledger_path,
         &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
     )?;
     let line = RecordLine {

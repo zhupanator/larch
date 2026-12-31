@@ -2659,7 +2659,7 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let locks = lock_dir(&settings, &run.dir);
+    let locks = lock_dir(&settings)?;
     let lock = locks.join(lock_name(host, &project));
     let tickets = locks.join(tickets_name(host, &project));
     let epic = run.epic();

@@ -1065,7 +1065,7 @@ mod kept_installation_tests {
         put(&project, "driver/subagents/agent-a.meta.json", &meta);
         bind(&scratch, &kept.last_id(), &project.join("driver.jsonl"));
         // `loop-end` let go of the loop's lock.
-        let locks = epic_locks(kept.epic, &scratch, &|_| None).expect("locks");
+        let locks = epic_locks(kept.epic, &|_| None).expect("locks");
         let released = release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id());
         assert_eq!(released, Ok(true));
         let run = kept.run(name);
@@ -1618,7 +1618,7 @@ mod kept_installation_tests {
                 write_rule(forge, pace, &settings, kept.epic, &entry).await
             });
             says(ruled.map(|done| done.lines), "is to go on with larch at");
-            let locks = epic_locks(kept.epic, &kept.scratch, &|_| None).expect("locks");
+            let locks = epic_locks(kept.epic, &|_| None).expect("locks");
             for own in [None, Some(&run)] {
                 let held = with_forge(kept.epic, async |_, pace| {
                     moving::hold_epic(pace, &locks.write, "checkpoint", kept.epic, own).await
@@ -1772,7 +1772,7 @@ mod kept_installation_tests {
     /// The last session ends its run, as `loop-end` records it.
     fn finish(kept: &Kept, run: &Path, verdict: &str) {
         kept.hand_back(run, verdict);
-        let locks = epic_locks(kept.epic, &kept.scratch, &|_| None).expect("locks");
+        let locks = epic_locks(kept.epic, &|_| None).expect("locks");
         moving::keep_up(kept.epic, &kept.dir(), &Pace::fake(0), &locks).expect("noted");
         release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id()).expect("released");
     }

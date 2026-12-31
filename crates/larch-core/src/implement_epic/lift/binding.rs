@@ -168,6 +168,17 @@ fn reads_lifted(now: &ApprovalSetting, setting: &ApprovalSetting) -> bool {
     now.value == setting.lifted
 }
 
+/// Add the MR `iid` at the end of the list at `path`, which is not read: what
+/// it holds stays, whatever that is.
+pub(super) fn add_refused(path: &Path, iid: u64) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(format!("!{iid}\n").as_bytes()))
+}
+
 /// One lift under way: the lock is held and the state file written.
 struct Lifting<'r, 'a> {
     run: &'r LiftRun<'a>,
@@ -219,10 +230,7 @@ impl Lifting<'_, '_> {
         if self.save().is_err() && refused {
             let mut name = self.path.as_os_str().to_owned();
             name.push(".refused");
-            let path = PathBuf::from(name);
-            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-            let _ = writeln!(text, "!{iid}");
-            let _ = std::fs::write(path, text);
+            let _ = add_refused(Path::new(&name), iid);
         }
     }
 

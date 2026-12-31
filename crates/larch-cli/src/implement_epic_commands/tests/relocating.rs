@@ -210,7 +210,7 @@ mod relocating_tests {
             looped.end_as(false).expect("loop-end");
         } else {
             let env = &crate::implement_epic_commands::bindings::env;
-            let locks = looping::epic_locks(looped.epic, &looped.dir(), env);
+            let locks = looping::epic_locks(looped.epic, env);
             fs::remove_file(locks.expect("locks").looping).expect("the driver's lock");
         }
         // An earlier owner's receipt says nothing of the hand-back there now.
@@ -717,7 +717,7 @@ mod relocating_tests {
         refused(
             &|stopped| {
                 let env = &crate::implement_epic_commands::bindings::env;
-                let locks = looping::epic_locks(stopped.looped.epic, &stopped.old, env);
+                let locks = looping::epic_locks(stopped.looped.epic, env);
                 let line = locks::loop_line(std::process::id(), None, &stopped.old, "x");
                 fs::write(locks.expect("locks").looping, line).expect("lock");
             },

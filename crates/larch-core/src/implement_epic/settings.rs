@@ -16,7 +16,10 @@ pub const SETTINGS: [(&str, &str); 25] = [
     ("WATCH_SECONDS", "60"),
     ("WAKE_SECONDS", "600"),
     ("MERGE_METHOD", "squash,merge,rebase"),
-    ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
+    (
+        "LAND_LOCKS",
+        "${XDG_STATE_HOME:-$HOME/.local/state}/larch/implement-epic/locks",
+    ),
     ("SKILL_BUGS_REPO", "-"),
     ("PROTOCOL", "2"),
     ("LOOP_PID", "-"),

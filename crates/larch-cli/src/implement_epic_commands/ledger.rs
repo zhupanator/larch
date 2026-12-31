@@ -281,7 +281,9 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
 /// that is not earlier. The last one is kept in larch's state directory.
 ///
 /// # Errors
-/// Fails when the lock can't be had or the state file can't be written.
+/// Fails when the lock can't be had, or the state file can't be read, is
+/// malformed or can't be written: a start before the last one would make this
+/// session the older one.
 pub fn issue_start(
     pace: &Pace,
     locks: &EpicLocks,
@@ -295,7 +297,12 @@ pub fn issue_start(
         let dir = state_dir()?.join(state_name(key));
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let path = dir.join("last-start");
-        let last = parse_last_start(&fs::read_to_string(&path).unwrap_or_default());
+        let last = read_optional(&path)?
+            .map(|text| {
+                parse_last_start(&text)
+                    .ok_or_else(|| format!("{}: it holds no start second", path.display()))
+            })
+            .transpose()?;
         let next = next_start(now, last);
         write_atomic(&path, &format!("{next}\n"))?;
         Ok(next)

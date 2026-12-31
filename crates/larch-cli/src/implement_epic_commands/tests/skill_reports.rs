@@ -9,6 +9,7 @@ mod skill_reports_tests {
     use crate::implement_epic_commands::{
         BriefArgs, ReportsArgs, StepOnlyArgs, checkpoint::checkpoint, reports::reports_with, steps,
     };
+    use crate::launcher_support::unreadable_stays;
     use larch_core::implement_epic::{
         blocks::parse_comment,
         forge::{ChangeState, ForgeKind},
@@ -406,6 +407,34 @@ mod skill_reports_tests {
             );
             assert!(!world.run.dir.join("steps/k/handbacks.tsv").exists());
         }
+    }
+
+    /// #9945: neither ledger, nor the book, is replaced by its newest entry
+    /// when it can't be read, and nothing of the hand-back is recorded.
+    #[test]
+    fn a_ledger_that_cannot_be_read_is_not_replaced() {
+        let world = skill_world(ForgeKind::GitHub, 2);
+        let app = pr(ForgeKind::GitHub, true, 40);
+        add_pr(&world, &app, ChangeState::Merged);
+        let dir = world.run.step_dir("k").expect("dir");
+        let project = names(ForgeKind::GitHub).app;
+        report(&dir, "app", &format!("target: {project}\nDone.\n"));
+        gather(&dir);
+        report(&dir, "app", &format!("target: {project}\nDone again.\n"));
+        for name in ["reports.md", "reports.tsv"] {
+            let refused = unreadable_stays(&dir.join(name), || run(&args(&dir), &|_| {}));
+            assert!(refused.expect_err("refused").contains(name));
+        }
+
+        let text = handback(&app, "none", "");
+        skill_record(&world, &text).expect("first");
+        let state = || fs::read_to_string(world.run.dir.join("state.tsv")).expect("state");
+        world.run.write("finished", "").expect("finished");
+        let before = state();
+        let refused = unreadable_stays(&dir.join("handbacks.tsv"), || skill_record(&world, &text));
+        assert!(refused.expect_err("refused").contains("handbacks.tsv"));
+        assert_eq!(state(), before);
+        assert_eq!(world.run.read("finished"), "", "nothing was recorded");
     }
 
     #[test]

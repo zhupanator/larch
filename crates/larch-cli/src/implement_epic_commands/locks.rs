@@ -7,7 +7,7 @@
 //! gone, or whose pid another process now has, is taken over (#9776). The locks are local to this machine; across machines
 //! only the compare-before-write and the later-session guard order writers.
 
-use super::binding::Pace;
+use super::{binding::Pace, bindings::state_dir};
 use larch_adapters::{SystemProcessIdentityHost, runtime::LarchRuntime};
 use larch_core::implement_epic::{
     forge::ForgeKind,
@@ -15,11 +15,14 @@ use larch_core::implement_epic::{
     reread::forget,
     settings::{Settings, limits},
 };
-use larch_core::{HeldFile, IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity};
+use larch_core::{
+    HeldFile, IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity, read_optional_text,
+};
 use sha2::{Digest as _, Sha256};
 use std::{
     fmt::Write as _,
     fs,
+    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
 };
 
@@ -35,28 +38,28 @@ pub fn set_test_locks(dir: Option<PathBuf>) {
     TEST_LOCKS.with(|slot| *slot.borrow_mut() = dir);
 }
 
-/// The id of the user owning `path`: a directory this user made.
-fn uid(path: &Path) -> u32 {
-    use std::os::unix::fs::MetadataExt as _;
-    fs::metadata(path).map_or(0, |metadata| metadata.uid())
-}
-
 /// The machine-wide lock directory: a test's own directory, `LAND_LOCKS`, else
-/// `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset), the
-/// uid read from `owned`, a directory this user made.
-pub(super) fn lock_dir(settings: &Settings, owned: &Path) -> PathBuf {
+/// `locks` in larch's state directory. That one is made here, for this user
+/// alone, and is the same for sessions whose `TMPDIR` differs (#9945).
+///
+/// # Errors
+/// Names a default directory that can't be made, or says that neither an
+/// absolute `XDG_STATE_HOME` nor `HOME` gives one.
+pub(super) fn lock_dir(settings: &Settings) -> Result<PathBuf, String> {
     #[cfg(test)]
     if let Some(dir) = TEST_LOCKS.with(|slot| slot.borrow().clone()) {
-        return dir;
+        return Ok(dir);
     }
     if let Some(dir) = &settings.land_locks {
-        return PathBuf::from(dir);
+        return Ok(PathBuf::from(dir));
     }
-    let base = std::env::var("TMPDIR")
-        .ok()
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or_else(|| "/tmp".to_owned());
-    PathBuf::from(base).join(format!("implement-epic-locks.{}", uid(owned)))
+    let dir = state_dir()?.join("locks");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    Ok(dir)
 }
 
 /// Processes that only tests have: their numbers are above any of a machine's.
@@ -528,13 +531,18 @@ pub enum LoopHolder {
     Free,
     /// Another loop's live process: the start is refused.
     Live { pid: u32, dir: String },
+    /// A lock whose line names no process: whether a loop runs can't be told.
+    Unknown,
 }
 
 /// Judge the loop lock's `line` for the loop whose process is `own`.
 #[must_use]
 pub fn loop_holder(line: Option<&str>, own: u32, processes: &dyn Processes) -> LoopHolder {
-    let Some((pid, start, dir)) = line.and_then(parse_loop_line) else {
+    let Some(line) = line else {
         return LoopHolder::Free;
+    };
+    let Some((pid, start, dir)) = parse_loop_line(line) else {
+        return LoopHolder::Unknown;
     };
     if pid == own || !processes.alive(pid) {
         return LoopHolder::Free;
@@ -545,6 +553,14 @@ pub fn loop_holder(line: Option<&str>, own: u32, processes: &dyn Processes) -> L
     } else {
         LoopHolder::Live { pid, dir }
     }
+}
+
+/// Why the loop lock at `path`, a [`LoopHolder::Unknown`], refuses.
+pub(super) fn unknown_loop(path: &Path) -> String {
+    format!(
+        "{} names no process, so whether a loop of the epic runs can't be told: once you know that none does, remove that file",
+        path.display()
+    )
 }
 
 /// Write `text` to `path` whole, through a file beside it renamed into place.
@@ -593,8 +609,9 @@ pub struct LoopStart<'a> {
 /// loop's live process holds it.
 ///
 /// # Errors
-/// Refuses a live loop of the epic; fails when stopped, putting the lock
-/// back, or when the write lock can't be had.
+/// Refuses a live loop of the epic, and a loop lock that can't be read or
+/// names no process; fails when stopped, putting the lock back, or when the
+/// write lock can't be had.
 pub fn take_loop(pace: &Pace, locks: &EpicLocks, start: &LoopStart) -> Result<TakenLoop, String> {
     let write_line = write_line("loop-start", start.epic, "-");
     hold_blocking(pace, &locks.write, &write_line)?;
@@ -604,15 +621,17 @@ pub fn take_loop(pace: &Pace, locks: &EpicLocks, start: &LoopStart) -> Result<Ta
 }
 
 fn take_held(locks: &EpicLocks, start: &LoopStart, write: &str) -> Result<TakenLoop, String> {
-    let earlier = fs::read_to_string(&locks.looping).ok();
-    if let LoopHolder::Live { pid, dir } =
-        loop_holder(earlier.as_deref(), start.own, start.processes)
-    {
-        return Err(format!(
-            "a live loop of {} runs: process {pid}, loop {dir}, holds {}. Go on in that session, or end it first: a loop whose process is gone is taken over",
-            start.epic,
-            locks.looping.display()
-        ));
+    let earlier = read_optional_text(&locks.looping)?;
+    match loop_holder(earlier.as_deref(), start.own, start.processes) {
+        LoopHolder::Free => {}
+        LoopHolder::Live { pid, dir } => {
+            return Err(format!(
+                "a live loop of {} runs: process {pid}, loop {dir}, holds {}. Go on in that session, or end it first: a loop whose process is gone is taken over",
+                start.epic,
+                locks.looping.display()
+            ));
+        }
+        LoopHolder::Unknown => return Err(unknown_loop(&locks.looping)),
     }
     if (start.stopped)() {
         return Err("stopped before taking the loop's lock".to_owned());

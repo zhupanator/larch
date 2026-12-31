@@ -46,6 +46,7 @@ use larch_core::implement_epic::{
     holder,
     identity::step_prs,
     ops::{Effect, RunLists},
+    read_optional_file,
     reviewed::Verdict as Gate,
     table::{StateTable, Step, StepKind, StepState, one_line},
     timeline::is_full_sha,
@@ -593,7 +594,20 @@ fn replay_remainder(
         return Ok(Vec::new());
     };
     let path = dir.join(LEFT_TSV);
-    let tsv = fs::read_to_string(&path).unwrap_or_default();
+    let tsv = match read_optional_file(&path) {
+        Ok(tsv) => tsv,
+        Err(why) => {
+            // What it names is not known, and the rest must not be forgotten.
+            let unnamed = remainder::keep("", left, &[]);
+            let found = remainder::replay(&run.table()?, step, left, &unnamed)?;
+            return Ok(found.map_or_else(Vec::new, |(line, _)| {
+                vec![
+                    line,
+                    format!("remainder {step}: unread {why}: first see that no step holds the rest, by another name than this one"),
+                ]
+            }));
+        }
+    };
     let Some((line, new)) = remainder::replay(&run.table()?, step, left, &tsv)? else {
         return Ok(Vec::new());
     };
@@ -836,7 +850,7 @@ impl Walk<'_> {
             recording::finish(&mut table, &mut lists, &self.handback).map_err(refused)?;
         if let Some(text) = landed_left(&self.handback) {
             let path = self.dir.join(LEFT_TSV);
-            let tsv = fs::read_to_string(&path).unwrap_or_default();
+            let tsv = read_optional_file(&path).map_err(refused)?;
             let kept = unfinished::own(self.run, name).map_err(Stop::Failed)?;
             let chosen = kept.as_ref().map_or(&[][..], |kept| &kept.rest);
             let (line, chosen) = if chosen.is_empty() {

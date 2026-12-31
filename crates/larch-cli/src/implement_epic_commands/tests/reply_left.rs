@@ -9,6 +9,7 @@ mod reply_left_tests {
     use crate::{
         bgjob_commands::JobStop,
         implement_epic_commands::{Outcome, RecordArgs, Run, replying},
+        launcher_support::unreadable_stays,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -483,6 +484,34 @@ mod reply_left_tests {
             Some("remainder linked s4-rest2")
         );
         assert_eq!(row(&world, "s4").note, "left: the docs, in step s4-rest2");
+    }
+
+    /// #9945: a `left.tsv` that can't be read stays, names itself and hides
+    /// nothing: the replay still says what is left. A new hand-back is refused.
+    #[test]
+    fn an_unreadable_record_of_what_is_left_hides_nothing() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind, Vec::new());
+        let text = merged(kind, "the docs");
+        write_handback(&world, "s4", &text);
+        lines(record(&world, "s4", None));
+        let path = dir(&world, "s4").join("left.tsv");
+        let replay = unreadable_stays(&path, || lines(record(&world, "s4", None)));
+        assert!(
+            replay[1].starts_with("remainder add s4-rest "),
+            "{replay:?}"
+        );
+        assert!(replay[2].contains("left.tsv"), "{replay:?}");
+        write_handback(&world, "s4", &merged(kind, "the docs and more"));
+        let refused = unreadable_stays(&path, || record(&world, "s4", None));
+        let said = refused.map_or_else(
+            |why| why,
+            |outcome| {
+                assert_ne!(outcome.code, 0);
+                outcome.lines.join("\n")
+            },
+        );
+        assert!(said.contains("left.tsv"), "{said}");
     }
 
     fn add_step(world: &World, added: Step) {

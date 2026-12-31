@@ -692,12 +692,18 @@ fn in_use_at(
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(failed(&error)),
         };
-        if let LoopHolder::Live { pid, .. } =
-            loop_holder(line.as_deref(), std::process::id(), processes)
-        {
-            return Ok(Some(format!(
-                "an epic's loop runs under the {label} account, in process {pid}; end it first"
-            )));
+        match loop_holder(line.as_deref(), std::process::id(), processes) {
+            LoopHolder::Free => {}
+            LoopHolder::Live { pid, .. } => {
+                return Ok(Some(format!(
+                    "an epic's loop runs under the {label} account, in process {pid}; end it first"
+                )));
+            }
+            LoopHolder::Unknown => {
+                return Err(format!(
+                    "whether an epic's loop runs under the {label} account can't be told: its lock names no process"
+                ));
+            }
         }
     }
     Ok(None)

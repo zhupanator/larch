@@ -874,11 +874,18 @@ fn priced_rows(run: &Run, gaps: &mut Vec<String>) -> Vec<CostRow> {
     }
 }
 
-/// Keep the rows of a pricing for the next.
+/// Keep the rows of a pricing for the next. A file whose rows can't all be
+/// read stays as it is, so each later pricing names it as a gap too, and none
+/// passes for whole without the rows in it.
 ///
 /// # Errors
 /// Fails on a file error.
 pub fn keep_rows(run: &Run, rows: &[AgentRow]) -> Result<(), String> {
+    let mut gaps = Vec::new();
+    priced_rows(run, &mut gaps);
+    if !gaps.is_empty() {
+        return Ok(());
+    }
     let (session, key) = run.session();
     run.write(PRICED_ROWS, &render_agents(&key, session, rows, None))
 }
@@ -1259,7 +1266,11 @@ pub fn keep_verdict(run: &Run, lines: &[String]) -> Result<(), String> {
 pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     let run = Run::open(&args.run)?;
     run.protocol()?;
-    let last: Vec<String> = run.read("trip-lines").lines().map(str::to_owned).collect();
+    let last: Vec<String> = run
+        .read_kept("trip-lines")?
+        .lines()
+        .map(str::to_owned)
+        .collect();
     let Some(text) = &args.set else {
         if last.is_empty() {
             return Ok(Outcome::with_code(
@@ -1282,6 +1293,8 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         ));
     };
     let amount = format!("{}\n", dollars(cents));
+    // It may be removed below: one that can't be read stays.
+    let record = run.read_kept("tripped")?;
     run.write(super::ledger::TRIPWIRE, &amount)?;
     let mut line = format!("limit {} set", dollars(cents));
     if let Some(dir) = super::loop_driver::loop_dir_of(&run) {
@@ -1292,7 +1305,6 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     let mut lines = vec![line];
     // The trip's own figure decides whether it stands: a later reading may
     // have lost some of what it was made from (#9526).
-    let record = run.read("tripped");
     let record = record.lines().next().unwrap_or("");
     let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
     let again = rejudge(&last, cents);

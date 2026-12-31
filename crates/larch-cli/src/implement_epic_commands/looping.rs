@@ -277,7 +277,6 @@ fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<S
 /// The epic's locks, as the settings read through `lookup` place them.
 pub(super) fn epic_locks(
     epic: &str,
-    owned: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<EpicLocks, String> {
     let settings = Settings::from_lookup(lookup)?;
@@ -287,7 +286,7 @@ pub(super) fn epic_locks(
         ForgeKind::GitHub
     };
     Ok(EpicLocks::new(
-        &lock_dir(&settings, owned),
+        &lock_dir(&settings)?,
         kind,
         &epic_host(epic)?,
         epic,
@@ -453,7 +452,7 @@ fn start_two(
     ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
-    let locks = epic_locks(site.epic, site.scratch, lookup)?;
+    let locks = epic_locks(site.epic, lookup)?;
     stops.watch()?;
     let taken = take_loop(
         pace,
@@ -668,7 +667,7 @@ fn end_loop_as(
 ) -> Result<Ended, String> {
     check_loop_pin(dir)?;
     let epic = read(dir, "epic").trim().to_owned();
-    let locks = epic_locks(&epic, dir, lookup)?;
+    let locks = epic_locks(&epic, lookup)?;
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let (lines, terminal) = if dir.join(ledger::LEDGER).exists() {

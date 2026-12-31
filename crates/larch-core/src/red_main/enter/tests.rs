@@ -11,9 +11,11 @@ pub(in crate::red_main) mod enter_tests {
             forge::{Failure, FailureKind, RunFuture},
         },
         red_main::{
-            SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
+            FailureKey, SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
             checks::{BranchState, Passed, Verdict},
-            claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
+            claim::{
+                self, Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash,
+            },
             issue,
         },
     };
@@ -709,7 +711,7 @@ pub(in crate::red_main) mod enter_tests {
 
     fn passed(name: &str, at: u64, ended: u64) -> Passed {
         Passed {
-            name: name.to_owned(),
+            name: format!("check required/{name}"),
             commit: commit(at),
             ended,
         }
@@ -743,6 +745,12 @@ pub(in crate::red_main) mod enter_tests {
         fake.change_claim(|claim| {
             for incident in &mut claim.incidents {
                 incident.in_repair = true;
+                // The same failure in a job of `CI`, whose runs prove that one.
+                incident.failures.push(claim::Failure::from(&FailureKey {
+                    job: "unit".to_owned(),
+                    test: "x::bin one".to_owned(),
+                    is_unique: true,
+                }));
             }
             claim.repair = Repair::Verifying {
                 merge_commit: commit(5),

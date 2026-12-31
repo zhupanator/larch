@@ -1114,8 +1114,9 @@ land their steps, so they may merge a repair too.
   Code scanning, the workflow `CodeQL` or GitHub's own app, counts only where it
   is required. The log of a failed job is read for the names of tests; without
   one the name of the check is the failure. No job is run again. A repair is
-  proven only by the checks that failed: each needs a newer good result on a
-  commit with the repair. The issue doesn't list what other checks cover. Red
+  proven only by the checks that failed, each by its workflow or provider and its
+  name: it needs a newer good result on a commit with the repair, or, for a run
+  that failed without a job, a newer good run of its workflow. The issue doesn't list what other checks cover. Red
   checks hold a merge only while a session's claim is less than an hour old and
   its repair isn't merged, so nobody waits for a branch that nobody repairs, and
   the next commits can show that a repair works.

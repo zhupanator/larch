@@ -3,7 +3,7 @@
 
 use super::{
     FailureKey, MainState, RedRun, WORKFLOWS, Workflow,
-    checks::{BranchState, CHECKS, Passed, Verdict},
+    checks::{BranchState, CHECKS, NAMED, Passed, Verdict, name_of},
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
         Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
@@ -671,7 +671,8 @@ fn proof(claim: &Claim, passed: &[Passed]) -> Option<Verdict> {
     let mut all: Vec<&Passed> = Vec::new();
     let incidents = claim.incidents.iter();
     for incident in incidents.filter(|one| one.workflows.contains_key(CHECKS.name)) {
-        for failure in &incident.failures {
+        // One that is of a named workflow too has that workflow's own proof.
+        for failure in incident.failures.iter().filter(|own| own.is_named(NAMED)) {
             let own: Vec<_> = (passed.iter())
                 .filter(|own| failure.is_of(&own.name))
                 .collect();
@@ -707,11 +708,11 @@ async fn red_checks(forge: &dyn RepairForge, verdict: &Verdict) -> Result<Red, F
             let text = forge.check_log(check).await?.unwrap_or_default();
             log.extend(
                 text.lines()
-                    .map(|line| format!("{}\t-\t{line}\n", check.name)),
+                    .map(|line| format!("{}\t-\t{line}\n", name_of(check))),
             );
         }
     }
-    let names: Vec<_> = verdict.failed.iter().map(|own| own.name.clone()).collect();
+    let names: Vec<_> = verdict.failed.iter().map(name_of).collect();
     Ok(Red {
         red: RedRun {
             run: checks_run(verdict),

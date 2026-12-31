@@ -225,6 +225,11 @@ impl Failure {
         self.test == other.test && (self.test != ANY || self.job == other.job)
     }
 
+    /// Whether the name of its job begins with `beginning`, or it is any job.
+    pub(super) fn is_named(&self, beginning: &str) -> bool {
+        self.job == ANY || self.shown_job.starts_with(beginning)
+    }
+
     /// Whether it failed in the job named `job`, or in any.
     pub(super) fn is_of(&self, job: &str) -> bool {
         self.job == ANY || self.job == short_hash(&format!("\n{job}"))

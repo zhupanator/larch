@@ -305,6 +305,8 @@ fn is_before(one: &Place, other: &Place) -> bool {
 const fn cycle_of(place: &Place) -> u8 {
     match place.unit {
         Unit::Epic { cycle } | Unit::Repairs { cycle, .. } => cycle,
+        // After every cycle.
+        Unit::Resolution { .. } => u8::MAX,
         _ => 0,
     }
 }
@@ -565,7 +567,9 @@ impl Review<'_> {
                 verdicts.insert((finding.known_as(), &one.finding.project), one);
             }
         }
-        let mut records: Vec<&Findings> = self.findings.iter().collect();
+        // What the resolution did about a harm is in its own record.
+        let of_a_cycle = |it: &&Findings| !matches!(it.place.unit, Unit::Resolution { .. });
+        let mut records: Vec<&Findings> = self.findings.iter().filter(of_a_cycle).collect();
         records.sort_by_key(|it| it.reference(1).order());
         let mut last: BTreeMap<(&ItemId, &str), (Reference, &Finding)> = BTreeMap::new();
         for record in records {

@@ -13,7 +13,7 @@ pub(super) mod review_cli_tests {
             RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
             account::EpicAccount,
             binding::set_test_forge,
-            bindings::set_test_var,
+            bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
             carrying,
             cleaning::clones_dir,
             clone::{claim, clone_step},
@@ -5630,6 +5630,27 @@ pub(super) mod review_cli_tests {
     /// the owner's reason from the triage.
     const THREAD_1: &str =
         "## 1. wrong\nfix 1a (codex-1): check it\n> owner, triage: line 1 checks it already\n";
+
+    /// Protocol 3 has no vote (#9554): the commands that call a vote or count
+    /// one refuse, and call nobody.
+    #[test]
+    fn nobody_votes_under_protocol_3() {
+        let setup = setup(ForgeKind::GitHub);
+        setup.contested();
+        setup.settle().expect("protocol 2 counts votes");
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        setup.run.write("protocol", "3\n").expect("protocol");
+        let vote = ReviewCliArgs {
+            thread: Some(setup.dir().join("triage-1.md")),
+            ..setup.args(&setup.clone(), "discuss", "1-1")
+        };
+        let list = steps::checked_list(&setup.run, "s1", &setup.dir(), 1);
+        for refused in [setup.call(&vote).err(), setup.settle().err(), list.err()] {
+            let refused = refused.expect("refused");
+            assert!(refused.contains("protocol 3 has no vote"), "{refused}");
+        }
+        assert!(!setup.started(), "no CLI started");
+    }
 
     /// #9186 acceptance 1: the thread is posted, the owner votes before any
     /// call (a call before is refused), both reviewers vote in their calls,

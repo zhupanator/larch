@@ -109,6 +109,35 @@ fn files(dir: &Path) -> Result<Files, String> {
 /// with the file, also when the process is killed. A link there is refused, and
 /// nothing is written (G-Sec-4).
 pub fn held(dir: &Path) -> Result<HeldFile, String> {
+    let (file, path) = lock_file(dir)?;
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    match HeldFile::try_lock(file) {
+        Ok(held) => Ok(held),
+        Err((_, fs::TryLockError::WouldBlock)) => {
+            Err(format!("another review is running in {}", dir.display()))
+        }
+        Err((_, fs::TryLockError::Error(error))) => Err(failed(&error)),
+    }
+}
+
+/// Hold the same lock once whoever has it is done, for writes that take no
+/// longer than a moment.
+///
+/// # Errors
+/// The lock's file can't be opened or locked.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+pub fn held_in_turn(dir: &Path) -> Result<HeldFile, String> {
+    let (file, path) = lock_file(dir)?;
+    HeldFile::lock(file).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn lock_file(dir: &Path) -> Result<(fs::File, PathBuf), String> {
     let path = dir.join(".lock");
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let file = fs::OpenOptions::new()
@@ -122,13 +151,7 @@ pub fn held(dir: &Path) -> Result<HeldFile, String> {
     if !file.metadata().map_err(|error| failed(&error))?.is_file() {
         return Err(failed(&"not a regular file"));
     }
-    match HeldFile::try_lock(file) {
-        Ok(held) => Ok(held),
-        Err((_, fs::TryLockError::WouldBlock)) => {
-            Err(format!("another review is running in {}", dir.display()))
-        }
-        Err((_, fs::TryLockError::Error(error))) => Err(failed(&error)),
-    }
+    Ok((file, path))
 }
 
 /// Set aside what round `round` saved when it does not answer `asked`, the

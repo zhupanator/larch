@@ -59,6 +59,8 @@ pub trait PostMergeReleaseServices {
     ) -> Result<ReleaseCandidatePullRequest, String>;
     fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String>;
     fn plugin_version_at(&self, revision: &str) -> Result<String, String>;
+    /// Refuse a commit whose files have not passed all tests on this Mac.
+    fn require_mac_tests(&self, commit: &str) -> Result<(), String>;
 }
 
 impl ProductionReleaseServices {
@@ -277,6 +279,10 @@ impl PostMergeReleaseServices for ProductionReleaseServices {
 
     fn plugin_version_at(&self, revision: &str) -> Result<String, String> {
         plugin_version_at(&self.repository, revision)
+    }
+
+    fn require_mac_tests(&self, commit: &str) -> Result<(), String> {
+        crate::release_mac_tests::require(&self.repository, commit)
     }
 }
 

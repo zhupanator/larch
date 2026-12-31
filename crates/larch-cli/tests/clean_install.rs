@@ -3173,6 +3173,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "install-local",
     ),
     CleanInstallCase::new(
+        "clean-install-release-mac-tests",
+        "release",
+        "mac-tests",
+    ),
+    CleanInstallCase::new(
         "clean-install-release-merge-candidate",
         "release",
         "merge-candidate",

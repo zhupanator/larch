@@ -193,13 +193,18 @@ A retry in the same session is told why the form of its last answer was refused.
 The prompt gets the checker's own bounded words alone; text the fault quotes from
 the refused answer is replaced by `…`.
 
-Protocol 3 is inactive. Its findings are read back from comments under the same
-trust as protocol 2's round files: only the run's own accounts count, then the
-first readable comment of a file. The record inside must name the same review, round,
+Protocol 3 is inactive. Its answers and conversations are read back from comments
+under the same trust as protocol 2's round files: only the run's own accounts
+count, then the first readable comment of an answer and the conversation that goes
+on from every other one. An answer of an attempt that another one superseded is refused. The record inside must name the same review, round,
 reviewer and assignment as the comment's marker. A comment refused is told, never
 taken for an answer without findings. An answer is redacted before it is kept,
 and one not in that form is not posted. One with the BEGIN mark of a private key
-is neither kept, posted nor read back. See
+is neither kept, posted nor read back. A posted conversation holds the CLI's
+session ids and token counts. It leaves out why a call failed, which can quote
+the CLI's output, and its account is a plain name, never an address. A
+substitute's positions leave that reason out too. A session that comes back from a
+comment is resumed only if the operator's private account record holds it. See
 [Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
 
 The judge of protocol 3's new claims reads them as evidence, never as

@@ -247,6 +247,7 @@ mod tests {
         let touch = "#!/bin/sh\ntouch -t 209901010000 target/debug/larch\nexit 1\n";
         file(&root.join("target/debug/larch"), touch);
         assert!(checked(), "it still only advises");
+        fs::remove_file(root.join("target/debug/larch")).expect("gone");
         file(&root.join("fault"), "");
         assert!(!checked(), "a fault of the linters fails");
         let left = fs::read_dir(root.join("target/validate")).map_or(0, Iterator::count);

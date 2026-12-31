@@ -3669,7 +3669,7 @@ Whole runs under protocol 3 are in `tests/whole_epic.rs` (#9576). They run on th
 - **The host** does what an action's lines say, and nothing else. It starts and wakes agents by the printed arguments, runs each job by its own words, and gives the session's calls in the forms that the installed `session.md` shows. An unknown action, a missing line or a wait that nothing ends fails the run. So a schedule, the order of the phases or a retry can only come from the command.
 - **The judgments** are played by a `Plot`: what the reviewers find and where, what the judge says of it, which checks fail, and which remedy is better. The owner and the driver answer the requests that they are shown.
 - **Jobs and Git** run in the test's own process. `test_data/git-answers/whole_epic.json` has [what Git said](rust-testing.md).
-- **At the end of each run** `whole_epic/accounts.rs` reads the run's own records. Every child was searched before it landed, its last repair was checked, and the epic's review read the merged result. Owners and drivers were woken for a judgment alone, and the counts in the summary are those of the run. Nothing was written to the forge twice.
+- **At the end of each run** `whole_epic/accounts.rs` reads the run's own records. Every child was searched before it landed, its last repair was checked, and the epic's review read the merged result. Owners and drivers were woken for a judgment alone, and the counts in the summary are those of the run. Nothing was written to the forge twice. Each launch of a reviewer is charged once, an attempt after a failed one has its own number, and the phases come to what all was charged, with what is unknown shown so. Each defect that the epic's judge kept is counted and has its end in the summary, and only the records of the review itself name a discarded one.
 
 Each scenario runs from the first child to the closed epic on both fake forges:
 
@@ -3677,7 +3677,7 @@ Each scenario runs from the first child to the closed epic on both fake forges:
 |---|---|
 | `a_clean_epic_closes_…` | one child with one PR, and nobody finds anything |
 | `a_finding_of_each_level_is_repaired_…` | a repair in the child's review, and one after the epic's |
-| `every_cycle_finds_something_…` | two projects, findings in all three cycles, failed repairs, and two harms with a remedy each |
+| `every_cycle_finds_something_…` | two projects, findings in all three cycles, a search that overlaps a repair, failed repairs, and two harms with a remedy each |
 | `a_stand_in_and_a_successor_close_an_epic_…` | no call of Codex succeeds, an owner is lost and replaced, and a finding is private |
 | `a_host_that_waits_closes_an_epic_…` | the host can't wake an agent, one review is discarded whole, and one judge gives no usable answer |
 | `a_red_branch_is_repaired_first_…`, in `tests/red_epic.rs` | the default branch is red at the start, and the call of `session` is the one of the installed brief |
@@ -3694,6 +3694,7 @@ Each scenario runs from the first child to the closed epic on both fake forges:
 | `of_two_sessions_only_the_second_goes_on` | the first session asks for its next action after a second one took over, while a step is ready |
 | `a_session_that_is_taken_over_while_it_looks_starts_nothing` | the takeover comes while the first session reads its landing from the forge |
 | `a_child_that_a_person_closes_is_asked_about` | a person closes the child during its review |
+| `an_epic_with_gaps_in_its_evidence_closes_…` | Sonnet reads nothing of the child, the target branch is rewritten so that no commit is known for its landing, sessions break off after the landing and the snapshot, and a stand-in checks the repair in a new conversation |
 
 Where to test what comes next:
 

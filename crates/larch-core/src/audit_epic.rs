@@ -9,6 +9,7 @@ use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{
     OrderedJson, bounded_ascii_identifier,
     gitlab::{GitLabProjectPath, GitLabReference},
+    implement_epic::epic_snapshot::{Role, Source, criteria},
     issue::{
         PLAN_MARKER, first_line_opens_leaf, first_line_opens_new_leaf,
         is_protected_dependency_target, opens_larch_marker,
@@ -588,17 +589,17 @@ pub fn render_audit_ledger(ledger: &Ledger) -> Result<String, AuditEpicRefusal> 
 ///
 /// # Errors
 ///
-/// Returns [`INVALID_AUDIT_LEDGER`] for malformed or duplicate-keyed JSON.
-pub fn parse_audit_ledger(text: &str) -> Result<Ledger, AuditEpicRefusal> {
+/// Names what [`Ledger::parse`] refuses, or `too-long`.
+pub fn parse_audit_ledger(text: &str) -> Result<Ledger, Violation> {
     if text.len() > MAX_AUDIT_ARTIFACT_BYTES {
-        return Err(INVALID_AUDIT_LEDGER);
+        return Err(Violation::of("too-long"));
     }
-    parse_unique(text, INVALID_AUDIT_LEDGER)
-        .and_then(|()| serde_json::from_str(text).map_err(|_error| INVALID_AUDIT_LEDGER))
+    Ledger::parse(text)
 }
 
 /// All that a ledger of `snapshot` must account for: every title and body line
-/// of its sources, read at the audited commit.
+/// of its sources, read at the audited commit, and the exit and acceptance
+/// criteria of the epic and its leaves.
 #[must_use]
 pub fn audit_inventory(snapshot: &AuditSnapshot) -> Inventory<'_> {
     let at = At {
@@ -607,7 +608,7 @@ pub fn audit_inventory(snapshot: &AuditSnapshot) -> Inventory<'_> {
     };
     let mut sources: Vec<&AuditSource> = snapshot.sources.iter().collect();
     sources.sort_by(|left, right| left.id.cmp(&right.id));
-    let sources = sources.into_iter().map(|source| {
+    let texts = sources.iter().map(|source| {
         let issue = &source.issue;
         (
             source.id.as_str(),
@@ -615,7 +616,28 @@ pub fn audit_inventory(snapshot: &AuditSnapshot) -> Inventory<'_> {
             issue.body.as_str(),
         )
     });
-    Inventory::new(&audit_snapshot_sha256(snapshot), [at], sources)
+    let mut inventory = Inventory::new(&audit_snapshot_sha256(snapshot), [at], texts);
+    let sources = sources.iter().map(|source| {
+        let has = |name: &str| source.roles.iter().any(|role| role == name);
+        let role = match (has("epic"), has("control")) {
+            (true, _) => Role::Epic,
+            (_, true) => Role::Control,
+            _ => Role::Child,
+        };
+        let issue = &source.issue;
+        Source::new(
+            role,
+            &source.id,
+            &issue.url,
+            &issue.title,
+            issue.body.clone(),
+        )
+    });
+    let sources: Vec<Source> = sources.collect();
+    for criterion in criteria(&sources) {
+        criterion.demand(&mut inventory);
+    }
+    inventory
 }
 
 /// Check `ledger` against `snapshot`, naming the first violated constraint.
@@ -2397,10 +2419,14 @@ mod tests {
         let ledger_text = render_audit_ledger(&ledger).expect("render ledger");
         assert_eq!(parse_audit_ledger(&ledger_text), Ok(ledger.clone()));
         assert_eq!(audit_ledger_sha256(&ledger).len(), 64);
-        assert_eq!(
-            parse_audit_ledger(r#"{"version":1,"version":1}"#),
-            Err(INVALID_AUDIT_LEDGER)
-        );
+        for (text, constraint) in [
+            (r#"{"version":1,"version":1}"#, "json"),
+            (r#"{"version":1,"entries":[]}"#, "version"),
+        ] {
+            let why = parse_audit_ledger(text).expect_err(constraint);
+            assert_eq!(why.constraint, constraint);
+            assert_eq!(audit_ledger_refusal(&why), INVALID_AUDIT_LEDGER);
+        }
 
         let proposal = build_audit_proposal(&snapshot, &ledger, &gap_draft(&snapshot, &ledger))
             .expect("build proposal");
@@ -2416,7 +2442,8 @@ mod tests {
             parse_audit_snapshot(&oversized),
             Err(INVALID_AUDIT_SNAPSHOT)
         );
-        assert_eq!(parse_audit_ledger(&oversized), Err(INVALID_AUDIT_LEDGER));
+        let why = parse_audit_ledger(&oversized).expect_err("too long");
+        assert_eq!(why.constraint, "too-long");
         assert_eq!(
             parse_audit_proposal(&oversized),
             Err(INVALID_AUDIT_PROPOSAL)

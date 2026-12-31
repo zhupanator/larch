@@ -11,8 +11,9 @@
 pub(crate) mod tests;
 
 use super::subject::filled;
-use crate::bounded_ascii_identifier;
-use serde::{Deserialize, Serialize};
+use crate::{OrderedJson, balanced_fence_line_indices, bounded_ascii_identifier, fence_marker};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -33,6 +34,9 @@ const LONGEST: usize = 8 * 1024;
 
 /// How many names a refusal gives.
 const NAMED: usize = 10;
+
+/// The most characters that [`bounded`] keeps at the beginning and at the end.
+const BOUNDS: [usize; 2] = [400, 200];
 
 /// What somebody looked for.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -102,9 +106,9 @@ pub struct Entry {
     /// What is demanded, in one line.
     pub requirement: String,
     pub status: Status,
-    /// Where its evidence is read.
+    /// The projects that it is about, as they are read, or why none can be named.
     #[serde(default)]
-    pub read_at: Vec<At>,
+    pub read_at: Answer<At>,
     #[serde(default)]
     pub code_evidence: Answer<String>,
     /// `none` with the reason says that no test applies or that one is missing.
@@ -118,7 +122,7 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// A heading, a rule, a fence or a bare tag: see [`is_layout`].
+    /// Its lines say nothing: see [`Item::is_layout`].
     Formatting,
     /// It explains, or repeats what another line demands.
     Context,
@@ -147,7 +151,7 @@ pub struct Covered {
 
 /// Every item of the sources, and every obligation that they give.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Value")]
 pub struct Ledger {
     pub version: u8,
     /// Of the snapshot whose sources it accounts for. No correction changes it.
@@ -163,6 +167,10 @@ pub struct Item<'a> {
     /// `<source>:title` or `<source>:body:<n>`.
     pub id: String,
     pub text: &'a str,
+    /// Whether it only gives the text its form: a rule, a bare tag, or the line
+    /// that opens or closes a fence. A heading says something, and so does all
+    /// within a fence.
+    pub is_layout: bool,
 }
 
 /// All that a ledger has to account for.
@@ -172,6 +180,8 @@ pub struct Inventory<'a> {
     read_at: BTreeSet<At>,
     items: Vec<Item<'a>>,
     places: BTreeMap<String, usize>,
+    /// Each criterion with the places of its items.
+    criteria: Vec<(String, Vec<usize>)>,
 }
 
 impl<'a> Inventory<'a> {
@@ -184,12 +194,21 @@ impl<'a> Inventory<'a> {
     ) -> Self {
         let mut items = Vec::new();
         for (name, title, body) in sources {
-            let title = (format!("{name}:title"), title);
-            let lines = (1..).zip(body.lines());
-            let lines = lines.map(|(line, text)| (format!("{name}:body:{line}"), text));
+            let title = Item {
+                id: format!("{name}:title"),
+                text: title,
+                is_layout: is_bare(title),
+            };
+            let lines: Vec<&str> = body.lines().collect();
+            let layout = layout(&lines);
+            let lines = (1..).zip(lines).zip(layout);
+            let lines = lines.map(|((line, text), is_layout)| Item {
+                id: format!("{name}:body:{line}"),
+                text,
+                is_layout,
+            });
             let all = std::iter::once(title).chain(lines);
-            let all = all.filter(|(_, text)| !text.trim().is_empty());
-            items.extend(all.map(|(id, text)| Item { id, text }));
+            items.extend(all.filter(|it| !it.text.trim().is_empty()));
         }
         let places = items.iter().enumerate();
         Self {
@@ -197,7 +216,16 @@ impl<'a> Inventory<'a> {
             read_at: read_at.into_iter().collect(),
             places: places.map(|(at, item)| (item.id.clone(), at)).collect(),
             items,
+            criteria: Vec::new(),
         }
+    }
+
+    /// Demand an obligation from one of the items that `is_of` takes: they are the
+    /// criterion `name`.
+    pub fn demand(&mut self, name: &str, is_of: impl Fn(&str) -> bool) {
+        let items = self.items.iter().enumerate();
+        let own = items.filter(|(_, item)| is_of(&item.id)).map(|(at, _)| at);
+        self.criteria.push((name.to_owned(), own.collect()));
     }
 
     #[must_use]
@@ -218,26 +246,78 @@ impl<'a> Inventory<'a> {
     }
 }
 
-/// Whether `text` only gives a document its form: it says nothing outside a tag
-/// or a comment, or is a heading or a fence.
-#[must_use]
-pub fn is_layout(text: &str) -> bool {
-    let text = text.trim();
-    let level = text.bytes().take_while(|byte| *byte == b'#').count();
-    let heading = (1..=6).contains(&level) && text[level..].starts_with([' ', '\t']);
-    if heading || text.starts_with("```") || text.starts_with("~~~") {
-        return true;
-    }
-    let mut is_inside = false;
-    let speaks = text.chars().any(|one| {
-        match one {
-            '<' => is_inside = true,
-            '>' => is_inside = false,
-            _ => return !is_inside && one.is_alphanumeric(),
+/// Which of `lines` only give their text its form.
+fn layout(lines: &[&str]) -> Vec<bool> {
+    let fenced = balanced_fence_line_indices(lines);
+    // It may name the language of what follows, and says no more.
+    let opens = |at: usize, line: &str| {
+        !fenced.contains(&at)
+            && fenced.contains(&(at + 1))
+            && fence_marker(line.trim()).is_some_and(|(mark, _, language)| {
+                !language.contains(mark) && language.split_whitespace().count() <= 1
+            })
+    };
+    let lines = lines.iter().enumerate();
+    lines
+        .map(|(at, line)| is_bare(line) || opens(at, line))
+        .collect()
+}
+
+/// The tags that say nothing by themselves.
+const BARE_TAGS: [&str; 16] = [
+    "br",
+    "details",
+    "details open",
+    "div",
+    "hr",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "tr",
+    "ul",
+];
+
+/// Whether `text` has nothing but signs and bare tags.
+fn is_bare(text: &str) -> bool {
+    let is_mute = |text: &str| !text.contains(char::is_alphanumeric);
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        let Some((tag, left)) = after.split_once('>') else {
+            break;
+        };
+        let tag = tag.trim_matches(['/', ' ']).to_ascii_lowercase();
+        if !is_mute(before) || !(is_mute(&tag) || BARE_TAGS.contains(&tag.as_str())) {
+            return false;
         }
-        false
-    });
-    !speaks && !is_inside
+        rest = left;
+    }
+    is_mute(rest)
+}
+
+/// `text` as a short line that can be printed, whoever wrote it. What is cut is
+/// its middle: a refusal names the record first, and its fault can stand last.
+#[must_use]
+pub fn bounded(text: &str) -> String {
+    let is_shown = |one: char| {
+        one.is_alphanumeric() || one.is_ascii_graphic() || matches!(one, ' ' | '…' | '—')
+    };
+    let all: Vec<char> = text
+        .chars()
+        .map(|one| if is_shown(one) { one } else { '?' })
+        .collect();
+    let [first, last] = BOUNDS;
+    if all.len() <= first + last {
+        return all.into_iter().collect();
+    }
+    let start = all[..first].iter();
+    let end = all[all.len() - last..].iter();
+    start.chain(&[' ', '…', ' ']).chain(end).collect()
 }
 
 /// How a ledger's obligations stand.
@@ -279,8 +359,10 @@ pub struct Violation {
     pub entry: Option<String>,
     /// How many items have no record, and how many names are of no item.
     pub coverage: Option<(usize, usize)>,
-    /// The first of those that `coverage` counts.
+    /// The first of those that `coverage` counts, or of the criteria refused.
     pub first: Vec<String>,
+    /// What a reader of JSON said of its form.
+    pub detail: Option<String>,
 }
 
 impl Violation {
@@ -294,6 +376,14 @@ impl Violation {
     fn at(constraint: &'static str, entry: &str) -> Self {
         Self {
             entry: Some(entry.to_owned()),
+            ..Self::of(constraint)
+        }
+    }
+
+    fn form(constraint: &'static str, entry: Option<&str>, detail: &impl fmt::Display) -> Self {
+        Self {
+            entry: entry.map(str::to_owned),
+            detail: Some(detail.to_string()),
             ..Self::of(constraint)
         }
     }
@@ -317,6 +407,9 @@ impl fmt::Display for Violation {
             let first: Vec<String> = self.first.iter().map(|it| printed(it)).collect();
             write!(f, " first={}", first.join(","))?;
         }
+        if let Some(detail) = &self.detail {
+            write!(f, " detail={}", bounded(detail))?;
+        }
         Ok(())
     }
 }
@@ -327,7 +420,7 @@ impl Entry {
         if !bounded_ascii_identifier(&self.id, true) {
             return refuse("malformed-entry-id");
         }
-        if !is_line(&self.requirement, LONGEST) {
+        if !is_requirement(&self.requirement) {
             return refuse("requirement-line");
         }
         if !is_evidence(&self.code_evidence) {
@@ -339,14 +432,15 @@ impl Entry {
         if !self.reason.is_empty() && !is_text(&self.reason) {
             return refuse("reason-shape");
         }
-        let distinct: BTreeSet<&At> = self.read_at.iter().collect();
-        let known = self.read_at.iter().all(|at| inventory.read_at.contains(at));
-        if distinct.len() != self.read_at.len() || !known {
+        let read_at = self.read_at.all();
+        let distinct: BTreeSet<&At> = read_at.iter().collect();
+        let known = read_at.iter().all(|at| inventory.read_at.contains(at));
+        if distinct.len() != read_at.len() || !known || self.read_at.check("").is_err() {
             return refuse("revision");
         }
         let answers = [&self.code_evidence, &self.test_evidence];
         let has_reason = !self.reason.is_empty();
-        let examined = !self.read_at.is_empty();
+        let examined = !read_at.is_empty();
         let unread = answers.iter().all(|it| it.is_open());
         let (holds, constraint) = match self.status {
             Status::Satisfied => (
@@ -364,9 +458,63 @@ impl Entry {
     }
 }
 
+/// Whatever reads a ledger refuses a wrong form by the record that has it.
+impl TryFrom<Value> for Ledger {
+    type Error = Violation;
+
+    fn try_from(value: Value) -> Result<Self, Violation> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Form {
+            version: u8,
+            snapshot_sha256: String,
+            coverage: Vec<Value>,
+            obligations: Vec<Value>,
+        }
+        if value.get("version") != Some(&Value::from(VERSION)) {
+            return Err(Violation::of("version"));
+        }
+        let form: Form =
+            serde_json::from_value(value).map_err(|why| Violation::form("shape", None, &why))?;
+        Ok(Self {
+            version: form.version,
+            snapshot_sha256: form.snapshot_sha256,
+            coverage: records("coverage", "items", form.coverage)?,
+            obligations: records("obligations", "id", form.obligations)?,
+        })
+    }
+}
+
+/// Those of the list `name`, each named by its `key`, or by its place without one.
+fn records<T: DeserializeOwned>(
+    name: &str,
+    key: &str,
+    all: Vec<Value>,
+) -> Result<Vec<T>, Violation> {
+    let read = |(at, value): (usize, Value)| {
+        let own = value.get(key).and_then(Value::as_str);
+        let entry = own.map_or_else(|| format!("{name}[{at}]"), str::to_owned);
+        serde_json::from_value(value).map_err(|why| Violation::form("shape", Some(&entry), &why))
+    };
+    all.into_iter().enumerate().map(read).collect()
+}
+
 impl Ledger {
+    /// The ledger that `text` has, not yet checked against any sources.
+    ///
+    /// # Errors
+    /// `json` when it is none or has a key twice, `version`, or `shape` with the
+    /// record that has the wrong form.
+    pub fn parse(text: &str) -> Result<Self, Violation> {
+        let unread = |why: &dyn fmt::Display| Violation::form("json", None, &why.to_string());
+        OrderedJson::parse_unique(text).map_err(|why| unread(&why))?;
+        let value: Value = serde_json::from_str(text).map_err(|why| unread(&why))?;
+        Self::try_from(value)
+    }
+
     /// Refuse a ledger that doesn't account for every item of `inventory` once,
-    /// or says of an obligation what its evidence doesn't bear.
+    /// leaves a criterion without an obligation, or says of an obligation what its
+    /// evidence doesn't bear.
     ///
     /// # Errors
     /// The first condition that isn't met.
@@ -393,6 +541,7 @@ impl Ledger {
         let mut accounted = BTreeSet::new();
         let mut unknown = BTreeSet::new();
         let mut supported = BTreeSet::new();
+        let mut demanding = BTreeSet::new();
         for record in &self.coverage {
             let refuse = |constraint| Err(Violation::at(constraint, &record.items));
             let named: BTreeSet<&str> = record.obligations.iter().map(String::as_str).collect();
@@ -422,8 +571,11 @@ impl Ledger {
                 if !accounted.insert(at) {
                     return Err(Violation::at("duplicate-source-item", &item.id));
                 }
-                if formatting && !is_layout(item.text) {
+                if formatting && !item.is_layout {
                     return Err(Violation::at("excluded-as-formatting", &item.id));
+                }
+                if !named.is_empty() {
+                    demanding.insert(at);
                 }
             }
             supported.extend(named);
@@ -443,6 +595,15 @@ impl Ledger {
                     .map(str::to_owned)
                     .collect(),
                 ..Violation::of("coverage")
+            });
+        }
+        let criteria = inventory.criteria.iter();
+        let free = criteria.filter(|(_, items)| !items.iter().any(|at| demanding.contains(at)));
+        let first: Vec<String> = free.take(NAMED).map(|it| it.0.clone()).collect();
+        if !first.is_empty() {
+            return Err(Violation {
+                first,
+                ..Violation::of("criterion-without-obligation")
             });
         }
         if let Some(id) = ids.difference(&supported).next() {
@@ -506,6 +667,11 @@ fn is_evidence(answer: &Answer<String>) -> bool {
 fn is_text(text: &str) -> bool {
     let hidden = |one: char| one.is_control() && !matches!(one, '\n' | '\t');
     !text.trim().is_empty() && text.len() <= LONGEST && !text.contains(hidden)
+}
+
+/// Whether an [`Entry`] can hold `text` as its requirement.
+pub(crate) fn is_requirement(text: &str) -> bool {
+    is_line(text, LONGEST)
 }
 
 fn is_line(text: &str, longest: usize) -> bool {

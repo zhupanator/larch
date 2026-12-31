@@ -9,14 +9,14 @@
 //! adds the rest and checks the [`Map`] against the snapshot's inventories, by
 //! name: "none found" is an answer, and leaving one out is refused.
 
-use super::{Criterion, Role, Snapshot, TreePath};
+use super::{Carried, Criterion, Handed, Role, Snapshot, TreePath, unmarked};
 pub use crate::review_engine::ledger::Answer;
 use crate::review_engine::{
     ledger::{
-        self, At, Covered, Entry, Excluded, Inventory, Kind as Why, Ledger, Status, is_layout,
+        self, At, Covered, Entry, Excluded, Inventory, Kind as Why, Ledger, Status, is_requirement,
     },
     record::Record,
-    subject::{Assignment, Digest, ItemId, Place, distinct, filled},
+    subject::{Assignment, Digest, ItemId, Obligation, Place, distinct, filled},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,9 @@ pub const AREAS: usize = 6;
 
 /// Changed lines that make one area: less is never divided by the program.
 const SMALL: usize = 1_000;
+
+/// What the program says of an obligation that it proposes.
+const UNREAD: &str = "nobody has examined it yet";
 
 /// How many names a refusal gives.
 const NAMED: usize = 10;
@@ -128,6 +131,10 @@ pub struct Judged {
     /// the program finds.
     #[serde(default)]
     pub children: BTreeMap<String, Answer<String>>,
+    /// By the carried item's id, the obligations that it is about besides those
+    /// that the program finds.
+    #[serde(default)]
+    pub about: BTreeMap<String, Answer<String>>,
     pub interfaces: Answer<Interface>,
     /// The ids of a PR's own words on an interface that are none, and why.
     pub no_interface: BTreeMap<String, String>,
@@ -142,6 +149,7 @@ impl Judged {
         Self {
             ledger: opened(snapshot, id),
             children: BTreeMap::new(),
+            about: BTreeMap::new(),
             interfaces: match snapshot.touches.as_slice() {
                 [] => Answer::Open,
                 known => Answer::Found(known.to_vec()),
@@ -167,18 +175,11 @@ pub fn inventory<'a>(snapshot: &'a Snapshot, id: &str) -> Inventory<'a> {
         project: it.project.clone(),
         revision: it.head.to_string(),
     });
-    Inventory::new(id, read_at, sources(snapshot))
-}
-
-/// The items of `criterion`: its lines, and the title too of an issue that
-/// lists no criteria.
-fn is_of(criterion: &Criterion, item: &str) -> bool {
-    let place = item.strip_prefix(criterion.source.as_str());
-    let line = place.and_then(|it| it.strip_prefix(":body:"));
-    let [first, last] = criterion.lines;
-    line.and_then(|it| it.parse().ok())
-        .is_some_and(|line: usize| (first..=last).contains(&line))
-        || place == Some(":title") && criterion.is_whole()
+    let mut inventory = Inventory::new(id, read_at, sources(snapshot));
+    for criterion in &snapshot.criteria {
+        criterion.demand(&mut inventory);
+    }
+    inventory
 }
 
 /// The ledger as far as a program can tell it: an obligation for each listed
@@ -200,22 +201,22 @@ fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
             obligations: Vec::new(),
             excluded: None,
         };
-        if let Some(criterion) = listed.iter().find(|it| is_of(it, &item.id)) {
+        if let Some(criterion) = listed.iter().find(|it| it.has(&item.id)) {
             let name = names.entry(&criterion.id).or_insert_with(|| {
                 let name = entry_name(&criterion.id, &obligations);
                 obligations.push(Entry {
                     id: name.clone(),
-                    requirement: item.text.trim().to_owned(),
+                    requirement: demanded(criterion, &inventory),
                     status: Status::Blocked,
-                    read_at: Vec::new(),
+                    read_at: Answer::None(UNREAD.to_owned()),
                     code_evidence: Answer::Open,
                     test_evidence: Answer::Open,
-                    reason: "nobody has examined it yet".to_owned(),
+                    reason: UNREAD.to_owned(),
                 });
                 name
             });
             record.obligations.push(name.clone());
-        } else if is_layout(item.text) {
+        } else if item.is_layout {
             record.excluded = Some(Excluded {
                 kind: Why::Formatting,
                 reason: "it only gives the text its form".to_owned(),
@@ -231,6 +232,20 @@ fn opened(snapshot: &Snapshot, id: &Digest) -> Ledger {
         coverage,
         obligations,
     }
+}
+
+/// All that `criterion` says, in one line without its list's mark, or that
+/// somebody has to say it.
+fn demanded(criterion: &Criterion, inventory: &Inventory<'_>) -> String {
+    let own = inventory.items().iter().filter(|it| criterion.has(&it.id));
+    let lines: Vec<&str> = own.map(|it| it.text.trim()).collect();
+    let text = lines.join(" ");
+    let text = unmarked(&text).unwrap_or(&text).trim();
+    if is_requirement(text) {
+        return text.to_owned();
+    }
+    let id = &criterion.id;
+    format!("{id} doesn't fit into one line: read it, and write here what it demands")
 }
 
 /// The name of the obligation of `criterion`: its own, as far as a name can hold
@@ -345,13 +360,25 @@ fn largest_part(group: &[(&TreePath, usize)]) -> Option<String> {
     None
 }
 
-/// What an obligation of the ledger has to do with the rest of the map. All of
-/// it but `said` follows from what was read and from the ledger's evidence.
+/// A carried item that an obligation has to do with.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Linked {
+    pub item: ItemId,
+    /// The program's when the item names the obligation, or comes from the review
+    /// of one of its `children`. Judgment when somebody named the child or the
+    /// obligation.
+    pub by: By,
+}
+
+/// What an obligation of the ledger has to do with the rest of the map.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirement {
     /// Its id in the ledger.
     pub id: String,
+    /// Always judgment: its lines, its evidence and all that goes by these are
+    /// what somebody wrote into the ledger.
     pub by: By,
     /// The items of the sources that it comes from.
     pub sources: Vec<String>,
@@ -365,8 +392,7 @@ pub struct Requirement {
     /// The paths of its evidence that the epic changed.
     pub paths: Vec<TreePath>,
     pub interfaces: Vec<String>,
-    /// What its children's reviews handed on.
-    pub carried: Vec<ItemId>,
+    pub carried: Vec<Linked>,
     /// Whoever is assigned one of these has to examine it.
     pub areas: Vec<Assignment>,
 }
@@ -417,6 +443,8 @@ pub struct Map {
     pub snapshot: Digest,
     pub ledger: Ledger,
     pub requirements: Vec<Requirement>,
+    /// What somebody said of carried items: see [`Judged::about`].
+    pub about: BTreeMap<String, Answer<String>>,
     pub children: Vec<ChildRow>,
     pub interfaces: Answer<Interface>,
     pub no_interface: BTreeMap<String, String>,
@@ -441,9 +469,14 @@ impl Map {
             &inventory(snapshot, id.as_str()),
             &ledger,
             judged.children,
+            &judged.about,
             &judged.interfaces,
             &areas,
         )?;
+        for item in &snapshot.gathered.carried {
+            let at = home_of(snapshot, item, &requirements, &areas);
+            areas[at].carried.push(item.id.clone());
+        }
         for one in &requirements {
             let own = areas.iter_mut().filter(|it| one.areas.contains(&it.name));
             own.for_each(|it| it.obligations.push(one.id.clone()));
@@ -453,6 +486,7 @@ impl Map {
             snapshot: id.clone(),
             ledger,
             requirements,
+            about: judged.about,
             children: children(snapshot),
             interfaces: judged.interfaces,
             no_interface: judged.no_interface,
@@ -537,6 +571,7 @@ impl Map {
             inventory,
             &self.ledger,
             said,
+            &self.about,
             &self.interfaces,
             &self.areas,
         )?;
@@ -734,12 +769,13 @@ fn unsure(snapshot: &Snapshot) -> Vec<Unsure> {
 }
 
 /// What belongs to each obligation of `ledger`, with the children that are `said`
-/// to answer it.
+/// to answer it, and what each carried item is `about`.
 fn requirements(
     snapshot: &Snapshot,
     inventory: &Inventory<'_>,
     ledger: &Ledger,
     mut said: BTreeMap<String, Answer<String>>,
+    about: &BTreeMap<String, Answer<String>>,
     interfaces: &Answer<Interface>,
     areas: &[Area],
 ) -> Result<Vec<Requirement>, String> {
@@ -760,7 +796,7 @@ fn requirements(
         }
         let sources = sources.get(id).map_or(&[][..], Vec::as_slice);
         let criteria = snapshot.criteria.iter();
-        let criteria = criteria.filter(|it| sources.iter().any(|item| is_of(it, item)));
+        let criteria = criteria.filter(|it| sources.iter().any(|item| it.has(item)));
         let is_own = |child: &str| {
             let mut sources = sources.iter().filter_map(|it| it.strip_prefix(child));
             let demands = sources.any(|it| it == ":title" || it.starts_with(":body:"));
@@ -782,23 +818,28 @@ fn requirements(
         if let Some(child) = said.all().iter().find(|it| !known.contains(it.as_str())) {
             return Err(format!("{id}: `{child}` is no child"));
         }
+        let own_steps = children.iter().map(|it| it.steps.len()).sum();
         children.extend(
             snapshot
                 .children()
                 .filter(|it| said.all().contains(&it.name)),
         );
-        let steps: BTreeSet<&String> = children.iter().flat_map(|it| &it.steps).collect();
+        let steps: Vec<&String> = children.iter().flat_map(|it| &it.steps).collect();
+        let own_steps = &steps[..own_steps];
         let is_near = |path: &TreePath| evidence.contains(path);
         let near = interfaces.all().iter().filter(|it| it.paths().any(is_near));
-        let carried = gathered.carried.iter();
-        let carried = carried.filter(|it| it.step.as_ref().is_some_and(|it| steps.contains(it)));
+        let carried = gathered.carried.iter().filter_map(|item| {
+            let by = links(item, id, [own_steps, &steps], about)?;
+            let item = item.id.clone();
+            Some(Linked { item, by })
+        });
         let mut own: BTreeSet<usize> = evidence.iter().filter_map(|it| home(areas, it)).collect();
         if own.is_empty() {
-            own.insert(busiest(snapshot, areas, |it| steps.contains(it)));
+            own.insert(busiest(snapshot, areas, |it| steps.contains(&it)));
         }
         rows.push(Requirement {
             id: id.to_owned(),
-            by: By::Program,
+            by: By::Judgment,
             sources: sources.iter().map(|it| (*it).to_owned()).collect(),
             criteria: criteria.map(|it| it.id.clone()).collect(),
             children: names,
@@ -809,7 +850,7 @@ fn requirements(
                 .cloned()
                 .collect(),
             interfaces: near.map(|it| it.name.clone()).collect(),
-            carried: carried.map(|it| it.id.clone()).collect(),
+            carried: carried.collect(),
             areas: own.into_iter().map(|at| areas[at].name.clone()).collect(),
         });
     }
@@ -822,21 +863,72 @@ fn requirements(
     if let Some(id) = said.keys().next() {
         return Err(format!("`{id}`, whose children it names, is no obligation"));
     }
-    let linked: BTreeSet<&str> = rows
-        .iter()
-        .flat_map(|it| &it.criteria)
-        .map(String::as_str)
-        .collect();
-    let all = snapshot.criteria.iter().map(|it| it.id.as_str());
-    let free: Vec<&str> = all.filter(|it| !linked.contains(it)).collect();
-    if free.is_empty() {
-        Ok(rows)
+    check_about(snapshot, &rows, about)?;
+    Ok(rows)
+}
+
+/// Who says that `item` has to do with the obligation `id`, whose children had the
+/// `steps`: first those that the program found, then all of them.
+fn links(
+    item: &Carried,
+    id: &str,
+    steps: [&[&String]; 2],
+    about: &BTreeMap<String, Answer<String>>,
+) -> Option<By> {
+    let is_named = matches!(&item.what, Handed::Gap(gap)
+        if matches!(&gap.what, Some(Obligation::Requirement(name)) if name == id));
+    let [own, all] = steps.map(|it| item.step.as_ref().is_some_and(|step| it.contains(&step)));
+    let is_said = |said: &Answer<String>| said.all().iter().any(|it| it == id);
+    if is_named || own {
+        Some(By::Program)
+    } else if all || about.get(item.id.as_str()).is_some_and(is_said) {
+        Some(By::Judgment)
     } else {
-        Err(format!(
-            "no obligation comes from {}",
-            some("criterion", &free)
-        ))
+        None
     }
+}
+
+/// Refuse what is said `about` the carried items unless it names what is there, and
+/// each item has an obligation among `rows` or a reason for none.
+fn check_about(
+    snapshot: &Snapshot,
+    rows: &[Requirement],
+    about: &BTreeMap<String, Answer<String>>,
+) -> Result<(), String> {
+    let carried = &snapshot.gathered.carried;
+    for (item, said) in about {
+        if !carried.iter().any(|it| it.id.as_str() == item) {
+            return Err(format!(
+                "`{item}`, whose obligations it names, is no carried item"
+            ));
+        }
+        said.check(&format!("{item}: obligations"))?;
+        let is_row = |id: &str| rows.iter().any(|row| row.id == id);
+        if let Some(id) = said.all().iter().find(|id| !is_row(id.as_str())) {
+            return Err(format!("{item}: `{id}` is no obligation"));
+        }
+    }
+    let linked = rows.iter().flat_map(|it| &it.carried);
+    let linked: BTreeSet<&ItemId> = linked.map(|it| &it.item).collect();
+    let is_open = |id: &ItemId| !linked.contains(id) && !about.contains_key(id.as_str());
+    let open = carried.iter().map(|it| &it.id).filter(|id| is_open(id));
+    let open: Vec<&str> = open.map(ItemId::as_str).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let open = some("carried item", &open);
+    Err(format!(
+        "no obligation is known for {open}: name one in `about`, or say why there is none"
+    ))
+}
+
+/// The area of a carried `item`: where its step changed the most. One of the epic's
+/// own review is where the first obligation is that it has to do with.
+fn home_of(snapshot: &Snapshot, item: &Carried, rows: &[Requirement], areas: &[Area]) -> usize {
+    let is_it = |row: &&Requirement| row.carried.iter().any(|it| it.item == item.id);
+    let row = rows.iter().filter(|_| item.step.is_none()).find(is_it);
+    let near = row.and_then(|row| areas.iter().position(|it| row.areas.contains(&it.name)));
+    near.unwrap_or_else(|| busiest(snapshot, areas, |step| Some(step) == item.step.as_ref()))
 }
 
 /// Whether `path` is in a tree that `entry` names as read.
@@ -844,7 +936,7 @@ fn is_read_at(snapshot: &Snapshot, entry: &Entry, path: &TreePath) -> bool {
     let mut trees = snapshot.revisions.iter();
     trees.any(|tree| {
         let is_it = |at: &At| at.project == tree.project && at.revision == tree.head.as_str();
-        tree.tree() == path.tree() && entry.read_at.iter().any(is_it)
+        tree.tree() == path.tree() && entry.read_at.all().iter().any(is_it)
     })
 }
 
@@ -867,8 +959,7 @@ fn busiest(snapshot: &Snapshot, areas: &[Area], is_step: impl Fn(&String) -> boo
     most.unwrap_or_default()
 }
 
-/// The areas that are `drawn`, with the paths, `interfaces` and carried items of
-/// each.
+/// The areas that are `drawn`, with the paths and `interfaces` of each.
 fn areas(
     snapshot: &Snapshot,
     drawn: &[Drawn],
@@ -910,10 +1001,6 @@ fn areas(
         for at in own {
             areas[at].interfaces.push(one.name.clone());
         }
-    }
-    for item in &snapshot.gathered.carried {
-        let most = busiest(snapshot, &areas, |step| Some(step) == item.step.as_ref());
-        areas[most].carried.push(item.id.clone());
     }
     Ok(areas)
 }

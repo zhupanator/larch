@@ -37,6 +37,7 @@ use larch_core::{
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
+        ledger::bounded,
         left::Left,
         record::{self, Record},
         subject::{Commit, Digest, Place, Unit},
@@ -280,6 +281,12 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let map: Map = kept(&dir.join(MAP), &at, &moves)?
             .ok_or_else(|| format!("cycle {cycle} has no map"))?;
         map.check(&snapshot, &id)?;
+        let blocked = map.ledger.summary().blocked;
+        if blocked != 0 {
+            return Err(format!(
+                "the map of cycle {cycle} is not complete: {blocked} obligation(s) are blocked, and this cycle would not ask for them again. Examine them, and run `epic-map` of that cycle again"
+            ));
+        }
         for one in map.interfaces.all() {
             interfaces.insert(one.name.clone(), renamed(one, &moves)?);
         }
@@ -1063,6 +1070,18 @@ impl Freeze<'_> {
     }
 }
 
+/// The map of `snapshot`, whose id is `id` and whose frozen trees are in `trees`,
+/// as `text` judges it.
+fn judged_map(text: &str, snapshot: &Snapshot, id: &Digest, trees: &Path) -> Result<Map, String> {
+    OrderedJson::parse_unique(text).map_err(|error| error.to_string())?;
+    let judged: Judged = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let map = Map::of(snapshot, id, judged)?;
+    map.check_paths(snapshot, |path| {
+        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
+    })?;
+    Ok(map)
+}
+
 /// `epic-map`: check the judgment on a cycle's snapshot, and write its map.
 ///
 /// # Errors
@@ -1079,14 +1098,8 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
         .ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
     let name = args.judged.display();
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
-    OrderedJson::parse_unique(&text).map_err(|error| format!("{name}: {error}"))?;
-    let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
-    let map = Map::of(&snapshot, &id, judged).map_err(|why| format!("{name}: {why}"))?;
-    let trees = dir.join(TREES);
-    map.check_paths(&snapshot, |path| {
-        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
-    })
-    .map_err(|why| format!("{name}: {why}"))?;
+    let map = judged_map(&text, &snapshot, &id, &dir.join(TREES))
+        .map_err(|why| format!("{name}: {}", bounded(&why)))?;
     let text = record::write(&map)?;
     write_atomic(&dir.join(MAP), &text)?;
     let mut lines: Vec<String> = map

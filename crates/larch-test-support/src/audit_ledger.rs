@@ -24,10 +24,10 @@ pub fn audit_ledger(snapshot: &AuditSnapshot, gaps: usize) -> Ledger {
             id: id(index),
             requirement: "The requirement holds.".to_owned(),
             status,
-            read_at: vec![At {
+            read_at: Answer::Found(vec![At {
                 project: snapshot.repository.clone(),
                 revision: snapshot.audited_sha.clone(),
-            }],
+            }]),
             code_evidence: Answer::Found(vec!["src/lib.rs".to_owned()]),
             test_evidence: tests,
             reason: reason.to_owned(),

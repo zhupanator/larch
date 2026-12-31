@@ -35,9 +35,11 @@ use larch_core::{
     MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
     audit_leaf_requiring_redaction, audit_ledger_refusal, audit_proposal_epic_label,
     audit_snapshot_sha256, diagnose_audit_ledger, diagnose_audit_proposal, emit_kv,
-    first_line_opens_leaf, gitlab::GitLabReference, has_proposal_marker, is_controlling_epic_title,
-    leaf_opening_texts, parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot,
-    render_audit_proposal, render_audit_snapshot, review_engine::ledger::Ledger,
+    first_line_opens_leaf,
+    gitlab::GitLabReference,
+    has_proposal_marker, is_controlling_epic_title, leaf_opening_texts, parse_audit_ledger,
+    parse_audit_proposal, parse_audit_snapshot, render_audit_proposal, render_audit_snapshot,
+    review_engine::ledger::{Ledger, Violation},
     strip_epic_title_prefix, validate_audit_proposal_binding,
 };
 use regex::Regex;
@@ -377,10 +379,7 @@ fn validate_ledger(arguments: &ValidateLedgerArguments) -> Result<(), String> {
     let ledger = read_ledger(&arguments.ledger, &arguments.root, &root)?;
     let summary = match diagnose_audit_ledger(&snapshot, &ledger) {
         Ok(summary) => summary,
-        Err(violation) => {
-            eprintln!("audit-epic: {violation}");
-            return Err(audit_ledger_refusal(&violation).reason().to_owned());
-        }
+        Err(violation) => return Err(refused_ledger(&violation)),
     };
     emit_kv("AUDIT_LEDGER_VALID", "true");
     emit_kv("AUDIT_REQUIREMENT_COUNT", &summary.total.to_string());
@@ -1197,9 +1196,15 @@ fn read_snapshot(
     parse_audit_snapshot(&text).map_err(|error| error.reason().to_owned())
 }
 
+/// Say what a ledger is refused for, and give the refusal's token.
+fn refused_ledger(violation: &Violation) -> String {
+    eprintln!("audit-epic: {violation}");
+    audit_ledger_refusal(violation).reason().to_owned()
+}
+
 fn read_ledger(path: &Path, supplied_root: &Path, root: &TemporaryRoot) -> Result<Ledger, String> {
     let text = read_expected_file(path, supplied_root, root, "--ledger", FILE_LIMIT)?;
-    parse_audit_ledger(&text).map_err(|error| error.reason().to_owned())
+    parse_audit_ledger(&text).map_err(|violation| refused_ledger(&violation))
 }
 
 fn read_proposal(

@@ -24,6 +24,7 @@ use super::{
 use crate::{
     gitlab::GitLabHost,
     review_engine::{
+        ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
         record::Record,
         subject::{Commit, Digest, ItemId, Place, Revision, Unit, distinct, filled},
@@ -214,6 +215,22 @@ impl Criterion {
     pub fn is_whole(&self) -> bool {
         self.id.strip_prefix(self.source.as_str()) == Some(":whole")
     }
+
+    /// Whether `item`, as an inventory names it, is one of its lines, or the title
+    /// of an issue that lists no criteria.
+    fn has(&self, item: &str) -> bool {
+        let place = item.strip_prefix(self.source.as_str());
+        let line = place.and_then(|it| it.strip_prefix(":body:"));
+        let [first, last] = self.lines;
+        line.and_then(|it| it.parse().ok())
+            .is_some_and(|line: usize| (first..=last).contains(&line))
+            || place == Some(":title") && self.is_whole()
+    }
+
+    /// Demand an obligation for it from every ledger of `inventory`.
+    pub fn demand(&self, inventory: &mut Inventory<'_>) {
+        inventory.demand(&self.id, |item| self.has(item));
+    }
 }
 
 /// The items of the lists beneath the headings that `wanted` takes, each with
@@ -270,13 +287,18 @@ fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)>
 
 /// Whether a line begins an item of a list.
 fn is_item(line: &str) -> bool {
+    unmarked(line).is_some()
+}
+
+/// What an item of a list says after its mark, when `line` begins one.
+fn unmarked(line: &str) -> Option<&str> {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let rest = if digits > 0 {
         line[digits..].strip_prefix(['.', ')'])
     } else {
         line.strip_prefix(['-', '*', '+'])
     };
-    rest.is_some_and(|rest| rest.starts_with([' ', '\t']) && !rest.trim().is_empty())
+    rest.filter(|rest| rest.starts_with([' ', '\t']) && !rest.trim().is_empty())
 }
 
 /// The numbered inventory of what the epic and its children demand.

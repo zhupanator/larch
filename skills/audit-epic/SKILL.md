@@ -121,7 +121,7 @@ Use `Write` only below `$AUDIT_TMPDIR` to create `ledger.json`. It must be stric
       "id": "R-1",
       "requirement": "<what is demanded, in one line>",
       "status": "gap",
-      "read_at": [{"project": "<REPO>", "revision": "<AUDIT_DEFAULT_SHA>"}],
+      "read_at": {"found": [{"project": "<REPO>", "revision": "<AUDIT_DEFAULT_SHA>"}]},
       "code_evidence": {"found": ["src/lib.rs:10: <what it shows>"]},
       "test_evidence": {"none": "<where you looked, and what no test shows>"},
       "reason": "<what is missing>"
@@ -132,18 +132,18 @@ Use `Write` only below `$AUDIT_TMPDIR` to create `ledger.json`. It must be stric
 
 `coverage` accounts for every derived item exactly once. `items` is one derived item ID, or `<source-id>:body:<n>-<m>` for all non-blank lines from `<n>` to `<m>`, neither of them blank. Each record has either `obligations`, the ids of what its lines demand, or `excluded` with a `kind` and a `reason`:
 
-- `formatting`: only a heading, a fence, a rule, or a bare tag.
-- `context`: the lines explain, or repeat what another line demands. Never exclude what you could not read.
+- `formatting`: only a rule, a bare tag, or a line that opens or closes a fence.
+- `context`: the lines explain, repeat what another line demands, or are a heading that demands nothing. Never exclude what you could not read.
 
-Several records can name one obligation, and one record several. Every obligation is named by at least one record.
+Several records can name one obligation, and one record several. Every obligation is named by at least one record. Every list item beneath the epic's exit heading, and beneath a leaf's acceptance heading, gives at least one obligation. An epic or leaf without such a list gives at least one as a whole.
 
-Each `obligations` row has these fields. `id` is a bounded ASCII identifier, unique across the ledger; keep it when you correct the ledger. `requirement` is a single trimmed line. `code_evidence` and `test_evidence` are each `{"found": ["<single trimmed line>"]}` or `{"none": "<why>"}`; leave both out where the status allows no evidence. Mark each obligation `satisfied`, `gap`, `not_applicable`, or `blocked`:
+Each `obligations` row has these fields. `id` is a bounded ASCII identifier, unique across the ledger; keep it when you correct the ledger. `requirement` is a single trimmed line. `code_evidence` and `test_evidence` are each `{"found": ["<single trimmed line>"]}` or `{"none": "<why>"}`; leave both out where the status allows no evidence. `read_at` has the same two forms, and every obligation has it: `found` with the project and the commit above, or `none` with the reason why neither applies. Mark each obligation `satisfied`, `gap`, `not_applicable`, or `blocked`:
 
-- `satisfied`: `read_at`, `found` code and test evidence, and an empty `reason`.
-- `gap`: `read_at`, code and test evidence each `found` or `none`, and a `reason` that says what is missing.
+- `satisfied`: `found` `read_at`, `found` code and test evidence, and an empty `reason`.
+- `gap`: `found` `read_at`, code and test evidence each `found` or `none`, and a `reason` that says what is missing.
 - `not_applicable` or `blocked`: no evidence, a non-empty `reason`, and no mutation.
 
-A failed `validate-ledger` prints one stderr line naming the first violated constraint, the offending obligation or items, the uncovered/unknown item counts, and the first of those names, so one correction pass suffices. A correction keeps `snapshot_sha256`. Security-related words in source text, ledger evidence, or proposed leaves are ordinary audit content and do not cause a refusal. The final review of an epic uses the same form, which `docs/implement-epic.md` describes under *The ledger of obligations*.
+A failed `validate-ledger` prints one stderr line naming the first violated constraint, the offending obligation or items, the uncovered/unknown item counts, the first of those names, and what is wrong with a record's form, so one correction pass suffices. A correction keeps `snapshot_sha256`. Security-related words in source text, ledger evidence, or proposed leaves are ordinary audit content and do not cause a refusal. The final review of an epic uses the same form, which `docs/implement-epic.md` describes under *The ledger of obligations*.
 
 Validate before any gap partitioning:
 

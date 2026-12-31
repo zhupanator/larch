@@ -162,6 +162,9 @@ mod epic_snapshot_tests {
                     });
                 }
             }
+            for item in &self.snapshot(cycle).gathered.carried {
+                judged.about.insert(item.id.to_string(), none());
+            }
             if judged.interfaces == Answer::Open {
                 judged.interfaces = interfaces;
             }
@@ -296,6 +299,19 @@ mod epic_snapshot_tests {
         let why = epic.verb(&words).expect_err("open questions");
         let fault = "ledger-violation constraint=coverage uncovered=";
         assert!(why.contains(fault), "{why}");
+        // Whatever a judgment holds, its refusal is one short line.
+        let text = fs::read_to_string(review.dir(1).join("to-judge.json")).expect("questions");
+        let twice = format!("\\u001b[2J{}", "x".repeat(9_000));
+        let twice = format!(
+            "{{\"{twice}\":1,\"{twice}\":1,{}",
+            &text[text.find('{').expect("an object") + 1..]
+        );
+        let file = review.dir(1).join("twice.json");
+        fs::write(&file, twice).expect("a judgment");
+        let why = epic
+            .verb(&format!("epic-map --cycle 1 --judged {}", file.display()))
+            .expect_err("a key is there twice");
+        assert!(why.len() < 1_500 && !why.contains('\u{1b}'), "{why}");
         let map = review.judge(1, none());
         assert_eq!(map.areas.len(), 1);
         assert_eq!(map.areas[0].obligations.len(), map.ledger.obligations.len());
@@ -496,6 +512,21 @@ mod epic_snapshot_tests {
             .verb("epic-snapshot --cycle 2")
             .expect_err("no rest");
         assert!(why.contains("give what cycle 1 left"), "{why}");
+        // What nobody could examine is not lost with an unchanged child.
+        let judged = review.dir(1).join("judged.json");
+        let whole = fs::read_to_string(&judged).expect("judged");
+        let blocked = whole.replacen("\"not_applicable\"", "\"blocked\"", 1);
+        let words = format!("epic-map --cycle 1 --judged {}", judged.display());
+        fs::write(&judged, blocked).expect("judged");
+        let lines = review.epic.verb(&words).expect("a map");
+        assert!(lines.last().expect("a line").ends_with(" incomplete"));
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("blocked");
+        assert!(why.contains("1 obligation(s) are blocked"), "{why}");
+        fs::write(&judged, whole).expect("judged");
+        review.epic.verb(&words).expect("a map");
         let main = first.revision(app, "main").expect("main").revision();
         let left = Left {
             place: place(&review.epic.run.epic(), 1),

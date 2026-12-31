@@ -1,12 +1,11 @@
 #[cfg(test)]
 mod epic_snapshot_tests {
     use super::super::{
-        map::{Answer, By, Drawn, Interface, Judged, Kind, Map, inventory},
+        map::{Answer, By, Drawn, Interface, Judged, Kind, Linked, Map, inventory},
         *,
     };
     use crate::{
-        AuditIssue, AuditSnapshot, AuditSource, audit_inventory, audit_snapshot_sha256,
-        diagnose_audit_ledger,
+        AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
         implement_epic::landed::{How, Paths},
         review_engine::{
             ledger::{
@@ -16,7 +15,7 @@ mod epic_snapshot_tests {
             record,
             repairs::{Due, Fix, Shown},
             settled::{Disagreement, Settled},
-            subject::{Assignment, Evidence, EvidenceKind, Party, Severity},
+            subject::{Assignment, Evidence, EvidenceKind, Obligation, Party, Severity},
         },
     };
 
@@ -96,7 +95,7 @@ mod epic_snapshot_tests {
                 source(
                     Role::Epic,
                     EPIC,
-                    "What.\n\n## Exit\n\n1. All of it.\n2. Fast.\n",
+                    "What.\n\n## Exit\n\n1. All of it.\n2. Fast.\n\n---\n",
                 ),
                 source(Role::Child, "a/app#2", "## Acceptance\n\n1. One.\n"),
                 source(Role::Child, "a/app#3", "Only prose.\n"),
@@ -170,10 +169,10 @@ mod epic_snapshot_tests {
     fn examine(ledger: &mut Ledger) {
         for entry in &mut ledger.obligations {
             entry.status = Status::Gap;
-            entry.read_at = vec![At {
+            entry.read_at = found(At {
                 project: "a/app".to_owned(),
                 revision: commit(9).to_string(),
-            }];
+            });
             entry.code_evidence = found("a~app@main/src/a.rs:3-9: it is kept".to_owned());
             entry.test_evidence = Answer::None("there is none".to_owned());
             entry.reason = "no test shows it".to_owned();
@@ -467,14 +466,18 @@ After the list.
         assert_eq!(app.carried[0].as_str(), "s2.unread-q3");
         assert_eq!(map.unsure[0].pr, "a/app#12");
         let row = &map.requirements[0];
-        assert_eq!((row.id.as_str(), row.by), ("a-app-1-exit-1", By::Program));
+        assert_eq!((row.id.as_str(), row.by), ("a-app-1-exit-1", By::Judgment));
         assert_eq!(row.criteria, ["a/app#1:exit:1"]);
         assert_eq!(row.sources, ["a/app#1:body:5"]);
         // Both of these changed the file.
         assert_eq!(row.children, ["a/app#2", "a/app#3"]);
         assert_eq!(row.paths, [path("a~app@main/src/a.rs")]);
         assert_eq!(row.interfaces, ["run"]);
-        assert_eq!(row.carried[0].as_str(), "s2.unread-q3");
+        let own = Linked {
+            item: ItemId::new("s2.unread-q3").expect("an id"),
+            by: By::Program,
+        };
+        assert_eq!(row.carried, [own]);
         assert_eq!(row.areas, [Assignment::new("app").expect("a name")]);
         assert_eq!(app.obligations.len(), map.ledger.obligations.len());
         let last = map.requirements.last().expect("prose");
@@ -619,21 +622,101 @@ After the list.
             (&row.children[..], row.said.all()),
             (&[][..], &["a/app#3".to_owned()][..])
         );
-        assert_eq!(row.carried[0].as_str(), "s2.unread-q3");
+        // The link rests on the child that somebody named.
+        let link = &row.carried[0];
+        assert_eq!(
+            (link.item.as_str(), link.by),
+            ("s2.unread-q3", By::Judgment)
+        );
     }
 
-    /// Acceptance 5: `/audit-epic` and the map take and refuse the same ledgers.
+    /// A gap that names its obligation belongs to it. Whatever else the review of the
+    /// epic left is asked for.
     #[test]
-    fn both_callers_give_a_ledger_the_same_outcome() {
-        type Change = fn(&mut Ledger);
-        let snapshot = snapshot();
+    fn what_the_last_cycle_left_is_linked() {
+        let mut snapshot = snapshot();
+        let party = Party::new("codex").expect("a name");
+        let gap = |what: Option<Obligation>, assignment: &str| Gap {
+            reviewer: party.clone(),
+            assignment: Assignment::new(assignment).expect("a name"),
+            what,
+            why: "nobody took it".to_owned(),
+        };
+        let exit = "a-app-1-exit-2";
+        let left = Left {
+            place: place(EPIC, 1),
+            revisions: Vec::new(),
+            repairs: Vec::new(),
+            disagreements: Vec::new(),
+            open: Vec::new(),
+            gaps: vec![
+                gap(Some(Obligation::Requirement(exit.to_owned())), "one"),
+                gap(None, "two"),
+            ],
+        };
+        snapshot.gathered.carried = carried_from(&left).expect("items");
+        let [named, whole] = snapshot.gathered.carried.clone().try_into().expect("two");
         let id = id_of(&snapshot);
+        let ask = |obligation: Option<&str>| {
+            let mut judged = judged(&snapshot);
+            let mut entries = judged.ledger.obligations.iter_mut();
+            let entry = entries.find(|it| it.id == exit).expect("the exit");
+            entry.read_at = found(At {
+                project: "a/lib".to_owned(),
+                revision: commit(9).to_string(),
+            });
+            entry.code_evidence = found("a~lib@main/lib.go".to_owned());
+            if let Some(name) = obligation {
+                let said = found(name.to_owned());
+                judged.about.insert(whole.id.to_string(), said);
+            }
+            Map::of(&snapshot, &id, judged)
+        };
+        let why = ask(None).expect_err("nobody");
+        assert!(why.contains(whole.id.as_str()), "{why}");
+        assert!(!why.contains(named.id.as_str()), "{why}");
+        let why = ask(Some("other")).expect_err("unknown");
+        assert!(why.contains("`other` is no obligation"), "{why}");
+        let map = ask(Some(exit)).expect("a map");
+        let mut rows = map.requirements.iter();
+        let row = rows.find(|it| it.id == exit).expect("a row");
+        let links: Vec<_> = row.carried.iter().map(|it| (&it.item, it.by)).collect();
+        assert_eq!(links, [(&named.id, By::Program), (&whole.id, By::Judgment)]);
+        // Both are where that obligation is.
+        assert_eq!(map.areas[1].carried, [named.id, whole.id]);
+    }
+
+    /// A proposal says all of its criterion, or that somebody has to.
+    #[test]
+    fn a_proposal_cuts_nothing_off() {
+        let mut snapshot = snapshot();
+        let long = "x".repeat(9_000);
+        let body = format!("## Exit\n\n1. Refuse it\n   unless CI is green.\n2. {long}\n");
+        snapshot.gathered.sources[0] = source(Role::Epic, EPIC, &body);
+        snapshot.criteria = criteria(&snapshot.gathered.sources);
+        let open = Judged::open(&snapshot, &id_of(&snapshot)).ledger;
+        let said = |at: usize| open.obligations[at].requirement.as_str();
+        assert_eq!(said(0), "Refuse it unless CI is green.");
+        assert!(
+            said(1).starts_with("a/app#1:exit:2 doesn't fit"),
+            "{}",
+            said(1)
+        );
+    }
+
+    /// The sources of `snapshot` as `/audit-epic` reads them.
+    fn audited(snapshot: &Snapshot) -> AuditSnapshot {
+        let named = |role: Role| match role {
+            Role::Epic => ["epic", "epic"],
+            Role::Child | Role::Earlier => ["leaf", "native"],
+            Role::Control | Role::Reference => ["control", "control"],
+        };
         let sources = snapshot.gathered.sources.iter();
         let sources: Vec<AuditSource> = (1..)
             .zip(sources)
             .map(|(number, source)| AuditSource {
-                id: format!("{}:{number}", if number == 1 { "epic" } else { "control" }),
-                roles: vec![if number == 1 { "epic" } else { "control" }.to_owned()],
+                id: format!("{}:{number}", named(source.role)[0]),
+                roles: vec![named(source.role)[1].to_owned()],
                 issue: AuditIssue {
                     number,
                     id: number,
@@ -646,7 +729,7 @@ After the list.
                 },
             })
             .collect();
-        let audit = AuditSnapshot {
+        AuditSnapshot {
             version: 1,
             repository: "a/app".to_owned(),
             default_branch: "main".to_owned(),
@@ -654,8 +737,17 @@ After the list.
             epic: sources[0].issue.clone(),
             sources,
             historical_leaf_numbers: Vec::new(),
-        };
-        let changes: [(Option<&str>, Change); 9] = [
+        }
+    }
+
+    /// Acceptance 5: `/audit-epic` and the map take and refuse the same ledgers.
+    #[test]
+    fn both_callers_give_a_ledger_the_same_outcome() {
+        type Change = fn(&mut Ledger);
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let audit = audited(&snapshot);
+        let changes: [(Option<&str>, Change); 10] = [
             (None, |_| {}),
             (Some("coverage"), |it| drop(it.coverage.pop())),
             (Some("coverage-record"), |it| {
@@ -674,6 +766,15 @@ After the list.
                 it.obligations[0].status = Status::Satisfied;
             }),
             (Some("snapshot-binding"), |it| it.snapshot_sha256.push('0')),
+            // The epic's first criterion is all context.
+            (Some("criterion-without-obligation"), |it| {
+                let lost = it
+                    .coverage
+                    .iter_mut()
+                    .find(|it| it.items.ends_with("1:body:5"));
+                let lost = lost.expect("the criterion");
+                *lost = excluded(&lost.items, Why::Context);
+            }),
             (None, |it| {
                 let one = &mut it.obligations[0];
                 one.status = Status::Blocked;
@@ -686,12 +787,13 @@ After the list.
             examine(&mut own);
             let mut theirs = own.clone();
             theirs.snapshot_sha256 = audit_snapshot_sha256(&audit);
-            for (record, item) in theirs
-                .coverage
-                .iter_mut()
-                .zip(audit_inventory(&audit).items())
-            {
-                record.items.clone_from(&item.id);
+            for record in &mut theirs.coverage {
+                let mut both = snapshot.gathered.sources.iter().zip(&audit.sources);
+                let place = both.find_map(|(source, theirs)| {
+                    let place = record.items.strip_prefix(&source.reference)?;
+                    Some(format!("{}{place}", theirs.id))
+                });
+                record.items = place.expect("a source");
             }
             change(&mut own);
             change(&mut theirs);

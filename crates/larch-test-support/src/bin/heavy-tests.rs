@@ -10,7 +10,7 @@
 use std::{collections::BTreeMap, env, fs, process::ExitCode};
 
 /// Above this processor time a test without a mark fails the shard. In 99 runs the same
-/// test took up to 1.5 times its median, so one of 3 s stays below on every runner.
+/// test took up to 1.5 times its median, so one of 3 s should stay below.
 const MOST_MILLISECONDS: u64 = 5_000;
 /// Above these it is named. The numbers are Linux's.
 const MUCH: Counts = Counts {

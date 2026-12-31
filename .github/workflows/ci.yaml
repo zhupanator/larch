@@ -1276,6 +1276,7 @@ jobs:
           ' "$report"
       # docs/rust-testing.md, "Heavy unit tests"
       - name: List the costliest unit tests in the summary
+        continue-on-error: true
         if: ${{ !cancelled() && steps.results.outcome == 'success' && needs.rust-full-shards.result == 'success' }}
         run: |
           set -euo pipefail

@@ -2,13 +2,12 @@
 mod review_engine_confirmed_tests {
     use super::super::{
         call::{CallId, Duty},
-        confirmed::{Confirmed, Demands, LeftToCi, Output, OwnersWord, Tail},
+        confirmed::{ASKED, Confirmed, Demands, LeftToCi, Output, OwnersWord, Tail, split},
         conversation::{Began, Launch, RunsOn},
         evidence::AnswerFile,
         panel::Setup,
         posted::Answer as _,
         record::{read, write},
-        rounds::Next,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
     use crate::{VendorProgram, implement_epic::cost::prices::Billing};
@@ -76,6 +75,36 @@ mod review_engine_confirmed_tests {
     fn said(reviewer: &str, body: &str) -> Confirmed {
         let answer = demands().read_answer(&call(reviewer), &answer(body));
         answer.expect("an answer")
+    }
+
+    /// A search that is asked for this too gives its own answer and this one, and one
+    /// that leaves it out has only its own.
+    #[test]
+    fn the_word_of_another_call_is_its_own_answer() {
+        let demands = demands();
+        let mut files = vec![("brief.md".to_owned(), "Look.\n".to_owned())];
+        demands.join(&mut files);
+        assert!(files[0].1.starts_with("Look.\n") && files[0].1.contains("## word 1. <holds"));
+        let asked = files
+            .iter()
+            .find(|(name, _)| name == ASKED)
+            .expect("a digest");
+        assert_eq!(asked.1, demands.digest().expect("a digest").as_str());
+
+        let own = "result: none\nfindings: 0";
+        let (search, word) = split(&answer(&format!("{own}\n{HOLDS}"))).expect("both");
+        assert_eq!(search, answer(own));
+        assert_eq!(word, answer(HOLDS));
+        assert_eq!(split(&answer(own)), None);
+        let by = CallId {
+            duty: Duty::Search,
+            ..call("child-generic")
+        };
+        let both = answer(&format!("{own}\n{HOLDS}"));
+        let confirmed = demands.read_joined(&by, &both).expect("read");
+        assert_eq!(confirmed.call, by);
+        let short = answer(&format!("{own}\n## lists. holds: AGENTS.md"));
+        assert_eq!(demands.read_joined(&by, &short), None);
     }
 
     /// Only a frontier reviewer's yes to all of it, and to exactly this, opens it.
@@ -200,8 +229,6 @@ mod review_engine_confirmed_tests {
         assert!(demands.files(&launch, None)[4].1.contains("run by hand"));
 
         let call = call("child-generic");
-        assert_eq!(Next::Agree { round: 2 }.admit(&call), Ok(()));
-        assert!(Next::Check { round: 2 }.admit(&call).is_err());
         let confirmed = said("child-generic", HOLDS);
         let file = confirmed.file();
         assert_eq!(file.to_string(), "confirm-2-child-generic.md");

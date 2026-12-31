@@ -3,8 +3,8 @@
 
 use super::{
     checks::{list_in, vouched_on},
-    child_rounds::{folder, kept},
-    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, save, text},
+    child_rounds::{begin, folder, kept},
+    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, save, text, wrote},
     keeping::restored,
 };
 use crate::{
@@ -15,7 +15,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checks::Demand,
-        confirmed::{Confirmed, Demands, LeftToCi, OwnersWord},
+        confirmed::{ASKED, Confirmed, Demands, LeftToCi, OwnersWord},
         conversation::{ATTEMPTS, Launched, RunsOn},
         subject::{Place, Revision},
     },
@@ -189,12 +189,32 @@ pub fn confirm(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Con
     }
 }
 
+/// What the call that answered the work of `call`, a search or a check, said of
+/// `demands` too, where it was asked for it. That saves a call of its own.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn joined(dir: &Path, call: &CallId, demands: &Demands) -> Result<Option<Confirmed>, String> {
+    let digest = demands.digest()?;
+    let mut call = call.clone();
+    let mut found = None;
+    while let Some((by, answer, read)) = wrote(dir, &call)? {
+        let asked = text(&read.join(ASKED))?;
+        found = asked
+            .is_some_and(|asked| asked == digest.as_str())
+            .then(|| demands.read_joined(&by, &answer))
+            .flatten();
+        call.part += 1;
+    }
+    Ok(found)
+}
+
 /// Keep the newest confirmation of the round it is of.
 ///
 /// # Errors
 /// It can't be written.
 pub fn keep_confirmed(step_dir: &Path, confirmed: &Confirmed) -> Result<(), String> {
-    let dir = folder(step_dir, confirmed.call.place.round);
+    let dir = begin(&folder(step_dir, confirmed.call.place.round))?;
     let _held = held_in_turn(&dir)?;
     save(&dir, CONFIRMED, confirmed)
 }

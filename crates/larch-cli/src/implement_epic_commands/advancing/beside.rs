@@ -323,14 +323,15 @@ impl Operation<'_> {
         }
         let made = &self.kept.transfer;
         let mut args = review_args(self.run, &made.step, &made.prs);
-        if !child_panel::is_begun(self.run, &made.step)? {
+        if !child_panel::is_whole(self.run, &made.step)? {
             args.clone = clones_at(
                 self.run,
                 &made.step,
                 &made.open().map(|it| it.1).collect::<Vec<_>>(),
             );
             // An owner has to start it, and gets what CI shows with that.
-            if args.clone.is_empty() && !known.ci_ended {
+            let begun = child_panel::is_begun(self.run, &made.step)?;
+            if args.clone.is_empty() && !begun && !known.ci_ended {
                 return Ok(None);
             }
         }

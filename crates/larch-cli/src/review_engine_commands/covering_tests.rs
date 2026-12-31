@@ -326,7 +326,7 @@ mod review_engine_covering_tests {
         };
         assert_eq!(
             (gap.reviewer, gap.why),
-            (party("child-proposer"), failed.to_owned())
+            (party("child-proposer"), "it gave no answer".to_owned())
         );
         assert_eq!(gap.assignment.as_str(), "whole");
         // It gets no check and no position, not even for a reviewer that is out.
@@ -423,6 +423,39 @@ mod review_engine_covering_tests {
             by(&covered),
             (STAND_IN, Some((ROLE, "the launcher failed")))
         );
+    }
+
+    /// A reviewer that was called and had no login is awaited, also where its program
+    /// is gone by now: nobody stands in, and signed in again it goes on.
+    #[test]
+    fn a_reviewer_without_a_login_is_awaited_whatever_a_probe_says() {
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        let waits = Ok(Covered::SignedOut(party(ROLE)));
+        assert_eq!(child.cover(&work, &[Does::SignedOut]), waits);
+        child.is_out(ROLE, Some(Out::Unavailable("gone".to_owned())));
+        assert_eq!(child.cover(&work, &[]), waits);
+        child.is_out(ROLE, None);
+        assert_eq!(by(&child.cover(&work, &[Does::Answers])), (ROLE, None));
+
+        // No call of these was ever begun: a probe alone found it.
+        for (role, duty) in [
+            (ROLE, Duty::Search),
+            (ROLE, Duty::Check),
+            (ROLE, Duty::Confirm),
+            ("child-proposer", Duty::Search),
+        ] {
+            let work = call(role, 1, duty);
+            let child = Child::new();
+            let waits = Ok(Covered::SignedOut(party(role)));
+            for out in [Out::SignedOut, Out::Unavailable("gone".to_owned())] {
+                child.is_out(role, Some(out));
+                assert_eq!(child.cover(&work, &[]), waits);
+            }
+            child.is_out(role, None);
+            assert_eq!(by(&child.cover(&work, &[Does::Answers])), (role, None));
+            assert_eq!(child.conversation_of(&work).awaits.len(), 0);
+        }
     }
 
     /// One answer is never two judgments.

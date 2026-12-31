@@ -523,14 +523,6 @@ pub mod review_engine_rounds_tests {
                 assert_eq!(repair.reviewed, at('c'));
             }
             // There is no fourth, whoever writes one.
-            for duty in [Duty::Check, Duty::Position, Duty::Sort] {
-                let more = call(4, duty, "child-generic");
-                third
-                    .next()
-                    .expect("agreed")
-                    .admit(&more)
-                    .expect_err("a fourth round");
-            }
             third.rounds.push(Round::default());
             third.next().expect_err("a fourth round");
         }
@@ -555,37 +547,6 @@ pub mod review_engine_rounds_tests {
         };
         by(None).expect_err("nobody is out");
         assert_eq!(by(Some(party("child-generic"))), Ok(agreed(2)));
-    }
-
-    /// The calls of the operation that is due, and no other.
-    #[test]
-    fn a_call_is_admitted_only_where_it_is_due() {
-        let duties = [
-            Duty::Search,
-            Duty::Sort,
-            Duty::Join,
-            Duty::Position,
-            Duty::Discuss,
-            Duty::Check,
-        ];
-        for (next, round, own) in [
-            (Next::Search, 1, &[Duty::Search][..]),
-            (Next::Check { round: 3 }, 3, &[Duty::Check]),
-            (Next::Sort { round: 2 }, 2, &[Duty::Sort, Duty::Join]),
-            (
-                Next::Settle { round: 3 },
-                3,
-                &[Duty::Position, Duty::Discuss],
-            ),
-            (Next::Agree { round: 2 }, 2, &[]),
-        ] {
-            for duty in duties {
-                let admitted = next.admit(&call(round, duty, "child-generic"));
-                assert_eq!(admitted.is_ok(), own.contains(&duty), "{next:?} {duty:?}");
-                let other = next.admit(&call(round % 3 + 1, duty, "child-generic"));
-                other.expect_err("another round");
-            }
-        }
     }
 
     /// A check that finds a repair done and the same defect again.

@@ -9,7 +9,9 @@
 use super::{
     Outcome, Run, Verb,
     binding::{epic_host, with_forge},
-    epic_check, landed,
+    epic_check,
+    evidence_gate::with_words,
+    landed,
     lift_carry::{Bare, BareGit},
     lifting::loop_dir,
     programs::programs,
@@ -195,7 +197,7 @@ pub(super) async fn left_by(
     let left = remainders::read(forge, run, &step.name).await?;
     left.map_or_else(
         || Ok(vec![unknown_rest(&step.name)?]),
-        |left| carried_from(&left),
+        |left| carried_from(&with_words(run, step, left)?),
     )
 }
 

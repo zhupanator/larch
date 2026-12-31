@@ -308,6 +308,7 @@ impl Brief {
     ) -> Result<Covered<Findings>, String> {
         let finder = (it.reviewer.clone(), it.assignment.clone());
         let asked = Asked {
+            demands: None,
             keeper: given.keeper,
             place: given.place,
             finders: std::slice::from_ref(&finder),

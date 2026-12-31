@@ -6,7 +6,7 @@ use super::{Due, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
         OlderArgs, Outcome, Run, Verb, binding::with_forge, epic_snapshot, finding::sorted::row,
-        read_file, read_optional_file,
+        read_file, read_optional_file, review_first::filed,
     },
     review_engine_commands::records::Records,
 };
@@ -104,12 +104,17 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
 }
 
 /// File what is due, once, and print what the session agent has to look at. `--step`
-/// names a review of the epic, such as `@cycle-1`, whose filings alone are meant.
+/// names a review of the epic, such as `@cycle-1`, or of a step, whose filings alone are
+/// meant.
 pub fn file_older(args: &OlderArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let looked = args.looked.as_ref();
     let looked = looked.map(|file| looked::parse(&read_file(file)?));
     let looked = looked.transpose()?.unwrap_or_default();
+    // No name of a step begins so.
+    if let Some(step) = (args.step.as_ref()).filter(|it| !it.starts_with('@')) {
+        return filed(&run, step, &looked).map(Outcome::ok);
+    }
     if args.step.is_none() && !looked.is_empty() {
         return Err("name the review that the answer is for with --step".to_owned());
     }

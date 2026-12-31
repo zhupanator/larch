@@ -10,10 +10,16 @@
 use super::{
     call::{CallId, Duty},
     panel::{ROLES, Setup},
-    record::Record,
+    record::{Record, read, write},
     subject::{Assignment, FindingRef, Party, Place, Revision, Unit, distinct, filled},
 };
-use crate::implement_epic::is_token;
+use crate::{
+    implement_epic::{
+        is_token,
+        rounds::{IdComment, frame, order_key, unframe},
+    },
+    redact_issue_text_outbound,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, path::PathBuf};
 
@@ -228,6 +234,51 @@ impl Findings {
             number,
         }
     }
+
+    /// It with each text in its public form.
+    ///
+    /// This is taken once, before the answer is kept: the file and the comment
+    /// then hold the same text, and a reference resolves alike in both.
+    ///
+    /// # Errors
+    /// A text whose secrets can't be taken out.
+    pub fn public(mut self) -> Result<Self, String> {
+        let public =
+            |text: &str| redact_issue_text_outbound(text).map_err(|error| error.to_string());
+        for one in &mut self.findings {
+            one.title = public(&one.title)?;
+            one.text = public(&one.text)?;
+        }
+        Ok(self)
+    }
+
+    /// The comment that holds it.
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses, and an answer not in its
+    /// [`public`](Self::public) form, which would come back as another.
+    pub fn comment(&self) -> Result<String, String> {
+        let file = AnswerFile::of(&self.call);
+        let by = &self.call.reviewer;
+        let whose = (self.call.stands_for.as_ref())
+            .map_or_else(|| by.to_string(), |role| format!("{by} for {role}"));
+        let body = frame(
+            &marker(&self.call.place.unit, &file),
+            &format!(
+                "Findings of {whose} in round {}, by {}",
+                self.call.place.round, self.setup
+            ),
+            &write(self)?,
+            "\n",
+        );
+        if redact_issue_text_outbound(&body).is_ok_and(|public| public == body) {
+            Ok(body)
+        } else {
+            Err(format!(
+                "{file} is not in its public form: it was not posted"
+            ))
+        }
+    }
 }
 
 impl Record for Findings {
@@ -256,6 +307,87 @@ impl Record for Findings {
         }
         distinct("a finding", self.findings.iter().map(|one| one.number))
     }
+}
+
+/// The answers that a review's comments hold.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Restored {
+    /// Each with its record, the one of the first comment that counts.
+    pub answers: BTreeMap<AnswerFile, Findings>,
+    /// Why each other comment of the review doesn't count, in posting order.
+    pub skipped: Vec<String>,
+}
+
+/// Read the findings of the review `unit` of `subject` back from `comments`,
+/// those of its pull request or issue in posting order.
+///
+/// As under protocol 2, only what the run's own `accounts` wrote counts, and
+/// the first readable comment of a file does. A comment that is there and can't be read
+/// is told, so that a missing answer never passes for one that found nothing.
+#[must_use]
+pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&str]) -> Restored {
+    let mut restored = Restored::default();
+    let mut ordered: Vec<(usize, &IdComment)> = comments.iter().enumerate().collect();
+    ordered.sort_by_key(|(index, comment)| order_key(*index, &comment.id));
+    for (_, comment) in ordered {
+        let first = comment.body.lines().next().unwrap_or_default().trim_end();
+        let Some((of, file)) = parse_marker(first) else {
+            continue;
+        };
+        if of != *unit || !matches!(file.duty, Duty::Search | Duty::Check) {
+            continue;
+        }
+        let taken = if !accounts.contains(&comment.author.as_str()) {
+            Err(format!(
+                "by {}, not the run's own account {}",
+                comment.author,
+                accounts.join(" or ")
+            ))
+        } else if restored.answers.contains_key(&file) {
+            Err("an earlier comment of the name counts".to_owned())
+        } else {
+            unframe(&comment.body)
+                .ok_or_else(|| "its text is cut".to_owned())
+                .and_then(|text| answer(subject, unit, &file, &text))
+        };
+        match taken {
+            Ok(answer) => {
+                restored.answers.insert(file, answer);
+            }
+            Err(why) => {
+                let id = &comment.id;
+                (restored.skipped).push(format!("skipped {file} comment {id}: {why}"));
+            }
+        }
+    }
+    restored
+}
+
+/// The answer that `text`, a comment's content, holds: that of `file` alone.
+fn answer(subject: &str, unit: &Unit, file: &AnswerFile, text: &str) -> Result<Findings, String> {
+    // Which attempt answered, the record alone says.
+    let call = |attempt: u32| CallId {
+        place: Place {
+            subject: subject.to_owned(),
+            unit: unit.clone(),
+            round: file.round,
+        },
+        reviewer: file.reviewer.clone(),
+        stands_for: file.stands_for.clone(),
+        assignment: file.assignment.clone(),
+        duty: file.duty,
+        part: file.part,
+        attempt,
+    };
+    let name = file.to_string();
+    let first = read::<Findings>(&name, Some(text), &call(1));
+    let found = match first {
+        Err(_) => read::<Findings>(&name, Some(text), &call(2)).or(first),
+        found => found,
+    };
+    found
+        .map_err(|fault| fault.to_string())?
+        .ok_or_else(|| format!("{name} is empty"))
 }
 
 /// `<reviewer>-<number>`: a finding's name within its assignment.

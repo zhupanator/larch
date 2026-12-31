@@ -3,12 +3,12 @@
 mod by_reviewer_tests {
     use crate::{
         VendorProgram,
-        implement_epic::publishing::Kind,
+        implement_epic::{publishing::Kind, rounds::IdComment},
         review_engine::{
             call::{CallId, Duty},
             evidence::{
-                AnswerFile, Finding, Findings, ShortId, Texts, WHOLE, conversation_dir, marker,
-                parse_marker, parse_unit, unit_name,
+                AnswerFile, Finding, Findings, Restored, ShortId, Texts, WHOLE, conversation_dir,
+                marker, parse_marker, parse_unit, restore, unit_name,
             },
             panel::{ROLES, Setup},
             record::{read, write},
@@ -242,5 +242,112 @@ mod by_reviewer_tests {
         other.findings[0].text = "another".to_owned();
         let why = Texts::of([&record, &other]).expect_err("two texts");
         assert!(why.contains("two different texts"), "{why}");
+    }
+
+    fn comment(id: u32, author: &str, body: &str) -> IdComment {
+        IdComment {
+            id: id.to_string(),
+            author: author.to_owned(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// Five reviewers of one CLI, one of them on two areas, come back from the
+    /// comments alone, each under its own name.
+    #[test]
+    fn the_answers_of_a_round_come_back_from_its_comments() {
+        let specialists = [
+            "epic-requirements",
+            "epic-data",
+            "epic-state",
+            "epic-security",
+            "epic-tests",
+        ];
+        let mut records: Vec<Findings> = specialists
+            .iter()
+            .map(|id| found(call(id, "one"), &["```\n/merge\n```", id]))
+            .collect();
+        records.push(found(call("epic-data", "two"), &["the other area"]));
+        let mut stand_in = call("epic-generic-substitute", WHOLE);
+        stand_in.stands_for = Some(party("epic-generic"));
+        stand_in.attempt = 2;
+        records.push(found(stand_in, &[]));
+        let comments: Vec<IdComment> = (1..)
+            .zip(&records)
+            .map(|(id, record)| comment(id, "me", &record.comment().expect("comment")))
+            .collect();
+        let last = &comments.last().expect("the stand-in's").body;
+        assert!(
+            last.contains("Findings of epic-generic-substitute for epic-generic in round 1"),
+            "{last}"
+        );
+
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &comments, &["me"]);
+        assert_eq!(restored.skipped, [""; 0]);
+        assert_eq!(restored.answers.len(), records.len());
+        for record in &records {
+            assert_eq!(
+                restored.answers.get(&AnswerFile::of(&record.call)),
+                Some(record)
+            );
+        }
+        // Of another cycle there is none.
+        let other = restore("a/app#1", &Unit::Epic { cycle: 1 }, &comments, &["me"]);
+        assert_eq!(other, Restored::default());
+    }
+
+    #[test]
+    fn a_comment_that_does_not_count_is_told() {
+        let record = found(call("epic-data", WHOLE), &["first"]);
+        let mut later = record.clone();
+        later.findings[0].text = "second".to_owned();
+        let body = record.comment().expect("comment");
+        let cut = &body[..body.len() - 5];
+        let foreign = body.replace("a/app#1", "a/app#2");
+        let comments = [
+            comment(1, "someone", &later.comment().expect("comment")),
+            comment(2, "me", cut),
+            comment(3, "me", &foreign),
+            comment(
+                4,
+                "me",
+                "<!-- implement-epic:@cycle-2:findings-1-codex.md -->\n",
+            ),
+            comment(6, "me", &later.comment().expect("comment")),
+            comment(5, "me", &body),
+        ];
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &comments, &["me"]);
+        let file = AnswerFile::of(&record.call);
+        assert_eq!(restored.answers.get(&file), Some(&record));
+        let said = [
+            "by someone",
+            "is cut",
+            "is another record",
+            "an earlier comment",
+        ];
+        assert_eq!(restored.skipped.len(), said.len(), "{:?}", restored.skipped);
+        for (line, says) in restored.skipped.iter().zip(said) {
+            assert!(line.contains(says), "{line}");
+        }
+    }
+
+    #[test]
+    fn an_answer_is_kept_and_posted_in_one_public_form() {
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let record = found(call("epic-security", WHOLE), &[&format!("it logs {token}")]);
+        let why = record.comment().expect_err("a secret");
+        assert!(
+            why.contains("public form") && !why.contains(&token),
+            "{why}"
+        );
+        let public = record.public().expect("public");
+        assert!(!public.findings[0].text.contains(&token));
+        let body = public.comment().expect("comment");
+        let unit = Unit::Epic { cycle: 2 };
+        let restored = restore("a/app#1", &unit, &[comment(1, "me", &body)], &["me"]);
+        let texts = Texts::of(restored.answers.values()).expect("texts");
+        assert_eq!(texts.resolve(&public.reference(1)), Ok(&public.findings[0]));
     }
 }

@@ -9,6 +9,8 @@
 //! * [`checks`]: which run of a check counts, and which demanded one is missing
 //!   (#10467), no record of its own.
 //! * [`claims`]: a round's claims, their groups and the judge's decisions.
+//! * [`evidence`]: what one reviewer found, and the names of its files,
+//!   comments and findings (#9550).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
 //! * [`position`]: one negotiator's positions in one exchange.
 //! * [`settled`]: what the negotiators settled, item by item.

@@ -92,8 +92,8 @@ mod session_command_tests {
             protected: false,
             default: true,
         };
-        let mut state = looped.world.forge.state();
-        state.branches.insert(format!("{name}:main"), branch);
+        let main = format!("{name}:main");
+        looped.world.forge.state().branches.insert(main, branch);
     }
 
     impl Host {

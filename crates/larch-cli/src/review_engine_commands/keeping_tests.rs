@@ -1,6 +1,6 @@
 //! Each reviewer's own conversation and evidence (#9550).
 #[cfg(test)]
-pub(super) mod review_engine_keeping_tests {
+pub mod review_engine_keeping_tests {
     use super::super::{
         driving::{Brought, CONVERSATION, Ended, Ledger, Work},
         keeping::{Keeper, REVIEWS, restored},
@@ -67,7 +67,7 @@ pub(super) mod review_engine_keeping_tests {
     });
 
     /// What the calls of these tests go by.
-    pub(in super::super) fn ledger() -> Ledger<'static> {
+    pub fn ledger() -> Ledger<'static> {
         ledger_of("run-1")
     }
 

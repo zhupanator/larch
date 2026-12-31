@@ -10,7 +10,7 @@
 
 The `session` command runs the review. It starts the review's one driver with the arguments that it prints, wakes it for each question, and runs the job that calls the reviewers. Its actions are those of a step: do the call, and answer with `--started` or `--failed`. The name `@cycle-<n>` stands where a step's would. You take no part in the review, and relay nothing between the driver and the reviewers.
 
-- **`judge @cycle-<n>:grand-review-<k>`** says why the round is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
+- **`judge @cycle-<n>:grand-review-<k>`**, or `grand-check` in its place, says why the round or the check is held. Put that right, or let the operator do it. Then give its `then` line, and the job goes on from its records. Without that the session ends, and the next one takes the round up.
 - **A `--lost` line** names a launch whose end nobody knows. Run it only once you know that the launch doesn't run any more. It counts as a failed attempt then.
 - **The end of a round** gives its snapshot, coverage, counts and findings. The command made them of the records: repeat them as they are.
 

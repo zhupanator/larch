@@ -102,7 +102,7 @@ pub async fn answered(
 ) -> Result<(), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = work.moved_out().await?;
+    work.moved = moved_out(forge, run).await?;
     if work.is_pending()? {
         return Err(
             "nobody knows yet whether an issue of the kept groups was made: ask what is next first"
@@ -112,6 +112,44 @@ pub async fn answered(
     let grouping = work.taken(answer).await?;
     work.room(&grouping).await?;
     save(&work.dir, GROUPS, &grouping)
+}
+
+/// The text of an issue with the comments that the run's account made there.
+async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
+    let failed = |why: Failure| format!("{reference}: {why}");
+    let mut issue = forge.read_issue(reference).await.map_err(failed)?;
+    let account = forge.current_user().await.map_err(failed)?;
+    for comment in forge.comments(reference).await.map_err(failed)? {
+        if comment.author == account.login {
+            issue.body = format!("{}\n{}", issue.body, comment.body);
+        }
+    }
+    Ok(issue)
+}
+
+/// The findings of the children that the operator moved out of the epic.
+///
+/// # Errors
+/// An issue that can't be read.
+pub(super) async fn moved_out(
+    forge: &dyn RunForge,
+    run: &Run,
+) -> Result<BTreeSet<Reference>, String> {
+    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
+    for row in run.moved()? {
+        if let Some(project) = project_of(&row.issue) {
+            let text = whole(forge, &row.issue).await?.body;
+            all.extend(marked(&by_now(&text, &moves), &run.epic(), project));
+        }
+    }
+    Ok(all)
+}
+
+/// The marked `body` of an issue, by the names that the projects have after `moves`.
+fn by_now(body: &str, moves: &[(String, String)]) -> String {
+    moves.iter().fold(body.to_owned(), |text, (from, to)| {
+        rename_project(&text, from, to)
+    })
 }
 
 /// The request that [`Next::Group`] names, made anew. `None` when nothing is left to
@@ -126,7 +164,7 @@ pub async fn asked_anew(
 ) -> Result<Option<PathBuf>, String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = work.moved_out().await?;
+    work.moved = moved_out(forge, run).await?;
     work.request().await
 }
 
@@ -267,37 +305,13 @@ impl<'a> Work<'a> {
         if self.moves.is_empty() {
             return Ok(marker.to_owned());
         }
-        let text = self.whole(issue).await?.body;
+        let text = whole(self.forge, issue).await?.body;
         let line = text.lines().find(|line| self.now(line) == marker);
         Ok(line.unwrap_or(marker).to_owned())
     }
 
-    /// The text of an issue with the comments that the run's account made there.
-    async fn whole(&self, reference: &str) -> Result<Issue, String> {
-        let mut issue = self.issue(reference).await?;
-        let failed = |why: Failure| format!("{reference}: {why}");
-        let account = self.forge.current_user().await.map_err(failed)?;
-        for comment in self.forge.comments(reference).await.map_err(failed)? {
-            if comment.author == account.login {
-                issue.body = format!("{}\n{}", issue.body, comment.body);
-            }
-        }
-        Ok(issue)
-    }
-
-    async fn moved_out(&self) -> Result<BTreeSet<Reference>, String> {
-        let mut all = BTreeSet::new();
-        for row in self.run.moved()? {
-            if let Some(project) = project_of(&row.issue) {
-                let text = self.whole(&row.issue).await?.body;
-                all.extend(marked(&self.now(&text), &self.run.epic(), project));
-            }
-        }
-        Ok(all)
-    }
-
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
-        self.moved = self.moved_out().await?;
+        self.moved = moved_out(self.forge, self.run).await?;
         let file = self.dir.join(GROUPS);
         let grouping = kept::<Grouping>(&file, self.reviewed.place, &self.moves)?;
         let grouping = grouping.map(|it| renamed(&it, &self.moves)).transpose()?;
@@ -336,10 +350,7 @@ impl<'a> Work<'a> {
 
     /// The marked `body` of an issue, by the names that the projects have now.
     fn now(&self, body: &str) -> String {
-        let moves = self.moves.iter();
-        moves.fold(body.to_owned(), |text, (from, to)| {
-            rename_project(&text, from, to)
-        })
+        by_now(body, &self.moves)
     }
 
     /// # Errors
@@ -397,7 +408,7 @@ impl<'a> Work<'a> {
             if let Some(issue) = &step.issue
                 && !repaired_by(step).is_empty()
             {
-                issues.push(self.whole(issue).await?);
+                issues.push(whole(self.forge, issue).await?);
             }
         }
         Ok(issues)
@@ -754,8 +765,10 @@ impl<'a> Work<'a> {
             Some(there) => self.as_written(&there.issue, &there.marker).await?,
             None => repaired.marker(),
         };
-        let names = Digest::of(&repaired.marker());
-        let findings = group.findings.iter().map(ToString::to_string);
+        // With their projects: each of those numbers its findings from one.
+        let findings: Vec<String> = group.findings.iter().map(ToString::to_string).collect();
+        let findings = findings.join("\n");
+        let names = Digest::of(&findings);
         let steps = |all: &[String]| (!all.is_empty()).then(|| all.join(","));
         let args = FoundArgs {
             run: self.run.dir.clone(),
@@ -771,7 +784,7 @@ impl<'a> Work<'a> {
             repairs: Some(Repairs {
                 note: new.note.clone(),
                 pending: (self.dir).join(format!("{PENDING}{}", &names.as_str()[..16])),
-                findings: findings.collect::<Vec<_>>().join("\n"),
+                findings,
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()
@@ -1052,7 +1065,7 @@ impl<'a> Work<'a> {
                 && let Some(project) = project_of(made)
                 && let Usable::Yes(_) = self.usable(project, made).await?
             {
-                let issue = self.whole(made).await?;
+                let issue = whole(self.forge, made).await?;
                 let mut findings = marked(&self.now(&issue.body), &self.run.epic(), project);
                 // The stop may have come before its comment.
                 findings.extend(one.findings.iter().cloned());
@@ -1108,7 +1121,7 @@ impl<'a> Work<'a> {
                 if named.contains(&waited(&epic, reference))
                     && let Usable::Yes(_) = self.usable(project, reference).await?
                 {
-                    let issue = self.whole(reference).await?;
+                    let issue = whole(self.forge, reference).await?;
                     let findings = marked(&self.now(&issue.body), &epic, project);
                     if !findings.is_empty() {
                         orphans.push((Box::new(issue), findings));

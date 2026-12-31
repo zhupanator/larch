@@ -139,6 +139,12 @@ pub fn set_test_forge(forge: Option<std::sync::Arc<dyn RunForge>>) {
     TEST_FORGE.with(|slot| *slot.borrow_mut() = forge);
 }
 
+/// What this thread's [`set_test_forge`] set.
+#[cfg(test)]
+pub fn test_forge() -> Option<std::sync::Arc<dyn RunForge>> {
+    TEST_FORGE.with(|slot| slot.borrow().clone())
+}
+
 /// What [`with_github_forge`] reads on this thread. While a test forge is set
 /// and this is not, GitHub can't be read.
 #[cfg(test)]

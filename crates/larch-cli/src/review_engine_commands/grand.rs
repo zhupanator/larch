@@ -285,14 +285,12 @@ impl Review<'_> {
         Ok(Some(before))
     }
 
-    /// Each project's findings of this settled round and of all before it, whole,
-    /// by the names that the projects have now. A round has the earlier defects too
-    /// that it found again. They may be private: only [`Findings::public`] is for a
-    /// forge.
+    /// Each project's findings of every settled round and check, whole, by the names
+    /// that the projects have now. One has the earlier defects too that it shows as
+    /// still open. They may be private: only [`Findings::public`] is for a forge.
     ///
     /// # Errors
-    /// A round that isn't settled and worded, and records that don't belong
-    /// together.
+    /// Records that don't belong together, and findings that aren't worded.
     pub fn findings(&self) -> Result<Vec<Findings>, String> {
         self.check()?;
         Ok(self.kept().read()?.findings)
@@ -753,7 +751,7 @@ fn asks(name: &str, file: PathBuf) -> Stand {
 ///
 /// # Errors
 /// As [`Review::answer`].
-pub(super) fn take_judgment(
+pub fn take_judgment(
     records: &Records<'_>,
     place: &Place,
     name: &str,

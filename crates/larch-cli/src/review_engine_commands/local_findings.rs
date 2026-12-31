@@ -116,10 +116,6 @@ impl Held<'_> {
     ///
     /// # Errors
     /// It isn't settled.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the moves of #9567 are its first caller")
-    )]
     pub fn confirmed(&self) -> Result<Vec<Confirmed>, String> {
         let settlement = self.is_settled()?;
         with(self, &self.given()?, |it| {
@@ -239,10 +235,6 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
 ///
 /// # Errors
 /// As [`known`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the moves of #9567 are its first caller")
-)]
 pub fn repeated(
     earlier: &[Past],
     claims: &Inventory,

@@ -52,7 +52,7 @@ use larch_core::implement_epic::{
     sync::{self, Child, NotChild},
     table::{StateTable, Step, StepKind, WaitingKind, project_of},
     timeline::{Holder, parse_timeline},
-    unreviewed, utc_now, waiting,
+    unreviewed, utc_now, waiting, withheld_paths,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -880,21 +880,75 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
 /// it. As an update it is `None` with no log
 /// there and no table, and an error when a log can't be read.
 ///
+/// A step's log names the paths of a merge only where whoever reads the epic
+/// can read them ([`names_paths`]); elsewhere it counts them.
+///
 /// # Errors
-/// A malformed ledger, which stops the checkpoint.
-fn timeline(run: &Run) -> Result<Update, String> {
+/// A malformed ledger, or a table that can't be read, which stops the
+/// checkpoint.
+async fn timeline(forge: &dyn RunForge, run: &Run) -> Result<Update, String> {
     let tables = skill_steps(run)?;
-    let logs = read_logs(run);
+    let mut logs = read_logs(run);
     if let Some(fault) = logs.fault {
         return Ok(Err(fault));
     }
-    let mut text = logs.text;
+    let table = run.table()?;
+    let mut asked = BTreeMap::new();
+    for (label, log) in &mut logs.parts {
+        if !names_paths(forge, run, table.get(label), log, &mut asked).await {
+            *log = withheld_paths::withheld(log);
+        }
+    }
+    let mut text = logs.text();
     if !tables.is_empty() {
         text.push_str(&tables.render());
     }
     Ok(Ok(
         (logs.any || !text.is_empty()).then(|| in_run(&run.dir, &text))
     ))
+}
+
+/// Whether the published `log` of `step` may name file paths: each project it
+/// or the step names is the epic's own, whose files its readers see, or one
+/// whose files anyone can read. One that the forge doesn't call so, or a log
+/// with paths of no known project, may not. `asked` keeps the forge's answers.
+async fn names_paths(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: Option<&Step>,
+    log: &str,
+    asked: &mut BTreeMap<String, bool>,
+) -> bool {
+    let Some(mut projects) = withheld_paths::projects(log) else {
+        return true;
+    };
+    let named = step
+        .into_iter()
+        .flat_map(|step| step.mr.iter().chain(&step.issue));
+    projects.extend(
+        named
+            .filter_map(|named| project_of(named))
+            .map(str::to_owned),
+    );
+    let epic = run.epic();
+    let home = project_of(&epic);
+    for project in &projects {
+        if home.is_some_and(|home| home.eq_ignore_ascii_case(project)) {
+            continue;
+        }
+        let public = if let Some(public) = asked.get(project) {
+            *public
+        } else {
+            let settings = forge.settings(project).await;
+            let public = settings.is_ok_and(|settings| settings.public_files);
+            asked.insert(project.clone(), public);
+            public
+        };
+        if !public {
+            return false;
+        }
+    }
+    !projects.is_empty()
 }
 
 /// `text` with each path of the run directory `dir` relative to it, `dir`
@@ -981,8 +1035,8 @@ fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
 /// The run's log and each step's.
 #[derive(Default)]
 struct Logs {
-    /// The logs with text, each under its heading.
-    text: String,
+    /// Each log with text, after its label.
+    parts: Vec<(String, String)>,
     /// Whether any log was read, a blank one too.
     any: bool,
     /// The first log, or the steps directory, that is there but can't be read.
@@ -1007,11 +1061,18 @@ impl Logs {
         };
         self.any = true;
         if !log.trim().is_empty() {
-            let _ = write!(self.text, "### {label}\n{log}");
-            if !log.ends_with('\n') {
-                self.text.push('\n');
-            }
+            self.parts.push((label.to_owned(), log));
         }
+    }
+
+    /// The logs, each under its heading.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for (label, log) in &self.parts {
+            let end = if log.ends_with('\n') { "" } else { "\n" };
+            let _ = write!(text, "### {label}\n{log}{end}");
+        }
+        text
     }
 }
 
@@ -1032,7 +1093,7 @@ fn read_logs(run: &Run) -> Logs {
 
 /// The text of the logs that can be read.
 pub(super) fn step_logs(run: &Run) -> String {
-    read_logs(run).text
+    read_logs(run).text()
 }
 
 /// What the costs comment's text gives: the text (`None` when the session
@@ -1614,7 +1675,7 @@ pub async fn checkpoint_with(
     let (costs_text, price_lines, mut exit, loop_row) =
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
-    let timeline_text = timeline(run)?;
+    let timeline_text = timeline(forge, run).await?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
     let owed = super::landed::record_owed(forge, run).await?;

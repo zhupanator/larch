@@ -2020,6 +2020,13 @@ fn public_comment(body: &str) -> Result<String, Failure> {
         .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))
 }
 
+/// Whether GitLab says that anyone can read the project's files: a public
+/// project can keep them to its members.
+fn public_files(project: &larch_core::gitlab::GitLabProject) -> bool {
+    project.visibility.as_deref() == Some("public")
+        && project.repository_access_level.as_deref() == Some("enabled")
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -3121,6 +3128,7 @@ impl GitLabRunForge<'_> {
             merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
             clone_url: format!("{}/{project_path}.git", self.origin()),
             squash: squash_policy(settings.squash_option.as_ref()),
+            public_files: public_files(&settings),
         })
     }
 

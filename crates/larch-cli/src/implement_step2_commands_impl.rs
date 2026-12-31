@@ -311,9 +311,9 @@ fn publish_bgjob_envelope(tmpdir: &Path, path: &Path, text: &str) -> bool {
 }
 
 /// Clear the ship-seed keys that name an external dispatch's committed result.
-fn clear_external_dispatch_seed(tmpdir: &Path) {
+fn clear_external_dispatch_seed(tmpdir: &Path) -> Result<(), String> {
     let path = tmpdir.join("ship-seed-input.env");
-    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let existing = read_optional_text(&path)?.unwrap_or_default();
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     for key in ["MANIFEST_PATH", "DISPATCHER_COMMITTED"] {
         let prefix = format!("{key}=");
@@ -326,7 +326,7 @@ fn clear_external_dispatch_seed(tmpdir: &Path) {
     if !text.is_empty() {
         text.push('\n');
     }
-    let _written = write_atomic(&path, &text);
+    write_atomic(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn discover_repo_root() -> Option<PathBuf> {
@@ -1746,15 +1746,35 @@ mod impl_tests {
             &dir.path().join("ship-seed-input.env"),
             "RUN_FLAG=keep\nMANIFEST_PATH=/old.json\nDISPATCHER_COMMITTED=true\n",
         );
-        clear_external_dispatch_seed(dir.path());
+        clear_external_dispatch_seed(dir.path()).expect("cleared");
         let text = fs::read_to_string(dir.path().join("ship-seed-input.env")).expect("seed");
         assert_eq!(text, "RUN_FLAG=keep\nMANIFEST_PATH=\nDISPATCHER_COMMITTED=\n");
     }
 
     #[test]
+    fn a_failed_read_leaves_the_seed_and_the_log_of_step_2() {
+        let dir = tempfile::tempdir().expect("dir");
+        let seed = dir.path().join("ship-seed-input.env");
+        test_write_fixture(&seed, "RUN_FLAG=keep\nMANIFEST_PATH=/old.json\n");
+        let refused = crate::launcher_support::unreadable_stays(&seed, || {
+            clear_external_dispatch_seed(dir.path())
+        });
+        assert!(refused.expect_err("refused").contains("ship-seed-input.env"));
+        let odd = b"RUN_FLAG=\xff\nMANIFEST_PATH=/old.json\n";
+        fs::write(&seed, odd).expect("seed");
+        clear_external_dispatch_seed(dir.path()).expect_err("no text");
+        assert_eq!(fs::read(&seed).expect("seed"), odd);
+
+        let log = dir.path().join("materialize-manifest-oos.log");
+        fs::write(&log, b"first \xff\n").expect("log");
+        append_log(&log, "second\n");
+        assert_eq!(fs::read(&log).expect("log"), b"first \xff\nsecond\n");
+    }
+
+    #[test]
     fn clear_external_dispatch_seed_creates_absent_keys() {
         let dir = tempfile::tempdir().expect("dir");
-        clear_external_dispatch_seed(dir.path());
+        clear_external_dispatch_seed(dir.path()).expect("cleared");
         let text = fs::read_to_string(dir.path().join("ship-seed-input.env")).expect("seed");
         assert!(text.contains("MANIFEST_PATH=\n"));
         assert!(text.contains("DISPATCHER_COMMITTED=\n"));

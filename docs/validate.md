@@ -15,8 +15,10 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. `UNKNOWN`: the queue, which keeps the last 20 results, has none for this clone any more, and its commit has no receipt of its own. Ask again. `make` ends with 2 then as after `FAIL`, so read the word. |
 
-Run `make validate` before a branch's first push and after each later change to
-its code. The checkout must be clean when you ask, since the receipt is for a commit. After
+Nobody has to run any of these before a push. `AGENTS.md` says what to run then, and GitHub's
+CI judges the rest before the merge. Use them while the Mac is idle. If it isn't, push.
+
+For `make validate` the checkout must be clean when you ask, since the receipt is for a commit. After
 that you can go on in it at once, edit, commit and switch: the validation runs in a
 folder of its own. `make validate-wait` answers for the commit that was asked. When the
 clone is at another one by then, it says so and never `PASS`.
@@ -63,11 +65,10 @@ mistake in `deny.toml` are failures of the code.
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
 | `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
-## Why a quick run is not enough before a push
+## What a quick run leaves out
 
 - It has no policy scan, no shell harnesses and no check of the dependencies.
-  CI would find most of these faults only after the push.
-- It scans for no secrets. `make validate` does so before the commits are public.
+- It scans for no secrets.
 
 A review need not wait for the validation. Start both on the same commit, where the reviewers
 can read it in a local clone. The review holds for the pushed head only if that is the same
@@ -216,17 +217,30 @@ tests of that package, and one in `test_data/git-answers/` those of
 ## What covers macOS
 
 Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
-Linux. So `make validate` on a Mac before the merge is what tests larch there. It
-leaves out the tests that the list gives to GitHub. No workflow uses a Mac: the operator removed the
+Linux. So whoever changes code that behaves differently on macOS runs its tests by name on
+a Mac before the merge. To run fewer, put the name of a test or a smaller module in the
+place of the names after `--`:
+
+| Change | Tests |
+|---|---|
+| Starting, listing and stopping processes, pipes, open files | `cargo test -p larch-adapters --lib -- process`, `cargo test -p larch-adapters --test integration -- process_identity`, `cargo test -p larch-core --lib -- process_identity` |
+| Background jobs and their end | `cargo test -p larch-cli --test integration -- bgjob`, `cargo test -p larch-cli --test integration -- implement_epic_stop_jobs`, `cargo test -p larch-cli --lib -- caffeinate_wrap` |
+| Locks of Git and of the launcher | `cargo test -p larch-cli --test integration -- a_stale_index_lock_is_removed_without_lsof a_second_launch_waits_for_the_lock` |
+| Certificates | `cargo test -p larch-adapters --lib -- certificates` |
+| Reading files again, exclusive rename | `cargo test -p larch-core --lib -- reread publish`, `cargo test -p larch-cli --lib -- a_lock_taken_forgets` |
+| Installation, `scripts/larch.sh`, Bash 3.2 | `cargo test -p larch-cli --test integration -- clean_install patch_launcher session_setup` |
+| Hooks and other shell scripts | the `make test-<name>` of the script, if it has one, else its tests in `crates/larch-cli/tests/clean_install.rs` |
+| Anything else under `cfg(target_os = "macos")` | the tests beside it |
+
+`make validate` on a Mac runs all of these but the tests that the list gives to GitHub. No workflow uses a Mac: the operator removed the
 one that tested each merge on GitHub's Macs, since GitHub often had none for it
 (#10215).
 
 No Mac tests:
 
+- What nobody ran there. Nothing enforces it: CI's checks are enough to merge.
 - What only a test left to GitHub shows, unless somebody runs `TESTS=all`.
-- A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
-  enough to merge until the switch of #10070.
-- The merged state, when the validated branch lacked the tip of `main`. To test it,
+- The merged state, when the tested branch lacked the tip of `main`. To test it,
   run `make validate` on `main` afterwards.
 - Another Mac than the developer's: an older macOS, a system without the
   developer's programs and settings, or one with System Integrity Protection off.

@@ -386,6 +386,8 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `REVIEWERS` | unset (the shipped file) | protocol 2 alone: a pins file read in place of `skills/implement-epic/reviewers.tsv`; a file that doesn't exist is refused |
 | `PROBE_SECONDS` | 30 | each reviewer probe command's limit, in seconds; a fraction such as `0.5` is allowed |
 | `CLI_SECONDS` | 900 | each reviewer call's limit, in seconds; a fraction such as `0.5` is allowed |
+| `CODEX_PLACES` | 10 | protocol 3, inactive: how many Codex calls may run at once over the whole run; a whole number above 0 |
+| `CLAUDE_PLACES` | 10 | protocol 3, inactive: the same for the reviewers that run on Claude Code |
 | `GRACE_SECONDS` | 2 | seconds between a timed-out probe's or reviewer call's TERM and its KILL; a fraction is allowed |
 | `APPROVALS_STATE` | `${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals` | protocol 2: where lifts keep the approvals lock and each PR's lift count; an absolute path. It is outside every run directory and `TMPDIR`, so it outlives a run and a reboot |
 | `APPROVALS_LIFTS` | 3 | protocol 2: lifts allowed per PR, counted across runs; a whole number above 0 |
@@ -2069,6 +2071,17 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2's rows and tables stay 
 - **Over sessions.** A session's costs hold the launches that it made. A later session that goes on with the conversation doesn't charge them again.
 - **What is limited.** A child's review counts toward its step. A review of the whole epic, `@cycle-<n>` or another name with `@`, is an item of its own. It is limited like a step and can trip the tripwire alone, and the cost table gives it a row of kind `review`. The sort, its retry and a substitute judge are launches like any other, also when none gave a usable answer.
 - **By reviewer.** Below the cost table stands a second one with a row for each reviewer and duty: what the reviewer looks for, its launches, the retries among them, those whose usage isn't all known, and its tokens and dollars. What a subscription pays has its own columns.
+
+### The places of protocol 3's reviewer calls
+
+Inactive: protocol 3 can't be chosen yet, and protocol 2's calls take no place (#9552). The rules are in `crates/larch-core/src/implement_epic/reviewer_admission.rs`.
+
+- **A place for each call.** Codex has 10 places and Claude Code 10, over the whole run on a machine. `CODEX_PLACES` and `CLAUDE_PLACES` change that. Every process that calls a reviewer takes part, through one file for each CLI in `${XDG_STATE_HOME:-$HOME/.local/state}/larch/implement-epic/places/`, which is changed under a lock. A file that can't be read stops the call and is named.
+- **Waiting costs nothing.** A call waits before its clone is made and before anything of it is on record. The wait has no time limit and uses up no attempt.
+- **Who is next.** The children are served in rotation: the child that had a place longest ago, and of its calls the oldest. A child that waits doesn't hold up another.
+- **Places for positions, checks and judges.** Two of a CLI's places serve these first, of fewer than three places one less than there are. A search may have such a place while none of them waits. When all places are taken, the next one that is given back goes to the call that waits for a kept one.
+- **Giving back.** A place is free once the call has returned and no process of its CLI is left. When the command that made a call is killed, the place stays taken while the CLI or one of its children runs. larch looks at them about every second and keeps each process it finds, also when that one goes to another process group later. A process that has lost its parent and left the call's groups before any look saw it can't be found again and keeps no place. That is told by the time the kernel says the process was started, so a process that has the same number later doesn't count as the call. When larch can't tell, the place stays taken.
+- **An uncertain start.** A command that was killed just as it started a CLI leaves no word on whether that runs. Its place stays taken until the call's owner counts the launch as lost.
 
 ### Protocol 3's reviewers
 

@@ -263,7 +263,7 @@ mod review_engine_repair_check_tests {
                     ledger: ledger(),
                     lost,
                 },
-                &mut |launch, stage| {
+                &mut |_, launch, stage| {
                     self.launches.borrow_mut().push(launch.clone());
                     reply(launch, stage)
                 },

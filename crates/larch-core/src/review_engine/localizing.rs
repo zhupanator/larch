@@ -21,28 +21,54 @@ use crate::implement_epic::{
     brief::section,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
 };
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{collections::BTreeSet, fmt::Write as _, sync::LazyLock};
 
 const DRIVER: &str =
     include_str!("../../../../skills/implement-epic/references/v3/grand-driver.md");
 
+/// A slash before a digit or a `+`.
+static MARKED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/([0-9+])").expect("a static expression"));
+
+/// The name of a frozen tree up to its `@`, wherever a text has it.
+static TREE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"((?:[A-Za-z0-9._-]|~\+?)+)@").expect("a static expression"));
+
+/// `path`, of a project or a branch, as one name of a file or folder.
+///
+/// Each slash becomes `~`, which neither a project nor a branch can hold. Claude
+/// Code refuses to read a path with a digit after a `~`, so a `+` comes between
+/// them: `acme/3d` is `acme~+3d`. A part that begins with a `+` gets one more, and
+/// no two paths have the same name.
+#[must_use]
+pub fn as_name(path: &str) -> String {
+    let marked = MARKED.replace_all(path, |found: &Captures<'_>| format!("~+{}", &found[1]));
+    marked.replace('/', "~")
+}
+
+/// The project that [`as_name`] made `name` of.
+fn project_of_name(name: &str) -> String {
+    name.replace("~+", "/").replace('~', "/")
+}
+
 /// The project of a frozen tree or of a path in one: `acme~app@main/src/a.rs`
-/// is of `acme/app`. Neither a project nor a branch can hold a `~`.
+/// is of `acme/app`.
 #[must_use]
 pub fn project_in(tree: &str) -> Option<String> {
     let (project, _) = tree.split_once('@')?;
     let named = project.contains('~') && !project.contains(['/', ' ']);
-    named.then(|| project.replace('~', "/"))
+    named.then(|| project_of_name(project))
 }
 
 /// The projects of every tree that `text` names, whatever stands around them.
 pub(crate) fn projects_in(text: &str) -> BTreeSet<String> {
-    let of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '~' | '.' | '_' | '-');
-    let before = text.match_indices('@').map(|(at, _)| &text[..at]);
-    let names = before.map(|it| &it[it.trim_end_matches(of_name).len()..]);
+    let names = TREE
+        .captures_iter(text)
+        .map(|found| found.extract::<1>().1[0]);
     let trees = names.filter(|it| it.contains('~'));
-    trees.map(|it| it.replace('~', "/")).collect()
+    trees.map(project_of_name).collect()
 }
 
 /// A settled item that is to be repaired: a defect of the epic.
@@ -205,7 +231,7 @@ fn names(text: &str, other: &str, own: &str) -> bool {
     let text = text.to_lowercase();
     let forms = |project: &str| {
         let project = project.to_lowercase();
-        [project.replace('/', "~"), project]
+        [as_name(&project), project]
     };
     (forms(other).iter().zip(&forms(own))).any(|(other, own)| {
         text.match_indices(other.as_str()).any(|(at, _)| {
@@ -373,4 +399,62 @@ pub fn take(
     let locals = public(&locals)?;
     locals.fit(settlement, projects).map_err(Fault::new)?;
     Ok(locals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{as_name, names, project_in, projects_in};
+    use std::collections::BTreeSet;
+
+    /// Projects of both forges and branches, those that could be taken for another
+    /// included.
+    const PATHS: [&str; 12] = [
+        "acme/app",
+        "acme/3d-viewer",
+        "acme/-3d-viewer",
+        "acme/_3d-viewer",
+        "acme/.3d-viewer",
+        "3m/7/9lives",
+        "3m/79lives",
+        "release/3.x",
+        "release/+3.x",
+        "release/++3.x",
+        "release/+x",
+        "release/x",
+    ];
+
+    /// #10638: Claude Code refuses to read a path with a digit after a `~`.
+    #[test]
+    fn no_name_has_a_digit_after_a_tilde_and_no_two_are_alike() {
+        let made = PATHS.map(as_name);
+        for name in &made {
+            let refused = |part: &str| part.starts_with(|c: char| c.is_ascii_digit());
+            assert!(!name.split('~').skip(1).any(refused), "{name}");
+            assert!(!name.contains('/'), "{name}");
+        }
+        assert_eq!(made.iter().collect::<BTreeSet<_>>().len(), PATHS.len());
+        assert_eq!(made[0], "acme~app");
+        assert_eq!(made[1], "acme~+3d-viewer");
+    }
+
+    #[test]
+    fn a_name_tells_its_project() {
+        for project in &PATHS[..7] {
+            let at = format!("{}@release~+3.x/src/a.rs:3", as_name(project));
+            assert_eq!(project_in(&at).as_deref(), Some(*project));
+            let text = format!("`{at}`, beside x+{at}");
+            let own = BTreeSet::from([(*project).to_owned()]);
+            assert_eq!(projects_in(&text), own, "{text}");
+        }
+        let two = projects_in("a~+3d@main/a.rs:3→a~lib@main/b.rs:7, me@example.com");
+        assert_eq!(two, BTreeSet::from(["a/3d".to_owned(), "a/lib".to_owned()]));
+    }
+
+    #[test]
+    fn a_text_that_names_another_projects_tree_is_seen() {
+        let text = "acme~+3d-viewer@main/a.rs loses it";
+        assert!(names(text, "acme/3d-viewer", "acme/app"));
+        assert!(!names(text, "acme/3d", "acme/3d-viewer"));
+        assert!(!names(text, "acme/app", "acme/3d-viewer"));
+    }
 }

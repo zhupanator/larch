@@ -61,6 +61,7 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
+        localizing::as_name,
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
         subject::{Digest, Party, Place, Revision, Unit},
@@ -1394,7 +1395,7 @@ impl Job<'_> {
                 gone.key().0
             ));
         }
-        let name = format!("left-x{}-{}.md", one.number, project.replace('/', "~"));
+        let name = format!("left-x{}-{}.md", one.number, as_name(project));
         let text = one.private_file(series, &self.epic, project);
         let path = folder(self.run).join(&name);
         if read_optional_text(&path)?.as_ref() != Some(&text) {
@@ -1421,7 +1422,7 @@ impl Job<'_> {
         if let Some(there) = marked_issue(forge, &open, &marker).await? {
             return Ok(Ok(there));
         }
-        let name = format!("pending-x{}-{}", one.number, project.replace('/', "~"));
+        let name = format!("pending-x{}-{}", one.number, as_name(project));
         let pending = folder(self.run).join(name);
         if pending.exists() && still_late(&pending)?.is_some() {
             return Ok(Err(UNCERTAIN.to_owned()));

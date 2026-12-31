@@ -27,6 +27,7 @@ use crate::{
     review_engine::{
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
+        localizing::as_name,
         record::Record,
         subject::{
             Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
@@ -46,11 +47,10 @@ use std::{
 
 /// The folder name of the frozen tree of `branch` of `project`.
 ///
-/// A slash becomes `~`, which neither a project nor a branch can hold, so no
-/// two trees share a name.
+/// It is made by [`as_name`], so no two trees share a name.
 #[must_use]
 pub fn tree_name(project: &str, branch: &str) -> String {
-    format!("{project}@{branch}").replace('/', "~")
+    as_name(&format!("{project}@{branch}"))
 }
 
 /// A path in a frozen tree: `<tree>/<path>`, as it lies beneath the folder of
@@ -164,6 +164,12 @@ pub struct Source {
 }
 
 impl Source {
+    /// The name of the file with its text.
+    #[must_use]
+    pub fn file(&self) -> String {
+        format!("{}.md", file_name(&self.reference))
+    }
+
     #[must_use]
     pub fn new(role: Role, reference: &str, url: &str, title: &str, body: String) -> Self {
         Self {
@@ -593,9 +599,8 @@ pub struct Change {
 }
 
 /// A reference as the name of a file.
-#[must_use]
-pub fn file_name(reference: &str) -> String {
-    reference.replace('/', "~").replace(['#', '!', '&'], "-")
+fn file_name(reference: &str) -> String {
+    as_name(reference).replace(['#', '!', '&'], "-")
 }
 
 impl Change {

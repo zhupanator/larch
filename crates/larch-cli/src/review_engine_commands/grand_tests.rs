@@ -946,6 +946,14 @@ pub mod review_engine_grand_tests {
         let files = material(&snapshot, &map).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
+        // #10638: Claude Code can read the texts by these names.
+        let epic = files
+            .iter()
+            .find(|(_, text)| text.starts_with("# a/app#1: "));
+        assert_eq!(
+            epic.map(|(name, _)| &**name),
+            Some("epic/sources/a~app-1.md")
+        );
     }
 
     /// Nothing is launched once the caller lets nothing begin.

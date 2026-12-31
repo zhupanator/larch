@@ -132,11 +132,15 @@ impl Began {
 
 /// The name of thing `number` of a kind, for the checkers. Two projects can have
 /// one finding's defect, so that name isn't enough.
-fn cause(kind: &str, number: usize) -> Result<Cause, String> {
+pub(super) fn cause(kind: &str, number: usize) -> Result<Cause, String> {
     ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
 }
 
-fn told<'a>(verdicts: &'a [Verdict], kind: &str, number: usize) -> Result<&'a Verdict, String> {
+pub(super) fn told<'a>(
+    verdicts: &'a [Verdict],
+    kind: &str,
+    number: usize,
+) -> Result<&'a Verdict, String> {
     let cause = cause(kind, number)?;
     let own = verdicts.iter().find(|it| it.cause == cause);
     own.ok_or_else(|| format!("nobody judged {cause}"))

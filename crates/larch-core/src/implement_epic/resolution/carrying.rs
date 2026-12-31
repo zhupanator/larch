@@ -5,7 +5,7 @@
 use super::{Event, Held, Operation, State};
 use crate::{
     implement_epic::{
-        epic_check::{Confirmed, landed_as},
+        epic_check::{Confirmed, cause, landed_as, told},
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
         sorting::record::is_private,
@@ -302,20 +302,17 @@ impl Record for Owing {
     }
 
     fn check(&self) -> Result<(), String> {
-        let ours = matches!(self.place.unit, Unit::Resolution { .. });
-        if !ours || self.prs.is_empty() || self.targets.is_empty() || self.revisions.is_empty() {
-            return Err(format!("{} has nothing of its own to check", self.place));
+        self.place.check()?;
+        let is_empty = self.prs.is_empty() || self.targets.is_empty() || self.revisions.is_empty();
+        match self.place.unit {
+            Unit::Resolution { .. } if !is_empty => Ok(()),
+            _ => Err(format!("{} has nothing of its own to check", self.place)),
         }
-        self.place.check()
     }
 }
 
 const TARGET: &str = "target";
 const EXIT: &str = "exit";
-
-fn cause(kind: &str, number: usize) -> Result<Cause, String> {
-    ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
-}
 
 impl Owing {
     /// The conditions as the checkers get them.
@@ -387,14 +384,9 @@ impl Owing {
         (verdicts, confirmed, findings): (&[Verdict], &[Confirmed], &[Findings]),
         state: &State,
     ) -> Result<(Event, Vec<Vec<Open>>), String> {
-        let judged = |kind: &str, number: usize| {
-            let cause = cause(kind, number)?;
-            let own = verdicts.iter().find(|it| it.cause == cause);
-            own.ok_or_else(|| format!("nobody judged {cause}"))
-        };
         let mut conditions = Vec::new();
         for (at, one) in (1..).zip(&self.targets) {
-            let told = judged(TARGET, at)?;
+            let told = told(verdicts, TARGET, at)?;
             conditions.push(Held {
                 defect: one.key().0.clone(),
                 project: one.project.clone(),
@@ -404,7 +396,7 @@ impl Owing {
         }
         let mut unmet = Vec::new();
         for (at, (id, _)) in (1..).zip(&self.criteria) {
-            if !judged(EXIT, at)?.done {
+            if !told(verdicts, EXIT, at)?.done {
                 unmet.push(id.clone());
             }
         }

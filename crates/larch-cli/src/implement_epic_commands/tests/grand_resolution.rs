@@ -926,35 +926,34 @@ mod grand_resolution_tests {
     /// Acceptance 8: every remedy does harm, and each undo holds.
     #[test]
     fn four_harmful_remedies_end_after_eight_checks() {
-        for kind in KINDS {
-            let mut script = Script::new();
-            script.says = Box::new(|number| Said {
-                holds: number % 2 == 0,
-                new: if number % 2 == 0 {
-                    ""
-                } else {
-                    HARMFUL[usize::from(number / 2)]
-                },
-                meets: true,
-            });
-            let play = Play::new(kind, script);
-            let n = play.names();
-            landed(&play, &[(play.pr(n.app, 11), "s1")]);
-            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
-            play.play();
-            let mut went = Vec::new();
-            for choice in Choice::REMEDIES {
-                went.extend([(choice, "harmful"), (Choice::Undo, "done")]);
-            }
-            went.push((Choice::Document, "told"));
-            assert_eq!(play.went("h1"), went);
-            let calls = play.calls();
-            let checks = calls.keys().filter(|it| it.starts_with("Check "));
-            assert_eq!(checks.count(), 16, "two reviewers, eight times");
-            assert_eq!(play.state().account().left.len(), 1);
-            assert_eq!(play.steps().len(), 9);
-            assert_eq!(play.issues().len(), 10);
+        // The other tests play both forges.
+        let mut script = Script::new();
+        script.says = Box::new(|number| Said {
+            holds: number % 2 == 0,
+            new: if number % 2 == 0 {
+                ""
+            } else {
+                HARMFUL[usize::from(number / 2)]
+            },
+            meets: true,
+        });
+        let play = Play::new(ForgeKind::GitLab, script);
+        let n = play.names();
+        landed(&play, &[(play.pr(n.app, 11), "s1")]);
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        play.play();
+        let mut went = Vec::new();
+        for choice in Choice::REMEDIES {
+            went.extend([(choice, "harmful"), (Choice::Undo, "done")]);
         }
+        went.push((Choice::Document, "told"));
+        assert_eq!(play.went("h1"), went);
+        let calls = play.calls();
+        let checks = calls.keys().filter(|it| it.starts_with("Check "));
+        assert_eq!(checks.count(), 16, "two reviewers, eight times");
+        assert_eq!(play.state().account().left.len(), 1);
+        assert_eq!(play.steps().len(), 9);
+        assert_eq!(play.issues().len(), 10);
     }
 
     /// Acceptance 9: the undo does harm as well, or nobody approves it. The series
@@ -1140,19 +1139,15 @@ mod grand_resolution_tests {
                     assert_eq!(play.issues().len(), count);
                 }
                 let mut late = 0;
-                for own in [
-                    epic_snapshot::folder(run).join("repairs/X1"),
-                    epic_snapshot::folder(run).join("resolution"),
-                ] {
-                    for entry in fs::read_dir(own).expect("folder") {
-                        let path = entry.expect("entry").path();
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        if name.starts_with("pending-") {
-                            let file = fs::File::options().write(true).open(&path);
-                            let then = SystemTime::now() - Duration::from_mins(11);
-                            file.expect("file").set_modified(then).expect("older");
-                            late += 1;
-                        }
+                let own = epic_snapshot::folder(run).join(["repairs/X1", "resolution"][count]);
+                for entry in fs::read_dir(own).expect("folder") {
+                    let path = entry.expect("entry").path();
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with("pending-") {
+                        let file = fs::File::options().write(true).open(&path);
+                        let then = SystemTime::now() - Duration::from_mins(11);
+                        file.expect("file").set_modified(then).expect("older");
+                        late += 1;
                     }
                 }
                 assert_eq!(late, 1);

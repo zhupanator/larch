@@ -14,6 +14,7 @@ use super::{
     lifting::loop_dir,
     programs::programs,
     recording::{RecordLock, StateLock},
+    remainders,
     review_cli::ReviewClone,
     write_atomic,
 };
@@ -26,12 +27,12 @@ use larch_core::{
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
             is_group_epic, later_edits,
             map::{Interface, Judged, Map},
-            named_in, place,
+            named_in, place, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
-        table::{StateTable, StepState, project_of},
+        table::{StateTable, StepKind, StepState, project_of},
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
@@ -56,9 +57,9 @@ pub struct EpicSnapshotArgs {
     /// Which review of the epic it is for, from 1.
     #[arg(long)]
     cycle: u8,
-    /// The record of what a child's review, or the last cycle's, left open.
+    /// The `review-left` record of the last cycle, which a later one has to have.
     #[arg(long)]
-    left: Vec<PathBuf>,
+    left: Option<PathBuf>,
     /// An issue that the epic or a child names and that is no source of its
     /// requirements, and why.
     #[arg(long, num_args = 2, value_names = ["ISSUE", "WHY"])]
@@ -262,7 +263,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     if let Some((snapshot, id)) = &known
         && snapshot.is_complete()
     {
-        if !(args.left.is_empty() && args.without.is_empty()) {
+        if !(args.left.is_none() && args.without.is_empty()) {
             return Err(format!(
                 "the snapshot {id} is complete, and is not made again from other files"
             ));
@@ -277,7 +278,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let missing = landed::in_git(|| again(&dir, snapshot, &clones))?;
         return Ok(Outcome::ok(answer(&dir, Vec::new(), &missing, id)));
     }
-    let left = lefts(&run, args)?;
+    let left = last_left(&epic, args)?;
     let freeze = Freeze {
         run: &run,
         table: run.table()?,
@@ -331,26 +332,27 @@ fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
     args.without.chunks(2).map(one).collect()
 }
 
-/// What the reviews in the `--left` files hand on.
-fn lefts(run: &Run, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String> {
-    let table = run.table()?;
-    let mut all = Vec::new();
-    for path in &args.left {
-        let name = path.display().to_string();
-        let text = read_optional_text(path)?.ok_or_else(|| format!("{name} is not there"))?;
-        let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
-        let of_epic = match &left.place.unit {
-            Unit::Child { step } => table.get(step).is_some(),
-            Unit::Epic { cycle } => left.place.subject == run.epic() && *cycle + 1 == args.cycle,
-            _ => false,
-        };
-        if !of_epic {
-            let place = &left.place;
-            return Err(format!("{name}: {place} hands nothing on to this cycle"));
+/// What the cycle before hands on, from its record.
+///
+/// # Errors
+/// A later cycle without one, and a record that is damaged or another's.
+fn last_left(epic: &str, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String> {
+    let Some(path) = &args.left else {
+        if args.cycle == 1 {
+            return Ok(Vec::new());
         }
-        all.extend(carried_from(&left)?);
+        let last = args.cycle - 1;
+        return Err(format!("give what cycle {last} left as --left"));
+    };
+    let name = path.display().to_string();
+    let text = read_optional_text(path)?.ok_or_else(|| format!("{name} is not there"))?;
+    let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
+    let last = matches!(left.place.unit, Unit::Epic { cycle } if cycle + 1 == args.cycle);
+    if !last || left.place.subject != epic {
+        let place = &left.place;
+        return Err(format!("{name}: {place} hands nothing on to this cycle"));
     }
-    Ok(all)
+    carried_from(&left)
 }
 
 /// Where to clone each project from, or why nobody knows.
@@ -502,6 +504,7 @@ struct Freeze<'a> {
     interfaces: BTreeMap<String, Interface>,
     /// The commits of an incomplete snapshot of the cycle.
     pinned: Option<Vec<Pinned>>,
+    /// What the last cycle hands on.
     left: Vec<Carried>,
     without: Vec<LeftOut>,
 }
@@ -518,6 +521,8 @@ struct Read {
     named: usize,
     left_out: Vec<LeftOut>,
     missing: Vec<Missing>,
+    /// What the reviews of the children hand on.
+    carried: Vec<Carried>,
     /// `github` or `gitlab`.
     forge: &'static str,
     host: String,
@@ -556,12 +561,14 @@ impl Freeze<'_> {
             listed: 0,
             named: 0,
             left_out: Vec::new(),
+            carried: Vec::new(),
             forge: forge.kind().as_str(),
             host: epic_host(&self.at.subject)?,
         };
         self.requirements(forge, &mut read).await;
         self.references(forge, &mut read).await;
         self.targets(forge, &mut read).await?;
+        self.remainders(forge, &mut read).await?;
         let projects = read.revisions.iter().map(|it| it.project.as_str());
         read.clones = clones(forge, projects).await;
         Ok(read)
@@ -690,6 +697,32 @@ impl Freeze<'_> {
         }
     }
 
+    /// What the review of each step that landed since left, from the file that its
+    /// row names.
+    async fn remainders(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
+        let new = read.look.landed.landings.iter();
+        let new: BTreeSet<&str> = new
+            .filter(|it| self.is_new(it))
+            .map(|it| it.step.as_str())
+            .collect();
+        for step in new {
+            // Nobody reviews the others in rounds.
+            let reviewed = self.table.get(step);
+            if reviewed.is_none_or(|it| it.kind != StepKind::Issue) {
+                continue;
+            }
+            match remainders::read(forge, self.run, step).await {
+                Ok(Some(left)) => read.carried.extend(carried_from(&left)?),
+                Ok(None) => read.carried.push(unknown_rest(step)?),
+                Err(why) => {
+                    let what = format!("what the review of {step} left");
+                    read.missing.push(missing(what, why));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The commit of each target branch: the one the cycle has already, else
     /// the one its landings were just read at, else where the forge shows it.
     async fn targets(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
@@ -763,6 +796,13 @@ impl Freeze<'_> {
             ..Gathered::default()
         };
         self.changes(&mut read, &trees, &mut all)?;
+        let landed = |step: &Option<String>| {
+            let mut changes = all.changes.iter();
+            changes.any(|it| Some(&it.step) == step.as_ref())
+        };
+        let rest = std::mem::take(&mut read.carried).into_iter();
+        let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
+        all.carried.extend(rest);
         all.carried.extend(self.left.iter().cloned());
         self.children(&mut all);
         let later = self.later(&mut read, &trees, &mut all)?;

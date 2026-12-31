@@ -641,7 +641,8 @@ fn item_id(parts: &[&str]) -> Result<ItemId, String> {
     ItemId::new(&text.replace(|c| !kept(c), "-"))
 }
 
-/// The items that the landing record names of `landing`'s step.
+/// What the landing record names of `landing`'s step, but for the file of what its
+/// review left: [`carried_from`] has the items of that one.
 ///
 /// # Errors
 /// A step without a name.
@@ -653,7 +654,25 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             what: Handed::Named(name.clone()),
         })
     };
-    landing.left.iter().map(one).collect()
+    let names = landing.left.iter();
+    names
+        .filter(|name| !name.starts_with("remainder:"))
+        .map(one)
+        .collect()
+}
+
+/// The item of a `step` whose record names no file of what its review left: nobody
+/// knows then what that is.
+///
+/// # Errors
+/// A step without a name.
+pub fn unknown_rest(step: &str) -> Result<Carried, String> {
+    const NAME: &str = "no-remainder";
+    Ok(Carried {
+        id: item_id(&[step, NAME])?,
+        step: Some(step.to_owned()),
+        what: Handed::Named(NAME.to_owned()),
+    })
 }
 
 /// The items that a review's last round left.
@@ -685,7 +704,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         Ok::<_, String>(())
     };
     for repair in &left.repairs {
-        let name = match &repair.cause {
+        let name = match &repair.due.cause {
             Cause::Item(item) => item.to_string(),
             cause => cause.to_string(),
         };

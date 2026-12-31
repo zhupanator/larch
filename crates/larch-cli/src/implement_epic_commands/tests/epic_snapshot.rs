@@ -14,7 +14,11 @@ mod epic_snapshot_tests {
             forge::{Branch, ForgeKind},
             table::{Step, StepKind},
         },
-        review_engine::record,
+        review_engine::{
+            left::{Left, Open},
+            record,
+            subject::{ItemId, Severity},
+        },
     };
     use larch_test_support::{RecordedGit, git};
     use std::{fs, path::PathBuf, sync::Arc};
@@ -398,7 +402,31 @@ mod epic_snapshot_tests {
         review.judge(1, Answer::Found(both));
 
         review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("no rest");
+        assert!(why.contains("give what cycle 1 left"), "{why}");
+        let main = first.revision(app, "main").expect("main").revision();
+        let left = Left {
+            place: place(&review.epic.run.epic(), 1),
+            revisions: vec![main],
+            repairs: Vec::new(),
+            disagreements: Vec::new(),
+            open: vec![Open {
+                item: ItemId::new("1a-1").expect("an item"),
+                severity: Severity::Blocking,
+                why: "nobody repaired it".to_owned(),
+            }],
+            gaps: Vec::new(),
+        };
+        let file = review.dir(1).join("left.json");
+        fs::write(&file, record::write(&left).expect("a record")).expect("left");
+        review.freeze(2, &format!(" --left {}", file.display()));
         let second = review.snapshot(2);
+        let carried = second.gathered.carried.iter().map(|it| it.id.to_string());
+        let carried: Vec<String> = carried.collect();
+        assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
         let changes = &second.gathered.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].pr, review.epic.pr(app, 15));

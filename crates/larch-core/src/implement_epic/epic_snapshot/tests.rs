@@ -8,8 +8,9 @@ mod epic_snapshot_tests {
         implement_epic::landed::{How, Paths},
         review_engine::{
             record,
-            settled::Disagreement,
-            subject::{Assignment, Evidence, EvidenceKind, Party},
+            repairs::{Due, Fix, Shown},
+            settled::{Disagreement, Settled},
+            subject::{Assignment, Evidence, EvidenceKind, Party, Severity},
         },
     };
 
@@ -510,14 +511,28 @@ After the list.
             shows: "it passes".to_owned(),
         }];
         let repair = |cause: Cause| LastRepair {
-            cause,
-            change: left::Change {
-                pr: "a/app#11".to_owned(),
-                from: commit(1),
-                to: commit(2),
-                digest: Digest::of("x"),
+            due: Due {
+                cause,
+                severity: Severity::Blocking,
+                failure: "it fails".to_owned(),
+                required: "it passes".to_owned(),
+                cases: Vec::new(),
+                proof: "a test".to_owned(),
+                evidence: Vec::new(),
             },
-            evidence: evidence.clone(),
+            fix: Fix {
+                commit: commit(2),
+                change: "the call".to_owned(),
+                failed: Shown::By(evidence.clone()),
+                cases: vec![evidence.clone()],
+                nearby: Shown::By(evidence.clone()),
+                recovery: Shown::By(evidence.clone()),
+                elsewhere: "nowhere".to_owned(),
+                no_test: None,
+                left: None,
+            },
+            reviewed: Vec::new(),
+            changes: Vec::new(),
         };
         let left = Left {
             place: Place {
@@ -526,12 +541,15 @@ After the list.
                 },
                 ..place(EPIC, 1)
             },
+            revisions: Vec::new(),
             repairs: vec![
                 repair(Cause::Job("CI/a b".to_owned())),
                 repair(Cause::Job("CI/a/b".to_owned())),
             ],
             disagreements: vec![left::Carried {
                 item: ItemId::new("7b-1").expect("an item"),
+                about: Vec::new(),
+                outcome: Settled::Refuted,
                 disagreement: Disagreement {
                     views: Vec::new(),
                     decided_by: "a test".to_owned(),

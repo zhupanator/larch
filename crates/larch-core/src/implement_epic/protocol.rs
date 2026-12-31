@@ -122,6 +122,13 @@ pub const fn keeps_remainders(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether a step lands by the evidence of its review alone: what a reviewer
+/// read, and why each change since may land (#9557).
+#[must_use]
+pub const fn lands_by_evidence(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether no step starts before the first checkpoint, which makes the epic
 /// itself hold its protocol.
 #[must_use]

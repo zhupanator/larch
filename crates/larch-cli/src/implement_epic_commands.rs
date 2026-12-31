@@ -24,6 +24,7 @@ pub mod clone;
 mod cost_table;
 mod debugging;
 mod deciding;
+pub mod evidence_gate;
 mod finding;
 mod fixing;
 mod gating;

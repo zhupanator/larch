@@ -162,10 +162,7 @@ mod review_engine_gate_tests {
         let mut child = settled();
         child.repaired('b', &[]);
         child.checked(true, 0);
-        child.push(
-            repairs(2, 'c', &[due(Cause::Conflict(commit('e')))]),
-            true,
-        );
+        child.push(repairs(2, 'c', &[due(Cause::Conflict(commit('e')))]), true);
         let evidence = agreed(&child).expect("agreed").landing(&[]).expect("lands");
         let since = &evidence.prs[0].since;
         assert_eq!(since[0].by, Accounted::Equivalent { onto: commit('0') });

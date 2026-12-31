@@ -88,7 +88,7 @@ pub async fn publish(
         )
         .await?;
     }
-    if on_the_pr(forge, (step, pr), &named, &left.place).await? != read_back(&texts, &named, left)?
+    if on_the_pr(forge, (step, pr), &named, &left.place).await?? != read_back(&texts, &named, left)?
     {
         return Err(format!("{pr} shows another text of what the review left").into());
     }
@@ -120,19 +120,32 @@ pub async fn read(forge: &dyn RunForge, run: &Run, step: &str) -> Result<Option<
         return Ok(None);
     };
     let pr = (row.mr.first()).ok_or_else(|| format!("step {step} has no PR on record"))?;
-    let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
-    let place = place(run, step, round);
-    let left = on_the_pr(forge, (step, pr), &named, &place).await?;
-    Ok(Some(left))
+    read_named(forge, run, (step, pr), &named).await?.map(Some)
 }
 
-/// The record on `pr`, each part of it with the digest that `named` has.
+/// What the review of `step` left, as its file `named` on `pr` has it. The inner
+/// error is a file that is missing, changed or another's.
+///
+/// # Errors
+/// A forge read that fails.
+pub(super) async fn read_named(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, pr): (&str, &str),
+    named: &Named,
+) -> Result<Result<Left, String>, String> {
+    let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
+    on_the_pr(forge, (step, pr), named, &place(run, step, round)).await
+}
+
+/// The record on `pr`, each part of it with the digest that `named` has. The
+/// inner error is one that isn't it.
 async fn on_the_pr(
     forge: &dyn RunForge,
     (step, pr): (&str, &str),
     named: &Named,
     place: &Place,
-) -> Result<Left, String> {
+) -> Result<Result<Left, String>, String> {
     let mut files = counting_files(forge, step, pr).await?;
     let mut parts = Vec::new();
     for (name, digest) in named.parts() {
@@ -140,13 +153,13 @@ async fn on_the_pr(
         if let Some(text) = &text
             && Digest::of(text).to_string() != digest
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "{name} on {pr} isn't the one that step {step} names"
-            ));
+            )));
         }
         parts.push((name, text));
     }
-    read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}"))
+    Ok(read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}")))
 }
 
 /// The place of round `round` of the review of `step`, whose subject is the epic.

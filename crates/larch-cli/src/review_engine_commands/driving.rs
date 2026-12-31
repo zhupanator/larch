@@ -438,7 +438,7 @@ pub(super) fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Opti
     read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
 }
 
-pub(super) fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {
+pub fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {
     keep(dir, name, write(record)?.as_bytes())
 }
 

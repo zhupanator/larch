@@ -1024,6 +1024,9 @@ fn merge_call_failed(failure: &Failure) -> Landing {
 
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
+/// What begins the reason of a landing that the `reviewed` gate blocked, before
+/// the head and why.
+const NO_REVIEW: &str = "no review of ";
 
 /// Whether a landing's `last` line says that a read which failed ended it,
 /// with nothing sent and no approval lifted.
@@ -1314,7 +1317,7 @@ impl Lander<'_> {
     }
 
     async fn adopt(&mut self, attempt: &mut Attempt, head: String) -> Result<Next, String> {
-        if let Some(end) = self.judge(attempt, &head).await {
+        if let Some(end) = self.judge_open(attempt, &head).await {
             return Ok(Next::Done(Some(end)));
         }
         attempt.expected = head;
@@ -1742,6 +1745,26 @@ impl Lander<'_> {
                 "{} {head}: its change can't be read: {error}",
                 attempt.pr
             ))),
+        }
+    }
+
+    /// Judge a head that an open PR moved to. Where a step lands by its review's
+    /// evidence, that decides once more: it names what nothing accounts for, and
+    /// the proof of a head that makes the same change goes on record. `Some` ends
+    /// the landing.
+    async fn judge_open(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
+        match reviewing::by_evidence(self.run, &self.step) {
+            Ok(false) => self.judge(attempt, head).await,
+            Ok(true) => {
+                let mut step = self.step.clone();
+                for (pr, at) in self.step.mr.iter().zip(&mut step.head) {
+                    if *pr == attempt.pr {
+                        head.clone_into(at);
+                    }
+                }
+                reviewed_gate(self.forge, self.run, &step).await
+            }
+            Err(why) => Some(Landing::Blocked(why)),
         }
     }
 
@@ -2316,8 +2339,13 @@ impl Lander<'_> {
     /// Adopt a head the landing didn't expect: as rule 11 judges it.
     /// `Some` ends the landing.
     async fn unexpected(&self, attempt: &mut Attempt, change: &ChangeRequest) -> Option<Landing> {
-        if let Some(end) = self.judge(attempt, &change.head).await {
-            return Some(end);
+        let end = if change.state == ChangeState::Open {
+            self.judge_open(attempt, &change.head).await
+        } else {
+            self.judge(attempt, &change.head).await
+        };
+        if end.is_some() {
+            return end;
         }
         attempt.expected.clone_from(&change.head);
         None
@@ -2638,10 +2666,10 @@ pub(super) async fn open_project(forge: &dyn RunForge, prs: &[String]) -> Result
 /// when reviewed, else the landing's `blocked` outcome. A gate that cannot
 /// read is `blocked its review unread: <why>`.
 pub(super) async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<Landing> {
-    match super::reviewing::gate(forge, run, step, &step.mr, &step.head, true).await {
+    match reviewing::gate(forge, run, step, &step.mr, &step.head, true).await {
         Ok(Verdict::Reviewed(_)) => None,
         Ok(Verdict::Blocked { head, why }) => {
-            Some(Landing::Blocked(format!("no review of {head}: {why}")))
+            Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}")))
         }
         Err(why) => Some(Landing::Blocked(format!("{REVIEW_UNREAD}{why}"))),
     }
@@ -2995,6 +3023,7 @@ fn landing_op(
     landing: &Landing,
     effects: &LandingEffects,
     unstarted: Option<&str>,
+    protocol: u8,
 ) -> Option<Op> {
     match &landing {
         Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
@@ -3008,6 +3037,13 @@ fn landing_op(
                 step.note =
                     larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
             }
+            Some(Op::Review)
+        }
+        Landing::Blocked(why)
+            if step.kind == StepKind::Issue
+                && why.starts_with(NO_REVIEW)
+                && protocol::lands_by_evidence(protocol) =>
+        {
             Some(Op::Review)
         }
         // A review owner once for each head, target and evidence, whose
@@ -3038,7 +3074,7 @@ pub async fn record_landing_checked(
     let last = last_line(checked.output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
     let (name, output) = (checked.step.name.as_str(), checked.output);
-    run.protocol()?;
+    let protocol = run.protocol()?;
     // The approval row is written after the heads.
     if matches!(landing, Landing::ReviewRequired { .. })
         || matches!(&landing, Landing::Blocked(why) if Elsewhere::blocked(why, "").is_some())
@@ -3052,7 +3088,7 @@ pub async fn record_landing_checked(
     write_heads(step, &effects.heads)?;
     let elsewhere = note_landing(step, &landing, output);
     let unstarted = unstarted(output);
-    let op = landing_op(step, &landing, &effects, unstarted.as_deref());
+    let op = landing_op(step, &landing, &effects, unstarted.as_deref(), protocol);
     let effect = match &op {
         Some(op) => apply(&mut table, &mut lists, name, op)?,
         None => Effect::default(),
@@ -3079,9 +3115,17 @@ pub async fn record_landing_checked(
         })?;
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
-        if protocol::keeps_owner(run.protocol()?) {
+        if protocol::keeps_owner(protocol) {
             owe_repair(run, name, round, &landing, tested)?;
         }
+    }
+    if let Landing::Blocked(why) = &landing
+        && let Some((head, why)) =
+            (why.strip_prefix(NO_REVIEW)).and_then(|rest| rest.split_once(": "))
+        && op.is_some()
+    {
+        let own = table.get(name).ok_or("no such step")?;
+        reviewing::owe_block(run, own, head, why)?;
     }
     let question = match &landing {
         Landing::Blocked(why) if unstarted.is_some() && effects.asked => {

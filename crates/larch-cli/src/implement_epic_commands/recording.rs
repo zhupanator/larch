@@ -869,10 +869,11 @@ impl Walk<'_> {
                 .await
                 .map_err(unread)?,
         };
-        Ok(match verdict {
-            Gate::Reviewed(_) => None,
-            blocked @ Gate::Blocked { .. } => Some(blocked.line(step)),
-        })
+        if let Gate::Blocked { head, why } = &verdict {
+            reviewing::owe_block(self.run, row, head, why).map_err(Stop::Failed)?;
+            return Ok(Some(verdict.line(step)));
+        }
+        Ok(None)
     }
 
     /// The run's state lock, held while its state is read, changed and saved.

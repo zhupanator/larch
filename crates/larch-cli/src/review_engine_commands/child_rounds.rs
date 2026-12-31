@@ -11,17 +11,19 @@ use super::{
     sorting::{CLAIMS, SORTED},
 };
 use crate::{
-    implement_epic_commands::review_cli::ReviewClone, run_and_debug_commands::review::held_in_turn,
+    implement_epic_commands::{evidence_gate::hold_to_failure, review_cli::ReviewClone},
+    run_and_debug_commands::review::held_in_turn,
 };
 use larch_core::review_engine::{
     checked::Checked,
     claims::Inventory,
-    left::{Change, Gaps, Left, Touched},
+    gate::repaired,
+    left::{Cause, Change, Gaps, Left, Touched},
     material::Origin,
     position::Positions,
     record::{Fault, RecordRef, read_at, write},
     repairs::{Push, Repairs},
-    rounds::{History, Round},
+    rounds::{History, ROUNDS, Round},
     subject::{Digest, Place, Revision},
 };
 use std::{
@@ -244,6 +246,11 @@ pub async fn keep_repairs(
         repairs: repairs.clone(),
         changes,
     };
+    if place.round == ROUNDS && push.needs_check() {
+        // Nobody checks it, so what it repairs has to be on record.
+        let causes: Vec<&Cause> = repaired(&push).map(|due| &due.cause).collect();
+        hold_to_failure(dir, clone.dir(), &causes, (&before, &repairs.revisions))?;
+    }
     last.repairs.push(push.clone());
     let number = last.repairs.len();
     child.history(|history| history.next(&[]))?;
@@ -271,7 +278,10 @@ where
 
 /// What a push changed of a PR, `None` when it stands where it stood. What came
 /// from the target alone is named by no path.
-async fn touched(
+///
+/// # Errors
+/// A commit or a change that can't be read.
+pub async fn touched(
     clone: &ReviewClone<'_>,
     old: &Revision,
     now: &Revision,

@@ -146,7 +146,7 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 8] = [
+        const OTHERS: [&str; 23] = [
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
             // Protocol 2's.
@@ -158,6 +158,22 @@ mod call_forms_tests {
             "round --dir",
             "round-post --what",
             "waiting-settle --answer",
+            // A step's call, which nobody makes under protocol 3.
+            "brief --step",
+            "brief --why",
+            "brief --size",
+            "brief --reviewer",
+            "review-cli --step",
+            "review-cli --clone",
+            "review-cli --prs",
+            "review-cli --findings",
+            "review-cli --answers",
+            "review-cli --before",
+            "review-cli --only",
+            "review-cli --for",
+            "review-cli --thread",
+            "review-cli --paths",
+            "review-cli --post",
         ];
         let root = root();
         let verbs: BTreeSet<Vec<&str>> = FORMS.iter().map(|(_, form)| verb_of(form)).collect();
@@ -398,6 +414,7 @@ mod call_forms_tests {
         const LARCH: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ";
         let briefs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v3");
+        const JOB: &str = "LARCH_CLAUDE_PID=\"$PPID\" ";
         let mut seen = 0;
         for file in std::fs::read_dir(briefs).expect("briefs") {
             let file = file.expect("a brief").path();
@@ -407,7 +424,7 @@ mod call_forms_tests {
                 let named = span.split(' ').next().is_some_and(|verb| {
                     span.contains(" --") && root().find_subcommand(verb).is_some()
                 });
-                let command = match span.strip_prefix(LARCH) {
+                let command = match span.strip_prefix(JOB).unwrap_or(span).strip_prefix(LARCH) {
                     Some(command) => command.to_owned(),
                     None if named => format!("implement-epic {span}"),
                     None => {
@@ -453,10 +470,7 @@ mod call_forms_tests {
                 if words[0] == "implement-epic" {
                     let verb = words[1..].iter().take_while(|word| !word.starts_with("--"));
                     let verb: Vec<&str> = verb.copied().collect();
-                    // Those of work outside any step, which the session's brief
-                    // shows whole.
-                    let whole = ["brief", "review-cli", "work-round"].contains(&verb[0]);
-                    let known = whole || FORMS.iter().any(|(_, form)| verb_of(form) == verb);
+                    let known = FORMS.iter().any(|(_, form)| verb_of(form) == verb);
                     assert!(known, "{}: {span}: it has no form", file.display());
                     assert_eq!(refused(&words[1..]), [""; 0], "{}: {span}", file.display());
                 }

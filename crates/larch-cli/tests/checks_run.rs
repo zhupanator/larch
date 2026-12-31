@@ -1947,3 +1947,25 @@ fn a_long_check_without_room_is_left_to_ci_by_the_repositorys_word() {
     assert_eq!(checks.sandbox.ran(), 1);
     drop(checks.held);
 }
+
+/// #9558: whoever ends the turn of the agent that started a long check finds its note
+/// until it has its result, so a check that runs is left alone as one that waits is.
+#[test]
+fn a_long_check_has_its_note_while_it_runs() {
+    let checks = LongChecks::new("Before a push run `make test`.\n");
+    let (sandbox, list) = (&checks.sandbox, checks.list(&serde_json::Value::Null));
+    let (note, seen) = (sandbox.path("step/long-check-check-1.json"), sandbox.path("seen"));
+    sandbox.program("make", &format!("cat {} > {}\n", note.display(), seen.display()));
+    // The machine's load, as the look for a place reads it.
+    sandbox.program("sh", "printf '1\\n8\\n0.10 0.10 0.10 1/1 1\\n'\n");
+    checks.held.unlock().expect("free");
+    let mut words = sandbox.command(&["--long", "--demanded", &list, "--"]);
+    words.extend(LongChecks::WORDS.map(str::to_owned));
+    let mut command = sandbox.spawnable(&words);
+    command.env("HOME", sandbox.path("home")).env("LARCH_LONG_CHECKS", "1");
+    command.env("LARCH_BGJOB_JOB", sandbox.path("step/check-1"));
+    let (_, answer) = told(&command.output().expect("larch"));
+    let text = fs::read_to_string(&seen).unwrap_or_default();
+    assert!(text.contains("\"head\""), "{text}: {answer}");
+    assert!(!note.exists(), "{answer}");
+}

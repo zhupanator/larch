@@ -117,6 +117,12 @@ async fn file_outside(
     if kind != FoundKind::Work || args.against.as_deref() != Some(AGAINST_NONE) {
         return Err("`--outside` goes with `--kind work --against none`".to_owned());
     }
+    // What a repository's owner wrote about it goes to no other project.
+    let step = table.get(&args.step);
+    let own = step.and_then(|step| project_of(step.issue.as_deref()?));
+    if own != Some(args.project.as_str()) {
+        return Err("`--outside` files in the project of `--step` alone".to_owned());
+    }
     let marker = format!(
         "<!-- implement-epic:outside {} of {} {} -->",
         args.step,

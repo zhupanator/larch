@@ -89,14 +89,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 fs::write(path, text).expect("shipped text");
             }
             let references = root.path().join("skills/implement-epic/references");
-            for briefs in ["v2", "v3"] {
-                fs::create_dir_all(references.join(briefs)).expect("references");
-                fs::write(
-                    references.join(briefs).join("session.md"),
-                    "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
-                )
-                .expect("a session brief");
-            }
+            fs::create_dir_all(references.join("v2")).expect("references");
+            fs::write(
+                references.join("v2/session.md"),
+                "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
+            )
+            .expect("a session brief");
             let transcript = world.claude_session(ID);
             Self {
                 world,
@@ -988,7 +986,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
 
         // Refused after they moved: a brief that does not fill.
         let brief = looped.root.path().join("skills/implement-epic/references");
-        let briefs = ["v2", "v3"].map(|of| brief.join(of).join("session.md"));
+        let briefs = [brief.join("v2/session.md")];
         let template = fs::read_to_string(&briefs[0]).expect("template");
         for brief in &briefs {
             fs::write(brief, "Session {{session}} {{nope}}.\n").expect("template");

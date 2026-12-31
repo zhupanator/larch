@@ -223,6 +223,18 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Session],
         "found --run <run> --kind person --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--holds <steps>] [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>]",
     ),
+    (
+        &[Session],
+        "brief --run <run> --work <q> --role <role> --template <file> [--number <n>] [--context-file <file>] [--findings-file <file>] [--set <key=value>]",
+    ),
+    (
+        &[Session],
+        "review-cli --run <run> --work <q> --cli <cli> --role review --brief <file> --round <n> --attempt <n> --inputs <files>",
+    ),
+    (
+        &[Session],
+        "work-round --run <run> --work <q> --round <n> --reviewers <clis> [--rule <all-or-all-but-one-or-majority>] [--cap-rule]",
+    ),
     (&[Session], "found-sorted --run <run> --step <step>"),
     (&[Session], "move --run <run> --step <step> [--to <epic>]"),
     (&[Session], "reopen --run <run> --person <step>"),

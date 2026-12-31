@@ -9,20 +9,25 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS, verb},
+        session_command::session_command_tests::{Host, KINDS, parsed, verb},
     };
     use crate::implement_epic_commands::{
-        AdvanceArgs, Outcome,
+        ImplementEpicCommand, Outcome,
         advancing::{Ports, advance_at},
         bindings::{set_test_processes, test_processes},
-        review_first::dispatch::{Effects, NO_JOB},
+        evidence_gate::TEST_DEMANDS,
+        review_first::{
+            dispatch::{Effects, NO_JOB},
+            review_first_at,
+        },
         session_requests::{requests_of, save},
     };
+    use crate::review_engine_commands::confirming;
     use larch_core::implement_epic::{
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{cell::Cell, fmt::Write as _, fs, path::Path};
+    use std::{cell::Cell, fmt::Write as _, fs, path::Path, sync::Arc};
 
     /// The host and its one step, whose change is in a clone of its owner.
     pub struct Whole {
@@ -30,6 +35,23 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub child: Child,
         /// The owner at work: its id and description.
         pub owner: Cell<(&'static str, &'static str)>,
+        _demands: Demanded,
+    }
+
+    /// The demanded checks are read as a landing reads them.
+    struct Demanded;
+
+    impl Demanded {
+        fn new() -> Self {
+            TEST_DEMANDS.set(Some(Arc::new(|of| confirming::demands(of))));
+            Self
+        }
+    }
+
+    impl Drop for Demanded {
+        fn drop(&mut self) {
+            TEST_DEMANDS.set(None);
+        }
     }
 
     impl Whole {
@@ -40,6 +62,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 host: host.begun(),
                 child,
                 owner: Cell::new(("id-1", "s1 own")),
+                _demands: Demanded::new(),
             }
         }
 
@@ -48,7 +71,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             for (name, words) in self.host.live_jobs() {
                 let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
                 let done = if words[0] == "advance" {
-                    self.advance(name.split(':').nth(1).expect("a job"))
+                    self.advance(&words)
                 } else {
                     verb(&words)
                 };
@@ -66,12 +89,19 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
         }
 
-        pub fn advance(&self, job: &str) -> Result<Outcome, String> {
-            let start = |_: &Path, job: &str, _: &[String], _: u32| {
+        /// The `advance` that the job's `words` call, and the reviewers' job that this
+        /// starts, by its own words too.
+        pub fn advance(&self, words: &[&str]) -> Result<Outcome, String> {
+            let start = |_: &Path, job: &str, words: &[String], _: u32| {
+                let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
                 // A reviewer's call is a process of this one, not of the host's.
                 let hosts = test_processes();
                 set_test_processes(None);
-                let done = self.child.job();
+                let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
+                    panic!("{words:?}");
+                };
+                let done = review_first_at(&args, Some("/larch"), &NO_JOB);
+                let done = done.expect("the reviewers' job");
                 set_test_processes(hosts);
                 assert_eq!(done.code, 0, "{:?}", done.lines);
                 Ok(format!("STARTED {job}"))
@@ -80,11 +110,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 start: &start,
                 ..NO_JOB
             };
-            let args = AdvanceArgs {
-                run: self.host.run.dir.clone(),
-                step: "s1".to_owned(),
-                job: job.to_owned(),
-                drop: None,
+            let ImplementEpicCommand::Advance(args) = parsed(words) else {
+                panic!("{words:?}");
             };
             let ports = Ports {
                 root: Some("/larch"),
@@ -110,7 +137,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             request.given = request.given.map(|given| given - 5);
             save(&dir, &request).expect("request");
             let text = format!(
-                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\nnext: {next}\nend: handback\n",
+                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\nrounds: 9\nblocking: 9\nother: 9\ncontested: 9\nnext: {next}\nend: handback\n",
                 request.name(),
                 self.child.head()
             );
@@ -186,12 +213,22 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(self.host.next(), "start s1.1");
             self.host.started("s1.1", "id-1", "s1 own");
             assert_eq!(self.turn()[0], "request s1.1");
+            let list = r#"{"read": ["AGENTS.md"], "checks": []}"#;
+            let file = self.host.step_dir("s1").join("demanded.json");
+            fs::write(file, list).expect("the list");
             let pr = self.child.open(TEXT);
             self.child.served();
             self.ci(&pr, Conclusion::Success);
             self.child.first();
             self.hands_back(&pr, "first review");
             pr
+        }
+
+        /// The reviewer confirms the list of demanded checks at the change's head.
+        pub fn confirms(&self) {
+            let head = self.child.head();
+            let word = format!("heads: {head}\n## lists. holds: AGENTS.md:1 asks for no other");
+            self.child.says("codex", &word);
         }
 
         /// Go on with the jobs until the session has another action than to wait.
@@ -246,6 +283,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 self.child.answers(&asks.id, &answer).expect("the repair");
                 let done = format!("heads: {head}\n## {ITEM}. done: it is\nnew: 0");
                 self.child.says("codex", &done);
+                self.confirms();
             } else {
                 let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
                 let again = "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
@@ -274,7 +312,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub fn lands_once(&self) {
             assert_eq!(self.host.next(), "judge s1");
             assert_eq!(self.state(), StepState::Merged);
-            assert_eq!(self.child.machine.panel.reads().len(), 6);
+            assert_eq!(self.child.machine.panel.reads().len(), 7);
             let state = self.child.looped.world.forge.state();
             let merges = state.calls.iter().filter(|call| call.starts_with("merge "));
             assert_eq!(merges.count(), 1);
@@ -392,13 +430,14 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             for program in ["codex", "sonnet"] {
                 whole.child.finds_nothing(program, &head);
             }
+            whole.confirms();
             whole.opened();
             // Whether the issue is done is the session's to say.
             assert_eq!(whole.on(), "judge s1");
             assert_eq!(whole.state(), StepState::Merged);
             assert_eq!(whole.turns(), ["start s1.1"]);
             assert_eq!(whole.host.how("s1"), [Some(How::Result)]);
-            assert_eq!(whole.child.machine.panel.reads().len(), 2);
+            assert_eq!(whole.child.machine.panel.reads().len(), 3);
         }
     }
 }

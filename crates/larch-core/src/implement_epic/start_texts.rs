@@ -21,9 +21,10 @@ const PANEL: &str = "skills/implement-epic/panel.tsv";
 const PRICES: &str = "skills/implement-epic/panel-prices.tsv";
 
 /// The briefs of every role, the judge's and the shared review texts included.
-const BRIEFS: [Text; 21] = shipped![
+const BRIEFS: [Text; 22] = shipped![
+    "agents/epic-child-owner.md",
     "agents/epic-driver.md",
-    "agents/epic-owner.md",
+    "agents/epic-session.md",
     "skills/implement-epic/references/v3/grand-driver.md",
     "skills/implement-epic/references/v3/owner.md",
     "skills/implement-epic/references/v3/scope-child.md",

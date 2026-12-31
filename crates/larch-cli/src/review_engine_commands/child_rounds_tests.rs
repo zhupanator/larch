@@ -265,6 +265,9 @@ mod review_engine_child_rounds_tests {
         }
         assert_eq!(review.next(&[]), Ok(Next::Agree { round: 1 }));
         assert_eq!(review.left().expect("left").gaps, gaps.gaps);
+        let child = Child::load(&review.dir(), &place(1)).expect("the review");
+        let who = child.hand_back().swap_remove(0).1;
+        assert!(who.contains("(out: child-proposer)"), "{who}");
     }
 
     /// Answers that don't say what the push did are kept by nothing, and the
@@ -387,7 +390,7 @@ mod review_engine_child_rounds_tests {
             }],
         };
         save(&round, "positions-1-child-generic.json", &positions).expect("positions");
-        let settlement = Settlement {
+        let mut settlement = Settlement {
             place: place(1),
             claims: named(&claims),
             positions: vec![named(&positions)],
@@ -417,6 +420,19 @@ mod review_engine_child_rounds_tests {
         };
         assert_eq!(due.len(), 2, "the red job goes with it");
         assert_eq!(due[0].required, "it is refused by name");
+        let severities = || {
+            let child = Child::load(&review.dir(), &place(1)).expect("the review");
+            let keys = child.hand_back();
+            let critical = ["critical 0", "critical 1"].map(|of| keys[0].1.contains(of));
+            (critical, keys[3].1.clone())
+        };
+        assert_eq!(severities(), ([true, false], "1".to_owned()));
+        let Settled::Repair { severity, .. } = &mut settlement.items[0].outcome else {
+            panic!("no repair");
+        };
+        *severity = Severity::Critical;
+        save(&round, "settlement.json", &settlement).expect("settlement");
+        assert_eq!(severities(), ([false, true], "1".to_owned()));
         fs::remove_file(round.join("positions-1-child-generic.json")).expect("removed");
         review.next(&[]).expect_err("the condition is gone");
     }
@@ -542,7 +558,7 @@ mod review_engine_child_rounds_tests {
         let child = Child::load(&review.dir(), &place(1)).expect("a successor's");
         let keys = child.hand_back();
         let of = |key: &str| &*keys.iter().find(|(name, _)| *name == key).expect(key).1;
-        let first = "1 child-generic-substitute child-proposer, 2 ";
+        let first = "1 child-generic-substitute (for child-generic) child-proposer, 2 ";
         assert!(of("reviewers").starts_with(first), "{keys:?}");
         assert!(of("reviewers").contains(", 3 "), "{keys:?}");
         assert_eq!((of("contested"), of("rounds")), ("6", "3"));
@@ -556,7 +572,12 @@ mod review_engine_child_rounds_tests {
         assert_eq!((left.disagreements.len(), left.repairs.len()), (APART, 1));
         let files = remainder(&left).expect("its text");
         assert_eq!(files.len(), 1, "one file has it all");
-        let read = read_remainder("review-remainder-3.md", Some(&files[0]), &place(3));
+        // By what the hand-back names, and nothing else.
+        let (records, name) = (of("reviewers").split_once("; records "))
+            .and_then(|(_, rest)| rest.split_once("; left "))
+            .expect("the references");
+        assert_eq!(records, "review-1 to review-3");
+        let read = read_remainder(name, Some(&files[0]), &place(3));
         assert_eq!(read, Ok(Some(left)));
     }
 }

@@ -62,9 +62,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
-    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
+    /// What larch's own parser makes of `words`.
+    pub(in crate::implement_epic_commands) fn parsed(words: &[&str]) -> ImplementEpicCommand {
         let words = std::iter::once("implement-epic").chain(words.iter().copied());
-        acted(Line::try_parse_from(words).expect("a verb").verb)
+        Line::try_parse_from(words).expect("a verb").verb
+    }
+
+    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
+        acted(parsed(words))
     }
 
     /// The jobs the command started, each with its words, and those that live.

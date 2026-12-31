@@ -6,8 +6,9 @@ mod child_ends_tests {
     use super::super::{
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS},
+        session_command::session_command_tests::{Host, KINDS, verb},
     };
+    use crate::implement_epic_commands::{binding::Pace, looping::record_answer};
     use larch_core::implement_epic::{
         brief::lint_filled,
         forge::ForgeKind,
@@ -85,6 +86,65 @@ mod child_ends_tests {
             answers(&host, "a", "more", &line);
             assert_eq!(host.next(), "wake a.3");
             assert_eq!(filed().len(), 1);
+        }
+    }
+
+    /// What an owner wrote about its own repository goes to no other project.
+    #[test]
+    fn a_rule_of_another_project_is_not_filed() {
+        for kind in KINDS {
+            let host = at_work(kind, &["a"]);
+            let forge = &host.looped.world.forge;
+            forge.add_project("other/place");
+            let before = forge.state().issues.len();
+            answers(
+                &host,
+                "a",
+                "more",
+                &format!("found: rule other/place {}", rule(&host)),
+            );
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge a.1");
+            let line = lines.iter().find(|line| line.contains("not dealt with"));
+            assert!(
+                line.is_some_and(|it| it.contains("project of")),
+                "{lines:?}"
+            );
+            assert_eq!(forge.state().issues.len(), before);
+        }
+    }
+
+    /// Acceptance 3: whatever the operator decides, the owner gets it with its next
+    /// request.
+    #[test]
+    fn the_owner_is_told_what_the_operator_decided() {
+        for decided in ["yes, change it", "no, leave the rule"] {
+            let host = at_work(ForgeKind::GitHub, &["a"]);
+            answers(
+                &host,
+                "a",
+                "escalate",
+                &format!("escalate: rule {}", rule(&host)),
+            );
+            host.next();
+            let rows = host.run.waiting().expect("rows");
+            let run = host.dir();
+            let note = format!("note=\"{decided}\" (answering {})", rows[0].reference);
+            verb(&["set", "--run", &run, "a", &note]).expect("the note");
+            let of = &rows[0].reference;
+            let words = format!("answer {of}: {decided}");
+            let pace = Pace::fake(0);
+            record_answer(&host.looped.dir(), of, &words, None, &pace).expect("answer");
+            verb(&["waiting-settle", "--run", &run, "--reference", of]).expect("settled");
+            assert_eq!(host.next(), "wake a.2");
+            host.woken("a.2", "id-a", "a own");
+            let asked = verb(&["owner-turn", "--run", &run, "--step", "a"]).expect("turn");
+            let told = asked.lines.iter().find(|line| line.starts_with("note "));
+            assert!(
+                told.is_some_and(|it| it.contains(decided)),
+                "{:?}",
+                asked.lines
+            );
         }
     }
 
@@ -166,6 +226,11 @@ mod child_ends_tests {
         assert!(owner.len() <= 16_000, "{}", owner.len());
         assert!(shipped("session").len() <= 29_000);
         for name in ["owner", "session", "skill-step"] {
+            if name == "session" {
+                // What stays in the inbox holds up all the other steps.
+                let done = "Mark each `word`, `report`, `late` and `failure` done";
+                assert!(shipped(name).contains(done));
+            }
             let text = shipped(name).to_lowercase();
             for gone in [
                 " vote",

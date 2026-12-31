@@ -392,26 +392,43 @@ fn parse_accounted(
     Ok(given)
 }
 
-/// Give an `agreed` of a step whose review has evidence the counts that the
-/// evidence has (#9558). What the review left isn't judged here: the gate refuses
-/// an agreement without it.
+/// Give the hand-back of a step whose review has evidence the counts that the
+/// evidence has (#9558): an owner's own never reach the state. What the review left
+/// isn't judged here: the gate refuses an agreement without it.
 ///
 /// # Errors
-/// Refuses a count that the evidence contradicts.
+/// Refuses a count of an agreement that the evidence contradicts.
 fn hold_to_evidence(
     run: &Run,
     row: &Step,
     dir: &Path,
     handback: &mut OwnerHandbackV2,
 ) -> Result<(), String> {
-    if handback.owner.verdict != Verdict::Agreed || !reviewing::by_evidence(run, row)? {
+    if !reviewing::by_evidence(run, row)? {
         return Ok(());
     }
+    // Protocol 3 has neither.
+    (handback.owner.capped, handback.decided_alone) = (0, 0);
+    let review = Child::load(dir, &remainders::place(run, &row.name, 1));
     // The gate says what is wrong with a review whose records can't be read.
-    let Ok(child) = Child::load(dir, &remainders::place(run, &row.name, 1)) else {
+    let known = review.map_or_else(|_| Vec::new(), |child| child.hand_back());
+    if handback.owner.verdict != Verdict::Agreed || known.is_empty() {
+        let of = |name: &str| {
+            let own = known.iter().find(|(key, _)| *key == name);
+            own.and_then(|(_, value)| value.parse::<u32>().ok())
+        };
+        let owner = &mut handback.owner;
+        owner.rounds = of("rounds").unwrap_or(0);
+        // Without a round of review there is nothing to count.
+        let begun = owner.rounds > 0;
+        owner.blocking = owner
+            .blocking
+            .and_then(|_| of("blocking").filter(|_| begun));
+        owner.other = owner.other.and_then(|_| of("other").filter(|_| begun));
+        handback.contested = of("contested").unwrap_or(0);
         return Ok(());
-    };
-    for (key, known) in child.hand_back() {
+    }
+    for (key, known) in known {
         let number = || known.parse::<u32>().map_err(|error| error.to_string());
         let owner = &mut handback.owner;
         let agrees = match key {

@@ -4,7 +4,7 @@
 use super::{
     checks::{list_in, vouched_on},
     child_rounds::{folder, kept},
-    driving::{Brought, Ended, Ledger, Out, Work, begun_for, drive, save, text},
+    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, save, text},
     keeping::restored,
 };
 use crate::{
@@ -16,7 +16,7 @@ use larch_core::{
         call::{CallId, Duty},
         checks::Demand,
         confirmed::{Confirmed, Demands, OwnersWord},
-        conversation::{Launch, Launched, RunsOn},
+        conversation::{Launched, RunsOn},
         subject::{Place, Revision},
     },
 };
@@ -143,10 +143,7 @@ pub fn listed(step_dir: &Path) -> Result<Vec<Demand>, String> {
 ///
 /// # Errors
 /// As [`drive`], and a call that confirms nothing.
-pub fn confirm(
-    asked: &Asked<'_>,
-    launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
-) -> Result<Ended<Confirmed>, String> {
+pub fn confirm(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Confirmed>, String> {
     if asked.call.duty != Duty::Confirm {
         return Err(format!("{} confirms nothing", asked.call));
     }

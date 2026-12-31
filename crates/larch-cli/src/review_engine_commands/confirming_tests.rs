@@ -258,7 +258,7 @@ mod review_engine_confirming_tests {
                 ledger: ledger(),
                 lost: None,
             },
-            &mut |_, stage| {
+            &mut |_, _, stage| {
                 launches.set(launches.get() + 1);
                 let words = fs::read_to_string(stage.join("words.md")).expect("words");
                 assert!(words.contains("the owner says: it says"), "{words}");

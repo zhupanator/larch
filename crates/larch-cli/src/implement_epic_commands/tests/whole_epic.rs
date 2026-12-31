@@ -14,14 +14,16 @@ pub mod whole_epic_tests {
         session_command::session_command_tests::{Host, parsed, verb},
         whole_run::{harness::plugin_root, panel::FakePanel, scenario_k::install},
     };
-    use super::shown::shown_tests::{account, hand_back, launch, next, one, then, turn, typed_out};
+    use super::shown::shown_tests::{
+        account, account_turn, hand_back, launch, next, one, then, turn, typed_out,
+    };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
         advancing::{Ports, advance_at},
         bindings::{set_test_processes, set_test_var, test_processes},
         epic_snapshot::of_cycle,
         evidence_gate::TEST_DEMANDS,
-        handles::{Holder, expand, make},
+        handles::expand,
         programs::set_test_programs,
         review_first::{
             dispatch::{Effects, NO_JOB},
@@ -107,6 +109,8 @@ pub mod whole_epic_tests {
 
     pub(in super::super) struct Whole {
         pub host: Host,
+        /// The handle that the session's start printed.
+        pub handle: String,
         pub kind: ForgeKind,
         pub plot: Arc<Mutex<Plot>>,
         pub changes: RefCell<BTreeMap<String, Rc<Change>>>,
@@ -230,7 +234,7 @@ pub mod whole_epic_tests {
             set_test_programs(machine.clone());
             set_test_var("PATH", &machine.panel.path());
             TEST_DEMANDS.set(Some(Arc::new(confirming::demands)));
-            let run = Host::session(&looped, 1, None);
+            let (run, handle) = Host::handed(&looped, 1, None);
             let table = StateTable {
                 protocol: 3,
                 ..StateTable::new(table)
@@ -241,6 +245,7 @@ pub mod whole_epic_tests {
             host.root = root;
             Self {
                 host,
+                handle,
                 kind,
                 plot,
                 changes: RefCell::default(),
@@ -327,9 +332,9 @@ pub mod whole_epic_tests {
             let text = self.text();
             assert!(text.contains(&format!("`{form}`")), "no `{form}`");
             let dir = self.host.dir();
-            let session = Holder::Session(self.host.run.session().0);
-            let handle = make(&self.host.run, None, session).expect("a handle");
-            let mut call = form.replace("<handle>", &handle).replace("<run>", &dir);
+            let mut call = form
+                .replace("<handle>", &self.handle)
+                .replace("<run>", &dir);
             for (open, word) in given {
                 call = call.replace(open, word);
             }
@@ -473,7 +478,7 @@ pub mod whole_epic_tests {
             let is_new = lines[0].starts_with("action start ");
             let root = &self.host.root;
             let (id, described, told) = if is_new {
-                let (described, brief) = launch(root, lines).expect("a launch");
+                let (described, brief) = launch(root, key, lines).expect("a launch");
                 let number = self.acts.borrow().len();
                 let told = typed_out(&fs::read_to_string(brief).expect("the brief"));
                 (format!("id-{number}"), described.to_owned(), told)
@@ -816,8 +821,13 @@ pub mod whole_epic_tests {
             let file = own.with_file_name(format!("{step}-account.md"));
             fs::write(&file, account(&brief).expect("its headings")).expect("account");
             let file = file.display().to_string();
-            assert!(brief.contains(&format!("--step {step} --account <file>")));
-            verb(&[turn, &["--account", &file]].concat()).expect("the account");
+            let form = account_turn(&self.host.root, &brief).expect("the account's command");
+            // The run is that of this turn; the file is the owner's.
+            let words = form.iter().map(String::as_str);
+            let words = words.map(|it| if it == "<file>" { &file } else { it });
+            let words: Vec<&str> = words.collect();
+            assert_eq!(words[..turn.len()], *turn);
+            verb(&words).expect("the account");
         }
     }
 

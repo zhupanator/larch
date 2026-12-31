@@ -3,7 +3,9 @@
 #[cfg(test)]
 pub(in super::super) mod shown_tests {
     use super::super::whole_epic_tests::{Plot, Whole};
-    use larch_core::implement_epic::{brief::prompted_brief, forge::ForgeKind};
+    use larch_core::implement_epic::{
+        brief::prompted_brief, forge::ForgeKind, grand_driver::ASSIGNED,
+    };
     use regex::Regex;
     use std::{
         fs,
@@ -20,17 +22,30 @@ pub(in super::super) mod shown_tests {
         }
     }
 
-    /// The arguments of the host's Agent call: what the agent is described as, and
-    /// the brief that its prompt names.
-    pub fn launch<'a>(root: &str, lines: &'a [String]) -> Result<(&'a str, &'a str), String> {
+    /// Whom protocol 3 gives a step to.
+    const OWNER: [&str; 3] = ["larch:epic-child-owner", "opus", "medium"];
+
+    /// The arguments of the host's Agent call for `key`, a step or a cycle: what the
+    /// agent is described as, and the brief that its prompt names.
+    pub fn launch<'a>(
+        root: &str,
+        key: &str,
+        lines: &'a [String],
+    ) -> Result<(&'a str, &'a str), String> {
         let kind = one(lines, "agent-type ")?;
+        let given = [kind, one(lines, "model ")?, one(lines, "effort ")?];
+        let assigned = if key.starts_with('@') {
+            ASSIGNED
+        } else {
+            OWNER
+        };
+        if given != assigned {
+            return Err(format!("{given:?} is not {assigned:?}"));
+        }
         let name = kind.strip_prefix("larch:").unwrap_or(kind);
         let agent = Path::new(root).join(format!("agents/{name}.md"));
         if !agent.is_file() {
             return Err(format!("the package has no agent `{kind}`"));
-        }
-        for label in ["model ", "effort "] {
-            one(lines, label)?;
         }
         let brief = prompted_brief(one(lines, "prompt ")?).ok_or("the prompt names no brief")?;
         if !Path::new(brief).is_file() {
@@ -73,15 +88,27 @@ pub(in super::super) mod shown_tests {
         whole
     }
 
+    /// The owner's one command in `told` that ends a line with `rest`, as words.
+    fn command(root: &str, told: &str, rest: &str) -> Result<Vec<String>, String> {
+        let launcher = format!("\"{root}/scripts/larch.sh\" implement-epic ");
+        let form = format!(r"^owner-turn --run [^\s<]+ --step [^\s<]+{rest}$");
+        let form = Regex::new(&form).expect("a pattern");
+        let calls = told.lines().filter_map(|it| it.split_once(&launcher));
+        let mut calls = calls.map(|it| it.1).filter(|it| form.is_match(it));
+        match (calls.next(), calls.next()) {
+            (Some(call), None) => Ok(call.split(' ').map(str::to_owned).collect()),
+            _ => Err("not one command of its turn".to_owned()),
+        }
+    }
+
     /// The command of an owner's turn, from the text that woke it, or from its brief.
     pub fn turn(root: &str, told: &str) -> Result<Vec<String>, String> {
-        let form = format!(
-            r#""{}/scripts/larch\.sh" implement-epic (owner-turn --run [^\s<]+ --step [^\s`<]+)"#,
-            regex::escape(root)
-        );
-        let call = Regex::new(&form).expect("a pattern");
-        let call = call.captures(told).ok_or("no command of its turn")?;
-        Ok(call[1].split(' ').map(str::to_owned).collect())
+        command(root, told, "")
+    }
+
+    /// The command that gives an owner's account, from its brief.
+    pub fn account_turn(root: &str, brief: &str) -> Result<Vec<String>, String> {
+        command(root, brief, " --account <file>")
     }
 
     /// The hand-back in the form that `brief` shows, with the owner's `own` values.
@@ -172,6 +199,10 @@ pub(in super::super) mod shown_tests {
         };
         for (from, to) in [
             ("agent-type larch:", "agent-type larch:no-"),
+            // It is in the package, for protocol 2.
+            ("epic-child-owner", "epic-fixer"),
+            ("model opus", "model sonnet"),
+            ("effort medium", "effort high"),
             ("brief-", "no-brief-"),
             ("--agent <its id>", ""),
             ("--started ", "--started x"),
@@ -180,7 +211,7 @@ pub(in super::super) mod shown_tests {
         }
         // None of them started anybody, so the run goes on from there.
         whole.agent(name, &lines);
-        let brief = launch(&whole.host.root, &lines).expect("a launch").1;
+        let brief = launch(&whole.host.root, "s1", &lines).expect("a launch").1;
         let brief = typed_out(&fs::read_to_string(brief).expect("the brief"));
         let root = &whole.host.root;
 
@@ -196,6 +227,17 @@ pub(in super::super) mod shown_tests {
         for wrong in ["owner-turn", "implement-epic", root.as_str(), "--run"] {
             assert!(turn(root, &wake.replace(wrong, "x")).is_err(), "{wrong}");
         }
+        assert!(turn(root, &format!("{wake} --invalid")).is_err());
+        let first = format!(
+            "{} implement-epic {}\n",
+            format_args!("\"{root}/scripts/larch.sh\""),
+            words.join(" ")
+        );
+        assert!(brief.contains(&first));
+        assert!(turn(root, &brief.replace(&first, "")).is_err());
+        let last = account_turn(root, &brief).expect("the account's command");
+        assert_eq!(last, [&words[..], &["--account", "<file>"]].concat());
+        assert!(account_turn(root, &brief.replace(" --account <file>", "")).is_err());
         let expects = vec![format!("expects {run}/steps/s1/handback.md")];
         assert!(one(&expects, "expects ").is_ok());
         assert!(one(&[], "expects ").is_err());

@@ -187,6 +187,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         pub fn session(looped: &Loop, n: u32, limit: Option<&str>) -> Run {
+            Self::handed(looped, n, limit).0
+        }
+
+        /// [`Self::session`], and the handle that its start printed.
+        pub fn handed(looped: &Loop, n: u32, limit: Option<&str>) -> (Run, String) {
             let printed = looped
                 .start_limited(&looped.scratch(), None, &[], None, limit)
                 .expect("loop-start");
@@ -215,7 +220,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             // As `session --host wakes` keeps it: one_owner.rs tests the question.
             run.write("owner-mode", "wakes\t-\n").expect("mode");
-            run
+            let handle = lines.iter().find_map(|it| it.strip_prefix("handle "));
+            (run, handle.expect("handle").to_owned())
         }
 
         /// The run past its first checkpoint.

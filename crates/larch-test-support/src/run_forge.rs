@@ -428,6 +428,9 @@ pub struct FakeState {
     pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
+    /// Each issue as it was created, with its reference, title and body. Its text in
+    /// `issues` can change later.
+    pub created: Vec<[String; 3]>,
     pub next_number: u64,
     /// The head a created change gets on a branch not in `branches`, in place
     /// of the short `c0ffee1`.
@@ -1753,6 +1756,9 @@ impl RunForge for FakeRunForge {
             state
                 .calls
                 .push(format!("create-issue {reference} {title}"));
+            state
+                .created
+                .push([reference.clone(), title.to_owned(), body.to_owned()]);
             drop(state);
             self.answered_to("create_issue", format!("create-issue {project} {title}"))?;
             Ok(reference)

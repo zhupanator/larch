@@ -10,10 +10,9 @@ mod tables_v2_tests {
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        table::{FOUND_COLUMNS_V2, FoundRow, STATE_COLUMNS, STATE_COLUMNS_V2},
+        table::{FOUND_COLUMNS_V2, STATE_COLUMNS, STATE_COLUMNS_V2},
     };
     use std::fmt::Write as _;
-    use std::path::Path;
 
     /// An epic with children `#2` to `#5` in the app project, and a run of
     /// `protocol`.
@@ -297,83 +296,5 @@ mod tables_v2_tests {
     #[test]
     fn protocol_two_tables_on_gitlab() {
         tables_under_protocol_two(ForgeKind::GitLab);
-    }
-
-    fn protocol_one_refuses_them(kind: ForgeKind) {
-        let n = names(kind);
-        let world = &world(kind, 1);
-        draft(world, kind);
-        let state = world.run.read("state.tsv");
-        assert_eq!(
-            state.lines().next(),
-            Some(STATE_COLUMNS.join("\t").as_str())
-        );
-        let pr = format!("{}{}12", n.app, n.change);
-        assert_eq!(
-            author(world, &pr, "s4").map(|outcome| outcome.lines),
-            Err("unknown kind `author`".to_owned())
-        );
-        assert_eq!(
-            set(world, "s4", "merge_after=s1:agreed").map(|outcome| outcome.lines),
-            Err("step `s4` names `s1:agreed`, which is no step".to_owned())
-        );
-        assert_eq!(
-            set(world, "s4", "decided_alone=2").map(|outcome| outcome.lines),
-            Err("column `decided_alone` cannot be set".to_owned())
-        );
-        assert_eq!(world.run.read("state.tsv"), state);
-        lines(found(world, kind, "s2", Some("s1")));
-        assert!(
-            world
-                .run
-                .read("found.tsv")
-                .starts_with("issue\tstep\tbug_of\n")
-        );
-    }
-
-    #[test]
-    fn protocol_one_refuses_them_on_both_forges() {
-        protocol_one_refuses_them(ForgeKind::GitHub);
-        protocol_one_refuses_them(ForgeKind::GitLab);
-    }
-
-    /// The version-58 live fixture's tables, read under protocol 2.
-    #[test]
-    fn the_version_58_live_tables_read_under_protocol_two() {
-        for forge in ["github", "gitlab"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/implement-epic/v58")
-                .join(forge)
-                .join("live/epic.txt");
-            let body = std::fs::read_to_string(&path).expect("fixture");
-            let state = blocks::read_state(&body, 2).expect("read").expect("state");
-            assert_eq!(state.protocol, 1);
-            assert_eq!(state.state.table.steps.len(), 8, "{forge}");
-            assert!(
-                state
-                    .state
-                    .table
-                    .steps
-                    .iter()
-                    .all(|step| step.decided_alone.is_none())
-            );
-            let one = blocks::read_state(&body, 1).expect("read").expect("state");
-            let expected: Vec<FoundRow> = one
-                .state
-                .found
-                .iter()
-                .map(|row| FoundRow::new(&row.issue, &row.found_in, row.against.as_deref()))
-                .collect();
-            assert_eq!(state.state.found, expected, "{forge}");
-            assert!(state.state.found.iter().any(|row| row.against.is_none()));
-            assert!(state.state.found.iter().any(|row| row.against.is_some()));
-            assert!(
-                state
-                    .state
-                    .found
-                    .iter()
-                    .all(|row| row.filed.is_none() && !row.child_limit)
-            );
-        }
     }
 }

@@ -9,7 +9,7 @@
 //! agreed only by the ordinary gate, with the PRs and their CI read again.
 
 use super::clean::{self, Stop};
-use super::{Context, Now, moved, read_now, stale};
+use super::{Context, Now, moved, read_now, stale, template};
 use crate::implement_epic_commands::{
     Outcome, Run, land_check, named_step,
     posting::UNCONFIRMED_EXIT,
@@ -154,7 +154,13 @@ impl Finish<'_> {
             .await
             .map_err(|why| held(self.round, &why))?;
         if let Some(why) = moved(files, None, (self.round, &now.inputs))? {
-            let line = stale(&self.context.step, files, (self.round, &why), &self.prs);
+            let line = stale(
+                &self.context.step,
+                files,
+                (self.round, &why),
+                &self.prs,
+                &template(self.run)?,
+            );
             return Err(stopped(line, super::STALE_EXIT));
         }
         Ok(now)

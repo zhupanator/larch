@@ -3,9 +3,6 @@
 //! back from every PR of the step; only the run's own account counts, and a
 //! fixed rule says which comment of a name counts. Round numbers are reserved
 //! under the step's round lock, so no number is given twice.
-//!
-//! Under protocol 1, `round`, `round-post` and `round-fetch` are version 58's,
-//! in `steps`.
 
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
@@ -121,12 +118,9 @@ pub(super) fn protocol_two(
     run: &Path,
     step: &str,
     extra: &[String],
-    verb: &str,
 ) -> Result<(Run, Context), String> {
     let run = Run::open(run)?;
-    if run.protocol()? != 2 {
-        return Err(format!("{verb} is protocol 2's: this run is protocol 1"));
-    }
+    run.protocol()?;
     let context = Context::new(&run, step, extra)?;
     Ok((run, context))
 }
@@ -950,7 +944,7 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
 /// lock held, so it is asked again when the step's rounds changed meanwhile.
 pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let seconds = lock_seconds()?;
-    let (run, mut context) = protocol_two(&args.run, &args.step, &args.prs, "round-review")?;
+    let (run, mut context) = protocol_two(&args.run, &args.step, &args.prs)?;
     let mut lines = with_forge(&run.epic(), async |forge, _| {
         fetch(forge, &run, &context).await
     })?;
@@ -1007,7 +1001,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
 
 /// `round-count`: fetch, then count the review rounds that ran.
 pub fn round_count(args: &RoundFetchArgs) -> Verb {
-    let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-count")?;
+    let (run, context) = protocol_two(&args.run, &args.step, &args.prs)?;
     let mut lines = with_forge(&run.epic(), async |forge, _| {
         fetch(forge, &run, &context).await
     })?;
@@ -1170,7 +1164,7 @@ pub(super) fn adopt_text(
 /// `--pr`, so every call of a round ends with one answer.
 pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     let seconds = lock_seconds()?;
-    let (run, context) = protocol_two(&args.run, &args.step, &[], "round-adopt")?;
+    let (run, context) = protocol_two(&args.run, &args.step, &[])?;
     check_pr(&run, &args.pr)?;
     let file = &args.file;
     if !rounds::is_adoptable(file) {

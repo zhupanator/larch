@@ -408,7 +408,13 @@ Protected issue-body updates require an expected `updatedAt`, the expected
 state, a matching lease, one named block, redaction, and a strictly newer exact
 read-back. Named-block writers resolve the lease identity from `RUN_ID`, then
 the rehydrated `LARCH_RUN_ID` and `SESSION_ID`; missing all three still fails
-closed. A composing parent that launches a named-block writer through the
+closed. The owner refuses a lease write by another run, with one exception: the
+write of the Step 0 admission that says it takes the issue over, while the live
+snapshot holds one valid lease that is at least 12 hours old. The admission and
+the owner ask the same function,
+`larch_core::implementation_lease_may_be_taken_over`. A lease whose age can't be
+told never gives way, and a named-block write never takes over.
+A composing parent that launches a named-block writer through the
 verified child boundary forwards that resolved identity through the closed
 `ChildEnvironment::RunId` allowlist. The `/design` publish paths use their
 explicit or rehydrated session id only when the parent has no run-id key.
@@ -1044,8 +1050,9 @@ again from GitHub's runs.
 ### Validation receipts
 
 `make validate` checks a commit on a developer's Mac and pushes the ref
-`refs/larch-validated/v1-<tests>/<tree id>`, which names the tests that ran. Only
-a receipt of all tests, `v1-all`, can answer for a pull request. The receipt guards against forgetting a
+`refs/larch-validated/v2-<tests>/<tree id>`, which names the tests that ran. Only
+a receipt of all tests, `v2-all`, can answer for a pull request, and never for
+`rust-coverage`, which it doesn't measure. The receipt guards against forgetting a
 check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.

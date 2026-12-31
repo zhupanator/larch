@@ -206,7 +206,7 @@ impl Worker<'_> {
                 Ok(how) => {
                     match trees::remove_old_build(self.queue, &self.clone) {
                         Ok(false) => {}
-                        Ok(true) => self.progress("removed the old build in the clone"),
+                        Ok(true) => self.progress("removed the old build with coverage"),
                         Err(why) => self.progress(&why),
                     }
                     return Ok(how);
@@ -279,8 +279,8 @@ impl Worker<'_> {
     /// changed or renamed, with the directories of these files, where a new file
     /// would show. No check changes one, so another value is an edit, also one
     /// that was taken back since. The top directory and those with a `Cargo.toml`
-    /// are left out: builds write into the first, and `old-profiles` removes the
-    /// coverage profiles that earlier runs left in the others.
+    /// are left out: builds write into the first, and a program with
+    /// counters for coverage would leave its profile in the others.
     fn stamps(&self) -> Result<Stamps, String> {
         let files = self.git().files()?;
         let mut names: BTreeSet<PathBuf> = files.into_iter().map(PathBuf::from).collect();
@@ -723,7 +723,7 @@ mod tests {
                     .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
-                    format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
+                    format!("{COMMIT}\trefs/larch-validated/v2-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
                 _ if line.starts_with("git rev-parse") || line.ends_with(" rev-parse HEAD") => {
@@ -785,7 +785,7 @@ mod tests {
         let at = |part: &str| asked.iter().position(|line| line.contains(part));
         let push = at("git push").expect("a push");
         assert!(at("--remerge-diff").expect("a scan") < push);
-        assert!(at("llvm-cov report").expect("a coverage report") < push);
+        assert!(at("--tests").expect("the tests") < push);
         assert!(at("validate-linters").expect("linters") < at("clippy").expect("clippy"));
         // Each of them reads the commit that was asked for, and not HEAD.
         assert!(at(&format!("merge-base origin/main {COMMIT}")).is_some());
@@ -838,7 +838,7 @@ mod tests {
 
         let measured = scene(true, "");
         assert!(result(&measured, true).starts_with("PASS"));
-        assert!(measured.host.was_asked("llvm-cov report"));
+        assert!(measured.host.was_asked("--tests"));
         assert!(measured.host.was_asked("test-harnesses"));
     }
 

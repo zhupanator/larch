@@ -11,6 +11,7 @@
 //! names the one write it belongs to and that write's part count.
 
 use super::limit::StateLimit;
+use super::protocol;
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
@@ -166,14 +167,26 @@ pub fn render_state(state: &DurableState) -> String {
 /// The `state` block's tables as a writer of `protocol` writes them.
 fn render_tables(state: &DurableState, protocol: u8) -> String {
     let mut text = String::new();
-    if let Some(kept) = state.limit.as_ref().filter(|_| protocol == 2) {
+    if let Some(kept) = state
+        .limit
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(&super::limit::render_state_lines(kept));
         text.push('\n');
-    } else if let Some(line) = state.broken_limit.as_ref().filter(|_| protocol == 2) {
+    } else if let Some(line) = state
+        .broken_limit
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(line);
         text.push_str("\n\n");
     }
-    if let Some(line) = state.migrated.as_ref().filter(|_| protocol == 2) {
+    if let Some(line) = state
+        .migrated
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(line);
         text.push_str("\n\n");
     }
@@ -214,7 +227,7 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .next()
             .unwrap_or_default()
     };
-    let limit = if protocol == 2 {
+    let limit = if protocol::heads_its_state(protocol) {
         super::limit::state_line(content)
     } else {
         Ok(None)
@@ -229,7 +242,7 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
         broken_limit: limit.as_ref().err().cloned(),
         limit: limit.ok().flatten(),
-        migrated: if protocol == 2 {
+        migrated: if protocol::heads_its_state(protocol) {
             super::migrate::read_migrated_line(content)
         } else {
             None
@@ -246,7 +259,7 @@ pub const PROTOCOL_LINE: &str = "Protocol: 2";
 #[must_use]
 pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
     let text = render_tables(state, protocol);
-    if protocol == 2 {
+    if protocol::heads_its_state(protocol) {
         format!("{PROTOCOL_LINE}\n\n{text}")
     } else {
         text
@@ -404,48 +417,41 @@ pub fn check_pair(body: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// A `state` block read from the epic body, with its records' protocol.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StateRead {
-    pub protocol: u8,
-    pub state: DurableState,
-}
-
-/// The one reader of the `state` block from the epic body.
-///
-/// It reads as a reader of `protocol`, giving `None` when there is no block.
-/// Protocol 2 first refuses marks that don't pair, and a block whose parts
-/// [`parts::unfold`] has not put back; a protocol-1 reader refuses a block
-/// with parts as protocol-2 records; every reader refuses records of an
-/// unknown protocol. The tables are read by column name when
-/// either the reader or the records are protocol 2, so a protocol-1 reader
-/// gets protocol-2 records whatever their column order, for its caller to
-/// refuse.
+/// The state of the `state` block of the epic `body`; none without a block.
 ///
 /// # Errors
-/// Refuses broken marks, an unknown protocol, or a malformed table.
-pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String> {
-    if protocol == 2 {
-        check_pairs(body)?;
-    }
+/// Refuses marks that don't pair, records of protocol 1 or an unknown one, a
+/// block whose parts [`parts::unfold`] has not put back, or a malformed table.
+pub fn read_state(body: &str) -> Result<Option<DurableState>, String> {
+    check_pairs(body)?;
     let Some(content) = read_block(body, "state") else {
         return Ok(None);
     };
-    let records = state_protocol(&content)?;
+    check_protocol(body)?;
     if parts::has_list(&content) {
-        // Only protocol 2 folds: a protocol-1 reader refuses the folded
-        // records as protocol 2 and never reads them as empty tables.
-        return Err(if protocol == 2 {
+        return Err(
             "the state block lists overflow parts: it is read only after `parts::unfold` puts them back"
-        } else {
-            "this epic's records are protocol 2; a protocol-1 session cannot write them"
-        }
-        .to_owned());
+                .to_owned(),
+        );
     }
-    Ok(Some(StateRead {
-        protocol: records,
-        state: parse_state_for(&content, protocol.max(records))?,
-    }))
+    parse_state_for(&content, 2).map(Some)
+}
+
+/// Refuse an epic whose `body` holds the records of a protocol this larch
+/// doesn't write: larch 58's, protocol 1, or a newer larch's.
+///
+/// A body with no state block passes, and one whose block is folded is judged as it is.
+///
+/// # Errors
+/// That refusal.
+pub fn check_protocol(body: &str) -> Result<(), String> {
+    match read_block(body, "state").map(|content| state_protocol(&content)) {
+        Some(Ok(1)) => Err(super::settings::protocol_1_refused(
+            "the epic's state block",
+        )),
+        Some(Err(why)) => Err(why),
+        Some(Ok(_)) | None => Ok(()),
+    }
 }
 
 /// One row of the human-readable plan table.
@@ -646,7 +652,7 @@ pub fn render_blocks(
 ) -> Rendered {
     let rows = plan_rows(&state.table, what, titles);
     let plan = render_plan(&rows);
-    let mut content = if protocol == 2 {
+    let mut content = if protocol::heads_its_state(protocol) {
         render_state_written(state, version)
     } else {
         render_state_for(state, protocol)
@@ -967,39 +973,6 @@ pub(super) fn continuation_lines(text: &str) -> Result<Vec<&str>, String> {
     Ok(lines)
 }
 
-/// Check a `continue.md`: exactly the three headings in order, no level 1 to
-/// 3 heading, no block markers, at most 60 lines.
-///
-/// # Errors
-/// Names the first fault.
-pub fn check_continuation(text: &str) -> Result<(), String> {
-    let lines = continuation_lines(text)?;
-    if text.contains("<!-- implement-epic:") || text.contains("<!-- larch:") {
-        return Err("it carries block markers".to_owned());
-    }
-    let headings: Vec<&str> = lines
-        .iter()
-        .map(|line| line.trim_end())
-        .filter(|line| line.starts_with('#'))
-        .collect();
-    if let Some(heading) = headings.iter().find(|line| {
-        let level = line.bytes().take_while(|byte| *byte == b'#').count();
-        level <= 3 && line.as_bytes().get(level) == Some(&b' ')
-    }) {
-        return Err(format!("`{heading}` is a level 1 to 3 heading"));
-    }
-    let level_four: Vec<&str> = headings
-        .into_iter()
-        .filter(|line| line.starts_with("#### "))
-        .collect();
-    if level_four != CONTINUATION_HEADINGS {
-        return Err(
-            "the headings are not exactly Where the run stands, First, Instructions".to_owned(),
-        );
-    }
-    Ok(())
-}
-
 /// The `steps` checkpoint line.
 #[must_use]
 pub fn steps_line(table: &StateTable) -> String {
@@ -1021,18 +994,6 @@ pub fn steps_line(table: &StateTable) -> String {
         count(StepState::Todo),
         count(StepState::Dropped)
     )
-}
-
-/// Prepend the done summary's header.
-#[must_use]
-pub fn summary(url: &str, title: &str, children: usize, repos: &[String], text: &str) -> String {
-    let mut header =
-        format!("FYI: Epic done: {url}\n{title}\nChild Issues: {children}\nAffected Repos:\n");
-    for repo in repos {
-        header.push_str(repo);
-        header.push('\n');
-    }
-    format!("{header}Summary: {}\n", text.trim())
 }
 
 /// The done summary's opening, which a summary file under protocol 2 may

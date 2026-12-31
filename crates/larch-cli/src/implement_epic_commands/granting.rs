@@ -28,13 +28,9 @@ use larch_core::implement_epic::{
 };
 use std::{fs, path::Path};
 
+use super::origins::need_two;
 #[cfg(test)]
 use super::origins::typed_here;
-
-/// Protocol 1's refusal of `verb`.
-fn protocol_one(verb: &str) -> String {
-    format!("{verb} refused: protocol 1 has no standing grant")
-}
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -141,9 +137,7 @@ pub fn give_from(
     inputs: &[Input],
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
-    if !protocol_two(dir) {
-        return Err(protocol_one("loop-grant"));
-    }
+    need_two("loop-grant", dir)?;
     let refused = |why: String| format!("loop-grant refused: {why}; nothing granted");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let loop_id = under_way(dir).map_err(refused)?;
@@ -236,9 +230,7 @@ pub fn end_all_from(
     inputs: &[Input],
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
-    if !protocol_two(dir) {
-        return Err(protocol_one("loop-hold"));
-    }
+    need_two("loop-hold", dir)?;
     let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;

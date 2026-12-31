@@ -1705,31 +1705,4 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         );
         assert!(!lifting.lifted());
     }
-
-    #[test]
-    fn protocol_one_waits_for_the_approval_and_lifts_nothing() {
-        for kind in KINDS {
-            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
-            let table = lifting.world.run.table().expect("table");
-            lifting
-                .world
-                .run
-                .write("protocol", "1\n")
-                .expect("protocol");
-            // A run of protocol 1 never had a table of the other form.
-            std::fs::remove_file(lifting.world.run.path("state.tsv")).expect("table");
-            lifting.world.run.save_table(&table).expect("table");
-            let checked = lifting.watch_check();
-            let lines = lifting.land();
-            assert_eq!(
-                last(&lines),
-                format!("review-required {} notapproved", lifting.pr),
-                "{kind:?}: {lines:?}"
-            );
-            assert!(!lifting.lifted());
-            assert!(!checked.load(std::sync::atomic::Ordering::SeqCst));
-            assert!(!lines.iter().any(|line| line.starts_with("approvals")));
-            assert!(!lifting.log().contains("lift none"));
-        }
-    }
 }

@@ -35,6 +35,9 @@ jobs:
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default
       # Outside the checkout, so that no generated code counts as larch's.
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: /tmp/codeql-target
+      # The files between extractor and database live for a minute. Packing them takes
+      # 8 seconds.
+      CODEQL_EXTRACTOR_RUST_OPTION_TRAP_COMPRESSION: none
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:

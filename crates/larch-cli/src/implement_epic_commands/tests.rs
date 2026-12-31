@@ -54,6 +54,7 @@ mod merge_in;
 mod merge_target;
 mod migration;
 mod move_out;
+mod old_epics;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;
@@ -102,7 +103,6 @@ mod timeline;
 mod transcripts;
 mod trip_outcomes;
 mod tripwire_v2;
-mod v58_fixtures;
 mod waitlist_v2;
 mod whole_run;
 mod work_outside;
@@ -127,7 +127,6 @@ use std::{
 /// A workspace whose results the test chooses.
 #[derive(Default)]
 pub struct FakeWorkspace {
-    pub merge_clean: bool,
     pub formatted: Formatted,
     pub differs: Vec<String>,
     /// Why the formatters fail on the merge base.
@@ -151,10 +150,6 @@ impl Workspace for FakeWorkspace {
                 .clone()
                 .ok_or_else(|| "no merge-in scripted".to_owned()),
         ))
-    }
-
-    fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
-        Box::pin(std::future::ready(Ok(self.merge_clean)))
     }
 
     fn format_branch<'a>(
@@ -278,6 +273,7 @@ impl World {
         // Plain writes: nobody else knows this folder yet.
         std::fs::write(run.path("epic"), format!("{epic}\n")).expect("epic");
         std::fs::write(run.path("session"), "1 20260101T000000Z\n").expect("session");
+        std::fs::write(run.path("protocol"), "2\n").expect("protocol");
         Self {
             forge,
             run,
@@ -525,12 +521,12 @@ mod protocol_tests {
         fs::create_dir_all(references.join("v2")).expect("v2");
         fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
         assert_eq!(
-            session_template(root.path()),
+            session_template(root.path(), 2),
             Err("protocol 2 has no session brief in this larch".to_owned())
         );
         fs::write(references.join("v2/session.md"), "Session {{session}}.\n").expect("brief");
         assert_eq!(
-            session_template(root.path()),
+            session_template(root.path(), 2),
             Ok(references.join("v2/session.md"))
         );
     }
@@ -554,12 +550,12 @@ mod protocol_tests {
     }
 
     #[test]
-    fn a_run_without_a_protocol_file_is_protocol_one() {
+    fn a_run_without_a_protocol_file_is_refused() {
         let temp = tempfile::tempdir().expect("tmp");
         let run = Run {
             dir: temp.path().to_path_buf(),
         };
-        assert_eq!(run.protocol(), Ok(1));
+        assert!(run.protocol().is_err_and(|why| why.contains("is missing")));
         run.write("protocol", "2\n").expect("write");
         assert_eq!(run.protocol(), Ok(2));
         run.write("protocol", "9\n").expect("write");

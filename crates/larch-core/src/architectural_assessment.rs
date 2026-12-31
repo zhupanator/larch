@@ -25,7 +25,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     ArchitecturalKind, ArchitecturalStatus, AssessmentKind, DuplicateInputPolicy, DuplicatePolicy,
-    KvDocument, MalformedLinePolicy, ParseOptions, bgjob_daemon::redact_outbound,
+    KvDocument, MalformedLinePolicy, ParseOptions, RunLogLock, bgjob_daemon::redact_outbound,
     compose_execution_issue, execution_issue_body_keys, execution_issue_chunks,
     execution_issue_sections, existing_execution_issue_keys, implement::write_bytes_atomic,
     logging_util::sanitize_diagnostic_line, private_atomic_write, read_architectural_knowledge,
@@ -2334,8 +2334,7 @@ fn bounded_detail(text: &str) -> String {
 pub fn append_deviation_note(implement_tmpdir: &Path, note: &str) -> &'static str {
     // Mirrors Python `append_deviation_note`: format the warning, redact each
     // chunk, then category-key-dedupe against the live ledger and optional
-    // durable NDJSON batch before composing. Step 8 is single-threaded per
-    // run, so the directory lock the CLI append holds is omitted here.
+    // durable NDJSON batch before composing.
     let Ok(entry) = format_deviation_warning_entry(note) else {
         return "failed";
     };
@@ -2346,6 +2345,13 @@ pub fn append_deviation_note(implement_tmpdir: &Path, note: &str) -> &'static st
     {
         return "failed";
     }
+    // The lock is a file beside the log, so the directory comes first.
+    if fs::create_dir_all(implement_tmpdir).is_err() {
+        return "failed";
+    }
+    let Ok(_lock) = RunLogLock::acquire(&issue_log) else {
+        return "failed";
+    };
     let batch_text = execution_issue_batch_path(implement_tmpdir)
         .and_then(|path| fs::read_to_string(path).ok())
         .unwrap_or_default();

@@ -323,9 +323,10 @@ mod rows_tests {
         use larch_core::implement_epic::table::{StateTable, Step, StepKind};
         let dir = tempfile::tempdir().expect("run");
         fs::write(dir.path().join("epic"), "o/r#1\n").expect("epic");
+        fs::write(dir.path().join("protocol"), "2\n").expect("protocol");
         let table = StateTable {
             steps: vec![Step::new("7", StepKind::Issue, Some("o/r#7"))],
-            protocol: 1,
+            protocol: 2,
         };
         fs::write(dir.path().join("state.tsv"), table.render()).expect("table");
         dir

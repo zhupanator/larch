@@ -3224,6 +3224,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: /tmp/codeql-target",
+            "CODEQL_EXTRACTOR_RUST_OPTION_TRAP_COMPRESSION: none",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
             "with:",

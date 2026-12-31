@@ -668,6 +668,9 @@ impl Default for TokioProcessRunner {
 /// How long the search for a file's holders may take.
 const OPEN_FILE_PROBE_LIMIT: Duration = Duration::from_secs(3);
 
+/// What `lsof` ends with when no process has the file open.
+const LSOF_NO_MATCH: i32 = 1;
+
 /// Result of the bounded host open-file probe used by Git index-lock recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenFileHolderStatus {
@@ -735,7 +738,10 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
         return OpenFileHolderStatus::Unverifiable;
     };
     if !output.status().success() {
-        return if output.stdout().is_empty() && output.stderr().is_empty() {
+        // `lsof` ends with 1 when it found nobody. One that a signal ended has
+        // no exit code and proves nothing.
+        let ended_unmatched = output.status().code() == Some(LSOF_NO_MATCH);
+        return if ended_unmatched && output.stdout().is_empty() && output.stderr().is_empty() {
             OpenFileHolderStatus::Absent
         } else {
             OpenFileHolderStatus::Unverifiable
@@ -2746,6 +2752,15 @@ mod tests {
             Ok(ProcessOutputBuilder::failure(1)
                 .stderr(b"probe warning".to_vec())
                 .build()),
+            // Ended by a signal, and with a code that `lsof` doesn't document.
+            Ok(ProcessOutput::new(
+                ProcessStatus::new(false, None),
+                Vec::new(),
+                Vec::new(),
+                false,
+                false,
+            )),
+            Ok(ProcessOutputBuilder::failure(2).build()),
         ]);
 
         let held = runtime.block_on(probe_open_file_holder(
@@ -2770,6 +2785,15 @@ mod tests {
         assert_eq!(held, OpenFileHolderStatus::Held);
         assert_eq!(absent, OpenFileHolderStatus::Absent);
         assert_eq!(unverifiable, OpenFileHolderStatus::Unverifiable);
+        for _ in 0..2 {
+            let ended = runtime.block_on(probe_open_file_holder(
+                &runner,
+                &path,
+                &cwd,
+                &NeverCancelled,
+            ));
+            assert_eq!(ended, OpenFileHolderStatus::Unverifiable);
+        }
         let requests = runner.requests();
         assert_eq!(requests[0].program().operation(), "host.open-file-probe");
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);

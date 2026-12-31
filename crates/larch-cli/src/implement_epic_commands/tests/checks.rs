@@ -197,21 +197,6 @@ mod checks_tests {
                 .expect_err("refused")
                 .contains("--round `one` is no whole number")
         );
-        let v1 = self::world("");
-        let at = v1.run.step_dir("s1").expect("step").display().to_string();
-        assert_eq!(
-            run(&[
-                "merge", "--dir", &at, "--round", "1", "--into", "2", "codex", "cursor", "opus",
-            ]),
-            Err("checks merge is protocol 2's; this run is protocol 1".to_owned())
-        );
-        assert!(
-            !v1.run
-                .step_dir("s1")
-                .expect("step")
-                .join("findings-2.md")
-                .exists()
-        );
     }
 
     /// Acceptance 5 and 7: a substitute, and no reviewer left exiting 1
@@ -311,34 +296,6 @@ mod checks_tests {
                 .code,
             0,
             "the merged file is the round's own"
-        );
-        let v1 = self::world("");
-        let dir = v1.run.step_dir("s1").expect("step");
-        assert_eq!(
-            checked(&dir, "findings-2-cursor.md", 2, 0, None),
-            Err("--kind checked is protocol 2's".to_owned())
-        );
-        let v58 = steps::check_worker(&CheckWorkerArgs {
-            prs: None,
-            file: Some(dir.join("findings-1-codex.md")),
-            kind: "findings".to_owned(),
-            counts: Some("1,3".to_owned()),
-            dir: None,
-            round: None,
-            run: None,
-            step: None,
-            fixed: None,
-            disputed: None,
-            later: None,
-            findings: None,
-            decisions: None,
-            blocking: None,
-            not_blocking: Some(3),
-            only: None,
-        });
-        assert_eq!(
-            v58,
-            Err("--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned())
         );
     }
 }

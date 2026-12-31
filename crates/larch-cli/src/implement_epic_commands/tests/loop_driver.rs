@@ -19,7 +19,7 @@ mod loop_driver_tests {
     use larch_core::implement_epic::{
         bindings::{Binding, render_binding},
         cost::{
-            AGENTS_HEADER, Pricing, ROWS_HEADER, SESSION_HEADER,
+            AGENTS_HEADER, Pricing, SESSION_HEADER,
             driver::{DRIVER_TSV, NO_TRANSCRIPT, parse_cuts},
             prices::PriceTable,
         },
@@ -1020,53 +1020,6 @@ mod loop_driver_tests {
             let agents = row.row().expect("a loop row");
             assert_eq!(agents.requests, 1, "{row:?}");
             assert_eq!(agents.last_id, "d7");
-        }
-    }
-
-    /// Acceptance 9: protocol 1 prices the whole main transcript as the
-    /// loop driver, writes no interval line and no `driver.tsv`.
-    #[test]
-    fn protocol_one_prices_the_whole_driver_transcript_on_both_forges() {
-        for kind in KINDS {
-            let fixture = Fixture::new(kind, 1, &[0]);
-            let run = &fixture.runs[0];
-            run.write("protocol", "1\n").expect("protocol");
-            // A run of protocol 1 never had a table of the other form.
-            fs::remove_file(run.path("state.tsv")).expect("table");
-            run.save_table(&StateTable::new(vec![Step::new(
-                "s1",
-                StepKind::Issue,
-                None,
-            )]))
-            .expect("table");
-            fixture.write_driver(&[
-                prompt("hello", "2026-01-01T00:00:00Z"),
-                request("d1", HAIKU, "2026-01-01T00:00:10Z"),
-                prompt("/implement-epic", "2026-01-01T00:00:59.900Z"),
-                request("d2", HAIKU, "2026-01-01T00:02:30Z"),
-            ]);
-            let outcome = block_on(checkpoint_with(
-                fixture.world.dyn_forge(),
-                &Pace::fake(second("2026-01-01T00:05:00Z")),
-                run,
-                Some(&fixture.transcript.with_extension("")),
-                false,
-                false,
-                None,
-            ))
-            .expect("checkpoint");
-            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
-            let costs = fixture.costs(&fixture.epic, IDS[0]);
-            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
-            assert!(
-                costs.contains(&format!(
-                    "\n{}\t-\tother\t2\t0\t1000\t2000\t2000\t0\t0\t0\t0\t0\t0\t2026-01-01T00:00:10Z\t2026-01-01T00:02:30Z\t0.00\tloop driver\n",
-                    IDS[0]
-                )),
-                "{costs}"
-            );
-            assert!(!costs.contains("driver-interval"), "{costs}");
-            assert!(!fixture.dir.join(DRIVER_TSV).exists());
         }
     }
 

@@ -12,7 +12,7 @@ mod skill_reports_tests {
     use larch_core::implement_epic::{
         blocks::parse_comment,
         forge::{ChangeState, ForgeKind},
-        reports::{NO_REPORT, SECTION, SkillSteps},
+        reports::{NO_REPORT, SkillSteps},
         settings::Settings,
         skill_step,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
@@ -495,46 +495,6 @@ mod skill_reports_tests {
                 .map(|(_, _, text)| text)
                 .expect("timeline comment");
             assert_eq!(SkillSteps::parse(&again), Ok(Some(tables)));
-        }
-    }
-
-    #[test]
-    fn protocol_one_takes_the_hand_backs_word_and_keeps_no_tables() {
-        for kind in KINDS {
-            let world = skill_world(kind, 1);
-            let app = pr(kind, true, 40);
-            // Not on the forge at all: protocol 1 reads nothing.
-            assert_eq!(
-                skill_record(&world, &handback(&app, "none", "targets: 1\n")),
-                Err("unknown key `targets`".to_owned())
-            );
-            assert_eq!(
-                skill_record(&world, &handback(&app, "none", "")),
-                Ok(vec!["next close".to_owned()])
-            );
-            let k = world.run.table().expect("table");
-            let k = k.get("k").expect("k");
-            assert_eq!((k.state, k.head.len()), (StepState::Merged, 0));
-            let dir = world.run.step_dir("k").expect("dir");
-            assert!(!dir.join("handbacks.tsv").exists());
-            report(&dir, "a", "target: a\nA.\n");
-            gather(&dir);
-            block_on(checkpoint(
-                world.dyn_forge(),
-                &world.run,
-                None,
-                false,
-                false,
-            ))
-            .expect("checkpoint");
-            let epic = world.run.epic();
-            let comments = world.forge.state().issues[&epic].comments.clone();
-            assert!(
-                comments
-                    .iter()
-                    .all(|comment| !comment.body.contains(SECTION)),
-                "{comments:?}"
-            );
         }
     }
 

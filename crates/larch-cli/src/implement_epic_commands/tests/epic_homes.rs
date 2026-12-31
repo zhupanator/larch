@@ -52,11 +52,12 @@ mod epic_homes_tests {
     }
 
     fn started(world: &World, epic: &str) -> Vec<String> {
+        world.claude_session("0b6fd1c2");
         lines(start_run(&StartRunArgs {
             scratch: world.scratch().join(epic.replace(['#', '&'], "-")),
             epic: epic.to_owned(),
             session: 1,
-            protocol: 1,
+            protocol: 2,
             transcript: None,
             session_id: None,
             loop_dir: None,
@@ -147,7 +148,7 @@ mod epic_homes_tests {
                     scratch: world.scratch().join("refused"),
                     epic: epic.to_owned(),
                     session: 1,
-                    protocol: 1,
+                    protocol: 2,
                     transcript: None,
                     session_id: None,
                     loop_dir: None,

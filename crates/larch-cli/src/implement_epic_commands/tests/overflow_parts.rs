@@ -3,7 +3,7 @@
 //! finished plan rows, into comments the body lists by id and hash; every
 //! reader puts them back or fails; a part is posted and read back before the
 //! body lists it and deleted only after a body that no longer lists it is
-//! confirmed. Protocol 1 keeps version 58's cap. The forge decides the limit
+//! confirmed. The forge decides the limit
 //! and its unit alone, so what a fold then holds is shown on GitHub.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
@@ -12,7 +12,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     use crate::implement_epic_commands::{
         DraftArgs, Run, RunArgs, StartRunArgs,
         checkpoint::{checkpoint_with, start_run},
-        looping::{LoopPlace, Stops, start_loop, steps_line},
+        looping::{LoopPlace, Stops, start_loop},
         steps,
     };
     use larch_core::epic_parts::Publication;
@@ -765,8 +765,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// Acceptance 8, 9, 10 and 12: a body that fits again is written
     /// unfolded and its parts are cleaned up, a stranger's part comment is
-    /// left alone, a failed deletion is retried by the next checkpoint, and a
-    /// protocol-1 reader refuses the folded epic.
+    /// left alone, and a failed deletion is retried by the next checkpoint.
     #[test]
     fn a_body_that_fits_again_is_unfolded_and_cleaned_up() {
         let kind = ForgeKind::GitHub;
@@ -780,8 +779,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         assert!(rest.ends_with(" fold state"), "{rest}");
         let folded = part_ids(&world);
         assert_eq!(folded.len(), 1);
-        let refusal = "this epic's records are protocol 2; a protocol-1 session cannot write them";
-        assert_eq!(start(&world, "one", 1), Err(refusal.to_owned()));
         // A new loop is protocol 2 (#9212), which puts the folded block back
         // and never reads it as empty.
         let looped = loop_start(&world, "loop-one", 2).expect("loop-start");
@@ -790,7 +787,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             looped.contains(&blocks::steps_line(&table(&n, 100, 300)).replace(' ', "\t")),
             "{looped:?}"
         );
-        assert_eq!(steps_line(&body(&world), 1), Err(refusal.to_owned()));
         add_strangers_part(&world);
 
         world
@@ -830,59 +826,5 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             ["77".to_owned()],
             "the stranger's comment stays"
         );
-    }
-
-    /// Acceptance 11: protocol 1 keeps version 58's cap on both forges: the
-    /// live fixture's body over 65,536 characters fails the checkpoint
-    /// before anything is written.
-    #[test]
-    fn protocol_one_keeps_version_58_s_cap_on_both_forges() {
-        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let n = names(kind);
-            let world = load(kind, &fixture_dir(kind, "live"));
-            let started = lines(start_run(&start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            )));
-            let run = started_run(&started);
-            let big = format!("{}{}\n", body_of(&world, n.epic), "x".repeat(66_000));
-            world
-                .forge
-                .state()
-                .issues
-                .get_mut(n.epic)
-                .expect("epic")
-                .body = big.clone();
-            let transcripts = world.scratch().join("transcripts");
-            fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
-            let refused = block_on(crate::implement_epic_commands::checkpoint::checkpoint(
-                world.dyn_forge(),
-                &run,
-                Some(&transcripts),
-                false,
-                false,
-            ));
-            assert_eq!(
-                refused.map(|outcome| outcome.lines),
-                Err("the body would pass 65536 characters".to_owned())
-            );
-            assert_eq!(body_of(&world, n.epic), big);
-            assert!(
-                world.forge.state().calls.is_empty(),
-                "{:?}",
-                world.forge.state().calls
-            );
-        }
-    }
-
-    fn started_run(lines: &[String]) -> Run {
-        started(lines)
-    }
-
-    fn body_of(world: &World, epic: &str) -> String {
-        world.forge.state().issues[epic].body.clone()
     }
 }

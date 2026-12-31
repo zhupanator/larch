@@ -4,13 +4,11 @@
 //! forges, and a protocol-1 run of the same fixture, unchanged.
 #[cfg(test)]
 mod own_closes_tests {
-    use super::super::{World, block_on, check, lines, names};
+    use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        StepArgs, StepOnlyArgs, checkpoint::sync_children, landing::post_merge, locks::lock_dir,
-        steps,
+        StepArgs, StepOnlyArgs, checkpoint::sync_children, locks::lock_dir, steps,
     };
     use larch_core::implement_epic::{
-        ci::Conclusion,
         forge::{ChangeState, Closer, ForgeKind},
         landing::{lock_line, lock_name},
         ops::ChildStatus,
@@ -234,19 +232,6 @@ mod own_closes_tests {
             )),
             "{again:?}"
         );
-        world.forge.script_checks(
-            names(kind).app,
-            COMMIT,
-            vec![vec![check("test", Conclusion::Success)]],
-        );
-        let pipeline = block_on(post_merge(
-            world.dyn_forge(),
-            &world.pace,
-            names(kind).app,
-            COMMIT,
-        ))
-        .expect("post-merge");
-        assert_eq!(pipeline[0], "pipeline green success https://ci/test");
         lines(steps::step(&StepArgs {
             run: world.run.dir.clone(),
             operation: "close".to_owned(),
@@ -264,27 +249,5 @@ mod own_closes_tests {
     fn a_steps_own_close_is_left_closed_on_both_forges() {
         own_closes(ForgeKind::GitHub);
         own_closes(ForgeKind::GitLab);
-    }
-
-    #[test]
-    fn protocol_one_reopens_every_early_close_as_before() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let (world, closers) = fixture(kind, 1);
-            let synced = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
-            assert!(
-                !synced.iter().any(|line| line.ends_with("left closed")),
-                "{synced:?}"
-            );
-            let s2 = issue(kind, 2);
-            assert!(synced.contains(&format!("differs s2 {s2} closed, step is merged")));
-            assert!(world.forge.state().issues[&s2].open);
-            assert_eq!(
-                comments(&world, &s2),
-                [format!(
-                    "Reopened: {} closed this issue through a closing keyword, but step `s2` of the epic is merged.",
-                    name(&closers[0])
-                )]
-            );
-        }
     }
 }

@@ -166,24 +166,13 @@ async fn read(forge: &dyn RunForge, epic: &str) -> Result<String, String> {
 }
 
 /// The body to write: `before` unfolded, with the change, folded as a
-/// checkpoint folds it. A protocol-1 epic is never folded.
+/// checkpoint folds it.
 fn compose(
     unfolded: &str,
     change: &Change<'_>,
     forge: &dyn RunForge,
 ) -> Result<parts::FoldPlan, String> {
     let body = blocks::public_body(&change.apply(unfolded)?)?;
-    let protocol = blocks::read_block(unfolded, "state")
-        .map(|content| blocks::state_protocol(&content))
-        .transpose()?;
-    let (limit, unit) = parts::limit(forge.kind());
-    let size = parts::size(&body, forge.kind());
-    if protocol == Some(1) && size > limit {
-        return Err(format!(
-            "the epic body would be {size} {unit} with the {}, over {limit}, and a protocol-1 epic is never folded: the epic is left as it is",
-            change.verb()
-        ));
-    }
     parts::plan_fold(&body, forge.kind())
 }
 
@@ -199,6 +188,7 @@ async fn tries(forge: &dyn RunForge, epic: &str, change: &Change<'_>) -> Result<
     let mut lost: Option<String> = None;
     for attempt in 0..=limits::EPIC_WRITE_TRIES {
         let before = read(forge, epic).await?;
+        blocks::check_protocol(&before)?;
         if let Some(sent_on) = lost.take() {
             moved |= sent_on != before;
         }

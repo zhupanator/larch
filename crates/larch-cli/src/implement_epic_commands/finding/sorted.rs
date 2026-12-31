@@ -85,9 +85,7 @@ fn bound_to(files: &Files, round: u32) -> Result<inputs::Inputs, String> {
 /// A round's record of another step, before anything is filed, and what
 /// `found` refuses; what was filed before stays recorded.
 pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
-    if run.protocol()? != 2 {
-        return Err("found-sorted is protocol 2's; this run is protocol 1".to_owned());
-    }
+    run.protocol()?;
     named_step(&run.table()?, name)?;
     let dir = run.step_dir(name)?;
     let files = round_inputs::trusted(&dir)?;

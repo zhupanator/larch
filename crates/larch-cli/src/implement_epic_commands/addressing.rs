@@ -4,8 +4,8 @@
 
 use super::{
     AgentIdArgs, Outcome, Run, Verb,
-    granting::protocol_two,
     ledger::ledger,
+    origins::need_two,
     watching::{
         AgentEnd, SessionAgent, agents_of_session, driver_transcript, find_transcripts,
         session_dir_of,
@@ -17,20 +17,16 @@ pub fn agent_id_of(args: &AgentIdArgs) -> Verb {
     let line = match (&args.run, &args.step, &args.dir) {
         (Some(run), Some(step), None) => {
             let run = Run::open(run)?;
-            if run.protocol()? != 2 {
-                return Err("agent-id is protocol 2's".to_owned());
-            }
+            run.protocol()?;
             let wanted = format!("{step} own");
-            let dir = find_transcripts(&run, args.transcripts.as_deref(), &wanted)?;
+            let dir = find_transcripts(&run, args.transcripts.as_deref())?;
             let agents = agents_of_session(&dir, run.session().0)?;
             at_work(&agents, &wanted, |description| {
                 owner_step(description) == Some(step.as_str())
             })?
         }
         (None, None, Some(dir)) => {
-            if !protocol_two(dir) {
-                return Err("agent-id is protocol 2's".to_owned());
-            }
+            need_two("agent-id", dir)?;
             let session = ledger(dir)?
                 .last()
                 .filter(|last| last.verdict == "-")

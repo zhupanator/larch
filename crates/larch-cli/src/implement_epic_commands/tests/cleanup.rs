@@ -10,7 +10,7 @@ mod cleanup_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs, TABLES_READ, allowance,
+        BriefArgs, COUNTED_FILE, CleanArgs, Run, TABLES_READ, allowance,
         bindings::{set_test_var, set_test_working_directories},
         checkpoint::checkpoint,
         cleaning::{self, Found, Pass, ROOTS_LISTED, clean_step, clean_step_until, hold_clones},
@@ -44,6 +44,7 @@ mod cleanup_tests {
     };
 
     const GROUP: &str = "cleanup";
+    const HEAD: &str = "abcdef1234abcdef1234abcdef1234abcdef1234";
 
     const RECORDS: [&str; 6] = [
         "log.md",
@@ -54,7 +55,7 @@ mod cleanup_tests {
         "bgjob-land/status",
     ];
 
-    /// A world with step `s1` in `state` on one PR at `abcdef1`, green CI.
+    /// A world with step `s1` in `state` on one PR at [`HEAD`], green CI.
     fn world(kind: ForgeKind, state: StepState) -> (World, String) {
         set_test_programs(Arc::new(RecordedGit::new(GROUP)));
         let n = names(kind);
@@ -62,16 +63,14 @@ mod cleanup_tests {
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
         world.forge.add_project(n.app);
         let pr = format!("{}{}7", n.app, n.change);
-        world.forge.add_change(&pr, "feature", "abcdef1");
-        world.forge.script_checks(
-            n.app,
-            "abcdef1",
-            vec![vec![check("test", Conclusion::Success)]],
-        );
+        world.forge.add_change(&pr, "feature", HEAD);
+        world
+            .forge
+            .script_checks(n.app, HEAD, vec![vec![check("test", Conclusion::Success)]]);
         let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
         step.state = state;
         step.mr = vec![pr.clone()];
-        step.head = vec!["abcdef1".to_owned()];
+        step.head = vec![HEAD.to_owned()];
         world
             .run
             .save_table(&StateTable::new(vec![step]))
@@ -181,7 +180,7 @@ mod cleanup_tests {
     }
 
     #[test]
-    fn a_merged_hand_back_frees_the_clones_and_keeps_the_records() {
+    fn a_merged_step_s_clones_go_and_its_records_stay() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = world(kind, StepState::Doing);
             let dir = world.run.step_dir("s1").expect("dir");
@@ -193,16 +192,10 @@ mod cleanup_tests {
                 "a doing step with an open PR is no merged step"
             );
             assert!(implement.is_dir());
-            let handback = format!(
-                "step: s1\nverdict: merged\nmr: {pr}\nhead: abcdef1\nmerged: 0123abc\nlanding: merged s1\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
-            );
-            fs::write(dir.join("handback.md"), handback).expect("handback");
             merge(&world, &pr);
-            let recorded = lines(steps::record(&StepOnlyArgs {
-                run: world.run.dir.clone(),
-                step: "s1".to_owned(),
-            }));
-            assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = StepState::Merged;
+            world.run.save_table(&table).expect("table");
             let cleaned = lines(cleaning::clean(&args(&world)));
             for clone in [&implement, &review] {
                 assert!(cleaned.contains(&removed(clone)), "{cleaned:?}");
@@ -221,6 +214,10 @@ mod cleanup_tests {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, _) = world(kind, StepState::Agreed);
             let dir = world.run.step_dir("s1").expect("dir");
+            super::super::reviewed_at(&dir, HEAD);
+            let file = format!("{}:{HEAD}:.gitlab-ci.yml", names(kind).app);
+            let text = b"test: {}".to_vec();
+            world.forge.state().contents.insert(file, text);
             let fix = clone_in(&dir, "fix");
             // An earlier session of the same epic, and a run of another epic.
             let earlier = Run {
@@ -230,6 +227,7 @@ mod cleanup_tests {
             earlier
                 .write("epic", &world.run.read("epic"))
                 .expect("epic");
+            earlier.write("protocol", "2\n").expect("protocol");
             let earlier_dir = earlier.step_dir("s1").expect("dir");
             let old = clone_in(&earlier_dir, "implement");
             let other = Run {
@@ -319,6 +317,7 @@ mod cleanup_tests {
         let earlier = world.scratch().join("earlier");
         fs::create_dir_all(earlier.join("steps/s1")).expect("earlier");
         fs::write(earlier.join("epic"), world.run.read("epic")).expect("epic");
+        fs::write(earlier.join("protocol"), "2\n").expect("protocol");
         std::os::unix::fs::symlink(&outside, earlier.join("steps/s1/clones")).expect("link");
         // A symlink inside the clones directory goes, but not what it names.
         let dir = world.run.step_dir("s1").expect("dir");
@@ -480,6 +479,7 @@ mod cleanup_tests {
             earlier
                 .write("epic", &world.run.read("epic"))
                 .expect("epic");
+            earlier.write("protocol", "2\n").expect("protocol");
             let earlier_dir = earlier.step_dir("s1").expect("dir");
             let old = repo_in(&earlier_dir, "s1");
             // The earlier session's owner handed nothing back, and owner 2
@@ -634,6 +634,7 @@ mod cleanup_tests {
         earlier
             .write("epic", &world.run.read("epic"))
             .expect("epic");
+        earlier.write("protocol", "2\n").expect("protocol");
         let earlier_dir = earlier.step_dir("s1").expect("dir");
         let old = repo_in(&earlier_dir, "s1");
         let first = repo_in(&dir, "s1");
@@ -694,6 +695,7 @@ mod cleanup_tests {
         let earlier = world.scratch().join("earlier");
         fs::create_dir_all(earlier.join("steps")).expect("earlier");
         fs::write(earlier.join("epic"), world.run.read("epic")).expect("epic");
+        fs::write(earlier.join("protocol"), "2\n").expect("protocol");
         let link = earlier.join("steps/s1");
         std::os::unix::fs::symlink(&outside, &link).expect("link");
         assert_eq!(
@@ -1301,6 +1303,7 @@ mod cleanup_tests {
                     fs::create_dir_all(&made).expect("clone");
                     fs::write(later.join("steps/s2/log.md"), log).expect("log");
                     fs::write(later.join("epic"), epic).expect("epic");
+                    fs::write(later.join("protocol"), "2\n").expect("protocol");
                 })),
             );
             let cleaned = checkpoint_cleaning(&world);
@@ -1316,6 +1319,7 @@ mod cleanup_tests {
     fn run_of(root: &Path, epic: &str, n: u32, started: &str) {
         fs::create_dir_all(root).expect("run");
         fs::write(root.join("epic"), format!("{epic}\n")).expect("epic");
+        fs::write(root.join("protocol"), "2\n").expect("protocol");
         fs::write(root.join("session"), format!("{n} id-{n}\n")).expect("session");
         fs::write(
             root.join("run.tsv"),
@@ -2136,7 +2140,7 @@ mod cleanup_tests {
             step.state = state;
             if name == "s1" {
                 step.mr = vec![format!("{}{}7", n.app, n.change)];
-                step.head = vec!["abcdef1".to_owned()];
+                step.head = vec![HEAD.to_owned()];
             }
             steps.push(step);
         }
@@ -2166,7 +2170,7 @@ mod cleanup_tests {
         let n = names(kind);
         looped.world.forge.add_project(n.app);
         let pr = format!("{}{}7", n.app, n.change);
-        looped.world.forge.add_change(&pr, "feature", "abcdef1");
+        looped.world.forge.add_change(&pr, "feature", HEAD);
         merge(&looped.world, &pr);
         looped
     }

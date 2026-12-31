@@ -304,8 +304,7 @@ pub fn green_on(forge: &FakeRunForge, pr: &str, head: &str) {
 }
 
 /// The default branch's pipeline at `commit` of `project`, green, as
-/// `post-merge` reads it: protocol 2 reads the default branch's pipeline,
-/// protocol 1 (version 58) the commit's checks.
+/// `post-merge` reads it.
 pub fn default_green(harness: &Harness, project: &str, commit: &str) {
     harness.world.forge.script_checks(
         project,

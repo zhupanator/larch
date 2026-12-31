@@ -105,7 +105,7 @@ pub(super) fn add_word(dir: &Path, kind: &str, input: &str, words: &str) -> Resu
     Ok(word)
 }
 
-fn need_two(verb: &str, dir: &Path) -> Result<(), String> {
+pub(super) fn need_two(verb: &str, dir: &Path) -> Result<(), String> {
     if protocol_two(dir) {
         Ok(())
     } else {

@@ -45,11 +45,7 @@ struct Checked {
 /// posted or filed; running it again goes on from there.
 pub fn split_start(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Ok(refused(
-            "split-start is protocol 2's: this run is protocol 1",
-        ));
-    }
+    run.protocol()?;
     let name = args.step.as_str();
     let dir = run.step_dir(name)?;
     let checked = match check(&run, &dir, name) {

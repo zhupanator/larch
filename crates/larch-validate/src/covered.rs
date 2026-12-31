@@ -57,7 +57,7 @@ pub fn covered(git: &Git, head: &str, base: &str) -> Result<Answer, String> {
     )))
 }
 
-/// Whether a receipt gives the nine checks to the pull requests of `branch`, and
+/// Whether a receipt gives its checks to the pull requests of `branch`, and
 /// not CI's own jobs. `base` is the tip of `main`.
 pub fn by_receipt(git: &Git, base: &str, branch: &str) -> Result<bool, String> {
     if branch.starts_with(PROOF_HEADS) {

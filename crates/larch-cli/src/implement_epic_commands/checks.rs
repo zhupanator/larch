@@ -154,12 +154,10 @@ pub fn step_dir_of(args: &ChecksArgs) -> Option<&Path> {
     }
 }
 
-/// Refuse a step directory of a protocol-1 run for `verb`.
-fn protocol_two(dir: &Path, verb: &str) -> Result<(super::Run, String), String> {
+/// The run and step of a step directory, refused for a protocol-1 run.
+fn protocol_two(dir: &Path) -> Result<(super::Run, String), String> {
     let (run, step) = step_of(dir)?;
-    if run.protocol()? != 2 {
-        return Err(format!("{verb} is protocol 2's; this run is protocol 1"));
-    }
+    run.protocol()?;
     Ok((run, step))
 }
 
@@ -211,7 +209,7 @@ fn substitute(args: &SubstituteArgs) -> Verb {
 fn merge(args: &MergeArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
     let into = whole(&args.into, "--into")?;
-    let (run, step) = protocol_two(&args.dir, "checks merge")?;
+    let (run, step) = protocol_two(&args.dir)?;
     let mut files = settle_files(&args.dir)?;
     // What each round was asked and who answered it.
     for name in all_file_names(&args.dir)
@@ -248,7 +246,7 @@ fn merge(args: &MergeArgs) -> Verb {
 fn after(args: &MergeArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
     let into = whole(&args.into, "--into")?;
-    protocol_two(&args.dir, "checks after")?;
+    protocol_two(&args.dir)?;
     let after = checks::after(round, into, &args.reviewers, &settle_files(&args.dir)?)?;
     if !after.kept {
         write_once(&args.dir, &format!("after-{into}.md"), &after.text)?;
@@ -259,7 +257,7 @@ fn after(args: &MergeArgs) -> Verb {
 fn exhausted(args: &ExhaustedArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
     let into = whole(&args.into, "--into")?;
-    protocol_two(&args.dir, "checks exhausted")?;
+    protocol_two(&args.dir)?;
     let name = format!("exhausted-{into}.md");
     let mut files = settle_files(&args.dir)?;
     if let Some(text) = read_optional(&args.dir.join(&name))? {
@@ -274,7 +272,7 @@ fn exhausted(args: &ExhaustedArgs) -> Verb {
 
 fn red(args: &RedArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
-    protocol_two(&args.dir, "checks red")?;
+    protocol_two(&args.dir)?;
     match checks::red(&read_file(&args.ci)?)? {
         checks::Red::Infra(url) => Ok(Outcome::ok(vec![format!("infra {url}")])),
         checks::Red::Findings { text, jobs } => {
@@ -301,9 +299,7 @@ pub(super) fn check_checked(args: &CheckWorkerArgs, file: &Path) -> Verb {
     };
     let dir = findings_path.parent().unwrap_or_else(|| Path::new("."));
     let (run, _) = step_of(dir)?;
-    if run.protocol()? != 2 {
-        return Err("--kind checked is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     if args.counts.is_some()
         || args.fixed.is_some()
         || args.disputed.is_some()

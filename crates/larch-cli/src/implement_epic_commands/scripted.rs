@@ -5,7 +5,7 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     clone::{changed_names, printed},
-    landing::ci_wait_for,
+    gating::gated_wait,
     programs::{Programs, programs},
     recording::CheckedResult,
     restricting::{self, changed},
@@ -81,13 +81,6 @@ pub trait Workspace: Send + Sync {
         target_url: &'a str,
         target: &'a str,
     ) -> LocalFuture<'a, MergedTarget>;
-    /// Merge `base` into `branch` and push it when the merge is clean.
-    fn merge_in<'a>(
-        &'a self,
-        clone_url: &'a str,
-        branch: &'a str,
-        base: &'a str,
-    ) -> LocalFuture<'a, bool>;
     /// Branch from `base`, run the formatters, commit the changes, and push.
     fn format_branch<'a>(
         &'a self,
@@ -566,35 +559,6 @@ impl Workspace for GitWorkspace {
         ))
     }
 
-    fn merge_in<'a>(
-        &'a self,
-        clone_url: &'a str,
-        branch: &'a str,
-        base: &'a str,
-    ) -> LocalFuture<'a, bool> {
-        Box::pin(async move {
-            let clone = Clone::new(clone_url).await?;
-            clone
-                .checkout(branch, Some(&format!("origin/{branch}")))
-                .await?;
-            let merge = MergeRequest::Commit {
-                theirs: reference(&format!("origin/{base}"))?,
-                no_edit: true,
-                strategy_ours: false,
-            };
-            if clone
-                .cli()?
-                .merge(merge, &clone.cancellation)
-                .await
-                .is_err()
-            {
-                return Ok(false);
-            }
-            clone.push(branch).await?;
-            Ok(true)
-        })
-    }
-
     fn format_branch<'a>(
         &'a self,
         clone_url: &'a str,
@@ -790,7 +754,7 @@ impl Drop for ScriptClaim {
     }
 }
 
-/// Wait for the CI of a reformat step's PR as the run's protocol does,
+/// Wait for the CI of a reformat step's PR as a landing does,
 /// starting none: the `pipeline` line, and why the step falls back, `None`
 /// on a green end.
 async fn reformat_ci(
@@ -800,9 +764,9 @@ async fn reformat_ci(
     pr: &str,
     head: &str,
 ) -> Result<(String, Option<String>), String> {
-    let protocol = run.protocol()?;
+    run.protocol()?;
     Ok(
-        match ci_wait_for(forge, pace, protocol, pr, head, false).await {
+        match gated_wait(forge, pace, pr, head, false, &mut Vec::new()).await {
             Ok(result) => {
                 let first = result.lines.first().cloned().unwrap_or_default();
                 let short = match result.verdict {

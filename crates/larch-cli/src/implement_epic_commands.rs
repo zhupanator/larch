@@ -80,13 +80,6 @@ mod recovering;
 mod red_main;
 mod red_round;
 mod relocating;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 mod remainders;
 mod removing;
 #[cfg_attr(
@@ -1282,6 +1275,13 @@ pub struct ReviewFirstArgs {
     /// in their order. Without one it is the project's default branch.
     #[arg(long)]
     target: Vec<String>,
+    /// Protocol 3: the owner's answer is to this request, by the name that a call
+    /// gave it.
+    #[arg(long, requires = "answer")]
+    request: Option<String>,
+    /// Protocol 3: the file with the owner's answer.
+    #[arg(long, requires = "request")]
+    answer: Option<PathBuf>,
     /// Run the panel here: what the job that `review-first` starts is given.
     #[arg(long, hide = true)]
     in_job: bool,

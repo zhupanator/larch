@@ -9,7 +9,7 @@
 //! A record never changes once it is posted. What becomes of a finding later is
 //! told in records of its own, which name it by its [`Reference`].
 
-use super::{sorting::record::is_private, table::project_of};
+use super::{phases::LIMIT, sorting::record::is_private, table::project_of};
 use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
@@ -105,15 +105,19 @@ impl Repair {
     }
 }
 
-/// A finding's full name: `acme/app C1-R2-F3`, or `acme/app C1-V-F3` for one that
-/// the check of the cycle's repairs found.
+/// The cycle that a name of the resolution has: after every real one.
+const RESOLUTION: u8 = LIMIT + 1;
+
+/// A finding's full name: `acme/app C1-R2-F3`, `acme/app C1-V-F3` for one that the
+/// check of the cycle's repairs found, or `acme/app X2-F3` for what operation 2 of
+/// the resolution has to change.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Reference {
     pub project: String,
     pub cycle: u8,
-    /// 0 for the check of the cycle's repairs.
-    pub round: u8,
+    /// 0 for the check of the cycle's repairs. In the resolution the operation.
+    pub round: u16,
     pub number: u32,
 }
 
@@ -127,8 +131,9 @@ impl Reference {
             number,
             ..
         } = self;
-        match round {
-            0 => format!("C{cycle}-V-F{number}"),
+        match (cycle, round) {
+            (&RESOLUTION, _) => format!("X{round}-F{number}"),
+            (_, 0) => format!("C{cycle}-V-F{number}"),
             _ => format!("C{cycle}-R{round}-F{number}"),
         }
     }
@@ -136,9 +141,9 @@ impl Reference {
 
 impl Reference {
     /// Its cycle and its round, the check of a cycle's repairs after its rounds.
-    pub(crate) const fn order(&self) -> (u8, u8) {
+    pub(crate) const fn order(&self) -> (u8, u16) {
         let round = match self.round {
-            0 => u8::MAX,
+            0 => u16::MAX,
             round => round,
         };
         (self.cycle, round)
@@ -147,7 +152,7 @@ impl Reference {
     /// The cycle whose repairs are for it.
     pub(super) const fn repaired_in(&self) -> u8 {
         match self.round {
-            0 => self.cycle + 1,
+            0 if self.cycle < RESOLUTION => self.cycle + 1,
             _ => self.cycle,
         }
     }
@@ -165,13 +170,20 @@ impl FromStr for Reference {
         let read = || {
             let (project, name) = text.split_once(' ')?;
             let mut parts = name.split('-');
-            Some(Self {
-                project: project.to_owned(),
-                cycle: parts.next()?.strip_prefix('C')?.parse().ok()?,
-                round: match parts.next()? {
+            let first = parts.next()?;
+            let (cycle, round) = if let Some(operation) = first.strip_prefix('X') {
+                (RESOLUTION, operation.parse().ok()?)
+            } else {
+                let round = match parts.next()? {
                     "V" => 0,
                     round => round.strip_prefix('R')?.parse().ok()?,
-                },
+                };
+                (first.strip_prefix('C')?.parse().ok()?, round)
+            };
+            Some(Self {
+                project: project.to_owned(),
+                cycle,
+                round,
                 number: parts.next()?.strip_prefix('F')?.parse().ok()?,
             })
         };
@@ -200,7 +212,20 @@ pub(super) const fn repaired_in(place: &Place) -> u8 {
     match place.unit {
         Unit::Epic { cycle } => cycle,
         Unit::Repairs { cycle, .. } => cycle + 1,
+        Unit::Resolution { .. } => RESOLUTION,
         _ => 0,
+    }
+}
+
+/// The place of the operation `number` of the resolution of `epic`.
+#[must_use]
+pub fn operation(epic: &str, number: u16) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Resolution {
+            check: format!("x{number}"),
+        },
+        round: 1,
     }
 }
 
@@ -267,7 +292,9 @@ impl Record for Findings {
     }
 
     fn check(&self) -> Result<(), String> {
-        of_an_epic(&self.place)?;
+        if !matches!(self.place.unit, Unit::Resolution { .. }) {
+            of_an_epic(&self.place)?;
+        }
         let own = |it: &Revision| project_in(&it.of).as_ref() == Some(&self.project);
         if self.revisions.is_empty() || !self.revisions.iter().all(own) {
             return Err(format!("not every branch read is one of {}", self.project));
@@ -283,9 +310,13 @@ impl Findings {
     /// The full name of its finding `number`.
     #[must_use]
     pub fn reference(&self, number: u32) -> Reference {
-        let (cycle, round) = match self.place.unit {
-            Unit::Epic { cycle } => (cycle, self.place.round),
-            Unit::Repairs { cycle, .. } => (cycle, 0),
+        let (cycle, round) = match &self.place.unit {
+            Unit::Epic { cycle } => (*cycle, self.place.round.into()),
+            Unit::Repairs { cycle, .. } => (*cycle, 0),
+            Unit::Resolution { check } => {
+                let number = check.strip_prefix('x').and_then(|it| it.parse().ok());
+                (RESOLUTION, number.unwrap_or(0))
+            }
             // `check` refuses any other.
             _ => (0, 0),
         };

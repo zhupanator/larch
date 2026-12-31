@@ -6,7 +6,7 @@ mod review_engine_repairs_tests {
         left::Cause,
         position::{Condition, Position, Positions, Required, View, Wording},
         record::{Fault, RecordRef, read, write},
-        repairs::{Answer, Because, Due, Repairs, Shown, answered, asked, refusal},
+        repairs::{Answer, Because, Due, Repairs, Shown, answered, asked, form, refusal},
         settled::{Item, Settled},
         subject::{
             ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, ItemId, Party, Place,
@@ -83,6 +83,26 @@ elsewhere: every caller of `read`: none other took a short read
     /// The faults of `text`, on one line.
     fn faults(due: &[Due], text: &str) -> String {
         read_all(due, text).expect_err("a refusal").join("; ")
+    }
+
+    #[test]
+    fn a_filled_form_is_read_as_the_answers() {
+        let due = [item(&["cut", "empty"]), job("build.x")];
+        let mut filled = form(&due);
+        for (blank, given) in [
+            ("<full commit id>", "c".repeat(40)),
+            (
+                "<test, contract, code or run> <where>",
+                "run checks/3".to_owned(),
+            ),
+            ("<file>:<line>", "src/b.rs:9".to_owned()),
+            ("<its name>", "reads_a_cut_file".to_owned()),
+        ] {
+            filled = filled.replace(blank, &given);
+        }
+        let filled = filled.replace(['<', '>'], "");
+        let repairs = read_all(&due, &filled).expect("the form is what is read");
+        assert_eq!(repairs.answers.len(), 2);
     }
 
     #[test]

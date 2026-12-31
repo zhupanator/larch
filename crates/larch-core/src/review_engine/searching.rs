@@ -14,7 +14,7 @@ use super::{
     material::{Read, session},
     panel::{Level, ROLES, Setup, Specialty},
     posted::public,
-    subject::{Digest, Obligation, Place, Revision},
+    subject::{Digest, ItemId, Obligation, Place, Revision},
 };
 use crate::{
     implement_epic::{
@@ -477,9 +477,32 @@ impl Raised {
 /// An answer of another round or about other revisions, and what
 /// [`Inventory::collect`] refuses.
 pub fn collect(
-    (place, revisions): (&Place, &[Revision]),
+    of: (&Place, &[Revision]),
     answers: &[Findings],
     coverage: Vec<Coverage>,
+    before: &[Inventory],
+) -> Result<Inventory, String> {
+    collect_with(of, answers, (coverage, &[]), before)
+}
+
+/// A finding that says that an item still fails, though an earlier review settled
+/// what has to hold of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StillFails {
+    pub call: CallId,
+    /// The place of the finding in its answer, from 1.
+    pub finding: u32,
+    pub item: ItemId,
+}
+
+/// [`collect`] with the findings on `carried` items, which go to no judge.
+///
+/// # Errors
+/// As [`collect`].
+pub fn collect_with(
+    (place, revisions): (&Place, &[Revision]),
+    answers: &[Findings],
+    (coverage, carried): (Vec<Coverage>, &[StillFails]),
     before: &[Inventory],
 ) -> Result<Inventory, String> {
     let mut proposals = Vec::new();
@@ -498,12 +521,9 @@ pub fn collect(
                 at: &one.at,
                 text: &one.text,
                 older: one.older.as_deref(),
-                carried: (answer.examined.iter())
-                    .filter(|it| it.finding.is_some_and(|own| at == own))
-                    .filter_map(|it| match &it.what {
-                        Obligation::Carried(id) => Some(id.clone()),
-                        _ => None,
-                    })
+                carried: (carried.iter())
+                    .filter(|it| it.call == answer.call && it.finding == at)
+                    .map(|it| it.item.clone())
                     .collect(),
             });
         }

@@ -28,7 +28,7 @@ use larch_core::{
         examined::{Looked, NONE},
         left::Gap,
         record::write,
-        searching::{Material, collect},
+        searching::{Material, StillFails, collect_with},
         subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
@@ -79,13 +79,21 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             let of = (given.place, revisions.as_slice());
             let coverage = coverage(&own);
             let settled = settled(given.snapshot);
-            for (answer, mut seen) in answers.iter_mut().zip(seen) {
-                seen.retain(
-                    |it| matches!(&it.what, Obligation::Carried(id) if settled.contains(id)),
-                );
-                answer.examined = seen;
+            let mut carried = Vec::new();
+            for answer in &answers {
+                for one in &answer.examined {
+                    if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
+                        && settled.contains(item)
+                    {
+                        carried.push(StillFails {
+                            call: answer.call.clone(),
+                            finding,
+                            item: item.clone(),
+                        });
+                    }
+                }
             }
-            let found = collect(of, &answers, coverage, given.earlier)?;
+            let found = collect_with(of, &answers, (coverage, &carried), given.earlier)?;
             return Ok(Discovered::Searched(Box::new(found)));
         }
         plan.waves.push(next);
@@ -363,7 +371,6 @@ fn looked(trees: &Path, answers: &[Findings]) -> Vec<Vec<Looked>> {
                 looked.result = Examined::No {
                     why: format!("its evidence `{}` is not in the trees", bad.reference),
                 };
-                looked.finding = None;
             }
         }
         looked

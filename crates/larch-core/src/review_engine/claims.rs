@@ -9,6 +9,7 @@ use super::{
     call::{CallId, Duty},
     decision::{Decision, Route},
     record::Record,
+    sorting::own,
     subject::{
         Assignment, ClaimId, ClaimRef, Evidence, FindingRef, ItemId, Obligation, Party, Place,
         Revision, check_evidence, distinct, filled,
@@ -107,7 +108,8 @@ pub enum Sorting {
 
 impl Sorting {
     /// The same with a group for each of `claims` that no judge decides. Two of them
-    /// on one item may be one defect.
+    /// on one item may be one defect, and so may one of them and a judged one in the
+    /// same file: no judge compared them.
     #[must_use]
     pub fn with_carried(mut self, claims: &[Claim]) -> Self {
         if let Self::Ended {
@@ -115,7 +117,18 @@ impl Sorting {
         } = &mut self
         {
             let carried: Vec<&Claim> = claims.iter().filter(|it| !it.is_new()).collect();
+            let named = |id: &ClaimId| claims.iter().find(|it| it.id == *id);
+            let judged: Vec<(ClaimId, BTreeSet<&str>)> = (groups.iter())
+                .filter(|it| it.outcome.route() != Route::Discard)
+                .filter_map(|it| {
+                    let files = it.claims.iter().filter_map(named).flat_map(own);
+                    Some((it.claims.first()?.clone(), files.collect()))
+                })
+                .collect();
             for (at, one) in carried.iter().enumerate() {
+                let files = own(one);
+                let near = judged.iter().filter(|(_, it)| !it.is_disjoint(&files));
+                maybe_same.extend(near.map(|(it, _)| (one.id.clone(), it.clone())));
                 groups.push(Group {
                     claims: vec![one.id.clone()],
                     outcome: Outcome::Unfiltered,
@@ -229,7 +242,7 @@ impl Outcome {
         match (self, self.route()) {
             (Self::Unfiltered, _) => 1,
             (_, Route::Keep) => 0,
-            _ => 2,
+            _ => CLOSED,
         }
     }
 
@@ -242,6 +255,9 @@ impl Outcome {
         }
     }
 }
+
+/// The rank of what goes to no discussion.
+const CLOSED: u8 = 2;
 
 /// Where the groups of a sorted inventory go.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -405,7 +421,11 @@ impl Inventory {
             .collect();
         for one in proposals {
             let (at, failure) = (even(one.at), failure(one.text));
-            if let Some((_, claim)) = earlier.get(&(at.clone(), failure.clone())) {
+            // What still fails, though its claim was once discarded, is told whole.
+            let is_closed = |rank: u8| rank < CLOSED || one.carried.is_empty();
+            if let Some((_, claim)) =
+                (earlier.get(&(at.clone(), failure.clone()))).filter(|(rank, _)| is_closed(*rank))
+            {
                 known.push(Known {
                     from: one.from,
                     claim: claim.clone(),
@@ -646,5 +666,122 @@ impl Record for Inventory {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod carried_tests {
+    use super::*;
+    use crate::review_engine::subject::{Commit, Digest, Unit};
+
+    fn place(round: u8) -> Place {
+        Place {
+            subject: "a/app#1".to_owned(),
+            unit: Unit::Epic { cycle: 1 },
+            round,
+        }
+    }
+
+    fn call(round: u8) -> CallId {
+        CallId {
+            place: place(round),
+            reviewer: Party::new("epic-generic").expect("party"),
+            stands_for: None,
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty: Duty::Search,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    /// The claims of `proposals`, each its place, its title and whether it is on an
+    /// item that was handed on.
+    fn found(round: u8, proposals: &[(&str, &str, bool)], before: &[Inventory]) -> Inventory {
+        let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+        let revision = Revision {
+            of: "a~app@main".to_owned(),
+            base: commit("a"),
+            head: commit("b"),
+        };
+        let item = ItemId::new("s1.F1").expect("id");
+        let proposals = (1..)
+            .zip(proposals)
+            .map(|(number, (at, title, carried))| Proposal {
+                from: FindingRef {
+                    place: place(round),
+                    finder: call(round).reviewer,
+                    assignment: call(round).assignment,
+                    number,
+                    record: Digest::of("the answer"),
+                },
+                title,
+                at,
+                text: "Actual: the tail is lost",
+                older: None,
+                carried: carried.then(|| item.clone()).into_iter().collect(),
+            });
+        Inventory::collect(
+            (&place(round), &[revision]),
+            vec![call(round)],
+            Vec::new(),
+            proposals.collect(),
+            before,
+        )
+        .expect("claims")
+    }
+
+    fn judged(claims: &Inventory, id: &str, decision: Decision) -> Inventory {
+        let sorting = Sorting::Ended {
+            calls: vec![CallId {
+                duty: Duty::Sort,
+                ..call(claims.place.round)
+            }],
+            groups: vec![Group {
+                claims: vec![ClaimId::new(id).expect("claim")],
+                outcome: Outcome::Decided {
+                    decision,
+                    fact: "a.rs:1".to_owned(),
+                },
+            }],
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        let all = Inventory {
+            sorting: sorting.with_carried(&claims.claims),
+            ..claims.clone()
+        };
+        all.check().expect("a record");
+        all
+    }
+
+    /// The judge compares no carried claim, so one to be filed that lies in the same
+    /// file waits until the discussion has said whether they are one defect.
+    #[test]
+    fn a_claim_beside_a_carried_one_is_not_filed_yet() {
+        let near = [
+            ("x/a.rs:1", "it still fails", true),
+            ("x/a.rs:9", "a loss", false),
+        ];
+        let far = [near[0], ("x/b.rs:9", "a loss", false)];
+        for (proposals, held) in [(near, 1), (far, 0)] {
+            let all = judged(&found(1, &proposals, &[]), "B002", Decision::FileOlder);
+            let routed = all.routed().expect("routed");
+            assert_eq!((routed.kept.len(), routed.held.len()), (1, held));
+            assert_eq!(routed.file.len(), 1 - held);
+        }
+    }
+
+    /// In the words of a claim that was discarded, a carried item is still told.
+    #[test]
+    fn a_carried_claim_outlives_a_discarded_one() {
+        let first = found(1, &[("x/a.rs:1", "a loss", false)], &[]);
+        for (decision, told) in [(Decision::DiscardMinor, 1), (Decision::KeepHarm, 0)] {
+            let before = [judged(&first, "B001", decision)];
+            let carried = found(2, &[("x/a.rs:1", "a loss", true)], &before);
+            assert_eq!(carried.claims.len(), told, "{decision:?}");
+            assert_eq!(carried.known.len(), 1 - told, "{decision:?}");
+            let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
+            assert_eq!(new.known.len(), 1, "{decision:?}");
+        }
     }
 }

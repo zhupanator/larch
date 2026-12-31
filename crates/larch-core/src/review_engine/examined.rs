@@ -18,13 +18,16 @@ pub const HEADING: &str = "## Examined";
 /// The reference of what was looked for and isn't there.
 pub const NONE: &str = "none";
 
+const BROKEN: &str = "broken, finding ";
+
 /// One assigned thing, and what the answer says of it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Looked {
     pub what: Obligation,
     pub result: Examined,
-    /// The finding of the answer that says why it doesn't hold.
+    /// The finding of the answer that says why it doesn't hold, also where the
+    /// evidence for having examined it is wanting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finding: Option<u32>,
 }
@@ -72,10 +75,13 @@ pub fn read(lines: &[&str], owes: &[Obligation], findings: usize) -> Vec<Looked>
             Some([one]) => one.result(findings),
             Some(_) => Err("the answer speaks of it more than once".to_owned()),
         };
-        let (result, finding) = result.unwrap_or_else(|why| (Examined::No { why }, None));
+        let finding = match said.get(&number).map(Vec::as_slice) {
+            Some([one]) => one.finding(findings),
+            _ => None,
+        };
         Looked {
             what: what.clone(),
-            result,
+            result: result.unwrap_or_else(|why| Examined::No { why }),
             finding,
         }
     };
@@ -83,12 +89,19 @@ pub fn read(lines: &[&str], owes: &[Obligation], findings: usize) -> Vec<Looked>
 }
 
 impl Said<'_> {
-    /// What it says, with the finding that it names. The error says why the thing
-    /// counts as not examined.
+    /// The finding that it names.
+    fn finding(&self, findings: usize) -> Option<u32> {
+        let number = self.word.strip_prefix(BROKEN)?.trim().parse().ok()?;
+        (1..=findings)
+            .contains(&number)
+            .then(|| u32::try_from(number).ok())?
+    }
+
+    /// The error says why the thing counts as not examined.
     ///
     /// The evidence shows by itself that code and tests were examined, so nothing
     /// hangs on what a judge makes of the finding.
-    fn result(&self, findings: usize) -> Result<(Examined, Option<u32>), String> {
+    fn result(&self, findings: usize) -> Result<Examined, String> {
         let word = self.word;
         let evidence: Vec<_> = self.lines.iter().filter_map(|line| piece(line)).collect();
         let without = |what: &str| format!("the answer says `{word}` of it without {what}");
@@ -107,19 +120,15 @@ impl Said<'_> {
             }
             Ok(())
         };
-        let mut finding = None;
         if word == "holds" {
             both(false)?;
-        } else if let Some(number) = word.strip_prefix("broken, finding ") {
-            let number = number.trim().parse::<usize>().ok();
-            let number = number.filter(|it| (1..=findings).contains(it));
-            finding = number.and_then(|it| u32::try_from(it).ok());
-            if finding.is_none() {
+        } else if word.starts_with(BROKEN) {
+            if self.finding(findings).is_none() {
                 return Err(without("a finding of the answer"));
             }
             both(true)?;
         } else if word == "void" {
-            if evidence.is_empty() {
+            if evidence.iter().all(|it| it.reference == NONE) {
                 return Err(without("evidence"));
             }
         } else if word == "unseen" {
@@ -132,7 +141,7 @@ impl Said<'_> {
         } else {
             return Err("the answer doesn't say how it stands".to_owned());
         }
-        Ok((Examined::Yes { evidence }, finding))
+        Ok(Examined::Yes { evidence })
     }
 }
 
@@ -192,6 +201,7 @@ mod tests {
             format!("1: holds\n{CODE}\ntest none: nothing there"),
             format!("1: broken, finding 2\n{CODE}\n{TEST}"),
             "1: void".to_owned(),
+            "1: void\ntest none: I looked in tests/".to_owned(),
             "1: unseen".to_owned(),
             format!("1: fine\n{CODE}\n{TEST}"),
             format!("1: holds\n{CODE}\n{TEST}\n1: unseen\nno"),

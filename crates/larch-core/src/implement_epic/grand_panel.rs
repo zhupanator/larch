@@ -22,7 +22,7 @@ use crate::review_engine::{
     localizing::of_an_epic,
     panel::{Level, Panel, ROLES, Role, Specialty},
     record::Record,
-    subject::{Assignment, Digest, ItemId, Obligation, Party, Place, distinct},
+    subject::{Assignment, ClaimRef, Digest, ItemId, Obligation, Party, Place, distinct},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -589,12 +589,20 @@ impl Assigned {
 /// One whose claims aren't sorted.
 pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
     let (mut closed, mut repaired) = (String::new(), String::new());
+    // One that this cycle raised again already.
+    let here = rounds.iter().filter(|it| it.place.same_unit(place));
+    let again: Vec<&ClaimRef> = here.flat_map(|it| &it.known).map(|it| &it.claim).collect();
     for round in rounds {
         let routed = round.routed()?;
         let is_kept = |id| routed.kept.iter().any(|it| it.claims.contains(id));
         for claim in &round.claims {
             // An earlier cycle read other trees.
-            let to = if !round.place.same_unit(place) && is_kept(&claim.id) {
+            let own = ClaimRef {
+                place: round.place.clone(),
+                claim: claim.id.clone(),
+            };
+            let is_back = again.contains(&&own);
+            let to = if !round.place.same_unit(place) && is_kept(&claim.id) && !is_back {
                 &mut repaired
             } else {
                 &mut closed
@@ -652,9 +660,9 @@ impl Record for Assignments {
 mod tests {
     use super::*;
     use crate::review_engine::{
-        claims::{Claim, Group, Outcome, Sorting},
+        claims::{Claim, Group, Known, Outcome, Sorting},
         decision::Decision,
-        subject::{ClaimId, Unit},
+        subject::{ClaimId, FindingRef, Unit},
     };
 
     fn assigned(kind: Kind, owes: Vec<Obligation>) -> Assigned {
@@ -777,5 +785,24 @@ mod tests {
         assert!(closed.contains("closed before") && closed.contains("kept here"));
         assert!(repaired.contains("kept before"));
         assert!(!closed.contains("kept before") && !repaired.contains("closed"));
+
+        // Raised again in this cycle, it is on these trees too.
+        let mut rounds = rounds;
+        let known = Known {
+            from: FindingRef {
+                place: place(2, 1),
+                finder: Party::new("epic-generic").expect("party"),
+                assignment: Assignment::new("whole").expect("assignment"),
+                number: 1,
+                record: Digest::of("it"),
+            },
+            claim: ClaimRef {
+                place: place(1, 1),
+                claim: ClaimId::new("B001").expect("claim"),
+            },
+        };
+        rounds[2].known.push(known);
+        let text = earlier(&place(2, 2), &rounds[..]).expect("text");
+        assert!(!text.contains("# Kept in an earlier"), "{text}");
     }
 }

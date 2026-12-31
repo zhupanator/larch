@@ -8,6 +8,7 @@ mod review_engine_discovering_tests {
         grand_tests::review_engine_grand_tests::{Epic, TREE, assignment, brought, party, runs_on},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
+        searching::first_call,
     };
     use larch_core::{
         implement_epic::epic_snapshot::{
@@ -19,6 +20,7 @@ mod review_engine_discovering_tests {
             claims::{Claim, Examined, Inventory, Sorting},
             conversation::{Conversation, Launch, Ran, RunsOn},
             costs::{conversation, rows},
+            evidence::{AnswerFile, Findings},
             ledger::{Answer, Status},
             left::{Gap, Open},
             panel::Reviewer,
@@ -206,6 +208,19 @@ mod review_engine_discovering_tests {
             let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
             all.sort();
             all
+        }
+
+        /// The digest of the generic reviewer's kept answer in the first round.
+        fn kept(&self, own: &str) -> Digest {
+            let root = self.epic.folder.path().join("reviews");
+            let keeper = Keeper {
+                root: &root,
+                subject: &self.epic.snapshot.place.subject,
+                unit: &self.epic.unit,
+            };
+            let call = first_call(&self.place(1), &party("epic-generic"), &assignment(own));
+            let kept: Option<Findings> = keeper.kept(&AnswerFile::of(&call)).expect("kept");
+            Digest::of(&write(&kept.expect("an answer")).expect("written"))
         }
 
         /// The conversation of a reviewer in an assignment of the first round.
@@ -651,6 +666,9 @@ mod review_engine_discovering_tests {
             if !is_new {
                 assert_eq!(found.claims[0].carried.first(), Some(&id));
                 assert_eq!(found.routed().expect("routed").kept.len(), 1);
+                // It names the answer as it is kept.
+                let from = &found.claims[0].from[0];
+                assert_eq!(from.record, panel.kept(from.assignment.as_str()));
             }
         }
     }

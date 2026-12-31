@@ -255,9 +255,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 If one of these two fences fails:
 
 - With `CANDIDATE_COMMITTED`, repeat only the second fence. It finds a PR that
-  is already open. If the first one failed right after that line, `## Mac tests`
-  starts the tests.
-- With only `CANDIDATE_BRANCH_CREATED`, this run left an incomplete branch.
+  is already open. - With only `CANDIDATE_BRANCH_CREATED`, this run left an incomplete branch.
   Remove it as described under "Abandon a candidate" below. Then run both fences
   again.
 - With neither, creation was not confirmed. If the branch or worktree exists, it
@@ -272,9 +270,9 @@ to 40 minutes for it, and builds from scratch when it left nothing usable. That
 includes a merged commit whose files differ from the release branch because
 `main` moved.
 
-Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. Then run only the wait
-fence of `## Mac tests`, since `release cut` started them, and go on after their
-pass. The next command waits for the candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
+Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. Then wait
+for `## Mac tests` to pass. `release cut` started them, so an uninterrupted run needs
+only the wait fence there. The next command waits for the candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
 and otherwise requests a protected squash merge. Never pass `--admin` or a
 queue-bypass option. Strict branch protection makes the merged tree the one that
 this CI tested. With a merge queue, ordinary `origin/main` advancement
@@ -401,7 +399,8 @@ until the next build there replaces it. The release worktree and branch stay too
 
 **Abandon a candidate** only while its PR is not merged, and only a candidate of
 this run or one that the operator named. Close the PR if there
-is one. Run `git worktree remove --force` on the release worktree, then
+is one, and delete its remote branch: `gh pr close "$PR_NUMBER" --repo "$REPO" --delete-branch`.
+Otherwise the next candidate of this version can't be pushed. Run `git worktree remove --force` on the release worktree, then
 `git branch -D "release/v${NEW_VERSION}"`. Delete the `.env` file of its
 recovery record too. Before a new `/release`, also run
 `git checkout main`.
@@ -443,8 +442,10 @@ what runs there. A pass counts for exactly these files, also one from before.
 one. Never go round that. On a system other than macOS the job says `MAC_TESTS=none`
 and nothing refuses.
 
-Start them yourself only for a commit that a refusal names, or again after an
-interruption or a failure. An equal run that is under way is joined:
+Start them yourself in four cases: `release cut` warned that they did not start, the
+session was restarted, they failed, or a refusal names a commit. Take that commit as
+`MAC_TESTS_COMMIT`, otherwise the `HEAD` of the release worktree. An equal run that is
+under way is joined:
 
 ```bash
 # lint-consecutive-bash: ok the wait repeats in its own calls after the launch
@@ -464,17 +465,19 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
   --max-wait-s 270
 ```
 
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, continue only when `BGJOB_RC=0`. Tell the operator the result from `$NOTES_DIR/bgjob/release-mac-tests.stdout.log`: `MAC_TESTS_SECONDS` less the seconds of the `PASS` line is the wait in the queue.
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, continue only when `BGJOB_RC=0`. Tell the operator the result from `$NOTES_DIR/bgjob/release-mac-tests.stdout.log`: `MAC_TESTS_SECONDS`, which includes the wait in the queue, and the `PASS` line.
 
 Otherwise stop, and show the operator the failed tests, which
-`$NOTES_DIR/bgjob/release-mac-tests.stderr.log` names. Nothing is tagged or published
-yet. After a fault of the Mac itself the job has already tried twice. Start it again
+`$NOTES_DIR/bgjob/release-mac-tests.stderr.log` names. Nothing is published
+yet, and nothing tagged unless Step 6 refused. After a fault of the Mac itself the job has already tried twice. Start it again
 once that is repaired, or when the operator says that a test failed by chance.
 A fault of the code needs a repair on `main`:
 
 - The candidate isn't merged: abandon it, as Step 5 says. After the repair start
   `/release` again.
-- It is merged: its commit can't get the repair any more. Leave it untagged. The
+- It is merged: its commit can't get the repair any more. Leave it untagged. If it has
+  a tag and a draft already, follow "Rollback before publication" in
+  `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. The
   operator merges the repair and a revert of the release PR, which takes the version
   back. Remove the release worktree, branch and record as for an abandoned
   candidate, then start `/release` again.
@@ -512,7 +515,7 @@ On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and
 
 Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the remote branch to confirm it. That branch is what `.claude-plugin/marketplace.json` pins installed plugin content to, so this ordering guarantees an install never fetches content for a version whose verified binary does not exist yet. A pin failure fails the command: the release is published but no installer would receive it, so re-run Step 6 rather than continuing. `RELEASE_PIN_REF` and `RELEASE_PIN_OID` report the advanced pin on success. Re-running is safe; the command skips the push when the branch already names the tagged commit.
 
-If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. If it refuses the assets of a draft, for their names, sizes, digests, content or attestations, a repeat would refuse them again: replace them first, as the recovery at the end of Step 5 says. After any other failure run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. Write `release finish --resume` for `release finish` in the start fence.
+If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. If it refuses the assets of a draft, for their names, sizes, digests, content or attestations, a repeat would refuse them again: replace them first, as the recovery at the end of Step 5 says. If it refuses a draft because its Mac tests have not passed, run `## Mac tests` first. After any other failure run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. Write `release finish --resume` for `release finish` in the start fence.
 
 That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion. Without `--resume` the command refuses a Release that is published already. In the first call of a release that means that something else published it: stop, and tell the operator.
 

@@ -157,14 +157,15 @@ esac
 const MAKE_STUB: &str = r#"#!/usr/bin/env bash
 case "$*" in
   "--silent validate TESTS=all ASAP=1")
-    git rev-parse HEAD > asked
-    printf 'validate %s\n' "$(cat asked)" >> "$CALLS.validations"
+    mkdir -p target
+    git rev-parse HEAD > target/asked
+    printf 'validate %s\n' "$(cat target/asked)" >> "$CALLS.validations"
     printf 'started\nnow run `make validate-wait TESTS=all` until it says PASS or FAIL\n'
     ;;
   "--silent validate-wait TESTS=all")
-    if [ "$VALIDATION" = busy ] && [ ! -e waited ]; then touch waited; echo "WAIT waiting for its turn"
+    if [ "$VALIDATION" = busy ] && [ ! -e target/waited ]; then touch target/waited; echo "WAIT waiting for its turn"
     elif [ "$VALIDATION" = fail ]; then echo "FAIL tests failed: one::two"; exit 2
-    else printf 'PASS in 1 s\njudged %s\n' "$(cat asked)"; fi
+    else printf 'PASS in 1 s\njudged %s\n' "$(cat target/asked)"; fi
     ;;
   *validate*) exit 1 ;;
   *) exec "$(PATH="$REAL_PATH" command -v make)" "$@" ;;
@@ -727,6 +728,15 @@ fn a_candidate_that_did_not_pass_on_the_mac_is_not_merged() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(release.validations().last(), Some(&source));
     assert_eq!(fs::read_dir(release.passes()).expect("passes").count(), 2);
+
+    // One worktree served them all, and what somebody left there is not overwritten.
+    let worktree = release.checkout.join("target/mac-tests");
+    assert!(worktree.join("target/waited").exists());
+    write(&worktree.join("mine"), "work\n", 0o644);
+    fs::remove_dir_all(release.passes()).expect("passes");
+    let (passed, said) = job("pass");
+    assert!(!passed && said.contains("can't be used"), "{said}");
+    assert!(worktree.join("mine").exists());
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::{
 };
 
 use larch_adapters::GixRepository;
-use larch_core::{RepositoryRead as _, Revision, SafeText};
+use larch_core::{RepositoryRead as _, Revision};
 
 use crate::{
     child_credentials::{Needs, without_credentials},
@@ -57,9 +57,7 @@ impl Passes {
     fn record(&self, tree: &str, said: &str) -> Result<(), String> {
         fs::create_dir_all(&self.directory)
             .map_err(|error| error.to_string())
-            .and_then(|()| {
-                atomic_write(&self.directory.join(tree), said).map_err(|error| error.to_string())
-            })
+            .and_then(|()| atomic_write(&self.directory.join(tree), said))
             .map_err(|error| format!("the pass can't be recorded: {error}"))
     }
 
@@ -125,54 +123,55 @@ pub fn run(commit: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What `make` said for `goal`, which is also in this command's log.
-fn make(worktree: &Path, goal: &[&str]) -> io::Result<String> {
+/// Whether `make` made a goal, and what it said.
+type Told = io::Result<(bool, String)>;
+
+/// Make `goal`. What `make` says is also in this command's log.
+fn make(worktree: &Path, goal: &[&str]) -> Told {
     let output = without_credentials(Command::new("make"), Needs::Nothing) // lint-subprocess-via-runner: ok the Makefile owns how larch is validated
         .arg("--silent")
         .args(goal)
         .current_dir(worktree)
         .output()?;
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
-    println!("{}", SafeText::from_untrusted(said.as_str()));
-    eprint!(
-        "{}",
-        SafeText::from_untrusted(String::from_utf8_lossy(&output.stderr))
-    );
-    Ok(said)
+    print!("{said}");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    Ok((output.status.success(), said))
 }
 
-/// Ask for the validation and wait for its answer: the line of the pass, or why there
+/// Ask for the validation and wait for its answer: what it says of the pass, or why there
 /// is none. An equal request that waits or runs is joined, and a receipt of these files
-/// is taken. After a fault of the Mac itself it asks once more.
-fn answer(
-    commit: &str,
-    make: &mut dyn FnMut(&[&str]) -> io::Result<String>,
-) -> Result<String, String> {
+/// is taken. After an answer that judges nothing it asks once more.
+fn answer(commit: &str, make: &mut dyn FnMut(&[&str]) -> Told) -> Result<String, String> {
+    let mut make = |goal| make(goal).map_err(|error| format!("make can't be started: {error}"));
+    // Another start of this command can have moved the worktree to its commit.
+    let of_this = |said: &str| {
+        said.starts_with(&format!("PASS {commit} "))
+            || said.starts_with("PASS ")
+                && said.lines().any(|line| line == format!("judged {commit}"))
+    };
     let mut again = true;
-    loop {
-        let mut said = make(ASK).map_err(|error| format!("make can't be started: {error}"))?;
-        if said.contains("now run `make validate-wait") {
-            said = loop {
-                let said = make(WAIT).map_err(|error| error.to_string())?;
-                if !said.starts_with("WAIT") {
-                    break said;
-                }
-            };
-            // Another start of this command can have moved the worktree to its commit.
-            if said.starts_with("PASS") && said.contains(commit) {
-                return Ok(said);
-            }
-            let not_judged = NOT_JUDGED.iter().any(|start| said.starts_with(start));
-            if not_judged && again {
-                again = false;
-                continue;
-            }
+    let why = loop {
+        let (taken, mut said) = make(ASK)?;
+        if !taken {
+            break said;
         }
-        let why = said.trim_end();
-        return Err(format!(
-            "the Mac tests did not pass, and nothing was published for this commit. {why}"
-        ));
-    }
+        let passed = loop {
+            let (well, answer) = make(WAIT)?;
+            said = answer;
+            if !(well && said.starts_with("WAIT ")) {
+                break well;
+            }
+        };
+        if passed && of_this(&said) {
+            return Ok(said);
+        }
+        if !(again && NOT_JUDGED.iter().any(|start| said.starts_with(start))) {
+            break said;
+        }
+        again = false;
+    };
+    Err(format!("the Mac tests did not pass. {}", why.trim_end()))
 }
 
 #[cfg(test)]
@@ -191,43 +190,50 @@ mod tests {
         let mut asked = 0;
         let told = answer("c1", &mut |goal| {
             asked += usize::from(goal == ASK);
-            Ok((*says.next().expect("one more call")).to_owned())
+            let said = *says.next().expect("one more call");
+            let made = ["started", "WAIT", "PASS"]
+                .iter()
+                .any(|word| said.starts_with(word));
+            Ok((made, said.to_owned()))
         });
         assert_eq!(says.next(), None, "all was needed");
         (told, asked)
     }
 
     #[test]
-    fn only_a_pass_is_one_and_a_fault_of_the_mac_is_tried_twice() {
+    fn only_a_pass_of_the_commit_is_one_and_what_judges_nothing_is_tried_twice() {
         let dead = "FAIL the validation ended without a result, see worker.log\n";
-        let other = "PASS in 175 s with TESTS=all, with a receipt at c2\njudged c2\n";
         let unknown = "UNKNOWN the queue has cleared away what was asked here\n";
+        let kept = "PASS c1 has a receipt with TESTS=all\n";
+        let other = "PASS in 175 s with TESTS=all, with a receipt at c1\njudged c2\n";
         for (says, passes, asked) in [
             (&[ASKED, PASS][..], true, 1),
+            (&[ASKED, kept], true, 1),
             (&[ASKED, BUSY, BUSY, PASS], true, 1),
             (&[ASKED, MACHINE, ASKED, PASS], true, 2),
-            (&[ASKED, unknown, ASKED, BUSY, PASS], true, 2),
             (&[ASKED, dead, ASKED, PASS], true, 2),
-            (&[ASKED, other], false, 1),
+            (&[ASKED, unknown, ASKED, BUSY, PASS], true, 2),
             (&[ASKED, MACHINE, ASKED, MACHINE], false, 2),
             (&[ASKED, MACHINE, ASKED, FAIL], false, 2),
             (&[ASKED, BUSY, FAIL], false, 1),
+            (&[ASKED, other], false, 1),
             (&[ASKED, ""], false, 1),
-            // The tools are missing, or the Makefile knows no such goal.
-            (&["FAIL the pinned tools are missing\n"], false, 1),
-            (&[""], false, 1),
+            // The pinned tools are missing, say.
+            (&["FAIL a tool is missing\n"], false, 1),
         ] {
             let (told, times) = told(says);
             assert_eq!((told.is_ok(), times), (passes, asked), "{says:?}: {told:?}");
         }
+        let failed = answer("c1", &mut |goal| Ok((goal == ASK, PASS.to_owned())));
+        assert!(failed.is_err(), "{failed:?}");
     }
 
     #[test]
     fn a_failure_names_the_test() {
         let why = told(&[ASKED, FAIL]).0.expect_err("a failure");
         assert!(why.contains("test one::two ... FAILED"), "{why}");
-        assert!(why.contains("nothing was published"), "{why}");
-        let nothing = answer("c1", &mut |_| Err(io::Error::other("no make"))).expect_err("no make");
+        let nothing = answer("c1", &mut |_| Err(io::Error::other("no make")));
+        let nothing = nothing.expect_err("no make");
         assert!(nothing.contains("no make"), "{nothing}");
     }
 

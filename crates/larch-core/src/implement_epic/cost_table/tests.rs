@@ -311,6 +311,56 @@ mod cost_table_tests {
     }
 
     #[test]
+    fn the_phases_add_up_to_what_the_table_shows() {
+        let rows = vec![
+            row("K", "-", "loop", 10_000, &[]),
+            row("K.1", "1", "session", 20_000, &[]),
+            row("K.1", "s1", "own", 30_000, &[]),
+            row("K.1", "b1", "own", 5_000, &[]),
+            row("K.1", "@cycle-1", "review-codex", 7_000, &[]),
+            row("K.1", "@repairs-1.repairs", "review-codex", 600, &[]),
+            row("K.1", "@resolution.x1", "own", 80, &[]),
+            row("K.1", "@closing.late-1", "own", 9, &[]),
+            row("K.1", "@q6", "own", 100_000, &[]),
+        ];
+        let all: u128 = 10_000 + 20_000 + 30_000 + 5_000 + 7_000 + 600 + 80 + 9 + 100_000;
+        let mut inputs = Inputs {
+            all: true,
+            sessions: vec![charged("K", rows, &[])],
+            steps: vec![step("s1", None), step("b1", None)],
+            ..Inputs::default()
+        };
+        let phase_of = |name: &str| match name {
+            "b1" => Phase::Repairs,
+            _ => Phase::Children,
+        };
+        let known = |sums: [u128; 5]| sums.map(Amount::Known);
+        let sums = spent(&inputs, phase_of);
+        assert_eq!(sums.phases, known([30_000, 7_000, 5_600, 80, 9]));
+        assert_eq!(sums.shared, Amount::Known(130_000));
+        assert_eq!(sums.total(), Amount::Known(all));
+        for (at, (_, amount)) in sums.issues.iter().enumerate() {
+            let name = &inputs.steps[at].name;
+            assert_eq!(amount.show(dollars), shown(&inputs, name));
+        }
+        let mut short = inputs.clone();
+        short
+            .sessions
+            .push(charged("L", Vec::new(), &["a costs comment"]));
+        short.sessions[0]
+            .rows
+            .retain(|row| !row.item.starts_with("@cycle"));
+        let sums = spent(&short, phase_of);
+        assert_eq!(sums.phases[Phase::GrandReview as usize], Amount::Unknown);
+        // A step that is done and has no cost on record leaves a lower bound.
+        inputs.steps.push(step("s2", None));
+        assert_eq!(shown(&inputs, "s2"), "-");
+        let sums = spent(&inputs, phase_of);
+        assert_eq!(sums.phases[0], Amount::AtLeast(30_000));
+        assert_eq!(sums.total(), Amount::AtLeast(all));
+    }
+
+    #[test]
     fn a_work_beside_an_incomplete_session_is_at_least_what_is_shown() {
         let work = || vec![row("A.1", "@q6", "own", 12_000, &[])];
         let inputs = |second: Charged| Inputs {

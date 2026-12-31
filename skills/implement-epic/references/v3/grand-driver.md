@@ -12,6 +12,10 @@
 
 You settle each finding with the generic reviewer and its peer, by `skills/shared/review/discuss.md` and `choose.md`, whose sections stand in the requests. You take your position before you see theirs. You give no tally, no number of a round and no name of a finding: the command computes what the positions settle, chooses the repair that two of you want, and asks you alone only where no repair has two supporters.
 
+## What a check of the repairs brings
+
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
+
 ## The nearest specialist
 
 Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and one specialist each. Say which specialist is nearest to each, by what can go wrong there:

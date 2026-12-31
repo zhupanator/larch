@@ -624,6 +624,47 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         launches(ForgeKind::GitLab);
     }
 
+    /// #9558: a skill step's agent gets protocol 3's brief, and its short
+    /// hand-back is recorded.
+    #[test]
+    fn a_skill_steps_agent_answers_in_the_short_form() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            let dir = host.step_dir("k");
+            let text = fs::read_to_string(dir.join("brief-skill.md")).expect("brief");
+            assert!(text.contains("handback: 3\n"), "{text}");
+            assert_eq!(
+                larch_core::implement_epic::brief::lint_filled(&text),
+                [""; 0]
+            );
+            host.started("k.1", "id-k", "k skill");
+            fs::write(dir.join("called"), "k skill\n").expect("called");
+            // What its brief has it ask for its request.
+            let asked = verb(&["owner-turn", "--run", &host.dir(), "--step", "k"]);
+            let asked = asked.expect("owner-turn").lines;
+            assert_eq!(asked[0], "request k.1");
+            let file = dir.join("handback.md");
+            assert!(
+                asked.contains(&format!("expects {}", file.display())),
+                "{asked:?}"
+            );
+            let text =
+                "handback: 3\nrequest: k.1\nstep: k\nfinished: yes\nstopped: o/x\nend: handback\n";
+            fs::write(&file, text).expect("hand-back");
+            host.agent("id-k", "k skill", Says::Ended);
+            host.next();
+            assert_eq!(host.how("k"), [Some(How::Result)]);
+        }
+    }
+
     /// The host that can start no agent ends the session, and nothing loops.
     #[test]
     fn a_step_whose_starts_fail_twice_gets_no_third() {

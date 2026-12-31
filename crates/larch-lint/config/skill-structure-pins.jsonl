@@ -54,12 +54,11 @@
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"FIXER_RESULT=committed","id":"ported _structure_implement_specialized.py:98 [929683c337]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"FIXER_RESULT=resolved|needs-operator|bail","id":"ported _structure_implement_specialized.py:98 [ab8672de65]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"CI fix round <N>","id":"ported _structure_implement_specialized.py:98 [b5d8a0cee5]"}
-{"path":"agents/ci-fixer.md","kind":"contains","needle":"FIXER_RESULT=pushed|no-progress|bail","id":"ported _structure_implement_specialized.py:98 [c97c56ffed]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"needs-operator","id":"ported _structure_implement_specialized.py:98 [d05ebe2cab]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"MODE=conflict","id":"ported _structure_implement_specialized.py:98 [e2d1198f60]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"name: ci-fixer","id":"ported _structure_implement_specialized.py:98 [e4422cbae6]"}
 {"path":"agents/ci-fixer.md","kind":"contains","needle":"feature branch commit","id":"ported _structure_implement_specialized.py:98 [e5711bf8db]"}
-{"path":"agents/ci-fixer.md","kind":"contains","needle":"FIXER_RESULT=pushed|committed|no-progress|bail","id":"ported _structure_implement_specialized.py:98 [ed60a3a88e]"}
+{"path":"agents/ci-fixer.md","kind":"contains","needle":"FIXER_RESULT=committed|no-progress|bail","id":"ported _structure_implement_specialized.py:98 [ed60a3a88e]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"Read valid present `ARCHITECTURAL_INVARIANTS.md` before valid present `ARCHITECTURAL_GUIDELINES.md`.","id":"ported _structure_implement_specialized.py:94 [3859764f89]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"architectural_acknowledgment:","id":"ported _structure_implement_specialized.py:94 [cfc9f10475]"}
 {"path":"agents/claude-implementer.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:951 [07999a9a9c]"}
@@ -1983,7 +1982,6 @@
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: CI_ERRORS_DISTILL_CLASS","path":"skills/implement/SKILL.md","kind":"contains","needle":"CI_ERRORS_DISTILL_CLASS"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: ci-fixer-rounds.md","path":"skills/implement/SKILL.md","kind":"contains","needle":"ci-fixer-rounds.md"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: main-agent-ci-fix.count","path":"skills/implement/SKILL.md","kind":"contains","needle":"main-agent-ci-fix.count"}
-{"id":"ci-fixer: SKILL.md ci-fixer subagent loop: FIXER_RESULT=pushed","path":"skills/implement/SKILL.md","kind":"contains","needle":"FIXER_RESULT=pushed"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: FIXER_RESULT=committed","path":"skills/implement/SKILL.md","kind":"contains","needle":"FIXER_RESULT=committed"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: FIXER_RESULT=no-progress","path":"skills/implement/SKILL.md","kind":"contains","needle":"FIXER_RESULT=no-progress"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: FIXER_RESULT=bail","path":"skills/implement/SKILL.md","kind":"contains","needle":"FIXER_RESULT=bail"}
@@ -1996,7 +1994,6 @@
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: ci-evidence-unavailable","path":"skills/implement/SKILL.md","kind":"contains","needle":"ci-evidence-unavailable"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: status=oscillation-detected","path":"skills/implement/SKILL.md","kind":"contains","needle":"status=oscillation-detected"}
 {"id":"ci-fixer: SKILL.md ci-fixer subagent loop: CI fix round <N> salvage","path":"skills/implement/SKILL.md","kind":"contains","needle":"CI fix round <N> salvage"}
-{"id":"ci-fixer: SKILL.md ci-fixer subagent loop: \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" push branch","path":"skills/implement/SKILL.md","kind":"contains","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" push branch"}
 {"id":"ci-fixer: SKILL.md retired ci-fix machinery: step-8-ci-fixer.sh","path":"skills/implement/SKILL.md","kind":"absent","needle":"step-8-ci-fixer.sh"}
 {"id":"ci-fixer: SKILL.md retired ci-fix machinery: LARCH_CI_FIXER","path":"skills/implement/SKILL.md","kind":"absent","needle":"LARCH_CI_FIXER"}
 {"id":"ci-fixer: agents/ci-fixer.md contract: failure_signature=<value>","path":"agents/ci-fixer.md","kind":"contains","needle":"failure_signature=<value>"}

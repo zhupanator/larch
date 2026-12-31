@@ -777,8 +777,8 @@ closure-max-content-tokens = 35271
 # Issue #10291 adds the shared repair of a red default branch.
 # Issue #10575 adds the list of the checks that a repository demands before a push.
 conditional-max-lines = 687
-conditional-max-tokens = 20913
-conditional-max-content-tokens = 20854
+conditional-max-tokens = 20966
+conditional-max-content-tokens = 20907
 
 [[lint.prompt-source-budgets]]
 name = "review"
@@ -931,6 +931,17 @@ closure-max-content-tokens = 1119
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447
+
+# Protocol 3's (#9558), whose agent gets the same bug-report part.
+[[lint.prompt-source-budgets]]
+name = "epic-skill-step-3"
+roots = ["skills/implement-epic/references/v3/skill-step.md"]
+root-max-lines = 71
+root-max-tokens = 993
+root-max-content-tokens = 987
+closure-max-lines = 71
+closure-max-tokens = 993
+closure-max-content-tokens = 987
 
 [[lint.prompt-source-budgets]]
 name = "epic-review"

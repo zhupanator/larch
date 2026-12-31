@@ -488,6 +488,7 @@ The first line is `action <kind> <name>`. One `<field> <value>` line each follow
 - **Checked again before it is given.** A start prepared earlier is withdrawn when a question or a blocker holds its step by then. One whose preparation was cut off is prepared again.
 - **An owner that ends without a result.** Its last reply is asked for once, and recorded if it is a hand-back. A hand-back that `record` refused is no result either. Then, with its end established, its jobs are stopped and the attempt has failed, with no wait between. The same owner is asked again, and [a second end in a row](#one-owner-for-a-step) brings a successor. So it is too for an owner whose session broke off.
 - **Jobs.** The command itself starts `advance`, `land`, `chore`, `reformat-do` and `reformat-check`, and no agent wakes for them. `land`, `chore`, `reformat-do` and the `reformat-check` after it are kept in `operation.json` and hold the step until the command has recorded their result, or for a chore until `--done`. A chore whose actions are done takes `--done` once its step is closed or a question holds it. A job that left no output, or that an earlier session started, is made again; `advance` keeps [records of its own](#a-step-that-goes-on-without-its-owner).
+- **A skill step's agent** (#9558) gets `references/v3/skill-step.md`. It asks for its request with `owner-turn`, answers in the short form, and names each project that the skill finds [before its first change there](#what-landed).
 - **The wait.** One wait covers all agents and jobs, inside the command, for at most `AWAIT_SECONDS`. Any change ends it at once. It renews deadlines and prices the session as [`watch`](#waiting-without-turns) does. The action lists each `outstanding <step> <what>`, each `open` action given before and not settled, and the waiting list.
 - **An action is given once.** While it is unsettled the others get their turn, and it comes again only when nothing else is under way. A start not acknowledged comes back as `confirm`.
 - **A red default branch.** On `red-main <project> mine …` the command makes a request of its own, `@red-main.<k>`, kept in the run's `red-main` directory. It is given, acknowledged, confirmed and counted as any other start, and has no `model` line: the host's default holds. The project's starts, landings, chores and reformats wait until that agent has ended, and take no slot from other projects. After two such requests that left it red, the action says how to give it up. No repair begins where nothing new may begin or land, and nothing starts while such a request can't be read.
@@ -524,7 +525,7 @@ When nothing is ready and nothing is under way, `session` ends the session in th
 | `limit` | `limit` |
 | `tripwire` | `tripwire` |
 | `blocked`, `operator`, `infrastructure` | `blocked` |
-| `phase-done` | `done` once `finish` wrote its summary. Until then the action says so, and there is no hand-back |
+| `phase-done` | `done` once `finish` wrote its summary, with [the evidence of each phase](#the-end-of-an-epic-of-protocol-3). Until then the action says so, and there is no hand-back |
 
 **Recovery.** While `ending` is there, the next call makes the same end again, with the same reason, and starts nothing. If a step of it fails, the action is `judge ending`, with why, the reason of the end and what is pending. Settle that and call `session` again. A session that broke off before 5 has no hand-back, so the loop driver takes it for [broken](#after-a-broken-session).
 
@@ -794,6 +795,7 @@ GitHub caps an issue body, and each comment, at 65,536 characters. So only the b
 | `timeline` | comment per session | that session's step owners' `log.md` lines |
 | `anomalies` | comment per session | that session's `anomalies.md` |
 | `costs` | comment per session | the session's row, one line per agent, periodic driver lines |
+| `closing` | comment of the session that closes | the decision to close an epic of [protocol 3](#the-end-of-an-epic-of-protocol-3) |
 
 Each per-session comment is written by the run account, starts with `<!-- implement-epic:<name>:<session key> -->`, and is edited in place at each checkpoint. A comment that would pass 65,000 characters continues in a second one with the suffix `:2`. Every earlier session's comments are kept, and a later session reads every session's comments whose author has write access. A checkpoint fails before writing anything when the body would pass the cap.
 
@@ -863,7 +865,7 @@ There is one row per step except dropped ones. Each row comes after its blockers
 
 - **Which loop this is.** `loop-start --scratch <dir> --epic <ref> [--continuation <file>]` first reads the epic. An epic of protocol 1 is refused as [Epics run by larch 58](#9-epics-run-by-larch-58) says. Any other loop that has ended is left on disk unchanged, and this start begins a new loop, pinned as [Protocols](#protocols) says. A directory of larch 58's name whose `protocol` holds `2` was a trial loop of protocol 2 started before this ledger: it counts as ended.
 - **The directory name.** `<scratch>/implement-epic/loop-<key>`, where `<key>` is `<forge host>/<normalized ref>` (`github.com/acme/widgets#12`) with every byte outside `[A-Za-z0-9.-]` written as `_` and two lowercase hex digits (`_2f` for `/`, `_5f` for `_`), so the name is one-to-one with the epic. An escaped key longer than 200 bytes is cut to its first 150 bytes, `-`, and the first 16 hex digits of the key's SHA-256. A directory whose `epic` file names another epic is refused, `<dir> is the loop directory of <other epic>: end that loop, or use another scratch directory`, and nothing in it changes.
-- **Refusals before anything is written.** No loop, run or epic is changed; the panel probe's temporary Codex home is removed when it ends. A closed epic, `<ref> is closed: there is no run to start`; an unreadable one, with the forge's error. At a new loop's first start, the panel probe of [Reviewers](#reviewers) runs; when neither Codex nor Sonnet is usable it refuses, `neither Codex nor Sonnet can review: codex <why>; sonnet <why>`. With one down the run goes on, a `panel` line names it, and the brief's `{{panel}}` value says so. At a later session's start the probe runs again, and a Codex or Sonnet that is down is only reported. Every start, a loop's first or a later one, refuses when a reviewer CLI that can review pins a model with no row for its billing mode in the prices file in effect (see [Prices](#prices)), since that CLI's first call would leave the session unpriced: `no price for <cli> <model> (<mode>)[, …]: add each row to <file>`, or with no `LARCH_IMPLEMENT_EPIC_PRICES`, `add each row to a copy of skills/implement-epic/prices.tsv and name the copy in LARCH_IMPLEMENT_EPIC_PRICES`. A CLI that is down needs no price. A prices file that can't be read or parsed also refuses the start, with its path and faults. This is a stated exception to larch's degraded-tools gate: the loop asks the operator nothing but a blocked run's questions.
+- **Refusals before anything is written.** No loop, run or epic is changed; the panel probe's temporary Codex home is removed when it ends. A closed epic, `<ref> is closed: there is no run to start` (under protocol 3 it may print [how the epic ended](#the-end-of-an-epic-of-protocol-3) instead); an unreadable one, with the forge's error. At a new loop's first start, the panel probe of [Reviewers](#reviewers) runs; when neither Codex nor Sonnet is usable it refuses, `neither Codex nor Sonnet can review: codex <why>; sonnet <why>`. With one down the run goes on, a `panel` line names it, and the brief's `{{panel}}` value says so. At a later session's start the probe runs again, and a Codex or Sonnet that is down is only reported. Every start, a loop's first or a later one, refuses when a reviewer CLI that can review pins a model with no row for its billing mode in the prices file in effect (see [Prices](#prices)), since that CLI's first call would leave the session unpriced: `no price for <cli> <model> (<mode>)[, …]: add each row to <file>`, or with no `LARCH_IMPLEMENT_EPIC_PRICES`, `add each row to a copy of skills/implement-epic/prices.tsv and name the copy in LARCH_IMPLEMENT_EPIC_PRICES`. A CLI that is down needs no price. A prices file that can't be read or parsed also refuses the start, with its path and faults. This is a stated exception to larch's degraded-tools gate: the loop asks the operator nothing but a blocked run's questions.
 - **One loop per epic.** `loop-start` takes the loop lock (see [One writer machine per epic](#one-writer-machine-per-epic)) before it issues a session, and puts it back as it found it when it fails before printing `prompt`. It reads everything it can refuse (the ledger, the continuation, the state block, the transcript's name, the `skill` line) before it writes the session's files. A start that fails or is stopped after that removes the session's answers file, binding and brief, and leaves `answers.md` as it was. Its `sessions.tsv` line is written last, so a failed start leaves no line, and only then does `answers.md` go. `loop-end` lets go of it at every end that starts no next session.
 - **The loop's files.** `epic` (written whole), `protocol` (`2`), `installation.tsv` ([the installation](#the-installation-a-run-keeps)), `resume`, the command of the last `loop-end`'s `resume` line or empty, and `loop`, the loop id: the session id of the loop's first session. A loop directory whose ledger records its end is reused by the next new loop of that epic, which writes a new loop id.
 - **Session ids.** A session's number is as [Transcripts](#transcripts) says. Its id is `<YYYYMMDDTHHMMSSZ>-<4 lowercase hex>`, such as `20260102T030405Z-9f3a`: a start second and four hex digits from the system's random source. Under the epic's write lock, `loop-start` issues a start second later than any it issued for that epic: the current second, or one past the last one issued when that is not earlier. It refuses while its record of the last one, `last-start`, can't be read or holds no second. The last one is kept in `$XDG_STATE_HOME/larch/implement-epic/<epic key>/last-start` (`$HOME/.local/state` when `XDG_STATE_HOME` is unset or not absolute), `<epic key>` being the first 32 hex digits of the SHA-256 of the directory name's key. So two starts in one second under two scratch roots get two ids, in order. The session id keys the session's comments and binding; `record-session` and `/audit-epic-run` read both key forms.
@@ -1713,6 +1715,44 @@ Summary: <the file's text>
 - **At done.** `loop-end` prints `done`, any approvals left lifted (see [the tripwire](#cost-accounting-and-the-tripwire)), the summary as `finish` wrote it, a blank line, then `table --all` for the hand-back's run. When the table can't be made, it prints `Each step's cost: none, <why>` instead, so a failed table never blocks the end of a finished run.
 - **Both forges.** Reads go through the run's forge interface: GitHub's sub-issues and PR additions and deletions, and GitLab's epic children and MR diff statistics. Only the reference forms (`#`, `!`) and URLs differ.
 
+#### The end of an epic of protocol 3
+
+Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the evidence of each phase, never because of the phase's name. The code is `closing.rs` in `crates/larch-core/src/implement_epic/` and beside the other verbs.
+
+**What it asks for.** With anything missing it prints a line for each, exits 1, and closes nothing. The `open` lines are those of [`finish`](#child-issues-and-the-epics-end) above. The others are:
+
+| Line | What is missing |
+|---|---|
+| `open epic <ref>: …` | The epic holds another one, open or closed, and larch closes no such epic. Move it out, or close the epic by hand and run `finish` again |
+| `missing landing record of <PR> (<step>)` | How a merged PR landed. The reason has its own line, `landed <PR> unrecorded: <why>`. A line `grown unrecorded: <why>` says that the review's map lacks what the PR brought |
+| `missing phase closing: …` | The epic is at another phase |
+| `missing the final review's records: <why>` | They can't be read, or contradict each other |
+| `missing review cycle <n>: its snapshot`, `missing review cycle <n> round <m>` | A cycle or a round that is due, or the last round, which isn't on record |
+| `missing repairs of <place>: …`, `missing repair <step>` | A child for a finding, or a repair that hasn't landed |
+| `missing check of the repairs of cycle <n>`, `missing check of late <PR>` | The check of the merged result, or of work that landed after the last snapshot |
+| `missing resolution of <findings>` | A serious defect that is still there, and that nobody took up. That no remedy is left settles none |
+| `missing <part>` | What the resolution still has open, such as the outcome of a recovery, or a finding that needs an issue |
+| `missing disclosure of the defect <name> …`, `missing disclosure of the regression <name> …` | A defect stays, and no place tells people of it |
+| `missing follow-up issue <ref>: <why>` | That place is an issue that isn't there |
+| `missing <ref>: it is outstanding` | Work that the epic's `Outstanding:` line names |
+| `missing checkpoint: …` | The epic's description doesn't hold the end yet. Run `checkpoint` |
+
+This larch can't read the records of the final review yet, so `finish` refuses every epic of protocol 3 with that line.
+
+**The decision comes before the close.** With nothing missing, `finish` posts a copy of the summary as the session's `closing` comment on the epic, and then writes the whole to `closing.md` in the loop's directory. Where the comment fails, there is no decision yet, and the next `finish` makes both. Only then does it ask for the close. Others can read the epic, so the copy lacks the session's own words, the titles of findings, and what was done about them. Of a private finding it says only that a private record exists.
+
+**A lost reply.** The epic, not the reply, says whether it was closed. So `finish` reads the epic after the close, whatever the reply was. While it is open, the next `finish` reads all the evidence again. Once it is closed, `finish` and `loop-start` of any session take the summary from the decision: from the loop's directory, else from a comment of an account that can write there. They read no other evidence, start no session and send no second close. `loop-start` then prints `done`, the summary and the `terminal` line. The decision begins with a digest of the end that it was taken at: the phase, and each step with its state and PRs. It counts only while the epic's description says the same. A loop whose last session broke off is ended too: its ledger says `done`, its standing grants end, the record of its moves is kept up, and its lock is let go, unless another process has it. A loop that ended otherwise, or a directory of another epic, stays as it is. A closed epic without one is refused, as under protocol 2.
+
+**The summary** has [protocol 2's form](#the-done-summary). After the session's own words come, from the records alone:
+
+- the cycles and rounds of the final review, each with its counts and what was decided;
+- what was settled other than by a whole repair, and what stays, with the exit criteria that aren't met. A line before it says that this part is for the operator alone;
+- time and dollars by phase: the epic's own steps, the rounds of the final review, its repairs, its resolution and the closing. What no phase owns is apart: the sessions, the loop driver and works outside steps;
+- the dollars of each finished issue, and their average without and with a share of everything else;
+- what the models were woken for, by reason.
+
+The dollars are sums of the figures of [the cost table](#the-per-step-cost-table), with its `≥` and `?`. The time comes from the log: each move of the phase writes a `note` line `the epic is now at <phase> C<cycle>-R<round>`. Where one of these moves isn't told, the time is `unknown`. A phase whose cost may be lacking shows `≥` or `?`, never `0.00`.
+
 ### Cost accounting and the tripwire
 
 **Pricing** reads the session's transcript `.jsonl` and every subagent's transcript plus metadata.
@@ -1947,6 +1987,8 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-epic-findings` | `grand_review::Findings` | What one round of an epic's review found that one project has to change, a record for each project. That of a cycle's check also holds each defect whose repair failed |
 | `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, and the count of new defects |
 | `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed |
+| `review-epic-check` | `epic_check::Subject` | What one of these two checks reads, frozen before its first call: the revisions, the repairs with their PRs, the findings whose conditions are judged, or the late PRs |
+| `review-epic-began` | `epic_check::Began` | The earlier rounds and checks whose claims such a check reads, kept before its first call |
 | `review-epic-resolution` | `resolution::Resolution` | What happened in the epic's resolution, in order: the inventory of harms, the judgments and choices, how each operation ended, and what people were told |
 | `review-epic-result` | `grand_result::GrandResult` | What one round of an epic's review came to: the snapshot and map read, the obligations owed and examined and those that the map calls a gap, the defects confirmed and the new ones by severity, and the names of the findings |
 | `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
@@ -2066,6 +2108,16 @@ The program decides whether protocol 3's final review goes on (#9567, inactive u
 round 2: C0 B2 = 8, another round
 cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, new C0 B0 = another cycle: serious and still open: 1
 ```
+
+**How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
+
+- The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
+- Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
+- The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
+- What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.
+- A checker also raises a repaired defect that is there again. In the same words nobody judges it twice: the check of the repairs keeps it as a finding, and the focused check names it as serious.
+- What a check reads is on record before its first call, with the earlier rounds and checks whose claims it knows. Its note names the defects among them, so a checker can tell which to raise again. So one of two checks that run side by side changes nothing in the other. Asked again, in another session too, it goes on and repeats no answered call. A check of something else under the same name is refused.
+- `records::Records::read` reads all rounds and checks of a review for `course`, by the names that the projects have now.
 
 Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, a failed repair or a returned defect that no finding keeps open, and figures that differ from the findings.
 
@@ -2811,7 +2863,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's stat
 
 **When it is written.**
 
-- `step start`, `brief`, `chore` and `reformat-do` first record where the default branch of the step's project stands, unless a step's look at it is on record. A skill step doesn't say which projects it will change: there each project of the epic's steps and PRs is looked at, and the epic's own. A project that shows only in a PR of such a step, and a branch that isn't the default one, get their row at their first landing.
+- `step start`, `brief`, `chore` and `reformat-do` first record where the default branch of the step's project stands, unless a step's look at it is on record. A skill step doesn't say which projects it will change: there each project of the epic's steps and PRs is looked at, and the epic's own. For one that its skill finds later, the step's agent runs `reports --step-dir <step-dir> --project <project>` before the first change there, which gives `started <project>`, or `known <project>` where a row is there. A branch that isn't the default one, and a project that no agent named, get their row at their first landing.
 - Each command that leaves a step landed records its PRs before it ends, and so does `next` and each checkpoint. `land` and `reformat-do` don't, since their answer is held to a digest: the command after them does. That covers a run that stopped between a merge and its record, and a PR that a person merged. What can't be read yet gives the line `landed <PR> unrecorded: <why>`, and the next such command tries again.
 - A step doesn't start while a landing of a step it waits for has no record. The four commands above refuse it before they do anything for the step.
 - A new session takes over what earlier runs of its loop recorded and no checkpoint kept.
@@ -3274,7 +3326,20 @@ The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It k
 
 ### Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`, and under protocol 3 `session`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`, and under protocol 3 `owner-turn`. CI and landing: `ci-wait`, `land`, `land-record`, `landed` (protocol 3), `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `continuation-mark`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`, `forms`, and under protocol 3 `session`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`, and under protocol 3 `owner-turn`. CI and landing: `ci-wait`, `land`, `land-record`, `landed` (protocol 3), `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `continuation-mark`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
+
+**Call forms** (#9558). `larch implement-epic forms owner|session|skill` lists the calls that a role makes under protocol 3, one a line: `[...]` may be left out, `a|b` is a choice, and `--handle <handle>` stands for what the role's handle names: the run for the session, the run and the step or the step directory for the owner. The table is `call_forms/table.rs`, and a test gives each form to the verb's own parser.
+
+A refused call names all of its faults at once on stderr, then the form that it is nearest to:
+
+```text
+refused check-worker: missing: --step, --file; not in this call: --counts
+form: implement-epic check-worker --kind answers --run <run> --step <step> ...
+```
+
+- **When.** A call that the parser refuses gets this in place of the parser's text, and exits 2 as before. A verb's own refusal keeps its words and its exit 1, and gets these lines after it when the call fits no form.
+- **Which form.** A word such as `--kind answers` picks it. Without that word, every form of the verb is listed. A verb that isn't in the table gets a form made from its parser.
+- **Values** can be anybody's text, so none is repeated: an argument goes by its name. In a verb's own refusal a value of more than one word is replaced by `<name>`. A name or a path stays.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or for `post-merge` a wait still unsettled at its limit ([it stays owed](#an-owed-check)), or `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced, or for `reviewed` the step is blocked; 5 an owner is late. `wait` has codes of its own ([What a wait answers](#what-a-wait-answers)).
 

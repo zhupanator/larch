@@ -308,6 +308,10 @@ mod protocol_tests {
         let mut files = vec![commands.with_extension("rs")];
         sources(&commands, &mut files);
         sources(&crates.join("larch-core/src/implement_epic"), &mut files);
+        sources(&crates.join("larch-core/src/review_engine"), &mut files);
+        let engine = crates.join("larch-cli/src/review_engine_commands");
+        files.push(engine.with_extension("rs"));
+        sources(&engine, &mut files);
         let mut readers = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).expect("source");

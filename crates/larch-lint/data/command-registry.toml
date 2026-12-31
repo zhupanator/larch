@@ -7481,6 +7481,15 @@ clean_install_test = "clean-install-implement-epic-continuation-read"
 
 [[commands]]
 domain = "implement-epic"
+verb = "continuation-mark"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9791
+migration_issue = 9791
+clean_install_test = "clean-install-implement-epic-continuation-mark"
+
+[[commands]]
+domain = "implement-epic"
 verb = "finish"
 machine_stdout = false
 owner = "rust"

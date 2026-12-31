@@ -102,6 +102,57 @@ pub fn check_phase(text: &str, position: Position) -> Result<(), String> {
     Err(format!("the epic's state says `{own}`, and it has {has}"))
 }
 
+/// The entries under a continuation's `First` and `Instructions`, in order.
+///
+/// An entry is an item of a list with all below it, or a paragraph. A lone
+/// `none.` is none.
+#[must_use]
+pub fn entries(text: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let (mut inside, mut fenced, mut fresh) = (false, false, true);
+    for line in text.lines().map(str::trim_end) {
+        if !fenced && line.starts_with("#### ") {
+            inside = CONTINUATION_HEADINGS[1..].contains(&line);
+            fresh = true;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if line.is_empty() {
+            fresh = fresh || !fenced;
+            continue;
+        }
+        let indented = line.starts_with([' ', '\t']);
+        let begins = !fenced && !indented && (fresh || is_item(line));
+        match entries.last_mut().filter(|_| !begins) {
+            Some(entry) => {
+                entry.push('\n');
+                entry.push_str(line);
+            }
+            None => entries.push(line.to_owned()),
+        }
+        fenced ^= line.trim_start().starts_with("```");
+        fresh = false;
+    }
+    entries.retain(|entry| {
+        let words = entry.trim_start_matches(['-', '*', ' ']);
+        !words.trim_end_matches('.').eq_ignore_ascii_case("none")
+    });
+    entries
+}
+
+/// Whether `line` begins an item of a list.
+fn is_item(line: &str) -> bool {
+    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marks: &[&str] = if digits.len() < line.len() {
+        &[". ", ") "]
+    } else {
+        &["- ", "* ", "+ "]
+    };
+    marks.iter().any(|mark| digits.starts_with(mark))
+}
+
 /// Characters a path never ends with: sentence punctuation after it.
 const TRAILING: [char; 7] = ['.', ',', ';', ':', '!', '?', ']'];
 

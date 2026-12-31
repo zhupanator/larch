@@ -5,8 +5,9 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
-    carrying,
+    carrying, instructions,
     issuing::UNCOUNTED,
+    late_costs::{Recorded, carry_ended, record_ended},
     ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
@@ -262,6 +263,27 @@ fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
     Ok(format!("continuation {}", path.display()))
 }
 
+/// Record the broken sessions of the run's loop `loop_dir` whose work has
+/// ended, then carry the costs ([`carry_rows`]). Those of one still at work are
+/// a fault, and incomplete (#9791).
+pub(super) async fn carry_costs(
+    forge: &dyn RunForge,
+    epic: &str,
+    run: &Run,
+    key: &str,
+    loop_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    let ended = match loop_dir.filter(|dir| dir.is_dir()) {
+        Some(dir) => record_ended(forge, run, dir).await,
+        None => Recorded::default(),
+    };
+    let faults = ended.faults.clone();
+    let mut lines = carry_rows(forge, epic, run, key, loop_dir, faults).await;
+    lines.extend(ended.keep(run));
+    lines.extend(ended.lines);
+    lines
+}
+
 /// Protocol 2 (#9354): keep in the run every row of the epic's trusted
 /// costs comments of other sessions that may count toward a step, for the
 /// tripwire to total each step's own cost across the run's sessions. A
@@ -272,13 +294,15 @@ fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
 /// line for each fault. The run's `carried-partial` mark holds the faults,
 /// and is empty only when every row was carried. The questions the comments
 /// show raise the run's counter; while a failed read keeps them unknown, the
-/// run's `questions-uncounted` mark says why. `loop_dir` is the run's loop.
-pub(super) async fn carry_costs(
+/// run's `questions-uncounted` mark says why. `loop_dir` is the run's loop,
+/// and `lines` are lines of the same form of what is missing already.
+async fn carry_rows(
     forge: &dyn RunForge,
     epic: &str,
     run: &Run,
     key: &str,
     loop_dir: Option<&std::path::Path>,
+    mut lines: Vec<String>,
 ) -> Vec<String> {
     // Marked partial before reading, so a carry cut short stays marked.
     if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
@@ -287,13 +311,12 @@ pub(super) async fn carry_costs(
     let comments = match session_comments(forge, epic).await {
         Ok(comments) => comments,
         Err(why) => {
-            let mut lines = vec![format!("carried unread {}", one_line_of(&why))];
+            lines.insert(0, format!("carried unread {}", one_line_of(&why)));
             lines.extend(mark_uncounted(run, Err(why)));
             return mark_partial(run, lines);
         }
     };
     let gathered = larch_core::implement_epic::records::gather(&comments);
-    let mut lines = Vec::new();
     let mut rows = Vec::new();
     // The session of each of `rows`.
     let mut origins = Vec::new();
@@ -1568,7 +1591,8 @@ pub async fn checkpoint_with(
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
-    let counted = count_again(forge, &epic, run, &key).await?;
+    let mut counted = count_again(forge, &epic, run, &key).await?;
+    counted.extend(carry_ended(forge, run).await?);
     // A record that can't name the session's copy is not published.
     let patch = super::moving::copy_of_checkpoint(&epic, run, &key)?;
     let told = (note, patch.as_deref());
@@ -1579,9 +1603,18 @@ pub async fn checkpoint_with(
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;
     let owed = super::landed::record_owed(forge, run).await?;
+    let done = instructions::unkept(run);
     let (changes, notes, written) = write_locked(forge, pace, run, &settings, epic_closed).await?;
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
+    let kept = match done {
+        Ok(done) => instructions::keep(run, pace, &done).await,
+        Err(why) => Err(why),
+    };
+    lines.extend(
+        kept.err()
+            .map(|why| format!("entries unkept {}", one_line_of(&why))),
+    );
     lines.extend(counted);
     lines.extend(owed);
     lines.push(blocks::steps_line(&run.table()?));

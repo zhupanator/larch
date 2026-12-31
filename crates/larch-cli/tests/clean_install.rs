@@ -1873,6 +1873,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "continuation-read",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-continuation-mark",
+        "implement-epic",
+        "continuation-mark",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-finish",
         "implement-epic",
         "finish",

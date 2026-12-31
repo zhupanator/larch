@@ -149,7 +149,7 @@ fn build<H: Host, W: Fn() -> bool>(
     if of.is_empty() {
         return of;
     }
-    let command = ["test", "--lib", "--no-run", "--keep-going"];
+    let command = ["test", "--lib", "--no-run", "--no-fail-fast"];
     let whole = parts.run(
         &cargo(root, "test-build", &command, &of, &[]),
         end,

@@ -176,10 +176,12 @@ const PROGRAMS_MIB: u64 = 15_000;
 /// Remove those built longest ago beyond `mebibytes`. Each set of features and dependencies
 /// has its own. A test that runs needs its program, so none is removed then.
 fn old_programs(root: &Path, mebibytes: u64) -> Step {
-    let script = "! pgrep -f \"${PWD##*/}/target/debug/build/\" > /dev/null || exit 0
+    let script = "running=\"$(ps -axww -o args=)\"
+        case \"$running\" in *\"${PWD##*/}/target/debug/build/\"*) exit 0 ;; esac
         cd ./target/debug/build
         ls -t larch-*/*/fingerprint/invoked.timestamp | { kept=0; while IFS= read -r built; do
             one=\"${built%/fingerprint/*}\"
+            [ ! -L \"./${one%/*}\" ] || continue
             size=\"$(du -sk \"./$one\")\"
             kept=$((kept + ${size%%[!0-9]*}))
             [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\"
@@ -603,7 +605,10 @@ mod tests {
         assert_eq!(host.capture(&beside).expect("ended").0, Some(0));
         assert_eq!(left(3), [true; 4]);
         assert_eq!(left(2), [true, false, true, true]);
-        assert_eq!(left(0), [false, false, false, true]);
+        let elsewhere = home.path().join("larch-b");
+        fs::rename(build.join("larch-b"), &elsewhere).expect("moved");
+        std::os::unix::fs::symlink(&elsewhere, build.join("larch-b")).expect("a link");
+        assert_eq!(left(0), [false, false, true, true]);
 
         assert!(is_inside(home.path(), &build));
         let link = home.path().join("target/link");

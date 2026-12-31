@@ -3,10 +3,12 @@ mod review_engine_searching_tests {
     use super::super::{
         driving::{Brought, Out},
         keeping::Keeper,
+        keeping_tests::review_engine_keeping_tests::ledger,
         searching::{Asked, Searched, rule_files, search},
         sorting::{self, Sorted, sort},
     };
     use crate::implement_epic_commands::review_cli::ReviewClone;
+    use larch_core::implement_epic::cost::prices::Billing;
     use larch_core::review_engine::{
         call::{CallId, Duty},
         conversation::{Launch, Launched, Ran, RunsOn, Spent},
@@ -92,6 +94,7 @@ mod review_engine_searching_tests {
         Ok(RunsOn {
             setup: one.setup.clone(),
             account: "own".to_owned(),
+            billing: Billing::Metered,
         })
     }
 
@@ -142,6 +145,7 @@ mod review_engine_searching_tests {
             runs_on: &runs_on,
             takes_part: &[],
             holds: &|_| Ok(true),
+            ledger: ledger(),
             lost,
         };
         let launch = |call: &CallId, _: &Launch, stage: &Path| {
@@ -212,6 +216,7 @@ mod review_engine_searching_tests {
                 lines: &|_| Ok(9),
                 limit: judging::PART_TOKENS,
                 holds: &|_| Ok(true),
+                ledger: ledger(),
                 lost: &[],
                 restored: None,
             };

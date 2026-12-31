@@ -4,11 +4,12 @@ mod review_engine_discussing_tests {
         discussing::{Held, Negotiated, Negotiator, Step},
         driving::Brought,
         keeping::Keeper,
+        keeping_tests::review_engine_keeping_tests::ledger,
     };
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
-        implement_epic::{forge::ForgeKind, sorting::Decision},
+        implement_epic::{cost::prices::Billing, forge::ForgeKind, sorting::Decision},
         review_engine::{
             asking::REQUEST,
             call::{CallId, Duty},
@@ -117,6 +118,7 @@ mod review_engine_discussing_tests {
                 effort: None,
             },
             account: "own".to_owned(),
+            billing: Billing::Metered,
         }
     }
 
@@ -212,6 +214,7 @@ mod review_engine_discussing_tests {
                         review: &review,
                         lost: None,
                         holds: &|_| Ok(true),
+                        ledger: ledger(),
                     },
                     &mut |call: &CallId, chosen: &Launch, stage: &Path| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");

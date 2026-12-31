@@ -12,7 +12,13 @@ use super::{
     record::Record,
     subject::{Assignment, Party, Place, Unit, distinct, filled},
 };
-use crate::{implement_epic::is_token, reviewer_panel::PanelUsage};
+use crate::{
+    implement_epic::{
+        cost::prices::{Billing, Rate},
+        is_token, parse_utc,
+    },
+    reviewer_panel::PanelUsage,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -107,6 +113,8 @@ pub struct RunsOn {
     /// The caller's own name for the login, never an address or a key: it is
     /// posted. Only a token is taken.
     pub account: String,
+    /// How that login pays. The same name paid otherwise is another account.
+    pub billing: Billing,
 }
 
 /// The conversation's record.
@@ -171,15 +179,45 @@ pub struct Call {
     pub generation: usize,
     /// The session it continues, none for one that begins the generation's.
     pub resumes: Option<String>,
-    /// How often it was launched.
-    pub launches: u32,
+    /// Each launch of it, in order. One that was stopped, or never came to work,
+    /// is no attempt, and what it used counts all the same.
+    pub executions: Vec<Execution>,
     /// Whether a launch of it found no login. Until it has an end, no stand-in
     /// takes its work.
     pub signed_out: bool,
-    /// What launches of it used that were stopped, or never came to work, and
-    /// so are no attempt.
-    pub before: Vec<Charge>,
     pub state: State,
+}
+
+/// One launch of a call: what may be paid for. It is on record before the
+/// launch, so a call that nobody heard of again is there with an unknown charge.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    /// The key of the session that launched it. Another one that goes on with
+    /// the conversation doesn't charge it again.
+    pub session: String,
+    /// The name of its run directory, of which a session can have several.
+    pub run: String,
+    /// The index of the generation it ran in. The call can be planned again in
+    /// a later one.
+    pub generation: usize,
+    pub began: String,
+    /// `None` until its end is known.
+    pub ended: Option<String>,
+    /// The price at its launch. No later price changes what it cost.
+    pub rate: Rate,
+    pub charge: Charge,
+}
+
+/// Who launches a call, when and at which price.
+#[derive(Clone, Copy, Debug)]
+pub struct Terms<'a> {
+    /// As in [`Execution`].
+    pub session: &'a str,
+    pub run: &'a str,
+    /// `YYYY-MM-DDTHH:MM:SSZ`.
+    pub at: &'a str,
+    pub rate: Rate,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -191,7 +229,6 @@ pub enum State {
     Started,
     Ended {
         end: End,
-        charge: Charge,
     },
 }
 
@@ -276,6 +313,8 @@ pub struct Reply {
     pub answer: String,
     pub session: Option<String>,
     pub spent: Spent,
+    /// When it ended, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub ended: String,
 }
 
 /// How the program ended.
@@ -366,7 +405,7 @@ impl Conversation {
         }
         let own = work().find(|call| call.id == *id)?;
         match &own.state {
-            State::Ended { end, .. } => Some(Next::Ended(end.clone())),
+            State::Ended { end } => Some(Next::Ended(end.clone())),
             State::Planned | State::Started => None,
         }
     }
@@ -431,9 +470,8 @@ impl Conversation {
             id: id.clone(),
             generation,
             resumes: self.generations[generation].session.clone(),
-            launches: 0,
+            executions: Vec::new(),
             signed_out: false,
-            before: Vec::new(),
             state: State::Planned,
         };
         let launch = self.launch(&call);
@@ -490,7 +528,11 @@ impl Conversation {
             None if id.stands_for.is_some() => Began::StandIn,
             None => Began::First,
             Some(last) if last.lost.is_some() => Began::Lost,
-            Some(last) if last.runs_on.account != on.account => Began::OtherAccount,
+            Some(last)
+                if (&last.runs_on.account, last.runs_on.billing) != (&on.account, on.billing) =>
+            {
+                Began::OtherAccount
+            }
             Some(_) => Began::OtherSetup,
         };
         self.generations.push(Generation {
@@ -508,30 +550,38 @@ impl Conversation {
     ///
     /// # Errors
     /// Refuses a call that is not planned.
-    pub fn start(&mut self, id: &CallId) -> Result<Launched, String> {
+    pub fn start(&mut self, id: &CallId, terms: Terms<'_>) -> Result<Launched, String> {
         let call = self.call(id)?;
         if call.state != State::Planned {
             return Err(format!("{id} was launched before"));
         }
-        call.launches += 1;
+        call.executions.push(Execution {
+            session: terms.session.to_owned(),
+            run: terms.run.to_owned(),
+            generation: call.generation,
+            began: terms.at.to_owned(),
+            ended: None,
+            rate: terms.rate,
+            charge: Charge::Unknown,
+        });
         call.state = State::Started;
         Ok(call.launched())
     }
 
-    /// Record that a launch of `id` was no attempt, whether for want of a login,
-    /// and what it `spent`: the call is to be launched again, as it was chosen.
+    /// Record that the launch of `reply` was no attempt, whether for want of a
+    /// login, and what it spent: the call is to be launched again, as it was
+    /// chosen.
     ///
     /// # Errors
     /// Refuses a call whose launch did not begin.
-    pub fn again(&mut self, id: &CallId, signed_out: bool, spent: &Spent) -> Result<(), String> {
+    pub fn again(&mut self, reply: &Reply) -> Result<(), String> {
+        let id = &reply.of.call;
+        let signed_out = reply.ran == Ran::SignedOut;
         if self.call(id)?.state != State::Started {
             return Err(format!("{id} was not launched"));
         }
-        let charge = self.charge(spent);
+        self.spend(reply)?;
         let call = self.call(id)?;
-        if charge != Charge::Known(PanelUsage::default()) {
-            call.before.push(charge);
-        }
         call.signed_out |= signed_out;
         call.state = State::Planned;
         Ok(())
@@ -542,19 +592,23 @@ impl Conversation {
             .ok_or_else(|| format!("{id} was never planned"))
     }
 
-    /// Record how `id` ended, the `session` it ran in and what it `spent`,
-    /// None where nothing says. An end on record stays: the same call is
+    /// Put the charge and the end of a launch on record.
+    fn spend(&mut self, reply: &Reply) -> Result<(), String> {
+        let charge = self.charge(&reply.spent);
+        if let Some(last) = self.call(&reply.of.call)?.executions.last_mut() {
+            last.charge = charge;
+            last.ended = Some(reply.ended.clone());
+        }
+        Ok(())
+    }
+
+    /// Record how `id` ended, by the `reply` that tells its session and what it
+    /// spent, None where nothing does. An end on record stays: the same call is
     /// counted once, and one that was superseded can only have its charge told.
     ///
     /// # Errors
     /// Refuses a call that was never launched.
-    pub fn end(
-        &mut self,
-        id: &CallId,
-        end: End,
-        session: Option<&str>,
-        spent: Option<&Spent>,
-    ) -> Result<(), String> {
+    pub fn end(&mut self, id: &CallId, end: End, reply: Option<&Reply>) -> Result<(), String> {
         let call = self.call(id)?;
         let generation = call.generation;
         let end = match &call.state {
@@ -562,11 +616,13 @@ impl Conversation {
             State::Started => end,
             State::Ended {
                 end: kept @ End::Superseded,
-                charge: Charge::Unknown,
-            } => kept.clone(),
+            } if call.executions.last().is_some_and(Execution::is_open) => kept.clone(),
             State::Ended { .. } => return Ok(()),
         };
-        let charge = spent.map_or(Charge::Unknown, |spent| self.charge(spent));
+        if let Some(reply) = reply {
+            self.spend(reply)?;
+        }
+        let session = reply.and_then(|reply| reply.session.as_deref());
         let generation = &mut self.generations[generation];
         if generation.session.is_none() && end != End::Superseded {
             generation.session = session.map(str::to_owned);
@@ -574,7 +630,7 @@ impl Conversation {
         if let End::SessionLost { why } = &end {
             generation.lost = Some(why.clone());
         }
-        self.call(id)?.state = State::Ended { end, charge };
+        self.call(id)?.state = State::Ended { end };
         Ok(())
     }
 
@@ -634,21 +690,14 @@ impl Conversation {
     pub fn used(&self) -> (PanelUsage, usize) {
         let mut used = PanelUsage::default();
         let mut open = 0;
-        for call in &self.calls {
-            let last = match &call.state {
-                State::Planned => None,
-                State::Started => Some(Charge::Unknown),
-                State::Ended { charge, .. } => Some(*charge),
-            };
-            for charge in call.before.iter().copied().chain(last) {
-                match charge {
-                    Charge::Known(usage) => used.add(usage),
-                    Charge::AtLeast(usage) => {
-                        used.add(usage);
-                        open += 1;
-                    }
-                    Charge::Unknown => open += 1,
+        for one in self.calls.iter().flat_map(|call| &call.executions) {
+            match one.charge {
+                Charge::Known(usage) => used.add(usage),
+                Charge::AtLeast(usage) => {
+                    used.add(usage);
+                    open += 1;
                 }
+                Charge::Unknown => open += 1,
             }
         }
         (used, open)
@@ -663,7 +712,6 @@ impl Conversation {
         match &before.state {
             State::Ended {
                 end: End::Refused { why },
-                ..
             } => Some(why),
             _ => None,
         }
@@ -673,7 +721,7 @@ impl Conversation {
     /// launch because the reviewer was out.
     #[must_use]
     pub fn attempted(&self, id: &CallId) -> Vec<CallId> {
-        let launched = self.calls.iter().filter(|call| call.launches > 0);
+        let launched = self.calls.iter().filter(|call| !call.executions.is_empty());
         let mut all: Vec<CallId> = launched.map(|call| call.id.clone()).collect();
         for missed in &self.missed {
             if !all.contains(&missed.call) {
@@ -722,7 +770,6 @@ impl Conversation {
         for call in &mut shown.calls {
             if let State::Ended {
                 end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
-                ..
             } = &mut call.state
             {
                 LOCAL.clone_into(why);
@@ -748,7 +795,6 @@ impl Conversation {
         for call in &mut self.calls {
             if let State::Ended {
                 end: end @ End::Answered,
-                ..
             } = &mut call.state
                 && !is_here(&call.id)
             {
@@ -792,13 +838,17 @@ impl Conversation {
             let same = (now.generation, &now.resumes) == (then.generation, &then.resumes);
             now.id == then.id
                 && (same || then.state == State::Planned)
-                && now.launches >= then.launches
-                && now.before.starts_with(&then.before)
                 && now.signed_out >= then.signed_out
+                && now.executions.len() >= then.executions.len()
+                && (now.executions.iter().zip(&then.executions))
+                    .all(|(now, then)| now.goes_on_from(then))
                 // What has ended is launched no more.
                 && (!matches!(then.state, State::Ended { .. })
-                    || (now.launches, &now.before) == (then.launches, &then.before))
-                && now.state.goes_on_from(&then.state, now.launches > then.launches)
+                    || now.executions.len() == then.executions.len())
+                && (now.state).goes_on_from(
+                    &then.state,
+                    now.executions.len() > then.executions.len(),
+                )
         };
         let totals = |then: &ThreadTotal| {
             (self.totals.iter())
@@ -824,7 +874,6 @@ impl Conversation {
                 state,
                 State::Ended {
                     end: End::Superseded,
-                    ..
                 }
             )
         };
@@ -834,24 +883,34 @@ impl Conversation {
 
 impl State {
     /// Whether a call can come to it from `earlier`, `again` where it was
-    /// launched since. An end stays, but an answer can be lost, and a charge
-    /// can come late.
+    /// launched since. An end stays, but an answer can be lost.
     fn goes_on_from(&self, earlier: &Self, again: bool) -> bool {
         match (earlier, self) {
             (Self::Planned, Self::Planned) | (Self::Started, _) => true,
             (Self::Planned, _) => again,
-            (
-                Self::Ended { end, charge },
-                Self::Ended {
-                    end: now,
-                    charge: known,
-                },
-            ) => {
-                (now == end || (end, now) == (&End::Answered, &End::Superseded))
-                    && (known == charge || *charge == Charge::Unknown)
+            (Self::Ended { end }, Self::Ended { end: now }) => {
+                now == end || (end, now) == (&End::Answered, &End::Superseded)
             }
             (Self::Ended { .. }, _) => false,
         }
+    }
+}
+
+impl Execution {
+    /// Whether nothing told yet how it ended.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.ended.is_none()
+    }
+
+    /// Whether it is `earlier`, of which its end and charge alone can come late.
+    fn goes_on_from(&self, earlier: &Self) -> bool {
+        let told = Self {
+            ended: self.ended.clone(),
+            charge: self.charge,
+            ..earlier.clone()
+        };
+        self == earlier || (earlier.is_open() && *self == told)
     }
 }
 
@@ -861,20 +920,14 @@ impl Call {
     pub fn launched(&self) -> Launched {
         Launched {
             call: self.id.clone(),
-            launch: self.launches,
+            launch: u32::try_from(self.executions.len()).unwrap_or(u32::MAX),
         }
     }
 
     /// Whether its answer was taken.
     #[must_use]
     pub const fn answered(&self) -> bool {
-        matches!(
-            self.state,
-            State::Ended {
-                end: End::Answered,
-                ..
-            }
-        )
+        matches!(self.state, State::Ended { end: End::Answered })
     }
 }
 
@@ -923,8 +976,19 @@ impl Record for Conversation {
                     call.id, generation.by
                 ));
             }
-            if call.launches == 0 && call.state != State::Planned {
+            if call.executions.is_empty() && call.state != State::Planned {
                 return Err(format!("{} ran and was never launched", call.id));
+            }
+            for one in &call.executions {
+                let times = std::iter::once(&one.began).chain(&one.ended);
+                let named = is_token(&one.session) && is_token(&one.run);
+                if !named || !times.map(|at| parse_utc(at)).all(|at| at.is_some()) {
+                    return Err(format!("a launch of {} names no run or time", call.id));
+                }
+                let ran_in = self.generations.get(one.generation);
+                if ran_in.is_none_or(|it| it.by != call.id.reviewer) {
+                    return Err(format!("a launch of {} is of no session", call.id));
+                }
             }
             if call.resumes.is_some() && call.resumes != generation.session {
                 return Err(format!("{} continues another session", call.id));

@@ -7,7 +7,7 @@
 //! records always give the same next step, so a stopped discussion goes on
 //! where it was.
 
-use super::driving::{Brought, Ended, Out, Work, drive, keep, load, save, text};
+use super::driving::{Brought, Ended, Ledger, Out, Work, drive, keep, load, save, text};
 use super::keeping::{restored, untaken};
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::review_engine::{
@@ -80,6 +80,8 @@ pub struct Negotiator<'a> {
     pub stand_in: Option<&'a RunsOn>,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
+    /// As in [`Work::ledger`].
+    pub ledger: Ledger<'a>,
     /// The full material of the review: paths and texts.
     pub review: &'a [(String, String)],
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
@@ -379,6 +381,7 @@ impl<'a> Held<'a> {
                     },
                     lost: with.lost,
                     holds: with.holds,
+                    ledger: with.ledger,
                     restored: &|of| self.part(with.conversation, &of.call, (&request, &shown)),
                 };
                 let ended = drive(&work, &mut |chosen, stage| {

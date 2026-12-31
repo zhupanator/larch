@@ -3,7 +3,7 @@
 
 use super::{
     covering::{Cover, Covered, cover},
-    driving::{Out, Work, counting},
+    driving::{Ledger, Out, Work, counting},
     keeping::{Keeper, restored},
     sorting::{Launcher, at_once},
 };
@@ -42,6 +42,8 @@ pub struct Asked<'a> {
     pub takes_part: &'a [Party],
     /// As in [`Work::holds`].
     pub holds: &'a (dyn Fn(&str) -> Result<bool, String> + Sync),
+    /// As in [`Work::ledger`].
+    pub ledger: Ledger<'a>,
     /// The launches to count as lost, as in [`Work::lost`].
     pub lost: &'a [Launched],
 }
@@ -159,6 +161,7 @@ fn one(
                 },
                 lost,
                 holds: asked.holds,
+                ledger: asked.ledger,
                 restored: &|of| {
                     let answer = restored::<Findings>(&dir, &of.call)?;
                     answer.as_ref().map_or(Ok(()), fits)?;

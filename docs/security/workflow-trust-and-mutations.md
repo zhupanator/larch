@@ -216,6 +216,18 @@ security or a known kind of vulnerability, is neither filed nor commented. No
 option changes that. It stays in the review's own record. See
 [Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
 
+Protocol 3's results and checkpoints are bound to what they answer. A hand-back is
+an agent's text: it counts only for the request that is open, once, and a
+hand-back of `advance` only with the digest that its operation kept. Neither
+shows that an agent has stopped. A checkpoint is refused, before every write and
+every retry, when the epic holds a state or continuation that the run neither
+loaded nor wrote, and that run then begins nothing more. The comparison is no
+lock: neither forge can refuse a stale write, so one machine writes an epic at a
+time. The session's hand-back and continuation are built from the run's records;
+their free text is the reason of the end and the entries that the session read,
+which the next session acts on as the operator's own, as before. See
+[What a result and a checkpoint are bound to](../implement-epic.md#what-a-result-and-a-checkpoint-are-bound-to).
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

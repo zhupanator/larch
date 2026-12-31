@@ -2,6 +2,7 @@
 //! hands back what it merged, what waits, what stopped, and what it filed.
 
 use super::found::{FoundKind, found_step};
+use super::handback::short;
 use super::ops::{RunLists, add_step, remove};
 use super::protocol;
 use super::reports::{FollowUp, cell, follow_ups_cell, parse_follow_ups};
@@ -38,9 +39,22 @@ pub struct SkillHandback {
     pub follow_ups: Option<Vec<FollowUp>>,
     /// The keys the hand-back gave.
     pub given: Vec<String>,
+    /// The request that a short hand-back answers (#9740).
+    pub request: Option<String>,
 }
 
 impl SkillHandback {
+    /// The words that begin the question of this stop, and the question: the
+    /// request it answers tells it from another stop in the same words
+    /// (#9740). `None` for a long hand-back, which names no request.
+    #[must_use]
+    pub fn stop(&self) -> Option<(String, String)> {
+        let request = self.request.as_ref()?;
+        let begins = format!("skill stopped ({request}): ");
+        let question = format!("{begins}{}", self.stopped.join(", "));
+        (!self.stopped.is_empty()).then_some((begins, question))
+    }
+
     /// The word a record line and an `ahead` line have for it.
     #[must_use]
     pub const fn verdict(&self) -> &'static str {
@@ -111,6 +125,10 @@ pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
 /// # Errors
 /// Names a missing, duplicate, unknown, or malformed key.
 pub fn parse_for(text: &str, step: &str, protocol: u8) -> Result<SkillHandback, String> {
+    let short = short::is_short(text)
+        .then(|| short::body(text))
+        .transpose()?;
+    let text = short.as_ref().map_or(text, |(_, lines)| lines);
     let mut fields = std::collections::BTreeMap::new();
     for (key, value) in super::handback::key_value_lines(text)? {
         if !(KEYS_1.contains(&key)
@@ -132,7 +150,12 @@ pub fn parse_for(text: &str, step: &str, protocol: u8) -> Result<SkillHandback, 
         _ => return Err("finished must be yes or no".to_owned()),
     };
     let required: &[&str] = if finished {
-        &["merged", "waiting", "stopped", "issues"]
+        // The short form leaves out what is `none`.
+        if short.is_some() {
+            &[]
+        } else {
+            &["merged", "waiting", "stopped", "issues"]
+        }
     } else {
         &["waiting for"]
     };
@@ -156,6 +179,7 @@ pub fn parse_for(text: &str, step: &str, protocol: u8) -> Result<SkillHandback, 
             .transpose()?,
         follow_ups: get("follow-ups").map(parse_follow_ups).transpose()?,
         given: fields.keys().cloned().collect(),
+        request: short.map(|(request, _)| request),
     };
     if let Some(bad) = handback
         .merged
@@ -269,14 +293,17 @@ fn record_with(
             "wait"
         }
     } else {
-        add_row(
-            &mut copy_waiting,
-            WaitingKind::Question,
-            "q",
-            &[name],
-            &format!("skill stopped: {}", handback.stopped.join(", ")),
-            now,
-        );
+        // The question of a request's stop is asked once, by who records it.
+        if handback.stop().is_none() {
+            add_row(
+                &mut copy_waiting,
+                WaitingKind::Question,
+                "q",
+                &[name],
+                &format!("skill stopped: {}", handback.stopped.join(", ")),
+                now,
+            );
+        }
         "stopped"
     };
     for pr in &open {

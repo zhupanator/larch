@@ -137,6 +137,7 @@ pub mod red_round;
 pub mod reformat;
 pub mod relocation;
 pub mod remainder_record;
+pub mod repair_children;
 pub mod reports;
 pub mod requests;
 pub mod reread;

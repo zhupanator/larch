@@ -122,9 +122,7 @@ fn a_cleanup_of_the_sandbox_reaches_no_other_directory() {
 }
 
 fn run_cleanup(root: &Path) -> Output {
-    cleanup_command(root)
-        .output()
-        .expect("run cleanup")
+    cleanup_command(root).output().expect("run cleanup")
 }
 
 fn spawn_publication_paused_setup(root: &Path, prefix: &str) -> Child {
@@ -178,56 +176,69 @@ fn spawn_transfer_paused_setup(root: &Path, prefix: &str) -> Child {
         .expect("spawn transfer-paused session setup")
 }
 
-fn wait_for_publication_pause(root: &Path, prefix: &str) -> PathBuf {
-    wait_for_setup_pause(root, prefix, PUBLICATION_PAUSE_MARKER)
-}
+/// The longest a started program may take to reach its pause. macOS checks each
+/// new executable at its first start, which takes over five seconds for larch.
+const PAUSE_LIMIT: Duration = Duration::from_secs(60);
 
-fn wait_for_setup_pause(root: &Path, prefix: &str, marker: &str) -> PathBuf {
-    let sessions = root.join("cache/larch/sessions");
-    let deadline = Instant::now() + Duration::from_secs(5);
+/// Wait until `find` sees that `child` has paused. A child that ends before
+/// that fails the test at once.
+fn wait_for_pause(
+    child: &mut Child,
+    description: &str,
+    find: impl Fn() -> Option<PathBuf>,
+) -> PathBuf {
+    let deadline = Instant::now() + PAUSE_LIMIT;
     loop {
-        if let Ok(entries) = fs::read_dir(&sessions)
-            && let Some(path) = entries.flatten().map(|entry| entry.path()).find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
-                    && path.join(UNCOMMITTED_SESSION_SETUP_MARKER).is_file()
-                    && path.join(marker).is_file()
-            })
-        {
+        if let Some(path) = find() {
             return path;
         }
+        let ended = child.try_wait().expect("status of the paused program");
+        assert!(
+            ended.is_none(),
+            "the program ended before {description}: {ended:?}"
+        );
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for {prefix} setup to reach its publication boundary"
+            "timed out waiting for {description}"
         );
         thread::sleep(Duration::from_millis(10));
     }
 }
 
+fn wait_for_publication_pause(child: &mut Child, root: &Path, prefix: &str) -> PathBuf {
+    wait_for_setup_pause(child, root, prefix, PUBLICATION_PAUSE_MARKER)
+}
+
+fn wait_for_setup_pause(child: &mut Child, root: &Path, prefix: &str, marker: &str) -> PathBuf {
+    let sessions = root.join("cache/larch/sessions");
+    wait_for_pause(child, &format!("the pause of {prefix} setup"), || {
+        let entries = fs::read_dir(&sessions).ok()?;
+        entries.flatten().map(|entry| entry.path()).find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
+                && path.join(UNCOMMITTED_SESSION_SETUP_MARKER).is_file()
+                && path.join(marker).is_file()
+        })
+    })
+}
+
 fn assert_no_uncommitted_setup(root: &Path, prefix: &str) {
     let sessions = root.join("cache/larch/sessions");
-    let has_unpublished_directory = fs::read_dir(sessions)
-        .is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry.file_name().to_string_lossy().starts_with(prefix) && entry.path().is_dir()
-            })
-        });
+    let has_unpublished_directory = fs::read_dir(sessions).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_string_lossy().starts_with(prefix) && entry.path().is_dir()
+        })
+    });
     assert!(
         !has_unpublished_directory,
         "unpublished {prefix} session survived"
     );
 }
 
-fn wait_for_path(path: &Path, description: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !path.is_file() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {description}: {}",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+fn wait_for_path(child: &mut Child, path: &Path, description: &str) {
+    wait_for_pause(child, description, || {
+        path.is_file().then(|| path.to_path_buf())
+    });
 }
 
 fn age_path(path: &Path) {
@@ -742,8 +753,8 @@ fn sigint_and_sigterm_before_complete_publication_remove_unpublished_sessions() 
         ("cancel-sigterm", Signal::SIGTERM),
     ] {
         let sandbox = Sandbox::new();
-        let child = spawn_publication_paused_setup(&sandbox.root, prefix);
-        let directory = wait_for_publication_pause(&sandbox.root, prefix);
+        let mut child = spawn_publication_paused_setup(&sandbox.root, prefix);
+        let directory = wait_for_publication_pause(&mut child, &sandbox.root, prefix);
         assert!(directory.is_dir());
         assert!(directory.join(UNCOMMITTED_SESSION_SETUP_MARKER).is_file());
         assert!(directory.join(PUBLICATION_PAUSE_MARKER).is_file());
@@ -777,8 +788,8 @@ fn sigint_and_sigterm_during_stdout_write_or_flush_never_commit_ambiguous_sessio
         for signal in [Signal::SIGINT, Signal::SIGTERM] {
             let sandbox = Sandbox::new();
             let prefix = format!("cancel-{boundary}-{signal:?}").to_lowercase();
-            let child = spawn_stdout_paused_setup(&sandbox.root, &prefix, pause_variable);
-            let directory = wait_for_setup_pause(&sandbox.root, &prefix, marker);
+            let mut child = spawn_stdout_paused_setup(&sandbox.root, &prefix, pause_variable);
+            let directory = wait_for_setup_pause(&mut child, &sandbox.root, &prefix, marker);
             assert!(directory.is_dir(), "{boundary} {signal:?}");
             assert!(
                 directory.join(UNCOMMITTED_SESSION_SETUP_MARKER).is_file(),
@@ -817,8 +828,9 @@ fn signal_after_transfer_keeps_the_fully_published_session() {
     for signal in [Signal::SIGINT, Signal::SIGTERM] {
         let sandbox = Sandbox::new();
         let prefix = format!("late-transfer-{signal:?}").to_lowercase();
-        let child = spawn_transfer_paused_setup(&sandbox.root, &prefix);
-        let directory = wait_for_setup_pause(&sandbox.root, &prefix, TRANSFER_PAUSE_MARKER);
+        let mut child = spawn_transfer_paused_setup(&sandbox.root, &prefix);
+        let directory =
+            wait_for_setup_pause(&mut child, &sandbox.root, &prefix, TRANSFER_PAUSE_MARKER);
         assert!(directory.is_dir(), "{signal:?}");
         assert!(
             directory.join(UNCOMMITTED_SESSION_SETUP_MARKER).is_file(),
@@ -860,10 +872,11 @@ fn cleanup_recovers_crashed_uncommitted_setup_without_touching_live_or_committed
             .exists()
     );
 
-    let live = spawn_publication_paused_setup(&sandbox.root, "live-sibling");
-    let live_directory = wait_for_publication_pause(&sandbox.root, "live-sibling");
-    let crashed = spawn_publication_paused_setup(&sandbox.root, "crashed-sibling");
-    let crashed_directory = wait_for_publication_pause(&sandbox.root, "crashed-sibling");
+    let mut live = spawn_publication_paused_setup(&sandbox.root, "live-sibling");
+    let live_directory = wait_for_publication_pause(&mut live, &sandbox.root, "live-sibling");
+    let mut crashed = spawn_publication_paused_setup(&sandbox.root, "crashed-sibling");
+    let crashed_directory =
+        wait_for_publication_pause(&mut crashed, &sandbox.root, "crashed-sibling");
     signal_child(&crashed, Signal::SIGKILL);
     let crashed_output = crashed.wait_with_output().expect("wait for killed setup");
     assert!(!crashed_output.status.success());
@@ -905,7 +918,7 @@ fn cleanup_rechecks_current_pointers_after_selection_before_recursive_removal() 
     fs::create_dir_all(&pointer_sessions).expect("pointer root");
     age_path(&candidate);
 
-    let cleanup = cleanup_command(&sandbox.root)
+    let mut cleanup = cleanup_command(&sandbox.root)
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
         .env("LARCH_TEST_CLEANUP_PAUSE_BEFORE_REMOVAL", "true")
         .stdout(Stdio::piped())
@@ -913,7 +926,7 @@ fn cleanup_rechecks_current_pointers_after_selection_before_recursive_removal() 
         .spawn()
         .expect("spawn paused cleanup");
     let cleanup_marker = pointer_sessions.join(CLEANUP_REMOVAL_PAUSE_MARKER);
-    wait_for_path(&cleanup_marker, "cleanup selection barrier");
+    wait_for_path(&mut cleanup, &cleanup_marker, "cleanup selection barrier");
 
     let candidate_text = candidate.to_string_lossy().into_owned();
     let cwd = sandbox.root.to_string_lossy().into_owned();
@@ -959,7 +972,7 @@ fn pointer_publication_holds_the_deletion_lease_until_cleanup_can_recheck() {
 
     let candidate_text = candidate.to_string_lossy().into_owned();
     let cwd = sandbox.root.to_string_lossy().into_owned();
-    let activation = larch_command(&sandbox.root)
+    let mut activation = larch_command(&sandbox.root)
         .args([
             "session",
             "write-implement-env",
@@ -979,7 +992,11 @@ fn pointer_publication_holds_the_deletion_lease_until_cleanup_can_recheck() {
         .spawn()
         .expect("spawn paused pointer publication");
     let pointer_marker = pointer_sessions.join(POINTER_PUBLICATION_PAUSE_MARKER);
-    wait_for_path(&pointer_marker, "pointer publication barrier");
+    wait_for_path(
+        &mut activation,
+        &pointer_marker,
+        "pointer publication barrier",
+    );
 
     let cleanup = cleanup_command(&sandbox.root)
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
@@ -1240,7 +1257,11 @@ fn a_session_gets_the_plain_subdirectory_it_asks_for() {
     let root = tempfile::tempdir_in(real_temporary_root()).expect("root");
     let setup = |name: &str| {
         let line = ["--prefix", "claude-subdir", "--subdir", name];
-        let skips = ["--skip-preflight", "--skip-branch-check", "--skip-repo-check"];
+        let skips = [
+            "--skip-preflight",
+            "--skip-branch-check",
+            "--skip-repo-check",
+        ];
         run_setup(root.path(), &[&line[..], &skips].concat(), &[])
     };
     for name in ["../bodies", "a/b", ".."] {

@@ -62,13 +62,14 @@ const UNANSWERED_EXIT: u8 = 2;
 const BUDGET_SECONDS: u32 = 7500;
 
 /// The dispatcher's lock in the step's directory: one job of it at a time.
-const LOCK: &str = ".review-first.lock";
+pub(super) const LOCK: &str = ".review-first.lock";
 
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
 
-/// Starts a job of the step's directory by its name and its command's words.
-type Start<'a> = &'a dyn Fn(&Path, &str, &[String]) -> Result<String, String>;
+/// Starts a job of the step's directory by its name, its command's words and its
+/// longest time in seconds.
+type Start<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, String>;
 
 /// What `review-first` does outside its files, as a test replaces it.
 pub struct Effects<'a> {
@@ -105,7 +106,7 @@ impl LiveJob {
 
 /// The command's own effects.
 pub const EFFECTS: Effects<'static> = Effects {
-    start: &start_job,
+    start: &start_step_job,
     live: &live_jobs,
     clone: &clone_verb,
     panel: &review_panel_holding,
@@ -114,15 +115,11 @@ pub const EFFECTS: Effects<'static> = Effects {
 /// Effects that start nothing and see no job: a test's of the preparation.
 #[cfg(test)]
 pub const NO_JOB: Effects<'static> = Effects {
-    start: &|_, _, _| Ok("BGJOB_STATUS=STARTED".to_owned()),
+    start: &|_, _, _, _| Ok("BGJOB_STATUS=STARTED".to_owned()),
     live: &|_| Ok(Vec::new()),
     clone: &|_| Err("no clone in this test".to_owned()),
     panel: &|_, _| Err("no panel in this test".to_owned()),
 };
-
-fn start_job(dir: &Path, name: &str, command: &[String]) -> Result<String, String> {
-    start_step_job(dir, name, command, BUDGET_SECONDS)
-}
 
 /// Start the job `name` of the step directory `dir` with the command's words,
 /// for `budget` seconds at most: its `STARTED` line.
@@ -186,7 +183,7 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
 }
 
 /// The newest job of round `round` that ever started, by its files.
-fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
+pub(super) fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
     Ok(job_files(dir)?
         .iter()
         .filter_map(|name| job_number(name.split('.').next()?, round))
@@ -207,7 +204,7 @@ pub(in crate::implement_epic_commands) fn job_files(dir: &Path) -> Result<Vec<St
 }
 
 /// The one action that goes on from a job under way.
-fn wait_line(run: &Run, step: &str, job: &str) -> String {
+pub(super) fn wait_line(run: &Run, step: &str, job: &str) -> String {
     let run = run.dir.display();
     format!(
         "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
@@ -567,7 +564,7 @@ pub(super) fn launch(
     }
     let job = format!("first-{round}-{}", newest.map_or(1, |number| number + 1));
     lines.push(
-        (effects.start)(dir, &job, &command(prepared))?
+        (effects.start)(dir, &job, &command(prepared), BUDGET_SECONDS)?
             .trim_end()
             .to_owned(),
     );
@@ -597,7 +594,7 @@ fn command(prepared: &Prepared<'_>) -> Vec<String> {
 
 /// The lines and the exit status of the ended job `job`, once: `None` when
 /// they were given before.
-fn tell(dir: &Path, job: &str) -> Result<Option<Outcome>, String> {
+pub(super) fn tell(dir: &Path, job: &str) -> Result<Option<Outcome>, String> {
     if read_optional_file(&dir.join(TOLD))?.trim_end() == job {
         return Ok(None);
     }
@@ -766,7 +763,7 @@ pub(super) fn conduct(
 
 #[cfg(test)]
 mod tests {
-    use super::start_job;
+    use super::{BUDGET_SECONDS, start_step_job};
     use larch_core::{ENV_BGJOB_OWNER_PID, ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID};
     use std::{env, fs, path::Path, process::Command};
 
@@ -782,7 +779,7 @@ mod tests {
         let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if let Some(dir) = env::var_os(CHILD) {
             let command = ["/bin/echo".to_owned(), "x".to_owned()];
-            let started = start_job(Path::new(&dir), "first-1-1", &command);
+            let started = start_step_job(Path::new(&dir), "first-1-1", &command, BUDGET_SECONDS);
             if env::var_os(ENV_LARCH_CLAUDE_PID).is_none() {
                 let why = started.expect_err("no owner");
                 assert!(why.contains("missing session owner pid"), "{why}");

@@ -9,13 +9,6 @@
 
 pub mod account;
 mod addressing;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
-    )
-)]
 pub mod admission;
 mod advancing;
 mod allowance;
@@ -95,6 +88,14 @@ mod relocating;
 )]
 mod remainders;
 mod removing;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+mod repair_children;
 mod replying;
 mod reports;
 mod resolving;
@@ -1268,6 +1269,18 @@ pub struct ReviewFirstArgs {
     /// call as a failed attempt, as the `uncertain` line says; repeatable.
     #[arg(long)]
     spent: Vec<String>,
+    /// Protocol 3: the owner's clone, on the branch of the change; once for each
+    /// change, the lowest of a stack first. Only the first call needs it.
+    #[arg(long)]
+    clone: Vec<PathBuf>,
+    /// Protocol 3: a file with the title, in its first line, and the description
+    /// that the PR of a change is to have; once for each change without a PR.
+    #[arg(long)]
+    pr_text: Vec<PathBuf>,
+    /// Protocol 3: the branch that a change without a PR goes to; once for each,
+    /// in their order. Without one it is the project's default branch.
+    #[arg(long)]
+    target: Vec<String>,
     /// Run the panel here: what the job that `review-first` starts is given.
     #[arg(long, hide = true)]
     in_job: bool,
@@ -1590,6 +1603,20 @@ pub struct WatchArgs {
     tripped: bool,
 }
 
+/// What `found` does otherwise for a child that repairs an epic's findings
+/// (#9566): a title tells no issue then, only `--issue` or the marker.
+#[derive(Clone)]
+struct Repairs {
+    /// The new step's note, which names the findings.
+    note: String,
+    /// Made right before the issue is, and removed by the caller once it has its
+    /// step: a creation whose reply was lost isn't made again at once.
+    pending: PathBuf,
+    /// The private texts that the new step's directory has before the step can
+    /// start, by file name.
+    kept: Vec<(String, String)>,
+}
+
 #[derive(Args, Clone, Default)]
 pub struct FoundArgs {
     #[arg(long)]
@@ -1633,6 +1660,9 @@ pub struct FoundArgs {
     /// The body's own line that tells a retry the filing is there already.
     #[arg(skip)]
     marker: Option<String>,
+    /// What the repair child of an epic's review is filed with.
+    #[arg(skip)]
+    repairs: Option<Repairs>,
     /// The landed commit of `--project` whose red default-branch CI the bug
     /// is: `post-merge` gave its result.
     #[arg(long)]

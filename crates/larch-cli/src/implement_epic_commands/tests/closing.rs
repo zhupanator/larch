@@ -12,6 +12,7 @@ mod closing_tests {
         Outcome, Run,
         closing::{finish, kept_private},
         epic_resolution::{folder, private_lost},
+        lifting::loop_dir,
         progress::advance,
         urgent,
     };
@@ -408,6 +409,15 @@ mod closing_tests {
             let text = format!("# Left in {app}\nIt leaks.\n\n## What was tried\n\nnothing\n");
             fs::write(dir.join("left-x1-app.md"), text).expect("text");
             assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
+            // The project got another name since: the file keeps the old one.
+            let shared = loop_dir(&ended.run).expect("a loop");
+            let line = format!("/loops/old\t{app}\tnew/home\t7\tdone\n");
+            fs::write(shared.join("relocations.tsv"), line).expect("a move");
+            account.left[0].project = "new/home".to_owned();
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
+            account.left[0].project = "a/other".to_owned();
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            fs::remove_file(shared.join("relocations.tsv")).expect("no move");
             // The summary names each, those of the repairs too.
             let step = ended.run.step_dir("s1").expect("folder");
             fs::create_dir_all(&step).expect("folder");

@@ -12,6 +12,7 @@ use crate::implement_epic_commands::{
     epic_driver, epic_resolution, epic_snapshot,
     finding::judged::of_epic,
     progress,
+    session_requests::operation_of,
 };
 use larch_core::review_engine::subject::Digest;
 use larch_core::{
@@ -209,7 +210,12 @@ impl Driver<'_> {
             Next::Close => true,
             Next::Steps | Next::File => false,
         };
-        if compares && settled && !self.stopping() {
+        // A snapshot under way was compared for when it began.
+        let due = match next {
+            Next::Job(cycle, _) => operation_of(&epic_driver::dir(self.run, *cycle))?.is_none(),
+            _ => settled,
+        };
+        if compares && due && !self.stopping() {
             let apart = match self.apart() {
                 Ok(apart) => apart,
                 Err(why) => {

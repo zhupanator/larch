@@ -45,11 +45,12 @@ use larch_core::{
         landed::Sure,
         ops::Op,
         phases::{Phase, Position},
+        relocation::rename_project,
         repair_children::repaired_by,
         resolution::{
             Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
             State, Write, built_on,
-            carrying::{Owing, found_late, is_private_file, repaired},
+            carrying::{Owing, found_late, private_project, repaired},
             touches,
         },
         settings::Settings,
@@ -125,12 +126,22 @@ pub(super) fn ledger(run: &Run) -> Result<Resolution, String> {
 /// One that can't be read.
 pub(super) fn private_lost(run: &Run, account: &Account) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
+    let moves = relocating::moves(run)?;
+    // The file has the name that its project had when it was written.
+    let is_of = |text: &str, project: &str| {
+        let then = private_project(text).map(str::to_owned);
+        let now = then.map(|then| {
+            let renames = moves.iter();
+            renames.fold(then, |name, (from, to)| rename_project(&name, from, to))
+        });
+        now.is_some_and(|it| it == project)
+    };
     for harm in &account.left {
         let names = harm.told.iter();
         let names = names.filter_map(|it| it.strip_prefix(KEPT)?.strip_suffix(WHERE));
         for name in names {
             let text = read_optional_text(&folder(run).join(name))?;
-            if text.is_none_or(|text| !is_private_file(&text, &harm.project)) {
+            if text.is_none_or(|text| !is_of(&text, &harm.project)) {
                 lines.push(format!("private record {name} of {}", harm.name));
             }
         }

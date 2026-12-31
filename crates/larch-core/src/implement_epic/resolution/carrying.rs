@@ -352,12 +352,12 @@ impl Operation {
 const PRIVATE_TITLE: &str = "# Left in ";
 const TRIED: &str = "\n## What was tried\n\n";
 
-/// Whether `text` is a whole [`Operation::private_file`] for `project`.
+/// The project that `text`, a whole [`Operation::private_file`], is about, by the name
+/// of the day when it was written.
 #[must_use]
-pub fn is_private_file(text: &str, project: &str) -> bool {
-    let rest = text.strip_prefix(PRIVATE_TITLE);
-    let rest = rest.and_then(|it| it.strip_prefix(project));
-    rest.is_some_and(|it| it.starts_with('\n') && it.contains(TRIED))
+pub fn private_project(text: &str) -> Option<&str> {
+    let (project, rest) = text.strip_prefix(PRIVATE_TITLE)?.split_once('\n')?;
+    rest.contains(TRIED).then_some(project)
 }
 
 /// What the check of an operation reads, frozen before its first call.

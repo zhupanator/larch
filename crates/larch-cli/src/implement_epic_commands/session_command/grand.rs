@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
 };
+use larch_core::review_engine::subject::Digest;
 use std::{fs, path::Path};
 
 pub(super) const GRAND_REVIEW: &str = "grand-review";
@@ -431,7 +432,15 @@ impl Driver<'_> {
             let stand = standing(self.run, &dir, &of)?.unwrap_or_default();
             // The scheduler starts what was added.
             let lines = stand.lines.iter().filter(|it| !it.starts_with("added "));
-            view.acts.extend(lines.map(|line| Act::judge(&key, line)));
+            view.acts.extend(lines.map(|line| {
+                if line.starts_with("private ") {
+                    // The epic is told the key of an act that is left, and no private file.
+                    let digest = Digest::of(line);
+                    let said = vec![format!("line {}", one_line(line))];
+                    return Act::new(Kind::Judge, &key, digest.as_str(), said);
+                }
+                Act::judge(&key, line)
+            }));
         }
         Ok(())
     }

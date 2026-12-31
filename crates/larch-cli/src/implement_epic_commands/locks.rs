@@ -128,13 +128,21 @@ pub(in crate::implement_epic_commands) mod stand_ins {
     }
 }
 
+/// Whether process `pid` lives. One of another user does: only the answer that
+/// there is no such process tells that it is gone (#10567).
 pub(super) fn alive(pid: u32) -> bool {
+    alive_by(pid, |pid| {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+    })
+}
+
+/// [`alive`] by what `ask` answers for a signal to the process.
+pub(super) fn alive_by(pid: u32, ask: impl FnOnce(i32) -> nix::Result<()>) -> bool {
     #[cfg(test)]
     if let Some(runs) = stand_ins::runs(pid) {
         return runs;
     }
-    i32::try_from(pid)
-        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
+    lift::alive_by(pid, ask)
 }
 
 /// When `pid` started, as a lock's line says it.
@@ -560,10 +568,20 @@ pub fn find_loop_process(from: u32, processes: &dyn Processes) -> Result<u32, St
 /// The second cell held the start time of `ps`, in the system's time zone, up
 /// to larch 61.4.0 (#10178). An older larch reads only the first three, and takes
 /// `-` for a start that isn't known: it never takes a living holder for gone.
-#[must_use]
-pub fn loop_line(pid: u32, birth: Option<&str>, dir: &Path, mark: &str) -> String {
+///
+/// # Errors
+/// Refuses a directory whose name would end a cell or the line: a reader could
+/// take a part of it for the birth.
+pub fn loop_line(pid: u32, birth: Option<&str>, dir: &Path, mark: &str) -> Result<String, String> {
+    let named = dir.display().to_string();
+    if named.contains(['\t', '\n']) {
+        return Err(format!(
+            "{}: a tab or a line break in its name",
+            named.escape_debug()
+        ));
+    }
     let birth = birth.map_or_else(String::new, |birth| format!("{STARTED}{birth}\t"));
-    format!("{pid}\t-\t{}\t{birth}{mark}\n", dir.display())
+    Ok(format!("{pid}\t-\t{named}\t{birth}{mark}\n"))
 }
 
 /// What the cell of the birth in a loop lock's line starts with.
@@ -574,6 +592,8 @@ struct LoopLine<'a> {
     pid: u32,
     /// The start time as `ps` gave it, on a line of an older larch.
     start: Option<&'a str>,
+    /// Told only by a line with all its cells: one that is cut may hold a part of
+    /// it, and one with more has a tab in the directory's name.
     birth: Option<&'a str>,
     dir: &'a str,
 }
@@ -583,7 +603,10 @@ fn parse_loop_line(text: &str) -> Option<LoopLine<'_>> {
     let pid = cells.next()?.parse().ok().filter(|pid| *pid > 0)?;
     let start = cells.next().filter(|start| !start.is_empty())?;
     let dir = cells.next()?;
-    let birth = cells.next().and_then(|cell| cell.strip_prefix(STARTED));
+    let birth = match cells.collect::<Vec<_>>()[..] {
+        [birth, mark] if !mark.is_empty() => birth.strip_prefix(STARTED),
+        _ => None,
+    };
     Some(LoopLine {
         pid,
         start: Some(start).filter(|start| *start != "-"),
@@ -727,7 +750,7 @@ fn take_held(locks: &EpicLocks, start: &LoopStart, write: &str) -> Result<TakenL
         start.processes.birth(start.own).as_deref(),
         start.dir,
         &mark,
-    );
+    )?;
     put(&locks.looping, &line)?;
     let taken = TakenLoop {
         locks: locks.clone(),

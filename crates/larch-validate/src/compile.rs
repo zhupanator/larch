@@ -158,8 +158,9 @@ fn build<H: Host, W: Fn() -> bool>(
         end,
         is_compile_fault,
     );
+    let is_fault = !whole.faults.is_empty();
     faults.extend(whole.faults);
-    if !whole.passed && of.len() == 1 {
+    if !whole.passed && (!is_fault || of.len() == 1) {
         of.clear();
     } else if !whole.passed {
         // The tests of the others run all the same.

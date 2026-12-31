@@ -80,10 +80,10 @@ secrets.
   built from the same rules, which are the files of `crates/larch-lint`: that of `target/debug` in
   the clone, or one that a validation of any clone on this Mac has kept. If there is only one with
   other rules, its findings are advice. If there is none, the scan is left out.
-- **Clippy** of the changed crates and their tests, with the state of the compiler that `make
-  rust-check` has too.
-- **Tests**: the unit tests of the changed crates, built in `target/push`. First those of the
-  changed files, by the name of the module. Then, for 20 s, the others but for
+- **Clippy** of the changed crates and all their tests. It goes on past a lint, so it also finds
+  what is wrong in the code that is built on it.
+- **Tests**: the unit tests of the changed crates, built with incremental compilation, as for
+  Clippy. First those of the changed files, by the name of the module. Then, for 20 s, the others but for
   `implement_epic_commands`, which take longer than all others together. The
   [slow ones](#which-tests-run-where) are left to GitHub.
 
@@ -100,7 +100,7 @@ There is room for Clippy and the tests if
   last 10 s. Other work counts by that too. With 8 idle ones the tests get 8 threads, else 4.
 
 Without room both are left out, and the command says why. State of the compiler beyond 10 GB
-in each of the two folders is removed after a run, the oldest first.
+in each of its two folders below `target/push` is removed after a run, the oldest first.
 
 ## What a quick run leaves out
 

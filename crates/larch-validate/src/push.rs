@@ -15,7 +15,7 @@ use crate::host::{Host, Step};
 use crate::pins::MEMORY_LIMIT_KIB;
 use crate::publish::closed;
 use crate::queue::try_lock;
-use crate::run::{Report, Run, tell};
+use crate::run::{End, Report, Run, tell};
 use crate::trees;
 
 /// How long the linters and the policy scan may take.
@@ -157,6 +157,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             };
         }
         let why = match (end, left) {
+            (Some(End::Late { .. }), _) => format!("not finished in {limit_s} s"),
             (Some(end), _) => format!("{end:?}"),
             (_, Some(left)) => left,
             _ => shown,

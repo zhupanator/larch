@@ -1,0 +1,602 @@
+//! One child under protocol 3 from its start to its merge (#9558), on both fake
+//! forges: the `session` command drives it, its jobs run in this process, and the
+//! test plays only what the host and the owner do.
+#[cfg(test)]
+pub(in crate::implement_epic_commands) mod whole_child_tests {
+    use super::super::{
+        check,
+        child_panel::child_panel_tests::{Child, TEXT},
+        child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
+        names,
+        recovering::recovering_tests::Says,
+        session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
+    };
+    use crate::implement_epic_commands::{
+        ImplementEpicCommand, Outcome,
+        advancing::{Ports, advance_at},
+        bindings::{set_test_processes, test_processes},
+        evidence_gate::TEST_DEMANDS,
+        remainders::place,
+        review_first::{
+            dispatch::{Effects, NO_JOB},
+            review_first_at,
+        },
+        session_requests::{requests_of, save},
+    };
+    use crate::review_engine_commands::{
+        child_rounds::Child as ChildReview,
+        confirming,
+        keeping::{REVIEWS, untaken},
+    };
+    use larch_core::implement_epic::{
+        advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
+    };
+    use larch_core::review_engine::remainder::read_remainder;
+    use larch_test_support::{CallHook, FakePipeline, git};
+    use std::{
+        cell::Cell,
+        fmt::Write as _,
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+
+    /// The host and its one step, whose change is in a clone of its owner.
+    pub struct Whole {
+        pub host: Host,
+        pub child: Child,
+        /// The owner at work: its id and description.
+        pub owner: Cell<(&'static str, &'static str)>,
+        /// How many repairs the reviewer's check still refuses.
+        pub refuses: Cell<u8>,
+        /// Whether the owner gives counts of its own, wrong ones.
+        pub counts: Cell<bool>,
+        _demands: Demanded,
+    }
+
+    /// The demanded checks are read as a landing reads them.
+    struct Demanded;
+
+    impl Demanded {
+        fn new() -> Self {
+            TEST_DEMANDS.set(Some(Arc::new(confirming::demands)));
+            Self
+        }
+    }
+
+    impl Drop for Demanded {
+        fn drop(&mut self) {
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// The words after the launcher of the installation, which a job's command begins with.
+    fn called(words: &[String]) -> Vec<&str> {
+        assert_eq!(words[0], format!("{}/scripts/larch.sh", root()));
+        assert!(Path::new(&words[0]).is_file());
+        assert_eq!(words[1], "implement-epic");
+        words[2..].iter().map(String::as_str).collect()
+    }
+
+    /// The start of the reviewers' job, which runs by its own words at once.
+    fn reviewers(job: &str, words: &[String]) -> String {
+        let words = called(words);
+        // A reviewer's call is a process of this one, not of the host's.
+        let hosts = test_processes();
+        set_test_processes(None);
+        let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
+            panic!("{words:?}");
+        };
+        let done = review_first_at(&args, Some(&root()), &NO_JOB);
+        let done = done.expect("the reviewers' job");
+        set_test_processes(hosts);
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        format!("STARTED {job}")
+    }
+
+    impl Whole {
+        pub fn new(kind: ForgeKind) -> Self {
+            let host = Host::new(kind, &[("s1", "")]);
+            let child = Child::changed(kind, host.looped.clone(), host.run.clone());
+            Self {
+                host: host.begun(),
+                child,
+                owner: Cell::new(("id-1", "s1 own")),
+                refuses: Cell::new(0),
+                counts: Cell::new(true),
+                _demands: Demanded::new(),
+            }
+        }
+
+        /// Do what each live job does, and end it.
+        pub fn jobs(&self) {
+            for (name, words) in self.host.live_jobs() {
+                let words = called(&words);
+                let done = if words[0] == "advance" {
+                    Self::advance(&words)
+                } else {
+                    verb(&words)
+                };
+                let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
+                if words[0] == "land" {
+                    let merged = git(&self.child.own, &["rev-parse", "merged"]);
+                    let main = format!("{}:main", names(self.child.kind).app);
+                    let mut state = self.child.looped.world.forge.state();
+                    state.branches.get_mut(&main).expect("main").head = merged;
+                }
+                println!("{name}: {}\n{}", done.code, done.lines.join("\n"));
+                let text = fs::read_to_string(self.host.step_dir("s1").join("handback.md"));
+                println!("{}", text.unwrap_or_default());
+                self.host.ended(&name, &done);
+            }
+        }
+
+        /// The `advance` that the job's `words` call.
+        pub fn advance(words: &[&str]) -> Result<Outcome, String> {
+            let effects = Effects {
+                start: &|_, job, words, _| Ok(reviewers(job, words)),
+                ..NO_JOB
+            };
+            let ImplementEpicCommand::Advance(args) = parsed(words) else {
+                panic!("{words:?}");
+            };
+            let root = root();
+            let ports = Ports {
+                root: Some(&root),
+                effects: &effects,
+                acting: &|_, _| Ok(Vec::new()),
+            };
+            advance_at(&args, &ports)
+        }
+
+        /// What the owner's request says.
+        pub fn turn(&self) -> Vec<String> {
+            let asked = verb(&["owner-turn", "--run", &self.host.dir(), "--step", "s1"]);
+            let lines = asked.expect("owner-turn").lines;
+            println!("{}", lines.join("\n"));
+            lines
+        }
+
+        /// The owner hands `pr` back with `next`, by the form in its brief.
+        pub fn hands_back(&self, pr: &str, next: &str) {
+            let dir = self.host.step_dir("s1");
+            let mut request = requests_of(&dir).expect("requests").pop().expect("one");
+            // It took the owner a while, for which nobody waits here.
+            request.given = request.given.map(|given| given - 5);
+            save(&dir, &request).expect("request");
+            let counts = if self.counts.get() {
+                "rounds: 9\nblocking: 9\nother: 9\ncontested: 9\n"
+            } else {
+                ""
+            };
+            let text = format!(
+                "handback: 3\nrequest: {}\nstep: s1\nverdict: more\nmr: {pr}\nhead: {}\n{counts}next: {next}\nend: handback\n",
+                request.name(),
+                self.child.head()
+            );
+            let file = dir.join("handback.md");
+            fs::write(&file, text).expect("hand-back");
+            self.host.after_given("s1", &file);
+            let mut account = String::new();
+            for heading in HEADINGS {
+                let _ = writeln!(account, "## {heading}\nnone");
+            }
+            let own = self.child.own.with_file_name("account.md");
+            fs::write(&own, account).expect("account");
+            let run = self.host.dir();
+            let own = own.display().to_string();
+            verb(&[
+                "owner-turn",
+                "--run",
+                &run,
+                "--step",
+                "s1",
+                "--account",
+                &own,
+            ])
+            .expect("the account");
+            let (id, description) = self.owner.get();
+            self.host.agent(id, description, Says::Ended);
+        }
+
+        /// The commit that the merge of the change makes, which no repository has yet
+        /// but its clone.
+        fn merged(&self) -> String {
+            let own = &self.child.own;
+            git(own, &["checkout", "-q", "-B", "merged", "origin/main"]);
+            git(own, &["merge", "-q", "--no-ff", "-m", "Merge it", "keep"]);
+            let commit = git(own, &["rev-parse", "HEAD"]);
+            git(own, &["checkout", "-q", "keep"]);
+            commit
+        }
+
+        /// CI ends as `end` at the change's head.
+        pub fn ci(&self, pr: &str, end: Conclusion) {
+            let app = names(self.child.kind).app;
+            let polls = vec![vec![check("test", end)]];
+            let forge = &self.child.looped.world.forge;
+            forge.script_checks(app, &self.child.head(), polls);
+            let file = format!("{app}:{}:.gitlab-ci.yml", self.child.head());
+            let mut state = forge.state();
+            state.merge_commits.insert(pr.to_owned(), self.merged());
+            let own = self.child.own.clone();
+            state.before.insert(
+                "merge".to_owned(),
+                CallHook(Box::new(move || {
+                    git(&own, &["push", "-q", "origin", "merged:main"]);
+                })),
+            );
+            state.contents.insert(file, b"test: {}".to_vec());
+            let pipeline = FakePipeline {
+                change: pr.to_owned(),
+                project: app.to_owned(),
+                sha: Some(self.child.head()),
+                git_ref: format!(
+                    "refs/merge-requests/{}/head",
+                    pr.rsplit('!').next().unwrap_or("")
+                ),
+                ..FakePipeline::default()
+            };
+            state.head_pipelines.insert(pr.to_owned(), "77".to_owned());
+            state.pipelines.insert("77".to_owned(), pipeline);
+        }
+
+        /// The owner starts, opens its PR and hands it over for its first review.
+        pub fn opened(&self) -> String {
+            assert_eq!(self.host.next(), "start s1.1");
+            self.host.started("s1.1", "id-1", "s1 own");
+            assert_eq!(self.turn()[0], "request s1.1");
+            let list = r#"{"read": ["AGENTS.md"], "checks": []}"#;
+            let file = self.host.step_dir("s1").join("demanded.json");
+            fs::write(file, list).expect("the list");
+            let pr = self.child.open(TEXT);
+            self.child.served();
+            self.ci(&pr, Conclusion::Success);
+            // The call that its brief shows.
+            let brief = self.host.step_dir("s1").join("brief-own.md");
+            let brief = fs::read_to_string(brief).expect("the brief");
+            let shown = brief
+                .split('`')
+                .find(|span| span.starts_with("review-first "));
+            let own = self.child.own.display().to_string();
+            let call = (shown.expect("the call").replace("<run>", &self.host.dir()))
+                .replace("<PRs>", &pr)
+                .replace("<clone>", &own);
+            let words: Vec<&str> = call.split(' ').collect();
+            let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
+                panic!("{words:?}");
+            };
+            let effects = Effects {
+                start: &|_, job, words, _| Ok(reviewers(job, words)),
+                ..NO_JOB
+            };
+            let begun = review_first_at(&args, Some(&root()), &effects).expect("the review");
+            assert_eq!(begun.code, 0, "{:?}", begun.lines);
+            self.hands_back(&pr, "first review");
+            pr
+        }
+
+        /// The reviewer confirms the list of demanded checks at the change's head.
+        pub fn confirms(&self) {
+            let head = self.child.head();
+            let word = format!("heads: {head}\n## lists. holds: AGENTS.md:1 asks for no other");
+            self.child.says("codex", &word);
+        }
+
+        /// Go on with the jobs until the session has another action than to wait.
+        pub fn on(&self) -> String {
+            for _ in 0..8 {
+                let next = self.host.next();
+                if !next.starts_with("wait") {
+                    return next;
+                }
+                self.jobs();
+            }
+            panic!("{:?}", self.host.all_given());
+        }
+
+        /// How often an agent was started or woken for the step.
+        pub fn turns(&self) -> Vec<String> {
+            let of_the_step = |act: &String| {
+                ["start s1.", "wake s1."]
+                    .iter()
+                    .any(|kind| act.starts_with(kind))
+            };
+            let given = self.host.all_given().into_iter();
+            given.filter(of_the_step).collect()
+        }
+
+        pub fn state(&self) -> StepState {
+            self.host.run.table().expect("table").steps[0].state
+        }
+    }
+
+    /// The value of `label` among what the owner's request says.
+    fn said<'a>(lines: &'a [String], label: &str) -> &'a str {
+        let line = lines.iter().find_map(|line| line.strip_prefix(label));
+        line.unwrap_or_else(|| panic!("no `{label}` in {lines:?}"))
+    }
+
+    impl Whole {
+        /// The owner is woken with `action`, and does what the review asks it.
+        pub fn owner_answers(&self, action: &str, pr: &str) {
+            let name = action.split(' ').nth(1).expect("a request");
+            let (id, description) = self.owner.get();
+            self.host.woken(name, id, description);
+            let turn = self.turn();
+            let asks = Request {
+                id: said(&turn, "review request ").to_owned(),
+                evidence: said(&turn, "review evidence ").into(),
+            };
+            if asks.id.starts_with("repair-") {
+                let left = self.refuses.get();
+                let change = if left > 0 {
+                    "fn login() { keep_one() }\n"
+                } else {
+                    "fn login() { keep_both() }\n"
+                };
+                let head = self.child.pushes(pr, change);
+                self.ci(pr, Conclusion::Success);
+                let answer = repaired(ITEM, &head);
+                self.child.answers(&asks.id, &answer).expect("the repair");
+                let end = if left > 0 {
+                    "not done: one is lost"
+                } else {
+                    "done: it is"
+                };
+                let checked = format!("heads: {head}\n## {ITEM}. {end}\nnew: 0");
+                self.child.says("codex", &checked);
+                if left > 0 {
+                    self.refuses.set(left - 1);
+                } else {
+                    self.confirms();
+                }
+            } else {
+                let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+                let again = "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
+                let more = if asks.id.starts_with("position-1-2-") {
+                    again
+                } else {
+                    ""
+                };
+                let text = ours(&asks, &(item + more));
+                self.child.answers(&asks.id, &text).expect("the position");
+            }
+            self.hands_back(pr, "round 1 check");
+        }
+
+        /// The epic's session breaks off, and the next one goes on.
+        pub fn breaks(&mut self, n: u32) {
+            self.host.broken_off_quietly(n);
+            self.child.run = self.host.run.clone();
+            self.host.read_on();
+        }
+    }
+
+    impl Whole {
+        /// The disputed child has merged after `rounds`, by the calls that one without a
+        /// break has, and its record counts the one finding once.
+        pub fn lands_once(&self, rounds: u32) {
+            assert_eq!(self.host.next(), "judge s1");
+            assert_eq!(self.state(), StepState::Merged);
+            assert_eq!(
+                self.child.machine.panel.reads().len(),
+                usize::try_from(rounds).expect("few") + 5
+            );
+            let state = self.child.looped.world.forge.state();
+            let merges = state.calls.iter().filter(|call| call.starts_with("merge "));
+            assert_eq!(merges.count(), 1);
+            drop(state);
+            let table = self.host.run.table().expect("table");
+            let row = &table.steps[0];
+            assert_eq!((row.rounds, row.blocking, row.other), (rounds, 1, 0));
+            let remainder = format!("review-remainder-{rounds}.md");
+            assert!(row.note.contains(&format!("review left {remainder}:")));
+            // Whoever comes later finds the records by what the hand-back names.
+            let dir = self.host.step_dir("s1");
+            let text = fs::read_to_string(dir.join("handback.md")).expect("the hand-back");
+            let named = |label: &str| {
+                let (_, rest) = text.split_once(label).expect(label);
+                rest.split([';', '\n']).next().expect("a name")
+            };
+            assert_eq!(named("; records "), format!("review-1 to review-{rounds}"));
+            let there = |round: u32| dir.join(format!("review-{round}")).is_dir();
+            assert!((1..=rounds).all(there));
+            assert_eq!(named("; left "), remainder);
+            // Each answer's calls are in a run that made them, taken by their conversation.
+            let first = place(&self.host.run, "s1", 1);
+            let child = ChildReview::load(&dir, &first).expect("the records");
+            assert_eq!(named("; calls "), "reviews/s1");
+            let runs = self.host.run.dir.parent().expect("the loop's runs");
+            let runs = fs::read_dir(runs).expect("the runs");
+            let runs: Vec<_> = runs
+                .map(|run| run.expect("a run").path().join(REVIEWS))
+                .collect();
+            for claims in child
+                .rounds()
+                .iter()
+                .filter_map(|round| round.claims.as_ref())
+            {
+                assert_ne!(claims.answered, []);
+                for call in &claims.answered {
+                    let stands = |root: &PathBuf| {
+                        matches!(untaken(root, std::slice::from_ref(call)), Ok(None))
+                    };
+                    assert!(runs.iter().any(stands), "{call}");
+                    // One whose calls are lost is no answer.
+                    let lost = untaken(&dir, std::slice::from_ref(call)).expect("read");
+                    assert!(lost.is_some(), "{call}");
+                }
+            }
+            let last = place(&self.host.run, "s1", u8::try_from(rounds).expect("few"));
+            let text = fs::read_to_string(dir.join(&remainder)).expect("the remainder");
+            let left = read_remainder(&remainder, Some(&text), &last);
+            assert_eq!(left, Ok(Some(child.left().expect("what is left"))));
+        }
+    }
+
+    /// Where the reviewer first refutes the finding, and then gives it up.
+    pub fn disputed(child: &Child) {
+        child.found();
+        let refuted = format!(
+            "## {ITEM}. no defect\nrefuted: contract AGENTS.md:1: the second login is dropped\njudgment: it is to be lost\n"
+        );
+        child.says("codex", &refuted);
+        let changed = "changed by: code src/auth.rs:1: keep() has room for one\n";
+        child.says(
+            "codex",
+            &format!("## {ITEM}. repair blocking\n{REPAIR}{changed}"),
+        );
+    }
+
+    /// Acceptance 1: a disputed finding reaches the owner in its own conversation,
+    /// and a repair that passed its check lands without another word to it.
+    #[test]
+    fn a_disputed_finding_comes_back_to_its_owner() {
+        for kind in KINDS {
+            let whole = Whole::new(kind);
+            disputed(&whole.child);
+            let pr = whole.opened();
+            let mut next = whole.on();
+            while next.starts_with("wake ") {
+                whole.owner_answers(&next, &pr);
+                next = whole.on();
+            }
+            assert_eq!(next, "judge s1");
+            whole.lands_once(2);
+            // Its two positions and its repair, each with its evidence.
+            assert_eq!(
+                whole.turns(),
+                ["start s1.1", "wake s1.2", "wake s1.3", "wake s1.4"]
+            );
+        }
+    }
+
+    /// Acceptance 2: where the session breaks off in a round or in the landing, the
+    /// owner finishes the child, and nothing is paid or counted twice.
+    #[test]
+    fn a_child_that_was_stopped_is_finished_with_the_same_counts() {
+        let mut whole = Whole::new(ForgeKind::GitLab);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        let mut session = 1;
+        // Of its nine turns and jobs: the first position is asked, the second is
+        // given, the repair is asked, it waits for its check, the landing begins,
+        // and has merged where nobody read it.
+        for turn in 0..9 {
+            if [1, 4, 5, 6, 7, 8].contains(&turn) {
+                session += 1;
+                whole.breaks(session);
+            }
+            let next = whole.host.next();
+            println!("session {session}: {next}");
+            if next.starts_with("wake ") {
+                whole.owner_answers(&next, &pr);
+            } else {
+                assert!(next.starts_with("wait"), "{next}");
+                whole.jobs();
+            }
+        }
+        whole.lands_once(2);
+    }
+
+    /// Acceptance 2 in the third round: the check refuses the first repair, and the
+    /// session breaks off before each turn and job from the second repair to the landing.
+    #[test]
+    fn a_child_that_was_stopped_in_its_third_round_is_finished() {
+        let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.refuses.set(1);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        let mut session = 1;
+        while whole.state() != StepState::Merged {
+            // One break in the landing: a session has to read what its job came to.
+            if whole.turns().len() > 3 && session < 6 {
+                session += 1;
+                whole.breaks(session);
+            }
+            let next = whole.host.next();
+            println!("session {session}: {next}");
+            if next.starts_with("wake ") {
+                whole.owner_answers(&next, &pr);
+            } else if next != "judge s1" {
+                assert!(next.starts_with("wait"), "{next}");
+                whole.jobs();
+            }
+        }
+        assert_eq!(session, 6);
+        whole.lands_once(3);
+    }
+
+    /// Acceptance 5: what the state has after a hand-back is the records', whether the
+    /// owner gave counts or none.
+    #[test]
+    fn an_owners_own_counts_change_nothing() {
+        let rows = [true, false].map(|counts| {
+            let whole = Whole::new(ForgeKind::GitHub);
+            whole.counts.set(counts);
+            disputed(&whole.child);
+            let pr = whole.opened();
+            for _ in 0..3 {
+                let next = whole.on();
+                whole.owner_answers(&next, &pr);
+            }
+            whole.host.next();
+            let row = whole.host.run.table().expect("table").steps.remove(0);
+            (row.state, row.rounds, row.blocking, row.other)
+        });
+        assert_eq!(rows, [(StepState::Review, 1, 1, 0); 2]);
+    }
+
+    /// Acceptance 2: an owner whose conversation is lost has one successor, which
+    /// finishes the child from the records, with the counts of one owner.
+    #[test]
+    fn a_successor_finishes_what_a_lost_owner_began() {
+        let whole = Whole::new(ForgeKind::GitHub);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        assert_eq!(whole.on(), "wake s1.2");
+        whole.owner_answers("wake s1.2", &pr);
+        assert_eq!(whole.on(), "wake s1.3");
+        let lost = ["--failed", "s1.3", "--why", "no such agent"];
+        assert_eq!(whole.host.after(&lost), "confirm host");
+        let mut next = whole.host.after(&["--host", "wakes"]);
+        assert_eq!(next, "start s1.4");
+        whole.owner.set(("id-2", "s1 own 2"));
+        while next != "judge s1" {
+            whole.owner_answers(&next, &pr);
+            next = whole.on();
+        }
+        whole.lands_once(2);
+        assert_eq!(
+            whole.turns(),
+            [
+                "start s1.1",
+                "wake s1.2",
+                "wake s1.3",
+                "start s1.4",
+                "wake s1.5"
+            ]
+        );
+    }
+
+    /// Acceptance 1: a clean child lands, and its owner is asked nothing more.
+    #[test]
+    fn a_clean_child_lands_without_its_owner_being_woken() {
+        for kind in KINDS {
+            let whole = Whole::new(kind);
+            let head = whole.child.head();
+            for program in ["codex", "sonnet"] {
+                whole.child.finds_nothing(program, &head);
+            }
+            whole.confirms();
+            whole.opened();
+            // Whether the issue is done is the session's to say.
+            assert_eq!(whole.on(), "judge s1");
+            assert_eq!(whole.state(), StepState::Merged);
+            assert_eq!(whole.turns(), ["start s1.1"]);
+            assert_eq!(whole.host.how("s1"), [Some(How::Result)]);
+            assert_eq!(whole.child.machine.panel.reads().len(), 3);
+        }
+    }
+}

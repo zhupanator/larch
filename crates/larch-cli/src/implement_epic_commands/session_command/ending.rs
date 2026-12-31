@@ -377,6 +377,7 @@ impl Driver<'_> {
             one_line(&ending.why)
         );
         let mut report = vec![steps_line(&self.run.table()?)];
+        report.extend(super::super::assignments::differences(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;
         if report.len() > most {

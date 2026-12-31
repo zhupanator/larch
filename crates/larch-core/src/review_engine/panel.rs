@@ -239,10 +239,88 @@ pub struct SetupProbe {
     pub billing: Billing,
 }
 
+/// An agent that the host itself runs, and no reviewer (#9558).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum HostRole {
+    /// The operator's own session. The host started it before larch ran, so its
+    /// assignment is only compared with what it runs on.
+    LoopDriver,
+    Session,
+    Owner,
+    Skill,
+}
+
+impl HostRole {
+    /// All of them, in the order a table lists them.
+    pub const ALL: [Self; 4] = [Self::LoopDriver, Self::Session, Self::Owner, Self::Skill];
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::LoopDriver => "loop-driver",
+            Self::Session => "session-agent",
+            Self::Owner => "step-owner",
+            Self::Skill => "skill-agent",
+        }
+    }
+
+    /// The agent type of its launch: a file under `agents/`, or the host's own
+    /// for a skill, which may need any tool.
+    #[must_use]
+    pub const fn agent_type(self) -> &'static str {
+        match self {
+            Self::Session => "larch:epic-session",
+            Self::Owner => "larch:epic-child-owner",
+            Self::LoopDriver | Self::Skill => "general-purpose",
+        }
+    }
+}
+
+/// What a role of the host runs on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Hosted {
+    pub role: HostRole,
+    pub setup: Setup,
+}
+
+impl Hosted {
+    /// The arguments of the host's call besides description and prompt, one
+    /// `<key> <value>` line each. The host takes a model by its family.
+    #[must_use]
+    pub fn launch_lines(&self) -> Vec<String> {
+        let family = self.setup.model.split('-').nth(1).unwrap_or_default();
+        let mut lines = vec![
+            format!("agent-type {}", self.role.agent_type()),
+            format!("model {family}"),
+        ];
+        lines.extend(
+            self.setup
+                .effort
+                .iter()
+                .map(|effort| format!("effort {effort}")),
+        );
+        lines
+    }
+
+    /// Whether `seen`, the model that the host recorded, is the assigned one. A
+    /// date or a context window after its name makes no other version.
+    #[must_use]
+    pub fn runs_on(&self, seen: &str) -> bool {
+        let rest = seen.strip_prefix(&self.setup.model);
+        rest.is_some_and(|rest| {
+            let dated = rest.strip_prefix('-').is_some_and(|date| {
+                date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            rest.is_empty() || rest.starts_with('[') || dated
+        })
+    }
+}
+
 /// Every role with its assignment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Panel {
     reviewers: Vec<Reviewer>,
+    hosted: Vec<Hosted>,
 }
 
 impl Panel {
@@ -254,15 +332,27 @@ impl Panel {
         Self::parse(SHIPPED)
     }
 
-    /// Parse a panel file: one row for each of [`ROLES`]. A file with any fault
-    /// assigns nothing.
+    /// Parse a panel file: one row for each of [`ROLES`] and of
+    /// [`HostRole::ALL`]. A file with any fault assigns nothing.
     ///
     /// # Errors
     /// Every fault with its line, and each role without a row, `; `-separated.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (lines, mut faults) = data_file_rows(text, HEADER, |_| {});
         let mut reviewers: Vec<Reviewer> = Vec::new();
+        let mut hosted: Vec<Hosted> = Vec::new();
         for (number, line) in lines {
+            let id = line.split('\t').next().unwrap_or_default().trim();
+            if let Some(role) = HostRole::ALL.into_iter().find(|role| role.id() == id) {
+                match parse_hosted(line, role) {
+                    Ok(_) if hosted.iter().any(|one| one.role == role) => {
+                        faults.push(format!("line {number}: {id} is assigned twice"));
+                    }
+                    Ok(row) => hosted.push(row),
+                    Err(why) => faults.push(format!("line {number}: {why}")),
+                }
+                continue;
+            }
             match parse_row(line) {
                 Ok(row) if reviewers.iter().any(|one| one.role.id == row.role.id) => {
                     faults.push(format!("line {number}: {} is assigned twice", row.role.id));
@@ -277,11 +367,17 @@ impl Panel {
                 ROLES
                     .iter()
                     .filter(|role| reviewers.iter().all(|one| one.role.id != role.id))
-                    .map(|role| format!("no row assigns {}", role.id)),
+                    .map(|role| role.id)
+                    .chain(
+                        (HostRole::ALL.iter())
+                            .filter(|role| hosted.iter().all(|one| one.role != **role))
+                            .map(|role| role.id()),
+                    )
+                    .map(|id| format!("no row assigns {id}")),
             );
         }
         if faults.is_empty() {
-            Ok(Self { reviewers })
+            Ok(Self { reviewers, hosted })
         } else {
             Err(faults.join("; "))
         }
@@ -291,6 +387,16 @@ impl Panel {
     #[must_use]
     pub fn reviewers(&self) -> &[Reviewer] {
         &self.reviewers
+    }
+
+    /// What the host's own `role` runs on.
+    ///
+    /// # Errors
+    /// Names a role without an assignment, which no parsed table has.
+    pub fn hosted(&self, role: HostRole) -> Result<&Hosted, String> {
+        (self.hosted.iter())
+            .find(|one| one.role == role)
+            .ok_or_else(|| format!("no row assigns {}", role.id()))
     }
 
     /// The reviewer `id`.
@@ -443,17 +549,38 @@ impl Panel {
     }
 }
 
-fn parse_row(line: &str) -> Result<Reviewer, String> {
+/// The seven fields of a row, none of them empty.
+fn cells(line: &str) -> Result<[&str; 7], String> {
     let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
-    let [id, specialty, rights, covers, cli, model, effort] = cells[..] else {
-        return Err(format!(
-            "a row needs 7 fields, not `{}`",
-            line.replace('\t', " ")
-        ));
-    };
-    if cells.iter().any(|cell| cell.is_empty()) {
-        return Err(format!("{id}: a field is empty"));
+    let row: [&str; 7] = cells
+        .try_into()
+        .map_err(|_| format!("a row needs 7 fields, not `{}`", line.replace('\t', " ")))?;
+    if row.iter().any(|cell| cell.is_empty()) {
+        return Err(format!("{}: a field is empty", row[0]));
     }
+    Ok(row)
+}
+
+/// A row of a role that the host runs. It has no rights of a reviewer, and the
+/// host knows its own models alone.
+fn parse_hosted(line: &str, role: HostRole) -> Result<Hosted, String> {
+    let [id, specialty, rights, covers, cli, model, effort] = cells(line)?;
+    if [specialty, rights, covers] != ["-"; 3] {
+        return Err(format!(
+            "{id}: it is no reviewer, so its specialty, rights and covers are `-`"
+        ));
+    }
+    let setup = setup(id, cli, model, effort)?;
+    if setup.cli != VendorProgram::Claude || model.split('-').count() < 3 {
+        return Err(format!(
+            "{id}: the host runs it, so its CLI is `claude` and its model `claude-<family>-<version>`"
+        ));
+    }
+    Ok(Hosted { role, setup })
+}
+
+fn parse_row(line: &str) -> Result<Reviewer, String> {
+    let [id, specialty, rights, covers, cli, model, effort] = cells(line)?;
     let role = ROLES
         .into_iter()
         .find(|role| role.id == id)
@@ -471,6 +598,13 @@ fn parse_row(line: &str) -> Result<Reviewer, String> {
             return Err(format!("{id}: {what} `{want}`, not `{given}`"));
         }
     }
+    Ok(Reviewer {
+        role,
+        setup: setup(id, cli, model, effort)?,
+    })
+}
+
+fn setup(id: &str, cli: &str, model: &str, effort: &str) -> Result<Setup, String> {
     let cli = VENDOR_DESCRIPTORS
         .get(cli)
         .ok_or_else(|| format!("{id}: `{cli}` is no CLI (claude, codex, cursor)"))?
@@ -480,12 +614,9 @@ fn parse_row(line: &str) -> Result<Reviewer, String> {
             "{id}: `{model}` is a dearer -fast mode; name the model itself"
         ));
     }
-    Ok(Reviewer {
-        role,
-        setup: Setup {
-            cli,
-            model: model.to_owned(),
-            effort: (effort != "-").then(|| effort.to_owned()),
-        },
+    Ok(Setup {
+        cli,
+        model: model.to_owned(),
+        effort: (effort != "-").then(|| effort.to_owned()),
     })
 }

@@ -146,7 +146,7 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 7] = [
+        const OTHERS: [&str; 9] = [
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
             // Protocol 2's.
@@ -156,7 +156,10 @@ mod call_forms_tests {
             // Those of protocol 1.
             "found --bug-of",
             "round --dir",
+            "round-post --what",
             "waiting-settle --answer",
+            // Protocol 2's wait finds the transcripts itself.
+            "wait --transcripts",
         ];
         let root = root();
         let verbs: BTreeSet<Vec<&str>> = FORMS.iter().map(|(_, form)| verb_of(form)).collect();
@@ -179,6 +182,44 @@ mod call_forms_tests {
             }
         }
         assert_eq!(lost, Vec::<String>::new());
+    }
+
+    /// A call for work outside the steps and one for a step are each told by their own
+    /// form, and what doesn't go with it all at once.
+    #[test]
+    fn work_and_a_step_have_forms_of_their_own() {
+        let told = |call: &str| refused(&call.split(' ').collect::<Vec<_>>()).join("\n");
+        let step = told("brief --run r --step s --role owner");
+        assert!(step.contains("missing: --template\n"), "{step}");
+        assert!(!step.contains("--work"), "{step}");
+        let cli = told("review-cli --run r --step s --cli codex --role review");
+        assert!(cli.contains("--clone") && !cli.contains("--work"), "{cli}");
+        let work = "brief --run r --work q1 --role w --template f --step s --why y --size z";
+        let work = told(work);
+        assert!(
+            work.contains("not in this call: --step, --why, --size"),
+            "{work}"
+        );
+        assert!(
+            work.contains("form: implement-epic brief --run <run> --work"),
+            "{work}"
+        );
+        // The family is chosen before a wrong role is told.
+        for call in [
+            "review-cli --run r --work q1 --role check",
+            "review-cli --run r --inputs f --role check",
+        ] {
+            let told = told(call);
+            assert!(
+                told.contains("--cli, --brief, --round, --attempt"),
+                "{told}"
+            );
+            assert!(told.contains("doesn't take: --role"), "{told}");
+            assert!(
+                told.contains("form: implement-epic review-cli --run <run> --work"),
+                "{told}"
+            );
+        }
     }
 
     #[test]
@@ -381,7 +422,7 @@ mod call_forms_tests {
             let (name, more) = open.split_once(end).expect("a placeholder");
             out.push_str(before);
             out.push_str(&match name {
-                "<n" => "2".to_owned(),
+                "<n" | "{{session" | "{{protocol" | "{{limit" => "2".to_owned(),
                 name if name.ends_with("commit") => "a".repeat(40),
                 _ => "word".to_owned(),
             });
@@ -394,6 +435,7 @@ mod call_forms_tests {
     /// a fence or in the text, and lacks nothing.
     #[test]
     fn every_command_of_protocol_threes_briefs_is_one_that_larch_takes() {
+        const JOB: &str = "LARCH_CLAUDE_PID=\"$PPID\" ";
         const LARCH: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ";
         let briefs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v3");
@@ -406,7 +448,7 @@ mod call_forms_tests {
                 let named = span.split(' ').next().is_some_and(|verb| {
                     span.contains(" --") && root().find_subcommand(verb).is_some()
                 });
-                let command = match span.strip_prefix(LARCH) {
+                let command = match span.strip_prefix(JOB).unwrap_or(span).strip_prefix(LARCH) {
                     Some(command) => command.to_owned(),
                     None if named => format!("implement-epic {span}"),
                     None => {
@@ -414,7 +456,35 @@ mod call_forms_tests {
                         continue;
                     }
                 };
-                let words = placed(&command);
+                // One that leaves out what the text above it shows.
+                if span.contains('…') {
+                    let verb = span.split(' ').next().expect("a verb");
+                    let verb = root().find_subcommand(verb).expect("a verb").clone();
+                    let known = |word: &str| {
+                        let name = word.trim_start_matches("--");
+                        name == "handle"
+                            || (verb.get_arguments()).any(|it| it.get_long() == Some(name))
+                    };
+                    for word in span.split(' ').filter(|word| word.starts_with("--")) {
+                        assert!(known(word), "{}: {span}: {word}", file.display());
+                    }
+                    continue;
+                }
+                // A handle stands for the run, and an owner's for its step.
+                let own = file.ends_with("owner.md") && !command.contains(" --step ");
+                let stands = if own {
+                    " --run <run> --step <step>"
+                } else {
+                    " --run <run>"
+                };
+                let command = command.replace(" --handle <handle>", stands);
+                // A value in quotes is one word.
+                let quoted = command.split('"').enumerate();
+                let one = |(at, part): (usize, &str)| match at % 2 {
+                    1 if part.contains(' ') => "word".to_owned(),
+                    _ => part.to_owned(),
+                };
+                let words = placed(&quoted.map(one).collect::<String>());
                 let words: Vec<&str> = words.split(' ').collect();
                 let taken = <crate::Cli as clap::CommandFactory>::command()
                     .try_get_matches_from(std::iter::once("larch").chain(words.iter().copied()));

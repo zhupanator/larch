@@ -819,7 +819,7 @@ pub fn start_session(
         skill,
     ];
     lines.extend(start.panel.0.iter().cloned());
-    lines.push(format!("description\tsession {session}"));
+    lines.extend(super::assignments::session_lines(start.protocol, session)?);
     lines.push(format!(
         "prompt\t{}",
         larch_core::implement_epic::brief::prompt_line(&brief_path.display().to_string())

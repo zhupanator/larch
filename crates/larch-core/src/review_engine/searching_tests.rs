@@ -84,6 +84,27 @@ mod review_engine_searching_tests {
         vec![("AGENTS.md".to_owned(), "Write no global.".to_owned())]
     }
 
+    /// #9558: a reviewer judges apart from the owner, and is told where both are
+    /// assigned one model.
+    #[test]
+    fn a_reviewer_on_the_owners_model_is_told_so() {
+        let call = call("child-proposer");
+        let on = |model: &str| {
+            let model = model.to_owned();
+            let setup = Setup { model, ..setup() };
+            brief_on(setup, &call, &rules(), "x")
+        };
+        let owner = super::super::panel::Panel::shipped().expect("the table");
+        let owner = owner.hosted(super::super::panel::HostRole::Owner);
+        let same = on(&owner.expect("a row").setup.model);
+        let other = on("claude-sonnet-5-6");
+        for brief in [&same, &other] {
+            assert!(brief.contains("You judge apart from whoever wrote the change"));
+        }
+        assert!(same.contains("the same model as you"), "{same}");
+        assert!(!other.contains("the same model as you"), "{other}");
+    }
+
     /// Acceptance 1: every role's search, focus and duty for the rules, by the
     /// role alone.
     #[test]
@@ -224,7 +245,20 @@ mod review_engine_searching_tests {
                 for claim in &mut claims.claims {
                     assert_eq!(std::mem::take(&mut claim.from).len(), 1);
                 }
-                (brief_on(setup.clone(), &call, &rules(), "x"), claims)
+                let brief = brief_on(setup.clone(), &call, &rules(), "x");
+                // Alone the one that shares the owner's model is told of that (#9558).
+                let told = brief
+                    .lines()
+                    .find(|line| line.contains("the same model as you"));
+                let alike = told.map_or_else(
+                    || brief.clone(),
+                    |told| {
+                        let (own, more) = told.split_once(" They are assigned").expect("it");
+                        let (_, rest) = more.split_once("right to you too.").expect("its end");
+                        brief.replace(told, &format!("{own}{rest}"))
+                    },
+                );
+                (alike, claims)
             });
             let results: Vec<_> = results.collect();
             assert!(results.iter().all(|one| *one == results[0]), "{}", role.id);

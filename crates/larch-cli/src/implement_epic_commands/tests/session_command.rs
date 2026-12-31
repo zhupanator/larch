@@ -884,6 +884,41 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     }
 
     /// An epic of protocol 2 keeps the session it has.
+    /// #9792: the session checks the CI of a landed commit itself, and does
+    /// not end the phase before it has a result.
+    #[test]
+    fn an_owed_check_of_a_landed_commit_runs_before_the_end() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "-")]).begun();
+            let (app, sha) = (names(kind).app, "a".repeat(40));
+            host.row("a", |step| {
+                step.state = StepState::Done;
+                step.note = format!("post-merge owed {app} {sha}");
+            });
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.next(), "wait -");
+            let job = |number| format!("a:post-merge-{}-{number}", &sha[..12]);
+            assert_eq!(host.jobs(), [job(1)]);
+            let words = host.jobs.borrow().started[0].1.clone();
+            assert_eq!(words[2], "post-merge");
+            assert_eq!(words[5..], ["--project", app, "--commit", &sha]);
+            // At its limit it is asked again; a failure is the session's.
+            host.end_job(&job(1), 3);
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.jobs(), [job(1), job(2)]);
+            host.end_job(&job(2), 1);
+            assert_eq!(host.next(), "judge a");
+            let forge = &host.looped.world.forge;
+            let mut state = forge.state();
+            state.requires_checks.insert(app.to_owned(), false);
+            drop(state);
+            let run = host.dir();
+            let words = ["post-merge", "--run", &run, "--project", app];
+            verb(&[&words[..], &["--commit", &sha]].concat()).expect("post-merge");
+            assert_eq!(host.next(), "end phase-done");
+        }
+    }
+
     #[test]
     fn protocol_two_has_no_session_command() {
         let (looped, run) = first(ForgeKind::GitHub);

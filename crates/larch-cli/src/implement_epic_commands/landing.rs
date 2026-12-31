@@ -8,7 +8,9 @@ use super::{
     gating::{How, gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
-    one_owner, read_file,
+    one_owner,
+    owed_checks::{self, Ends, Keep, Progress, Settled},
+    read_file,
     recording::{CheckedResult, StateLock},
     reviewing, round_inputs,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
@@ -43,7 +45,7 @@ use larch_core::implement_epic::{
     last_line,
     lift::{self, left, lift_settings},
     ops::{Effect, Op, apply, write_heads},
-    protocol,
+    owed_check, protocol,
     requests::{Cause, Due},
     reviewed::Verdict,
     scheduler,
@@ -315,8 +317,35 @@ pub(super) async fn patient<'f, T>(
     limit_at: i64,
     what: &str,
     notes: &mut Vec<String>,
-    mut read: impl FnMut() -> RunFuture<'f, T>,
+    read: impl FnMut() -> RunFuture<'f, T>,
 ) -> Result<T, String> {
+    patiently(pace, limit_at, what, notes, read)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Whether asking again never helps after a failed read of this `kind`.
+const fn is_settled(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::NotFound
+            | FailureKind::RelatedNotFound
+            | FailureKind::Moved
+            | FailureKind::Elsewhere
+    )
+}
+
+/// [`patient`], with the forge's failure as it is.
+///
+/// # Errors
+/// As [`patient`].
+async fn patiently<'f, T>(
+    pace: &Pace,
+    limit_at: i64,
+    what: &str,
+    notes: &mut Vec<String>,
+    mut read: impl FnMut() -> RunFuture<'f, T>,
+) -> Result<T, Failure> {
     let mut tries = 0;
     loop {
         let error = match read().await {
@@ -327,15 +356,8 @@ pub(super) async fn patient<'f, T>(
         let pause = u64::try_from(limit_at - pace.now())
             .unwrap_or(0)
             .min(limits::CI_POLL_SECONDS);
-        let settled = matches!(
-            error.kind,
-            FailureKind::NotFound
-                | FailureKind::RelatedNotFound
-                | FailureKind::Moved
-                | FailureKind::Elsewhere
-        );
-        if settled || tries >= limits::CI_READ_TRIES || pause == 0 {
-            return Err(error.to_string());
+        if is_settled(error.kind) || tries >= limits::CI_READ_TRIES || pause == 0 {
+            return Err(error);
         }
         let line = format!(
             "GET {what} failed, asked again in {pause}s ({tries} of {}): {error}",
@@ -2983,6 +3005,9 @@ fn note_landing(step: &mut Step, landing: &Landing, output: &str) -> Option<Else
         }
         Landing::Merged | Landing::AlreadyMerged => {
             step.note = elsewhere::landed(&step.note);
+            for (project, commit) in landed_commits(output) {
+                step.note = owed_check::owe(&step.note, project, commit);
+            }
             None
         }
         _ => None,
@@ -3144,16 +3169,19 @@ fn asked_lines(
     lines
 }
 
+/// The project and commit of each PR a landing merged.
+pub(super) fn landed_commits(output: &str) -> impl Iterator<Item = (&str, &str)> {
+    let heads = output.lines().filter_map(|line| line.strip_prefix("head "));
+    heads.filter_map(|line| match line.split(' ').collect::<Vec<_>>()[..] {
+        [pr, _, commit] if commit != "-" => Some((project_of(pr).unwrap_or(pr), commit)),
+        _ => None,
+    })
+}
+
 /// The `landed <project> <commit>` line of each PR a landing merged.
 pub(super) fn landed_lines(output: &str) -> Vec<String> {
-    let heads = output.lines().filter_map(|line| line.strip_prefix("head "));
-    heads
-        .filter_map(|line| match line.split(' ').collect::<Vec<_>>()[..] {
-            [pr, _, commit] if commit != "-" => {
-                Some(format!("landed {} {commit}", project_of(pr).unwrap_or(pr)))
-            }
-            _ => None,
-        })
+    landed_commits(output)
+        .map(|(project, commit)| format!("landed {project} {commit}"))
         .collect()
 }
 
@@ -3276,14 +3304,47 @@ async fn awaits_checks(
     limit_at: i64,
     notes: &mut Vec<String>,
     project: &str,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     if forge.kind() != ForgeKind::GitHub {
         return Ok(false);
     }
-    patient(pace, limit_at, "required checks", notes, || {
+    patiently(pace, limit_at, "required checks", notes, || {
         forge.requires_checks(project)
     })
     .await
+}
+
+/// Why a `post-merge` wait stopped without a result.
+pub(super) enum PostMergeStop {
+    /// The forge did not show what was asked, past its patient tries.
+    Unread(Failure),
+    /// What is known of the wait can't be kept.
+    Unkept(String),
+}
+
+impl From<Failure> for PostMergeStop {
+    fn from(failure: Failure) -> Self {
+        Self::Unread(failure)
+    }
+}
+
+/// [`post_merge_wait`] of a commit nothing is known of yet, as its command
+/// prints it.
+#[cfg(test)]
+pub async fn post_merge_v2(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    project: &str,
+    commit: &str,
+    emit: &mut (dyn FnMut(&str) + Send),
+) -> Result<Outcome, String> {
+    let at = (project, commit);
+    let mut progress = Progress::default();
+    let waited = post_merge_wait(forge, pace, at, &mut progress, &|_| Ok(()), emit).await?;
+    Ok(waited.map_or_else(
+        || Outcome::with_code(Vec::new(), 3),
+        |settled| Outcome::ok(settled.lines),
+    ))
 }
 
 /// Protocol 2's wait for the default branch's own CI on a merge commit
@@ -3294,41 +3355,88 @@ async fn awaits_checks(
 /// holds back because the run is still going is said on stderr and asked
 /// again at the next poll, no retry spent; any other refusal is said on
 /// stderr and the red stands. At the limit the wait says
-/// why on stderr and exits 3 with no `pipeline` line.
+/// why on stderr and gives `None`.
+///
+/// `progress` is what earlier waits for the commit left, and `keep` saves it as
+/// this one goes on (#9792). The limit is the first wait's. A wait that begins
+/// past it looks once and retries nothing: what is not settled then stays
+/// unknown, as does what the forge refuses to show for good.
 ///
 /// # Errors
-/// A read that fails past its patient tries.
-pub async fn post_merge_v2(
+/// A read that fails past its patient tries, and a failed `keep`.
+pub(super) async fn post_merge_wait(
     forge: &dyn RunForge,
     pace: &Pace,
-    project: &str,
-    commit: &str,
+    at: (&str, &str),
+    progress: &mut Progress,
+    keep: Keep<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
-) -> Result<Outcome, String> {
-    let start = pace.now();
-    let limit_at = start + i64::try_from(limits::POST_MERGE_SECONDS).unwrap_or(i64::MAX);
+) -> Result<Option<Settled>, String> {
+    let now = pace.now();
+    let start = *progress.since.get_or_insert(now);
+    keep(progress)?;
+    let limit = i64::try_from(limits::POST_MERGE_SECONDS).unwrap_or(i64::MAX);
+    let late = now - start >= limit;
+    let limit_at = if late {
+        // Only the tries of a read that fails.
+        let tries = u64::from(limits::CI_READ_TRIES) * limits::CI_POLL_SECONDS;
+        now + i64::try_from(tries).unwrap_or(0)
+    } else {
+        start + limit
+    };
+    let times = (start, limit_at, late);
+    match post_merge_look(forge, pace, at, times, progress, keep, emit).await {
+        Ok(settled) => Ok(settled),
+        Err(PostMergeStop::Unkept(why)) => Err(why),
+        Err(PostMergeStop::Unread(failure)) if late || lasts(failure.kind) => {
+            eprintln!("post-merge on {}: {failure}", at.1);
+            Ok(Some(Settled::unknown("the forge does not show it")))
+        }
+        Err(PostMergeStop::Unread(failure)) => Err(failure.to_string()),
+    }
+}
+
+/// Whether a read refused past its patient tries stays refused.
+const fn lasts(kind: FailureKind) -> bool {
+    is_settled(kind) || matches!(kind, FailureKind::Denied)
+}
+
+/// [`post_merge_wait`] between its `start` and `limit_at`, or, when it is
+/// `late`, one look.
+async fn post_merge_look(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    (project, commit): (&str, &str),
+    (start, limit_at, late): (i64, i64, bool),
+    progress: &mut Progress,
+    keep: Keep<'_>,
+    emit: &mut (dyn FnMut(&str) + Send),
+) -> Result<Option<Settled>, PostMergeStop> {
     let mut notes = Vec::new();
-    let settings = patient(pace, limit_at, "settings", &mut notes, || {
+    let settings = patiently(pace, limit_at, "settings", &mut notes, || {
         forge.settings(project)
     })
     .await?;
     let branch = settings.default_branch.clone();
     let requires_checks = awaits_checks(forge, pace, limit_at, &mut notes, project).await?;
-    let mut own: BTreeMap<String, u32> = BTreeMap::new();
-    // The latest retry of each job.
-    let mut new_jobs: Vec<RetriedJob> = Vec::new();
-    // After a retry the wait follows the retried pipeline by its id (rule 2).
-    let mut followed: Option<String> = None;
     let mut patience = super::gating::Patience::default();
     let (verdict, read, retries) = loop {
-        let mut read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
+        // After a retry the wait follows the retried pipeline by its id (rule 2).
+        let followed = progress.followed.clone();
+        let mut read = patiently(pace, limit_at, "default-branch CI", &mut notes, || {
             forge.default_ci(project, commit, &branch, followed.as_deref())
         })
         .await?
         .unwrap_or_default();
+        let there = shows_ci(&read);
+        if there && !progress.seen {
+            progress.seen = true;
+            keep(progress).map_err(PostMergeStop::Unkept)?;
+        }
         let mut say = |note: String| eprintln!("{note}");
         read.checks = patience.judged(pace.now(), &read.checks, &mut say);
-        let retries = most_retries(&read.retries, &own);
+        let own = &progress.own;
+        let retries = most_retries(&read.retries, own);
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         // A retried job has ended once a newer push cancelled it, or a newer
@@ -3338,13 +3446,14 @@ pub async fn post_merge_v2(
             run.is_some_and(|run| read.replaced.contains(run))
                 || read.superseded.iter().any(|check| check.job == retried.job)
         };
-        let latest: Vec<String> = new_jobs
+        let latest: Vec<String> = progress
+            .jobs
             .iter()
             .filter(|retried| retried.known && !ended(retried))
             .map(|retried| retried.job.clone())
             .collect();
         // The rerun of a job whose new id is not known has not shown yet.
-        let stale = new_jobs.iter().any(|retried| {
+        let stale = progress.jobs.iter().any(|retried| {
             !retried.known
                 && !ended(retried)
                 && read.checks.iter().any(|check| check.job == retried.job)
@@ -3365,27 +3474,41 @@ pub async fn post_merge_v2(
         if stale {
             look = ci::Look::Wait(ci::Unsettled::RetriedOpen);
         }
+        if progress.seen && !there {
+            look = ci::Look::Wait(ci::Unsettled::Gone);
+        }
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
+            // The retries' time is over: the red stands.
+            ci::Look::Retry(_) if late => break (CiVerdict::Red, read, retries),
             ci::Look::Superseded => {
                 let url = read.superseded.first().map_or("", |check| &check.url);
-                let lines = vec![ci::superseded_line(url)];
-                return with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines)
-                    .await;
+                let settled = Settled::clear(vec![ci::superseded_line(url)]);
+                let at = (project, commit);
+                return with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await;
             }
             ci::Look::Wait(why) => why,
             ci::Look::Retry(jobs) => {
-                let mine = (&mut own, &mut new_jobs, &mut followed);
+                let mine = (
+                    &mut progress.own,
+                    &mut progress.jobs,
+                    &mut progress.followed,
+                );
                 let at = (project, commit, &read);
-                match post_merge_retry(forge, at, jobs, mine, emit).await {
+                let retried = post_merge_retry(forge, at, jobs, mine, emit).await;
+                keep(progress).map_err(PostMergeStop::Unkept)?;
+                match retried {
                     Some(unsettled) => unsettled,
                     None => break (CiVerdict::Red, read, retries),
                 }
             }
         };
+        if late {
+            return Ok(Some(Settled::unknown(unsettled.unknown())));
+        }
         if elapsed >= limits::POST_MERGE_SECONDS {
             eprintln!("{}", unsettled.message(commit));
-            return Ok(Outcome::with_code(Vec::new(), 3));
+            return Ok(None);
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
     };
@@ -3403,9 +3526,34 @@ pub async fn post_merge_v2(
         (project, commit, &branch),
         &fetches,
     )
-    .await?;
+    .await;
+    let diagnosed = match diagnosed {
+        // The red is known: what caused it is not.
+        Err(failure) if late || lasts(failure.kind) => fetches
+            .iter()
+            .map(|check| (check.job.clone(), format!("{failure}: undetermined")))
+            .collect(),
+        read => read?,
+    };
     let lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
-    with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines).await
+    let ends = if verdict != CiVerdict::Red {
+        Ends::Clear
+    } else if ci::infrastructure_red(&read.checks, &diagnosed) {
+        Ends::Infrastructure
+    } else {
+        Ends::Judged
+    };
+    let settled = Settled { lines, ends };
+    let at = (project, commit);
+    with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+}
+
+/// Whether the forge shows any CI of the commit.
+fn shows_ci(read: &DefaultCi) -> bool {
+    !(read.pipeline.is_empty()
+        && read.checks.is_empty()
+        && read.superseded.is_empty()
+        && read.workflows.is_empty())
 }
 
 /// Each label's retries: the forge's `listed` ones or this wait's `own`,
@@ -3422,26 +3570,36 @@ fn most_retries(
     retries
 }
 
-/// A settled post-merge's `lines`, then one `tag` line per tag on the commit.
+/// A `settled` post-merge, then one `tag` line per tag on the commit. Tags that
+/// can't be read for good, or once it is `late`, take nothing from a known result.
 async fn with_tags(
     forge: &dyn RunForge,
     pace: &Pace,
-    limit_at: i64,
+    (limit_at, late): (i64, bool),
     notes: &mut Vec<String>,
     (project, commit): (&str, &str),
-    mut lines: Vec<String>,
-) -> Result<Outcome, String> {
-    let tags = patient(pace, limit_at, "tags", notes, || {
+    mut settled: Settled,
+) -> Result<Option<Settled>, PostMergeStop> {
+    let tags = patiently(pace, limit_at, "tags", notes, || {
         forge.commit_tags(project, commit)
     })
-    .await?;
-    lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
-    Ok(Outcome::ok(lines))
+    .await;
+    match tags {
+        Err(failure) if late || lasts(failure.kind) => {
+            eprintln!("post-merge on {commit}: its tags are not known: {failure}");
+        }
+        tags => {
+            let tags = tags?.into_iter().map(|tag| format!("tag {tag}"));
+            settled.lines.extend(tags);
+        }
+    }
+    Ok(Some(settled))
 }
 
 /// A job a retry started: its id, or the retried job's where the new one is
 /// not `known`, and the workflow run it belongs to (GitHub), kept since a
 /// later attempt of the run no longer lists the job.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(super) struct RetriedJob {
     label: String,
     job: String,
@@ -3549,18 +3707,18 @@ async fn diagnosed(
     notes: &mut Vec<String>,
     (project, commit, branch): (&str, &str, &str),
     fetches: &[&ci::Check],
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String)>, Failure> {
     if fetches.is_empty() {
         return Ok(Vec::new());
     }
-    let files = patient(pace, limit_at, "landed files", notes, || {
+    let files = patiently(pace, limit_at, "landed files", notes, || {
         forge.landed_files(project, commit, branch)
     })
     .await?;
     let gitlab = forge.kind() == ForgeKind::GitLab;
     let mut lines = Vec::new();
     for check in fetches {
-        let error = patient(pace, limit_at, "checkout error", notes, || {
+        let error = patiently(pace, limit_at, "checkout error", notes, || {
             forge.checkout_error(project, &check.job)
         })
         .await?;
@@ -3577,7 +3735,7 @@ pub fn post_merge_verb(args: &PostMergeArgs) -> Verb {
     run.protocol()?;
     ci::full_sha(&args.commit)?;
     with_forge(&run.epic(), async |forge, pace| {
-        post_merge_v2(forge, pace, &args.project, &args.commit, &mut |line| {
+        owed_checks::check(forge, pace, &run, args, &mut |line| {
             let mut stdout = std::io::stdout().lock();
             let _ = writeln!(stdout, "{line}");
             let _ = stdout.flush();

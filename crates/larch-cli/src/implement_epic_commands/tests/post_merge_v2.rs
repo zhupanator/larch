@@ -778,6 +778,7 @@ mod post_merge_v2_tests {
         post_merge_verb(&PostMergeArgs {
             run: world.run.dir.clone(),
             project: project.to_owned(),
+            reported: None,
             commit: commit.to_owned(),
         })
     }

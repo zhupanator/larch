@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::checks::{COMPILER_STATE_MIB, old_compiler_state};
 use crate::children;
@@ -28,7 +28,7 @@ const LONG: &str = "implement_epic_commands::";
 
 /// Processors that one run needs, and the memory in GB, by the measurements of #10056.
 const PROCESSORS: u32 = 4;
-const MEMORY_GB: u64 = 8;
+const MEMORY_GB: u64 = 10;
 /// What the system and everything else has.
 const OTHERS_GB: u64 = 24;
 const FREE_DISK_GB: u64 = 40;
@@ -80,8 +80,11 @@ fn compile(
     let limit = if built.exists() {
         LIMIT_S
     } else {
+        println!("the first build in this clone takes minutes; {FIRST_LIMIT_S} s at most");
         FIRST_LIMIT_S
     };
+    let began = Instant::now();
+    let left = || limit.saturating_sub(began.elapsed().as_secs());
     let part = Part {
         host,
         root,
@@ -101,7 +104,7 @@ fn compile(
         });
         let mut test = of(&["cargo", "test", "--no-fail-fast", "--lib"]);
         let no_run = [test.clone(), vec!["--no-run".to_owned()]].concat();
-        let (passed, mut faults) = part.run("test-build", &no_run, limit);
+        let (passed, mut faults) = part.run("test-build", &no_run, left());
         if passed {
             let _ = fs::write(&built, "");
             let own = own_filters(&changed);
@@ -111,12 +114,12 @@ fn compile(
             }
             if !own.is_empty() {
                 let own = [test.clone(), own.iter().cloned().collect()].concat();
-                faults.extend(part.run("tests-of-the-change", &own, limit).1);
+                faults.extend(part.run("tests-of-the-change", &own, left()).1);
             }
             for one in own.iter().map(String::as_str).chain([LONG]) {
                 test.extend(["--skip".to_owned(), one.to_owned()]);
             }
-            faults.extend(part.run("more-tests", &test, MORE_S).1);
+            faults.extend(part.run("more-tests", &test, left().min(MORE_S)).1);
         }
         let clippy = clippy
             .join()

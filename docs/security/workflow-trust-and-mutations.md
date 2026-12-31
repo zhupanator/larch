@@ -1058,6 +1058,8 @@ reader may treat it as such.
   Never run `make validate` on code from a fork.
 - `make push-check` closes its linters and its policy scan off in the same way. The
   scan may start a larch that a validation of another clone on the same Mac has built.
+  Its Clippy, build and tests run the clone's own code like a `cargo test` of the
+  developer, outside of the sandbox and without the variables with logins.
 - To start the test programs itself, the worker has Cargo list them with their
   settings. The runner that prints the list passes on only settings that
   `suite.rs` names one by one, none of them a login. The worker reads it from a

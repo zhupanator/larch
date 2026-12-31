@@ -1,0 +1,566 @@
+//! The ledger of an epic's resolution (#9568).
+
+use super::*;
+use crate::{
+    implement_epic::{
+        epic_snapshot::{TreePath, map::Kind},
+        grand_review::{Finding, Findings, Reference, Repair, Told},
+    },
+    review_engine::{
+        ledger::Answer,
+        left::Cause,
+        record::{read, write},
+        remedies::{Judgment, Leaving, Note, Opinion, Plan},
+        repairs::Due as Owed,
+        subject::{Party, Severity},
+    },
+};
+
+const APP: &str = "acme/app";
+
+fn open(name: &str) -> Open {
+    let defect = ItemId::new(name).expect("item");
+    Open {
+        project: APP.to_owned(),
+        finding: Finding {
+            number: 1,
+            first: None,
+            severity: Severity::Critical,
+            private: false,
+            told: Some(Box::new(Told {
+                title: format!("title of {name}"),
+                due: Owed {
+                    cause: Cause::Item(defect.clone()),
+                    severity: Severity::Critical,
+                    failure: "it fails".to_owned(),
+                    required: "it works".to_owned(),
+                    cases: Vec::new(),
+                    proof: "a test".to_owned(),
+                    evidence: Vec::new(),
+                },
+                repair: Repair::Agreed {
+                    text: "repair it".to_owned(),
+                },
+            })),
+            defect,
+        },
+    }
+}
+
+fn harm(name: &str, touches: &[&str]) -> Harm {
+    Harm {
+        open: vec![open(name)],
+        touches: touches.iter().map(|it| (*it).to_owned()).collect(),
+    }
+}
+
+/// Three equal answers: `best` is better, and `others` are what is said of the rest.
+fn judged(options: &[Choice], best: Option<Choice>, others: Judgment) -> Vec<Weighed> {
+    let opinion = |choice: &Choice| {
+        let is_best = Some(*choice) == best;
+        let plan = Plan {
+            project: APP.to_owned(),
+            title: "change it".to_owned(),
+            what: "change it".to_owned(),
+            changes: Vec::new(),
+            reverts: if *choice == Choice::Revert {
+                vec!["acme/app#1".to_owned()]
+            } else {
+                Vec::new()
+            },
+        };
+        Opinion {
+            choice: *choice,
+            judgment: if is_best { Judgment::Better } else { others },
+            why: "because".to_owned(),
+            breaks: "nothing".to_owned(),
+            stands: Vec::new(),
+            plans: if is_best { vec![plan] } else { Vec::new() },
+        }
+    };
+    let recovers = options.contains(&Choice::Undo);
+    let leaving = Leaving {
+        remains: "as it is".to_owned(),
+        unmet: vec!["acme/app#7:exit:1".to_owned()],
+        notes: vec![Note {
+            project: APP.to_owned(),
+            title: "left".to_owned(),
+            effect: "it fails".to_owned(),
+            mitigation: "none".to_owned(),
+            changes: Vec::new(),
+        }],
+    };
+    let of = |by: &str| Weighed {
+        by: Party::new(by).expect("party"),
+        opinions: options.iter().map(opinion).collect(),
+        leaving: (!recovers).then(|| leaving.clone()),
+    };
+    ["driver", "epic-generic", "epic-peer"].map(of).to_vec()
+}
+
+struct Run(Resolution);
+
+impl Run {
+    fn new(harms: &[Harm]) -> Self {
+        let mut run = Self(Resolution::new("acme/app#7"));
+        run.add(Event::Froze {
+            harms: harms.to_vec(),
+        });
+        run
+    }
+
+    fn add(&mut self, event: Event) {
+        self.0 = self.0.clone().with([event]).expect("it follows");
+        // Every state survives a stop: it is read back whole.
+        let text = write(&self.0).expect("written");
+        let back = read("ledger", Some(&text), &self.0.place).expect("read");
+        assert_eq!(back.as_ref(), Some(&self.0));
+    }
+
+    fn refused(&self, event: Event) -> String {
+        self.0.clone().with([event]).expect_err("refused")
+    }
+
+    fn state(&self) -> State {
+        self.0.state().expect("state")
+    }
+
+    fn series(&self, name: &str) -> Series {
+        let all = self.state().series.expect("frozen");
+        all.into_iter().find(|it| it.name == name).expect("series")
+    }
+
+    fn next(&self) -> u16 {
+        let all = self.state().series.expect("frozen");
+        let count = all.iter().map(|it| it.operations.len()).sum::<usize>();
+        u16::try_from(count + 1).expect("few")
+    }
+
+    fn chose(&self, series: &str, best: Option<Choice>) -> Event {
+        let state = self.state();
+        let options = state.due().into_iter().find_map(|it| match it {
+            Due::Ask {
+                series: own,
+                options,
+                ..
+            } if own.name == series => Some(options),
+            _ => None,
+        });
+        let options = options.expect("something is to be chosen");
+        Event::Judged {
+            series: series.to_owned(),
+            weighed: judged(&options, best, Judgment::Worse),
+            touches: self.series(series).harm.touches,
+        }
+    }
+
+    /// Choose, and give the operation's number.
+    fn choose(&mut self, series: &str, best: Option<Choice>) -> u16 {
+        let number = self.next();
+        self.add(self.chose(series, best));
+        number
+    }
+
+    fn check(&self, number: u16, done: bool, regressions: &[&str]) -> Event {
+        let all = self.state().series.expect("frozen");
+        let mut own = all.iter().flat_map(|it| &it.operations);
+        let own = own.find(|it| it.number == number).expect("chosen");
+        Event::Checked {
+            number,
+            prs: vec![format!("acme/app#{}", 100 + number)],
+            conditions: (own.targets.iter())
+                .map(|it| Held {
+                    defect: it.key().0.clone(),
+                    project: it.project.clone(),
+                    done,
+                    why: "seen".to_owned(),
+                })
+                .collect(),
+            regressions: regressions.iter().map(|it| open(it)).collect(),
+        }
+    }
+
+    fn document(&mut self, series: &str) {
+        let number = self.choose(series, None);
+        self.add(Event::Documented {
+            number,
+            writes: [Means::Issue, Means::Docs]
+                .map(|means| Write {
+                    project: APP.to_owned(),
+                    means,
+                    there: Ok(format!("acme/app#{}", 200 + number)),
+                })
+                .to_vec(),
+        });
+    }
+}
+
+#[test]
+fn each_remedy_can_end_a_harm_and_accounts_for_those_before_it() {
+    for (at, remedy) in Choice::REMEDIES.into_iter().enumerate() {
+        let mut run = Run::new(&[harm("H", &["a"])]);
+        let number = run.choose("h1", Some(remedy));
+        let spent = run.series("h1").spent;
+        assert_eq!(spent.len(), at);
+        assert!(spent.values().all(|it| it.contains("worse by epic-peer")));
+        run.add(run.check(number, true, &[]));
+        assert!(run.state().is_over());
+        let account = run.state().account();
+        assert!(account.frozen && account.open.is_empty() && account.left.is_empty());
+        assert_eq!(account.settled.len(), usize::from(at > 0));
+    }
+}
+
+#[test]
+fn a_harm_is_left_only_after_each_choice_was_judged() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    let left = |options: &[Choice]| Event::Judged {
+        series: "h1".to_owned(),
+        weighed: judged(options, None, Judgment::Unavailable),
+        touches: BTreeSet::new(),
+    };
+    let why = run.refused(left(&Choice::REMEDIES[..3]));
+    assert!(why.contains("has not judged what is left for h1"), "{why}");
+    run.add(left(&Choice::REMEDIES));
+    assert!(run.series("h1").history().contains("unavailable by driver"));
+}
+
+#[test]
+fn a_failed_repair_is_followed_by_the_next_choice_and_never_by_itself() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    let number = run.choose("h1", Some(Choice::Repair));
+    let checked = run.check(number, false, &[]);
+    run.add(checked.clone());
+    assert!(run.refused(checked).contains("has ended already"));
+    // The first choice is no option any more, and none is skipped.
+    assert_eq!(run.series("h1").options(), Choice::REMEDIES[1..]);
+    let judged = |options: &[Choice], best| Event::Judged {
+        series: "h1".to_owned(),
+        weighed: judged(options, Some(best), Judgment::Worse),
+        touches: BTreeSet::new(),
+    };
+    for wrong in [
+        judged(&Choice::REMEDIES, Choice::Repair),
+        judged(&Choice::REMEDIES[2..], Choice::Off),
+    ] {
+        assert!(run.refused(wrong).contains("has not judged what is left"));
+    }
+    // Nobody freezes a second inventory, or takes the harm for a later one.
+    let frozen = Event::Froze { harms: Vec::new() };
+    assert!(run.refused(frozen).contains("frozen already"));
+    let mut renamed = harm("NEW", &["a"]);
+    renamed.open[0].finding.first = Some(ItemId::new("H").expect("item"));
+    let found = Event::Found {
+        harm: renamed,
+        change: Some("acme/app#1".to_owned()),
+    };
+    assert!(run.refused(found).contains("H is a harm of h1 already"));
+    let number = run.choose("h1", Some(Choice::Smaller));
+    run.add(run.check(number, true, &[]));
+    assert!(run.state().is_over());
+    assert!(run.series("h1").history().contains("landed and failed"));
+}
+
+#[test]
+fn a_remedy_that_nobody_approves_is_unavailable_at_once() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    let number = run.choose("h1", Some(Choice::Repair));
+    run.add(Event::Unlanded {
+        number,
+        why: "nobody approved it".to_owned(),
+    });
+    assert_eq!(run.series("h1").options(), Choice::REMEDIES[1..]);
+    // The approval that comes now is for an operation that has ended.
+    let late = run.refused(run.check(number, true, &[]));
+    assert!(late.contains("has ended already"));
+    let history = run.series("h1").history();
+    assert!(history.contains("unavailable: nobody approved it"));
+}
+
+#[test]
+fn four_harmful_remedies_end_after_eight_checks() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    for (at, remedy) in Choice::REMEDIES.into_iter().enumerate() {
+        let number = run.choose("h1", Some(remedy));
+        let broke = format!("R{at}");
+        run.add(run.check(number, true, &[&broke]));
+        let state = run.state();
+        let [Due::Ask { open, options, .. }] = &state.due()[..] else {
+            panic!("a recovery is to be chosen");
+        };
+        assert_eq!(*options, Choice::RECOVERIES);
+        assert_eq!(open[0].key().0.as_str(), broke);
+        let number = run.choose("h1", Some(Choice::Undo));
+        run.add(run.check(number, true, &[]));
+    }
+    run.document("h1");
+    assert!(run.state().is_over());
+    assert_eq!(run.state().series.map(|it| it.len()), Some(1));
+    let operations = run.series("h1").operations;
+    let recoveries = operations.iter().filter(|it| it.choice.is_recovery());
+    assert_eq!((operations.len(), recoveries.count()), (9, 4));
+    let checks = run.0.events.iter();
+    let checks = checks.filter(|it| matches!(it, Event::Checked { .. }));
+    assert_eq!(checks.count(), 8);
+    let account = run.state().account();
+    assert_eq!(account.settled, ["h1 (H): `document`"]);
+    let [left] = &account.left[..] else {
+        panic!("one harm is left");
+    };
+    assert_eq!((&*left.name, left.regression), ("H", false));
+    assert_eq!(left.told, ["acme/app#209", "acme/app#209"]);
+    assert_eq!(left.unmet, ["acme/app#7:exit:1"]);
+}
+
+#[test]
+fn a_recovery_that_fails_or_is_barred_ends_the_series() {
+    for barred in [false, true] {
+        let mut run = Run::new(&[harm("H", &["a"])]);
+        let number = run.choose("h1", Some(Choice::Repair));
+        run.add(run.check(number, true, &["R"]));
+        let number = run.choose("h1", Some(Choice::Undo));
+        run.add(if barred {
+            Event::Unlanded {
+                number,
+                why: "nobody approved it".to_owned(),
+            }
+        } else {
+            run.check(number, true, &["S"])
+        });
+        assert_eq!(run.series("h1").options(), []);
+        run.document("h1");
+        assert!(run.state().is_over());
+        let left = told(&run);
+        // The remedy stays when nothing took it back, and then the harm is gone.
+        let expected: &[&str] = if barred {
+            &["regression R"]
+        } else {
+            &["harm H", "regression S"]
+        };
+        assert_eq!(left, expected);
+    }
+}
+
+/// What is left, as the epic's end discloses it.
+fn told(run: &Run) -> Vec<String> {
+    let left = run.state().account().left.into_iter();
+    left.map(|it| {
+        let what = if it.regression { "regression" } else { "harm" };
+        format!("{what} {}", it.name)
+    })
+    .collect()
+}
+
+#[test]
+fn no_recovery_is_made_that_two_dont_want() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    let number = run.choose("h1", Some(Choice::Repair));
+    run.add(run.check(number, false, &["R"]));
+    run.add(run.chose("h1", None));
+    assert_eq!(run.series("h1").options(), []);
+    run.document("h1");
+    assert_eq!(told(&run), ["harm H", "regression R"]);
+}
+
+fn later(name: &str, change: Option<&str>) -> Event {
+    Event::Found {
+        harm: harm(name, &["a"]),
+        change: change.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_later_discovery_has_one_revert_for_its_change() {
+    // An empty first inventory stays empty.
+    let mut run = Run::new(&[]);
+    assert!(run.state().is_over());
+    run.add(later("L1", Some("acme/app#1")));
+    run.add(later("L2", Some("acme/app#1")));
+    assert_eq!(run.series("l1").options(), [Choice::Revert]);
+    assert_eq!(run.series("l1").harm.open.len(), 2);
+    let number = run.choose("l1", Some(Choice::Revert));
+    run.add(run.check(number, true, &["R"]));
+    // One more of the same change is told of, and brings no second revert. So is a
+    // consequence of the revert itself.
+    run.add(later("L3", Some("acme/app#1")));
+    run.add(later("L4", Some(&format!("acme/app#{}", 100 + number))));
+    let number = run.choose("l1", Some(Choice::Undo));
+    run.add(run.check(number, true, &[]));
+    assert_eq!(run.series("l1").options(), []);
+    run.document("l1");
+    run.add(later("L5", None));
+    assert_eq!(run.series("l2").options(), []);
+    run.document("l2");
+    assert!(run.state().is_over());
+    assert_eq!(
+        told(&run),
+        ["harm L1", "harm L2", "harm L3", "regression L4", "harm L5"]
+    );
+}
+
+#[test]
+fn a_change_that_a_first_harm_had_reverted_has_no_revert_left() {
+    let mut run = Run::new(&[harm("H", &["a"])]);
+    let number = run.choose("h1", Some(Choice::Revert));
+    run.add(run.check(number, true, &[]));
+    run.add(later("L", Some("acme/app#1")));
+    assert_eq!(run.series("l1").options(), []);
+    // A harm that comes back after its remedy is told of, and has no new choice.
+    run.add(later("H", None));
+    assert_eq!(run.series("h1").options(), []);
+    assert!(!run.state().is_over());
+}
+
+#[test]
+fn a_discovery_while_the_harm_is_told_is_told_too() {
+    let mut run = Run::new(&[]);
+    run.add(later("L1", Some("acme/app#1")));
+    let number = run.choose("l1", None);
+    run.add(later("L2", Some("acme/app#1")));
+    let write = |means, there: bool| Write {
+        project: APP.to_owned(),
+        means,
+        there: if there {
+            Ok("acme/app#9".to_owned())
+        } else {
+            Err("the forge refused it, and the operator can allow it".to_owned())
+        },
+    };
+    let telling = |writes: &[Write]| Event::Documented {
+        number,
+        writes: writes.to_vec(),
+    };
+    let half = telling(&[write(Means::Issue, true)]);
+    assert!(run.refused(half).contains("not by [Issue]"));
+    // What couldn't be written holds the end, by name, and is tried again.
+    run.add(telling(&[
+        write(Means::Issue, true),
+        write(Means::Docs, false),
+    ]));
+    let open = run.state().account().open;
+    assert_eq!(open.len(), 1);
+    assert!(open[0].contains("its note in the docs in acme/app is outstanding: the forge"));
+    let back = telling(&[write(Means::Issue, false), write(Means::Docs, true)]);
+    assert!(run.refused(back).contains("takes back what was written"));
+    run.add(telling(&[
+        write(Means::Issue, true),
+        write(Means::Docs, true),
+    ]));
+    assert!(!run.state().is_over());
+    run.document("l1");
+    assert!(run.state().is_over());
+    assert_eq!(told(&run), ["harm L1", "harm L2"]);
+}
+
+#[test]
+fn a_private_harm_is_told_by_its_file_alone() {
+    let mut private = harm("H", &["a"]);
+    private.open[0].finding.private = true;
+    let mut run = Run::new(&[private]);
+    let number = run.choose("h1", None);
+    let by = |means: &[Means]| Event::Documented {
+        number,
+        writes: (means.iter())
+            .map(|means| Write {
+                project: APP.to_owned(),
+                means: *means,
+                there: Ok("there".to_owned()),
+            })
+            .collect(),
+    };
+    let public = run.refused(by(&[Means::Issue, Means::Docs]));
+    assert!(public.contains("when it is private, by its file alone"));
+    run.add(by(&[Means::Private]));
+    let account = run.state().account();
+    assert_eq!(
+        (account.left[0].private, &account.left[0].what),
+        (true, &None)
+    );
+    assert!(!format!("{account:?}").contains("title of H"));
+}
+
+fn names(run: &Run) -> Vec<String> {
+    let state = run.state();
+    let due = state.due().into_iter();
+    due.map(|it| match it {
+        Due::Ask { series, .. } | Due::Carry { series, .. } => series.name.clone(),
+    })
+    .collect()
+}
+
+#[test]
+fn harms_that_can_meet_wait_for_each_other_and_others_dont() {
+    let path = |it: &str| TreePath::new(&format!("acme~app@main/{it}")).expect("path");
+    let interface = Interface {
+        name: "pages".to_owned(),
+        kind: Kind::Command,
+        producers: Answer::Found(vec![path("a")]),
+        consumers: Answer::Found(vec![path("c")]),
+        said: Vec::new(),
+    };
+    let at = |name: &str, of: &str| Harm {
+        touches: touches([path(of).as_str()], std::slice::from_ref(&interface)),
+        ..harm(name, &[])
+    };
+    let mut run = Run::new(&[at("A", "a"), at("B", "b"), at("C", "c")]);
+    assert_eq!(names(&run), ["h1", "h2"]);
+    let first = run.choose("h1", Some(Choice::Repair));
+    let second = run.choose("h2", Some(Choice::Repair));
+    assert_eq!(names(&run), ["h1", "h2"]);
+    // What one broke doesn't stop the other.
+    run.add(run.check(first, true, &["R"]));
+    assert_eq!(names(&run), ["h1", "h2"]);
+    run.add(run.check(second, true, &[]));
+    let undo = run.choose("h1", Some(Choice::Undo));
+    run.add(run.check(undo, true, &[]));
+    assert_eq!(names(&run), ["h1"]);
+    // Once no code changes for the first any more, the third begins.
+    run.choose("h1", None);
+    assert_eq!(names(&run), ["h1", "h3"]);
+    // Nobody can tell where a harm lies: it may meet all.
+    let unknown = Run::new(&[harm("A", &["a"]), harm("B", &[]), harm("C", &["c"])]);
+    assert_eq!(names(&unknown), ["h1"]);
+}
+
+#[test]
+fn a_plan_that_touches_more_than_its_harm_waits_for_an_earlier_one() {
+    let mut run = Run::new(&[harm("A", &["a"]), harm("B", &["b"])]);
+    let first = run.choose("h1", Some(Choice::Repair));
+    let mut wide = run.chose("h2", Some(Choice::Repair));
+    if let Event::Judged { touches, .. } = &mut wide {
+        touches.insert("a".to_owned());
+    }
+    run.add(wide);
+    assert_eq!(names(&run), ["h1"]);
+    run.add(run.check(first, true, &[]));
+    assert_eq!(names(&run), ["h2"]);
+}
+
+#[test]
+fn what_was_built_on_a_change_is_found_through_others() {
+    let landed = [("#1", "a"), ("#2", "b"), ("#3", "c"), ("#4", "d")]
+        .map(|(pr, step)| (pr.to_owned(), APP.to_owned(), step.to_owned()));
+    let blocked = [("b", "a"), ("c", "b")];
+    let blocked = blocked.map(|(step, by)| (step.to_owned(), vec![by.to_owned()]));
+    let all = built_on(&landed, &blocked.into_iter().collect());
+    assert_eq!(all[0].below, ["#2", "#3"]);
+    assert_eq!(all[3].below, Vec::<String>::new());
+}
+
+#[test]
+fn an_operation_names_what_it_has_to_change() {
+    let place = operation("acme/app#7", 12);
+    let record = Findings {
+        place,
+        project: APP.to_owned(),
+        revisions: Vec::new(),
+        findings: vec![open("H").finding],
+    };
+    let name = record.reference(1);
+    assert_eq!(name.to_string(), "acme/app X12-F1");
+    assert_eq!(name.to_string().parse(), Ok(name));
+    for wrong in ["X12", "X-F1", "X012-F1", "C4-R12-F1", "X1-R1-F1"] {
+        let read = format!("acme/app {wrong}").parse::<Reference>();
+        assert!(read.is_err(), "{wrong}");
+    }
+}

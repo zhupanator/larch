@@ -1946,6 +1946,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-epic-findings` | `grand_review::Findings` | What one round of an epic's review found that one project has to change, a record for each project. That of a cycle's check also holds each defect whose repair failed |
 | `review-epic-verified` | `going_on::Verified` | What the check of a cycle's repairs found on the merged result: each repair with its PRs and the shared boundaries that it changed, whether each finding's condition holds and why, and the count of new defects |
 | `review-epic-late` | `going_on::LateChecked` | The focused check of PRs that landed after the last snapshot, with the serious defects that it confirmed |
+| `review-epic-resolution` | `resolution::Resolution` | What happened in the epic's resolution, in order: the inventory of harms, the judgments and choices, how each operation ended, and what people were told |
 | `review-epic-result` | `grand_result::GrandResult` | What one round of an epic's review came to: the snapshot and map read, the obligations owed and examined and those that the map calls a gap, the defects confirmed and the new ones by severity, and the names of the findings |
 | `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
 | `review-choices` | `settled::Choices` | For an epic, what the driver decided on each item whose repair no two negotiators wanted, and the positions it decided on |
@@ -2052,6 +2053,22 @@ cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, n
 ```
 
 Records that don't follow from each other are refused: a round or check that nothing asked for, a fourth round or cycle, a failed repair or a returned defect that no finding keeps open, and figures that differ from the findings.
+
+### The resolution
+
+What becomes of each serious harm that is left after the last cycle of protocol 3's final review (#9568, inactive until #9577). The team ends it: no person decides, and there is no other grand review. The code is `resolution` in `crates/larch-core/src/implement_epic/` and `remedies` in `crates/larch-core/src/review_engine/`.
+
+- **One ledger**, the record `review-epic-resolution`, holds what happened in order: the first inventory, each choice with the three judgments that led to it, how each operation ended, and each disposition. Where a harm stands is computed from these events alone. An event that doesn't follow from those before it is refused. So a stop, another session, or a new name for a known defect brings no spent choice back.
+- **The first inventory** is frozen before the first remedy, also when it is empty. The driver says which harms are related and where they lie. Related harms share one series of choices.
+- **The choices** have one order: `repair`, `smaller` (a smaller repair that takes the material harm away), `off` (switch the part off), `revert` (the responsible change with what can't stand without it), `document`. Each of the first four is tried once at most.
+- **The selection.** The driver, the generic reviewer and its peer judge every choice that is left at the same time: `better` or `worse` than leaving the harm, `ineffective`, or `unavailable`, each with its reason and what the choice would break. The first one that two call better is taken. Those before it are passed over for good, with the reasons on record. A harm is documented only when each choice was judged or tried. A revert has to name each PR that was built on the reverted ones, as one that goes too or as one that stands without them.
+- **The check.** Each remedy is checked once on the merged result, against the conditions of the harm and for serious regressions. A condition that doesn't hold leads to the next choice, which starts from the code as it is then.
+- **A remedy that does serious harm has failed.** The three then choose one recovery: `undo` it, or `disable` what does the harm. That is checked once too. If it succeeds, the harm goes on to its next choice. If none is wanted, none is possible, or it fails, the series ends, and what is left is documented.
+- **An approval that nobody gives** makes a remedy unavailable at once, and the next choice follows. A remedy that ended can't be taken up again when the approval comes later.
+- **A later discovery** is a serious defect that was found after the inventory was frozen. It has `revert` and `document` alone. All defects of one change share its one revert. A defect whose change nobody can tell, whose change was reverted before, or that an operation of the resolution brought, is only documented. So is a harm that comes back after its remedy.
+- **At the same time.** Harms run at the same time when they share no path and no interface of the epic's map. Otherwise the later one waits until no code changes for the earlier one any more. If nobody can tell where a harm lies, it may meet every other. A plan that touches more than its harm waits for an earlier operation that it can meet.
+- **A harm that is left** gets an ordinary issue outside the epic and a note in the docs, with its effect and what a user can do. What is private gets a file on this machine in place of both. A write that isn't there is on record as outstanding, with who can settle it. It is tried again, holds the end of the epic, and is never called done. The final report names each harm that is left, each regression, their issues and the exit criteria that stay unmet.
+- **The end.** A harm has at most four remedies, each with one recovery at most, and one disposition. Nothing found on the way opens another series for it.
 
 ### Protocol 3's repairs and their check
 

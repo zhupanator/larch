@@ -15,6 +15,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
         dispatch,
+        replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{operation_of, reported, requests_of, save},
         steps,
@@ -23,7 +24,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
         forge::{Branch, ForgeKind},
-        handback::recording::{RecordLine, digest},
+        handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
         requests::{How, owner_of},
         settings::Settings,
@@ -34,6 +35,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs,
         path::{Path, PathBuf},
         rc::Rc,
+        time::{Duration, SystemTime},
     };
 
     pub(in crate::implement_epic_commands) const KINDS: [ForgeKind; 2] =
@@ -75,7 +77,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub looped: Loop,
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
-        settings: Settings,
+        pub settings: Settings,
         /// The actions given, as `<kind> <name>`.
         given: RefCell<Vec<String>>,
         /// The lines that `next` has first, as of a red default branch.
@@ -178,9 +180,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 None,
                 Says::Working,
             );
-            Run {
+            let run = Run {
                 dir: PathBuf::from(lines[0].strip_prefix("run ").expect("run")),
-            }
+            };
+            // As `session --host wakes` keeps it: one_owner.rs tests the question.
+            run.write("owner-mode", "wakes\t-\n").expect("mode");
+            run
         }
 
         /// The run past its first checkpoint.
@@ -198,7 +203,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             self.run.dir.join("steps").join(step)
         }
 
-        fn call_at(&self, pace: &Pace, words: &[&str]) -> Verb {
+        pub fn call_at(&self, pace: &Pace, words: &[&str]) -> Verb {
             let run = self.dir();
             let words = [&["implement-epic", "session", "--run", &run], words].concat();
             let ImplementEpicCommand::Session(args) =
@@ -241,22 +246,22 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             done
         }
 
-        fn now() -> i64 {
+        pub fn now() -> i64 {
             jiff::Timestamp::now().as_second()
         }
 
-        fn call(&self, words: &[&str]) -> Vec<String> {
+        pub fn call(&self, words: &[&str]) -> Vec<String> {
             let done = self.call_at(&Pace::fake(Self::now()), words);
             done.expect("session").lines
         }
 
         /// The next action, `<kind> <name>`.
-        fn next(&self) -> String {
+        pub fn next(&self) -> String {
             self.after(&[])
         }
 
         /// The next action once the host has answered with `words`.
-        fn after(&self, words: &[&str]) -> String {
+        pub fn after(&self, words: &[&str]) -> String {
             let lines = self.call(words);
             println!("{}", lines.join("\n"));
             lines[0]
@@ -265,28 +270,58 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 .to_owned()
         }
 
-        fn refused(&self, words: &[&str]) -> String {
+        pub fn refused(&self, words: &[&str]) -> String {
             let pace = Pace::fake(Self::now());
             self.call_at(&pace, words).expect_err("refused")
         }
 
         /// The agent `id`, described `description`, as the host's records say.
-        fn agent(&self, id: &str, description: &str, says: Says) {
-            let session = format!("s{}", self.run.session().0);
+        pub fn agent(&self, id: &str, description: &str, says: Says) {
+            let meta = self.looped.transcript.with_extension("");
+            let meta = meta.join(format!("subagents/agent-{id}.meta.json"));
+            // One that the host goes on with keeps the session that started it.
+            let had = fs::read_to_string(&meta).ok();
+            let had =
+                had.map(|text| serde_json::from_str::<serde_json::Value>(&text).expect("meta"));
+            let had = had.and_then(|had| Some(had["parentAgentId"].as_str()?.to_owned()));
+            let session = had.unwrap_or_else(|| format!("s{}", self.run.session().0));
             agent(&self.looped, id, description, Some(&session), says);
+            let step = description.split(' ').next().expect("a step");
+            if matches!(says, Says::Ended) {
+                self.after_given(step, &meta);
+            }
+        }
+
+        /// Date `file` after the step's newest request, which this second may
+        /// have been given for the next one.
+        pub fn after_given(&self, step: &str, file: &Path) {
+            let requests = requests_of(&self.step_dir(step)).expect("requests");
+            let given = requests.last().and_then(|last| last.given).unwrap_or(0);
+            let at = u64::try_from(Self::now().max(given + 1)).expect("time");
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+            let file = fs::File::options().write(true).open(file).expect("file");
+            file.set_modified(at).expect("time");
+        }
+
+        /// Send the owner the wake `name` and acknowledge it.
+        pub fn woken(&self, name: &str, id: &str, description: &str) -> String {
+            self.started(name, id, description)
         }
 
         /// Make the call of the start `name` and acknowledge it.
-        fn started(&self, name: &str, id: &str, description: &str) -> String {
+        pub fn started(&self, name: &str, id: &str, description: &str) -> String {
             self.agent(id, description, Says::Working);
             self.after(&["--started", name, "--agent", id])
         }
 
-        fn hand_back(&self, step: &str, verdict: &str, next: &str, pr: Option<(&str, &str)>) {
+        /// The answer of `step`'s agent, its account after it.
+        pub fn hand_back(&self, step: &str, verdict: &str, next: &str, pr: Option<(&str, &str)>) {
             let requests = requests_of(&self.step_dir(step)).expect("requests");
-            let request = requests.last().expect("a request").name();
-            let mut text =
-                format!("handback: 3\nrequest: {request}\nstep: {step}\nverdict: {verdict}\n");
+            let last = requests.last().expect("a request");
+            let mut text = format!(
+                "handback: 3\nrequest: {}\nstep: {step}\nverdict: {verdict}\n",
+                last.name()
+            );
             if let Some((pr, head)) = pr {
                 text += &format!("mr: {pr}\nhead: {head}\n");
             }
@@ -297,7 +332,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 text += &format!("next: {next}\n");
             }
             text += "end: handback\n";
-            fs::write(self.step_dir(step).join("handback.md"), text).expect("handback");
+            let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            for (name, text) in [("handback.md", text), ("account.md", account.concat())] {
+                let file = self.step_dir(step).join(name);
+                fs::write(&file, text).expect("answer");
+                self.after_given(step, &file);
+            }
+            let over = self.step_dir(step).join("turn-over");
+            fs::write(over, last.number.to_string()).expect("over");
         }
 
         /// A hand-back of `step`, whose end the test wrote itself, as recorded.
@@ -308,13 +350,26 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 digest: digest(&fs::read(&file).expect("handback")),
                 path: file.display().to_string(),
                 verdict: "already-done".to_owned(),
-                when: jiff::Timestamp::now(),
+                when: jiff::Timestamp::try_from(
+                    modified(&file).expect("file") + Duration::from_secs(1),
+                )
+                .expect("time"),
             };
             fs::write(self.step_dir(step).join("recorded.tsv"), line.render()).expect("receipt");
         }
 
-        fn record(&self, step: &str) {
+        pub fn record(&self, step: &str) {
             verb(&["record", "--run", &self.dir(), "--step", step]).expect("record");
+            // Its answer may be dated later than this second.
+            let receipts = self.step_dir(step).join("recorded.tsv");
+            let text = fs::read_to_string(&receipts).expect("receipts");
+            let mut last = last_record(&text).expect("a receipt");
+            let answer = modified(&self.step_dir(step).join("handback.md")).expect("answer");
+            let answer = answer + Duration::from_secs(1);
+            last.when = last
+                .when
+                .max(jiff::Timestamp::try_from(answer).expect("time"));
+            fs::write(&receipts, text + &last.render()).expect("receipts");
         }
 
         /// The step ends as the landing would leave it.
@@ -349,14 +404,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// Change the row of `step`.
-        fn row(&self, step: &str, change: impl FnOnce(&mut Step)) {
+        pub fn row(&self, step: &str, change: impl FnOnce(&mut Step)) {
             let mut table = self.run.table().expect("table");
             change(table.get_mut(step).expect("step"));
             self.run.save_table(&table).expect("table");
         }
 
         /// The operator's question holds `step`.
-        fn ask(&self, step: &str) {
+        pub fn ask(&self, step: &str) {
             let row = WaitingRow {
                 kind: WaitingKind::Question,
                 reference: "q1".to_owned(),
@@ -368,13 +423,13 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// Read what the session before left.
-        fn read_on(&self) {
+        pub fn read_on(&self) {
             assert_eq!(self.next(), "judge continuation");
             verb(&["continuation-read", "--run", &self.dir()]).expect("read");
         }
 
         /// Break off after every agent of the session has ended.
-        fn broken_off_quietly(&mut self, n: u32) {
+        pub fn broken_off_quietly(&mut self, n: u32) {
             self.agent_of(n - 1, &format!("s{}", n - 1), Says::Ended);
             self.broken_off(n);
         }
@@ -383,7 +438,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             agent(&self.looped, id, &format!("session {session}"), None, says);
         }
 
-        fn how(&self, step: &str) -> Vec<Option<How>> {
+        pub fn how(&self, step: &str) -> Vec<Option<How>> {
             requests_of(&self.step_dir(step))
                 .expect("requests")
                 .iter()
@@ -392,7 +447,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
 
         /// Break this session off and start the next one, its steps as they are.
-        fn broken_off(&mut self, n: u32) {
+        pub fn broken_off(&mut self, n: u32) {
             let table = self.run.table().expect("table");
             assert!(self.looped.end()[0].contains("\tbroken\t"));
             self.run = Self::session(&self.looped, n, None);
@@ -500,6 +555,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let start = Host::now();
         let pace = Pace::fake_then(start, move |now| {
             if now - start == 20 {
+                fs::write(file.with_file_name("turn-over"), "1").expect("over");
                 fs::write(&file, "step: a\nverdict: more\n").expect("handback");
             }
         });
@@ -614,13 +670,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         host.broken_off(2);
         // What the session before left is read first.
         host.read_on();
-        assert_eq!(host.next(), "start a.2");
+        // Its owner is the same: the new session goes on with it.
+        assert_eq!(host.next(), "wake a.2");
         assert_eq!(host.how("a"), [Some(How::NoResult), None]);
-        assert_eq!(host.started("a.2", "id-a2", "a own 2"), "wait -");
-        host.agent("id-a2", "a own 2", Says::Ended);
+        assert_eq!(host.woken("a.2", "id-a", "a own"), "wait -");
+        host.agent("id-a", "a own", Says::Ended);
         // Its reply may be a hand-back in form.
         assert_eq!(host.next(), "record a.2");
         let before = host.given.borrow().len();
+        // Twice without a result, it is lost.
         assert_eq!(host.next(), "start a.3");
         assert_eq!(host.given.borrow().len(), before + 1, "no wait between");
         assert_eq!(
@@ -630,12 +688,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let request = requests_of(&host.step_dir("a"))
             .expect("requests")
             .remove(2);
-        assert_eq!(request.attempt, 3);
+        assert_eq!(request.attempt, 2);
         assert_eq!(request.due[0].cause.as_str(), "stale");
     }
 
-    /// Acceptance 2: an owner and its successor in the next session both end
-    /// without a result.
+    /// Acceptance 2: an owner ends without a result in two sessions.
     #[test]
     fn two_owners_without_a_result_are_followed_without_another_wait() {
         two_ends(ForgeKind::GitHub);
@@ -657,10 +714,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         host.broken_off(2);
         host.read_on();
         // Acceptance 4: a restart keeps what runs, and starts only the other.
-        assert_eq!(host.next(), "start b.2");
+        assert_eq!(host.next(), "wake b.2");
         let lines = {
-            host.agent("id-b2", "b own 2", Says::Working);
-            host.call(&["--started", "b.2", "--agent", "id-b2"])
+            host.agent("id-b", "b own", Says::Working);
+            host.call(&["--started", "b.2", "--agent", "id-b"])
         };
         assert_eq!(lines[0], "action wait -");
         assert!(!host.step_dir("a").join("brief-own-2.md").exists());
@@ -1236,18 +1293,19 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     /// A refused hand-back is no result: its step gets a successor.
     #[test]
-    fn a_refused_hand_back_is_followed_by_a_successor() {
+    fn a_refused_hand_back_is_asked_for_again() {
         for kind in KINDS {
             let host = Host::new(kind, &[("a", "")]).begun();
             assert_eq!(host.next(), "start a.1");
             assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
             fs::write(host.step_dir("a").join("handback.md"), "no form\n").expect("handback");
+            fs::write(host.step_dir("a").join("turn-over"), "1").expect("over");
             assert_eq!(host.next(), "record a");
             verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
             // Its agent may still act.
             assert_eq!(host.next(), "wait -");
             host.agent("id-a", "a own", Says::Ended);
-            assert_eq!(host.next(), "start a.2");
+            assert_eq!(host.next(), "wake a.2");
             assert_eq!(host.how("a"), [Some(How::NoResult), None]);
         }
     }
@@ -1283,6 +1341,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.next(), "record a.1");
         assert_eq!([host.next(), host.next()], ["wait -"; 2]);
         agent(&host.looped, "id-f", "a fix 1", Some("id-a"), Says::Ended);
-        assert_eq!(host.next(), "start a.2");
+        assert_eq!(host.next(), "wake a.2");
     }
 }

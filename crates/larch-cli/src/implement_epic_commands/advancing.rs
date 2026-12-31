@@ -7,7 +7,7 @@ use super::{
     binding::with_forge,
     bindings, file_names,
     landing::{CiResult, ci_wait_at},
-    named_step, posting, read_file, read_optional_file,
+    named_step, one_owner, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
     red_round::{self, Red},
@@ -21,6 +21,7 @@ use super::{
     round_files::{self, Context},
     round_inputs,
     scripted::claim_script,
+    session_requests::requests_of,
     steps::{outlives, scripted_steps},
     watching::{newest_progress, owner_context},
     write_atomic,
@@ -35,12 +36,14 @@ use larch_core::implement_epic::{
     brief::{NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
+    conflict_round::{Record, conflict_findings},
     forge::ChangeState,
     handback::{
         Verdict,
         recording::{RecordLine, digest, last_record},
     },
     protocol, read_optional,
+    requests::{Cause, Due},
     rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
@@ -112,6 +115,11 @@ fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
     };
     let (owner, briefed) = newest_owner_of(file_names(dir), dir, &step.name)?;
     if last.when <= jiff::Timestamp::try_from(briefed).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    // One owner has no second brief: its next request takes that place.
+    let asked = requests_of(dir)?.last().and_then(|last| last.given);
+    if asked.is_some_and(|asked| last.when.as_second() < asked) {
         return Ok(None);
     }
     let of = transfer.is_of(&step.name, &owner, &step.mr, &step.head);
@@ -441,6 +449,17 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         &row.note,
         &text,
     )?;
+    if !protocol::replaces_by_context(run.protocol()?) {
+        // The same push handed over again is an operation of its own.
+        let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
+        if had.is_some_and(|had| had.end.is_some() && had.transfer == made) {
+            aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
+        }
+        write_record(dir, TRANSFER_FILE, &made)?;
+        return Ok(Outcome::ok(vec![
+            "transfer: hand back `more` with `next: first review`, and end your turn".to_owned(),
+        ]));
+    }
     // Unread or small, the owner goes on: that is the route that always works.
     let reading = match owner_context(&run, step, args.transcripts.as_deref()) {
         Ok(reading) => reading,
@@ -825,13 +844,20 @@ impl Operation<'_> {
             }
             CiVerdict::Manual => Some(again(&result.lines.join(" "))),
             CiVerdict::Conflict => {
-                let round = self.round("")?;
+                let round = if protocol::keeps_owner(self.run.protocol()?) {
+                    match self.conflict(pr, head)? {
+                        Ok(round) => round,
+                        Err(why) => return Ok(Some(again(&why))),
+                    }
+                } else {
+                    self.round("")?
+                };
                 Some(Ending::More(format!(
                     "round {round} fix: {pr} conflicts with its target: run merge-target for round {round}"
                 )))
             }
             CiVerdict::Red if protocol::reads_every_fault(self.run.protocol()?) => {
-                Some(self.red(&Red::waited(pr, head, result.waited_out))?)
+                Some(self.red(&Red::waited(pr, head, result.waited_out), head)?)
             }
             CiVerdict::Red => match checks::red(&result.lines.join("\n"))? {
                 checks::Red::Infra(url) => Some(Ending::Escalate(format!("infra {url}"))),
@@ -846,7 +872,7 @@ impl Operation<'_> {
     }
 
     /// The red CI run of protocol 3, read whole by the command that an owner runs.
-    fn red(&mut self, red: &Red<'_>) -> Result<Ending, String> {
+    fn red(&mut self, red: &Red<'_>, head: &str) -> Result<Ending, String> {
         let own = match self.kept.round {
             Some(round) if red_round::wrote(self.dir, round, red)? => {
                 read_optional(&self.dir.join(format!("findings-{round}.md")))?
@@ -861,9 +887,52 @@ impl Operation<'_> {
         let last = outcome.lines.first().map_or("", String::as_str);
         Ok(match (outcome.code, last.strip_prefix("infra ")) {
             (0, Some(url)) => Ending::Escalate(format!("infra {url}")),
-            (0, None) => self.post(round, &format!("findings-{round}.md")),
+            (0, None) => {
+                self.owe(Cause::Red, round, head)?;
+                self.post(round, &format!("findings-{round}.md"))
+            }
             _ => again(&format!("round {round} of the red CI is {last}")),
         })
+    }
+
+    /// The step's one owner owes the repair of `round`, of a PR at `head`.
+    fn owe(&self, cause: Cause, round: u32, head: &str) -> Result<(), String> {
+        let findings = self.dir.join(format!("findings-{round}.md"));
+        let due = Due {
+            head: Some(head.to_owned()),
+            ..Due::new(cause, vec![findings.display().to_string()])
+        };
+        one_owner::owe(self.dir, &due)
+    }
+
+    /// The round of a conflict of `pr` at `head`, with its findings as a
+    /// landing's, or why it is another conflict by now.
+    fn conflict(&mut self, pr: &str, head: &str) -> Result<Result<u32, String>, String> {
+        let change = with_forge(&self.run.epic(), async |forge, _| {
+            let read = forge.read_change(pr).await;
+            read.map_err(|error| format!("cannot read {pr}: {error}"))
+        })?;
+        let made = &self.kept.transfer;
+        let target = made.prs.iter().zip(&made.targets);
+        let target = target.clone().find(|(own, _)| *own == pr);
+        if change.state != ChangeState::Open
+            || change.head != head
+            || target.is_none_or(|(_, target)| *target != change.base)
+        {
+            return Ok(Err(format!(
+                "{pr} is no longer open at {head} on its target, as its owner left it"
+            )));
+        }
+        let record = Record {
+            heads: made.heads.clone(),
+            ..Record::default()
+        };
+        let why = format!("{pr}: the forge reports a conflict with its target");
+        let text = conflict_findings(&record, &change.base, &change.branch, &why);
+        let round = self.round(&text)?;
+        write_atomic(&self.dir.join(format!("findings-{round}.md")), &text)?;
+        self.owe(Cause::Conflict, round, head)?;
+        Ok(Ok(round))
     }
 
     /// The round of a red or a conflict, taken once whatever is cut.

@@ -8,7 +8,7 @@ use super::{
     gating::{How, gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
-    read_file,
+    one_owner, read_file,
     recording::{CheckedResult, StateLock},
     reviewing, round_inputs,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
@@ -44,6 +44,7 @@ use larch_core::implement_epic::{
     lift::{self, left, lift_settings},
     ops::{Effect, Op, apply, write_heads},
     protocol,
+    requests::{Cause, Due},
     reviewed::Verdict,
     scheduler,
     settings::{MergeMethod, Settings, limits},
@@ -3058,6 +3059,7 @@ pub async fn record_landing_checked(
     };
     let end = table.get(name).ok_or("no such step")?.clone();
     let state = end.state;
+    let tested = end.head.first().cloned();
     let verdict = last.split(' ').next().unwrap_or_default();
     let rows = vec![start, end];
     unfinished::begin_landing(run, output, verdict, rows.clone(), &effects)?;
@@ -3077,6 +3079,9 @@ pub async fn record_landing_checked(
         })?;
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
+        if protocol::keeps_owner(run.protocol()?) {
+            owe_repair(run, name, round, &landing, tested)?;
+        }
     }
     let question = match &landing {
         Landing::Blocked(why) if unstarted.is_some() && effects.asked => {
@@ -3219,6 +3224,29 @@ pub async fn landing_findings_v2(
             .render(),
         )
     }))
+}
+
+/// The step's owner owes the repair of `round`, of the landing tested at `head`.
+fn owe_repair(
+    run: &Run,
+    name: &str,
+    round: u32,
+    landing: &Landing,
+    head: Option<String>,
+) -> Result<(), String> {
+    let conflict = matches!(landing, Landing::Conflict { .. });
+    let dir = run.step_dir(name)?;
+    let findings = dir.join(format!("findings-{round}.md"));
+    let cause = if conflict {
+        Cause::Conflict
+    } else {
+        Cause::Red
+    };
+    let due = Due {
+        head,
+        ..Due::new(cause, vec![findings.display().to_string()])
+    };
+    one_owner::owe(&dir, &due)
 }
 
 /// Write a landing's findings as those of `round`, and mark it as the round a

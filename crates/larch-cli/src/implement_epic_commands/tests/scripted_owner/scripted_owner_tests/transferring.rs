@@ -3,7 +3,9 @@
 
 use super::{Owner, advanced::EVIDENCE, first_job::ready, first_job::to_the_end};
 use crate::implement_epic_commands::{
-    TransferArgs, Verb, advancing::transfer, bindings::bgjob_registry_root,
+    TransferArgs, Verb,
+    advancing::transfer,
+    bindings::{TEST_NEWEST_PROTOCOL, bgjob_registry_root, set_test_var},
     tests::left_jobs::left_jobs_tests::leave,
 };
 use larch_core::implement_epic::{
@@ -117,6 +119,21 @@ fn only_a_completed_push_is_transferred(kind: ForgeKind) {
     );
 }
 
+/// #9829: one owner for a step has its push gone on with whatever its context.
+fn a_kept_owner_transfers_each_push(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.write("evidence.md", EVIDENCE);
+    set_test_var(TEST_NEWEST_PROTOCOL, "3");
+    owner.world.run.write("protocol", "3\n").expect("protocol");
+    for tokens in [1_000, 900_000] {
+        owner.context(tokens);
+        let said = call(&owner, |_| ()).expect("transfer");
+        let first = &said.lines[0];
+        assert!(first.starts_with("transfer: hand back `more`"), "{first}");
+        assert!(owner.dir.join(TRANSFER_FILE).exists());
+    }
+}
+
 /// A review that ran is gone on with by its owner.
 fn a_reviewed_push_is_not_transferred(kind: ForgeKind) {
     let owner = pushed(kind);
@@ -131,5 +148,6 @@ on_both! {
 
 on_github! {
     keeps_on_github an_owner_keeps_its_step;
+    each_push_on_github a_kept_owner_transfers_each_push;
     reviewed_on_github a_reviewed_push_is_not_transferred;
 }

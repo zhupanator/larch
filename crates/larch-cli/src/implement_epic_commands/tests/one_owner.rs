@@ -1,0 +1,718 @@
+//! One owner of a step from start to merge (#9829), on both fake forges: the
+//! scripted host of the session command wakes it, or can't.
+#[cfg(test)]
+mod one_owner_tests {
+    use super::super::{
+        names,
+        recovering::recovering_tests::{Says, first},
+        session_command::session_command_tests::{Host, verb},
+    };
+    use crate::implement_epic_commands::{
+        OwnerTurnArgs, Verb,
+        binding::Pace,
+        bindings::set_test_var,
+        looping::record_answer,
+        one_owner::{current, owe, owner_turn_at},
+        session_requests::{requests_of, save},
+    };
+    use larch_core::implement_epic::{
+        advance::{HEADINGS, TRANSFER_FILE, Transfer},
+        forge::ForgeKind,
+        requests::{Cause, Channel, Due, How},
+        table::{Step, StepKind, StepState},
+    };
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, SystemTime},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    fn turn(host: &Host, account: Option<PathBuf>) -> Verb {
+        let args = OwnerTurnArgs {
+            run: host.run.dir.clone(),
+            step: "a".to_owned(),
+            account,
+        };
+        owner_turn_at(&args, &Pace::fake(Host::now()), &host.settings)
+    }
+
+    /// What `owner-turn` prints to a's owner.
+    fn told(host: &Host) -> Vec<String> {
+        turn(host, None).expect("owner-turn").lines
+    }
+
+    /// Whether the lines of a request have `start` first in one of them.
+    fn has(lines: &[String], start: &str) -> bool {
+        lines.iter().any(|line| line.starts_with(start))
+    }
+
+    /// a's owner is at work on `a.1`.
+    fn begun(kind: ForgeKind, mode: &str) -> Host {
+        let host = Host::new(kind, &[("a", "")]);
+        host.run
+            .write("owner-mode", &format!("{mode}\t-\n"))
+            .expect("mode");
+        let host = host.begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        host
+    }
+
+    /// The owner answers its request, left for `next`, and ends its turn as the
+    /// host's `mode` has it. The session records the answer.
+    fn answer(host: &Host, mode: &str, next: &str) {
+        host.hand_back("a", "more", next, None);
+        let account = host.step_dir("a").join("account.md");
+        let lines = turn(host, Some(account.clone())).expect("owner-turn").lines;
+        if mode == "waits" {
+            assert!(has(&lines, "wait: "), "{lines:?}");
+        } else {
+            assert!(has(&lines, "end: "), "{lines:?}");
+            host.agent("id-a", "a own", Says::Ended);
+        }
+        host.after_given("a", &account);
+        assert_eq!(host.next(), "record a");
+        host.record("a");
+    }
+
+    fn findings(host: &Host, round: u32, text: &str) -> String {
+        let path = host.step_dir("a").join(format!("findings-{round}.md"));
+        fs::write(&path, text).expect("findings");
+        path.display().to_string()
+    }
+
+    /// Acceptance 1 and 2: two rounds, a red pipeline and a conflict, all done
+    /// by one agent, which is woken for positions and repairs alone.
+    fn one_identity(kind: ForgeKind, mode: &str) {
+        let host = begun(kind, mode);
+        let path = findings(&host, 1, "## 1. blocking: wrong\n");
+        let red = findings(&host, 3, "## 1. blocking: the job ci/test failed\n");
+        let conflict = findings(&host, 4, "## 1. blocking: a conflict with main\n");
+        let steps = [
+            ("round 1 triage", "position", &path),
+            ("round 1 fix", "repair", &path),
+            ("round 3 fix", "red", &red),
+            ("round 4 fix", "conflict", &conflict),
+        ];
+        for (number, (next, cause, evidence)) in (2..).zip(steps) {
+            // Whoever finds one owes it.
+            let found = [Cause::Red, Cause::Conflict];
+            if let Some(found) = found.into_iter().find(|found| found.as_str() == cause) {
+                let due = Due::new(found, vec![evidence.clone()]);
+                owe(&host.step_dir("a"), &due).expect("owed");
+            }
+            answer(&host, mode, next);
+            let name = format!("a.{number}");
+            if mode == "waits" {
+                assert_eq!(host.next(), "wait -");
+            } else {
+                assert_eq!(host.next(), format!("wake {name}"));
+                assert_eq!(host.started(&name, "id-a", "a own"), "wait -");
+            }
+            let lines = told(&host);
+            assert_eq!(lines[0], format!("request {name}"));
+            assert!(has(&lines, &format!("due {cause} {evidence}")), "{lines:?}");
+        }
+        let requests = requests_of(&host.step_dir("a")).expect("requests");
+        assert_eq!(requests.len(), 5);
+        let to = if mode == "waits" {
+            Channel::Serve
+        } else {
+            Channel::Wake
+        };
+        for request in &requests[1..] {
+            assert_eq!((request.channel, request.agent_id()), (to, Some("id-a")));
+        }
+        assert!(!host.step_dir("a").join("brief-own-2.md").exists());
+        let log = fs::read_to_string(host.step_dir("a").join("log.md")).expect("log");
+        for (number, cause) in (2..).zip(["position", "repair", "red", "conflict"]) {
+            assert!(
+                log.contains(&format!("a.{number} to the owner: {cause}")),
+                "{log}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_agent_does_every_round_where_the_host_wakes_it() {
+        one_identity(ForgeKind::GitHub, "wakes");
+    }
+
+    #[test]
+    fn one_agent_does_every_round_where_the_host_wakes_it_on_gitlab() {
+        one_identity(ForgeKind::GitLab, "wakes");
+    }
+
+    /// Acceptance 6: the step comes to the same end where it waits in its turn.
+    #[test]
+    fn one_agent_does_every_round_where_it_waits_in_its_turn() {
+        one_identity(ForgeKind::GitHub, "waits");
+    }
+
+    #[test]
+    fn one_agent_does_every_round_where_it_waits_in_its_turn_on_gitlab() {
+        one_identity(ForgeKind::GitLab, "waits");
+    }
+
+    fn red_at(head: &str) -> Due {
+        Due {
+            head: Some(head.to_owned()),
+            ..Due::new(Cause::Red, vec!["the job".to_owned()])
+        }
+    }
+
+    /// Acceptance 3: a red known before the push is part of the request that is
+    /// open, and one of a head that was left opens nothing.
+    #[test]
+    fn a_red_known_before_the_push_is_repaired_in_it() {
+        for kind in KINDS {
+            let host = begun(kind, "wakes");
+            let n = names(kind);
+            host.row("a", |row| {
+                row.mr = vec![format!("{}{}7", n.app, n.change)];
+                row.head = vec!["b".repeat(40)];
+                row.state = StepState::Doing;
+            });
+            let pr = format!("{}{}7", n.app, n.change);
+            let forge = &host.looped.world.forge;
+            forge.add_change(&pr, "leaf", &"b".repeat(40));
+            let dir = host.step_dir("a");
+            assert!(!has(&told(&host), "due red"));
+            for head in ["b", "b", "c"] {
+                owe(&dir, &red_at(&head.repeat(40))).expect("owed");
+            }
+            // The second look gives the same: nothing is lost or doubled.
+            for _ in 0..2 {
+                let lines = told(&host);
+                let reds: Vec<_> = lines
+                    .iter()
+                    .filter(|line| line.starts_with("due red"))
+                    .collect();
+                assert_eq!(reds, [&format!("due red at {} the job", "b".repeat(40))]);
+            }
+            // It pushed: its next request is for what came later alone.
+            let pushed = "d".repeat(40);
+            forge
+                .state()
+                .changes
+                .get_mut(&pr)
+                .expect("pr")
+                .head
+                .clone_from(&pushed);
+            answer(&host, "wakes", "implement the rest");
+            assert_eq!(host.next(), "wake a.2");
+            let last = requests_of(&dir).expect("requests").remove(1);
+            let causes: Vec<_> = last.due.iter().map(|due| due.cause).collect();
+            assert_eq!(causes, [Cause::More]);
+        }
+    }
+
+    /// a's PR at `head` in the state, and at `pushed` on the forge.
+    fn pushed(host: &Host, kind: ForgeKind, head: &str, pushed: &str) -> String {
+        let n = names(kind);
+        let pr = format!("{}{}7", n.app, n.change);
+        host.looped.world.forge.add_change(&pr, "leaf", pushed);
+        host.row("a", |row| {
+            row.mr = vec![pr.clone()];
+            row.head = vec![head.to_owned()];
+            row.state = StepState::Doing;
+        });
+        pr
+    }
+
+    /// Acceptance 3 and 5: the owner pushed, took a red of the new head, and its
+    /// session broke off before it answered.
+    #[test]
+    fn what_a_broken_turn_took_is_due_again_at_the_pushed_head() {
+        for kind in KINDS {
+            let (old, new) = ("b".repeat(40), "c".repeat(40));
+            let mut host = begun(kind, "wakes");
+            let pr = pushed(&host, kind, &old, &new);
+            for head in [&old, &new] {
+                owe(&host.step_dir("a"), &red_at(head)).expect("owed");
+            }
+            let reds = |lines: &[String]| -> Vec<String> {
+                let reds = lines.iter().filter(|line| line.starts_with("due red"));
+                reds.cloned().collect()
+            };
+            let red = [format!("due red at {new} the job")];
+            let lines = told(&host);
+            assert_eq!(reds(&lines), red);
+            let at = format!("pr {pr} {new}, pushed since {old}");
+            assert!(lines.contains(&at), "{lines:?}");
+
+            host.agent("id-a", "a own", Says::Ended);
+            host.broken_off_quietly(2);
+            host.read_on();
+            assert_eq!(host.next(), "wake a.2");
+            assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
+            let lines = told(&host);
+            assert_eq!(reds(&lines), red);
+            assert!(lines.contains(&at), "{lines:?}");
+
+            // It hands back with no push: the red stands. An unread forge says
+            // of none that it is history.
+            answer(&host, "wakes", "implement the rest");
+            host.looped.world.forge.state().changes.remove(&pr);
+            assert_eq!(host.next(), "wake a.3");
+            assert_eq!(host.started("a.3", "id-a", "a own"), "wait -");
+            let lines = told(&host);
+            assert_eq!(reds(&lines), red);
+            assert!(
+                has(&lines, "note the heads are the recorded ones"),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// Acceptance 4: an owner that waits in its turn, lost by two refused
+    /// hand-backs, gets no request of a successor, which starts after its end.
+    #[test]
+    fn a_waiting_owner_ends_before_its_successor_starts() {
+        let host = begun(ForgeKind::GitHub, "waits");
+        let dir = host.step_dir("a");
+        for _ in 0..2 {
+            fs::write(dir.join("handback.md"), "step: a\n").expect("hand-back");
+            host.after_given("a", &dir.join("handback.md"));
+            assert!(has(&told(&host), "wait: "));
+            assert_eq!(host.next(), "record a");
+            verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
+            assert_eq!(host.next(), "wait -");
+        }
+        assert_eq!(host.how("a"), [Some(How::NoResult); 2]);
+        let lines = told(&host);
+        assert!(has(&lines, "end: the step has another owner"), "{lines:?}");
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.how("a").len(), 2);
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "start a.3");
+    }
+
+    /// A look between the hand-back and the account records neither.
+    #[test]
+    fn a_hand_back_is_recorded_once_its_turn_is_over() {
+        for mode in ["wakes", "waits"] {
+            let host = begun(ForgeKind::GitHub, mode);
+            host.hand_back("a", "more", "round 1 triage", None);
+            let account = host.step_dir("a").join("account.md");
+            let text = fs::read_to_string(&account).expect("account");
+            fs::remove_file(&account).expect("gone");
+            fs::remove_file(host.step_dir("a").join("turn-over")).expect("gone");
+            assert_eq!(host.next(), "wait -");
+            assert!(!host.step_dir("a").join("refused").exists());
+            let mine = host.run.dir.join("mine.md");
+            fs::write(&mine, text).expect("account");
+            turn(&host, Some(mine)).expect("owner-turn");
+            host.after_given("a", &account);
+            assert_eq!(host.next(), "record a");
+            host.record("a");
+        }
+        // One that forgets the account is told so in the end.
+        let host = begun(ForgeKind::GitHub, "wakes");
+        host.hand_back("a", "more", "round 1 triage", None);
+        fs::remove_file(host.step_dir("a").join("turn-over")).expect("gone");
+        let late = Pace::fake(Host::now() + 700);
+        let lines = host.call_at(&late, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action record a");
+    }
+
+    /// A woken owner whose reply is its hand-back: the one before is no answer.
+    #[test]
+    fn a_reply_answers_the_request_that_is_open() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        findings(&host, 1, "## 1. blocking: wrong\n");
+        answer(&host, "wakes", "round 1 triage");
+        assert_eq!(host.next(), "wake a.2");
+        assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
+        let dir = host.step_dir("a");
+        let before = fs::read_to_string(dir.join("handback.md")).expect("before");
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "record a.2");
+        // The reply is written now, and the request may be dated a second on.
+        let given = requests_of(&dir).expect("requests")[1].given;
+        while Host::now() < given.expect("given") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let reply = host.run.dir.join("reply-a.md");
+        let answer_of = before
+            .replace("round 1 triage", "round 1 fix")
+            .replace("request: a.1", "request: a.2");
+        fs::write(&reply, answer_of).expect("reply");
+        // Its account is of this turn.
+        let account = dir.join("account.md");
+        host.after_given("a", &account);
+        let reply = reply.display().to_string();
+        let words = [
+            "record",
+            "--run",
+            &host.dir(),
+            "--step",
+            "a",
+            "--reply",
+            &reply,
+        ];
+        verb(&words).expect("record");
+        let read = fs::read_to_string(dir.join("handback.md")).expect("hand-back");
+        assert!(read.contains("round 1 fix"), "{read}");
+        assert_eq!(host.next(), "wake a.3");
+        assert_eq!(host.how("a"), [Some(How::Result), Some(How::Result), None]);
+        // Made again, the command answers no later request.
+        let later = requests_of(&dir).expect("requests").remove(2);
+        assert!(later.given.is_some());
+        let past = SystemTime::now() - Duration::from_secs(60);
+        let file = fs::File::options().write(true).open(&reply).expect("reply");
+        file.set_modified(past).expect("time");
+        let why = verb(&words).expect_err("an older reply");
+        assert!(why.contains("is no answer to it"), "{why}");
+        assert_eq!(requests_of(&dir).expect("requests").remove(2), later);
+        let same = fs::read_to_string(dir.join("handback.md")).expect("same");
+        assert_eq!(same, read);
+    }
+
+    /// I-Leaf-1: what is wrong with one step stops that step alone.
+    #[test]
+    fn a_bad_record_of_one_step_stops_no_other() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        for (step, id) in [("a", "id-a"), ("b", "id-b")] {
+            host.hand_back(step, "more", "implement the rest", None);
+            host.agent(id, &format!("{step} own"), Says::Ended);
+            assert_eq!(host.next(), format!("record {step}"));
+            if step == "a" {
+                fs::write(host.step_dir("a").join("owed-1.json"), "{").expect("bad");
+            }
+            host.record(step);
+        }
+        assert_eq!(host.next(), "wake b.2");
+        assert_eq!(host.started("b.2", "id-b", "b own"), "judge a");
+        assert_eq!(host.next(), "wait -");
+        let red = serde_json::to_string(&red_at("b")).expect("red");
+        fs::write(host.step_dir("a").join("owed-1.json"), red).expect("repaired");
+        assert_eq!(host.next(), "wake a.2");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(1);
+        assert_eq!(last.due[0].cause, Cause::Red);
+    }
+
+    /// The same with one slot: the step that can't go on doesn't keep it.
+    #[test]
+    fn a_step_that_cannot_go_on_leaves_its_slot() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        host.hand_back("a", "more", "implement the rest", None);
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "record a");
+        fs::write(host.step_dir("a").join("owed-1.json"), "{").expect("bad");
+        host.record("a");
+        assert_eq!(host.next(), "start b.1");
+        assert!(!host.run.dir.join("unprepared").exists());
+    }
+
+    /// The same where a request can't be given, and where what holds a step
+    /// can't be kept.
+    #[test]
+    fn a_file_of_one_step_that_cannot_be_written_stops_no_other() {
+        for what in ["deadline", "held.md"] {
+            let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+            assert_eq!(host.next(), "start a.1");
+            assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+            assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+            for (step, id) in [("a", "id-a"), ("b", "id-b")] {
+                host.hand_back(step, "more", "implement the rest", None);
+                host.agent(id, &format!("{step} own"), Says::Ended);
+                assert_eq!(host.next(), format!("record {step}"));
+                host.record(step);
+                if step == "a" {
+                    // A directory is read, replaced and removed as no file.
+                    let path = host.step_dir("a").join(what);
+                    fs::remove_file(&path).ok();
+                    fs::create_dir_all(path.join("x")).expect("bad");
+                    if what == "held.md" {
+                        host.ask("a");
+                    }
+                }
+            }
+            assert_eq!(host.next(), "wake b.2", "{what}");
+            let then = host.started("b.2", "id-b", "b own");
+            assert_eq!(then, "judge a", "{what}");
+        }
+    }
+
+    /// Acceptance 3: a PR that only a round's record names proves no head of the
+    /// step, and a transfer's PR does. What a forge that is back shows as left
+    /// is not asked for, whenever it was taken.
+    #[test]
+    fn only_a_pr_of_the_step_makes_a_red_history() {
+        let kind = ForgeKind::GitHub;
+        let (old, new) = ("b".repeat(40), "c".repeat(40));
+        let host = begun(kind, "wakes");
+        let pr = pushed(&host, kind, &old, &new);
+        let dir = host.step_dir("a");
+        host.row("a", |row| {
+            row.mr = Vec::new();
+            row.head = Vec::new();
+        });
+        let table = host.run.table().expect("table");
+        let row = table.get("a").expect("a");
+        let app = names(kind).app;
+        let round = format!(
+            "step: a\nround: 1\nrole: review\nsource: -\npanel: codex,opus\nplan: -\npaths: -\nbefore: -\nseverity: held\npr: {pr}\topen\t{old}\t{old}\t{app}\t2-a\tmain\t{old}\t-\n"
+        );
+        fs::write(dir.join("inputs-1.md"), round).expect("record");
+        fs::create_dir_all(dir.join("round-1")).expect("round");
+        let (now, heads) = current(&host.run, row, &dir).expect("current");
+        assert_eq!((now.mr, now.head), (vec![pr.clone()], vec![new.clone()]));
+        assert_eq!(heads, Vec::<String>::new());
+
+        let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+        let made = Transfer::new(
+            ("run", "a", "a own"),
+            vec![(pr, old.clone(), "main".to_owned())],
+            Vec::new(),
+            "",
+            &headings.concat(),
+        );
+        let text = serde_json::to_string(&made.expect("transfer")).expect("text");
+        fs::write(dir.join(TRANSFER_FILE), text).expect("transfer");
+        let (_, heads) = current(&host.run, row, &dir).expect("current");
+        assert_eq!(heads, [new]);
+
+        // Taken while the forge was away, and history once it is back.
+        let mut request = requests_of(&dir).expect("requests").remove(0);
+        request.due.push(red_at(&old));
+        save(&dir, &request).expect("request");
+        assert!(!has(&told(&host), "due red"));
+    }
+
+    /// Acceptance 1: what held the step is the evidence that it can go on.
+    #[test]
+    fn a_step_that_was_held_goes_on_as_unblocked() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        let path = findings(&host, 1, "## 1. blocking: wrong\n");
+        // A person's step holds it too.
+        let mut table = host.run.table().expect("table");
+        let mut person = Step::new("p", StepKind::Person, None);
+        person.note = "holds: a".to_owned();
+        table.steps.push(person);
+        host.run.save_table(&table).expect("table");
+        host.hand_back("a", "more", "round 1 triage", None);
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "record a");
+        host.record("a");
+        host.ask("a");
+        assert_eq!([host.next(), host.next()], ["judge p"; 2]);
+        host.run.save_waiting(&[]).expect("settled");
+        host.row("p", |row| row.state = StepState::Done);
+        assert_eq!(host.next(), "wake a.2");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(1);
+        let held = host.step_dir("a").join("held-2.md");
+        let due = [
+            Due::new(Cause::Unblocked, vec![held.display().to_string()]),
+            Due::new(Cause::Position, vec![path]),
+        ];
+        assert_eq!(last.due, due);
+        let text = fs::read_to_string(held).expect("held");
+        assert_eq!(text, "question q1: May it go on?\nperson p\n");
+        // The next one has no such cause.
+        assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
+        answer(&host, "wakes", "implement the rest");
+        assert_eq!(host.next(), "wake a.3");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(2);
+        assert_eq!(last.due[0].cause, Cause::More);
+    }
+
+    /// Acceptance 5: no record ever says that a killed owner ended. The
+    /// operator's word does, and silence does not.
+    #[test]
+    fn an_owner_that_the_operator_stopped_gets_a_successor() {
+        let mut host = begun(ForgeKind::GitHub, "wakes");
+        host.broken_off_quietly(2);
+        host.read_on();
+        host.agent("id-a", "a own", Says::Quiet);
+        assert!(!host.next().starts_with("start"));
+        assert_eq!(host.how("a"), []);
+        // The command asked the operator about it.
+        assert_eq!(host.run.waiting().expect("rows")[0].reference, "q1");
+        let pace = Pace::fake(0);
+        record_answer(&host.looped.dir(), "q1", "it has stopped", None, &pace).expect("answer");
+        let run = host.dir();
+        verb(&["recover", "--run", &run, "--confirmed", "q1"]).expect("confirmed");
+        assert_eq!(host.next(), "start a.2");
+        let last = requests_of(&host.step_dir("a"))
+            .expect("requests")
+            .remove(1);
+        assert_eq!(last.due[0].cause, Cause::Stale);
+        assert!(last.due[0].evidence[0].contains("the operator said"));
+    }
+
+    /// Acceptance 4 and 6: a conversation that can't go on gets one successor,
+    /// which has what was due, why, and the account.
+    #[test]
+    fn a_lost_owner_gets_one_successor_with_its_account() {
+        for kind in KINDS {
+            let host = begun(kind, "wakes");
+            findings(&host, 1, "## 1. blocking: wrong\n");
+            answer(&host, "wakes", "round 1 triage");
+            assert_eq!(host.next(), "wake a.2");
+            let why = ["--failed", "a.2", "--why", "no such agent"];
+            assert_eq!(host.after(&why), "confirm host");
+            assert_eq!(host.after(&["--host", "waits"]), "start a.3");
+            assert_eq!(host.how("a"), [Some(How::Result), Some(How::Failed), None]);
+            assert_eq!(host.started("a.3", "id-a2", "a own 2"), "wait -");
+            let lines = told(&host);
+            for start in [
+                "due stale the host could not wake it",
+                "due position ",
+                "before a.2 no such agent",
+                "account ",
+            ] {
+                assert!(has(&lines, start), "{start}: {lines:?}");
+            }
+            assert!(!host.step_dir("a").join("brief-own-3.md").exists());
+        }
+    }
+
+    /// Acceptance 4: an owner that is only slow keeps the step, also when the
+    /// host's word is that it could not be woken.
+    #[test]
+    fn a_slow_owner_is_not_replaced() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        answer(&host, "wakes", "round 1 triage");
+        assert_eq!(host.next(), "wake a.2");
+        // The end on record is that of the turn before: nobody knows yet.
+        assert_eq!(host.next(), "confirm a.2");
+        host.agent("id-a", "a own", Says::Working);
+        let why = host.refused(&["--failed", "a.2", "--why", "no answer"]);
+        assert!(why.contains("did start agent id-a"), "{why}");
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.how("a"), [Some(How::Result), None]);
+    }
+
+    /// Acceptance 5: a stop before the wake, after the answer, and while nobody
+    /// knows whether the wake was sent.
+    #[test]
+    fn a_new_session_goes_on_with_the_same_owner() {
+        for kind in KINDS {
+            let mut host = begun(kind, "wakes");
+            findings(&host, 1, "## 1. blocking: wrong\n");
+            answer(&host, "wakes", "round 1 triage");
+            // No checkpoint kept the record, which is only made again.
+            host.broken_off_quietly(2);
+            host.read_on();
+            assert_eq!(host.next(), "record a");
+            host.record("a");
+            assert_eq!(host.next(), "wake a.2");
+            // The wake was given, and its session broke off unanswered.
+            host.broken_off_quietly(3);
+            host.read_on();
+            assert_eq!(host.next(), "record a");
+            host.record("a");
+            assert_eq!(host.next(), "wake a.3");
+            let requests = requests_of(&host.step_dir("a")).expect("requests");
+            // The same is due, from the files that this session has.
+            assert_eq!(requests[2].due.len(), 1);
+            assert_eq!(requests[2].due[0].cause, Cause::Position);
+            assert!(requests[2].due[0].evidence[0].starts_with(&host.dir()));
+            assert_eq!(requests[2].agent_id(), Some("id-a"));
+            // A step that this session went on with is held by it alone.
+            assert_eq!(host.started("a.3", "id-a", "a own"), "wait -");
+            assert!(!has(&host.call(&[]), "recovering "));
+        }
+    }
+
+    /// Acceptance 5: one that waited in its turn can't go on in a new session.
+    #[test]
+    fn an_owner_that_waited_ends_with_its_session() {
+        let mut host = begun(ForgeKind::GitHub, "waits");
+        answer(&host, "waits", "round 1 triage");
+        let old = host.run.dir.clone();
+        host.broken_off_quietly(2);
+        host.run.write("owner-mode", "waits\t-\n").expect("mode");
+        host.read_on();
+        // It has not ended, so nothing else may start.
+        assert_eq!([host.next(), host.next()], ["judge recovering", "wait -"]);
+        let args = OwnerTurnArgs {
+            run: old,
+            step: "a".to_owned(),
+            account: None,
+        };
+        let lines = owner_turn_at(&args, &Pace::fake(Host::now()), &host.settings);
+        let lines = lines.expect("owner-turn").lines;
+        assert!(
+            has(&lines, "end: another session has the step"),
+            "{lines:?}"
+        );
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "record a");
+        host.record("a");
+        assert_eq!(host.next(), "start a.2");
+    }
+
+    /// The session ended, and no other has begun: the wait costs no more.
+    #[test]
+    fn a_waiting_owner_ends_with_a_session_that_nothing_follows() {
+        let host = begun(ForgeKind::GitHub, "waits");
+        answer(&host, "waits", "round 1 triage");
+        fs::remove_file(host.step_dir("a").join("next-phase")).ok();
+        host.looped.end();
+        assert_eq!(told(&host), ["end: the session has ended. End your turn"]);
+        assert!(!host.step_dir("a").join("owner-waits").exists());
+    }
+
+    #[test]
+    fn an_owner_without_an_account_is_asked_again() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        host.hand_back("a", "more", "round 1 triage", None);
+        fs::remove_file(host.step_dir("a").join("account.md")).expect("gone");
+        let why = verb(&["record", "--run", &host.dir(), "--step", "a"]).expect_err("refused");
+        assert!(why.contains("no account of this turn"), "{why}");
+        let bad = host.run.dir.join("bad.md");
+        fs::write(&bad, "no headings\n").expect("bad");
+        turn(&host, Some(bad)).expect_err("out of form");
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "wake a.2");
+    }
+
+    #[test]
+    fn a_run_asks_once_how_its_host_reaches_an_owner() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        fs::remove_file(host.run.dir.join("owner-mode")).expect("mode");
+        let host = host.begun();
+        assert_eq!([host.next(), host.next()], ["confirm host"; 2]);
+        assert_eq!(host.after(&["--host", "wakes"]), "start a.1");
+    }
+
+    #[test]
+    fn protocol_two_keeps_its_fixer_and_has_no_owner_turn() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        let brief = [
+            "brief",
+            "--run",
+            &host.dir(),
+            "--step",
+            "a",
+            "--role",
+            "fixer",
+            "--template",
+            "x",
+        ];
+        let why = verb(&brief).expect_err("no fixer");
+        assert!(why.contains("no fixer"), "{why}");
+        let (looped, run) = first(ForgeKind::GitHub);
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+        let run = run.dir.display().to_string();
+        let why = verb(&["owner-turn", "--run", &run, "--step", "s1"]).expect_err("refused");
+        assert!(why.contains("protocol 2 has no `owner-turn`"), "{why}");
+    }
+}

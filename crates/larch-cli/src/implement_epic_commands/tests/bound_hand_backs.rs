@@ -12,6 +12,7 @@ mod bound_hand_backs_tests {
         session_requests::{SKILL, requests_of, save},
     };
     use larch_core::implement_epic::{
+        advance::HEADINGS,
         forge::ChangeState,
         requests::{Cause, Request},
         table::{Step, StepKind, StepState, WaitingKind},
@@ -34,7 +35,10 @@ mod bound_hand_backs_tests {
 
     fn write(host: &Host, step: &str, request: &str, lines: &str) {
         let text = format!("handback: 3\nrequest: {request}\nstep: {step}\n{lines}end: handback\n");
-        fs::write(host.step_dir(step).join("handback.md"), text).expect("handback");
+        let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+        let dir = host.step_dir(step);
+        fs::write(dir.join("handback.md"), text).expect("handback");
+        fs::write(dir.join("account.md"), account.concat()).expect("account");
     }
 
     fn record(host: &Host, of: &str, step: &str) -> Result<Vec<String>, String> {

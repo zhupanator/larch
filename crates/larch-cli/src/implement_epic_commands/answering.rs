@@ -14,8 +14,8 @@ use larch_core::{
 };
 use std::path::Path;
 
-/// The step's file with the request recorded last, and the digest of its
-/// hand-back.
+/// The step's file with the request recorded last: its name, the digest of its
+/// hand-back, when, and the run that recorded it, in tab-separated cells.
 const SETTLED: &str = "settled-request";
 
 /// How the hand-back in a step's directory stands to the step's requests.
@@ -31,12 +31,21 @@ pub(super) enum Answers {
 }
 
 /// The request that was recorded last in `dir`, and the digest of its hand-back.
-fn settled(dir: &Path) -> Result<Option<(String, String)>, String> {
+/// None when another run recorded it and ended before a checkpoint kept that:
+/// the epic's state doesn't have it, and it has to be recorded again.
+fn settled(run: &Run, dir: &Path) -> Result<Option<(String, String)>, String> {
     let text = read_optional_text(&dir.join(SETTLED))?.unwrap_or_default();
-    Ok(text
-        .trim_end()
-        .split_once('\t')
-        .map(|(request, digest)| (request.to_owned(), digest.to_owned())))
+    let cells: Vec<&str> = text.trim_end().split('\t').collect();
+    let [request, digest, when, by] = cells[..] else {
+        return Ok(None);
+    };
+    let kept = Path::new(by) == run.dir
+        || when
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .zip(super::recording::modified(&Path::new(by).join("checkpointed")).ok())
+            .is_some_and(|(recorded, saved)| saved >= recorded);
+    Ok(kept.then(|| (request.to_owned(), digest.to_owned())))
 }
 
 /// How the hand-back `text` of the step directory `dir` stands. Under an earlier
@@ -49,7 +58,7 @@ pub(super) fn answers(run: &Run, dir: &Path, text: &str) -> Result<Answers, Stri
         return Ok(Answers::Open);
     }
     let (request, _) = short::body(text)?;
-    if let Some((_, kept)) = settled(dir)?.filter(|(recorded, _)| *recorded == request) {
+    if let Some((_, kept)) = settled(run, dir)?.filter(|(recorded, _)| *recorded == request) {
         return Ok(if kept == digest(text.as_bytes()) {
             Answers::Again
         } else {
@@ -79,6 +88,11 @@ pub(super) fn settle(run: &Run, dir: &Path, text: &str) -> Result<(), String> {
         return Ok(());
     }
     let (request, _) = short::body(text)?;
-    let line = format!("{request}\t{}\n", digest(text.as_bytes()));
+    let line = format!(
+        "{request}\t{}\t{}\t{}\n",
+        digest(text.as_bytes()),
+        jiff::Timestamp::now(),
+        run.dir.display()
+    );
     write_atomic(&dir.join(SETTLED), &line)
 }

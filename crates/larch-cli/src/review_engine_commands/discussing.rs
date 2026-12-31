@@ -268,20 +268,15 @@ impl<'a> Held<'a> {
         let stand_in = seat.stand_in.as_ref().zip(with.stand_in);
         let shown = earlier(&given, exchange);
         let table = Table::new(&self.discussion, self.inventory, &shown)?;
-        // Why its stand-in has taken over, for the rest of the discussion.
+        // Why its stand-in has taken over, for the rest of the discussion. What
+        // the program printed stays in that file: the record is posted.
         let left = format!("stand-in-for-{}.txt", seat.role);
-        // What the program printed stays in that file: the record is posted.
         let taken_over = || StandsFor {
             role: seat.role.clone(),
             why: "it gave no answer".to_owned(),
         };
         let mut why = text(&self.dir.join(&left))?;
-        // Restored, the first exchange's positions say so alone.
-        let stood_in = given.iter().any(|it| {
-            let stands_for = it.positions.stands_for.as_ref();
-            it.positions.exchange < exchange && stands_for.is_some_and(|it| it.role == seat.role)
-        });
-        let mut out = (why.is_some() || stood_in).then(taken_over);
+        let mut out = (why.is_some() || stood_in(&shown, &seat.role)).then(taken_over);
         let mut taken: Vec<Positions> = Vec::new();
         for request in table.requests(with.role, exchange)? {
             loop {
@@ -410,6 +405,15 @@ impl<'a> Held<'a> {
 fn earlier(given: &[Given], exchange: u8) -> Vec<Given> {
     let before = given.iter().filter(|it| it.positions.exchange < exchange);
     before.cloned().collect()
+}
+
+/// Whether `given` has positions of a stand-in of `role`. Restored, they alone
+/// say so.
+fn stood_in(given: &[Given], role: &Party) -> bool {
+    given.iter().any(|it| {
+        let stands_for = it.positions.stands_for.as_ref();
+        stands_for.is_some_and(|it| it.role == *role)
+    })
 }
 
 fn request_file(exchange: u8) -> String {

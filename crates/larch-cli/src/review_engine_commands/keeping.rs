@@ -286,7 +286,7 @@ impl Keeper<'_> {
     ///
     /// # Errors
     /// The post isn't confirmed: posting it again is safe.
-    pub async fn post_record<T: Record>(
+    pub async fn post_record<T: Record + Sync>(
         &self,
         forge: &dyn RunForge,
         target: &str,

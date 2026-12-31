@@ -22,6 +22,7 @@ use super::{
     staging::issues_named,
 };
 use crate::{
+    gitlab::GitLabHost,
     review_engine::{
         left::{self, Cause, Gap, LastRepair, Left, Open},
         record::Record,
@@ -306,35 +307,77 @@ pub fn criteria(sources: &[Source]) -> Vec<Criterion> {
     all
 }
 
-/// A GitLab epic, by its group and number.
+/// A GitLab epic, by its group and number, or by its page without a host.
 static EPIC: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[\s(\[,;])([A-Za-z0-9._/-]*)&([1-9][0-9]*)\b").expect("a constant pattern")
-});
-
-/// The page of an issue or an epic: its scheme, its host, whose it is, and its
-/// number.
-static PAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(https?)://([^/\s]+)/([^\s()<>\[\]]*?)(?:/-)?/(issues|work_items|epics)/([1-9][0-9]*)\b",
+        r"(?:^|[\s(\[,;])([A-Za-z0-9._/-]*)&([1-9][0-9]*)\b|/groups/([A-Za-z0-9._/-]+?)/-/(?:epics|work_items)/([1-9][0-9]*)\b",
     )
     .expect("a constant pattern")
 });
 
-/// The issue or epic whose page `found` is, by its reference when the page is one of
-/// the forge at `host`.
-fn of_page(found: &Captures<'_>, projects: &[&str], host: &str) -> String {
-    let port = if &found[1] == "https" { ":443" } else { ":80" };
-    let at = found[2].to_lowercase();
-    let at = at.strip_suffix(port).unwrap_or(&at);
-    let is_here = at == host.to_lowercase() || (at, host) == ("www.github.com", "github.com");
-    let number = &found[5];
-    match found[3].strip_prefix("groups/") {
-        _ if !is_here => found[0].to_owned(),
-        Some(group) => format!("{group}&{number}"),
-        None => {
-            let mut known = projects.iter();
-            let known = known.find(|known| known.eq_ignore_ascii_case(&found[3]));
-            format!("{}#{number}", known.copied().unwrap_or(&found[3]))
+/// An address: its scheme, its host and the rest.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(https?)://([^/\s]+)/([^\s()<>\[\]"'|,;]*)"#).expect("a constant pattern")
+});
+
+/// The page of an issue or an epic.
+struct Page<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    /// The project, or `groups/<group>`.
+    owner: &'a str,
+    number: &'a str,
+    /// Its address, without what follows the number.
+    address: &'a str,
+}
+
+impl<'a> Page<'a> {
+    fn of(found: &Captures<'a>) -> Option<Self> {
+        let part = |at: usize| found.get(at).map(|it| it.as_str());
+        let path = part(3)?;
+        let (owner, rest) = match path.split_once("/-/") {
+            Some((owner, rest)) => {
+                let mut kinds = ["issues/", "work_items/", "epics/"].iter();
+                (owner, kinds.find_map(|kind| rest.strip_prefix(kind))?)
+            }
+            None => path.split_once("/issues/")?,
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, after) = rest.split_at(digits);
+        let goes_on = after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if owner.is_empty() || digits == 0 || number.starts_with('0') || goes_on {
+            return None;
+        }
+        let whole = part(0)?;
+        Some(Self {
+            scheme: part(1)?,
+            host: part(2)?,
+            owner,
+            number,
+            address: &whole[..whole.len() - after.len()],
+        })
+    }
+
+    fn is_at(&self, host: &str) -> bool {
+        let named = match self.scheme {
+            "http" => self.host.strip_suffix(":80").unwrap_or(self.host),
+            _ => self.host,
+        };
+        let same = GitLabHost::parse(named).is_ok_and(|it| Ok(it) == GitLabHost::parse(host));
+        same || named.eq_ignore_ascii_case("www.github.com") && host == "github.com"
+    }
+
+    /// Its reference on the forge at `host`, or its address when it is elsewhere.
+    fn name(&self, projects: &[&str], host: &str) -> String {
+        let number = self.number;
+        match self.owner.strip_prefix("groups/") {
+            _ if !self.is_at(host) => self.address.to_owned(),
+            Some(group) => format!("{group}&{number}"),
+            None => {
+                let mut known = projects.iter();
+                let known = known.find(|known| known.eq_ignore_ascii_case(self.owner));
+                format!("{}#{number}", known.copied().unwrap_or(self.owner))
+            }
         }
     }
 }
@@ -382,9 +425,15 @@ pub fn named_in(text: &str, projects: &[&str], group: Option<&str>, host: &str) 
         }
     };
     let prose = prose(text);
-    let prose = PAGE.replace_all(&prose, |found: &Captures<'_>| {
-        add(of_page(found, projects, host));
-        " "
+    let prose = ADDRESS.replace_all(&prose, |found: &Captures<'_>| {
+        // The rest of a page's address names no issue.
+        Page::of(found).map_or_else(
+            || found[0].to_owned(),
+            |page| {
+                add(page.name(projects, host));
+                " ".to_owned()
+            },
+        )
     });
     let issues = issues_named(&prose, projects).into_iter();
     // `../docs#3` is a link to a file.
@@ -394,8 +443,10 @@ pub fn named_in(text: &str, projects: &[&str], group: Option<&str>, host: &str) 
             add(format!("{own}/{}#{}", &found[1], &found[2]));
         }
         for found in EPIC.captures_iter(&prose) {
-            let path = if found[1].is_empty() { own } else { &found[1] };
-            add(format!("{path}&{}", &found[2]));
+            let part = |at: usize| found.get(at).map(|it| it.as_str());
+            let path = part(1).or_else(|| part(3)).filter(|path| !path.is_empty());
+            let number = part(2).or_else(|| part(4)).unwrap_or_default();
+            add(format!("{}&{number}", path.unwrap_or(own)));
         }
     }
     names
@@ -424,7 +475,8 @@ pub fn is_source(reference: &str) -> bool {
 /// Whether `reference` is the page of an issue of another forge.
 #[must_use]
 pub fn is_elsewhere(reference: &str) -> bool {
-    PAGE.is_match(reference)
+    let found = ADDRESS.captures(reference);
+    found.is_some_and(|found| found[0] == *reference && Page::of(&found).is_some())
 }
 
 /// Whether `reference` names a GitLab epic.

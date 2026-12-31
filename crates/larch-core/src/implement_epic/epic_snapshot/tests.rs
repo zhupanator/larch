@@ -265,6 +265,30 @@ After the list.
         assert_eq!(of(text, Some("g")), ["g&6", "g&3", "g/sub&4"]);
         let text = "Of https://GL.test/g/p/-/work_items/5#note_1, a/.github#6 and ../docs#7.";
         assert_eq!(of(text, Some("g")), ["g/p#5", "a/.github#6"]);
+        // What follows an issue's number in its address is no other issue, and a
+        // project's path can hold a word that pages have.
+        for (text, expected) in [
+            ("https://gl.test/b/lib/issues/5#123.", &["b/lib#5"][..]),
+            (
+                "https://gl.test/b/lib/-/issues/5?a=1#7, #8",
+                &["b/lib#5", "a/app#8"],
+            ),
+            (
+                "https://gl.test/g/epics/26/-/work_items/5",
+                &["g/epics/26#5"],
+            ),
+            (
+                "https://gl.test/A/App/issues/5,https://gl.test/b/lib/issues/6",
+                &["a/app#5", "b/lib#6"],
+            ),
+            ("[it](/groups/team/-/epics/7) of #8", &["a/app#8", "team&7"]),
+            (
+                "https://gl.test/b/lib/issues/new and https://gl.test/b/lib/pull/7#3",
+                &[],
+            ),
+        ] {
+            assert_eq!(of(text, Some("g")), expected, "{text}");
+        }
         // On GitLab a project of the same group goes by its own name.
         let text = "Of lib#5, step#3 and lib#5; not `no#1` or x#0.";
         assert_eq!(of(text, Some("g/sub")), ["g/sub/lib#5", "g/sub/step#3"]);
@@ -324,6 +348,7 @@ After the list.
         for (at, host, is_here) in [
             ("gl.test:8443", "gl.test:8443", true),
             ("gl.test:443", "gl.test", true),
+            ("GL.test:08443", "gl.test:8443", true),
             ("www.github.com", "github.com", true),
             ("www.gl.test", "gl.test", false),
             ("gl.test:8443", "gl.test", false),

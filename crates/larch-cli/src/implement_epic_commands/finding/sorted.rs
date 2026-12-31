@@ -19,6 +19,10 @@ use larch_core::{
         table::project_of,
     },
     redact_issue_text_outbound,
+    review_engine::{
+        claims::Inventory,
+        subject::{ClaimRef, Unit},
+    },
 };
 use std::{fmt::Write as _, path::Path};
 
@@ -89,7 +93,6 @@ pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
     named_step(&run.table()?, name)?;
     let dir = run.step_dir(name)?;
     let files = round_inputs::trusted(&dir)?;
-    let path = dir.join(ROWS_FILE);
     let (all, unread) = record::older(&files);
     let mut lines: Vec<String> = unread.iter().map(|why| format!("unread {why}")).collect();
     // Before anything is filed: another step's files would file in its project.
@@ -104,44 +107,107 @@ pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
         }
     }
     for older in all {
-        let mut rows = read_optional_file(&path)?;
-        let id = &older.claim.id;
-        if let Some(issue) = row(&rows, &older) {
-            lines.push(format!("kept {} {id} {issue}", older.round));
-            continue;
-        }
         let bound = bound_to(&files, older.round)?;
         let pr = &bound.prs.first().ok_or("the round names no PR")?.reference;
-        let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
-        let marker = older.marker(&run.epic(), name);
-        let text = format!(
-            "{}\n\nFound while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:\n\n`{}`\n\n{marker}\n",
-            older.claim.texts.join("\n\n").trim(),
-            older.line.replace('`', "'"),
-        );
-        let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
-        let args = FoundArgs {
-            run: run.dir.clone(),
-            kind: "bug".to_owned(),
-            step: name.to_owned(),
-            project: project.to_owned(),
-            title: redacted(&older.title())?.trim().to_owned(),
-            against: Some(AGAINST_NONE.to_owned()),
-            marker: Some(marker),
-            ..FoundArgs::default()
-        };
-        let done = file_found(forge, run, &args, FoundKind::Bug, &redacted(&text)?).await?;
-        let issue = done
-            .lines
-            .first()
-            .and_then(|line| line.split('\t').nth(1))
-            .ok_or("found named no issue")?;
-        if !rows.is_empty() && !rows.ends_with('\n') {
-            rows.push('\n');
-        }
-        let _ = writeln!(rows, "{}\t{id}\t{issue}", older.round);
-        write_atomic(&path, &rows)?;
-        lines.extend(done.lines);
+        lines.extend(file_one(forge, run, (name, pr), &older).await?);
     }
     Ok(Outcome::ok(lines))
+}
+
+/// File what the judge of protocol 3 sent to be filed for step `name` in a round
+/// of `inventory` (#9553), as [`file_sorted`] does it: each defect once. Those
+/// held back beside a kept claim wait for settlement, which says what it
+/// `released`. What is about security goes to no forge: a line names it, and it
+/// stays in the review's own record.
+///
+/// # Errors
+/// Claims not sorted to the end, another step's, before anything is filed, and
+/// what `found` refuses; what was filed before stays recorded.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+pub async fn file_judged(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    (inventory, released): (&Inventory, Option<&[&ClaimRef]>),
+) -> Verb {
+    run.protocol()?;
+    named_step(&run.table()?, name)?;
+    let step = name.to_owned();
+    if inventory.place.unit != (Unit::Child { step }) || inventory.place.subject != run.epic() {
+        return Err(format!(
+            "the claims are of {}, not of step {name}: nothing was filed",
+            inventory.place
+        ));
+    }
+    let pr = &inventory
+        .revisions
+        .first()
+        .ok_or("the round names no PR")?
+        .of;
+    let mut lines = Vec::new();
+    for one in record::to_file(inventory, released)? {
+        if one.private {
+            let (round, id) = (one.older.round, &one.older.claim.id);
+            lines.push(format!(
+                "private {round} {id}: about security, so not filed"
+            ));
+        } else {
+            lines.extend(file_one(forge, run, (name, pr), &one.older).await?);
+        }
+    }
+    Ok(Outcome::ok(lines))
+}
+
+/// File `older`, found while `pr` was reviewed, or tell the issue it has.
+async fn file_one(
+    forge: &dyn RunForge,
+    run: &Run,
+    (name, pr): (&str, &str),
+    older: &Older,
+) -> Result<Vec<String>, String> {
+    let path = run.step_dir(name)?.join(ROWS_FILE);
+    let mut rows = read_optional_file(&path)?;
+    let id = &older.claim.id;
+    if let Some(issue) = row(&rows, older) {
+        return Ok(vec![format!("kept {} {id} {issue}", older.round)]);
+    }
+    let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
+    let marker = older.marker(&run.epic(), name);
+    let judged: Vec<String> = (older.line.lines())
+        .map(|line| format!("`{}`", line.replace('`', "'")))
+        .collect();
+    let text = format!(
+        "{}\n\nFound while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:\n\n{}\n\n{marker}\n",
+        older.claim.texts.join("\n\n").trim(),
+        judged.join("\n\n"),
+    );
+    let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
+    let args = FoundArgs {
+        run: run.dir.clone(),
+        kind: "bug".to_owned(),
+        step: name.to_owned(),
+        project: project.to_owned(),
+        title: redacted(&older.title())?.trim().to_owned(),
+        against: Some(AGAINST_NONE.to_owned()),
+        marker: Some(marker),
+        ..FoundArgs::default()
+    };
+    let done = file_found(forge, run, &args, FoundKind::Bug, &redacted(&text)?).await?;
+    let issue = done
+        .lines
+        .first()
+        .and_then(|line| line.split('\t').nth(1))
+        .ok_or("found named no issue")?;
+    if !rows.is_empty() && !rows.ends_with('\n') {
+        rows.push('\n');
+    }
+    let _ = writeln!(rows, "{}\t{id}\t{issue}", older.round);
+    write_atomic(&path, &rows)?;
+    Ok(done.lines)
 }

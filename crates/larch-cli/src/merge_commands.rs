@@ -3,6 +3,7 @@ use crate::{
         choice_error, option_text, parse_python_int, parse_required_with_help, python_repr,
         usage_error,
     },
+    merge_gate,
     release_common::{
         ORIGIN_MAIN, ProductionReleaseServices, plugin_version_at, repo_slug, semver,
     },
@@ -13,10 +14,7 @@ use larch_adapters::github::{
     PullRequestMergeResult, PullRequestQueueResult, ReleaseCandidatePullRequestState, RepoSlug,
     ReviewDecision,
 };
-use larch_core::{
-    CheckBucket, GitHubActionsService, GitHubRepositoryRef, RepositoryRead, Revision,
-    RuntimeRedactor,
-};
+use larch_core::{GitHubRepositoryRef, MergeGate, RepositoryRead, Revision, RuntimeRedactor};
 use std::{ffi::OsString, process::ExitCode, thread, time::Duration};
 const PR_PROGRAM: &str = "cli.py merge pr";
 const PR_USAGE: &str = "usage: cli.py merge pr [-h] --pr PR --repo REPO [--no-admin-fallback]\n                       [--method {squash,merge}]";
@@ -24,6 +22,7 @@ const PR_HELP: &str = "usage: cli.py merge pr [-h] --pr PR --repo REPO [--no-adm
 const WAIT_USAGE: &str = "usage: cli.py merge wait [-h] --pr PR --repo REPO";
 const WAIT_HELP: &str = "usage: cli.py merge wait [-h] --pr PR --repo REPO\n\noptions:\n  -h, --help   show this help message and exit\n  --pr PR\n  --repo REPO";
 const VERSION_WALK_LIMIT: usize = 10_000;
+const NO_ADMIN_FALLBACK: &str = "--no-admin-fallback set";
 const UNKNOWN_RETRIES: usize = 4;
 const WAIT_POLLS: usize = 2_880;
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,7 +60,7 @@ struct VersionBump {
 trait MergeServices {
     fn candidate(&mut self, repository: &str, number: u64) -> Result<Candidate, String>;
     fn review(&mut self, repository: &str, number: u64) -> Result<ReviewState, String>;
-    fn checks_pass(&mut self, repository: &str, head: &str) -> Result<bool, String>;
+    fn gate(&mut self, repository: &str, number: u64, head: &str) -> Result<MergeGate, String>;
     fn queue_enabled(&mut self, repository: &str, number: u64) -> Result<bool, String>;
     fn enqueue(
         &mut self,
@@ -104,18 +103,17 @@ impl MergeServices for ProductionReleaseServices {
             decision: state.review_decision(),
         })
     }
-    fn checks_pass(&mut self, repository: &str, head: &str) -> Result<bool, String> {
+    fn gate(&mut self, repository: &str, number: u64, head: &str) -> Result<MergeGate, String> {
         let slug = merge_repo(repository)?;
         let reference = GitHubRepositoryRef::new(slug.owner(), slug.repo())
             .map_err(|error| error.to_string())?;
-        let checks = self
-            .runtime
-            .block_on(self.github.check_runs(&reference, head, &self.cancellation))
-            .map_err(|error| error.to_string())?;
-        Ok(!checks.is_empty()
-            && checks
-                .iter()
-                .all(|check| !matches!(check.bucket, CheckBucket::Fail | CheckBucket::Pending)))
+        self.runtime.block_on(merge_gate::read(
+            &self.github,
+            &self.cancellation,
+            &reference,
+            number,
+            head,
+        ))
     }
     fn queue_enabled(&mut self, repository: &str, number: u64) -> Result<bool, String> {
         let slug = merge_repo(repository)?;
@@ -322,15 +320,8 @@ fn merge<S: MergeServices>(services: &mut S, request: &MergeRequest) -> Outcome 
         Ok(review) => review,
         Err(error) => return Outcome::new("error", error),
     };
-    match services.checks_pass(&request.repository, &candidate.head_oid) {
-        Ok(true) => {}
-        Ok(false) => return Outcome::new("ci_not_ready", "CI checks are not all passing"),
-        Err(error) => {
-            return Outcome::new(
-                "ci_not_ready",
-                format!("CI checks could not be read: {error}"),
-            );
-        }
+    if let Err(outcome) = passed_ci(services, request, &candidate.head_oid) {
+        return outcome;
     }
     if !matches!(
         review.merge_state,
@@ -483,6 +474,28 @@ fn version_race<S: MergeServices>(services: &mut S) -> Option<Outcome> {
     }
     None
 }
+/// Read the CI at `head` again: what of its target's requirements could not be read,
+/// once every check passed.
+///
+/// # Errors
+/// The outcome that names what has not passed.
+fn passed_ci<S: MergeServices>(
+    services: &mut S,
+    request: &MergeRequest,
+    head: &str,
+) -> Result<Option<String>, Outcome> {
+    match services.gate(&request.repository, request.number, head) {
+        Ok(MergeGate::Passed { unread }) => Ok(unread),
+        Ok(MergeGate::Open(open)) => Err(Outcome::new(
+            "ci_not_ready",
+            format!("CI checks are not all passing: {}", open.why),
+        )),
+        Err(error) => Err(Outcome::new(
+            "ci_not_ready",
+            format!("CI checks could not be read: {error}"),
+        )),
+    }
+}
 fn attempt_merge<S: MergeServices>(
     services: &mut S,
     request: &MergeRequest,
@@ -497,11 +510,20 @@ fn attempt_merge<S: MergeServices>(
             );
         }
     };
+    let unread = match passed_ci(services, request, head) {
+        Ok(unread) => unread,
+        Err(outcome) => return outcome,
+    };
     if queue_enabled {
         return enqueue(services, request, head);
     }
     if request.no_admin_fallback {
-        return merge_without_admin(services, request, head);
+        return merge_without_admin(services, request, head, NO_ADMIN_FALLBACK);
+    }
+    // An administrative merge would bypass what nobody could check here.
+    if let Some(unread) = unread {
+        let refusal = format!("no administrative merge was tried, since {unread}");
+        return merge_without_admin(services, request, head, &refusal);
     }
     merge_with_admin_fallback(services, request, head)
 }
@@ -547,6 +569,7 @@ fn merge_without_admin<S: MergeServices>(
     services: &mut S,
     request: &MergeRequest,
     head: &str,
+    refusal: &str,
 ) -> Outcome {
     match services.direct_merge(request, head, false) {
         Ok(result) => terminal_merge_result(&result, "merged").unwrap_or_else(|| {
@@ -555,7 +578,7 @@ fn merge_without_admin<S: MergeServices>(
                 request,
                 Outcome::new(
                     "policy_denied",
-                    format!("branch protection denied merge; --no-admin-fallback set: {result:?}"),
+                    format!("branch protection denied merge; {refusal}: {result:?}"),
                 ),
             )
         }),
@@ -564,7 +587,7 @@ fn merge_without_admin<S: MergeServices>(
             request,
             Outcome::new(
                 "policy_denied",
-                format!("branch protection denied merge; --no-admin-fallback set: {error}"),
+                format!("branch protection denied merge; {refusal}: {error}"),
             ),
         ),
     }
@@ -590,6 +613,9 @@ fn merge_with_admin_fallback<S: MergeServices>(
             );
         }
     };
+    if let Err(outcome) = passed_ci(services, request, head) {
+        return outcome;
+    }
     match services.direct_merge(request, head, false) {
         Ok(result) => terminal_merge_result(&result, "merged").unwrap_or_else(|| {
             review_classification(
@@ -634,10 +660,7 @@ fn review_classification<S: MergeServices>(
     } else {
         Outcome::new(
             "review_required",
-            format!(
-                "PR requires approving review; admin merge failed: {}",
-                outcome.error
-            ),
+            format!("PR requires approving review; {}", outcome.error),
         )
     }
 }
@@ -715,13 +738,15 @@ mod tests {
     use PullRequestMergeResult as MR;
     use PullRequestQueueResult as QR;
     use ReleaseCandidatePullRequestState as PS;
+    use larch_core::OpenGate;
     use larch_test_support::{RunFolder, git};
     use std::collections::VecDeque;
     #[derive(Default)]
     struct Fake {
         candidates: VecDeque<Result<Candidate, String>>,
         reviews: VecDeque<Result<ReviewState, String>>,
-        checks: Option<Result<bool, String>>,
+        /// The judgements of the CI in their order, and [`passed`] after the last.
+        gates: VecDeque<Result<MergeGate, String>>,
         queue: Option<Result<bool, String>>,
         enqueued: Option<Result<PullRequestQueueResult, String>>,
         merges: VecDeque<Result<PullRequestMergeResult, String>>,
@@ -729,7 +754,9 @@ mod tests {
         fetches: VecDeque<Result<(), String>>,
         bump: Option<Result<Option<VersionBump>, String>>,
         versions: VecDeque<Result<String, String>>,
-        merge_calls: usize,
+        /// The merge tries, each with whether it was an administrative one.
+        bypasses: Vec<bool>,
+        enqueues: usize,
     }
     impl MergeServices for Fake {
         fn candidate(&mut self, _: &str, _: u64) -> Result<Candidate, String> {
@@ -742,17 +769,18 @@ mod tests {
                 .pop_front()
                 .unwrap_or_else(|| Ok(review(MS::Clean)))
         }
-        fn checks_pass(&mut self, _: &str, _: &str) -> Result<bool, String> {
-            self.checks.clone().unwrap_or(Ok(true))
+        fn gate(&mut self, _: &str, _: u64, _: &str) -> Result<MergeGate, String> {
+            self.gates.pop_front().unwrap_or_else(|| Ok(passed(None)))
         }
         fn queue_enabled(&mut self, _: &str, _: u64) -> Result<bool, String> {
             self.queue.clone().unwrap_or(Ok(false))
         }
         fn enqueue(&mut self, _: &MergeRequest, _: &str) -> Result<QR, String> {
+            self.enqueues += 1;
             self.enqueued.clone().unwrap_or(Ok(QR::Queued))
         }
-        fn direct_merge(&mut self, _: &MergeRequest, _: &str, _: bool) -> Result<MR, String> {
-            self.merge_calls += 1;
+        fn direct_merge(&mut self, _: &MergeRequest, _: &str, bypass: bool) -> Result<MR, String> {
+            self.bypasses.push(bypass);
             self.merges
                 .pop_front()
                 .unwrap_or_else(|| Ok(merged_result()))
@@ -779,6 +807,17 @@ mod tests {
             $(fake.$field = $value;)*
             fake
         }};
+    }
+    fn passed(unread: Option<&str>) -> MergeGate {
+        let unread = unread.map(str::to_owned);
+        MergeGate::Passed { unread }
+    }
+    fn open() -> MergeGate {
+        MergeGate::Open(OpenGate {
+            why: "required check lint: cancelled".to_owned(),
+            failed: true,
+            failed_run_id: None,
+        })
     }
     fn candidate(state: PS) -> Candidate {
         Candidate {
@@ -831,10 +870,7 @@ mod tests {
         let mut fake = fake!(merges: VecDeque::from([result]));
         let mut request = request();
         request.no_admin_fallback = true;
-        assert_eq!(
-            merge_without_admin(&mut fake, &request, "head").result,
-            expected
-        );
+        assert_eq!(attempt_merge(&mut fake, &request, "head").result, expected);
     }
     fn assert_admin<const N: usize>(
         results: [Result<MR, String>; N],
@@ -846,7 +882,7 @@ mod tests {
             merge_with_admin_fallback(&mut fake, &request(), "head").result,
             expected
         );
-        assert_eq!(fake.merge_calls, calls);
+        assert_eq!(fake.bypasses, [true, false][..calls]);
     }
     #[test]
     fn preconditions_and_reads_are_classified() {
@@ -864,11 +900,6 @@ mod tests {
         for value in [Ok(candidate(PS::Closed)), Err("read".to_owned())] {
             assert_eq!(merged(fake!(candidates: VecDeque::from([value]))), "error");
         }
-        assert_eq!(merged(fake!(checks: Some(Ok(false)))), "ci_not_ready");
-        assert_eq!(
-            merged(fake!(checks: Some(Err("read".to_owned())))),
-            "ci_not_ready"
-        );
         assert_eq!(
             merged(fake!(reviews: VecDeque::from([Ok(review(MS::Dirty))]))),
             "main_advanced"
@@ -938,9 +969,76 @@ mod tests {
             reviews: VecDeque::from([Ok(required_review())])
         );
         assert_eq!(
-            merge_without_admin(&mut required, &no_admin, "head").result,
+            attempt_merge(&mut required, &no_admin, "head").result,
             "review_required"
         );
+    }
+    #[test]
+    fn each_merge_try_needs_the_required_checks_passed_right_before_it() {
+        let gates = |before: usize, last: Result<MergeGate, String>| {
+            let passes = (0..before).map(|_| Ok(passed(None)));
+            passes.chain([last]).collect::<VecDeque<_>>()
+        };
+        for (last, told) in [
+            (
+                Ok(open()),
+                "CI checks are not all passing: required check lint: cancelled",
+            ),
+            (
+                Err("offline".to_owned()),
+                "CI checks could not be read: offline",
+            ),
+        ] {
+            // The first look, the one before the first try, the one before the second.
+            for (before, tries) in [(0, &[][..]), (1, &[][..]), (2, &[true][..])] {
+                let mut fake = fake!(
+                    gates: gates(before, last.clone()),
+                    merges: VecDeque::from([Ok(MR::BranchProtection)])
+                );
+                assert_eq!(
+                    merge(&mut fake, &request()),
+                    Outcome::new("ci_not_ready", told)
+                );
+                assert_eq!(fake.bypasses, tries);
+            }
+            let mut plain = request();
+            plain.no_admin_fallback = true;
+            for (queue, request) in [(true, request()), (false, plain)] {
+                let mut fake = fake!(queue: Some(Ok(queue)), gates: gates(1, last.clone()));
+                assert_eq!(merge(&mut fake, &request).result, "ci_not_ready");
+                assert_eq!((fake.enqueues, fake.bypasses.len()), (0, 0));
+            }
+        }
+    }
+    #[test]
+    fn unread_requirements_allow_an_ordinary_merge_alone() {
+        let unread = || VecDeque::from([1, 2].map(|_| Ok(passed(Some("the rules can't be read")))));
+        let mut fake = fake!(gates: unread());
+        assert_eq!(merge(&mut fake, &request()).result, "merged");
+        assert_eq!(fake.bypasses, [false]);
+        for (reviewed, result, told) in [
+            (
+                review(MS::Clean),
+                "policy_denied",
+                "branch protection denied merge; no administrative merge was tried, since the rules can't be read: BranchProtection",
+            ),
+            (
+                required_review(),
+                "review_required",
+                "PR requires approving review; branch protection denied merge; no administrative merge was tried, since the rules can't be read: BranchProtection",
+            ),
+        ] {
+            let mut fake = fake!(
+                gates: unread(),
+                merges: VecDeque::from([Ok(MR::BranchProtection)]),
+                reviews: VecDeque::from([Ok(review(MS::Clean)), Ok(reviewed)])
+            );
+            assert_eq!(merge(&mut fake, &request()), Outcome::new(result, told));
+            assert_eq!(fake.bypasses, [false]);
+        }
+        // Neither stands in the way of a queue, which bypasses nothing.
+        let mut queued = fake!(gates: unread(), queue: Some(Ok(true)));
+        assert_eq!(merge(&mut queued, &request()).result, "queued");
     }
     #[test]
     fn version_race_covers_every_release_window() {

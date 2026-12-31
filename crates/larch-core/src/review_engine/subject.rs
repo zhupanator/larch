@@ -164,6 +164,14 @@ pub struct Place {
 }
 
 impl Place {
+    /// Whether this and `other` are rounds or checks of one review: of one
+    /// child, or of one epic.
+    #[must_use]
+    pub fn of_one_review(&self, other: &Self) -> bool {
+        let child = |place: &Self| matches!(place.unit, Unit::Child { .. });
+        self.subject == other.subject && (self.unit == other.unit || !(child(self) || child(other)))
+    }
+
     /// Refuse a blank subject, a step or check of no name, and a round or cycle outside
     /// 1 to [`LIMIT`].
     ///

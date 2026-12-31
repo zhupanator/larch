@@ -238,6 +238,18 @@ elsewhere: every caller of `read`: none other took a short read
         assert_eq!(refusal(&["one".to_owned()]), "one\n");
     }
 
+    fn no_claims() -> Inventory {
+        Inventory {
+            place: place(),
+            revisions: revisions(),
+            answered: Vec::new(),
+            coverage: Vec::new(),
+            claims: Vec::new(),
+            known: Vec::new(),
+            sorting: Sorting::Pending,
+        }
+    }
+
     #[test]
     fn an_unchanged_condition_is_read_from_the_position_that_words_it() {
         let id = ItemId::new("7b-1").expect("item id");
@@ -304,14 +316,7 @@ elsewhere: every caller of `read`: none other took a short read
             beside: Vec::new(),
             disagreement: None,
         };
-        let inventory = Inventory {
-            place: place(),
-            revisions: revisions(),
-            answered: Vec::new(),
-            coverage: Vec::new(),
-            claims: Vec::new(),
-            sorting: Sorting::Pending,
-        };
+        let inventory = no_claims();
         let known = |_: &RecordRef| Ok(positions.clone());
         let known = Sources {
             inventory: &inventory,

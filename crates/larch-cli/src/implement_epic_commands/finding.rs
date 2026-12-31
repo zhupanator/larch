@@ -12,6 +12,7 @@ use super::{
     room::unfiled,
     steps::question_reads,
     waitlist::add_row_locked,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, Issue, RunForge},
@@ -26,7 +27,7 @@ use larch_core::implement_epic::{
     waiting::note_holding,
 };
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 /// What the checks before filing settled.
 struct Checked {
@@ -169,6 +170,7 @@ async fn check(
         name: args.name.clone(),
         blocked_by: list(args.blocked_by.as_deref().unwrap_or("-")),
         merge_after: list(args.merge_after.as_deref().unwrap_or("-")),
+        note: (args.repairs.as_ref()).map_or_else(String::new, |it| it.note.clone()),
     };
     check_new_step(kind, &new, table)?;
     let mut target = match args.issue {
@@ -195,10 +197,13 @@ async fn check(
     {
         // Its title may have been changed since. Where the list can't be read
         // whole, the title below still tells it.
-        let open = forge.open_issues(&args.project).await.unwrap_or_default();
+        let open = match forge.open_issues(&args.project).await {
+            Err(why) if args.repairs.is_some() => return Err(why.to_string()),
+            open => open.unwrap_or_default(),
+        };
         target = marked_issue(forge, &open, marker).await?;
     }
-    if target.is_none() {
+    if target.is_none() && args.repairs.is_none() {
         target = forge
             .find_open_issue(&args.project, &args.title)
             .await
@@ -224,7 +229,8 @@ async fn check(
     })
 }
 
-/// `--issue <number>`: an open issue of `--project` titled exactly `--title`.
+/// `--issue <number>`: an open issue of `--project` titled exactly `--title`. The
+/// caller verified one that repairs findings by more than its title.
 async fn named_issue(
     forge: &dyn RunForge,
     args: &FoundArgs,
@@ -238,7 +244,7 @@ async fn named_issue(
     if !issue.open {
         return Err(format!("`--issue` {reference} is closed"));
     }
-    if issue.title != args.title {
+    if args.repairs.is_none() && issue.title != args.title {
         return Err(format!("`--issue` {reference} is not titled `--title`"));
     }
     Ok(reference)
@@ -294,10 +300,23 @@ async fn file(
         return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
     }
     let labels = labels_for(kind, &list(args.labels.as_deref().unwrap_or("-")));
-    let issue = forge
+    let pending = args.repairs.as_ref().map(|it| it.pending.as_path());
+    if let Some(pending) = pending {
+        write_atomic(pending, &args.title)?;
+    }
+    let created = forge
         .create_issue(&args.project, &args.title, body, &labels)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await;
+    let issue = match (created, pending) {
+        (Ok(issue), _) => issue,
+        (Err(why), Some(pending))
+            if !matches!(why.kind, FailureKind::Timeout | FailureKind::Other) =>
+        {
+            fs::remove_file(pending).map_err(|error| error.to_string())?;
+            return Err(why.to_string());
+        }
+        (Err(why), _) => return Err(why.to_string()),
+    };
     let url = issue_url(forge, &issue).await;
     Ok((format!("filed\t{issue}\t{url}"), issue))
 }

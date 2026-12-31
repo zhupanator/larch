@@ -2344,9 +2344,29 @@ impl GitLabRunForge<'_> {
 
     async fn write_epic_body(&self, epic: &str, before: &str, after: &str) -> Result<(), Failure> {
         let (group, iid) = epic_parts(epic)?;
+        self.write_body(&group, iid, (before, after)).await
+    }
+
+    async fn write_issue_body(
+        &self,
+        issue: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        self.write_body(&namespace(&project)?, iid, (before, after))
+            .await
+    }
+
+    async fn write_body(
+        &self,
+        at: &GitLabNamespacePath,
+        iid: u64,
+        (before, after): (&str, &str),
+    ) -> Result<(), Failure> {
         let snapshot = self
             .owner()
-            .read_snapshot(&group, iid, self.cancellation)
+            .read_snapshot(at, iid, self.cancellation)
             .await
             .map_err(other)?;
         let request = larch_core::implement_epic::forge::body_write(&snapshot, before, after)?;

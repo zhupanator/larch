@@ -111,15 +111,23 @@ pub struct Reference {
     pub number: u32,
 }
 
-impl fmt::Display for Reference {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Reference {
+    /// Its name within its project: `C1-R2-F3`.
+    #[must_use]
+    pub fn name(&self) -> String {
         let Self {
-            project,
             cycle,
             round,
             number,
+            ..
         } = self;
-        write!(f, "{project} C{cycle}-R{round}-F{number}")
+        format!("C{cycle}-R{round}-F{number}")
+    }
+}
+
+impl fmt::Display for Reference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.project, self.name())
     }
 }
 

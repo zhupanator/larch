@@ -45,3 +45,43 @@ evidence: code acme~app@main/src/a.rs:12: <what it shows>
 repair: <what is changed here, and where>
 {{close}}
 ```
+
+## The children that repair the findings
+
+The findings below are confirmed. Each becomes part of a child issue of this epic, and the children start at once, while the next round searches. Say which findings one child repairs. The command checks what can be counted, writes the issues and files them.
+
+A child is one coherent repair in one project:
+
+- Put findings together that have the same cause, or lie in the same component and are shown by the same checks. Small ones in the same files go together.
+- One child has at most eight findings. A critical finding has a child of its own, with its tests.
+- About 800 changed lines, tests included, is a guide for planning. Never split a coherent repair or leave a part out because of its size.
+- A repair keeps what the repository asks of every change, such as its tests and its documents.
+
+Give one heading to each child: `## 1 in acme/app`, numbered from 1, with the project's name as it stands in the findings. Every finding is in exactly one child, of its own project. Below the heading write:
+
+- `title`: one line, what the repair does.
+- `finds`: a finding's name without its project, one line for each.
+- `why`: why this is one repair.
+- `lines`: your estimate of the changed lines, a number.
+- `changes`: a file that it changes, with the lines where you know them, one line for each: `src/pages.rs:40-90`. Two children that change the same lines land one after the other. The command sees to that.
+- `needs`: another child that has to be merged before this one can be written or tested, and what this one needs from it: `2: the cursor type that it adds`. An earlier repair stands there by its step: `b12: ...`. "Comes later", "the same area" and "the same file" are no reasons.
+- `joins`: the step of an earlier repair that hasn't begun, when these findings are part of that very repair. When it can't take them any more, they get a child of their own that lands after it. Give `needs` for that step when they build on it.
+- `same as`: an open issue of the project that you have read and that asks for this very repair, and why it is the same: `#45: ...`. A like title is no reason.
+
+Leave out `needs`, `joins` and `same as` where there is nothing to say. Where the epic lands in several projects, name none of the others in a child's texts.
+
+End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
+
+```text
+{{open}}
+request: <as in the request's first line>
+## 1 in acme/app
+title: Read every page of a list
+finds: C1-R1-F1
+finds: C1-R1-F3
+why: <why this is one repair>
+lines: 300
+changes: src/pages.rs:40-90
+changes: tests/pages.rs
+{{close}}
+```

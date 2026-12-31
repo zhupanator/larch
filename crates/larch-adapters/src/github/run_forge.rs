@@ -2894,6 +2894,16 @@ impl GitHubRunForge<'_> {
         }
     }
 
+    /// An epic is an issue here.
+    async fn write_issue_body(
+        &self,
+        issue: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<(), Failure> {
+        self.write_epic_body(issue, before, after).await
+    }
+
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
         let (repository, number) = parts(epic)?;
         let children = self

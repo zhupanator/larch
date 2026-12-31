@@ -1063,6 +1063,31 @@ mod gitlab_issue_mutation_tests {
         world.finish();
     }
 
+    /// The text of a repair child that has not begun is amended (#9566).
+    #[tokio::test]
+    async fn an_issues_body_is_replaced_only_where_it_is_still_the_one_read() {
+        use larch_core::implement_epic::forge::{FailureKind, RunForge as _};
+        let world = World::start(Model::with(vec![Item::issue(8, "Body\n")])).await;
+        let forge = crate::gitlab::GitLabRunForge::new(
+            &world.client,
+            GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let stale = forge
+            .write_issue_body("g/p#8", "Older\n", "New\n")
+            .await
+            .expect_err("another text");
+        assert_eq!(stale.kind, FailureKind::Conflict, "{stale}");
+        forge
+            .write_issue_body("g/p#8", "Body\n", "New\n")
+            .await
+            .expect("the write lands");
+        let read = forge.read_issue("g/p#8").await.expect("issue");
+        assert_eq!(read.body.trim_end(), "New");
+        drop(forge);
+        world.finish();
+    }
+
     #[tokio::test]
     async fn an_epic_body_write_whose_connection_drops_is_a_timeout() {
         use larch_core::implement_epic::forge::{FailureKind, RunForge as _};

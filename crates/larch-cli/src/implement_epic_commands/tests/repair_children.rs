@@ -1,0 +1,515 @@
+//! Findings of an epic's final review that become children (#9566), on both fake
+//! forges.
+#[cfg(test)]
+mod repair_children_tests {
+    use super::super::{
+        block_on,
+        grand_findings::grand_findings_tests::{Epic, finding},
+        names,
+    };
+    use crate::implement_epic_commands::{
+        progress::begin,
+        repair_children::{Next, Reviewed, answered, next},
+    };
+    use larch_core::implement_epic::{
+        forge::{Account, FailureKind, ForgeKind},
+        grand_review::{Finding, Findings},
+        landed::Landed,
+        panel_answer::{CLOSE, OPEN},
+        repair_children::{repaired_by, traced},
+        scheduler::{unfreed_blockers, unmet},
+        table::{StateTable, Step, StepState},
+    };
+    use larch_core::review_engine::subject::Severity;
+    use std::{fs, time::Duration};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    type Done = Result<(Next, Vec<String>), String>;
+
+    /// `count` findings of `round`, those in `critical` critical.
+    fn some(round: u8, count: u32, critical: &[u32]) -> Vec<Finding> {
+        let one = |number: u32| {
+            let defect = format!("C1-R{round}-B{number:03}");
+            let mut one = finding(number, &defect, &format!("round {round} saw {number}."));
+            if critical.contains(&number) {
+                one.severity = Severity::Critical;
+                if let Some(told) = &mut one.told {
+                    told.due.severity = Severity::Critical;
+                }
+            }
+            one
+        };
+        (1..=count).map(one).collect()
+    }
+
+    /// A group of an answer; `more` are its other lines.
+    fn group(heading: &str, round: u8, finds: &[u32], more: &[&str]) -> String {
+        let mut text =
+            format!("## {heading}\ntitle: repair the pages\nwhy: one cause\nlines: 90\n");
+        for number in finds {
+            text = format!("{text}finds: C1-R{round}-F{number}\n");
+        }
+        for line in more {
+            text = format!("{text}{line}\n");
+        }
+        text
+    }
+
+    /// The epic with the findings of its rounds, the last of them the current one.
+    struct Rounds {
+        epic: Epic,
+        all: Vec<Findings>,
+    }
+
+    impl Rounds {
+        fn new(kind: ForgeKind, app: Vec<Finding>, lib: Vec<Finding>) -> Self {
+            let (epic, n) = (Epic::new(kind), names(kind));
+            (epic.world.forge).add_issue(&epic.world.run.epic(), "the epic", "");
+            begin(&epic.world.run, "r1", None).expect("progress");
+            let landed = Landed::default().render();
+            fs::write(epic.world.run.path("landed"), landed).expect("landed");
+            let all = vec![epic.findings(1, n.app, app), epic.findings(1, n.lib, lib)];
+            Self { epic, all }
+        }
+
+        /// The next round found `app` in the first project alone.
+        fn again(&mut self, round: u8, app: Vec<Finding>) {
+            let n = self.epic.names();
+            self.all.push(self.epic.findings(round, n.app, app));
+        }
+
+        fn with<T>(&self, then: impl FnOnce(&Reviewed<'_>) -> T) -> T {
+            let n = self.epic.names();
+            let place = self.all.last().expect("round").place.clone();
+            then(&Reviewed {
+                place: &place,
+                all: &self.all,
+                projects: &[n.app.to_owned(), n.lib.to_owned()],
+            })
+        }
+
+        fn next(&self) -> Done {
+            let world = &self.epic.world;
+            self.with(|it| block_on(next(&*world.forge, &world.run, it)))
+        }
+
+        fn answer(&self, groups: &[String]) -> Done {
+            let Next::Group(file) = self.next()?.0 else {
+                return Err("nothing to group".to_owned());
+            };
+            let request = fs::read_to_string(file).expect("request");
+            let first = request.lines().next().expect("binding");
+            let answer = format!("{OPEN}\n{first}\n{}\n{CLOSE}", groups.concat());
+            let world = &self.epic.world;
+            self.with(|it| block_on(answered(&*world.forge, &world.run, it, &answer)))
+        }
+
+        fn table(&self) -> StateTable {
+            self.epic.world.run.table().expect("table")
+        }
+
+        /// The step that repairs finding `number` of `round` in the first project.
+        fn step(&self, round: u8, number: u32) -> Step {
+            let name = format!("{} C1-R{round}-F{number}", self.epic.names().app);
+            let name = name.parse().expect("reference");
+            let table = self.table();
+            let mut holding = table
+                .steps
+                .iter()
+                .filter(|it| repaired_by(it).contains(&name));
+            let step = holding.next().expect("a step").clone();
+            assert_eq!(holding.count(), 0, "{name} is on one step");
+            step
+        }
+
+        fn set(&self, step: &str, state: StepState) {
+            let mut table = self.table();
+            table.get_mut(step).expect("step").state = state;
+            self.epic.world.run.save_table(&table).expect("table");
+        }
+
+        /// The bodies of the issues that were created.
+        fn created(&self) -> Vec<String> {
+            let state = self.epic.world.forge.state();
+            let made = state.issues.iter().filter(|(name, _)| {
+                name.rsplit_once('#')
+                    .is_some_and(|(_, number)| number.len() > 2)
+            });
+            let bodies = made.map(|(_, issue)| issue.body.clone()).collect();
+            drop(state);
+            bodies
+        }
+
+        fn body(&self, step: &Step) -> String {
+            let issue = step.issue.as_ref().expect("issue");
+            self.epic.world.forge.state().issues[issue].body.clone()
+        }
+    }
+
+    /// Acceptance 1, 3 and 7 of #9566.
+    #[test]
+    fn ready_repairs_start_together_and_a_blocked_one_waits() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 8, &[1]), some(1, 4, &[]));
+            let n = names(kind);
+            let (next, lines) = rounds
+                .answer(&[
+                    group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs:1-9"]),
+                    group(
+                        &format!("2 in {}", n.app),
+                        1,
+                        &[2, 3, 4],
+                        &["changes: a.rs:5"],
+                    ),
+                    group(
+                        &format!("3 in {}", n.app),
+                        1,
+                        &[5, 6, 7, 8],
+                        &["changes: b.rs", "needs: 1: the reader it adds"],
+                    ),
+                    group(
+                        &format!("4 in {}", n.lib),
+                        1,
+                        &[1, 2, 3, 4],
+                        &["changes: a.rs"],
+                    ),
+                ])
+                .expect("filed");
+            assert_eq!(next, Next::Filed);
+            assert_eq!(
+                lines.iter().filter(|it| it.starts_with("filed\t")).count(),
+                4
+            );
+            let table = rounds.table();
+            let (first, second, third) = (rounds.step(1, 1), rounds.step(1, 2), rounds.step(1, 5));
+            assert!(unfreed_blockers(&table, &first).is_empty());
+            assert!(
+                unfreed_blockers(&table, &second).is_empty(),
+                "it only lands later"
+            );
+            assert_eq!(second.merge_after, [first.name.clone()]);
+            assert_eq!(unfreed_blockers(&table, &third), [first.name.as_str()]);
+            let body = rounds.body(&third);
+            assert!(body.contains("the reader it adds"), "{body}");
+            assert!(
+                body.contains(first.issue.as_ref().expect("issue")),
+                "{body}"
+            );
+            for body in rounds.created() {
+                let (own, other) = if body.contains("Findings to repair: 1\n") {
+                    ("C1-R1-F1", n.lib)
+                } else {
+                    ("What was seen:", n.lib)
+                };
+                assert!(body.contains(own) && !body.contains(other), "{body}");
+            }
+            let rows = rounds.epic.world.run.found().expect("found");
+            assert_eq!(rows.len(), 4);
+            rounds.set(&first.name, StepState::Done);
+            let table = rounds.table();
+            assert!(unfreed_blockers(&table, &rounds.step(1, 5)).is_empty());
+            assert_eq!(unmet(&table, &rounds.step(1, 2)), None);
+            let traced = traced(&rounds.all, &table, &[]);
+            assert_eq!(traced.len(), 12);
+            let merged = traced[0].step.expect("a step");
+            assert_eq!(
+                (merged.issue.clone(), merged.state),
+                (first.issue, StepState::Done)
+            );
+            assert_eq!(
+                rounds.next(),
+                Ok((Next::Filed, Vec::new())),
+                "nothing is done twice"
+            );
+        }
+    }
+
+    /// Acceptance 4 and 8 of #9566: a stop, a lost reply and a list that is behind.
+    #[test]
+    fn a_stop_between_the_filings_doubles_nothing() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            // Of the same title, and none of this epic's business.
+            let other = format!("{}#7", n.app);
+            forge.add_issue(&other, "repair the pages", "another matter");
+            let own = |number: u32| {
+                let file = format!("changes: f{number}.rs");
+                group(&format!("{number} in {}", n.app), 1, &[number], &[&file])
+            };
+            forge
+                .state()
+                .pass_first
+                .insert("create_issue".to_owned(), 1);
+            forge
+                .state()
+                .fail_times
+                .insert("create_issue".to_owned(), 1);
+            rounds
+                .answer(&[own(1), own(2), own(3)])
+                .expect_err("a stop");
+            assert_eq!(rounds.created().len(), 1);
+            // Nobody knows whether the second arrived: it isn't made again yet.
+            let (next, _) = rounds.next().expect("next");
+            assert_eq!((next, rounds.created().len()), (Next::Wait, 1));
+            let pending = rounds.epic.world.run.path("repairs/C1-R1/pending-2");
+            let old = std::time::SystemTime::now() - Duration::from_mins(11);
+            (fs::File::options().write(true).open(&pending))
+                .and_then(|file| file.set_modified(old))
+                .expect("an older file");
+            // Now it is made, but its reply is lost and the list is behind.
+            forge.state().landed_refusals = 0;
+            forge.script_refusal("create_issue", FailureKind::Timeout, "nobody knows");
+            rounds.next().expect_err("lost");
+            let marker = format!(
+                "<!-- implement-epic:repairs C1-R1-F2 in {} -->",
+                rounds.epic.world.run.epic()
+            );
+            assert_eq!(rounds.next().expect("next").0, Next::Wait);
+            let late = format!("{}#150", n.app);
+            forge.add_issue(&late, "repair the pages", &format!("late\n\n{marker}\n"));
+            let (next, lines) = rounds.next().expect("next");
+            assert_eq!(next, Next::Filed, "{lines:?}");
+            assert_eq!(rounds.created().len(), 3);
+            assert_eq!(rounds.step(1, 2).issue, Some(late));
+            assert!(!pending.exists());
+            for number in 1..=3 {
+                rounds.step(1, number);
+            }
+            assert!(forge.state().issues[&other].comments.is_empty());
+            assert_eq!(rounds.table().sharing(&other).len(), 0);
+        }
+    }
+
+    /// A child that another machine filed and recorded nowhere is found again.
+    #[test]
+    fn another_machine_finds_what_was_filed_and_not_recorded() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            let epic = rounds.epic.world.run.epic();
+            let there = format!("{}#150", n.app);
+            let marker = format!("<!-- implement-epic:repairs C1-R1-F1 in {epic} -->");
+            forge.add_issue(&there, "filed", &marker);
+            forge.add_issue(&format!("{}#151", n.app), "a copy", &marker);
+            let by = Account {
+                id: "9".to_owned(),
+                login: "mallory".to_owned(),
+            };
+            let copy = format!("{}#149", n.app);
+            forge.add_issue(&copy, "a copy", &marker);
+            forge.state().issues.get_mut(&copy).expect("copy").author = Some(by);
+            let (next, _) = rounds.next().expect("next");
+            let Next::Group(request) = next else {
+                panic!("one is left to group: {next:?}")
+            };
+            let request = fs::read_to_string(request).expect("request");
+            assert!(request.contains("C1-R1-F2. ") && !request.contains("C1-R1-F1. "));
+            assert_eq!(rounds.step(1, 1).issue, Some(there));
+        }
+    }
+
+    /// Acceptance 5 and 8 of #9566.
+    #[test]
+    fn only_an_open_issue_that_is_free_is_used() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 5, &[]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            let at = |number: u32| format!("{}#{number}", n.app);
+            for number in 11..=15 {
+                forge.add_issue(&at(number), &format!("pages | {number}"), "text");
+            }
+            {
+                let mut state = forge.state();
+                state.issues.get_mut(&at(12)).expect("issue").open = false;
+                let parent = Some(format!("{}#99", n.lib));
+                state.issues.get_mut(&at(13)).expect("issue").parent = parent;
+                state.issues.get_mut(&at(14)).expect("issue").author = Some(Account {
+                    id: "9".to_owned(),
+                    login: "passer-by".to_owned(),
+                });
+            }
+            let own = |number: u32| {
+                let more = [
+                    format!("changes: f{number}.rs"),
+                    format!("same as: #{}: it asks for this", number + 10),
+                ];
+                let more: Vec<&str> = more.iter().map(String::as_str).collect();
+                group(&format!("{number} in {}", n.app), 1, &[number], &more)
+            };
+            (rounds.answer(&[own(1), own(2), own(3), own(4), own(5)])).expect("filed");
+            assert_eq!(rounds.step(1, 1).issue, Some(at(11)));
+            assert_eq!(rounds.step(1, 5).issue, Some(at(15)));
+            let comments = forge.state().issues[&at(11)].comments.clone();
+            assert_eq!(comments.len(), 1);
+            assert!(comments[0].body.contains("round 1 saw 1."));
+            for (number, why) in [(2, "closed"), (3, "another epic"), (4, "can't write")] {
+                let step = rounds.step(1, number);
+                assert_ne!(step.issue, Some(at(number + 10)));
+                let body = rounds.body(&step);
+                let related = format!("{}, not used here: ", at(number + 10));
+                assert!(body.contains(&related) && body.contains(why), "{body}");
+                assert!(forge.state().issues[&at(number + 10)].comments.is_empty());
+            }
+            assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
+        }
+    }
+
+    /// Acceptance 6 of #9566: the forge takes no more children, and every repair
+    /// still has its step.
+    #[test]
+    fn a_full_epic_still_gets_every_repair() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let n = names(kind);
+            rounds.epic.world.forge.state().child_limit = Some(1);
+            let own = |round: u8, number: u32, file: &str| {
+                group(&format!("{number} in {}", n.app), round, &[number], &[file])
+            };
+            let all = [own(1, 1, "changes: a.rs"), own(1, 2, "changes: b.rs")];
+            assert_eq!(rounds.answer(&all).expect("filed").0, Next::Filed);
+            let rows = rounds.epic.world.run.found().expect("found");
+            assert_eq!(rows.iter().filter(|it| it.child_limit).count(), 1);
+            assert_eq!(rounds.step(1, 2).state, StepState::Todo);
+            rounds.again(2, some(2, 2, &[]));
+            let same = [own(2, 1, "changes: c.rs"), own(2, 2, "changes: c.rs")];
+            let refused = rounds.answer(&same).expect_err("to be combined");
+            assert!(refused.contains("make them one"), "{refused}");
+            assert_eq!(rounds.created().len(), 2);
+            let one = group(&format!("1 in {}", n.app), 2, &[1, 2], &["changes: c.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            assert_eq!(rounds.step(2, 1).name, rounds.step(2, 2).name);
+        }
+    }
+
+    /// Acceptance 9 of #9566.
+    #[test]
+    fn a_later_finding_joins_only_a_repair_that_waits() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 8, &[1]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            let heading = |number: u32| format!("{number} in {}", n.app);
+            let first = [
+                group(&heading(1), 1, &[1], &["changes: a.rs"]),
+                group(&heading(2), 1, &[2, 3, 4, 5, 6, 7, 8], &["changes: b.rs"]),
+            ];
+            rounds.answer(&first).expect("filed");
+            let (critical, wide) = (rounds.step(1, 1), rounds.step(1, 2));
+            // It joins, over a stop between the issue's text and the step's note.
+            let round = some(2, 3, &[]);
+            let place = rounds.epic.findings(2, n.app, round);
+            rounds.all.push(place);
+            let joins = |step: &Step| format!("joins: {}", step.name);
+            let second = [
+                group(&heading(1), 2, &[1], &["changes: b.rs", &joins(&wide)]),
+                group(&heading(2), 2, &[2], &["changes: b.rs", &joins(&critical)]),
+                group(&heading(3), 2, &[3], &["changes: c.rs"]),
+            ];
+            forge.script_refusal("write_issue_body", FailureKind::Timeout, "nobody knows");
+            rounds.answer(&second).expect_err("a stop");
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            assert_eq!(rounds.step(2, 1).name, wide.name);
+            let body = rounds.body(&wide);
+            assert!(body.contains("Findings to repair: 8\n"), "{body}");
+            assert_eq!(body.matches("round 2 saw 1.").count(), 1, "{body}");
+            let own = rounds.step(2, 2);
+            assert_ne!(own.name, critical.name, "a critical one stays alone");
+            assert!(own.merge_after.contains(&critical.name));
+            assert!(own.merge_after.contains(&wide.name), "both change b.rs");
+            // A ninth finding, and one for a repair that has begun.
+            rounds.set(&own.name, StepState::Doing);
+            let (forge, all) = (&rounds.epic.world.forge, &mut rounds.all);
+            all.push(rounds.epic.findings(3, n.app, some(3, 2, &[])));
+            let before = forge.state().issues.len();
+            let needs = format!("needs: {}: its reader", own.name);
+            let third = [
+                group(&heading(1), 3, &[1], &["changes: z.rs", &joins(&wide)]),
+                group(
+                    &heading(2),
+                    3,
+                    &[2],
+                    &["changes: y.rs", &joins(&own), &needs],
+                ),
+            ];
+            rounds.answer(&third).expect("filed");
+            assert_eq!(rounds.epic.world.forge.state().issues.len(), before + 2);
+            assert_eq!(rounds.step(3, 1).merge_after, [wide.name]);
+            assert_eq!(rounds.step(3, 2).blocked_by, [own.name]);
+            assert!(rounds.step(3, 2).merge_after.is_empty());
+        }
+    }
+
+    /// The same defect of a later round is the same repair.
+    #[test]
+    fn a_defect_that_comes_back_is_told_to_its_repair() {
+        for kind in KINDS {
+            for state in [StepState::Todo, StepState::Doing] {
+                let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+                let n = names(kind);
+                let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+                rounds.answer(&[one]).expect("filed");
+                let step = rounds.step(1, 1);
+                rounds.set(&step.name, state);
+                let mut again = some(2, 1, &[]);
+                again[0].first = Some(rounds.all[0].findings[0].defect.clone());
+                rounds.again(2, again);
+                assert_eq!(rounds.next().expect("next").0, Next::Filed);
+                assert_eq!(rounds.step(2, 1).name, step.name);
+                let issue = step.issue.clone().expect("issue");
+                let comments = rounds.epic.world.forge.state().issues[&issue]
+                    .comments
+                    .len();
+                let told = rounds.body(&step).contains("round 2 saw 1.");
+                assert_eq!(
+                    (told, comments),
+                    (state == StepState::Todo, usize::from(!told))
+                );
+                assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
+            }
+        }
+    }
+
+    /// Acceptance 10 of #9566, and a private finding's way to its owner.
+    #[test]
+    fn what_has_no_room_or_is_private_reaches_no_forge() {
+        for kind in KINDS {
+            let n = names(kind);
+            let mut secret = some(1, 1, &[]);
+            secret[0].private = true;
+            let rounds = Rounds::new(kind, secret, Vec::new());
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: hole.rs"]);
+            let (_, lines) = rounds.answer(&[one]).expect("filed");
+            let bodies = rounds.created().concat();
+            for word in ["round 1 saw", "hole.rs", "one cause", "repair the pages"] {
+                assert!(!bodies.contains(word), "{bodies}");
+            }
+            let file = (lines.iter()).find_map(|it| it.strip_prefix("private\t"));
+            let (_, file) = file.and_then(|it| it.split_once('\t')).expect("a file");
+            let kept = fs::read_to_string(file).expect("kept");
+            assert!(kept.contains("round 1 saw 1."), "{kept}");
+
+            let rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let epic = rounds.epic.world.run.epic();
+            let limit = 1_100_000;
+            (rounds.epic.world.forge.state().issues.get_mut(&epic))
+                .expect("epic")
+                .body = "x".repeat(limit);
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            let refused = rounds.answer(&[one]).expect_err("no room");
+            assert!(refused.contains("nothing is filed"), "{refused}");
+            assert!(rounds.created().is_empty());
+            assert!(
+                !rounds
+                    .epic
+                    .world
+                    .run
+                    .path("repairs/C1-R1/groups.json")
+                    .exists()
+            );
+        }
+    }
+}

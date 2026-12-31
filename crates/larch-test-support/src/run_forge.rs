@@ -1433,6 +1433,48 @@ fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
     Box::pin(std::future::ready(result))
 }
 
+impl FakeRunForge {
+    fn write_body(
+        &self,
+        operation: &str,
+        epic: &str,
+        (before, after): (&str, &str),
+    ) -> Result<(), Failure> {
+        self.check(operation)?;
+        // As both adapters' mutation owner does.
+        let after = redact_issue_description_outbound(after).map_err(unpublished)?;
+        let mut state = self.state();
+        if let Some(path) = state.watch.clone() {
+            state.watched.push(format!("write {}", path.exists()));
+        }
+        let edit = state.body_edits.pop_front();
+        let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+        match edit {
+            Some(BodyEdit::Append(text)) => issue.body.push_str(&text),
+            Some(BodyEdit::Replace(text)) => issue.body = text,
+            None => {}
+        }
+        if issue.body != before {
+            return Err(Failure::new(FailureKind::Conflict, "the body changed"));
+        }
+        let lost = state.lost_writes.pop_front();
+        if lost == Some(LostWrite::Dropped) {
+            return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+        }
+        if lost == Some(LostWrite::Unapplied) {
+            return Ok(());
+        }
+        let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+        issue.body = after;
+        state.calls.push(format!("write-body {epic}"));
+        drop(state);
+        if lost == Some(LostWrite::Applied) {
+            return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+        }
+        Ok(())
+    }
+}
+
 impl RunForge for FakeRunForge {
     fn kind(&self) -> ForgeKind {
         self.kind
@@ -1471,39 +1513,16 @@ impl RunForge for FakeRunForge {
         before: &'a str,
         after: &'a str,
     ) -> RunFuture<'a, ()> {
-        boxed(self.check("write_epic_body").and_then(|()| {
-            // As both adapters' mutation owner does.
-            let after = redact_issue_description_outbound(after).map_err(unpublished)?;
-            let mut state = self.state();
-            if let Some(path) = state.watch.clone() {
-                state.watched.push(format!("write {}", path.exists()));
-            }
-            let edit = state.body_edits.pop_front();
-            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            match edit {
-                Some(BodyEdit::Append(text)) => issue.body.push_str(&text),
-                Some(BodyEdit::Replace(text)) => issue.body = text,
-                None => {}
-            }
-            if issue.body != before {
-                return Err(Failure::new(FailureKind::Conflict, "the body changed"));
-            }
-            let lost = state.lost_writes.pop_front();
-            if lost == Some(LostWrite::Dropped) {
-                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
-            }
-            if lost == Some(LostWrite::Unapplied) {
-                return Ok(());
-            }
-            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            issue.body = after;
-            state.calls.push(format!("write-body {epic}"));
-            drop(state);
-            if lost == Some(LostWrite::Applied) {
-                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
-            }
-            Ok(())
-        }))
+        boxed(self.write_body("write_epic_body", epic, (before, after)))
+    }
+
+    fn write_issue_body<'a>(
+        &'a self,
+        issue: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.write_body("write_issue_body", issue, (before, after)))
     }
 
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {

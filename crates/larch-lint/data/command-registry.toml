@@ -7418,6 +7418,15 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "session"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9739
+migration_issue = 9739
+clean_install_test = "clean-install-implement-epic-session"
+
+[[commands]]
+domain = "implement-epic"
 verb = "shared-note"
 machine_stdout = false
 owner = "rust"

@@ -363,6 +363,7 @@ mod review_engine_child_rounds_tests {
             place: place(1),
             exchange: 1,
             by: Party::new("child-generic").expect("party"),
+            calls: Vec::new(),
             stands_for: None,
             claims: named(&claims),
             shown: Vec::new(),

@@ -4,8 +4,12 @@
 //! launcher whose body changes by design in this cutover, so both are asserted
 //! against the real binary here rather than against the frozen Python reference.
 
+use assert_cmd::Command as AssertCommand;
+use larch_adapters::SystemProcessIdentityHost;
+use larch_core::{RegistryEntry, read_process_identity, write_entry_at};
 use std::{
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -366,4 +370,50 @@ fn the_disable_switch_keeps_session_reset_from_clearing_the_pointer() {
         !pointer.exists(),
         "a startup payload must clear the active-run pointer"
     );
+}
+
+/// The daemons register under the home, wherever the cache of the progress state is.
+#[test]
+fn a_running_job_keeps_its_run_active_with_a_cache_home_of_its_own() {
+    let clone = Clone::create();
+    let repo_root = clone.path.to_string_lossy().into_owned();
+    let activate = ["activate", "--repo-root", &repo_root, "--run-id", "run-1"];
+    assert_eq!(clone.run(&activate, None, None).code, 0);
+    let run = clone.breadcrumb_log();
+    let directory = run.parent().and_then(Path::parent).expect("clone directory");
+    let pointer = directory.join("current");
+
+    let session = clone.root.join("session");
+    let registry = clone.home().join(".cache/larch/daemons");
+    for path in [&session, &registry] {
+        fs::create_dir_all(path).expect("directory");
+    }
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).expect("mode");
+    let pid = i32::try_from(std::process::id()).expect("PID");
+    let this = read_process_identity(&SystemProcessIdentityHost::new(), pid, "");
+    let this = this.expect("identity");
+    let job = RegistryEntry {
+        clone_path: clone.path.clone(),
+        daemon: this.clone(),
+        child: this,
+        ..larch_test_support::fake_registry_entry(&session, "run-1", "review")
+    };
+    let row = write_entry_at(&job, Some(&registry)).expect("row");
+    let payload = clone.payload().replacen('{', r#"{"source": "startup", "#, 1);
+    let reset = || {
+        AssertCommand::cargo_bin("larch")
+            .expect("larch binary")
+            .args(["progress", "session-reset"])
+            .env("LARCH_TEST_CACHE_HOME", clone.cache_home())
+            .env("HOME", clone.home())
+            .env_remove("LARCH_BGJOB_REGISTRY_ROOT")
+            .write_stdin(payload.clone())
+            .assert()
+            .success();
+    };
+    reset();
+    assert!(pointer.is_file(), "the run of a live job was cleared");
+    fs::remove_file(row).expect("no row");
+    reset();
+    assert!(!pointer.exists());
 }

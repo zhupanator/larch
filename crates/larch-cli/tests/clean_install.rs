@@ -1828,6 +1828,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "waiting-check",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-shared-note",
+        "implement-epic",
+        "shared-note",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-waiting-settle",
         "implement-epic",
         "waiting-settle",
@@ -2993,6 +2998,8 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-checks-run", "checks", "run"),
     CleanInstallCase::new("clean-install-checks-find", "checks", "find"),
     CleanInstallCase::new("clean-install-checks-show", "checks", "show"),
+    CleanInstallCase::new("clean-install-checks-vouch", "checks", "vouch"),
+    CleanInstallCase::new("clean-install-checks-owed", "checks", "owed"),
     CleanInstallCase::new(
         "clean-install-checks-contains-pins",
         "checks",
@@ -3164,6 +3171,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-release-install-local",
         "release",
         "install-local",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-mac-tests",
+        "release",
+        "mac-tests",
     ),
     CleanInstallCase::new(
         "clean-install-release-merge-candidate",

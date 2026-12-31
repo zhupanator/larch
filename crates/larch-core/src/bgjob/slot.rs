@@ -124,6 +124,13 @@ impl SlotLock {
         matches!(self.row(), RegistryRow::Present(current) if is_same_job(&current, entry))
     }
 
+    /// Whether this claim is on the slot of today's registry still, and the slot
+    /// the job `entry`'s.
+    #[must_use]
+    pub fn still_claims(&self, entry: &RegistryEntry) -> bool {
+        self.check_file().is_ok() && self.is_held_by(entry)
+    }
+
     /// Write `entry` over the slot's row. It never makes a registry that is
     /// gone again, and never writes into one made since: a job whose registry
     /// was removed has to end, not to go on under a new one.

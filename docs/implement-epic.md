@@ -605,6 +605,8 @@ A checkpoint composes the body unfolded. When it is over the limit, it folds, st
 
 Each checkpoint starts again from the unfolded body, so a body that fits again is written unfolded. The size is measured before anything is posted, with each listing's id written as 20 digits, the longest a forge gives. A body over the limit fully folded is refused with exit 1, `the epic body would be <size> <characters|bytes> with the state tables and finished plan rows folded, over <limit>: the epic is left as it is`, and nothing is posted or written. The checkpoint prints `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>` right after its `checkpoint` line.
 
+**Room for new steps** (#10051). `draft`, `add`, `found` and `split-start` first compose the description as the next checkpoint would, with the new rows and the titles of the issues still to be filed, and fold it as above. When it doesn't fit even so, they exit 1 with `no room for the new steps, so nothing is filed or added: <why>`, the refusal above with both figures. No issue is filed, no comment posted and no row added. Shorten the epic's own text, then run the same command again.
+
 A part list has one line per comment, in the block the part came from:
 
 ```text
@@ -717,6 +719,23 @@ Tab-separated with a header, `-` for empty:
 | `capped` | findings still open after 2 rounds |
 | `red_after` | CI runs that failed after agreement (accumulates across owners and sessions) |
 | `note` | one line, no `\|`. Carries step instructions such as `never rebased`, `commits kept`, `reformat paths: <paths>`, `reformat failed: <why>`, `skill: <name> [<args>]`, or `left: <what it waits for>` |
+
+<a id="shared-notes"></a>**Notes that steps share** (#10051). A note that several steps need is kept once, in a line of its own before the table's header, in `state.tsv` and in the epic's `state.tsv` block alike:
+
+```text
+shared <name> <16 hex digits of the text's SHA-256> <text>
+```
+
+A tab stands between the four cells.
+
+- **Membership.** A step's `note` cell names a shared note as `|<name>|`, at the place where its text belongs, beside the step's own text and in the order wanted. Only a cell that names one has it. A name holds letters, digits, `.`, `_` and `-`. A table without shared notes is written as before.
+- **One reading.** The table's reader puts each text in its place, so every reader has the whole note: the checks, the scheduler, the directives (`reformat paths:`, `never rebased`) and each brief. Nothing reads a cell that names a note without its text.
+- **Commands.** `shared-note --name <name> --file <file>` stores a text, or changes it. `--steps <steps>`, or `--open` for every step not finished, names it in those steps: in place of its text where a note has it, else after the note. With `--off` it is taken out of them. `set` and `add` name one as `|<name>|` in the note they write, and `set` refuses a note that lacks a shared note the step names: only `--off` takes one out. `shared-note --gather` moves the passages that several notes repeat into shared notes named `common-<n>`, with every step's whole note the same to the byte. Nothing moves without that command.
+- **What a shared note can't hold.** A `|`, text that redaction would change, or one of larch's records of a single step (`holds:`, an accepted review, a split's mark and the like).
+- **Changes.** A changed text reaches each step that names the note and isn't finished. A `done` or `dropped` step keeps the text it ran with, stored as `<name>@<n>`, and so the audit shows it. The next checkpoint tells the change on the epic: `shared note <name> named by <steps>`, `shared note <name> changed for <steps>`. For an agent at work it is an amended note like any other.
+- **Faults.** A named note that is missing, stored twice, or no longer matches its digest holds the steps that name it, never with a shorter note. `next` prints ``held `<step>` is held, since its note can't be made whole: <why>`` and starts nothing for them; `brief`, `land` and the other verbs of one step refuse with the same words; other steps go on. The cell stays as it was written. `draft` reports it as a `fault`.
+- **A moved repository.** `loop-relocate` renames it inside a shared text too, and renews that line's digest. A line that was damaged stays so.
+- **Older versions.** A larch without shared notes refuses such a table, `start-run` included, before any agent starts: ``the header names an unknown column `shared` ``.
 
 A new row's counters (`rounds`, `blocking`, `other`, `capped`, `red_after`) are `0`.
 
@@ -2654,7 +2673,7 @@ The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It k
 
 ### Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or for `post-merge` a wait still unsettled at its limit (ask again), or `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced, or for `reviewed` the step is blocked; 5 an owner is late. `wait` has codes of its own ([What a wait answers](#what-a-wait-answers)).
 
@@ -2730,6 +2749,29 @@ An output that something the check left behind still held open at the time limit
 A failed check may itself exit 2 or 80 to 86. The answer's first line tells the two apart for an agent, and `verdict` and `end` in `result.json` for code. A check not started for 2 or 86 has no `check` line and no log.
 
 In the foreground the briefs give `--timeout-s 160`, below the Bash call's 170 s. A longer check is a `check-<k>` or `fix-<n>-check-<k>` job around the same command, whose `rc` is then the exit above. Stopping the job stops the check and all it started.
+
+##### What a check counts for
+
+The commands are there (#10467). The way of working below is protocol 3's and stays inactive until #9577: no brief uses it before, and an owner of protocol 2 runs its checks as before.
+
+There are two levels. While working, the owner runs the few tests that the change affects, and shows a repair by a test that fails without it. What else has to run, the repository's own instructions decide, and larch adds nothing to them. A full validation that they demand runs once for the push. Where CI runs the suite, CI is the full check.
+
+```text
+larch.sh checks run --once <the other arguments of checks run>
+larch.sh checks vouch --check <the log> --text <what the output shows>
+larch.sh checks vouch --repo-root <clone> [--directory <dir>] --tmpdir <step dir> --text <what the output shows> -- <the words of a check run by hand>
+larch.sh checks owed --repo-root <clone> --tmpdir <step dir> --demanded <file> [--head <commit>]
+```
+
+- **For which tree**: a result counts for the Git tree of the commit checked out, so a new commit with the same content, as after a changed message, keeps it. The checkout has to be without a change or an untracked file at the check's start and at its end. Otherwise the result is told as always, but counts for no tree: commit first, then check. Git's ignored files are no part of the tree, and neither is what a check gets over the network.
+- **For the same check only**: the same words, in the same directory of the checkout, with the same tools and settings. Those are one digest of larch's version, the files on `PATH`, the programs and libraries of the Rust toolchains, the settings of Cargo, rustup and Git in the home directory, those of Cargo and rustup in the checkout and above it, and the environment that the check gets. A tool goes by its size and time of change. The tool that a version manager's shim starts, as pyenv's, isn't seen. A settings file goes by its path and its text, and when one can't be read, the check counts for no tree. Of `SSH_AUTH_SOCK`, `SSH_AGENT_PID` and `GPG_TTY`, which are a session's own, only whether they are set counts. Left out are `ASAP` and `CARGO_TARGET_DIR`.
+- **For the same files only**: `pre-commit` with `--from-ref` or `--to-ref` counts for the commits that these name now. A `make` target, and a program that larch doesn't know, may ask what differs from the default branch, so it counts for the present merge base with it.
+- **`--once`** looks in the step directory, which all agents of a step share, so a successor and the session agent count on what the first owner ran. When the last such run is a proven pass, nothing runs: the answer names that run, the launch gets a record of its own, and the exit is 0. A failed, `unverified`, unfinished or empty run never counts, and a later one ends an earlier pass, also when it left files behind. When a record can't be read, the check runs.
+- **`vouch`** records the owner's word for a check that exited 0 with an output that larch doesn't know, or for one that `checks run` doesn't support and that was run by hand on the commit now checked out. It is refused for any other end, and when larch does see a failure in the output, a hidden part, or that nothing ran. `--once` doesn't count on it.
+- **`owed`** runs nothing. It says of each check that the repository demands whether it passed on the tree of `--head`, by default `HEAD`. The file is `{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:27", "words": ["cargo", "test"]}]}`, each check with a `directory` where it isn't the top. `read` names the files whose rules were read, also when they demand no check. Exit 0 means that all passed or none is demanded, 7 that nothing is missing but something rests on the owner's word, 8 that something is missing, and 1 that nothing can be told, as with a record that can't be read.
+- **A check that only starts work** proves nothing by its exit 0. Where a repository demands one, as with a validation that runs in the background, the list names the command that gives the verdict, and the owner vouches only for the run that gave it.
+- **Never skipped**: a demanded check that ran no test, was killed, ran out of time, is still running or can't run is `missing`, with the reason. It is never told as passed.
+- **What it is no proof of**: the owner writes the list and the words of `vouch`. A gate that uses them needs someone else to confirm both, and CI on the head stays a condition of its own.
 
 #### Table rows in a conflict
 

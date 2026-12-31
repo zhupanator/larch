@@ -131,6 +131,7 @@ pub mod same;
 pub mod scheduler;
 pub mod settings;
 pub mod settle;
+pub mod shared_notes;
 pub mod skill_paths;
 pub mod skill_step;
 pub mod sorting;

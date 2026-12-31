@@ -45,6 +45,7 @@ mod relocating_tests {
         lift::disk,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
+        shared_notes,
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{AnsweringRunner, git};
@@ -159,6 +160,8 @@ mod relocating_tests {
         let steps = vec![Step::new("1", StepKind::Issue, Some("a/app#5"))];
         let mut table = StateTable::new(steps);
         table.protocol = 2;
+        shared_notes::define(&mut table, "rules", "Read a/app#9 first.").expect("shared note");
+        shared_notes::join(&mut table, "rules", &["1".to_owned()]).expect("joined");
         let state = DurableState {
             table,
             ..DurableState::default()
@@ -401,6 +404,13 @@ mod relocating_tests {
             let (run, _) = self.looped.run_limited(2, value(&started, "id"), since);
             let state = fs::read_to_string(run.join("state.tsv")).expect("state");
             assert!(state.contains("new/r#5"), "{state}");
+            let table = StateTable::parse_for(&state, 2).expect("table");
+            let step = table.get("1").expect("row");
+            assert_eq!(step.note, "Read new/r#9 first.");
+            assert_eq!(
+                (&step.shared[..], &step.note_fault),
+                (&["rules".to_owned()][..], &None)
+            );
             drop(self);
         }
     }

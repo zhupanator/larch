@@ -8,6 +8,7 @@ use super::{
     FoundArgs, Outcome, Run, Verb,
     checkpoint::{marked_by_run, unadopt},
     recording::StateLock,
+    room::unfiled,
     steps::question_reads,
     waitlist::add_row_locked,
 };
@@ -23,6 +24,8 @@ use larch_core::implement_epic::{
     utc_now,
     waiting::note_holding,
 };
+
+use std::collections::BTreeMap;
 
 /// What the checks before filing settled.
 struct Checked {
@@ -54,6 +57,7 @@ pub async fn file_found(
     if kind == FoundKind::Person {
         question_reads(run)?;
     }
+    room(forge, run, args, kind, &checked).await?;
     let (line, issue) = file(forge, args, kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
     // What was read before the forge calls may have changed since.
@@ -92,6 +96,34 @@ pub async fn file_found(
     drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
+}
+
+/// Check that the description has room for the step before its issue is filed;
+/// an issue that has a step adds none.
+async fn room(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &FoundArgs,
+    kind: FoundKind,
+    checked: &Checked,
+) -> Result<(), String> {
+    let mut table = run.table()?;
+    let mut titles = BTreeMap::new();
+    let issue = checked.target.clone().unwrap_or_else(|| {
+        let issue = unfiled(&args.project, 0);
+        titles.insert(issue.clone(), args.title.clone());
+        issue
+    });
+    if !table.sharing(&issue).is_empty() {
+        return Ok(());
+    }
+    let name = match &checked.new.name {
+        Some(name) => name.clone(),
+        None => step_name(kind, &issue, &table)?,
+    };
+    let step = new_step(kind, Some(&issue), &name, &checked.new);
+    add_step(&mut table, step, true)?;
+    super::room::check(forge, run, &table, &titles).await
 }
 
 /// The unfinished person step on `issue`, whose row a retry puts back.

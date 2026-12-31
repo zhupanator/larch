@@ -6,6 +6,7 @@ use super::{
     binding::{Pace, with_forge},
     clone::{changed_names, printed},
     gating::gated_wait,
+    named_step,
     programs::{Programs, programs},
     recording::CheckedResult,
     restricting::{self, changed},
@@ -701,10 +702,9 @@ async fn step_text(
     run: &Run,
     name: &str,
 ) -> Result<Result<(String, String, IssueText), String>, String> {
-    let issue = run
-        .table()?
-        .get(name)
-        .and_then(|step| step.issue.clone())
+    let issue = named_step(&run.table()?, name)?
+        .issue
+        .clone()
         .ok_or_else(|| format!("step `{name}` has no issue"))?;
     let project = project_of(&issue)
         .ok_or("the issue has no project")?

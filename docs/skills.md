@@ -519,6 +519,6 @@ When Git can't tell what changed, the command never reports success. It prints `
 This Rust-owned non-skill entrypoint maps changed Rust paths through locked Cargo metadata,
 then runs only the affected package defaults or explicit target. It prints the
 selected packages, targets, command, and `RUST_CLIPPY_HOOK_RAN=true` proof
-marker on success. The normal local contract uses default features with
-incremental compilation and dev/test debug information disabled; CI owns broad
+marker on success. The normal local contract uses default features,
+incremental compilation and no dev/test debug information; CI owns broad
 all-target/all-feature checks and coverage.

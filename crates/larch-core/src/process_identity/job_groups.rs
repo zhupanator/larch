@@ -249,11 +249,15 @@ impl<'a> JobGroups<'a> {
         }
         let mut look = Ok(self.first_look(host, request)?);
         request.in_time(host)?;
-        self.deadline = self.earlier_term_ms.map(|first| {
-            let spent = Duration::from_millis(wall_ms(host).saturating_sub(first));
-            host.monotonic_now()
-                .saturating_add(request.grace.saturating_sub(spent))
-        });
+        // A stop that goes on here has its deadline. Only one that another process
+        // began needs the wall clock, which can be set back meanwhile.
+        if self.deadline.is_none() {
+            self.deadline = self.earlier_term_ms.map(|first| {
+                let spent = Duration::from_millis(wall_ms(host).saturating_sub(first));
+                host.monotonic_now()
+                    .saturating_add(request.grace.saturating_sub(spent))
+            });
+        }
         let mut worker = validate_process_identity_with_policy(host, self.worker, self.policy);
         let mut is_early = false;
         if worker.ok && !self.asked.contains(&self.worker.pgid) {
@@ -980,6 +984,8 @@ mod tests {
     struct Table {
         processes: RefCell<Vec<Process>>,
         now: Cell<Duration>,
+        /// By how much the wall clock was set back.
+        wall_set_back: Cell<Duration>,
         signals: RefCell<Vec<(i32, TerminateSignal, u64)>>,
         /// Processes that start at a time.
         arrivals: RefCell<Vec<(Duration, Process)>>,
@@ -1270,7 +1276,8 @@ mod tests {
             self.probes_until.replace(until)
         }
         fn wall_time_secs(&self) -> f64 {
-            self.now.get().as_secs_f64()
+            let set_back = self.wall_set_back.get();
+            self.now.get().saturating_sub(set_back).as_secs_f64()
         }
         fn current_pid(&self) -> i32 {
             DAEMON
@@ -1940,6 +1947,7 @@ mod tests {
 
     /// The registry goes once the worker had its TERM. The second try knows
     /// what the first asked and found, though nothing of it is stored (#10010).
+    /// It gives no new grace either, also when the wall clock was set back (#9940).
     #[test]
     fn a_stop_that_lost_its_registry_goes_on_in_a_new_one() {
         let table = job(Some(0), None);
@@ -1967,7 +1975,12 @@ mod tests {
         assert_eq!(stop(true), Err(EVIDENCE_NOT_STORED.to_owned()));
         assert_eq!(table.signaled(), [(WORKER, TerminateSignal::Term)]);
         std::fs::create_dir_all(registry).expect("a new registry");
+        table.wall_set_back.set(table.now.get());
         assert_eq!(stop(false), Ok(()));
+        // The grace was spent while nothing could be stored.
+        let signals = table.signals.borrow().clone();
+        assert!(signals[1].2 > GRACE.as_secs(), "{signals:?}");
+        assert!(signals[2].2 < signals[1].2 + 5, "{signals:?}");
         assert_eq!(
             table.signaled(),
             [

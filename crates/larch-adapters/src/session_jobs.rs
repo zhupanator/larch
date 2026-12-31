@@ -10,7 +10,7 @@ use crate::{
     bgjob_recovery::{RecoveryRequest, recover_abandoned_entry},
 };
 use larch_core::{
-    LaunchGate, ProcessIdentityHost as _, RegistryEntry, RegistryRow, iter_entries_at, patience,
+    LaunchGate, ProcessIdentityHost as _, RegistryEntry, RegistryRow, patience,
     private_registry_file, private_registry_root, read_row,
 };
 use std::{
@@ -50,7 +50,7 @@ pub fn claim_removal(target: &Path, registry_root: &Path) -> Result<LaunchGate, 
 fn claim_removal_here(target: &Path, registry_root: &Path) -> Result<LaunchGate, String> {
     private_registry_root(registry_root).map_err(|error| error.to_string())?;
     let host = SystemProcessIdentityHost::new();
-    for (path, entry) in registered_in(target, registry_root) {
+    for (path, entry) in jobs_in(target, registry_root).jobs {
         // A job that is not recovered keeps its row, which refuses below.
         let _ = recover_abandoned_entry(
             &host,
@@ -67,25 +67,17 @@ fn claim_removal_here(target: &Path, registry_root: &Path) -> Result<LaunchGate,
         .map_err(|error| error.to_string())?
         .ok_or("a background job is being started")?;
     // The one look that decides: what the first pass could not read refuses here.
-    if let Some((_, entry)) = every_job_in(target, registry_root)?.first() {
+    let left = jobs_in(target, registry_root);
+    if let Some(unread) = left.unread() {
+        return Err(unread);
+    }
+    if let Some((_, entry)) = left.jobs.first() {
         return Err(format!(
             "background job {} (pid {}) is still registered",
             entry.step, entry.child.pid
         ));
     }
     Ok(gate)
-}
-
-/// The readable rows of the jobs whose tmpdir is `target` or lies in it. What
-/// else there may be, [`unread_under`] tells.
-#[must_use]
-pub fn registered_in(target: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntry)> {
-    let target = canonical(target);
-    iter_entries_at(registry_root)
-        .into_iter()
-        .filter_map(|(path, entry)| Some((path, entry?)))
-        .filter(|(_, entry)| canonical(&entry.tmpdir).starts_with(&target))
-        .collect()
 }
 
 /// `path` with its links resolved, also when only a parent of it is left.
@@ -100,57 +92,80 @@ pub fn canonical(path: &Path) -> PathBuf {
     }
 }
 
-/// Why the registry can't show every job of `tmpdir` (#9777): it is there but
-/// can't be read or trusted, or a registration that may be of `tmpdir` can't be.
-#[must_use]
-pub fn unread_under(tmpdir: &Path, registry_root: &Path) -> Option<String> {
-    every_job_in(tmpdir, registry_root).err()
+/// What one look at the registry shows of a directory's jobs.
+#[derive(Debug, Default)]
+pub struct RegisteredJobs {
+    /// Every job whose tmpdir is the directory or lies in it, by its row's path.
+    pub jobs: Vec<(PathBuf, RegistryEntry)>,
+    /// What may be a job of the directory too, and why it can't be told: a row
+    /// that can't be read and shows no other directory, or the registry (#9777).
+    pub unresolved: Vec<(PathBuf, String)>,
 }
 
-/// Every job whose tmpdir is `target` or lies in it, by one look at each row.
-///
-/// # Errors
-///
-/// Why there may be more: the registry can't be read whole or trusted, or a
-/// row that doesn't show another directory can't be.
-fn every_job_in(
-    target: &Path,
-    registry_root: &Path,
-) -> Result<Vec<(PathBuf, RegistryEntry)>, String> {
-    let unread = |path: &Path, why: &str| Err(format!("{}: {why}", path.display()));
-    let entries = match fs::read_dir(registry_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return unread(registry_root, &error.to_string()),
-    };
-    private_registry_root(registry_root).map_err(|error| error.to_string())?;
-    let within = canonical(target);
-    let mut jobs = Vec::new();
-    for entry in entries {
-        let path = match entry {
-            Ok(entry) => entry.path(),
-            Err(error) => return unread(registry_root, &error.to_string()),
-        };
-        if path.extension().is_none_or(|extension| extension != "env") {
-            continue;
-        }
-        match read_row(&path) {
-            RegistryRow::Missing => {}
+impl RegisteredJobs {
+    /// Why there may be more than [`Self::jobs`], each reason after its path.
+    #[must_use]
+    pub fn unread(&self) -> Option<String> {
+        let told = |(path, why): &(PathBuf, String)| format!("{}: {why}", path.display());
+        let told: Vec<String> = self.unresolved.iter().map(told).collect();
+        (!told.is_empty()).then(|| told.join("; "))
+    }
+
+    fn add(&mut self, path: PathBuf, target: &Path, within: &Path) {
+        let unresolved = match read_row(&path) {
+            RegistryRow::Missing => None,
             RegistryRow::Present(entry) => {
-                if canonical(&entry.tmpdir).starts_with(&within) {
-                    jobs.push((path, *entry));
+                if canonical(&entry.tmpdir).starts_with(within) {
+                    self.jobs.push((path, *entry));
                 }
+                return;
             }
             RegistryRow::Unreadable => match unparsed_text(&path) {
-                Ok(text) if names_elsewhere(&text, target) => {}
-                Ok(_) => return unread(&path, "not a job's registration"),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return unread(&path, &error.to_string()),
+                Ok(text) if names_elsewhere(&text, target) => None,
+                Ok(_) => Some("not a job's registration".to_owned()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => Some(error.to_string()),
             },
+        };
+        self.unresolved.extend(unresolved.map(|why| (path, why)));
+    }
+}
+
+/// The jobs whose tmpdir is `target` or lies in it, and what may be one. Both
+/// come from one look, so that no row falls between two (#9940).
+#[must_use]
+pub fn jobs_in(target: &Path, registry_root: &Path) -> RegisteredJobs {
+    let mut found = RegisteredJobs::default();
+    let unreadable = |why: String| RegisteredJobs {
+        unresolved: vec![(registry_root.to_path_buf(), why)],
+        ..RegisteredJobs::default()
+    };
+    let entries = match fs::read_dir(registry_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return found,
+        Err(error) => return unreadable(error.to_string()),
+    };
+    if let Err(error) = private_registry_root(registry_root) {
+        return unreadable(error.to_string());
+    }
+    let within = canonical(target);
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if path.extension().is_some_and(|extension| extension == "env") {
+                    found.add(path, target, &within);
+                }
+            }
+            Err(error) => {
+                let registry = registry_root.to_path_buf();
+                found.unresolved.push((registry, error.to_string()));
+            }
         }
     }
-    jobs.sort_by(|(one, _), (other, _)| one.cmp(other));
-    Ok(jobs)
+    found.jobs.sort_by(|(one, _), (other, _)| one.cmp(other));
+    found.unresolved.sort();
+    found
 }
 
 /// The text of a registration that doesn't parse.

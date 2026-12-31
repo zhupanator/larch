@@ -614,10 +614,28 @@ async fn compose_body(
     epic_closed: bool,
     writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
-    let protocol = run.protocol()?;
+    // A block that can't be read stops this before the run's files change.
+    blocks::read_state(body)?;
+    super::unfinished::persist(run)?;
+    let state = state_to_write(run, body)?;
+    composed(
+        forge,
+        run,
+        state,
+        body,
+        (epic_closed, writer),
+        &BTreeMap::new(),
+    )
+    .await
+}
+
+/// The run's state as the next checkpoint writes it into `body`.
+///
+/// # Errors
+/// Names a table of the run, or a state block, that can't be read.
+pub(super) fn state_to_write(run: &Run, body: &str) -> Result<DurableState, String> {
     // The one state-block reader: marks that pair, records it can read.
     let written = blocks::read_state(body)?;
-    super::unfinished::persist(run)?;
     let mut state = durable(run)?;
     // With the count unknown, or contradicted by the description's own limit
     // line, that line stays.
@@ -631,6 +649,24 @@ async fn compose_body(
         state.limit = written.limit;
         state.broken_limit = written.broken_limit;
     }
+    Ok(state)
+}
+
+/// `body` with the three blocks a checkpoint writes for `state`, the plan's
+/// changes, and the notes [`compose_body`] gives. `known` holds the titles of
+/// issues that can't be read yet.
+///
+/// # Errors
+/// Refuses a write that breaks the description, and records it can't read.
+pub(super) async fn composed(
+    forge: &dyn RunForge,
+    run: &Run,
+    state: DurableState,
+    body: &str,
+    (epic_closed, writer): (bool, Option<&str>),
+    known: &BTreeMap<String, String>,
+) -> Result<(String, Vec<String>, String), String> {
+    let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let what = blocks::known_what(body);
@@ -641,7 +677,7 @@ async fn compose_body(
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
         (body.to_owned(), previous)
     };
-    let mut titles = BTreeMap::new();
+    let mut titles = known.clone();
     for step in state
         .table
         .steps
@@ -649,6 +685,7 @@ async fn compose_body(
         .filter(|step| !what.contains_key(&step.name))
     {
         if let Some(issue) = &step.issue
+            && !known.contains_key(issue)
             && let Ok(item) = forge.read_issue(issue).await
         {
             titles.insert(issue.clone(), item.title);
@@ -667,6 +704,11 @@ async fn compose_body(
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
+    let before = blocks::read_state(body)?.map_or_default(|state| state.table);
+    changes.extend(larch_core::implement_epic::shared_notes::changes(
+        &before,
+        &state.table,
+    ));
     let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
     updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
     let continuation = run.read("continue.md");

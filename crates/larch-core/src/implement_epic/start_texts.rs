@@ -21,7 +21,8 @@ const PANEL: &str = "skills/implement-epic/panel.tsv";
 const PRICES: &str = "skills/implement-epic/panel-prices.tsv";
 
 /// The briefs of every role, the judge's and the shared review texts included.
-const BRIEFS: [Text; 20] = shipped![
+const BRIEFS: [Text; 21] = shipped![
+    "agents/epic-driver.md",
     "agents/epic-owner.md",
     "skills/implement-epic/references/v3/grand-driver.md",
     "skills/implement-epic/references/v3/owner.md",
@@ -150,17 +151,23 @@ mod tests {
         );
     }
 
-    /// A new brief of protocol 3 has to be here too.
+    /// A new brief of protocol 3 has to be here too. The fixer is protocol 2's.
     #[test]
-    fn every_text_of_the_two_folders_is_checked() {
+    fn every_text_of_the_two_folders_and_each_agent_is_checked() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for folder in [
             "skills/implement-epic/references/v3",
             "skills/shared/review",
+            "agents",
         ] {
             for entry in fs::read_dir(root.join(folder)).expect("folder") {
                 let name = entry.expect("entry").file_name();
-                let path = format!("{folder}/{}", name.to_string_lossy());
+                let agent = name.to_string_lossy();
+                let is_ours = agent.starts_with("epic-") && agent != "epic-fixer.md";
+                if folder == "agents" && !is_ours {
+                    continue;
+                }
+                let path = format!("{folder}/{agent}");
                 assert!(shipped().any(|(own, _)| own == path), "{path}");
             }
         }

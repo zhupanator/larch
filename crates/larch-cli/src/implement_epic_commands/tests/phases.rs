@@ -41,7 +41,8 @@ pub(super) mod phases_tests {
     }
 
     /// From here on this larch begins new epics on protocol 2, and goes on with those
-    /// of protocol 3 (#9577).
+    /// of protocol 3 (#9577). Until #10602 reads the second setting, a new epic takes
+    /// the newest protocol.
     pub(in crate::implement_epic_commands::tests) fn turned_back() {
         larch_runs(3);
         set_test_var("active protocol of this test", "2");

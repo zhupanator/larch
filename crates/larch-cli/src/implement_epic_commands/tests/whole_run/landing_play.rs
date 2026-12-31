@@ -16,6 +16,7 @@ use larch_core::implement_epic::{
     evidence::Evidence,
     forge::{ChangeState, ChildStatus, Closer, ForgeKind, MergeResult, Mergeability},
     operator_answers::Lift,
+    protocol::drives_session,
     table::{StateTable, Step, StepKind, StepState, WaitingKind},
 };
 use larch_test_support::FakeState;
@@ -672,7 +673,7 @@ impl Look<'_> {
             told: self.told,
             waits: row(WaitingKind::Approval),
             asked: row(WaitingKind::Question),
-            next: actions(next),
+            next: actions(next, &self.run),
             rest: stage(&table, REST),
             names_rest: table.get(REST).is_some_and(|rest| {
                 rest.issue == step.issue && step.note.contains(&format!("in step {REST}"))
@@ -708,7 +709,10 @@ const fn by_session(event: Event) -> bool {
 }
 
 /// Every action that `next` has for the two steps.
-fn actions(next: &[String]) -> Vec<Next> {
+fn actions(next: &[String], run: &Run) -> Vec<Next> {
+    // Under protocol 3 the command itself recovers what an ended session left, and
+    // checks a merge.
+    let by_itself = drives_session(run.protocol().expect("a protocol"));
     let mut actions: Vec<Next> = next
         .iter()
         .filter_map(|line| match line.as_str() {
@@ -718,11 +722,12 @@ fn actions(next: &[String]) -> Vec<Next> {
             "start s1-rest issue" => Some(Next::StartRest),
             other => {
                 let words: Vec<&str> = other.split_whitespace().collect();
-                // A session's, that ended, and the check of a merge, which the command
-                // of protocol 3 makes by itself.
-                let told = ["waiting", "recovering", "post-merge"];
-                let acts = !words.first().is_some_and(|word| told.contains(word))
-                    && matches!(words.get(1), Some(&(STEP | REST)));
+                let told = match words.first() {
+                    Some(&"waiting") => true,
+                    Some(&("recovering" | "post-merge")) => by_itself,
+                    _ => false,
+                };
+                let acts = !told && matches!(words.get(1), Some(&(STEP | REST)));
                 assert!(!acts, "no such action in the model: {next:?}");
                 None
             }

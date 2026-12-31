@@ -530,7 +530,8 @@ mod phase_order_tests {
         let job = whole.halts_in(Phase::GrandReview).expect("a job");
         whole.host.lose_job(&job);
         turned_back();
-        whole.host.broken_off_quietly(2);
+        whole.host.agent_of(1, "s1", Says::Ended);
+        whole.host.followed(2, "\tbroken\t");
         whole.review.borrow_mut().epic.run = whole.host.run.clone();
         whole.host.read_on();
         let lines = whole.goes();

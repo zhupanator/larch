@@ -3,6 +3,7 @@
 //! and the test does what the owner, the host, the operator and the forge do.
 use super::{
     super::{
+        check,
         child_review::child_review_tests::repaired,
         lifts_landing::lifts_landing_tests::{owe_pr, owe_project},
         names,
@@ -16,7 +17,7 @@ use crate::implement_epic_commands::{ReviewFirstArgs, Run, binding::Pace, loopin
 use larch_core::implement_epic::{
     ci::Conclusion,
     evidence::Evidence,
-    forge::{Branch, ChangeState, Closer, ForgeKind, Mergeability},
+    forge::{Branch, ChangeState, Closer, DefaultCi, ForgeKind, Mergeability},
     operator_answers::Lift,
 };
 use larch_test_support::git;
@@ -60,6 +61,9 @@ impl Command {
         whole.confirms();
         let pr = whole.begun();
         let asked = whole.host.run.clone();
+        // The epic holds that the step is under way.
+        let run = whole.host.dir();
+        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
         Self {
             whole,
             kind,
@@ -141,11 +145,29 @@ impl Command {
         .seen(&next, &state)
     }
 
-    /// Nothing more is asked for the step.
+    /// Nothing more is asked for the step: what landed is checked, and the epic's
+    /// final review begins.
     pub fn end(self) {
         let turns = self.whole.turns();
-        self.whole.host.next();
+        let landed = git(&self.whole.child.own, &["rev-parse", "merged"]);
+        let green = DefaultCi {
+            status: "success".to_owned(),
+            checks: vec![check("test", Conclusion::Success)],
+            ..DefaultCi::default()
+        };
+        let commit = format!("{}@{landed}", names(self.kind).app);
+        let mut state = self.whole.host.looped.world.forge.state();
+        state.default_ci.insert(commit, [Some(green)].into());
+        drop(state);
+        assert_eq!(self.whole.host.next(), "wait -");
+        self.whole.jobs();
+        let lines = self.whole.host.call(&[]);
         assert_eq!(self.whole.turns(), turns);
+        let begun = |line: &String| line.starts_with("outstanding @cycle-1:");
+        assert!(lines.iter().any(begun), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("s1")), "{lines:?}");
+        let next = self.verb("next", &[]);
+        assert!(!next.iter().any(|line| line.contains(" s1 ")), "{next:?}");
     }
 
     fn verb(&self, verb_name: &str, rest: &[&str]) -> Vec<String> {
@@ -214,7 +236,11 @@ impl Command {
         } else if let Some(name) = lines[0].strip_prefix("action judge ") {
             assert!(lines.contains(&format!("line approval {}", self.pr)));
             self.ask();
-            self.whole.host.after(&["--done", name]);
+            let next = self.whole.host.after(&["--done", name]);
+            assert_eq!(next, "end operator");
+            let left = self.whole.host.run.read("continue.md");
+            let dir = self.whole.host.step_dir(STEP).display().to_string();
+            assert!(left.contains(&dir), "{left}");
         } else {
             let name = lines[0].strip_prefix("action wake ").expect("a wake");
             self.whole.host.woken(name, OWNER.0, OWNER.1);
@@ -333,6 +359,11 @@ impl Command {
     /// The session breaks off without a word, and the next one reads what it left.
     fn restart(&mut self) {
         self.session += 1;
-        self.whole.breaks(self.session);
+        // With a question open, the session has ended in order, and the loop asks it.
+        let how = match self.question {
+            Some(_) => "ask\tblocked\t",
+            None => "\tbroken\t",
+        };
+        self.whole.followed(self.session, how);
     }
 }

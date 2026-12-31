@@ -191,7 +191,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 scratch: looped.scratch(),
                 epic: looped.epic.to_owned(),
                 session: n,
-                protocol: 3,
+                protocol: value(&printed, "protocol").parse().expect("a protocol"),
                 transcript: Some(looped.transcript.clone()),
                 session_id: Some(id),
                 loop_dir: Some(looped.dir()),
@@ -526,12 +526,16 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// Break this session off and start the next one, its steps as they are.
         pub fn broken_off(&mut self, n: u32) {
             let table = self.run.table().expect("table");
-            let ended = self.looped.end();
-            // With a question open, the loop stops to ask it before the next session.
-            let asks = ended[0].starts_with("ask\tblocked\t") && ended[1].starts_with("question\t");
-            assert!(asks || ended[0].contains("\tbroken\t"), "{ended:?}");
-            self.run = Self::session(&self.looped, n, None);
+            self.followed(n, "\tbroken\t");
             self.run.save_table(&table).expect("table");
+        }
+
+        /// The loop ends this session with a line that has `how`, and session `n` has
+        /// what the epic holds.
+        pub fn followed(&mut self, n: u32, how: &str) {
+            let ended = self.looped.end();
+            assert!(ended[0].contains(how), "{ended:?}");
+            self.run = Self::session(&self.looped, n, None);
         }
     }
 

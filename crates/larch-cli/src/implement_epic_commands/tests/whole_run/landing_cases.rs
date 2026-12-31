@@ -62,15 +62,15 @@ impl Played for Play<'_> {
 
 impl Played for Command {
     fn play(&mut self, event: Event) {
-        Command::play(self, event);
+        Self::play(self, event);
     }
 
     fn seen(&self) -> Seen {
-        Command::seen(self)
+        Self::seen(self)
     }
 
     fn end(self) {
-        Command::end(self);
+        Self::end(self);
     }
 }
 

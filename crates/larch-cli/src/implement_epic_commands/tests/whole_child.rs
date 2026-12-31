@@ -383,6 +383,19 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         /// The epic's session breaks off, and the next one goes on.
         pub fn breaks(&mut self, n: u32) {
             self.host.broken_off_quietly(n);
+            self.read_on();
+        }
+
+        /// Session `n` goes on with what the epic and the files of the last one hold,
+        /// which the loop ended as `how` says.
+        pub fn followed(&mut self, n: u32, how: &str) {
+            let last = n - 1;
+            self.host.agent_of(last, &format!("s{last}"), Says::Ended);
+            self.host.followed(n, how);
+            self.read_on();
+        }
+
+        fn read_on(&mut self) {
             self.child.run = self.host.run.clone();
             self.host.read_on();
         }

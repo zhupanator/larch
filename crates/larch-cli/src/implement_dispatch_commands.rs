@@ -441,14 +441,23 @@ pub fn run_bgjob_adapt(
 /// What tells one launch with answers from another: its arguments and what the
 /// file `answers` says. The adapter returns the finished work of a dead daemon
 /// only to a launch of the same inputs, so new answers are never lost to it.
-fn answered_fingerprint(public_args: &[OsString], answers: &str) -> String {
+/// A relative path is the implementer's, who reads it in `repo_root`.
+fn answered_fingerprint(
+    public_args: &[OsString],
+    repo_root: &Path,
+    answers: &str,
+) -> Result<String, String> {
     let mut digest = Sha256::new();
     for argument in public_args {
         digest.update(argument.as_encoded_bytes());
         digest.update([0]);
     }
-    digest.update(fs::read(answers).unwrap_or_default());
-    larch_core::hex_lower(&digest.finalize())
+    if !answers.is_empty() {
+        let text = fs::read(repo_root.join(answers))
+            .map_err(|error| format!("--answers can't be read: {error}"))?;
+        digest.update(text);
+    }
+    Ok(larch_core::hex_lower(&digest.finalize()))
 }
 
 /// Launch or reattach the Rust-owned Step 2 dispatcher adapter.
@@ -479,7 +488,7 @@ pub fn run_step2_dispatch_adapter(
         public_args.extend([OsString::from("--answers"), OsString::from(answers)]);
     }
     let fingerprint = if answers_present {
-        answered_fingerprint(&public_args, answers)
+        answered_fingerprint(&public_args, repo_root, answers)?
     } else {
         String::new()
     };

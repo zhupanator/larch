@@ -59,7 +59,7 @@ pub mod review_engine_grand_tests {
         Assignment::new(name).expect("assignment")
     }
 
-    pub(in super::super) fn brought(ran: Ran, answer: String) -> Brought {
+    pub fn brought(ran: Ran, answer: String) -> Brought {
         Brought {
             ran,
             answer,

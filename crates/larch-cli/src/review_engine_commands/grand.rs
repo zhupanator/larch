@@ -65,9 +65,9 @@ const READ_MAP: &str = "map-read.json";
 pub(super) const RESULT: &str = "result.json";
 /// The driver's part in the round.
 const DRIVER: &str = "driver";
-pub(super) const GENERIC: &str = "epic-generic";
+pub const GENERIC: &str = "epic-generic";
 const JUDGE: &str = "epic-judge";
-pub(super) const PEER: &str = "epic-peer";
+pub const PEER: &str = "epic-peer";
 pub(super) const WHOLE: &str = "whole";
 /// The questions to the driver, besides those of the panel and the positions.
 const ASKED_MAP: &str = "map";

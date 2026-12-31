@@ -381,7 +381,7 @@ async fn file(
 }
 
 /// The issue among `open` that the run's account filed with the line `marker`.
-async fn marked_issue(
+pub(super) async fn marked_issue(
     forge: &dyn RunForge,
     open: &[Issue],
     marker: &str,

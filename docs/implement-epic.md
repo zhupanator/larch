@@ -2723,9 +2723,9 @@ In the foreground the briefs give `--timeout-s 160`, below the Bash call's 170 s
 
 ##### What a check counts for
 
-The commands are there (#10467). The way of working below is protocol 3's and stays inactive until #9577: no brief uses it before, and an owner of protocol 2 runs its checks as before.
+The commands are there (#10467). The way of working below is protocol 3's and stays inactive until #9577: no run fills a brief with it before, and an owner of protocol 2 runs its checks as before.
 
-There are two levels. While working, the owner runs the few tests that the change affects, and shows a repair by a test that fails without it. What else has to run, the repository's own instructions decide, and larch adds nothing to them. A full validation that they demand runs once for the push. Where CI runs the suite, CI is the full check.
+There are two levels. While working, the owner runs the few tests that the change affects, and shows a repair by a test that fails without it. What else has to run, the repository's own instructions decide, and larch adds nothing to them. A full validation that they demand runs once for the push. Where CI runs the suite, CI is the full check. The owner's brief of protocol 3, `skills/implement-epic/references/v3/owner.md`, says how it goes about both, and a scripted owner in `crates/larch-cli/tests/checks_run.rs` follows it.
 
 ```text
 larch.sh checks run --once <the other arguments of checks run>

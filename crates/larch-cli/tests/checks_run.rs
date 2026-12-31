@@ -1272,3 +1272,180 @@ fn no_secret_of_the_owner_is_kept_or_shown() {
     assert_eq!(code, Some(8), "{answer}");
     assert!(!answer.contains(&secret), "{answer}");
 }
+
+/// The calls of `## Checks` in the brief of protocol 3's owner, filled in.
+struct Brief(Vec<Vec<String>>);
+
+impl Brief {
+    fn read() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/implement-epic/references/v3/owner.md");
+        let text = fs::read_to_string(path).expect("owner.md");
+        let (_, checks) = text.split_once("\n## Checks\n").expect("its part on checks");
+        let (_, fence) = checks.split_once("```text\n").expect("its calls");
+        let (fence, _) = fence.split_once("```").expect("their end");
+        let calls = fence.lines().map(|line| {
+            let words = line.strip_prefix("\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ").expect("larch.sh");
+            words.split(' ').map(str::to_owned).collect()
+        });
+        Self(calls.collect())
+    }
+
+    /// The call that starts as `start`, over the sandbox's clone and step.
+    fn call(&self, sandbox: &Sandbox, start: &str, given: &[(&str, &str)], check: &[&str]) -> (Option<i32>, String) {
+        let call = self.0.iter().find(|call| call.join(" ").starts_with(start)).expect(start);
+        let mut words = vec![sandbox.command(&[])[0].clone()];
+        for word in call {
+            if word == "<words>" {
+                words.extend(check.iter().map(|word| (*word).to_owned()));
+                continue;
+            }
+            let mut word = word
+                .replace("<clone>", &sandbox.path("repo").display().to_string())
+                .replace("{{step_dir}}", &sandbox.path("step").display().to_string());
+            for (name, value) in given {
+                word = word.replace(name, value);
+            }
+            assert!(!word.contains(['<', '{']), "{word}: nothing fills it");
+            words.push(word);
+        }
+        told(&sandbox.spawnable(&words).output().expect("larch"))
+    }
+}
+
+/// The owner of protocol 3 as its brief has it check a step. The test plays its
+/// judgment: which package a change affects, and what the instructions demand.
+struct ScriptedOwner {
+    sandbox: Sandbox,
+    brief: Brief,
+    launches: u32,
+}
+
+impl ScriptedOwner {
+    const WHOLE: [&'static str; 3] = ["cargo", "test", "--workspace"];
+
+    /// Two packages, whose test `one` or `two` fails until it is repaired.
+    fn new(instructions: &str) -> Self {
+        let sandbox = Sandbox::committed(&format!(
+            "case \"$*\" in *' one') grep -q repaired a/lib.rs;; *' two') grep -q repaired b/lib.rs;; esac || exit 101\n{PASS}"
+        ));
+        for package in ["a", "b"] {
+            fs::create_dir(sandbox.path("repo").join(package)).expect(package);
+            sandbox.commit(&format!("{package}/lib.rs"), "broken");
+        }
+        sandbox.commit("AGENTS.md", instructions);
+        let origin = sandbox.path("origin.git");
+        git(&sandbox.path("repo"), &["init", "-q", "--bare", &origin.display().to_string()]);
+        git(&sandbox.path("repo"), &["remote", "add", "origin", &origin.display().to_string()]);
+        let demanded: Vec<_> = instructions
+            .contains("cargo test --workspace")
+            .then(|| serde_json::json!({"rule": "AGENTS.md:1", "words": Self::WHOLE}))
+            .into_iter()
+            .collect();
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": demanded});
+        fs::write(sandbox.path("step/demanded.json"), list.to_string()).expect("demanded.json");
+        Self { sandbox, brief: Brief::read(), launches: 0 }
+    }
+
+    fn check(&mut self, words: &[&str]) -> Option<i32> {
+        self.launches += 1;
+        let name = format!("check-{}", self.launches);
+        self.brief.call(&self.sandbox, "checks run", &[("<name>", &name)], words).0
+    }
+
+    fn write(&self, package: &str, text: &str) {
+        fs::write(self.sandbox.path("repo").join(package).join("lib.rs"), text).expect(package);
+    }
+
+    fn git(&self, words: &[&str]) -> String {
+        git(&self.sandbox.path("repo"), words)
+    }
+
+    fn owed(&self) -> (Option<i32>, String) {
+        self.brief.call(&self.sandbox, "checks owed", &[], &[])
+    }
+
+    /// Commits, runs what is missing at that commit, and pushes it.
+    fn push(&mut self, message: &str) {
+        self.git(&["commit", "-qam", message]);
+        let reviewed = self.git(&["rev-parse", "HEAD"]);
+        let (code, answer) = self.owed();
+        if code == Some(8) {
+            assert!(answer.contains("missing cargo test --workspace"), "{answer}");
+            assert_eq!(self.check(&Self::WHOLE), Some(0));
+        }
+        let (code, answer) = self.owed();
+        assert_eq!(code, Some(0), "{answer}");
+        self.git(&["push", "-q", "origin", "HEAD:step"]);
+        assert_eq!(git(&self.sandbox.path("origin.git"), &["rev-parse", "step"]), reviewed);
+    }
+
+    /// The checks that really ran since the last call.
+    fn ran(&self) -> Vec<String> {
+        let ran = fs::read_to_string(self.sandbox.path("ran")).unwrap_or_default();
+        fs::write(self.sandbox.path("ran"), "").expect("ran");
+        ran.lines().map(str::to_owned).collect()
+    }
+}
+
+/// #10467: a round with two repairs, then a change of one file, in a repository
+/// that demands a full run before a push and in one that demands nothing.
+#[test]
+fn an_owner_checks_what_it_changes_and_once_what_the_push_demands() {
+    for (instructions, whole) in [
+        ("Before each push run `cargo test --workspace`.\n", &["test --workspace"][..]),
+        ("Write short commit messages.\n", &[]),
+    ] {
+        let mut owner = ScriptedOwner::new(instructions);
+        let then_whole = |affected: &[&'static str]| [affected, whole].concat();
+        for (package, test) in [("a", "one"), ("b", "two")] {
+            let test = ["cargo", "test", "-p", package, test];
+            assert_eq!(owner.check(&test), Some(101), "it fails without the repair");
+            owner.write(package, "repaired");
+            assert_eq!(owner.check(&test), Some(0));
+        }
+        owner.push("Repair both");
+        let affected = ["test -p a one", "test -p a one", "test -p b two", "test -p b two"];
+        assert_eq!(owner.ran(), then_whole(&affected), "{instructions}");
+
+        // A successor on the same tree, and the same content in a new commit.
+        owner.git(&["commit", "-q", "--allow-empty", "-m", "No change"]);
+        assert_eq!(owner.owed().0, Some(0));
+        if !whole.is_empty() {
+            assert_eq!(owner.check(&ScriptedOwner::WHOLE), Some(0));
+        }
+        assert_eq!(owner.ran(), Vec::<String>::new(), "{instructions}");
+
+        // One file more: its own tests, and what the next push demands.
+        owner.write("b", "repaired well");
+        assert_eq!(owner.check(&["cargo", "test", "-p", "b"]), Some(0));
+        owner.git(&["commit", "-qam", "One file"]);
+        assert_eq!(owner.owed().0, Some(if whole.is_empty() { 0 } else { 8 }));
+        owner.git(&["reset", "-q", "--soft", "HEAD~1"]);
+        owner.push("One file");
+        assert_eq!(owner.ran(), then_whole(&["test -p b"]), "{instructions}");
+    }
+}
+
+/// A demanded check that can't show a pass keeps the owner from its push, and
+/// the brief's two calls for the owner's word do what it says of them.
+#[test]
+fn the_owners_brief_leaves_no_way_round_a_missing_check() {
+    let mut owner = ScriptedOwner::new("Before each push run `cargo test --workspace`.\n");
+    let whole = ScriptedOwner::WHOLE;
+    owner.sandbox.program("cargo", &no_test());
+    owner.check(&whole);
+    let (code, answer) = owner.owed();
+    assert_eq!(code, Some(8), "{answer}");
+    assert!(answer.contains("ran no test"), "{answer}");
+    let word = |start: &str, check: &str, words: &[&str]| {
+        let log = owner.sandbox.path("step/checks").join(check).display().to_string();
+        owner.brief.call(&owner.sandbox, start, &[("<log>", &log), ("<seen>", "fine")], words)
+    };
+    let (code, answer) = word("checks vouch --check", "1", &[]);
+    assert_eq!(code, Some(1), "{answer}");
+    let (code, answer) = word("checks vouch --repo-root", "1", &whole);
+    assert_eq!(code, Some(1), "{answer}");
+    let (code, answer) = word("checks vouch --repo-root", "1", &["npm", "test"]);
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(owner.owed().0, Some(8));
+}

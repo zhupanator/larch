@@ -2374,11 +2374,10 @@ mod tests {
         found.sort();
         let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
         filled.extend(PARTS.iter().map(|(part, _)| format!("v2/{part}.md")));
+        // Protocol 3's, which no run fills before #9577.
+        filled.push("v3/owner.md".to_owned());
         filled.sort();
-        assert_eq!(
-            found, filled,
-            "a file under references/ no protocol-2 role fills"
-        );
+        assert_eq!(found, filled, "a file under references/ that no role fills");
         for (role, file) in FILLS {
             assert!(!REMOVED.contains(&file), "{role} fills removed {file}");
         }

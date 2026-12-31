@@ -96,11 +96,9 @@ pub fn check(table: &StateTable, rows: &str, links: &[Link]) -> Checked {
                 let loosened = said(&step.name, &agreed)
                     .is_some_and(|row| matches!(row.word, Word::Stated | Word::Ordered));
                 linked.insert((step.name.as_str(), blocker.name.as_str()));
-                // Where the blocker waits for the step, an issue of several
-                // steps is split across the link.
                 if step.blocked_by.contains(&blocker.name)
                     || (loosened && step.blocked_by.contains(&agreed))
-                    || waits(table, blocker, &step.name)
+                    || split_across(table, step, blocker)
                 {
                     continue;
                 }
@@ -161,7 +159,7 @@ pub fn unread(table: &StateTable, rows: &str, issues: &[Issue]) -> Vec<String> {
                 || rows
                     .iter()
                     .any(|row| row.step == step.name && reference_step(row.item).0 == other.name)
-                || waits(table, other, &step.name);
+                || split_across(table, step, other);
             if !known && names(&section, &inline, own, issue) {
                 warnings.push(format!(
                     "step `{}`: its issue may state that it waits for `{}`: read it, then keep that blocker or give a row that says why it is none",
@@ -301,6 +299,20 @@ fn row_fits(table: &StateTable, row: &Row<'_>, checked: &mut Checked) {
     checked
         .faults
         .push(format!("blockers: step `{}`: {fault}", step.name));
+}
+
+/// Whether the wait of `step` for `blocker` can't be, since an issue of several
+/// steps is split across it: `blocker` waits for `step`, and other steps of
+/// their two issues have the wait.
+fn split_across(table: &StateTable, step: &Step, blocker: &Step) -> bool {
+    waits(table, blocker, &step.name)
+        && table
+            .steps
+            .iter()
+            .filter(|other| other.issue == step.issue)
+            .flat_map(|other| &other.blocked_by)
+            .filter_map(|item| table.get(item))
+            .any(|other| other.issue == blocker.issue)
 }
 
 /// Whether `step` waits for `other`, over any number of steps.
@@ -449,6 +461,10 @@ mod tests {
         // A link between two issues, one of them split around the other.
         let split = table(&[("2a", "-", "-"), ("1", "2a", "-"), ("2b", "1", "-")]);
         assert_eq!(check(&split, "", &[link(2, 1)]).faults.len(), 0);
+
+        // The same without a split only turns the link round.
+        let turned = table(&[("1", "2", "-"), ("2", "-", "-")]);
+        assert_eq!(check(&turned, "", &[link(2, 1)]).faults.len(), 1);
 
         let mut done = table(&[("1", "-", "-"), ("2", "-", "-")]);
         done.steps[0].state = StepState::Done;

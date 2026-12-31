@@ -743,6 +743,19 @@ mod scheduler_v2_tests {
                     ),
                 ]
             );
+
+            // A draft that turns a link round: s2 waits for s1, not s1 for s2.
+            let next = issue(kind, "app", 3);
+            let mut state = world.forge.state();
+            state.issues.get_mut(&on).expect("s15").blocked_by.clear();
+            state.issues.get_mut(&from).expect("s1").blocked_by = vec![next.clone()];
+            drop(state);
+            assert_eq!(
+                draft_again(&world, "").1,
+                [format!(
+                    "fault step `s1`: {from} is blocked by {next} on the forge, so its blocked_by names `s2`"
+                )]
+            );
         }
     }
 

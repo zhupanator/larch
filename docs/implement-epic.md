@@ -1025,7 +1025,7 @@ The session agent looks once at each inferred blocker of the longest chain. It c
 
 `draft` also reads the forge's own blocking links between the epic's open children, whatever the file says:
 
-- **Fault**: the step of a linked issue doesn't name the step of its open blocker in `blocked_by`. A row `stated` or `ordered` with `<step>:agreed` lets it wait for the agreement only. Where an issue has several steps and the blocker waits for one of them, that one is left out.
+- **Fault**: the step of a linked issue doesn't name the step of its open blocker in `blocked_by`. A row `stated` or `ordered` with `<step>:agreed` lets it wait for the agreement only. Where an issue has several steps, the blocker waits for one of them and another one waits for the blocker, the first is left out.
 - **Warning**: a linked blocker is open and no unfinished step works on it.
 - **Warning**: an issue's text seems to state a blocker (`Blocked by #N`, or a `Depends on` or `Blocked by` section that names another step's issue) that neither `blocked_by` nor a row has.
 

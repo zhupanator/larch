@@ -1,0 +1,108 @@
+#[cfg(test)]
+mod short_tests {
+    use super::super::{END, is_short};
+    use crate::implement_epic::{
+        handback::{
+            Verdict,
+            recording::{Move, make},
+            v2::{OwnerHandbackV2, parse_owner_v2},
+        },
+        ops::RunLists,
+        table::{StateTable, Step, StepKind, StepState},
+    };
+
+    const HEAD: &str = "3333333333333333333333333333333333333333";
+
+    fn read(lines: &str) -> Result<OwnerHandbackV2, String> {
+        parse_owner_v2(&format!("handback: 3\n{lines}{END}\n"), "a")
+    }
+
+    fn agreed() -> String {
+        format!("request: a.2\nstep: a\nverdict: agreed\nmr: a/app#7\nhead: {HEAD}\nblocking: 1\n")
+    }
+
+    #[test]
+    fn what_is_left_out_has_its_default() {
+        let short = read(&agreed()).expect("short");
+        let long = format!(
+            "step: a\nverdict: agreed\nmr: a/app#7\nhead: {HEAD}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: 1\nother: -\ncapped: 0\ndecided_alone: 0\nnext: -\nleft: none\n"
+        );
+        assert!(!is_short(&long));
+        let mut want = parse_owner_v2(&long, "a").expect("long");
+        assert_eq!(want.request, None);
+        want.request = Some("a.2".to_owned());
+        assert_eq!(short, want);
+    }
+
+    #[test]
+    fn a_cut_at_any_place_is_refused() {
+        let whole = format!("handback: 3\n{}found: a bug\n{END}\n", agreed());
+        parse_owner_v2(&whole, "a").expect("whole");
+        for cut in 1..whole.len() {
+            assert!(parse_owner_v2(&whole[..cut], "a").is_err(), "{cut}");
+        }
+        assert!(parse_owner_v2(&(whole + "left: more\n"), "a").is_err());
+    }
+
+    #[test]
+    fn an_unknown_count_is_no_zero() {
+        let short = read(&(agreed() + "rounds: unknown\ndecided_alone: unknown\n")).expect("read");
+        assert!(short.is_unknown("rounds") && !short.is_unknown("capped"));
+        let mut step = Step::new("a", StepKind::Issue, Some("a/app#2"));
+        step.state = StepState::Doing;
+        step.rounds = 2;
+        let mut table = StateTable::new(vec![step]);
+        make(&mut table, &mut RunLists::default(), &short, &Move::Fields).expect("made");
+        let row = table.get("a").expect("a");
+        assert_eq!((row.rounds, row.decided_alone), (2, None));
+        assert!(row.note.contains("counts unknown: decided_alone rounds"));
+        let why = read(&(agreed() + "risk: unknown\n")).expect_err("no count");
+        assert!(why.contains("only a count"), "{why}");
+        assert!(read(&(agreed() + "rounds:\n")).is_err());
+    }
+
+    #[test]
+    fn more_names_what_is_next_and_no_other_verdict_does() {
+        let more = "request: a.2\nstep: a\nverdict: more\n";
+        let why = read(more).expect_err("no phase");
+        assert!(why.contains("successor's phase"), "{why}");
+        let next = read(&format!("{more}next: round 2 check\n")).expect("more");
+        assert_eq!(next.owner.verdict, Verdict::More);
+        assert!(next.next.is_some());
+        assert!(read(&(agreed() + "next: first review\n")).is_err());
+    }
+
+    #[test]
+    fn a_hand_back_names_its_form_and_its_request() {
+        for (lines, want) in [
+            ("handback: 4\n".to_owned() + &agreed(), "has the form `4`"),
+            (agreed(), "doesn't begin with"),
+            (
+                "handback: 3\nstep: a\nverdict: more\n".to_owned(),
+                "names no `request`",
+            ),
+            (
+                "handback: 3\nhandback: 3\n".to_owned() + &agreed(),
+                "stands twice",
+            ),
+            (
+                "handback: 3\n".to_owned() + &agreed() + "request: a.3\n",
+                "duplicate",
+            ),
+            (
+                "handback: 3\n".to_owned() + &agreed() + "extra: 1\n",
+                "unknown key",
+            ),
+            (
+                "handback: 3\nrequest: a.1\nstep: a\n".to_owned(),
+                "missing key `verdict`",
+            ),
+        ] {
+            let text = format!("{lines}{END}\n");
+            let why = super::super::long(&text, &["step", "verdict"])
+                .and_then(|_| parse_owner_v2(&text, "a").map(drop))
+                .expect_err(want);
+            assert!(why.contains(want), "{why}");
+        }
+    }
+}

@@ -195,6 +195,15 @@ pub fn make(
             if handback.decided_alone > row.decided_alone.unwrap_or(0) {
                 row.decided_alone = Some(handback.decided_alone);
             }
+            if handback.is_unknown("decided_alone") {
+                row.decided_alone = None;
+            }
+            // The row has no other cell for a count that nobody knows.
+            if !handback.unknown.is_empty() {
+                let counts: Vec<&str> = handback.unknown.iter().map(String::as_str).collect();
+                let told = format!("counts unknown: {}", counts.join(" "));
+                row.note = super::super::lift::with_note(&row.note, &told);
+            }
             // A lift that bypassed the review rules says so in the note
             // (#9199), and one that was restored too (#9200).
             for added in handback.approvals.iter().filter_map(|line| {

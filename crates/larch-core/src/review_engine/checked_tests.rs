@@ -13,6 +13,7 @@ mod review_engine_checked_tests {
         subject::{Assignment, ClaimId, Commit, ItemId, Party, Place, Revision, Severity, Unit},
     };
     use crate::{VendorProgram, implement_epic::sorting::Decision};
+    use std::slice::from_ref;
 
     fn commit(digit: char) -> Commit {
         Commit::new(&digit.to_string().repeat(40)).expect("commit")
@@ -353,7 +354,7 @@ new: 1";
         };
         write(&judged).expect("an inventory its reader takes");
         let role = Party::new("child-generic").expect("party");
-        let figures = figures(&[repairs.clone()], &[checked.clone()], &[judged]);
+        let figures = figures(from_ref(&repairs), from_ref(&checked), &[judged]);
         assert_eq!(figures.roles[&role].regressions, 1);
         assert_eq!(checked.still_due(&repairs), repairs.due[..1]);
     }

@@ -444,24 +444,64 @@ mod review_engine_child_rounds_tests {
             });
         }
         keep_claims(&review.dir(), &found).expect("kept");
+        let evidence = || {
+            vec![Evidence {
+                kind: EvidenceKind::Test,
+                reference: "cut_file".to_owned(),
+                shows: "the tail is gone".to_owned(),
+            }]
+        };
         let stand = |by: &str, view: View| Stand {
             by: Party::new(by).expect("party"),
             view,
-            evidence: Vec::new(),
+            evidence: evidence(),
             refutations: Vec::new(),
             against: Vec::new(),
             changed: None,
             same: Vec::new(),
         };
-        let items = found.claims.iter().zip(1..).map(|(claim, number)| Item {
-            id: ItemId::new(&format!("7b-{number}")).expect("item id"),
-            claims: vec![ClaimRef {
-                place: place(1),
-                claim: claim.id.clone(),
-            }],
+        let numbered = || {
+            found.claims.iter().zip(1..).map(|(claim, number)| {
+                let of = ClaimRef {
+                    place: place(1),
+                    claim: claim.id.clone(),
+                };
+                let id = ItemId::new(&format!("7b-{number}")).expect("item id");
+                (id, vec![of], claim)
+            })
+        };
+        let round = folder(&review.dir(), 1);
+        let positions = Positions {
+            place: place(1),
+            exchange: 1,
+            by: Party::new("child-generic").expect("party"),
+            calls: Vec::new(),
+            stands_for: None,
+            claims: named(&found),
+            shown: Vec::new(),
+            items: numbered()
+                .map(|(item, claims, _)| Position {
+                    item,
+                    claims,
+                    regrouped: None,
+                    view: View::Older { severity: None },
+                    repairs: Vec::new(),
+                    evidence: evidence(),
+                    refutations: Vec::new(),
+                    against: Vec::new(),
+                    changed: None,
+                    same: Vec::new(),
+                    known: None,
+                })
+                .collect(),
+        };
+        save(&round, "positions-1-child-generic.json", &positions).expect("positions");
+        let items = numbered().map(|(id, claims, claim)| Item {
+            id,
+            claims,
             finders: claim.from.clone(),
             outcome: Settled::Refuted,
-            evidence: Vec::new(),
+            evidence: evidence(),
             unfiltered: false,
             beside: Vec::new(),
             disagreement: Some(Disagreement {
@@ -477,11 +517,10 @@ mod review_engine_child_rounds_tests {
         let settlement = Settlement {
             place: place(1),
             claims: named(&found),
-            positions: Vec::new(),
+            positions: vec![named(&positions)],
             choices: None,
             items: items.collect(),
         };
-        let round = folder(&review.dir(), 1);
         save(&round, "settlement.json", &settlement).expect("settlement");
     }
 

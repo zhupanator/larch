@@ -8178,7 +8178,12 @@ rust = ["implement-epic reports"]
 [[callers]]
 path = "skills/implement-epic/references/v3/owner.md"
 kind = "skill"
-rust = ["checks owed", "checks run", "checks vouch", "implement-epic checks", "implement-epic ci-wait", "implement-epic owner-turn"]
+rust = ["checks owed", "checks run", "checks vouch", "implement-epic checks", "implement-epic owner-turn"]
+
+[[callers]]
+path = "skills/implement-epic/references/v3/session.md"
+kind = "skill"
+rust = ["implement-epic session", "implement-epic start-run"]
 
 [[callers]]
 path = "skills/implement-epic/references/v3/skill-step.md"

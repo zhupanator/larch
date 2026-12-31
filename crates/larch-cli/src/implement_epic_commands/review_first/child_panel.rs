@@ -45,7 +45,7 @@ use larch_core::{
         cost::prices::Billing,
         forge::RunForge,
         settings::{cli_limits, probe_limits},
-        table::{one_line, project_of},
+        table::one_line,
     },
     review_engine::{
         call::{CallId, Duty},
@@ -440,21 +440,13 @@ impl<'a> Round<'a> {
         else {
             return Ok(());
         };
-        let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
         let root = self.root();
         let keeper = self.keeper(&root);
         with_forge(&self.run.epic(), async |forge, pace| {
             let mut left = POSTS;
             loop {
-                let post = async || {
-                    let settings = forge.settings(project).await;
-                    let settings = settings
-                        .map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-                    let with = (self.dir.as_path(), settings.public_files);
-                    keeper.post_all(forge, pr, with).await
-                };
                 left -= 1;
-                match post().await {
+                match keeper.post_all(forge, pr, &self.dir).await {
                     Err(_) if left > 0 => pace.sleep(POST_SECONDS).await,
                     ended => {
                         return ended.map_err(|why| {

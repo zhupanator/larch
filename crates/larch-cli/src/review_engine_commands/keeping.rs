@@ -24,6 +24,7 @@ use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
         rounds::IdComment,
+        table::project_of,
     },
     review_engine::{
         call::{CallId, Duty},
@@ -538,7 +539,7 @@ impl Keeper<'_> {
 
     /// Have on `target`, the review's pull request, everything of the review that is
     /// here, with the records of its rounds in `step_dir`: what isn't there goes there
-    /// in one piece, and is read back. Where anyone `may_read` it, a file that tells of
+    /// in one piece, and is read back. Where anyone may read it, a file that tells of
     /// a claim about security goes there by name alone.
     ///
     /// # Errors
@@ -548,23 +549,9 @@ impl Keeper<'_> {
         &self,
         forge: &dyn RunForge,
         target: &str,
-        (step_dir, may_read): (&Path, bool),
+        step_dir: &Path,
     ) -> Result<(), String> {
         let mut files = self.files(step_dir)?;
-        if may_read {
-            files = (files.into_iter())
-                .map(|file| {
-                    // Neither says anything of a claim.
-                    let silent =
-                        file.name.ends_with(INPUTS) || file.name.starts_with("conversation-");
-                    if silent {
-                        Ok(file)
-                    } else {
-                        file.for_everyone()
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-        }
         let known = self.answers().join(POSTED);
         let before: BTreeMap<String, String> = (text(&known)?)
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -579,6 +566,24 @@ impl Keeper<'_> {
             .all(|(name, digest)| before.get(name) == Some(digest))
         {
             return Ok(());
+        }
+        let project = project_of(target).ok_or_else(|| format!("`{target}` is no PR reference"))?;
+        let settings = forge.settings(project).await;
+        let settings =
+            settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
+        if settings.public_files {
+            files = (files.into_iter())
+                .map(|file| {
+                    // Neither says anything of a claim.
+                    let silent =
+                        file.name.ends_with(INPUTS) || file.name.starts_with("conversation-");
+                    if silent {
+                        Ok(file)
+                    } else {
+                        file.for_everyone()
+                    }
+                })
+                .collect::<Result<_, _>>()?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
             let mut left = Vec::new();

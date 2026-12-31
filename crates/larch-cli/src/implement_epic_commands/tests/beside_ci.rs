@@ -207,6 +207,48 @@ mod beside_ci_tests {
         assert_eq!(child.machine.panel.reads().len(), 5);
     }
 
+    /// Acceptance 1: an owner that is lost after its push, and one after its repair,
+    /// leave their successor the very request, and no call is made again.
+    #[test]
+    fn a_successor_goes_on_with_the_same_request() {
+        let (child, pr) = Child::begun();
+        let head = child.head();
+        child.found();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        child.says("codex", &item);
+        ci(&child, &head, vec![vec![running("test")]]);
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let succeeds = |n: u32| {
+            let brief = child.step_dir().join(format!("brief-own-{n}.md"));
+            fs::write(brief, "the brief").expect("brief");
+            let asks = request(&child.first());
+            let looks = beside::asks(&child.run, "s1", &[(pr.clone(), child.head())], &NO_JOB);
+            let own = format!("review request {}", asks.id);
+            assert!(looks.expect("asks").contains(&own));
+            asks
+        };
+        let first = succeeds(2);
+        assert_eq!(first.id, id);
+        child.answers(id, &ours(&first, &item)).expect("taken");
+        let repair = request(&child.first());
+
+        // It has pushed, and said nothing yet.
+        let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+        ci(&child, &now, vec![vec![check("test", Conclusion::Success)]]);
+        assert_eq!(succeeds(3).id, repair.id);
+        let answer = repaired(ITEM, &now);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {now}\n## {ITEM}. done: it is\nnew: 0"),
+        );
+        handed(&child, &pr, "round 1 check");
+        agrees(&child);
+        assert_eq!(child.machine.panel.reads().len(), 5);
+    }
+
     /// A conflict with the target is asked for as any repair, though the review found
     /// nothing.
     #[test]
@@ -271,11 +313,11 @@ mod beside_ci_tests {
         let head = child.head();
         finds_nothing(&child);
         // A GitHub status has its context in its id.
-        let test = Check {
+        let failing = Check {
             job: "status-integration tests".to_owned(),
             ..check("test", Conclusion::Failure)
         };
-        ci(&child, &head, vec![vec![test]]);
+        ci(&child, &head, vec![vec![failing]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
         let id = next.strip_prefix("round 1 fix: ").expect("a repair");

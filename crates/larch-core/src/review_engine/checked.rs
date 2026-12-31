@@ -65,10 +65,10 @@ impl Record for Checked {
     }
 
     fn check(&self) -> Result<(), String> {
-        self.call.check()?;
         if self.call.duty != Duty::Check {
             return Err(format!("{} checks no repairs", self.call));
         }
+        self.call.check()?;
         if !self.repairs.names::<Repairs>()
             || review_of(&self.repairs.place) != review_of(&self.call.place)
         {

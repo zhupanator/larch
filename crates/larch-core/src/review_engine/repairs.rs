@@ -284,6 +284,7 @@ impl Record for Repairs {
     }
 
     fn check(&self) -> Result<(), String> {
+        self.due.iter().try_for_each(Due::check)?;
         if self.revisions.is_empty() {
             return Err("the repairs are bound to no revision".to_owned());
         }
@@ -292,7 +293,6 @@ impl Record for Repairs {
             "a thing to repair",
             self.due.iter().map(|due| due.cause.to_string()),
         )?;
-        self.due.iter().try_for_each(Due::check)?;
         if self.answers.len() != self.due.len() {
             return Err("the answers aren't one for each thing to repair".to_owned());
         }

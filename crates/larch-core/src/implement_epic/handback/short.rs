@@ -4,7 +4,11 @@
 //!
 //! It is read into the long form's fields, whose checks hold for it too.
 
-use super::{key_value_lines, v2::OwnerHandbackV2};
+use super::{
+    key_value_lines,
+    remainder::{LEFT, NOTHING},
+    v2::OwnerHandbackV2,
+};
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The version of the form.
@@ -37,7 +41,7 @@ pub(super) const COUNTS: [&str; 7] = [
 fn default(key: &str) -> &'static str {
     match key {
         "red_after" | "contested" | "rounds" | "capped" | "decided_alone" => "0",
-        "left" => "none",
+        LEFT => NOTHING,
         _ => "-",
     }
 }
@@ -165,7 +169,7 @@ pub(super) fn long(text: &str, single: &[&str]) -> Result<Long, String> {
         request,
         text: long,
         unknown,
-        gives_left: given.contains("left"),
+        gives_left: given.contains(LEFT),
     })
 }
 

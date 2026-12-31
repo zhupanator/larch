@@ -14,7 +14,7 @@ use super::{
     named_step, one_owner,
     operator_answers::{settle_question, withdrawn},
     read_optional_file,
-    recording::StateLock,
+    recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
@@ -316,8 +316,9 @@ fn answered(
                 return Err(changed());
             }
             // Work that its owner left keeps the issue open, as after an agreement.
-            if let Some(rest) = one_owner::rest(&run.step_dir(name)?)? {
-                let path = run.step_dir(name)?.join(LEFT_TSV);
+            let dir = run.step_dir(name)?;
+            if let Some(rest) = one_owner::standing(run, &dir)? {
+                let path = dir.join(LEFT_TSV);
                 let tsv = read_optional_file(&path)?;
                 let (_, chosen) = remainder::link(&mut table, name, &rest, &tsv)?;
                 write_atomic(
@@ -374,9 +375,8 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     let mut lines = vec![format!("step {name} {}", step.state)];
     lines.extend(unreviewed::lines(step));
     let dir = run.step_dir(name)?;
-    if let Some(rest) = one_owner::rest(&dir)? {
-        let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
-        lines.extend(remainder::replay(&table, name, &rest, &tsv)?.map(|(line, _)| line));
+    if let Some(rest) = one_owner::standing(run, &dir)? {
+        lines.extend(replay_left(run, name, &dir, &rest)?);
     }
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {

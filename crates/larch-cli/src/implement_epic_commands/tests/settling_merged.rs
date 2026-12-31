@@ -9,8 +9,14 @@ mod settling_merged_tests {
     };
     use crate::implement_epic_commands::{
         CleanArgs, DraftArgs, FileArgs, Outcome, ReviewedArgs, Run, StepArgs, StepOnlyArgs,
-        binding::Pace, checkpoint, cleaning, looping::record_answer_from,
-        programs::set_test_programs, reviewing::reviewed, settling_merged::settle_at, steps,
+        binding::Pace,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        checkpoint, cleaning,
+        looping::record_answer_from,
+        programs::set_test_programs,
+        reviewing::reviewed,
+        settling_merged::settle_at,
+        steps,
     };
     use larch_core::implement_epic::{
         blocks, checks,
@@ -342,6 +348,10 @@ mod settling_merged_tests {
             (ForgeKind::GitHub, "none"),
         ] {
             let fixture = Fixture::new(kind);
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            for dir in [&fixture.run.dir, &fixture.looped.dir()] {
+                fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
+            }
             fixture.file("rest.md", &format!("{rest}\n"));
             lines(fixture.settle());
             fixture.answer("q1", YES);
@@ -371,7 +381,44 @@ mod settling_merged_tests {
             let before = fixture.all();
             assert_eq!(asked(&lines(fixture.settle())), usize::from(is_left));
             assert_eq!(fixture.all(), before);
+            if !is_left {
+                continue;
+            }
+            // Another issue's step takes the name: the next one is kept for it, and
+            // once that has ended nothing is asked for.
+            let add = |name: &str, number: u32, state: StepState| {
+                let mut table = fixture.run.table().expect("table");
+                let issue = format!("{}#{number}", fixture.app);
+                let mut step = Step::new(name, StepKind::Issue, Some(&issue));
+                step.state = state;
+                table.steps.push(step);
+                fixture.run.save_table(&table).expect("table");
+            };
+            add("s1-rest", 3, StepState::Todo);
+            let next = format!("remainder add s1-rest2 {}#2 s1 ", fixture.app);
+            let again = lines(fixture.settle());
+            assert!(
+                again.iter().any(|line| line.starts_with(&next)),
+                "{again:?}"
+            );
+            add("s1-rest2", 2, StepState::Done);
+            let ended = lines(fixture.settle());
+            assert!(
+                !ended.iter().any(|line| line.starts_with("remainder ")),
+                "{ended:?}"
+            );
         }
+    }
+
+    /// Protocol 2 has no such file: its steps end as they did.
+    #[test]
+    fn a_step_of_protocol_two_has_no_rest_on_file() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        fixture.file("rest.md", "the docs\n");
+        lines(fixture.settle());
+        fixture.answer("q1", YES);
+        lines(fixture.settle());
+        assert_eq!(fixture.row("s1").state, StepState::Done);
     }
 
     /// A question whose words this machine lacks is asked in full again under

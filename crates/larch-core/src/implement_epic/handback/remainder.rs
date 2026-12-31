@@ -25,6 +25,8 @@ pub const REST: &str = "rest.md";
 
 /// How a hand-back says that nothing is left.
 pub const NOTHING: &str = "none";
+/// The hand-back's field for it.
+pub const LEFT: &str = "left";
 
 /// What a hand-back says of the rest of the step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -150,10 +152,14 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
-/// The note's entry of a hand-back's `text`, up to its steps. A `|`, which no
-/// note may hold, is written as `/`.
+/// `text` as a step's note may hold it: a `|`, which none may, is written as `/`.
+fn in_note(text: &str) -> String {
+    flat(text).replace('|', "/")
+}
+
+/// The note's entry of a hand-back's `text`, up to its steps.
 fn entry_start(text: &str) -> String {
-    format!("left: {}, in step ", flat(text).replace('|', "/"))
+    format!("left: {}, in step ", in_note(text))
 }
 
 /// The note up to its first entry [`noted`] wrote: one of a text that `tsv`,
@@ -254,7 +260,7 @@ fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
         Holders::Linked(steps) => format!("remainder linked {}", steps.join(",")),
         Holders::Add(new) => format!(
             "remainder add {new} {issue} {name} the rest of {issue} after step {name}: {}",
-            flat(text).replace('|', "/")
+            in_note(text)
         ),
     }
 }

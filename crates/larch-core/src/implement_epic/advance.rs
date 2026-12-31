@@ -8,7 +8,10 @@
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
 use super::{
-    handback::{recording::digest, remainder::NOTHING},
+    handback::{
+        recording::digest,
+        remainder::{LEFT, NOTHING},
+    },
     remainder_record,
     timeline::is_full_sha,
 };
@@ -152,7 +155,7 @@ impl Transfer {
     #[must_use]
     pub fn left(&self) -> String {
         let left = evidence(&self.evidence).ok().and_then(|mut had| had.pop());
-        left.map_or_else(|| "none".to_owned(), |text| super::table::one_line(&text))
+        left.map_or_else(|| NOTHING.to_owned(), |text| super::table::one_line(&text))
     }
 }
 
@@ -353,8 +356,18 @@ pub fn handback(
     let dash = || "-".to_owned();
     let (verdict, next, escalate, left) = match ending {
         Ending::Agreed(_) => ("agreed", dash(), none(), rest.unwrap_or(NOTHING).to_owned()),
-        Ending::More(next) => ("more", super::table::one_line(next), none(), none()),
-        Ending::Escalate(what) => ("escalate", dash(), super::table::one_line(what), none()),
+        Ending::More(next) => (
+            "more",
+            super::table::one_line(next),
+            none(),
+            NOTHING.to_owned(),
+        ),
+        Ending::Escalate(what) => (
+            "escalate",
+            dash(),
+            super::table::one_line(what),
+            NOTHING.to_owned(),
+        ),
     };
     let heads: Vec<&str> = (transfer.prs.iter().zip(&transfer.heads))
         .map(|(pr, head)| {
@@ -387,7 +400,7 @@ pub fn handback(
         ("escalate", escalate),
         ("found", none()),
         ("next", next),
-        ("left", left),
+        (LEFT, left),
     ];
     let text = rows
         .map(|(key, value)| format!("{key}: {value}\n"))

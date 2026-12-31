@@ -11,7 +11,7 @@ use super::super::{
 };
 use super::{
     OwnerHandback, Verdict, check_landing, refs,
-    remainder::{Left, NOTHING},
+    remainder::{LEFT, Left, NOTHING},
     short, split_keys, step_verdict,
 };
 use std::collections::BTreeSet;
@@ -39,7 +39,7 @@ pub(crate) const SINGLE_KEYS: [&str; 19] = [
     "capped",
     "decided_alone",
     "next",
-    "left",
+    LEFT,
 ];
 
 pub(crate) const REPEATED_KEYS: [&str; 3] = ["approvals", "escalate", "found"];
@@ -217,7 +217,13 @@ fn left(value: &str, verdict: Verdict) -> Result<Left, String> {
         NOTHING | "-" => return Ok(Left::Nothing),
         _ => {}
     }
-    if matches!(verdict, Verdict::Escalate | Verdict::AlreadyDone) {
+    if verdict == Verdict::Escalate {
+        return Err(
+            "left is for more, merged, review-required and agreed, not for escalate: a short hand-back leaves it out, and what was left still stands; the long form says `left: none`"
+                .to_owned(),
+        );
+    }
+    if verdict == Verdict::AlreadyDone {
         return Err(format!(
             "left is for more, merged, review-required and agreed: give `left: none` on {}",
             verdict.as_str()
@@ -291,7 +297,7 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
         next: next(get("next"), verdict)?,
         left: match &short {
             Some(short) if !short.gives_left => Left::Unsaid,
-            _ => left(get("left"), verdict)?,
+            _ => left(get(LEFT), verdict)?,
         },
         approvals: repeated.remove("approvals").unwrap_or_default(),
         risk,

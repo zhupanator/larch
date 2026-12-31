@@ -760,10 +760,16 @@ fn replay_remainder(
     dir: &Path,
     bytes: &[u8],
 ) -> Result<Vec<String>, String> {
-    let Some(left) = left_in(bytes, step) else {
-        return Ok(Vec::new());
-    };
-    let left = left.as_str();
+    left_in(bytes, step).map_or_else(|| Ok(Vec::new()), |left| replay_left(run, step, dir, &left))
+}
+
+/// [`replay_remainder`] for what is `left`.
+pub(super) fn replay_left(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    left: &str,
+) -> Result<Vec<String>, String> {
     let path = dir.join(LEFT_TSV);
     let tsv = match read_optional_file(&path) {
         Ok(tsv) => tsv,

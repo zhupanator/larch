@@ -332,6 +332,19 @@ pub(super) fn rest(dir: &Path) -> Result<Option<String>, String> {
         .filter(|text| text != NOTHING))
 }
 
+/// [`rest`] of the step of `run` in `dir`, which only a protocol that keeps a step's
+/// owner has.
+///
+/// # Errors
+/// As [`rest`], or names a pin that can't be read.
+pub(super) fn standing(run: &Run, dir: &Path) -> Result<Option<String>, String> {
+    if protocol::keeps_owner(run.protocol()?) {
+        rest(dir)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Hold a hand-back that ends the step to what stands of the issue: it says itself
 /// that nothing is left.
 ///

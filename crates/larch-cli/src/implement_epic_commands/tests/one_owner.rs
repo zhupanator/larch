@@ -306,6 +306,14 @@ mod one_owner_tests {
             says("more", "round 1 triage", "left: the docs\n").expect("more");
             assert_eq!(host.next(), "wake a.2");
             host.started("a.2", "id-a", "a own");
+            // To raise something takes nothing back.
+            let raised = "escalate: question which one\n";
+            let why = says("escalate", "-", &format!("{raised}left: the docs\n"));
+            let why = why.expect_err("no field of it");
+            assert!(
+                why.contains("leaves it out, and what was left still stands"),
+                "{why}"
+            );
             let why = says("already-done", "-", "").expect_err("it stands");
             assert!(
                 why.contains("still stands: the docs: give `left: none`"),

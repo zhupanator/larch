@@ -72,6 +72,33 @@ impl Worktrees<'_> {
         self.change(request, self.cancellation)
     }
 
+    /// Have a worktree at `path` with the files of `commit`, from the one that is there
+    /// if it has no others.
+    pub fn keep_at(&self, path: &Path, commit: &str) -> Result<(), String> {
+        let moved = || {
+            let target = GitRef::new(commit).map_err(|error| error.to_string())?;
+            self.runtime
+                .block_on(
+                    self.git(path)?
+                        .checkout(CheckoutRequest::Detach { target }, self.cancellation),
+                )
+                .map_err(|error| error.to_string())?;
+            require_pristine(path)
+        };
+        if path.join(".git").is_file() && moved().is_ok() {
+            return Ok(());
+        }
+        // Git may know one that is gone, and one may be there that Git doesn't know.
+        let _unknown = self.remove(path);
+        match fs::remove_dir_all(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(path, &error));
+            }
+            _ => {}
+        }
+        self.add(path, commit)
+    }
+
     /// Remove a worktree, also after a cancellation. Git's own time limit
     /// still applies.
     fn remove(&self, path: &Path) -> Result<(), String> {

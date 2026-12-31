@@ -223,7 +223,7 @@ one that tested each merge on GitHub's Macs, since GitHub often had none for it
 
 No Mac tests:
 
-- What only a test left to GitHub shows, unless somebody runs `TESTS=all`.
+- What only a test left to GitHub shows, unless somebody runs `TESTS=all`. `/release` does so for the files that it releases.
 - A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
   enough to merge until the switch of #10070.
 - The merged state, when the validated branch lacked the tip of `main`. To test it,

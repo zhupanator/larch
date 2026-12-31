@@ -621,6 +621,9 @@ fn stage_with(
             "release candidate plugin version does not match the requested version".to_owned(),
         );
     }
+    if !dry_run {
+        services.require_mac_tests(&source_commit)?;
+    }
     let Ok(Some(stable)) = services.resolve_origin_stable() else {
         return Err("origin/stable is not resolvable".to_owned());
     };
@@ -1232,6 +1235,7 @@ mod tests {
     struct FakeServices {
         origin: String,
         policy: Result<(), String>,
+        mac_tests: Result<(), String>,
         fetch_result: Result<(), String>,
         ancestor: bool,
         pr: ReleaseCandidatePullRequest,
@@ -1267,6 +1271,7 @@ mod tests {
             Self {
                 origin: "character-ai/larch".to_owned(),
                 policy: Ok(()),
+                mac_tests: Ok(()),
                 fetch_result: Ok(()),
                 ancestor: true,
                 pr: ReleaseCandidatePullRequest {
@@ -1336,6 +1341,10 @@ mod tests {
         }
         fn plugin_version_at(&self, _oid: &str) -> Result<String, String> {
             Ok(self.plugin_version.clone())
+        }
+        fn require_mac_tests(&self, oid: &str) -> Result<(), String> {
+            assert_eq!(oid, SOURCE);
+            self.mac_tests.clone()
         }
     }
 
@@ -1778,6 +1787,33 @@ mod tests {
         );
         assert_eq!(missing_notes.build_calls.get(), 0);
         assert_eq!(missing_notes.tag_pushes.get(), 0);
+    }
+
+    #[test]
+    fn stage_tags_nothing_before_the_mac_tests_passed() {
+        let notes = notes();
+        let untested = FakeServices {
+            mac_tests: Err("the Mac tests have not passed".to_owned()),
+            remote_tag: RefCell::new(None),
+            ..FakeServices::default()
+        };
+        let stage = |dry_run| {
+            let notes = Some(notes.path());
+            stage_with(
+                &untested,
+                "1.2.3",
+                notes,
+                "character-ai/larch",
+                "7",
+                dry_run,
+            )
+        };
+        assert!(stage(false).unwrap_err().contains("have not passed"));
+        assert_eq!(untested.create_local_tag_calls.get(), 0);
+        assert_eq!(untested.tag_pushes.get(), 0);
+        assert_eq!(*untested.created.borrow(), 0);
+        // A rehearsal tags nothing, so it needs no pass.
+        assert!(stage(true).is_ok());
     }
 
     #[test]

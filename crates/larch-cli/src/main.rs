@@ -159,6 +159,7 @@ mod rejected_analysis_commands;
 mod release_assets;
 mod release_build;
 mod release_common;
+mod release_mac_tests;
 mod release_plugin_runtime;
 mod release_prepare;
 mod release_publish;
@@ -2558,6 +2559,8 @@ enum ReleaseStepCommand {
     DriverSource(DriverSourceArguments),
     /// Refresh the local install and record whether it needs a restart.
     InstallLocal(InstallLocalArguments),
+    /// Run all tests of a release commit on this Mac, unless its files passed before.
+    MacTests(PrebuildArguments),
     /// Wait for the candidate's CI, then merge it.
     MergeCandidate(CandidatePrArguments),
     /// Open the candidate's pull request.
@@ -4388,6 +4391,9 @@ fn run_release_step(command: ReleaseStepCommand) -> ExitCode {
                 &arguments.current_version,
                 arguments.pr_list.as_deref(),
             ))
+        }
+        ReleaseStepCommand::MacTests(arguments) => {
+            release_steps::exit(release_mac_tests::run(&arguments.commit))
         }
         ReleaseStepCommand::MergeCandidate(arguments) => release_steps::exit(
             release_steps::merge_candidate(&arguments.candidate.candidate(), &arguments.pr),

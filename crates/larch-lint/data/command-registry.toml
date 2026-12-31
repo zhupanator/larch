@@ -4621,6 +4621,15 @@ clean_install_test = "clean-install-release-install-local"
 
 [[commands]]
 domain = "release"
+verb = "mac-tests"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-mac-tests"
+
+[[commands]]
+domain = "release"
 verb = "merge-candidate"
 machine_stdout = false
 owner = "rust"

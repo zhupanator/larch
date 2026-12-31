@@ -204,12 +204,17 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 Branch in this order:
 
 1. On **`--dry-run`**: print the preview and **exit** (no writes, no `/upgrade-larch`).
-2. If `skip_approve=true` and `PR_COUNT>0`, skip `AskUserQuestion` and proceed as if the operator selected **Confirm**.
+2. If `skip_approve=true` and `PR_COUNT>0`, on macOS, skip `AskUserQuestion` and proceed as if the operator selected **Confirm**.
 3. Otherwise, fire `AskUserQuestion`, including when `PR_COUNT=0` with `--skip-approve`.
 
 When `PR_COUNT=0`, do not let `--skip-approve` auto-confirm. Show the prompt and preserve the default-to-Cancel safety behavior unless the operator explicitly chooses Confirm.
 
 The `AskUserQuestion` includes `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, and a preview from `"$REDACTED_NOTES_FILE"`:
+
+On a system other than macOS (`uname -s` isn't `Darwin`), fire it also with
+`--skip-approve`. Say in the same question that no test runs on a Mac for this
+release, so that a fault which only macOS shows would reach users, and that the
+assets need an Apple Silicon Mac.
 
 - **Confirm**
 - **Change bump (major/minor/patch)** — re-run prepare with the chosen override, then re-confirm
@@ -250,7 +255,8 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 If one of these two fences fails:
 
 - With `CANDIDATE_COMMITTED`, repeat only the second fence. It finds a PR that
-  is already open.
+  is already open. If the first one failed right after that line, `## Mac tests`
+  starts the tests.
 - With only `CANDIDATE_BRANCH_CREATED`, this run left an incomplete branch.
   Remove it as described under "Abandon a candidate" below. Then run both fences
   again.
@@ -266,8 +272,9 @@ to 40 minutes for it, and builds from scratch when it left nothing usable. That
 includes a merged commit whose files differ from the release branch because
 `main` moved.
 
-Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. First wait for the
-candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
+Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. Then run only the wait
+fence of `## Mac tests`, since `release cut` started them, and go on after their
+pass. The next command waits for the candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
 and otherwise requests a protected squash merge. Never pass `--admin` or a
 queue-bypass option. Strict branch protection makes the merged tree the one that
 this CI tested. With a merge queue, ordinary `origin/main` advancement
@@ -307,6 +314,11 @@ On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose
 and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV
 block and `$NOTES_DIR/bgjob/release-merge-queue.result.env`. Continue only when
 `BGJOB_RC=0`; `merge wait` returns zero only after an observed `MERGED` state.
+
+**Mac tests for a moved `main`.** When another PR merged first, the merged commit has
+files that were never tested together on a Mac. The stage fence below then refuses
+before it tags, and names the commit. Run both fences of `## Mac tests` for it, then
+the stage fence again.
 
 After the PR is observably merged, stage the tag and draft from GitHub's exact
 merged commit. The stage verb verifies that commit's root `plugin.json`, emits
@@ -421,6 +433,52 @@ tag before publication, or to repair a `stable` tip that disagrees with the
 tag, follow the rollback sections of
 `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
 
+## Mac tests
+
+GitHub tests only on Linux. So all tests run once on this Mac for the candidate's
+commit, which is `RELEASE_SHA` with the new version in three files. `release cut`
+starts them, beside the PR's CI. They come early in the Mac's queue, but don't break off
+what runs there. A pass counts for exactly these files, also one from before.
+`release merge-candidate`, `release stage` and `release finish` refuse files without
+one. Never go round that. On a system other than macOS the job says `MAC_TESTS=none`
+and nothing refuses.
+
+Start them yourself only for a commit that a refusal names, or again after an
+interruption or a failure. An equal run that is under way is joined:
+
+```bash
+# lint-consecutive-bash: ok the wait repeats in its own calls after the launch
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
+  --step release-mac-tests \
+  --tmpdir "$NOTES_DIR" \
+  --budget-s 7200 \
+  -- "$PWD/scripts/larch.sh" release mac-tests --commit "$MAC_TESTS_COMMIT"
+```
+
+Wait for them only through this command, with Bash `timeout: 330000`:
+
+```bash
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
+  --step release-mac-tests \
+  --tmpdir "$NOTES_DIR" \
+  --max-wait-s 270
+```
+
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, continue only when `BGJOB_RC=0`. Tell the operator the result from `$NOTES_DIR/bgjob/release-mac-tests.stdout.log`: `MAC_TESTS_SECONDS` less the seconds of the `PASS` line is the wait in the queue.
+
+Otherwise stop, and show the operator the failed tests, which
+`$NOTES_DIR/bgjob/release-mac-tests.stderr.log` names. Nothing is tagged or published
+yet. After a fault of the Mac itself the job has already tried twice. Start it again
+once that is repaired, or when the operator says that a test failed by chance.
+A fault of the code needs a repair on `main`:
+
+- The candidate isn't merged: abandon it, as Step 5 says. After the repair start
+  `/release` again.
+- It is merged: its commit can't get the repair any more. Leave it untagged. The
+  operator merges the repair and a revert of the release PR, which takes the version
+  back. Remove the release worktree, branch and record as for an abandoned
+  candidate, then start `/release` again.
+
 ## Step 6 — Publish the immutable Release, promote Latest, and advance the content pin
 
 This validates the draft's three assets against the exact tagged commit before
@@ -529,6 +587,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release prepare`: fetch once unless `--no-fetch` is set for a dry run, pin `RELEASE_SHA`, write PR list (larch-logs housekeeping PRs excluded; count reported as `IGNORED_LARCHLOG_PR_COUNT`), aggregate bump KV
 - `"$PWD/scripts/larch.sh" release set-version`: synchronized plugin, Cargo workspace, internal path dependency, and lockfile version write
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration
+- `"$PWD/scripts/larch.sh" release mac-tests`: run all tests for a commit on this Mac through `make validate`, and record the pass for its files; it publishes nothing of the release
 - `"$PWD/scripts/larch.sh" release prebuild`: compile the release branch commit on this Mac while its PR is in CI, so that `release build-assets` starts warm; it publishes nothing
 - `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`

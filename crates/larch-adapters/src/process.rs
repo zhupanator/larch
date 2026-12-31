@@ -280,6 +280,13 @@ impl TokioProcessRunner {
         ));
     }
 
+    fn spawned(&self, child: OwnedChild) -> OwnedChild {
+        if let Some(pid) = child.child.id().and_then(|pid| i32::try_from(pid).ok()) {
+            self.observer.spawned(pid);
+        }
+        child
+    }
+
     async fn run_owned(
         &self,
         request: ProcessRequest,
@@ -459,7 +466,7 @@ impl TokioProcessRunner {
     ) -> Result<ProcessOutput, ProcessError> {
         self.observe(ProcessEventKind::Started, &request, None);
         let mut child = match spawn_child(&request, launch) {
-            Ok(child) => child,
+            Ok(child) => self.spawned(child),
             Err(error) => {
                 self.observe(ProcessEventKind::Failed, &request, None);
                 return Err(process_io_error(
@@ -575,7 +582,7 @@ impl TokioProcessRunner {
         let launch = self.admit(&request, cancellation).await?;
         self.observe(ProcessEventKind::Started, &request, None);
         let mut child = match spawn_child_with_files(&request, &launch, &routing) {
-            Ok(child) => child,
+            Ok(child) => self.spawned(child),
             Err(error) => {
                 self.observe(ProcessEventKind::Failed, &request, None);
                 return Err(process_io_error(
@@ -2007,11 +2014,15 @@ mod tests {
     };
 
     #[derive(Default)]
-    struct RecordingObserver(Mutex<Vec<ProcessEvent>>);
+    struct RecordingObserver(Mutex<Vec<ProcessEvent>>, Mutex<Vec<i32>>);
 
     impl ProcessObserver for RecordingObserver {
         fn observe(&self, event: ProcessEvent) {
             self.0.lock().expect("observer lock").push(event);
+        }
+
+        fn spawned(&self, pid: i32) {
+            self.1.lock().expect("observer lock").push(pid);
         }
     }
 
@@ -2047,6 +2058,8 @@ mod tests {
         };
         assert_eq!(event_kinds.0, Some(ProcessEventKind::Started));
         assert_eq!(event_kinds.1, Some(ProcessEventKind::Exited));
+        let spawned = observer.1.lock().expect("observer lock").clone();
+        assert!(matches!(spawned[..], [pid] if pid > 0), "{spawned:?}");
     }
 
     #[test]

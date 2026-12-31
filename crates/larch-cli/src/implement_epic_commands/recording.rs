@@ -426,6 +426,9 @@ fn hold_to_evidence(
             .and_then(|_| of("blocking").filter(|_| begun));
         owner.other = owner.other.and_then(|_| of("other").filter(|_| begun));
         handback.contested = of("contested").unwrap_or(0);
+        handback.reviewers = (known.into_iter())
+            .find(|(key, _)| begun && *key == "reviewers")
+            .map(|(_, value)| value);
         return Ok(());
     }
     for (key, known) in known {
@@ -433,8 +436,8 @@ fn hold_to_evidence(
         let owner = &mut handback.owner;
         let agrees = match key {
             "reviewers" => {
-                let given = handback.reviewers.get_or_insert_with(|| known.clone());
-                *given == known
+                handback.reviewers = Some(known.clone());
+                true
             }
             "contested" => {
                 let given = std::mem::replace(&mut handback.contested, number()?);

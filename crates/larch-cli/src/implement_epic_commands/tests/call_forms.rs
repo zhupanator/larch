@@ -411,10 +411,10 @@ mod call_forms_tests {
     /// a fence or in the text, and lacks nothing.
     #[test]
     fn every_command_of_protocol_threes_briefs_is_one_that_larch_takes() {
+        const JOB: &str = "LARCH_CLAUDE_PID=\"$PPID\" ";
         const LARCH: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ";
         let briefs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v3");
-        const JOB: &str = "LARCH_CLAUDE_PID=\"$PPID\" ";
         let mut seen = 0;
         for file in std::fs::read_dir(briefs).expect("briefs") {
             let file = file.expect("a brief").path();

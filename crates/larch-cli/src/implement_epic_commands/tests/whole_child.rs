@@ -43,7 +43,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
     impl Demanded {
         fn new() -> Self {
-            TEST_DEMANDS.set(Some(Arc::new(|of| confirming::demands(of))));
+            TEST_DEMANDS.set(Some(Arc::new(confirming::demands)));
             Self
         }
     }
@@ -71,7 +71,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             for (name, words) in self.host.live_jobs() {
                 let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
                 let done = if words[0] == "advance" {
-                    self.advance(&words)
+                    Self::advance(&words)
                 } else {
                     verb(&words)
                 };
@@ -91,7 +91,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The `advance` that the job's `words` call, and the reviewers' job that this
         /// starts, by its own words too.
-        pub fn advance(&self, words: &[&str]) -> Result<Outcome, String> {
+        pub fn advance(words: &[&str]) -> Result<Outcome, String> {
             let start = |_: &Path, job: &str, words: &[String], _: u32| {
                 let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
                 // A reviewer's call is a process of this one, not of the host's.

@@ -21,7 +21,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 ```
 
 - **A request** holds all that is due now. Run the first command, with `run` from the message that names a request, or {{run}} when you begin, and do what it lists. Each `due` line names a cause and the files with its evidence. Take `run`, `step_dir` and `handle` from it each time: a new session changes them. A `note` line is the step's note as it is now, with what the operator decided since.
-- **A job** is a command that takes longer than a Bash call. Start it as below, with a name that no job here had, and read `{{step_dir}}/bgjob/<name>.stdout.log`.
+- **A job** is a command that takes longer than a Bash call. Start it by the third command, with a name that no job here had, and read `{{step_dir}}/bgjob/<name>.stdout.log`.
 - **Before each push run it again.** Repair what became known meanwhile too, and push once. A `ci` line says how CI stands at your head, and whether a push has to wait.
 - **End your turn when nothing is left to judge or write.** Write the hand-back to the file in `expects`, then your account, and run the second command. Wait for no reviewer, no CI and no landing, but where a repair below is held back.
 - **`end:`** says that your turn is over. **`wait:`** says that this host can't wake you: run the first command again at once, and nothing else, until it gives a request or `end:`.

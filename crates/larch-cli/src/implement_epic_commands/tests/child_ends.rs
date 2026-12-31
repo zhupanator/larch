@@ -222,6 +222,10 @@ mod child_ends_tests {
         let host = at_work(ForgeKind::GitLab, &["a"]);
         let owner = fs::read_to_string(host.step_dir("a").join("brief-own.md")).expect("brief");
         assert_eq!(lint_filled(&owner), [""; 0]);
+        let filled = host.looped.dir().join("session-1-brief.md");
+        let session = fs::read_to_string(filled).expect("the session's");
+        assert!(session.len() > 10_000 && session.len() <= 29_000);
+        assert_eq!(lint_filled(&session), [""; 0]);
         println!("owner {} session {}", owner.len(), shipped("session").len());
         assert!(owner.len() <= 16_000, "{}", owner.len());
         assert!(shipped("session").len() <= 29_000);

@@ -1571,6 +1571,9 @@ Under protocol 3, which no epic can choose yet, the session runs as
 `larch:epic-session`, with Agent and SendMessage and no Edit, and a step's owner
 as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
 Bash is no sandbox here either.
+What an owner writes about a rule of its repository becomes an issue in the
+step's own project alone. `found --outside` refuses another project, and the
+operator is asked.
 
 Under protocol 3 too, the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,

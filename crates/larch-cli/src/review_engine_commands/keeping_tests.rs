@@ -9,7 +9,7 @@ mod review_engine_keeping_tests {
     use larch_core::{
         VendorProgram,
         implement_epic::{
-            forge::{FailureKind, ForgeKind},
+            forge::{FailureKind, ForgeKind, RunForge as _},
             panel_answer::no_key_mark,
         },
         review_engine::{
@@ -18,7 +18,7 @@ mod review_engine_keeping_tests {
             evidence::{AnswerFile, Finding, Findings, Texts},
             material::earlier_file,
             panel::Setup,
-            posted::{Answer as _, public},
+            posted::{Answer as _, answer_comments, public},
             record::write,
             subject::{Assignment, Commit, Party, Place, Revision, Unit},
         },
@@ -104,6 +104,13 @@ mod review_engine_keeping_tests {
                 whole: true,
                 ..Spent::default()
             },
+        }
+    }
+
+    /// Another machine's `answer`, in its comment.
+    fn comments(forge: &FakeRunForge, runtime: &LarchRuntime, answer: &Findings) {
+        for body in answer_comments(answer).expect("comments") {
+            (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
         }
     }
 
@@ -251,13 +258,14 @@ mod review_engine_keeping_tests {
                     Ok(brought(Ran::Answered, &text, &format!("{id}-{area}")))
                 }));
                 forge.script_refusal("post_comment", FailureKind::Rejected, "no");
-                (runtime.block_on(mine.post(forge, TARGET, &answer))).expect_err("refused");
-                let posted = runtime.block_on(mine.post(forge, TARGET, &answer));
+                (runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file())))
+                    .expect_err("refused");
+                let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
                 assert_eq!(posted.as_ref(), Ok(&answer));
                 // Neither is there twice.
                 let count = || forge.state().issues[TARGET].comments.len();
                 let comments = count();
-                let posted = runtime.block_on(mine.post(forge, TARGET, &answer));
+                let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
                 assert_eq!(posted.as_ref(), Ok(&answer));
                 assert_eq!(count(), comments);
                 kept.push(answer);
@@ -359,10 +367,8 @@ mod review_engine_keeping_tests {
             let mut late = answer.clone();
             late.call = call.clone();
             late.findings[0].text = "too late".to_owned();
-            let elsewhere = tempfile::tempdir().expect("directory");
-            let posted = keeper(elsewhere.path());
-            (runtime.block_on(posted.post(forge, TARGET, &late))).expect("posted");
-            let posted = runtime.block_on(mine.post(forge, TARGET, &answer));
+            comments(forge, runtime, &late);
+            let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
             assert_eq!(posted.as_ref(), Ok(&answer));
             let there = tempfile::tempdir().expect("directory");
             let theirs = keeper(there.path());
@@ -438,7 +444,7 @@ mod review_engine_keeping_tests {
                 }))
             };
             let posted = |root: &Path, answer: &Findings| {
-                runtime.block_on(keeper(root).post(forge, TARGET, answer))
+                runtime.block_on(keeper(root).post::<Findings>(forge, TARGET, &answer.file()))
             };
             let first = answers(one.path(), 1, "one");
             assert_eq!(posted(one.path(), &first).as_ref(), Ok(&first));
@@ -477,7 +483,7 @@ mod review_engine_keeping_tests {
             let count = || forge.state().issues[TARGET].comments.len();
             for kind in [FailureKind::Timeout, FailureKind::Other] {
                 forge.script_refusal("post_comment", kind, "nobody knows");
-                let posted = runtime.block_on(mine.post(forge, TARGET, &answer));
+                let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
                 assert!(
                     posted
                         .expect_err("unconfirmed")
@@ -487,7 +493,7 @@ mod review_engine_keeping_tests {
             }
             // This one landed, and its outcome was lost.
             forge.state().landed_refusals = 1;
-            let posted = runtime.block_on(mine.post(forge, TARGET, &answer));
+            let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
             assert_eq!(posted.as_ref(), Ok(&answer));
             assert!(count() > 2, "the conversation, and an answer in parts");
             let there = tempfile::tempdir().expect("directory");
@@ -509,16 +515,29 @@ mod review_engine_keeping_tests {
             }));
             let mut foreign = answer.clone();
             foreign.call.place.unit = Unit::Epic { cycle: 2 };
-            (runtime.block_on(mine.post(forge, TARGET, &foreign))).expect_err("another review");
-            assert_eq!(forge.state().issues[TARGET].comments.len(), 0);
+            let file = here.path().join("@cycle-1").join(answer.file().to_string());
+            for (text, says) in [
+                (Some(write(&foreign)), "another record"),
+                (None, "not here"),
+            ] {
+                match text {
+                    Some(text) => fs::write(&file, text.expect("written")),
+                    None => fs::remove_file(&file),
+                }
+                .expect("changed");
+                let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file()));
+                let why = posted.expect_err("refused");
+                assert!(why.contains(says), "{why}");
+                assert_eq!(forge.state().issues[TARGET].comments.len(), 0);
+            }
+            answered(ask(here.path(), &call, "one", None, &mut nobody));
 
             // Another machine's, about an older head, is there first.
             let mut older = answer.clone();
             older.revisions[0].head = Commit::new(&"c".repeat(40)).expect("commit");
-            let there = tempfile::tempdir().expect("directory");
-            let posted = runtime.block_on(keeper(there.path()).post(forge, TARGET, &older));
-            posted.expect("posted");
-            let why = (runtime.block_on(mine.post(forge, TARGET, &answer))).expect_err("older");
+            comments(forge, runtime, &older);
+            let why = (runtime.block_on(mine.post::<Findings>(forge, TARGET, &answer.file())))
+                .expect_err("older");
             assert!(why.contains("about something else"), "{why}");
             assert_eq!(mine.kept(&answer.file()), Ok(Some(answer)));
 
@@ -554,11 +573,32 @@ mod review_engine_keeping_tests {
                 Ok(brought(Ran::Answered, "again", "s2"))
             }));
             assert_eq!(answer.call.attempt, 2);
-            let posted = runtime.block_on(mine.post(forge, TARGET, &lost));
+            let posted = runtime.block_on(mine.post::<Findings>(forge, TARGET, &lost.file()));
             assert_eq!(posted.as_ref(), Ok(&lost));
-            let posted = runtime.block_on(theirs.post(forge, TARGET, &answer));
+            // It is on the forge now, and the conversation here refuses it still.
+            let lines = runtime.block_on(theirs.fetch(forge, TARGET, &|_| Ok(false)));
+            let lines = lines.expect("fetched");
+            assert!(
+                lines.iter().any(|line| line.contains("was replaced")),
+                "{lines:?}"
+            );
+            let posted = runtime.block_on(theirs.post::<Findings>(forge, TARGET, &answer.file()));
             assert_eq!(posted.as_ref(), Ok(&answer));
             assert_eq!(theirs.kept(&answer.file()), Ok(Some(answer)));
+
+            // The account was replaced meanwhile: no session goes on.
+            (runtime.block_on(theirs.fetch(forge, TARGET, &|_| Ok(false)))).expect("fetched");
+            let next = CallId {
+                place: Place {
+                    round: 2,
+                    ..call.place.clone()
+                },
+                ..call.clone()
+            };
+            answered(ask(there.path(), &next, "one", None, &mut |launch, _| {
+                assert_eq!((&launch.resume, launch.began), (&None, Began::Lost));
+                Ok(brought(Ran::Answered, "more", "s3"))
+            }));
         });
     }
 }

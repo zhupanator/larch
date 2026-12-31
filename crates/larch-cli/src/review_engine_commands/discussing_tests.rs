@@ -249,7 +249,7 @@ mod review_engine_discussing_tests {
                         stands_for: role.map(party),
                     };
                     let kept: Positions = keeper.kept(&file).expect("read").expect("kept");
-                    let posted = runtime.block_on(keeper.post(forge, TARGET, &kept));
+                    let posted = runtime.block_on(keeper.post(forge, TARGET, &file));
                     assert_eq!(posted, Ok(kept));
                 }
             });
@@ -635,5 +635,29 @@ mod review_engine_discussing_tests {
         round.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
         there.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
         assert_eq!(there.asks(), (2, true, true));
+    }
+
+    /// Only the stand-in's part was posted. Elsewhere it takes the other one too,
+    /// and both of its parts count, there and on the next machine.
+    #[test]
+    fn a_stand_in_that_takes_more_parts_keeps_them() {
+        let round = split();
+        let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_issue(TARGET, "The change", "");
+        round.posts(&forge, &[("owner", None), (STAND_IN, Some(ASTRA))]);
+        let there = round.elsewhere(&forge);
+        let ended = there.negotiate(&|call, _, request| {
+            Ok(if call.reviewer.as_str() == ASTRA {
+                failed("no answer")
+            } else {
+                all_repairs(request)
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        let calls = there.calls();
+        assert_eq!(calls.last(), Some(&format!("{STAND_IN} Position 1 s1")));
+        there.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
+        let next = round.elsewhere(&forge);
+        assert_eq!(next.asks(), (2, true, true));
     }
 }

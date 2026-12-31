@@ -3,7 +3,7 @@ mod review_engine_conversation_tests {
     use super::super::{
         call::{CallId, Duty},
         conversation::{
-            Began, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
+            Began, Call, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
         },
         panel::Setup,
         record::{read, write},
@@ -431,5 +431,30 @@ mod review_engine_conversation_tests {
         fork.end(&check, failed(), Some("s1"), Some(&spent))
             .expect("ended otherwise");
         assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
+        // Another number of launches, or another charge of one, is a fork too.
+        for change in [
+            |call: &mut Call| call.launches += 1,
+            |call: &mut Call| call.before.push(Charge::Unknown),
+        ] {
+            let mut fork = now.clone();
+            change(fork.calls.last_mut().expect("the check"));
+            assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
+        }
+    }
+
+    /// Why an answer was refused can quote it.
+    #[test]
+    fn no_reason_leaves_the_machine() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        launch(&mut conversation, &check, &on("a", "m"));
+        conversation.start(&check).expect("started");
+        let why = "`same as private text` is neither yes nor no".to_owned();
+        conversation
+            .end(&check, End::Refused { why }, None, None)
+            .expect("refused");
+        conversation.miss(&check, "private text").expect("missed");
+        let shown = write(&conversation.without_output()).expect("written");
+        assert!(!shown.contains("private text"), "{shown}");
     }
 }

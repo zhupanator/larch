@@ -142,6 +142,9 @@ impl<'a> Held<'a> {
                 };
                 let found = load::<Positions>(self.dir, &positions_file(exchange, by), &id)?;
                 if let Some(positions) = found {
+                    if positions.calls.is_empty() && **by != self.discussion.lead {
+                        return Err(format!("{id} name no call that gave them"));
+                    }
                     given.push(Given {
                         record: RecordRef::of(&positions, &write(&positions)?),
                         positions,

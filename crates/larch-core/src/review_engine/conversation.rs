@@ -671,15 +671,30 @@ impl Conversation {
             .map(|call| &call.id)
     }
 
-    /// It as others may read it: why a call failed, a session was lost or a
-    /// reviewer was out can quote what the program printed, which stays on its machine.
+    /// Take the answer of the attempt `id` itself.
+    ///
+    /// # Errors
+    /// Another attempt replaced it, or no answer of it is on record.
+    pub fn takes(&self, id: &CallId) -> Result<(), String> {
+        if (self.calls.iter()).any(|call| call.id == *id && call.answered()) {
+            Ok(())
+        } else if self.is_superseded(id) {
+            Err(format!("{id} was replaced before it answered"))
+        } else {
+            Err(format!("{} has no answer of {id}", self.id))
+        }
+    }
+
+    /// It as others may read it: why a call failed or was refused, a session was
+    /// lost or a reviewer was out can quote what the program printed, which stays
+    /// on its machine.
     #[must_use]
     pub fn without_output(&self) -> Self {
-        const LOCAL: &str = "why is on the machine that it ran on";
+        const LOCAL: &str = "the reason stayed on the machine that it ran on";
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
-                end: End::Failed { why } | End::SessionLost { why },
+                end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
                 ..
             } = &mut call.state
             {
@@ -746,6 +761,12 @@ impl Conversation {
             let same = (now.generation, &now.resumes) == (then.generation, &then.resumes);
             now.id == then.id
                 && (same || then.state == State::Planned)
+                && now.launches >= then.launches
+                && now.before.starts_with(&then.before)
+                && now.signed_out >= then.signed_out
+                // What has ended is launched no more.
+                && (!matches!(then.state, State::Ended { .. })
+                    || (now.launches, &now.before) == (then.launches, &then.before))
                 && now.stage() >= then.stage()
                 && (now.stage() > then.stage() || now.state == then.state)
         };

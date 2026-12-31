@@ -22,6 +22,7 @@ mod review_engine_repair_check_tests {
             left::Cause,
             material::{Material, Origin, PrChange},
             panel::{Panel, Setup},
+            posted::Answer as _,
             record::{RecordRef, read, write},
             repairs::{Answer, Due, Repairs, answered},
             subject::{
@@ -823,11 +824,14 @@ mod review_engine_repair_check_tests {
                 unit: &id.place.unit,
             };
             let mine = keeper(here.dir.path());
-            let early = runtime.block_on(mine.post(&forge, TARGET, checked));
+            let file = checked.file();
+            let place = mine.root.join("7b").join(file.to_string());
+            fs::write(place, write(checked).expect("written")).expect("kept");
+            let early = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file));
             assert!(early.expect_err("no repairs").contains("review-repairs-1-"));
             let named = runtime.block_on(mine.post_record(&forge, TARGET, &first.repairs));
             assert_eq!(named.as_ref(), Ok(&first.named));
-            let posted = runtime.block_on(mine.post(&forge, TARGET, checked));
+            let posted = runtime.block_on(mine.post::<Checked>(&forge, TARGET, &file));
             assert_eq!(posted.as_ref(), Ok(checked));
 
             let theirs = keeper(there.path());

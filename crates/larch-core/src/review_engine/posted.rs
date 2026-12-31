@@ -11,9 +11,10 @@ use super::{
     checked::Checked,
     conversation::{Conversation, ConversationId, review_of},
     evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
+    panel::{ROLES, Role},
     position::Positions,
     record::{Record, RecordRef, read, take, write},
-    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
+    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
 };
 use crate::{
     implement_epic::{
@@ -85,6 +86,16 @@ pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The records that it can't be read without.
     fn needs(&self) -> Vec<&RecordRef> {
         Vec::new()
+    }
+
+    /// The items it answers, where it answers some.
+    fn items(&self) -> BTreeSet<&ItemId> {
+        BTreeSet::new()
+    }
+
+    /// Whether it is `earlier` with more parts answered. It counts in its place.
+    fn extends(&self, _earlier: &Self) -> bool {
+        false
     }
 
     /// Those of its kind in `restored`.
@@ -160,6 +171,18 @@ impl Answer for Positions {
         &[]
     }
 
+    fn items(&self) -> BTreeSet<&ItemId> {
+        self.items.iter().map(|it| &it.item).collect()
+    }
+
+    fn extends(&self, earlier: &Self) -> bool {
+        self.items.len() > earlier.items.len()
+            && (self.file(), self.needs(), &self.stands_for)
+                == (earlier.file(), earlier.needs(), &earlier.stands_for)
+            && earlier.items.iter().all(|it| self.items.contains(it))
+            && earlier.calls.iter().all(|it| self.calls.contains(it))
+    }
+
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
         &restored.positions
     }
@@ -198,21 +221,34 @@ impl fmt::Display for ConversationFile {
 }
 
 /// The marker line of the comment that holds the file `name` of the review
-/// `unit`.
+/// `unit`. Names that look like a key are spelled as in the record.
 #[must_use]
 pub fn marker(unit: &Unit, name: &str) -> String {
-    format!("<!-- implement-epic:{}:{name} -->", unit_name(unit))
+    let line = |names: &str| format!("<!-- implement-epic:{names} -->");
+    let names = format!("{}:{name}", unit_name(unit));
+    let plain = line(&names);
+    if is_public(&plain) {
+        plain
+    } else {
+        line(&names.replace('-', HYPHEN))
+    }
+}
+
+/// Whether the forge takes nothing out of `text`.
+fn is_public(text: &str) -> bool {
+    redact_issue_text_outbound(text).is_ok_and(|kept| kept == text)
 }
 
 /// Read a [`marker`] back: the review, and the name of a file, with
 /// `:<k>/<n>:<digest>` after it where the comment holds part `k` of `n`.
 #[must_use]
-pub fn parse_marker(line: &str) -> Option<(Unit, &str)> {
+pub fn parse_marker(line: &str) -> Option<(Unit, String)> {
+    let line = plain(line);
     let (unit, name) = line
         .strip_prefix("<!-- implement-epic:")?
         .strip_suffix(" -->")?
         .split_once(':')?;
-    Some((parse_unit(unit)?, name))
+    Some((parse_unit(unit)?, name.to_owned()))
 }
 
 /// The answer that `text`, the content of `file`, holds: that of `place` alone,
@@ -232,26 +268,32 @@ pub fn read_answer<T: Answer>(place: &Place, file: &AnswerFile, text: &str) -> R
 
 /// The comments that hold `text`, the content of the file `name` of `unit`: one,
 /// or several where it is longer than a comment may be. The forge takes secrets
-/// out of a comment by itself, so what it would change isn't posted.
+/// out of a comment by itself, so what it would change isn't posted, nor what it
+/// would change in the whole: a secret that two parts share shows in neither.
 fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<String>, String> {
     let shown = spelled(text)?;
     let whole = frame(&marker(unit, name), what, &shown, "\n");
+    let mut are_public = is_public(&whole);
     let bodies = if whole.len() <= limits::COMMENT_SPLIT {
         vec![whole]
     } else {
-        let fences = 2 * (longest_backtick_run(&shown) + 3);
         let digest = short(text);
         let part = |k: usize, n: usize, text: &str| {
             let marker = marker(unit, &format!("{name}:{k}/{n}:{digest}"));
             frame(&marker, what, text, "\n")
         };
-        let budget = limits::COMMENT_SPLIT - part(99_999, 99_999, "").len() - fences;
+        let budget = limits::COMMENT_SPLIT - part(99_999, 99_999, "").len();
         let mut chunks = Vec::new();
         let mut rest = shown.as_str();
         while !rest.is_empty() {
-            let mut cut = rest.len().min(budget);
-            while !rest.is_char_boundary(cut) {
-                cut -= 1;
+            let mut cut = rest.floor_char_boundary(budget);
+            // Both fences are longer than the longest run of backticks in it.
+            loop {
+                let needed = cut + 2 * (longest_backtick_run(&rest[..cut]) + 3);
+                if needed <= budget {
+                    break;
+                }
+                cut = rest.floor_char_boundary(cut - (needed - budget).div_ceil(3));
             }
             let (chunk, after) = rest.split_at(cut);
             // The reader takes this line's end off again.
@@ -263,8 +305,8 @@ fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<Strin
             .map(|(at, chunk)| part(at + 1, n, chunk))
             .collect()
     };
-    let is_kept = |body: &String| redact_issue_text_outbound(body).is_ok_and(|it| it == *body);
-    if bodies.iter().all(is_kept) {
+    are_public &= bodies.iter().all(|body| is_public(body));
+    if are_public {
         Ok(bodies)
     } else {
         Err(format!(
@@ -303,7 +345,7 @@ fn spelled(text: &str) -> Result<String, String> {
     let mut shown = text.to_owned();
     for name in found {
         let literal = serde_json::to_string(name).map_err(|error| error.to_string())?;
-        if redact_issue_text_outbound(&literal).is_ok_and(|kept| kept != literal) {
+        if !is_public(&literal) {
             shown = shown.replace(&literal, &literal.replace('-', HYPHEN));
         }
     }
@@ -314,11 +356,26 @@ fn spelled(text: &str) -> Result<String, String> {
     }
 }
 
-/// How [`spelled`] writes a hyphen. No record's text has it otherwise.
+/// How [`spelled`] writes a hyphen. JSON as records are written has it nowhere
+/// else: a text's own backslash is two there.
 const HYPHEN: &str = "\\u002d";
 
 fn plain(shown: &str) -> String {
-    shown.replace(HYPHEN, "-")
+    let mut text = String::with_capacity(shown.len());
+    let mut rest = shown;
+    while let Some(at) = rest.find('\\') {
+        text.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(after) = rest.strip_prefix(HYPHEN) {
+            text.push('-');
+            rest = after;
+        } else {
+            let escape = rest.chars().take(2).map(char::len_utf8).sum();
+            text.push_str(&rest[..escape]);
+            rest = &rest[escape..];
+        }
+    }
+    text + rest
 }
 
 /// The comments that hold `answer`.
@@ -448,7 +505,7 @@ fn held<'a>(comments: &'a [IdComment], accounts: &[&str]) -> Vec<Held<'a>> {
         };
         let id = comment.id.as_str();
         let text = content(comment, accounts);
-        let (name, part) = marked.split_once(':').unwrap_or((marked, ""));
+        let (name, part) = marked.split_once(':').unwrap_or((&marked, ""));
         let name = name.to_owned();
         if part.is_empty() {
             let text = text.map(|text| plain(&text));
@@ -532,9 +589,11 @@ struct Open<'a> {
 /// they were given in, back from `comments`, those of its pull request or issue.
 ///
 /// As under protocol 2, only what the run's own `accounts` wrote counts, and
-/// the first readable comment of an answer does. The answer of an attempt that
-/// another one replaced doesn't. A comment that is there and can't be read is
-/// told, so that a missing answer never passes for one that found nothing.
+/// the first readable comment of an answer does, or a later one that has more
+/// parts of the same. An answer counts only if the reviewer's conversation is
+/// there and took it, which that of a replaced attempt never is. A comment that
+/// is there and doesn't count is told, so that a missing answer never passes for
+/// one that found nothing.
 #[must_use]
 pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&str]) -> Restored {
     let mut restored = Restored::default();
@@ -570,9 +629,13 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
             restored.skip(one, &why);
         }
     }
-    for one in held.iter().filter(|one| one.unit == *unit) {
+    // The check of a cycle's repairs refers to records of the cycle.
+    let is_record = |one: &Held<'_>| one.name.starts_with("review-");
+    let of_review =
+        |one: &&Held<'_>| one.unit == *unit || one.unit == review.unit && is_record(one);
+    for one in held.iter().filter(of_review) {
         let Some(file) = AnswerFile::parse(&one.name) else {
-            if one.name.starts_with("review-")
+            if is_record(one)
                 && let Err(why) = restored.record(one)
             {
                 restored.skip(one, &why);
@@ -620,8 +683,12 @@ fn content(comment: &IdComment, accounts: &[&str]) -> Result<String, String> {
     }
 }
 
-fn first<T>(kept: &mut BTreeMap<AnswerFile, T>, file: AnswerFile, answer: T) -> Result<(), String> {
-    if kept.contains_key(&file) {
+fn first<T: Answer>(
+    kept: &mut BTreeMap<AnswerFile, T>,
+    file: AnswerFile,
+    answer: T,
+) -> Result<(), String> {
+    if (kept.get(&file)).is_some_and(|earlier| !answer.extends(earlier)) {
         return Err("an earlier comment of the name counts".to_owned());
     }
     kept.insert(file, answer);
@@ -667,13 +734,26 @@ impl Restored {
     /// The answer that `text` holds: that of `file` at `place` alone.
     fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
         let answer: T = read_answer(place, file, text)?;
-        let replaced = answer.calls().iter().find(|call| {
-            let mut conversations = self.conversations.values();
-            conversations.any(|it| it.is_superseded(call))
-        });
-        replaced.map_or(Ok(()), |call| {
-            Err(format!("{call} was replaced before it answered"))
-        })?;
+        // The lead alone answers without a call.
+        let is_called = |role: &Role| role.id == file.reviewer.as_str();
+        if answer.calls().is_empty() && ROLES.iter().any(is_called) {
+            return Err("it names no call that gave it".to_owned());
+        }
+        for call in answer.calls() {
+            let id = ConversationId::of(call);
+            let whose = ConversationFile {
+                role: id.reviewer,
+                assignment: id.assignment,
+            };
+            match self.conversations.get(&whose) {
+                Some(conversation) => conversation.takes(call)?,
+                None => {
+                    return Err(format!(
+                        "{whose} is not there, which tells whether it counts"
+                    ));
+                }
+            }
+        }
         Ok(answer)
     }
 }

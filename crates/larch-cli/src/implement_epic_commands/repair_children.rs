@@ -765,8 +765,10 @@ impl<'a> Work<'a> {
             Some(there) => self.as_written(&there.issue, &there.marker).await?,
             None => repaired.marker(),
         };
-        let names = Digest::of(&repaired.marker());
-        let findings = group.findings.iter().map(ToString::to_string);
+        // With their projects: each of those numbers its findings from one.
+        let findings: Vec<String> = group.findings.iter().map(ToString::to_string).collect();
+        let findings = findings.join("\n");
+        let names = Digest::of(&findings);
         let steps = |all: &[String]| (!all.is_empty()).then(|| all.join(","));
         let args = FoundArgs {
             run: self.run.dir.clone(),
@@ -782,7 +784,7 @@ impl<'a> Work<'a> {
             repairs: Some(Repairs {
                 note: new.note.clone(),
                 pending: (self.dir).join(format!("{PENDING}{}", &names.as_str()[..16])),
-                findings: findings.collect::<Vec<_>>().join("\n"),
+                findings,
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()

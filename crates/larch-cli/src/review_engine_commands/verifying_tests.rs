@@ -180,6 +180,7 @@ pub mod review_engine_verifying_tests {
                     step: "s2".to_owned(),
                 }],
                 prs: Vec::new(),
+                left: Vec::new(),
             }
         }
 

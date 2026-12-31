@@ -59,6 +59,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc"
       ],
@@ -147,6 +160,19 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745"
+      ],
+      "code": 0,
+      "stdout": "2\t0\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "1e032b0ffc13448e143902aa573d2ac557aad506",
         "--",
@@ -190,6 +216,18 @@
       ],
       "code": 0,
       "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..4c7442b 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745",
+        "--",
+        ":(top,literal)src/a.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..a9c7698 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+four\n"
     },
     {
       "arguments": [
@@ -326,6 +364,18 @@
         "src/a.rs": "100644 4c7442bcf5acd0f1e2a95fe4f12b12c6b779b585"
       }
     },
+    "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745": {
+      "parents": [
+        "89158655aedc12e4182abf5a38c79fd73e5401af"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 14\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "src/a.rs": "100644 a9c769858df1ba8d0b5306859ee203fe61b7e5ec"
+      }
+    },
     "b4661029acea701dddc6d81e5744302107015cc2": {
       "parents": [
         "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
@@ -345,6 +395,7 @@
     "5ff91639494693b1f238b5dc9baf8be95142c3ab": "e1\n",
     "7dfd8eaf0d4f4928ab9cd186969ea409c2109d58": "a\nb\nc\ne5\n",
     "814f4a422927b82f5f8a43f8fab6d3839e3983f2": "one\ntwo\n",
+    "a9c769858df1ba8d0b5306859ee203fe61b7e5ec": "one\nfour\n",
     "c1d277b502a7b08af23547f1c72b8658a1892679": "a\nb\nc\ne2\n",
     "dcfb2c64c34ddb0a1b9a9b79a8662ca1f5962b45": "one\nlate\n",
     "de980441c3ab03a8c07dda1ad27b8a11f39deb1e": "a\nb\nc\n",

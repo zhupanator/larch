@@ -52,6 +52,10 @@ pub struct Verified {
     pub conditions: Vec<Condition>,
     /// The new defects that were confirmed.
     pub new: New,
+    /// What the reviews of the repairs left and the check didn't clear. The next
+    /// cycle's snapshot hands it to the search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Harm>,
 }
 
 /// One repair child, as it was checked.
@@ -129,6 +133,7 @@ impl Record for Verified {
             "a condition",
             self.conditions.iter().map(|it| (&it.finding, &it.step)),
         )?;
+        distinct("a harm", self.left.iter().map(|it| &it.defect))?;
         for one in &self.conditions {
             filled(&one.finding.to_string(), "reason", &one.why)?;
             let own = self.repairs.iter().find(|it| it.step == one.step);
@@ -159,7 +164,8 @@ pub struct LateChecked {
     pub revisions: Vec<Revision>,
     /// The PRs whose change was read.
     pub prs: Vec<String>,
-    /// The serious defects that were confirmed.
+    /// The serious defects that were confirmed, and what the children's reviews left
+    /// and the check didn't clear.
     pub harms: Vec<Harm>,
 }
 
@@ -613,6 +619,8 @@ impl Review<'_> {
                 });
             }
         }
+        let left = self.verified(self.cycle).into_iter();
+        harms.extend(left.flat_map(|it| &it.left).cloned());
         harms
     }
 

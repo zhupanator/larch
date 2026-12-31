@@ -104,7 +104,7 @@ pub use session_lifecycle::{
 };
 pub use vendor_reviewers::{
     CheckReviewersContext, PanelProbeContext, check_reviewers, prepare_codex_home, probe_panel,
-    run_cursor_model_list,
+    probe_setups, run_cursor_model_list,
 };
 
 /// Return metadata compiled into the adapter layer.

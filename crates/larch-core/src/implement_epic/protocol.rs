@@ -100,6 +100,13 @@ pub const fn needs_first_checkpoint(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether a reviewer has an id of its own, apart from the CLI it runs on, and
+/// the panel and its prices come from the tables of [`crate::review_engine::panel`].
+#[must_use]
+pub const fn names_reviewers(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2

@@ -1,0 +1,461 @@
+//! The reviewers of protocol 3 (#9549): who they are, what each may do, and
+//! what each runs on.
+//!
+//! [`ROLES`] is the panel's contract. A role has an id that never changes its
+//! meaning, its specialty and its rights. The shipped table [`SHIPPED`] assigns
+//! each role the CLI, model and effort it runs on today, and repeats the
+//! contract beside them, so that a row can be read alone. A table that says
+//! otherwise is refused: a new assignment never changes a right.
+//!
+//! Roles, not CLIs, are what everything else is kept by. Two roles on the same
+//! model stay two reviewers. Only the probe goes by [`Setup`], once for each.
+
+use super::subject::Party;
+use crate::{
+    VENDOR_DESCRIPTORS, VendorProgram,
+    implement_epic::{
+        cost::prices::{Billing, PriceTable},
+        table::data_file_rows,
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The assignments the skill ships.
+pub const SHIPPED: &str = include_str!("../../../../skills/implement-epic/panel.tsv");
+
+/// The header every panel file starts with, after its comments.
+pub const HEADER: &str = "reviewer\tspecialty\trights\tcovers\tcli\tmodel\teffort";
+
+/// What a specialist of the final review looks for, and what every generic
+/// finder sweeps after a search of its own.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Specialty {
+    Requirements,
+    Data,
+    State,
+    Security,
+    Tests,
+}
+
+impl Specialty {
+    /// All five, in the order every text gives them.
+    pub const ALL: [Self; 5] = [
+        Self::Requirements,
+        Self::Data,
+        Self::State,
+        Self::Security,
+        Self::Tests,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Requirements => "requirements",
+            Self::Data => "data",
+            Self::State => "state",
+            Self::Security => "security",
+            Self::Tests => "tests",
+        }
+    }
+}
+
+/// What a reviewer may do.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Right {
+    /// Search, and propose findings.
+    Propose,
+    /// Take positions and discuss them.
+    Negotiate,
+    /// Check repairs.
+    Check,
+    /// Decide what becomes of new claims, as the judge.
+    Sort,
+}
+
+impl Right {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Propose => "propose",
+            Self::Negotiate => "negotiate",
+            Self::Check => "check",
+            Self::Sort => "sort",
+        }
+    }
+}
+
+/// Whose review a role takes part in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Level {
+    /// The review of one child.
+    Child,
+    /// The final review of the epic.
+    Epic,
+}
+
+/// One role of the panel's contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Role {
+    pub id: &'static str,
+    pub level: Level,
+    /// `None` for a generic reviewer and for a judge.
+    pub specialty: Option<Specialty>,
+    pub rights: &'static [Right],
+    /// The role this one stands in for, and only when that one is out.
+    pub covers: Option<&'static str>,
+}
+
+const FRONTIER: &[Right] = &[Right::Propose, Right::Negotiate, Right::Check];
+const PROPOSES: &[Right] = &[Right::Propose];
+const SORTS: &[Right] = &[Right::Sort];
+
+const fn role(id: &'static str, level: Level, rights: &'static [Right]) -> Role {
+    Role {
+        id,
+        level,
+        specialty: None,
+        rights,
+        covers: None,
+    }
+}
+
+const fn specialist(id: &'static str, specialty: Specialty) -> Role {
+    Role {
+        specialty: Some(specialty),
+        ..role(id, Level::Epic, PROPOSES)
+    }
+}
+
+const fn substitute(id: &'static str, of: Role) -> Role {
+    Role {
+        id,
+        covers: Some(of.id),
+        ..of
+    }
+}
+
+const CHILD_GENERIC: Role = role("child-generic", Level::Child, FRONTIER);
+const CHILD_JUDGE: Role = role("child-judge", Level::Child, SORTS);
+const EPIC_GENERIC: Role = role("epic-generic", Level::Epic, FRONTIER);
+const EPIC_JUDGE: Role = role("epic-judge", Level::Epic, SORTS);
+
+/// Every reviewer there is, in the order a table lists them.
+///
+/// A judge is outside the discovery panel. No other role has a substitute: a
+/// proposer that is out leaves a gap on record.
+pub const ROLES: [Role; 15] = [
+    CHILD_GENERIC,
+    role("child-proposer", Level::Child, PROPOSES),
+    substitute("child-generic-substitute", CHILD_GENERIC),
+    CHILD_JUDGE,
+    substitute("child-judge-substitute", CHILD_JUDGE),
+    EPIC_GENERIC,
+    specialist("epic-requirements", Specialty::Requirements),
+    specialist("epic-data", Specialty::Data),
+    specialist("epic-state", Specialty::State),
+    specialist("epic-security", Specialty::Security),
+    specialist("epic-tests", Specialty::Tests),
+    role("epic-peer", Level::Epic, &[Right::Negotiate, Right::Check]),
+    substitute("epic-generic-substitute", EPIC_GENERIC),
+    EPIC_JUDGE,
+    substitute("epic-judge-substitute", EPIC_JUDGE),
+];
+
+impl Role {
+    #[must_use]
+    pub fn may(&self, right: Right) -> bool {
+        self.rights.contains(&right)
+    }
+
+    /// Whether this role answers for all of the repository's rules at its
+    /// level: the generic reviewer that searches and checks, or its substitute.
+    #[must_use]
+    pub fn answers_for_rules(&self) -> bool {
+        self.rights == FRONTIER
+    }
+
+    /// Whether it searches in every round, and isn't only a stand-in.
+    #[must_use]
+    pub fn finds(&self) -> bool {
+        self.covers.is_none() && self.may(Right::Propose)
+    }
+
+    fn specialty_name(&self) -> &'static str {
+        match self.specialty {
+            Some(specialty) => specialty.as_str(),
+            None if self.may(Right::Sort) => "-",
+            None => "generic",
+        }
+    }
+
+    fn rights_text(&self) -> String {
+        self.rights
+            .iter()
+            .map(|right| right.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// The CLI, model and effort of a call.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub cli: VendorProgram,
+    pub model: String,
+    /// `None` for a model that takes none.
+    pub effort: Option<String>,
+}
+
+impl fmt::Display for Setup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} {}",
+            self.cli.executable(),
+            self.model,
+            self.effort.as_deref().unwrap_or("-")
+        )
+    }
+}
+
+/// A role and what it runs on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Reviewer {
+    pub role: Role,
+    pub setup: Setup,
+}
+
+/// What the probe of one setup found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupProbe {
+    pub setup: Setup,
+    /// Why no call of it can run; `None` when one can.
+    pub unavailable: Option<String>,
+    pub billing: Billing,
+}
+
+/// Every role with its assignment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Panel {
+    reviewers: Vec<Reviewer>,
+}
+
+impl Panel {
+    /// The shipped assignments.
+    ///
+    /// # Errors
+    /// Names the shipped file's faults (a test proves it has none).
+    pub fn shipped() -> Result<Self, String> {
+        Self::parse(SHIPPED)
+    }
+
+    /// Parse a panel file: one row for each of [`ROLES`]. A file with any fault
+    /// assigns nothing.
+    ///
+    /// # Errors
+    /// Every fault with its line, and each role without a row, `; `-separated.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (lines, mut faults) = data_file_rows(text, HEADER, |_| {});
+        let mut reviewers: Vec<Reviewer> = Vec::new();
+        for (number, line) in lines {
+            match parse_row(line) {
+                Ok(row) if reviewers.iter().any(|one| one.role.id == row.role.id) => {
+                    faults.push(format!("line {number}: {} is assigned twice", row.role.id));
+                }
+                Ok(row) => reviewers.push(row),
+                Err(why) => faults.push(format!("line {number}: {why}")),
+            }
+        }
+        // A row with a fault of its own is named by that fault alone.
+        if faults.is_empty() {
+            faults.extend(
+                ROLES
+                    .iter()
+                    .filter(|role| reviewers.iter().all(|one| one.role.id != role.id))
+                    .map(|role| format!("no row assigns {}", role.id)),
+            );
+        }
+        if faults.is_empty() {
+            Ok(Self { reviewers })
+        } else {
+            Err(faults.join("; "))
+        }
+    }
+
+    /// Every reviewer, in table order.
+    #[must_use]
+    pub fn reviewers(&self) -> &[Reviewer] {
+        &self.reviewers
+    }
+
+    /// The reviewer `id`.
+    ///
+    /// # Errors
+    /// Refuses an id that is no reviewer's.
+    pub fn reviewer(&self, id: &Party) -> Result<&Reviewer, String> {
+        self.reviewers
+            .iter()
+            .find(|one| one.role.id == id.as_str())
+            .ok_or_else(|| format!("`{id}` is no reviewer"))
+    }
+
+    /// The reviewers that search at `level` in every round.
+    pub fn finders(&self, level: Level) -> impl Iterator<Item = &Reviewer> {
+        self.reviewers
+            .iter()
+            .filter(move |one| one.role.level == level && one.role.finds())
+    }
+
+    /// The substitute of the reviewer `id`, where the contract permits one.
+    #[must_use]
+    pub fn substitute(&self, id: &Party) -> Option<&Reviewer> {
+        self.reviewers
+            .iter()
+            .find(|one| one.role.covers == Some(id.as_str()))
+    }
+
+    /// Each distinct setup once, in table order: what a session probes.
+    #[must_use]
+    pub fn setups(&self) -> Vec<Setup> {
+        let mut setups: Vec<Setup> = Vec::new();
+        for one in &self.reviewers {
+            if !setups.contains(&one.setup) {
+                setups.push(one.setup.clone());
+            }
+        }
+        setups
+    }
+
+    /// Each reviewer with why it can't be called, `None` when it can.
+    fn answers<'a>(
+        &'a self,
+        probes: &'a [SetupProbe],
+    ) -> impl Iterator<Item = (&'a Reviewer, Option<&'a str>)> {
+        self.reviewers.iter().map(|one| {
+            let why = probes
+                .iter()
+                .find(|probe| probe.setup == one.setup)
+                .map_or(Some("not probed"), |probe| probe.unavailable.as_deref());
+            (one, why)
+        })
+    }
+
+    /// The lines `reviewers` prints: one for each reviewer, then how each
+    /// setup's calls are billed.
+    #[must_use]
+    pub fn report(&self, probes: &[SetupProbe]) -> Vec<String> {
+        let reviewers = self.answers(probes).map(|(one, why)| {
+            why.map_or_else(
+                || format!("reviewer {} ok {}", one.role.id, one.setup),
+                |why| format!("reviewer {} unavailable {why}", one.role.id),
+            )
+        });
+        let billing = probes
+            .iter()
+            .map(|probe| format!("billing {} {}", probe.setup, probe.billing.as_str()));
+        reviewers.chain(billing).collect()
+    }
+
+    /// The reviewers a session goes on without, each with the reason.
+    ///
+    /// # Errors
+    /// Refuses a new loop when neither the child's generic reviewer nor its
+    /// substitute can be called: without one there is no review.
+    pub fn admit(
+        &self,
+        probes: &[SetupProbe],
+        new_loop: bool,
+    ) -> Result<Vec<(&'static str, String)>, String> {
+        let down: Vec<(&'static str, String)> = self
+            .answers(probes)
+            .filter_map(|(one, why)| Some((one.role.id, why?.to_owned())))
+            .collect();
+        let needed = |role: &Role| role.level == Level::Child && role.answers_for_rules();
+        let without: Vec<String> = down
+            .iter()
+            .filter(|(id, _)| ROLES.iter().any(|role| role.id == *id && needed(role)))
+            .map(|(id, why)| format!("{id} {why}"))
+            .collect();
+        if new_loop && without.len() == ROLES.iter().filter(|role| needed(role)).count() {
+            return Err(format!(
+                "no independent reviewer can be called: {}",
+                without.join("; ")
+            ));
+        }
+        Ok(down)
+    }
+
+    /// Refuse a panel whose calls could not be priced, whether or not they can
+    /// run now.
+    ///
+    /// # Errors
+    /// Names each reviewer, model and billing mode without a row in `prices`.
+    pub fn check_priced(&self, probes: &[SetupProbe], prices: &PriceTable) -> Result<(), String> {
+        let missing: Vec<String> = self
+            .reviewers
+            .iter()
+            .filter_map(|one| {
+                let billing = probes
+                    .iter()
+                    .find(|probe| probe.setup == one.setup)?
+                    .billing;
+                let why = prices.lookup(&one.setup.model, billing).err()?;
+                Some(format!("{}: {why}", one.role.id))
+            })
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no price for {}", missing.join("; ")))
+        }
+    }
+}
+
+fn parse_row(line: &str) -> Result<Reviewer, String> {
+    let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
+    let [id, specialty, rights, covers, cli, model, effort] = cells[..] else {
+        return Err(format!(
+            "a row needs 7 fields, not `{}`",
+            line.replace('\t', " ")
+        ));
+    };
+    if cells.iter().any(|cell| cell.is_empty()) {
+        return Err(format!("{id}: a field is empty"));
+    }
+    let role = ROLES
+        .into_iter()
+        .find(|role| role.id == id)
+        .ok_or_else(|| format!("`{id}` is no reviewer of the panel"))?;
+    for (what, given, want) in [
+        (
+            "its specialty is",
+            specialty,
+            role.specialty_name().to_owned(),
+        ),
+        ("its rights are", rights, role.rights_text()),
+        ("it covers", covers, role.covers.unwrap_or("-").to_owned()),
+    ] {
+        if given != want {
+            return Err(format!("{id}: {what} `{want}`, not `{given}`"));
+        }
+    }
+    let cli = VENDOR_DESCRIPTORS
+        .get(cli)
+        .ok_or_else(|| format!("{id}: `{cli}` is no CLI (claude, codex, cursor)"))?
+        .program();
+    if model.ends_with("-fast") {
+        return Err(format!(
+            "{id}: `{model}` is a dearer -fast mode; name the model itself"
+        ));
+    }
+    Ok(Reviewer {
+        role,
+        setup: Setup {
+            cli,
+            model: model.to_owned(),
+            effort: (effort != "-").then(|| effort.to_owned()),
+        },
+    })
+}

@@ -498,19 +498,30 @@ pub fn admit(probes: &[ReviewerProbe], new_loop: bool) -> Result<(Vec<String>, S
             down[0].1, down[1].1
         ));
     }
+    let named: Vec<(&str, String)> = down
+        .into_iter()
+        .map(|(cli, why)| (cli.as_str(), why))
+        .collect();
+    Ok(panel_down(&named))
+}
+
+/// The `panel` lines of the reviewers that are `down`, each with the reason,
+/// and the brief's `{{panel}}` value.
+#[must_use]
+pub fn panel_down(down: &[(&str, String)]) -> (Vec<String>, String) {
     let lines = down
         .iter()
-        .map(|(cli, why)| format!("panel\t{}\tunavailable\t{}", cli.as_str(), one_line(why)))
+        .map(|(name, why)| format!("panel\t{name}\tunavailable\t{}", one_line(why)))
         .collect();
     let value = if down.is_empty() {
         "none".to_owned()
     } else {
         down.iter()
-            .map(|(cli, why)| format!("{} unavailable: {}", cli.as_str(), one_line(why)))
+            .map(|(name, why)| format!("{name} unavailable: {}", one_line(why)))
             .collect::<Vec<_>>()
             .join("; ")
     };
-    Ok((lines, value))
+    (lines, value)
 }
 
 /// Refuse a panel the run could not pay for (#9455): a CLI that can review

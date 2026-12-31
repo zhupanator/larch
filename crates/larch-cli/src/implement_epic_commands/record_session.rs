@@ -10,7 +10,7 @@ use super::{
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
     watching::{
-        agent_files, check_transcript, cli_costs, price_table, recorded_agents, session_dir_of,
+        agent_files, check_transcript, cli_costs, prices_of, recorded_agents, session_dir_of,
         step_names,
     },
 };
@@ -381,7 +381,8 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .flatten();
     let draining = run.as_ref().map_or_default(|run| run.read("draining"));
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
-    let table = price_table(&Run::settings()?)?;
+    let protocol = run.as_ref().map(Run::protocol).transpose()?;
+    let table = prices_of(protocol, &Run::settings()?)?;
     let read_date = table.read_date().to_owned();
     let pricing = Pricing::Table(table);
     let (files, mut gaps) = agent_files(&session_dir_of(&transcript));

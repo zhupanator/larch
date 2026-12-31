@@ -53,7 +53,7 @@ mod tests {
         let fixture = tempfile::tempdir().expect("fixture");
         let root = fixture.path();
         let refused = |change: &dyn Fn(&mut Command)| {
-            let mut command = Command::new("larch");
+            let mut command = Command::new("larch"); // lint-subprocess-via-runner: ok it is never started
             for name in [CLEANUP_TMP_ROOT, "TMPDIR", "HOME"] {
                 command.env(name, root);
             }

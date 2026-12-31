@@ -412,6 +412,16 @@ impl<R: ExternalProcessRunner> Git<R> {
 }
 
 impl Git {
+    /// Check out `commit` on no branch.
+    pub(super) async fn detach(&self, commit: &str) -> Result<(), String> {
+        let target = git_ref(commit)?;
+        self.cli()?
+            .checkout(CheckoutRequest::Detach { target }, &self.cancellation)
+            .await
+            .map(drop)
+            .map_err(|error| failed(&format!("check out {commit}"), &error))
+    }
+
     /// Check out `branch` as a local branch at `origin/<branch>`, tracking it.
     async fn check_out(&self, branch: &str) -> Result<(), String> {
         let request = CheckoutRequest::Branch {

@@ -353,7 +353,7 @@ pub fn oos_block_identity(block: &str) -> String {
 /// A span closes on a run as long as the one that opened it, and an unmatched
 /// run is text. Outside a span a backslash escapes the character after it, so
 /// an escaped backtick is text too.
-fn inline_code_spans(line: &str) -> Vec<Range<usize>> {
+pub fn inline_code_spans(line: &str) -> Vec<Range<usize>> {
     let run = |start: usize| {
         line[start..]
             .bytes()

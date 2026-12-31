@@ -1,6 +1,6 @@
 # Discuss: positions on a review's claims
 
-**Consumer**: Every negotiator under `/implement-epic`'s protocol 3: the change's owner and the independent reviewer, for a child and for an epic.
+**Consumer**: Every negotiator under `/implement-epic`'s protocol 3: the change's owner and the independent reviewer for a child, and for an epic its driver and two reviewers.
 
 **Contract**: Take a position on each item, on evidence, in at most two exchanges. The command puts the sections that apply into each request, adds the items, and settles from the answers.
 

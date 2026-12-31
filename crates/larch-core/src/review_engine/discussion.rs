@@ -15,8 +15,10 @@ use super::{
     panel::{Level, ROLES, Right},
     position::{Condition, Position, Positions, Refutation, Required, Same, View, Wording},
     record::{Fault, Record, RecordRef},
-    settled::{Disagreement, Item, Settled, Settlement, Stand},
-    subject::{ClaimId, ClaimRef, Evidence, EvidenceKind, ItemId, Party, Place, Severity, Unit},
+    settled::{Candidate, Choice, Choices, Chosen, Disagreement, Item, Settled, Settlement, Stand},
+    subject::{
+        ClaimId, ClaimRef, Evidence, EvidenceKind, ItemId, Party, Place, Severity, Unit, filled,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -41,6 +43,18 @@ pub struct Discussion {
     pub others: Vec<Seat>,
     /// Most characters of the items in one call.
     pub part_chars: usize,
+    /// What earlier rounds and cycles of an epic's review confirmed.
+    pub earlier: Vec<Earlier>,
+}
+
+/// A defect that an earlier round confirmed, as the negotiators are told it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Earlier {
+    pub id: ItemId,
+    pub title: String,
+    pub failure: String,
+    pub required: String,
 }
 
 /// One independent negotiator's place in the discussion.
@@ -83,9 +97,26 @@ impl Discussion {
             lead,
             others,
             part_chars: PART_CHARS,
+            earlier: Vec::new(),
         };
         new.check()?;
         Ok(new)
+    }
+
+    /// The same where the review knows the defects `earlier` already.
+    ///
+    /// # Errors
+    /// One is named twice, or has no text, or the review is a child's.
+    pub fn knowing(mut self, earlier: Vec<Earlier>) -> Result<Self, String> {
+        self.earlier = earlier;
+        self.check()?;
+        Ok(self)
+    }
+
+    /// Whether the negotiators choose the repairs too (contract 18). A child's
+    /// owner chooses alone.
+    pub(super) fn chooses(&self) -> bool {
+        self.lead.as_str() == "driver"
     }
 
     /// Every role that takes positions, the lead first.
@@ -96,7 +127,7 @@ impl Discussion {
 
 impl Record for Discussion {
     const KIND: &'static str = "review-discussion";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -119,6 +150,16 @@ impl Record for Discussion {
         };
         for seat in &self.others {
             seat.check(level)?;
+        }
+        if !(self.earlier.is_empty() || self.chooses()) {
+            return Err("only the review of an epic knows earlier defects".to_owned());
+        }
+        super::subject::distinct("an earlier defect", self.earlier.iter().map(|it| &it.id))?;
+        for one in &self.earlier {
+            let what = one.id.as_str();
+            filled(what, "title", &one.title)?;
+            filled(what, "failure", &one.failure)?;
+            filled(what, "required result", &one.required)?;
         }
         let stand_ins = self.others.iter().filter_map(|seat| seat.stand_in.as_ref());
         super::subject::distinct("a negotiator", self.roles().chain(stand_ins))
@@ -243,6 +284,7 @@ pub struct Table<'a> {
     pub(super) inventory: &'a Inventory,
     pub(super) kept: Vec<Kept<'a>>,
     given: &'a [Given],
+    choices: Option<(RecordRef, &'a Choices)>,
 }
 
 /// The name of the item that `claim` leads, unique over the rounds, cycles and
@@ -278,6 +320,7 @@ impl<'a> Table<'a> {
             inventory,
             kept: kept(inventory)?,
             given: &[],
+            choices: None,
         };
         for (at, one) in given.iter().enumerate() {
             table.given = &given[..at];
@@ -285,6 +328,39 @@ impl<'a> Table<'a> {
         }
         table.given = given;
         Ok(table)
+    }
+
+    /// The same with the lead's `choices` of repairs, kept as `record`.
+    ///
+    /// # Errors
+    /// They are of other positions, or leave out or decide more than what was
+    /// left to the lead.
+    pub fn with_choices(mut self, record: RecordRef, choices: &'a Choices) -> Result<Self, String> {
+        self.choices = None;
+        if choices.by != self.discussion.lead
+            || choices.claims != self.discussion.claims
+            || choices.positions != self.records()
+        {
+            return Err("the repairs were chosen on other positions".to_owned());
+        }
+        let due = self.unchosen()?;
+        if !due
+            .iter()
+            .map(|it| &it.id)
+            .eq(choices.items.iter().map(|it| &it.item))
+        {
+            return Err("the repairs were chosen for other items".to_owned());
+        }
+        for (one, item) in choices.items.iter().zip(&due) {
+            if !Choice::leaves(&self.named_for(&item.id)?, &one.chosen) {
+                return Err(format!(
+                    "{}: a repair that somebody calls adequate is chosen where there is one, and only then",
+                    one.item
+                ));
+            }
+        }
+        self.choices = Some((record, choices));
+        Ok(self)
     }
 
     /// The role that `positions` were taken for.
@@ -414,6 +490,14 @@ impl<'a> Table<'a> {
         second: Option<&Joint<'_>>,
     ) -> Result<(), String> {
         let id = &one.item;
+        if !(one.repairs.is_empty() || self.discussion.chooses()) {
+            return Err(format!("{id}: the negotiators choose no repair here"));
+        }
+        if let Some(known) = &one.known
+            && !self.discussion.earlier.iter().any(|it| it.id == *known)
+        {
+            return Err(format!("{id}: no earlier defect {known} was shown"));
+        }
         let beside: BTreeSet<ClaimRef> = self.beside(of).into_iter().collect();
         if (one.same.iter().map(|it| it.claim.clone())).collect::<BTreeSet<_>>() != beside {
             return Err(format!(
@@ -639,7 +723,8 @@ impl<'a> Table<'a> {
     /// The items that differ after exchange 1.
     ///
     /// Two that no longer ask for the same differ, in severity too, and so do
-    /// two that don't both change a documented contract. The other negotiators
+    /// two that don't both change a documented contract. Where the negotiators
+    /// choose the repair, one that no two of them want differs. The others
     /// haven't seen a split or a join, so what that asks for is shown to them.
     ///
     /// # Errors
@@ -654,8 +739,13 @@ impl<'a> Table<'a> {
                 })
                 .collect();
             let asked: BTreeSet<Asks> = all.iter().flatten().map(|it| Asks::of(&it.view)).collect();
+            let unchosen = || {
+                asked.iter().any(|it| it.scope == Scope::Repair)
+                    && Choice::wanted(&candidates(&self.sides(joint, false))).is_none()
+            };
             let nothing = asked.iter().all(|asks| *asks == Asks::NOTHING);
             asked.len() > 1
+                || (self.discussion.chooses() && unchosen())
                 || (joint.regrouped.is_some() && !nothing)
                 || !alike(all.iter().flatten().map(|it| changes_contract(self, it)))
                 || !alike(all.iter().map(|own| {
@@ -674,17 +764,77 @@ impl<'a> Table<'a> {
     /// A position that is missing in either exchange, or a reference that leads
     /// to nothing.
     pub fn settle(&self) -> Result<Settlement, String> {
-        let disputed: BTreeSet<ItemId> = self.disputed()?.into_iter().map(|it| it.id).collect();
-        self.complete(2)?;
-        let items = (self.joints()?.iter())
-            .map(|joint| self.settled(joint, disputed.contains(&joint.id)))
-            .collect::<Result<_, _>>()?;
+        let items = self.items()?;
+        if let Some(one) = items.iter().find(|it| self.lacks_choice(it)) {
+            return Err(format!(
+                "{} has not chosen the repair of {}, which no two negotiators agree on",
+                self.discussion.lead, one.id
+            ));
+        }
         Ok(Settlement {
             place: self.discussion.place.clone(),
             claims: self.discussion.claims.clone(),
-            positions: self.given.iter().map(|it| it.record.clone()).collect(),
+            positions: self.records(),
+            choices: self.choices.as_ref().map(|(record, _)| record.clone()),
             items,
         })
+    }
+
+    /// The records of all positions given.
+    pub(super) fn records(&self) -> Vec<RecordRef> {
+        self.given.iter().map(|it| it.record.clone()).collect()
+    }
+
+    fn lacks_choice(&self, item: &Item) -> bool {
+        self.discussion.chooses() && matches!(&item.outcome, Settled::Repair { choice: None, .. })
+    }
+
+    /// The items whose repair the lead has to choose, since no two negotiators
+    /// want the same one.
+    ///
+    /// # Errors
+    /// As [`Self::settle`].
+    pub fn unchosen(&self) -> Result<Vec<Item>, String> {
+        let mut items = self.items()?;
+        items.retain(|it| self.lacks_choice(it));
+        Ok(items)
+    }
+
+    /// The items as the positions settle them.
+    fn items(&self) -> Result<Vec<Item>, String> {
+        let disputed: BTreeSet<ItemId> = self.disputed()?.into_iter().map(|it| it.id).collect();
+        self.complete(2)?;
+        (self.joints()?.iter())
+            .map(|joint| self.settled(joint, disputed.contains(&joint.id)))
+            .collect()
+    }
+
+    /// The repairs named last for `item`, with who is for each.
+    pub(super) fn named_for(&self, item: &ItemId) -> Result<Vec<Candidate>, String> {
+        let discussed = self.disputed()?.iter().any(|it| it.id == *item);
+        let joints = self.joints()?;
+        let joint = joints.iter().find(|it| it.id == *item);
+        let joint = joint.ok_or_else(|| format!("{item} is no item of this discussion"))?;
+        Ok(candidates(&self.sides(joint, discussed)))
+    }
+
+    /// Each role's word on `joint`: the last, or that of exchange 1.
+    pub(super) fn sides(&self, joint: &Joint<'_>, last: bool) -> Vec<Side<'a>> {
+        (self.discussion.roles())
+            .flat_map(|role| {
+                let own = if last {
+                    self.position(role, 2, &joint.id).into_iter().collect()
+                } else {
+                    self.firsts(role, joint)
+                };
+                own.into_iter().map(move |(given, position)| Side {
+                    role,
+                    given,
+                    position,
+                    asks: Asks::of(&position.view),
+                })
+            })
+            .collect()
     }
 
     /// Refuse a `settlement` that is not the one these positions make.
@@ -708,21 +858,7 @@ impl<'a> Table<'a> {
     }
 
     fn settled(&self, joint: &Joint<'_>, discussed: bool) -> Result<Item, String> {
-        let sides: Vec<Side<'a>> = (self.discussion.roles())
-            .flat_map(|role| {
-                let last = if discussed {
-                    self.position(role, 2, &joint.id).into_iter().collect()
-                } else {
-                    self.firsts(role, joint)
-                };
-                last.into_iter().map(move |(given, position)| Side {
-                    role,
-                    given,
-                    position,
-                    asks: Asks::of(&position.view),
-                })
-            })
-            .collect();
+        let sides = self.sides(joint, discussed);
         let Decided {
             asks,
             mut reasons,
@@ -761,7 +897,7 @@ impl<'a> Table<'a> {
                 Settled::Repair {
                     severity,
                     condition,
-                    choice: None,
+                    choice: self.choice(&joint.id, &sides),
                 }
             }
             (Scope::File, severity @ Some(_)) => Settled::File { severity },
@@ -795,7 +931,33 @@ impl<'a> Table<'a> {
                 decided_by: reasons.join("; "),
                 refuted_by: refuted_by.into_iter().cloned().collect(),
             }),
+            known: self.known(&sides),
         })
+    }
+
+    /// The earlier defect that two roles take the item for.
+    fn known(&self, sides: &[Side<'_>]) -> Option<ItemId> {
+        let names = |role: &Party, id: &ItemId| {
+            (sides.iter()).any(|it| it.role == role && it.position.known.as_ref() == Some(id))
+        };
+        let two = |id: &&ItemId| self.discussion.roles().filter(|it| names(it, id)).count() > 1;
+        (self.discussion.earlier.iter().map(|it| &it.id))
+            .find(two)
+            .cloned()
+    }
+
+    /// The repair of `item` where negotiators choose one, `None` until the lead
+    /// has chosen what was left to it.
+    fn choice(&self, item: &ItemId, sides: &[Side<'a>]) -> Option<Choice> {
+        let candidates = self.discussion.chooses().then(|| candidates(sides))?;
+        let chosen = if let Some(candidate) = Choice::wanted(&candidates) {
+            Chosen::Supported { candidate }
+        } else {
+            let (_, choices) = self.choices.as_ref()?;
+            let own = choices.items.iter().find(|it| it.item == *item)?;
+            own.chosen.clone()
+        };
+        Some(Choice { candidates, chosen })
     }
 
     /// All that `side` brought in a disagreement, in either exchange.
@@ -1039,8 +1201,38 @@ impl<'a> Table<'a> {
     }
 }
 
+/// The repairs that `sides` name, each once, in the order of the roles.
+pub(super) fn candidates(sides: &[Side<'_>]) -> Vec<Candidate> {
+    let mut all: Vec<Candidate> = Vec::new();
+    for (role, one) in
+        (sides.iter()).flat_map(|it| it.position.repairs.iter().map(|one| (it.role, one)))
+    {
+        let at = all
+            .iter()
+            .position(|it| it.repair == one.repair)
+            .unwrap_or_else(|| {
+                all.push(Candidate {
+                    repair: one.repair.clone(),
+                    supported_by: Vec::new(),
+                    adequate_to: Vec::new(),
+                });
+                all.len() - 1
+            });
+        let candidate = &mut all[at];
+        let own = if one.supported {
+            &mut candidate.supported_by
+        } else {
+            &mut candidate.adequate_to
+        };
+        if !own.contains(role) {
+            own.push(role.clone());
+        }
+    }
+    all
+}
+
 /// One role's last word on an item.
-struct Side<'a> {
+pub(super) struct Side<'a> {
     role: &'a Party,
     given: &'a Given,
     position: &'a Position,

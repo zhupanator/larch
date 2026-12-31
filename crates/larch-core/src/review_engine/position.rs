@@ -93,6 +93,8 @@ pub struct Position {
     /// Whether each claim that is to be filed, and was marked as perhaps the
     /// same, is this defect.
     pub same: Vec<Same>,
+    /// The defect of an earlier round of an epic's review that this one is.
+    pub known: Option<ItemId>,
 }
 
 /// Evidence that refutes: its `shows` is the failure it refutes.
@@ -263,7 +265,7 @@ impl Position {
 
 impl Record for Positions {
     const KIND: &'static str = "review-positions";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = PositionsId;
 
     fn id(&self) -> PositionsId {

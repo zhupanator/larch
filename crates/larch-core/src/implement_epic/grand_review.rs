@@ -23,7 +23,11 @@ use crate::review_engine::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, fmt, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    str::FromStr,
+};
 
 /// What one round found that one project has to change.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -101,12 +105,14 @@ impl Repair {
     }
 }
 
-/// A finding's full name: `acme/app C1-R2-F3`.
+/// A finding's full name: `acme/app C1-R2-F3`, or `acme/app C1-V-F3` for one that
+/// the check of the cycle's repairs found.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Reference {
     pub project: String,
     pub cycle: u8,
+    /// 0 for the check of the cycle's repairs.
     pub round: u8,
     pub number: u32,
 }
@@ -121,7 +127,29 @@ impl Reference {
             number,
             ..
         } = self;
-        format!("C{cycle}-R{round}-F{number}")
+        match round {
+            0 => format!("C{cycle}-V-F{number}"),
+            _ => format!("C{cycle}-R{round}-F{number}"),
+        }
+    }
+}
+
+impl Reference {
+    /// Its cycle and its round, the check of a cycle's repairs after its rounds.
+    pub(crate) const fn order(&self) -> (u8, u8) {
+        let round = match self.round {
+            0 => u8::MAX,
+            round => round,
+        };
+        (self.cycle, round)
+    }
+
+    /// The cycle whose repairs are for it.
+    pub(super) const fn repaired_in(&self) -> u8 {
+        match self.round {
+            0 => self.cycle + 1,
+            _ => self.cycle,
+        }
     }
 }
 
@@ -137,12 +165,14 @@ impl FromStr for Reference {
         let read = || {
             let (project, name) = text.split_once(' ')?;
             let mut parts = name.split('-');
-            let mut part = |mark: char| parts.next()?.strip_prefix(mark);
             Some(Self {
                 project: project.to_owned(),
-                cycle: part('C')?.parse().ok()?,
-                round: part('R')?.parse().ok()?,
-                number: part('F')?.parse().ok()?,
+                cycle: parts.next()?.strip_prefix('C')?.parse().ok()?,
+                round: match parts.next()? {
+                    "V" => 0,
+                    round => round.strip_prefix('R')?.parse().ok()?,
+                },
+                number: parts.next()?.strip_prefix('F')?.parse().ok()?,
             })
         };
         // Written again it is the same, so a name has one form.
@@ -161,6 +191,16 @@ impl TryFrom<String> for Reference {
 impl From<Reference> for String {
     fn from(name: Reference) -> Self {
         name.to_string()
+    }
+}
+
+/// The cycle that repairs what `place` found: what the check of a cycle's repairs
+/// leaves is for the next one.
+pub(super) const fn repaired_in(place: &Place) -> u8 {
+    match place.unit {
+        Unit::Epic { cycle } => cycle,
+        Unit::Repairs { cycle, .. } => cycle + 1,
+        _ => 0,
     }
 }
 
@@ -184,6 +224,12 @@ impl fmt::Display for FindingsId {
 }
 
 impl Finding {
+    /// The first name of its defect.
+    #[must_use]
+    pub fn known_as(&self) -> &ItemId {
+        self.first.as_ref().unwrap_or(&self.defect)
+    }
+
     fn check(&self, number: u32) -> Result<(), String> {
         let what = &self.defect;
         if self.number != number {
@@ -237,15 +283,16 @@ impl Findings {
     /// The full name of its finding `number`.
     #[must_use]
     pub fn reference(&self, number: u32) -> Reference {
-        let cycle = match self.place.unit {
-            Unit::Epic { cycle } => cycle,
+        let (cycle, round) = match self.place.unit {
+            Unit::Epic { cycle } => (cycle, self.place.round),
+            Unit::Repairs { cycle, .. } => (cycle, 0),
             // `check` refuses any other.
-            _ => 0,
+            _ => (0, 0),
         };
         Reference {
             project: self.project.clone(),
             cycle,
-            round: self.place.round,
+            round,
             number,
         }
     }
@@ -507,7 +554,8 @@ fn repeated_by_security(inventory: &Inventory, claims: &[ClaimRef]) -> bool {
 
 /// The new defects of a round, which decide on another one. A defect of several
 /// projects is one, and one that is back is none.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct New {
     pub critical: u32,
     pub blocking: u32,
@@ -599,26 +647,73 @@ fn occurrences(
 /// first names.
 ///
 /// Its `claims` repeat a claim of theirs, or its `settlement` takes an
-/// item for one. Each may be open again. None is a new one.
+/// item for one. Each may be open again. None is a new one. With each goes whether
+/// this round shows that it is private.
 #[must_use]
 pub fn back(
     claims: &Inventory,
     settlement: Option<&Settlement>,
     before: &[&Settlement],
-) -> BTreeSet<ItemId> {
+) -> BTreeMap<ItemId, bool> {
     let repairs = |it: &Settled| matches!(it, Settled::Repair { .. });
     let told = settlement.iter().flat_map(|it| &it.items);
-    let mut all: BTreeSet<ItemId> = told
+    let mut all: BTreeMap<ItemId, bool> = told
         .filter(|it| repairs(&it.outcome))
-        .filter_map(|it| it.known.clone())
+        .filter_map(|it| Some((it.known.clone()?, false)))
         .collect();
     let again: Vec<&ClaimRef> = claims.known.iter().map(|it| &it.claim).collect();
     for item in before.iter().flat_map(|it| &it.items) {
         if repairs(&item.outcome) && item.claims.iter().any(|it| again.contains(&it)) {
-            all.insert(item.known.clone().unwrap_or_else(|| item.id.clone()));
+            let id = item.known.clone().unwrap_or_else(|| item.id.clone());
+            *all.entry(id).or_default() |= repeated_by_security(claims, &item.claims);
         }
     }
     all
+}
+
+/// Add to `own`, the records of one round or check, each defect that is `open`
+/// there in a project, by its first name. `open` says whether it is private by now.
+///
+/// It is unchanged, as the last of the records `before` has it. So it is repaired
+/// again, against the condition that it had. It is private when it was so in any
+/// project. One that the same cycle's repairs are for already is left out.
+pub fn keep_open(
+    own: &mut [Findings],
+    before: &[Findings],
+    open: impl Fn(&ItemId, &str) -> Option<bool>,
+) {
+    let known = before.iter().flat_map(|it| &it.findings);
+    let private: BTreeSet<&ItemId> = known
+        .filter(|it| it.private)
+        .map(Finding::known_as)
+        .collect();
+    for record in own {
+        let mut last: BTreeMap<&ItemId, (Reference, &Finding)> = BTreeMap::new();
+        for known in before.iter().filter(|it| it.project == record.project) {
+            for finding in &known.findings {
+                let at = known.reference(finding.number);
+                let held = last.get(finding.known_as());
+                if held.is_none_or(|(it, _)| it.order() < at.order()) {
+                    last.insert(finding.known_as(), (at, finding));
+                }
+            }
+        }
+        let cycle = repaired_in(&record.place);
+        for (defect, (at, finding)) in last {
+            let there = |it: &Finding| it.known_as() == defect;
+            if let Some(is_private) = open(defect, &record.project)
+                && at.repaired_in() < cycle
+                && !record.findings.iter().any(there)
+            {
+                let number = record.findings.last().map_or(0, |it| it.number) + 1;
+                record.findings.push(Finding {
+                    number,
+                    private: is_private || private.contains(defect),
+                    ..finding.clone()
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

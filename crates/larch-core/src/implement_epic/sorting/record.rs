@@ -416,9 +416,10 @@ impl Older {
     }
 }
 
-/// What the judge of protocol 3 sent to be filed (#9553): every group to be
-/// filed that nothing holds back, and of those held back beside a kept claim
-/// the ones that settlement `released`. Each is one issue, whatever its claims.
+/// What the judge of protocol 3 sent to be filed (#9553), each group once.
+///
+/// Those held back beside a kept claim are left out, but for the ones that
+/// settlement `released`.
 ///
 /// # Errors
 /// Claims not sorted to the end, and a released claim that was not held back.

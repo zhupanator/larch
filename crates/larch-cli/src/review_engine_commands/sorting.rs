@@ -97,36 +97,21 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     if let Some(before) = sorted(asked)? {
         return Ok(Sorted::Done(Box::new(before)));
     }
-    let party = Party::new(judge.role.id)?;
+    let own = Party::new(judge.role.id)?;
     let ground = Ground {
         lines: asked.lines,
         spec: asked.material.spec_texts(),
     };
     let numbered = || (1..).zip(&plan.parts);
     let calls: Vec<CallId> = numbered()
-        .map(|(number, _)| call(&inventory.place, &party, Duty::Sort, number))
+        .map(|(number, _)| call(&inventory.place, &own, Duty::Sort, number))
         .collect::<Result<_, _>>()?;
-    let ends: Vec<Result<End<_>, String>> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (calls.iter().zip(&plan.parts))
-            .map(|(call, part)| {
-                let (plan, ground) = (&plan, &ground);
-                scope.spawn(move || {
-                    let bound = bound(plan, part)?;
-                    let files = |refused: Option<&str>| {
-                        part_files(inventory, part, asked.material, refused)
-                    };
-                    let read = |answer: &str| read_part(part, ground, answer);
-                    ask(asked, (judge, call), (&bound, &files, &read), launch)
-                })
-            })
-            .collect();
-        (threads.into_iter())
-            .map(|thread| {
-                thread
-                    .join()
-                    .unwrap_or_else(|_| Err("a judge's call panicked".to_owned()))
-            })
-            .collect()
+    let work: Vec<(&CallId, &Vec<_>)> = calls.iter().zip(&plan.parts).collect();
+    let ends = at_once(&work, |(call, part)| {
+        let bound = bound(&plan, part)?;
+        let files = |refused: Option<&str>| part_files(inventory, part, asked.material, refused);
+        let read = |answer: &str| read_part(part, &ground, answer);
+        ask(asked, (judge, call), (&bound, &files, &read), launch)
     });
     let parts = match together(ends)? {
         Ok(parts) => parts,
@@ -141,7 +126,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     let twins = if open.is_empty() {
         Some(Vec::new())
     } else {
-        let last = call(&inventory.place, &party, Duty::Join, 1)?;
+        let last = call(&inventory.place, &own, Duty::Join, 1)?;
         let bound = bound(&plan, &open)?;
         let files = |refused: Option<&str>| join_files(inventory, &open, asked.material, refused);
         let read = |answer: &str| read_join(&plan, &open, answer);
@@ -158,6 +143,25 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
         ..inventory.clone()
     };
     commit(asked, done).map(|done| Sorted::Done(Box::new(done)))
+}
+
+/// Make the calls for `all` at the same time. One that panics fails alone.
+pub fn at_once<I: Sync, T: Send>(
+    all: &[I],
+    call: impl Fn(&I) -> Result<T, String> + Sync,
+) -> Vec<Result<T, String>> {
+    let call = &call;
+    std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for one in all {
+            threads.push(scope.spawn(move || call(one)));
+        }
+        let ended = threads.into_iter().map(|thread| {
+            let ended = thread.join();
+            ended.unwrap_or_else(|_| Err("a reviewer's call panicked".to_owned()))
+        });
+        ended.collect()
+    })
 }
 
 /// The panel's judge at the level of the claims.
@@ -283,10 +287,6 @@ enum End<T> {
 }
 
 /// Every part's lines, `None` for one that failed, or what holds the sorting.
-#[expect(
-    clippy::type_complexity,
-    reason = "the inner result is the way out of the caller"
-)]
 fn together<T>(
     ends: Vec<Result<End<T>, String>>,
 ) -> Result<Result<Vec<Option<T>>, Sorted>, String> {
@@ -442,9 +442,7 @@ impl Trees {
                     .blob_at_commit(&tree.commit, path)
                     .map_err(|error| format!("cannot read {name}: {error}"))?
                     .unwrap_or_default();
-                let ends = text.iter().filter(|byte| **byte == b'\n').count();
-                let open = !text.is_empty() && !text.ends_with(b"\n");
-                most = most.max(ends + usize::from(open));
+                most = most.max(text.split_inclusive(|byte| *byte == b'\n').count());
             }
         }
         Ok(most)

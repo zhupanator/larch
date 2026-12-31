@@ -328,7 +328,7 @@ mod review_engine_sorting_tests {
         let sorted = ended([FILE, KEEP, "-"], Some("B002 | SAME | B001 | one lock"));
         let routed = sorted.routed().expect("routed");
         assert_eq!(heads(&routed.kept), ["B002+B001", "B003"]);
-        assert!(routed.file.is_empty() && routed.held.is_empty());
+        assert_eq!((routed.file.len(), routed.held.len()), (0, 0));
         let Sorting::Ended { same, .. } = &sorted.sorting else {
             panic!("not ended");
         };
@@ -363,11 +363,11 @@ mod review_engine_sorting_tests {
         let routed = sorted.routed().expect("routed");
         assert_eq!(heads(&routed.kept), ["B001", "B003"]);
         assert_eq!(heads(&routed.held), ["B002"]);
-        assert!(routed.file.is_empty());
+        assert_eq!(routed.file.len(), 0);
         let both = ended([FILE, FILE, DROP], None);
         let routed = both.routed().expect("routed");
         assert_eq!(heads(&routed.file), ["B001", "B002"], "the filing's search");
-        assert!(routed.held.is_empty());
+        assert_eq!(routed.held.len(), 0);
     }
 
     #[test]

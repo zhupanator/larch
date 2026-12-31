@@ -111,11 +111,11 @@ impl Record for Plan {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.claims.is_of::<Inventory>(&self.place) {
-            return Err("the sorting is of no inventory of its round".to_owned());
-        }
         if self.parts.is_empty() || self.parts.iter().any(Vec::is_empty) {
             return Err("a part holds no claim".to_owned());
+        }
+        if !self.claims.is_of::<Inventory>(&self.place) {
+            return Err("the sorting is of no inventory of its round".to_owned());
         }
         distinct("a claim of a part", self.parts.iter().flatten())
     }

@@ -12,10 +12,11 @@ use clap::{
 };
 use larch_core::implement_epic::table::one_line;
 use std::{
+    any::TypeId,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Args)]
@@ -429,7 +430,8 @@ fn candidates(verb: &str, given: &Given) -> Vec<Fit> {
         .collect();
     // A word that some form has picks its forms; one that none has is wrong.
     let wrong = fits.iter().flat_map(|(_, fit)| fit.wrong.keys().cloned());
-    for key in wrong.collect::<BTreeSet<_>>() {
+    let wrong: BTreeSet<String> = wrong.collect();
+    for key in wrong {
         let takes = |fit: &Fit| {
             let has = keyed(&fit.items).iter().any(|(own, _)| *own == key);
             has && !fit.wrong.contains_key(&key)
@@ -459,11 +461,11 @@ fn judged(verb: &str, words: &[String], command: &Command) -> Faults {
     let given = Given::read(words, command);
     let fits = candidates(verb, &given);
     if let Some(first) = fits.first() {
-        faults.fits = if undecided(&fits, &given) {
-            let missing = |name: &&String| fits.iter().all(|fit| fit.missing.contains(name));
-            let other = |name: &&String| fits.iter().all(|fit| fit.other.contains(name));
-            let missing = first.missing.iter().filter(missing).cloned().collect();
-            vec![(missing, first.other.iter().filter(other).cloned().collect())]
+        let one_way = fits.iter().all(|fit| fit.other == first.other);
+        faults.fits = if one_way && undecided(&fits, &given) {
+            let of_all = |name: &&String| fits.iter().all(|fit| fit.missing.contains(name));
+            let missing = first.missing.iter().filter(of_all).cloned().collect();
+            vec![(missing, first.other.clone())]
         } else {
             let both = |fit: &Fit| (fit.missing.clone(), fit.other.clone());
             fits.iter().map(both).collect()
@@ -529,10 +531,14 @@ pub fn refusal(error: &clap::Error) -> Option<Vec<String>> {
         let words = named(error, ContextKind::ValidValue).join("|");
         let why = one_line(&hide_values(&why.unwrap_or(words)));
         for name in named(error, ContextKind::InvalidArg) {
-            if why.is_empty() || faults.wrong.contains(&name) {
+            if faults.wrong.contains(&name) {
                 continue;
             }
-            let told = format!("{name} ({why})");
+            let told = if why.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} ({why})")
+            };
             match faults.empty.iter_mut().find(|empty| **empty == name) {
                 Some(empty) => *empty = told,
                 None => faults.wrong.push(told),
@@ -609,6 +615,13 @@ fn is_text(value: &str) -> bool {
 /// refusal is about.
 pub(super) fn hide_values(why: &str) -> String {
     let words = CALL.with_borrow(Clone::clone);
+    let (_, command, _) = verb_of(&words);
+    let takes_path = |name: &str| {
+        let own = command
+            .get_arguments()
+            .find(|own| own.get_long() == name.strip_prefix("--"));
+        own.is_some_and(|own| own.get_value_parser().type_id() == TypeId::of::<PathBuf>())
+    };
     let mut texts: Vec<(&str, String)> = Vec::new();
     let mut option = "text";
     for arg in &words {
@@ -620,10 +633,14 @@ pub(super) fn hide_values(why: &str) -> String {
             option = arg;
         }
         // A path that is there names what the refusal is about.
-        if Path::new(value).exists() {
+        if takes_path(name) && Path::new(value).exists() {
             continue;
         }
-        let parts = value.split([',', '=', '/']);
+        // A part of a path is looked for only where the whole isn't told: it could
+        // be words of the refusal too.
+        let told = |form: &str| !form.is_empty() && why.contains(form);
+        let whole = told(value) || told(&value.escape_debug().to_string());
+        let parts = value.split(|sign| matches!(sign, ',' | '=') || (sign == '/' && !whole));
         for text in std::iter::once(value).chain(parts).map(str::trim) {
             if is_text(text) {
                 let forms = [

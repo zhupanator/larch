@@ -91,11 +91,8 @@ mod call_forms_tests {
         let mut wrong = Vec::new();
         for (_, form) in FORMS {
             let own = items(form);
-            for group in own
-                .iter()
-                .filter_map(|item| item.group)
-                .collect::<BTreeSet<_>>()
-            {
+            let groups: BTreeSet<usize> = own.iter().filter_map(|item| item.group).collect();
+            for group in groups {
                 let others = own
                     .iter()
                     .filter(|it| it.group.is_some_and(|it| it != group));
@@ -241,6 +238,14 @@ mod call_forms_tests {
                 "refused session: missing: --agent, not in this call: --failed; or missing: --why, not in this call: --started",
             ),
             (
+                "view --run= --step s",
+                "refused view: with a value it doesn't take: --run",
+            ),
+            (
+                "check-worker --file f --counts 1,0 --fixed 1",
+                "refused check-worker: missing: --kind, not in this call: --fixed; or missing: --kind, --run, --step, --findings, --disputed, --later, not in this call: --counts",
+            ),
+            (
                 "step --run r already-done s1",
                 "refused step: missing: <PR-or-why>",
             ),
@@ -333,6 +338,11 @@ mod call_forms_tests {
             keep(&["reports", "--file", value].map(OsString::from));
             assert_eq!(hide_values(why), said);
         }
+        keep(&["check-worker", "--file", "missing/does not exist"].map(OsString::from));
+        assert_eq!(
+            hide_values("missing/does not exist does not exist"),
+            "<file> does not exist"
+        );
         // A path that is there is no text of somebody.
         let dir = tempfile::tempdir().expect("a directory");
         let file = dir.path().join("a file of the step");
@@ -340,6 +350,9 @@ mod call_forms_tests {
         let file = file.display().to_string();
         keep(&["reports", "--step-dir", &file].map(OsString::from));
         assert_eq!(hide_values(&file), file);
+        // The same words as a target aren't one.
+        keep(&["reports", "--wait", &file].map(OsString::from));
+        assert_eq!(hide_values(&file), "<wait>");
         let expand = |words: &[&str]| {
             let words = words.iter().map(OsString::from).collect();
             handles::expand(words).expect_err("refused")

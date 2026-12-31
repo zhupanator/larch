@@ -72,6 +72,10 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "approvals read --run <run> --pr <PR> --head <commit>",
     ),
     (
+        &[Owner],
+        "review-first --run <run> --step <step> --request <id> --answer <file> [--clone <clone>]...",
+    ),
+    (
         &[Owner, Session],
         "review-first --run <run> --step <step> [--prs <PRs>] [--clone <clone>]... [--pr-text <file>]... [--target <branch>]... [--spent <reviewer>]...",
     ),

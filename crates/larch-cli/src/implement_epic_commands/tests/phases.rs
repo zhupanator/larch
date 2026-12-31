@@ -2,7 +2,7 @@
 //! on both fake forges: what a start and a checkpoint keep, and that each
 //! refusal leaves the epic as it is.
 #[cfg(test)]
-mod phases_tests {
+pub(super) mod phases_tests {
     use super::super::{
         block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -20,7 +20,7 @@ mod phases_tests {
     use clap::Parser as _;
     use larch_core::implement_epic::{
         blocks::{self, parts},
-        forge::{Comment, ForgeKind},
+        forge::{Branch, Comment, ForgeKind},
         phases::{Phase, Position, Progress},
         settings::protocol_setting,
         table::{StateTable, Step, StepKind, StepState},
@@ -35,12 +35,12 @@ mod phases_tests {
     };
 
     /// From here on this larch runs protocols up to `newest`.
-    fn larch_runs(newest: u8) {
+    pub(in crate::implement_epic_commands::tests) fn larch_runs(newest: u8) {
         set_test_var(TEST_NEWEST_PROTOCOL, &newest.to_string());
     }
 
     /// A loop of larch 99.1.0, on an epic with one child.
-    fn looped(kind: ForgeKind) -> Loop {
+    pub(in crate::implement_epic_commands::tests) fn looped(kind: ForgeKind) -> Loop {
         let looped = Loop::new(kind);
         let root = looped.root();
         fs::create_dir_all(root.join(".claude-plugin")).expect("plugin");
@@ -53,6 +53,12 @@ mod phases_tests {
         let child = format!("{}#2", n.app);
         looped.world.forge.add_issue(&child, "Base", "A leaf.\n");
         let mut state = looped.world.forge.state();
+        let main = Branch {
+            head: "0".repeat(40),
+            protected: false,
+            default: true,
+        };
+        state.branches.insert(format!("{}:main", n.app), main);
         state.issues.get_mut(&child).expect("child").parent = Some(n.epic.to_owned());
         drop(state);
         looped
@@ -99,14 +105,21 @@ mod phases_tests {
     }
 
     /// A session of `protocol`, started and with its run.
-    fn session(looped: &Loop, n: u32, protocol: u8) -> (Run, Vec<String>) {
+    pub(in crate::implement_epic_commands::tests) fn session(
+        looped: &Loop,
+        n: u32,
+        protocol: u8,
+    ) -> (Run, Vec<String>) {
         let id = value(&looped.start(), "id").to_owned();
         let lines = start_run_of(looped, n, &id, protocol).expect("start-run");
         let dir = PathBuf::from(lines[0].strip_prefix("run ").expect("run"));
         (Run { dir }, lines)
     }
 
-    fn checkpoint(looped: &Loop, run: &Run) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn checkpoint(
+        looped: &Loop,
+        run: &Run,
+    ) -> Result<Vec<String>, String> {
         let transcripts = looped.world.scratch().join("transcripts");
         fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
         block_on(checkpoint_with(

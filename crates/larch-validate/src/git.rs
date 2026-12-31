@@ -97,79 +97,10 @@ impl<'a> Git<'a> {
         }
     }
 
-    /// Whether a commit has a file or directory.
-    pub fn has(&self, commit: &str, path: &str) -> Result<bool, String> {
-        Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())
-    }
-
-    /// What a file of a commit or tree holds, if it is there.
-    pub fn file(&self, tree: &str, path: &str) -> Result<Option<String>, String> {
-        if !self.has(tree, path)? {
-            return Ok(None);
-        }
-        self.git(&["show", &format!("{tree}:{path}")]).map(Some)
-    }
-
-    pub fn tree(&self, commit: &str) -> Result<String, String> {
-        self.id(&format!("{commit}^{{tree}}"))
-    }
-
-    /// The tree that git makes of merging two commits, none on a conflict.
-    pub fn merged(&self, ours: &str, theirs: &str) -> Result<Option<String>, String> {
-        let (code, text) = self.ask(
-            "git",
-            &["merge-tree", "--write-tree", "--no-messages", ours, theirs],
-        )?;
-        let tree = text.lines().next().unwrap_or_default();
-        match code {
-            Some(0) if is_id(tree) => Ok(Some(tree.to_owned())),
-            Some(1) if is_id(tree) => Ok(None),
-            _ => Err(format!("git merge-tree failed: {}", text.trim())),
-        }
-    }
-
-    pub fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
-        let text = self.git(&["show", "--no-patch", "--format=%P", commit])?;
-        Ok(text.split_whitespace().map(ToOwned::to_owned).collect())
-    }
-
-    /// Whether `commit` is `tip` or one that its first parents lead back to.
-    pub fn is_on_line_of(&self, commit: &str, tip: &str) -> Result<bool, String> {
-        let line = self.git(&["rev-list", "--first-parent", tip])?;
-        Ok(line.lines().any(|one| one == commit))
-    }
-
-    /// Whether two commits or trees differ in one of the paths.
-    pub fn differs(&self, one: &str, other: &str, paths: &[&str]) -> Result<bool, String> {
-        let mut arguments = vec!["diff", "--quiet", one, other, "--"];
-        arguments.extend_from_slice(paths);
-        match self.ask("git", &arguments)? {
-            (Some(0), _) => Ok(false),
-            (Some(1), _) => Ok(true),
-            (_, text) => Err(format!("git diff failed: {}", text.trim())),
-        }
-    }
-
     /// Whether the files differ from those of main at the last fetch.
     pub fn differs_from_main(&self, paths: &[&str]) -> Result<bool, String> {
         let differ = self.git(&[&["diff", "--name-only", MAIN, "--"], paths].concat())?;
         Ok(!differ.is_empty())
-    }
-
-    pub fn fetch(&self, what: &[&str]) -> Result<(), String> {
-        let mut arguments = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        arguments.push(REMOTE);
-        arguments.extend_from_slice(what);
-        self.git(&arguments).map(drop)
-    }
-
-    /// The commit that a ref of the remote names now, if there is one.
-    pub fn remote_ref(&self, name: &str) -> Result<Option<String>, String> {
-        let found = self
-            .listed(&[name])?
-            .into_iter()
-            .find(|(_, one)| one == name);
-        Ok(found.map(|(commit, _)| commit))
     }
 
     /// How far main is ahead, and which of the crates changed here it has changed since. It

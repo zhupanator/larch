@@ -71,6 +71,7 @@ mod blocks_tests {
             broken_limit: None,
             migrated: None,
             progress: None,
+            landed: None,
         };
         let rendered = render_state(&state);
         assert!(rendered.starts_with("Skill steps: none\n\n```state.tsv\n"));
@@ -292,6 +293,7 @@ mod blocks_tests {
         let mut state = DurableState {
             table: table(),
             progress: Some(crate::implement_epic::phases::tests::phases_tests::progress()),
+            landed: Some(Landed::default()),
             ..DurableState::default()
         };
         state.table.protocol = 3;
@@ -313,6 +315,9 @@ mod blocks_tests {
             read_state(&cut, &newer).is_err(),
             "no phase is not a new epic"
         );
+        let cut = body.replace("landed.tsv", "lost.tsv");
+        let why = read_state(&cut, &newer).expect_err("a lost record");
+        assert!(why.contains("0 `landed.tsv` tables"), "{why}");
     }
 
     #[test]

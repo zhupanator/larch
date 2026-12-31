@@ -9,8 +9,8 @@
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, posting, round_files,
-    round_inputs, steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, evidence_gate, posting,
+    round_files, round_inputs, steps,
 };
 use larch_core::implement_epic::{
     agreement::RECHECK_FILE,
@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
     cost::cli::USAGE_FILE,
     forge::{ChangeRequest, ChangeState, RunForge},
     inputs::drop_strays,
-    read_evidence,
+    protocol, read_evidence,
     reviewed::{self, LastReading, Resolution, Verdict},
     rounds,
     table::{Step, StepKind, StepState},
@@ -62,6 +62,24 @@ pub(super) fn with_prs<'a>(step: &'a Step, prs: &[String]) -> Cow<'a, Step> {
     })
 }
 
+/// Whether the evidence of protocol 3's review decides on `step`, and no round
+/// file of protocol 2.
+pub(super) fn by_evidence(run: &Run, step: &Step) -> Result<bool, String> {
+    Ok(step.kind == StepKind::Issue && protocol::lands_by_evidence(run.protocol()?))
+}
+
+/// A step of protocol 3 that the gate blocked at `head` goes back to its owner,
+/// who reads `why` in its next request.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn owe_block(run: &Run, step: &Step, head: &str, why: &str) -> Result<(), String> {
+    if by_evidence(run, step)? {
+        evidence_gate::owe(run, &step.name, head, why)?;
+    }
+    Ok(())
+}
+
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
 /// has its round files fetched from all its PRs first; a marked comment by
@@ -85,6 +103,9 @@ pub(super) async fn gate(
             head: heads.join(","),
             why,
         });
+    }
+    if by_evidence(run, step)? {
+        return evidence_gate::judge(forge, run, step, (prs, heads), fetch).await;
     }
     let dir = run.step_dir(&step.name)?;
     if fetch && step.kind == StepKind::Issue {
@@ -150,6 +171,9 @@ pub(super) fn local(
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
     let step = &*with_prs(step, prs);
+    if by_evidence(run, step)? {
+        return Ok(None);
+    }
     let dir = run.step_dir(&step.name)?;
     if let Some(blocked) = unconfirmed(step, &dir, heads)? {
         return Ok(Some(blocked));

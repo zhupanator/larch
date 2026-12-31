@@ -15,6 +15,7 @@ use super::{
 use larch_core::{
     implement_epic::{
         forge::RunForge,
+        identity::{StackResult, StepPr, stack_change},
         protocol,
         relocation::rename_project,
         remainder_record::{self, Named, noted},
@@ -26,6 +27,16 @@ use larch_core::{
         subject::{Digest, Place, Unit},
     },
 };
+
+/// The PRs of a step as its review left them.
+pub(super) fn step_prs(left: &Left) -> Vec<StepPr> {
+    (left.revisions.iter())
+        .map(|it| StepPr {
+            change: it.of.clone(),
+            reviewed: it.head.to_string(),
+        })
+        .collect()
+}
 
 /// Put what the review of `step` left on `pr`, its first PR, read it back, and
 /// name it in the step's row. The review has then ended in agreement. Done
@@ -49,10 +60,17 @@ pub async fn publish(
     if place(run, step, left.place.round) != left.place {
         return Err(format!("what is left is of {}, not of step {step}", left.place).into());
     }
+    let ended = step_prs(left);
     for at in &left.revisions {
         let now = forge.read_change(&at.of).await;
         let now = now.map_err(|error| error.to_string())?.head;
-        if now != at.head.as_str() {
+        // The same change on a newer target, or put back, is where it ended.
+        if now != at.head.as_str()
+            && stack_change(forge, &ended, &at.of, at.head.as_str(), &now)
+                .await
+                .map_err(|error| error.to_string())?
+                == StackResult::Differs
+        {
             return Err(
                 format!("{} is at {now}, and its review ended at {}", at.of, at.head).into(),
             );
@@ -90,7 +108,7 @@ pub async fn publish(
         )
         .await?;
     }
-    if on_the_pr(forge, (step, pr), &named, &left.place).await? != read_back(&texts, &named, left)?
+    if on_the_pr(forge, (step, pr), &named, &left.place).await?? != read_back(&texts, &named, left)?
     {
         return Err(format!("{pr} shows another text of what the review left").into());
     }
@@ -122,27 +140,42 @@ pub async fn read(forge: &dyn RunForge, run: &Run, step: &str) -> Result<Option<
         return Ok(None);
     };
     let pr = (row.mr.first()).ok_or_else(|| format!("step {step} has no PR on record"))?;
+    read_named(forge, run, (step, pr), &named).await?.map(Some)
+}
+
+/// What the review of `step` left, as its file `named` on `pr` has it. The inner
+/// error is a file that is missing, changed or another's.
+///
+/// # Errors
+/// A forge read that fails.
+pub(super) async fn read_named(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, pr): (&str, &str),
+    named: &Named,
+) -> Result<Result<Left, String>, String> {
     let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
     let mut place = place(run, step, round);
-    let mut left = on_the_pr(forge, (step, pr), &named, &place).await;
+    let mut left = on_the_pr(forge, (step, pr), named, &place).await?;
     // One written before its epic's repository moved names the epic as it was.
     for (from, to) in relocating::moves(run)?.iter().rev() {
         if left.is_ok() {
             break;
         }
         place.subject = rename_project(&place.subject, to, from);
-        left = left.or(on_the_pr(forge, (step, pr), &named, &place).await);
+        left = left.or(on_the_pr(forge, (step, pr), named, &place).await?);
     }
-    left.map(Some)
+    Ok(left)
 }
 
-/// The record on `pr`, each part of it with the digest that `named` has.
+/// The record on `pr`, each part of it with the digest that `named` has. The
+/// inner error is one that isn't it.
 async fn on_the_pr(
     forge: &dyn RunForge,
     (step, pr): (&str, &str),
     named: &Named,
     place: &Place,
-) -> Result<Left, String> {
+) -> Result<Result<Left, String>, String> {
     let mut files = counting_files(forge, step, pr).await?;
     let mut parts = Vec::new();
     for (name, digest) in named.parts() {
@@ -150,13 +183,13 @@ async fn on_the_pr(
         if let Some(text) = &text
             && Digest::of(text).to_string() != digest
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "{name} on {pr} isn't the one that step {step} names"
-            ));
+            )));
         }
         parts.push((name, text));
     }
-    read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}"))
+    Ok(read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}")))
 }
 
 /// The place of round `round` of the review of `step`, whose subject is the epic.

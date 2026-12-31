@@ -259,6 +259,37 @@ mod child_review_tests {
         agreed(&after, 2);
     }
 
+    /// A repair that its check refuses is asked for as before, also where CI is red
+    /// again there, and the job may then be left.
+    #[test]
+    fn a_job_that_is_still_red_can_be_left() {
+        let (child, pr) = Child::begun();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &child.head());
+        }
+        red(&child, 1, &child.head(), "build");
+        assert_eq!(child.job().code, 0);
+        let first = request(&child.first());
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        child
+            .answers(&first.id, &repaired("job build", &head))
+            .expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## job build. not done: it fails as before\nnew: 0"),
+        );
+        assert_eq!(child.job().code, 0);
+        red(&child, 2, &head, "build");
+        let again = request(&child.first());
+        let left = "## job build. left: target: main has the same failure\n";
+        let taken = child.answers(&again.id, left).expect("taken");
+        // The new failure is told by itself, once.
+        let last = request(&taken);
+        let text = fs::read_to_string(&last.evidence).expect("the request");
+        assert!(text.contains(&format!("it failed at {head}")), "{text}");
+        agreed(&child.answers(&last.id, left).expect("taken"), 2);
+    }
+
     /// Acceptance 4: an agreement holds for the commits that were read. A push that
     /// nothing accounts for ends it, though what the review left is posted.
     #[test]
@@ -407,6 +438,7 @@ mod child_review_tests {
             "{text}"
         );
         assert!(!text.contains(&format!("it failed at {here}")), "{text}");
+        assert!(!text.contains("job docs"), "{text}");
     }
 
     /// Acceptance 3: a call that was cut off at any stage is counted once by hand, and

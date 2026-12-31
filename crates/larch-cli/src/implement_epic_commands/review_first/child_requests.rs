@@ -211,16 +211,13 @@ impl Round<'_> {
         Ok(due)
     }
 
-    /// The failures at `heads` that no answer of the newest round leaves as they are.
+    /// The failures at `heads` that no answer leaves as they are.
     fn unanswered(&self, child: &Child, heads: &[&str]) -> Result<Vec<Fault>, String> {
-        let last = child.rounds().last();
         let left = |one: &Fault| {
-            last.is_some_and(|round| {
-                (round.repairs.iter()).any(|push| {
-                    (push.repairs.due.iter().zip(&push.repairs.answers)).any(|(due, answer)| {
-                        tells(due, one) && matches!(answer, Answer::Left { .. })
-                    })
-                })
+            let mut pushes = child.rounds().iter().flat_map(|round| &round.repairs);
+            pushes.any(|push| {
+                (push.repairs.due.iter().zip(&push.repairs.answers))
+                    .any(|(due, answer)| tells(due, one) && matches!(answer, Answer::Left { .. }))
             })
         };
         let mut found = failures(&self.dir, heads)?;
@@ -370,8 +367,10 @@ impl Round<'_> {
             .filter(|(before, now)| before.head == now.head)
             .map(|(before, _)| before.head.as_str())
             .collect();
+        // One that the check of its repair met again is due as it was asked before.
+        let told = |all: &[Due], one: &Fault| all.iter().any(|due| tells(due, one));
         let more: BTreeSet<String> = (self.unanswered(child, &still)?.iter())
-            .filter(|one| !wanted.due.iter().any(|due| tells(due, one)))
+            .filter(|one| told(&open, one) && !told(&wanted.due, one))
             .map(|one| Cause::job(&one.name).to_string())
             .collect();
         if !more.is_empty() {

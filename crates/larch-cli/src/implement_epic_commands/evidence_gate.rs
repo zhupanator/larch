@@ -994,6 +994,8 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             record.verdict,
             CheckVerdict::Failed | CheckVerdict::Contradictory
         ) {
+            let run = Path::new(&launch.directory).file_name().unwrap_or_default();
+            let run = run.to_string_lossy();
             let directory = match subject.directory.as_str() {
                 "" => "at the top".to_owned(),
                 below => format!("in `{below}`"),
@@ -1002,7 +1004,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
                 name: record.start.command.join(" "),
                 head: record.start.head.clone(),
                 told: format!(
-                    "it is a check that the repository demands, run {directory}, and its record is in the step's `checks`"
+                    "it is a check that the repository demands, run {directory}, and its record is `checks/{run}`"
                 ),
                 url: String::new(),
             });

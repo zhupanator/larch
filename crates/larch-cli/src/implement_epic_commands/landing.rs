@@ -3509,7 +3509,7 @@ pub(super) async fn post_merge_wait(
     keep: Keep<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Option<Settled>, String> {
-    let start = *progress.since.get_or_insert(pace.now());
+    let start = *progress.since.get_or_insert_with(|| pace.now());
     keep(progress)?;
     let limit = i64::try_from(limits::POST_MERGE_SECONDS).unwrap_or(i64::MAX);
     loop {

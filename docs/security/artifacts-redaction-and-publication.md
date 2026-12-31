@@ -294,13 +294,13 @@ final recursive-removal decision share a confined advisory activity lock. At
 that final decision cleanup re-reads the current pointers and revalidates the
 root, target shape, age, and nested activity while holding the lease; an
 unreadable pointer or unavailable lease skips age-based removal rather than
-risking a concurrent activation or resume. In the temporary directory and
-`/tmp` it also keeps, and names on stderr, what may be somebody else's or still
-in use; see
+risking a concurrent activation or resume. What goes, what stays and what is
+told of it is in
 [Workflow trust and mutations](workflow-trust-and-mutations.md). A prior crash can also leave a
-private, uncommitted setup marker: cleanup immediately recovers only a direct,
+private, uncommitted setup marker: cleanup recovers at any age only a direct,
 confined non-symlinked directory below an approved session root whose recorded
-setup owner is proven stale. Malformed markers, uncertain owner liveness, live
+setup owner is proven stale, and only past the same checks as the age-based
+removal. Malformed markers, uncertain owner liveness, live
 setups, and committed sessions are retained. Implement-tempdir discovery also
 requires a direct non-symlinked candidate and non-symlinked sentinel and
 keepalive components below a supplied root; it never follows those routing
@@ -866,8 +866,8 @@ that others can read.
   else. No command posts, uploads or carries any of it. The epic's description
   holds the records of [what landed](../implement-epic.md#what-landed) and nothing
   of the snapshot.
-- **What is printed.** References of issues and PRs, ids of criteria, titles of
-  areas and the reasons why something couldn't be read, to the operator's session.
+- **What is printed.** References of issues and PRs, ids of criteria, lines and
+  obligations, titles of areas and the reasons why something couldn't be read, to the operator's session.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.

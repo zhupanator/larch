@@ -33,9 +33,9 @@ use larch_adapters::{
 };
 use larch_core::{
     AuditDependency, AuditDependencyNode, AuditGraphState, AuditIssue, AuditLeaf, AuditLeafState,
-    AuditLedger, AuditProposal, AuditSnapshot, AuditSource, DONE_PREFIX, IMPLEMENTING_PREFIX,
-    MAX_AUDIT_SOURCES, ProcessCancellation, audit_epic_label, audit_leaf_prefix,
-    audit_leaf_requiring_redaction, audit_proposal_existing_numbers,
+    AuditProposal, AuditSnapshot, AuditSource, DONE_PREFIX, IMPLEMENTING_PREFIX, MAX_AUDIT_SOURCES,
+    ProcessCancellation, audit_epic_label, audit_leaf_prefix, audit_leaf_requiring_redaction,
+    audit_proposal_existing_numbers,
     epic_forge::{EpicChildren, EpicForge, EpicForgeErrorKind, ForgeProject},
     first_line_opens_leaf,
     forge::{EpicChildRef, EpicRef},
@@ -46,6 +46,7 @@ use larch_core::{
     has_proposal_marker, is_protected_dependency_target, mark_audit_graph_in_flight,
     mark_audit_leaf_in_flight, mark_audit_proposal_complete, record_audit_leaf_resolved_at,
     render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
+    review_engine::ledger::Ledger,
     validate_audit_proposal_binding,
 };
 use std::{
@@ -517,7 +518,7 @@ pub(super) async fn persist_remote(
 pub(super) struct ApplyRun<'a, H> {
     pub host: &'a H,
     pub snapshot: &'a AuditSnapshot,
-    pub ledger: &'a AuditLedger,
+    pub ledger: &'a Ledger,
     pub save: &'a (dyn Fn(&AuditProposal) -> Result<(), String> + Sync),
 }
 
@@ -1246,7 +1247,7 @@ pub(super) fn gitlab_snapshot(arguments: &GitlabSnapshotArguments) -> Result<(),
 /// Apply one persisted batch through `host`, saving the proposal after each step.
 pub(super) async fn apply_batch(
     host: &impl AuditForgeHost,
-    (snapshot, ledger): (&AuditSnapshot, &AuditLedger),
+    (snapshot, ledger): (&AuditSnapshot, &Ledger),
     proposal: &mut AuditProposal,
     save: &(dyn Fn(&AuditProposal) -> Result<(), String> + Sync),
 ) -> Result<(), String> {

@@ -676,7 +676,11 @@ fn the_age_sweep_keeps_a_directory_that_an_unresolved_row_needs() {
     let unneeded = sessions.join("claude-implement-unneeded");
     fs::create_dir_all(&unneeded).expect("session");
     let (row, live) = unprovable_row(&mut sandbox, "unresolved", &needed);
-    for directory in [&needed.join("bgjob"), &needed, &unneeded] {
+    // One in the temporary root, whose names are told (#10567).
+    let temporary = sandbox.session("tmp").join("larch-needed");
+    unprovable_row(&mut sandbox, "temporary", &temporary);
+    let below = [needed.join("bgjob"), temporary.join("bgjob")];
+    for directory in [&below[0], &below[1], &needed, &temporary, &unneeded] {
         fs::File::open(directory)
             .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(old)))
             .expect("age the session");
@@ -691,7 +695,17 @@ fn the_age_sweep_keeps_a_directory_that_an_unresolved_row_needs() {
         .args(["cleanup", "run"]);
     assert_cleanup_stays_in(&cleanup, sandbox.root.path());
     let output = cleanup.output().expect("cleanup run");
-    assert!(needed.join("bgjob").is_dir(), "{output:?}");
+    assert!(below.iter().all(|below| below.is_dir()), "{output:?}");
+    let told = text(&output.stderr);
+    for (step, directory) in [("unresolved", &needed), ("temporary", &temporary)] {
+        let name = directory.file_name().expect("name").to_string_lossy();
+        assert!(
+            told.lines().any(|line| line.contains(&format!("{name}': "))
+                && line.contains(&format!("background job {step} "))
+                && line.contains("is still registered")),
+            "{told}"
+        );
+    }
     assert!(read_entry(&row).is_some(), "the row became unreadable");
     assert!(runs(live));
     assert!(!unneeded.exists(), "{output:?}");

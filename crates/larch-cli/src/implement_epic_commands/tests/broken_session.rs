@@ -13,14 +13,15 @@ mod broken_session_tests {
         checkpoint::checkpoint,
         instructions::{INSTRUCTIONS, mark},
         ledger::read_pairs,
-        record_session::{Late, record},
+        record_session::{self, Late, record},
         recovering::{RECOVERED, recover},
         steps::{continuation, next},
         watching::step_inputs,
+        work,
     };
     use larch_core::implement_epic::{
         blocks::{comment_marker, write_block},
-        cost::{Amount, CARRIED_FILE, cli},
+        cost::{AgentRow, Amount, CARRIED_FILE, cli},
         forge::ForgeKind,
     };
     use serde_json::json;
@@ -227,6 +228,176 @@ mod broken_session_tests {
         let said = format!("recorded {id} 1.00 {}", looped.epic);
         assert!(printed.contains(&said), "{printed:?}");
         assert_eq!(carried(&second), (100, true));
+    }
+
+    /// #9551: the calls of each run directory of a session are in its own costs
+    /// too, before it ends, and like calls of two runs are carried as two.
+    #[test]
+    fn a_live_session_prices_the_calls_of_every_run_it_made() {
+        for kind in KINDS {
+            let (looped, run) = first(kind);
+            let id = id_of(&run);
+            agent(&looped, "a1", "session 1", None, Says::Ended);
+            call(&run, 1);
+            let again = Run {
+                dir: looped.run(1, &id),
+            };
+            assert_ne!(again.dir, run.dir);
+            fs::create_dir_all(again.dir.join("steps/s1")).expect("step");
+            // The same call by its key and its seconds, and twice as dear.
+            let usage = |run: &Run| run.dir.join("steps/s1").join(cli::USAGE_FILE);
+            let same = fs::read_to_string(usage(&run)).expect("usage");
+            let dearer = same.replace("\t1000000\t", "\t2000000\t");
+            fs::write(usage(&again), dearer).expect("usage");
+            let forge = looped.world.dyn_forge();
+            block_on(checkpoint(forge, &again, None, false, false)).expect("checkpoint");
+            let text = costs(&looped.world, looped.epic, &id).concat();
+            assert_eq!(text.matches("\ncli:s1:check:1:opus").count(), 2, "{text}");
+            break_off(&looped);
+            let (second, _) = started(&looped, 2);
+            assert_eq!(carried(&second), (150, true));
+        }
+    }
+
+    /// B002 of #10543: a checkpoint lets a work's next call go only when the call
+    /// before it, in this very run directory, was priced.
+    #[test]
+    fn another_runs_calls_free_no_unpriced_one() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        let again = Run {
+            dir: looped.run(1, &id_of(&run)),
+        };
+        call(&run, 1);
+        let text = fs::read_to_string(run.dir.join("steps/s1").join(cli::USAGE_FILE));
+        let text = text.expect("usage").replace("\ns1\t", "\n@q6\t");
+        let dirs = [&run, &again].map(|run| run.dir.join("steps/@q6"));
+        for dir in &dirs {
+            fs::create_dir_all(dir).expect("work");
+            fs::write(dir.join(cli::USAGE_FILE), &text).expect("usage");
+        }
+        let priced = || work::priced(&again, &dirs[1]);
+        assert!(priced().is_err());
+        let forge = looped.world.dyn_forge();
+        block_on(checkpoint(forge, &again, None, false, false)).expect("checkpoint");
+        assert_eq!(priced(), Ok(()));
+        let row = text
+            .lines()
+            .last()
+            .expect("a row")
+            .replace("\t1\topus", "\t2\topus");
+        fs::write(dirs[1].join(cli::USAGE_FILE), format!("{text}{row}\n")).expect("usage");
+        assert!(priced().is_err(), "the second call isn't priced");
+    }
+
+    /// B012 and B102 of #10543: of two rows of a launch the one from after its end
+    /// stays, whichever the comment had.
+    #[test]
+    fn an_ended_launch_replaces_its_open_row() {
+        let row = |key: &str, last: &str, cost: Amount| AgentRow {
+            cli_key: Some(key.to_owned()),
+            first: "2026-01-01T00:00:00Z".to_owned(),
+            last: last.to_owned(),
+            cost,
+            ..AgentRow::default()
+        };
+        let launch = "cli:s1:findings-1-child-generic:1.1:run-1";
+        let call = "cli:s1:check:1:opus:1:ok";
+        let (start, end) = ("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z");
+        let ended = row(launch, end, Amount::Known(5));
+        let open = AgentRow {
+            description: "s1 search 1 child-generic outstanding, usage incomplete".to_owned(),
+            ..row(launch, start, Amount::Unknown)
+        };
+        let other = row(call, start, Amount::Known(5));
+        for (old, new) in [(&open, &ended), (&ended, &open)] {
+            let mut kept = vec![old.clone(), other.clone()];
+            let mut calls = [new.clone(), row(call, end, Amount::Known(5))];
+            record_session::give_way(&mut kept, &mut calls);
+            assert_eq!(kept, std::slice::from_ref(&other), "another call");
+            assert_eq!(calls[0], ended);
+        }
+    }
+
+    /// B303 and B304 of #10543: a launch that failed in its first second is ended
+    /// all the same, and a comment's rounded cost replaces no exact one.
+    #[test]
+    fn the_better_row_of_a_launch_stays() {
+        let row = |told: &str, input: u64, cost: Amount| AgentRow {
+            cli_key: Some("cli:s1:findings-1-child-generic:1.1:run-1".to_owned()),
+            description: format!("s1 search 1 child-generic {told}"),
+            first: "2026-01-01T00:00:00Z".to_owned(),
+            last: "2026-01-01T00:00:00Z".to_owned(),
+            input,
+            cost,
+            ..AgentRow::default()
+        };
+        let open = row("outstanding, usage incomplete", 0, Amount::Unknown);
+        let failed = row("failed, usage incomplete", 0, Amount::Unknown);
+        let counted = row("failed, usage incomplete", 7, Amount::Unknown);
+        let exact = row("answered", 7, Amount::Known(4_960_000_000));
+        let rounded = row("answered", 7, Amount::Known(5_000_000_000));
+        for (old, new, stays) in [
+            (&open, &failed, &failed),
+            (&failed, &open, &failed),
+            (&open, &counted, &counted),
+            (&counted, &open, &counted),
+            (&rounded, &exact, &exact),
+        ] {
+            let mut calls = [new.clone()];
+            record_session::give_way(&mut vec![old.clone()], &mut calls);
+            assert_eq!(&calls[0], stays);
+        }
+    }
+
+    /// #9551: a session that breaks off after it woke an earlier one's owner
+    /// has what that owner spent for it recorded late, once.
+    #[test]
+    fn what_a_broken_session_woke_an_owner_for_is_recorded_late_once() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        let wake = |from: &str| {
+            let file = looped.transcript.with_extension("");
+            let file = file.join("subagents/agent-a2.jsonl");
+            let line = json!({
+                "type": "user", "isMeta": true,
+                "timestamp": jiff::Timestamp::now().to_string(),
+                "origin": {"kind": "peer", "from": from},
+                "message": {"content": "go on"},
+            });
+            let mut file = fs::File::options().append(true).open(file).expect("agent");
+            writeln!(file, "{line}").expect("wake");
+        };
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        agent(&looped, "a2", "s1 own", Some("a1"), Says::Ended);
+        spend(&looped, "a2", "m1");
+        let forge = looped.world.dyn_forge();
+        block_on(checkpoint(forge, &run, None, false, false)).expect("checkpoint");
+        break_off(&looped);
+
+        let second = session(&looped, kind, 2);
+        assert_eq!(carried(&second), (50, true));
+        agent(&looped, "b1", "session 2", None, Says::Ended);
+        wake("b1");
+        spend(&looped, "a2", "m2");
+        block_on(checkpoint(forge, &second, None, false, false)).expect("checkpoint");
+        let second_id = id_of(&second);
+        let text = costs(&looped.world, looped.epic, &second_id).concat();
+        assert!(text.contains("\ta2.2\ts1\town\t"), "{text}");
+        spend(&looped, "a2", "m3");
+        break_off(&looped);
+
+        let (third, said) = started(&looped, 3);
+        assert_eq!(said, [format!("recorded {second_id} 1.00 {}", looped.epic)]);
+        assert_eq!(carried(&third), (150, true));
+        agent(&looped, "c1", "session 3", None, Says::Ended);
+        wake("c1");
+        spend(&looped, "a2", "m4");
+        block_on(checkpoint(forge, &third, None, false, false)).expect("checkpoint");
+        let text = costs(&looped.world, looped.epic, &id_of(&third)).concat();
+        assert!(text.contains("\ta2.5\ts1\town\t"), "{text}");
+        assert_eq!(carried(&third), (150, true));
     }
 
     /// Acceptance 2: a session whose agents are said to have stopped and whose

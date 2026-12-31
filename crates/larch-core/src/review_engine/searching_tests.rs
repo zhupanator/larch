@@ -9,7 +9,7 @@ mod review_engine_searching_tests {
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
 
-    use crate::implement_epic::brief::child_scope;
+    use crate::implement_epic::{brief::child_scope, cost::prices::Billing};
 
     const CHANGE: &str = "Judge against:";
     const BUGS: &str = "Find as many real bugs as you can";
@@ -65,6 +65,7 @@ mod review_engine_searching_tests {
             runs_on: RunsOn {
                 setup,
                 account: "own".to_owned(),
+                billing: Billing::Metered,
             },
             resume: None,
             began: Began::First,

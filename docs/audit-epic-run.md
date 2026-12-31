@@ -194,7 +194,7 @@ Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the co
 - **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
 - **Dollars** keep the places of the record: 4 under protocol 2, 2 under version 58.
-- **`agent`** is the agent's id, `loop` for the loop driver, and the row's whole `cli:` key for a reviewer's command-line call. Version 58 recorded no ids, so its other rows have `-`.
+- **`agent`** is the agent's id, `loop` for the loop driver, and the row's whole `cli:` key for a reviewer's command-line call. An agent that a later session woke has a further row there, `<id>.2` and so on, with what it spent for that session (#9551). Version 58 recorded no ids, so its other rows have `-`.
 - **`filed`** is the issue an anomaly was filed as, `-` when its record says why it was not filed, and `?` when no issue is named. `why` holds the reason. `state` is the filed issue's: `opened`, `closed`, or `unknown`.
 - **The `state` block's four tables** have protocol 2's columns whichever version wrote them. Version 58's `step` in the found table is `found_in`, and its `bug_of` is `against`. It had no `filed`, `adopt` or `decided_alone`, so those are `-`. `adopt` is otherwise `-` or `no: child limit`. A skill step's `head` holds its PRs' states under protocol 2 and their commits under version 58.
 - **`evidence.tsv`** lists every id a figure or a proposal may cite: `state`, `plan`, `<block>:<session>` and `anomalies:<session>#A<n>`, each with the ids of the comments it was joined from.
@@ -302,7 +302,7 @@ The reads are made one after another: one for each later commit, and two or thre
 
 `owner-contexts.tsv`, `owner-gaps.tsv`, `skill-handoffs.tsv` and `notices.tsv` come from the transcripts of each session's step owners (the rows of role `own` in `agents.tsv`) and skill-step agents (role `skill`). They say what filled an owner's context, what it waited on, and where a skill run stalled.
 
-An agent's transcript is found by its id, as the session agent's is: `subagents/agent-<id>.jsonl` beside the loop driver's, where the binding lists the id. It is found under the same rules, and read whole by the same reader. A version-58 row has no id, so nothing is found for it. An agent whose transcript isn't found has one row with `transcript` `no` and `-` after it in `owner-contexts.tsv` or `skill-handoffs.tsv`, and none in the other two tables. A refused or unreadable file is a `transcript` fault of that agent alone.
+An agent's transcript is found by its id, as the session agent's is: `subagents/agent-<id>.jsonl` beside the loop driver's, where the binding lists the id. It is found under the same rules, and read whole by the same reader. A version-58 row has no id, so nothing is found for it. The further row of a woken agent, `<id>.2`, counts as not found, so its transcript isn't read twice. An agent whose transcript isn't found has one row with `transcript` `no` and `-` after it in `owner-contexts.tsv` or `skill-handoffs.tsv`, and none in the other two tables. A refused or unreadable file is a `transcript` fault of that agent alone.
 
 **What a call is named.** A tool result, and a call beside a gap or a notice, has the `kind` and `name` of what the call ran:
 
@@ -482,7 +482,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Tripwire
 
-`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
+`ok`, `tripped:` with the average (or the own cost of the step, the work or, under protocol 3, the review of the whole epic) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
 
 #### Cost by step kind
 
@@ -661,7 +661,9 @@ How each reviewer's command-line calls went, a row for each reviewer of the tabl
 
 A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
-A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
+A launch under protocol 3, which is inactive, has a key of its own form ([What protocol 3's reviewers cost](implement-epic.md#what-protocol-3s-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
+
+A cost row whose `cli:` key has yet another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
 ### *Skill steps*
 

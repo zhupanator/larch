@@ -14,6 +14,7 @@
 //! * [`claims`]: a round's claims, their groups and the judge's decisions.
 //! * [`conversation`]: one reviewer's conversation in one review, its sessions,
 //!   calls and usage (#9830).
+//! * [`costs`]: what each launch of a reviewer cost (#9551).
 //! * [`decision`]: the lines by which a judge decides claims (#9990).
 //! * [`discussion`]: who takes positions on a round's claims, and what they
 //!   settle (#9554).
@@ -47,6 +48,9 @@ pub mod claims;
 pub mod conversation;
 #[cfg(test)]
 mod conversation_tests;
+pub mod costs;
+#[cfg(test)]
+mod costs_tests;
 pub mod decision;
 pub mod discussion;
 #[cfg(test)]

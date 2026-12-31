@@ -3,9 +3,10 @@ mod review_engine_covering_tests {
     use super::super::{
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
+        keeping_tests::review_engine_keeping_tests::ledger,
     };
     use larch_core::{
-        implement_epic::panel_answer::Fault,
+        implement_epic::{cost::prices::Billing, panel_answer::Fault},
         review_engine::{
             call::{CallId, Duty},
             conversation::{
@@ -105,6 +106,7 @@ mod review_engine_covering_tests {
             Ok(RunsOn {
                 setup: one.setup.clone(),
                 account: "a".to_owned(),
+                billing: Billing::Metered,
             })
         }
 
@@ -158,6 +160,7 @@ mod review_engine_covering_tests {
                 },
                 lost: None,
                 holds: &|_| Ok(true),
+                ledger: ledger(),
                 restored: &|_| Ok(None),
             };
             drive(&work, launch)

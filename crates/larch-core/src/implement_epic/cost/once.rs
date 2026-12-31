@@ -74,22 +74,31 @@ pub struct Counted {
 #[must_use]
 pub fn count_once(rows: &[Seen<'_>], grain: u128) -> Counted {
     let mut costs: Vec<Option<Amount>> = rows.iter().map(|row| Some(row.cost)).collect();
-    let mut held: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut held: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let Some(identity) = row.identity().filter(|_| row.role != LOOP_ROLE) else {
             continue;
         };
+        // Two rows of one session are two calls, though they share the identity:
+        // another session's row is the one of them that cost the same, else the
+        // first that it can be.
         let found = held.entry(identity).or_default();
-        // A retry of the session's own shares its call's identity.
-        if found
-            .last()
-            .is_none_or(|earlier| rows[*earlier].session != row.session)
-        {
-            found.push(index);
+        let others: Vec<usize> = (0..found.len())
+            .filter(|at| {
+                let last = found[*at].last();
+                last.is_none_or(|earlier| rows[*earlier].session != row.session)
+            })
+            .collect();
+        let same = |at: &&usize| found[**at].iter().any(|one| rows[*one].cost == row.cost);
+        match others.iter().find(same).or_else(|| others.first()) {
+            Some(at) => found[*at].push(index),
+            None if row.is_call() || found.is_empty() => found.push(vec![index]),
+            None => {}
         }
     }
     let mut disputed = Vec::new();
-    for found in held.values().filter(|found| found.len() > 1) {
+    let held = held.into_values().flatten().filter(|found| found.len() > 1);
+    for found in held {
         let cost = found[1..].iter().fold(rows[found[0]].cost, |cost, index| {
             rows[*index].cost.or_more(cost, grain)
         });
@@ -99,7 +108,7 @@ pub fn count_once(rows: &[Seen<'_>], grain: u128) -> Counted {
             .filter(|index| rows[**index].is_charge())
             .map(|index| (rows[*index].item, *index))
             .collect();
-        for index in found {
+        for index in &found {
             costs[*index] = None;
         }
         let Some(last) = steps.values().max().or_else(|| found.last()).copied() else {

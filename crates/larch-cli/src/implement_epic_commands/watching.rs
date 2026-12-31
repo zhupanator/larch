@@ -6,6 +6,7 @@ use super::{
     binding::Pace,
     bindings::{env as env_var, read_binding},
 };
+use crate::review_engine_commands::{driving::CONVERSATION, keeping::REVIEWS};
 use larch_core::implement_epic::{
     bindings::transcript_id,
     brief::{Role, description, prompted_brief},
@@ -29,6 +30,7 @@ use larch_core::implement_epic::{
     utc_now,
     watch::{Deadline, Event, Owner, look},
 };
+use larch_core::review_engine::costs;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -891,6 +893,8 @@ pub struct SessionCosts {
     pub gaps: Vec<String>,
     /// The panel's calls under way, priced once they end.
     pub under_way: Vec<String>,
+    /// The item of each of the panel's calls that this run directory holds.
+    pub own_calls: Vec<String>,
     /// Whether the rows of the pricing before were all read into these.
     earlier_read: bool,
 }
@@ -1006,7 +1010,7 @@ pub fn step_names(run: &Run) -> Result<Vec<String>, String> {
 }
 
 /// Price the session's agents and the loop driver; under protocol 2 also
-/// the panel's CLI calls of the run's steps.
+/// the panel's CLI calls of the steps of every run directory of the session.
 ///
 /// # Errors
 /// Fails on an unpriced model or a non-standard tier, and on a usage file
@@ -1032,7 +1036,16 @@ pub fn session_costs(
     }
     gaps.extend(members.gaps);
     let mut rows = members.rows;
-    let cli = cli_costs(run, pricing)?;
+    // Its place is private, and the gap is posted.
+    let others = super::record_session::other_runs(run).unwrap_or_else(|_| {
+        let what = "a run directory of the session is unread";
+        gaps.push(format!("{}: {what}", cli::CALLS_GAP));
+        Vec::new()
+    });
+    let mut cli = calls_of(&others, pricing)?;
+    let own = cli_costs(run, pricing)?;
+    let own_calls = own.rows.iter().map(|row| row.item.clone()).collect();
+    cli.add(own);
     rows.extend(cli.rows);
     gaps.extend(cli.gaps);
     Ok(SessionCosts {
@@ -1040,14 +1053,50 @@ pub fn session_costs(
         dir,
         gaps,
         under_way: cli.under_way,
+        own_calls,
         earlier_read,
     })
+}
+
+/// The panel's calls in all the run directories of one session. A launch that
+/// two of them hold, one having taken the conversation over, is one.
+///
+/// # Errors
+/// As [`cli_costs`].
+pub fn calls_of<'a>(
+    runs: impl IntoIterator<Item = &'a Run>,
+    pricing: &Pricing,
+) -> Result<CliCosts, String> {
+    let mut all = CliCosts::default();
+    for run in runs {
+        all.add(cli_costs(run, pricing)?);
+    }
+    Ok(all)
+}
+
+impl CliCosts {
+    /// Add another run directory's calls.
+    fn add(&mut self, more: Self) {
+        for row in more.rows {
+            let is_launch = |key: &str| costs::ExecutionKey::parse(key).is_some();
+            let launch = row.cli_key.as_deref().filter(|key| is_launch(key));
+            let same = |it: &&mut AgentRow| launch.is_some() && it.cli_key.as_deref() == launch;
+            match self.rows.iter_mut().find(same) {
+                Some(kept) if !costs::tells_as_much(&row, kept) => {}
+                Some(kept) => *kept = row,
+                None => self.rows.push(row),
+            }
+        }
+        self.gaps.extend(more.gaps);
+        self.under_way.extend(more.under_way);
+    }
 }
 
 /// Protocol 2's `cli:` rows (#9183): one per row of each step's
 /// `cli-usage.tsv` in the run, read again at each pricing so no row counts
 /// twice, and what can't be listed or read. A call left outstanding is settled
 /// first, and one whose row can't be written is priced from its record (#9794).
+/// Under protocol 3 also each launch in the reviewers' conversations.
 /// A call that ended and left neither is a gap. A step directory that is a link is another run's, whose session
 /// counts its calls. Protocol 1 has none.
 ///
@@ -1141,11 +1190,60 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
         let named = |fault| format!("{}: {fault}", cli::CALLS_GAP);
         gaps.extend(faults.into_iter().map(named));
     }
+    if protocol::names_reviewers(run.protocol()?) {
+        let (launched, faults) = conversed(&run.dir.join(REVIEWS), &session);
+        rows.extend(launched);
+        gaps.extend((faults.iter()).map(|fault| format!("{}: {fault}", cli::CALLS_GAP)));
+    }
     Ok(CliCosts {
         rows,
         gaps,
         under_way,
     })
+}
+
+/// The cost rows of protocol 3's calls that `session` launched (#9551):
+/// one for each launch in a conversation of the reviews in `root`, and what
+/// can't be read.
+fn conversed(root: &Path, session: &str) -> (Vec<AgentRow>, Vec<String>) {
+    let mut faults = Vec::new();
+    let mut dirs = vec![root.to_owned()];
+    // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
+    for _ in 0..3 {
+        let mut below = Vec::new();
+        for dir in dirs {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    faults.push(format!("{}: {error}", dir.display()));
+                    continue;
+                }
+            };
+            for entry in entries {
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => below.push(path),
+                    Ok(_) => {}
+                    Err(error) => faults.push(format!("{}: {error}", dir.display())),
+                }
+            }
+        }
+        dirs = below;
+    }
+    dirs.sort();
+    let mut rows = Vec::new();
+    for path in dirs.iter().map(|dir| dir.join(CONVERSATION)) {
+        let name = path.display().to_string();
+        match fs::read_to_string(&path) {
+            Ok(text) => match costs::conversation(&name, &text) {
+                Ok(conversation) => rows.extend(costs::rows(&conversation, session)),
+                Err(why) => faults.push(why),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => faults.push(format!("{name}: {error}")),
+        }
+    }
+    (rows, faults)
 }
 
 /// The tripwire inputs of this session.

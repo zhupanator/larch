@@ -20,7 +20,7 @@ mod timeline_tests {
         table::{StateTable, Step, StepKind, StepState},
         timeline::{PHASES_2, Text, parse_timeline},
     };
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fmt::Write as _, fs, path::PathBuf, time::Duration};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -315,9 +315,11 @@ mod timeline_tests {
                 );
                 if let Some(project) = project {
                     let (pr, commit) = (format!("{project}{}4", n.change), "c".repeat(40));
-                    log.push_str(&format!(
-                        "- 2026-12-14T10:02:00Z note: conflict 2 {pr}: merged {commit}, conflicts secret/a.md\n"
-                    ));
+                    let _ = write!(
+                        log,
+                        "- 2026-12-14T10:02:00Z note: conflict 2 {pr}: merged {commit}, conflicts secret/a.md\n\
+                         - 2026-12-14T10:03:00Z note: landing: ends conflict {pr}: secret/a.md secret/b.md\n"
+                    );
                 }
                 let file = world.run.step_dir("s1").expect("dir").join("log.md");
                 fs::write(&file, &log).expect("log");

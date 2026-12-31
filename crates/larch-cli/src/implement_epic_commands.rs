@@ -1437,7 +1437,7 @@ pub struct ReviewPanelArgs {
     /// A check's answers file.
     #[arg(long)]
     answers: Option<PathBuf>,
-    /// A check's heads last read before the fix, one per PR, `-` for a merged PR.
+    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// As `review-cli` takes it.
@@ -1484,7 +1484,7 @@ pub struct ReviewCliArgs {
     /// A check's answers file.
     #[arg(long)]
     answers: Option<PathBuf>,
-    /// A check's heads last read before the fix, one per PR, `-` for a merged PR.
+    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// The findings a check is limited to, comma-separated.

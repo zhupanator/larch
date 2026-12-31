@@ -621,7 +621,7 @@ pub async fn review_cli(
     let session = &taken.session;
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
-    let mut staged = stage(forge, run, (&request, setup.runner), &read, source).await?;
+    let mut staged = stage(forge, run, (&mut request, setup.runner), &read, source).await?;
     apart::tell_fault(&mut staged, &target, &request, session.resume.as_deref());
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
@@ -2478,7 +2478,12 @@ fn start_check(
     let files = round_inputs::trusted(dir)?;
     let source = round_inputs::source_of(dir, &files, request.round, findings)?;
     let given = request.before.take();
-    request.before = Some(round_inputs::start(&files, source, changes, given)?);
+    request.before = Some(round_inputs::start(
+        &files,
+        (request.round, source),
+        changes,
+        given,
+    )?);
     Ok(Some(source))
 }
 
@@ -2595,13 +2600,19 @@ fn last_head(heads: &[Option<String>]) -> Result<String, String> {
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
-    (request, runner): (&Request, &dyn ExternalProcessRunner),
+    (request, runner): (&mut Request, &dyn ExternalProcessRunner),
     read: &StepRead,
     source: Option<u32>,
 ) -> Result<Staged, String> {
     let changes = &read.changes;
     let (clone, heads, bases) = checked_clone(request, changes, runner)?;
     let dir = run.step_dir(&request.step)?;
+    if let (Some(source), Some(before)) = (source, request.before.as_mut()) {
+        let read = inputs::last_read(&round_inputs::trusted(&dir)?, source, &request.prs)?;
+        clone
+            .unhide(before, &read.unwrap_or_default(), &bases)
+            .await?;
+    }
     if let Some(paths) = &request.paths {
         let limited = Limited {
             step: &request.step,
@@ -3118,6 +3129,38 @@ impl<'a> ReviewClone<'a> {
             }
         }
         Ok(text)
+    }
+
+    /// Start the check at the head `read` last where a merge resolved by hand
+    /// came in between that one and its start in `before`: the heads of a
+    /// red's or conflict's file prove no reading of it (#9971). A head that
+    /// the start doesn't hold was rebased away, and the start stays.
+    async fn unhide(
+        &self,
+        before: &mut [Option<String>],
+        read: &[String],
+        bases: &[Option<String>],
+    ) -> Result<(), String> {
+        for ((start, read), base) in before.iter_mut().zip(read).zip(bases) {
+            let (Some(at), Some(base)) = (start.as_ref(), base) else {
+                continue;
+            };
+            if at.eq_ignore_ascii_case(read) {
+                continue;
+            }
+            let held = {
+                let repository = self.repository()?;
+                let there = repository
+                    .resolve_revision(&Revision::new(read.as_str()))
+                    .ok()
+                    .and_then(|id| repository.object(&id).ok().flatten());
+                there.is_some() && super::same::is_ancestor(&repository, read, at)?
+            };
+            if held && !self.resolutions(base, read, at).await?.is_empty() {
+                *start = Some(read.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,

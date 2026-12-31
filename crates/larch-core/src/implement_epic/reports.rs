@@ -239,6 +239,7 @@ fn heads_a_target(line: &str) -> bool {
 
 /// The reports under each `## <target>` heading of `reports.md`, in order,
 /// each without the backslashes [`append`] put before its own headings.
+///
 /// A `## ` line opens a block only when it names one of `targets`, so a
 /// `## Summary` that an earlier larch wrote bare stays inside its block.
 #[must_use]

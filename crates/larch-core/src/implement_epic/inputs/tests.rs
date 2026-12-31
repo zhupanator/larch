@@ -159,12 +159,14 @@ mod inputs_tests {
             ("findings-1-codex.md", &heads(&["a1"])),
             ("findings-2.md", &red),
         ]);
-        let start = |files: &Files| starting(files, 2, &one()).expect("start");
+        let start = |files: &Files| starting(files, 3, 2, &one()).expect("start");
         // The red round 2 read nothing: its check starts at round 1's head.
         assert_eq!(start(&had), Some(vec!["a1".repeat(20)]));
-        // Nor does the heads line that `merge-target` or `land-record` gave
-        // its file prove a reading of it, after agreement or before (#9971).
+        // After agreement the file holds the agreed head.
         had.insert("after-3.md".to_owned(), "after: 2\n".to_owned());
+        assert_eq!(start(&had), Some(vec!["b1".repeat(20)]));
+        // The mark on any other list makes none of its heads agreed.
+        had.insert("findings-2.md".to_owned(), red.replace("the job t", "x"));
         assert_eq!(start(&had), Some(vec!["a1".repeat(20)]));
         // With no reading, a compiled list alone shows nobody read its heads.
         had.remove("after-3.md");
@@ -189,12 +191,12 @@ mod inputs_tests {
                     &format!("{}\n## 1. blocking: x\n", heads(&["a1", "b1"])),
                 ),
             ]);
-            let error = starting(&had, 1, &swapped).expect_err("another order");
+            let error = starting(&had, 2, 1, &swapped).expect_err("another order");
             assert_eq!(error, "round 1 read o/app#1,o/app#2, not o/app#2,o/app#1");
-            assert_eq!(starting(&had, 1, &prs), Ok(None));
+            assert_eq!(starting(&had, 2, 1, &prs), Ok(None));
             had.insert("findings-1-codex.md".to_owned(), heads(&["a1", "b1"]));
-            assert!(starting(&had, 1, &swapped).is_err());
-            assert!(starting(&had, 1, &prs).expect("read").is_some());
+            assert!(starting(&had, 2, 1, &swapped).is_err());
+            assert!(starting(&had, 2, 1, &prs).expect("read").is_some());
         }
     }
 

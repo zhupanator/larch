@@ -993,7 +993,7 @@ mod sorting_tests {
 
         let files = round_inputs::trusted(&setup.dir()).expect("files");
         let read = vec![setup.head("low"), setup.head("up")];
-        assert_eq!(inputs::starting(&files, 1, &setup.prs), Ok(Some(read)));
+        assert_eq!(inputs::starting(&files, 2, 1, &setup.prs), Ok(Some(read)));
     }
 
     /// A fake Codex whose every call fails.

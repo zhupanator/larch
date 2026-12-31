@@ -932,14 +932,13 @@ async fn names_paths(
         if home.is_some_and(|home| home.eq_ignore_ascii_case(project)) {
             continue;
         }
-        let public = match asked.get(project) {
-            Some(public) => *public,
-            None => {
-                let settings = forge.settings(project).await;
-                let public = settings.is_ok_and(|settings| settings.public_files);
-                asked.insert(project.clone(), public);
-                public
-            }
+        let public = if let Some(public) = asked.get(project) {
+            *public
+        } else {
+            let settings = forge.settings(project).await;
+            let public = settings.is_ok_and(|settings| settings.public_files);
+            asked.insert(project.clone(), public);
+            public
         };
         if !public {
             return false;

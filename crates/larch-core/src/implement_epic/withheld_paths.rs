@@ -1,17 +1,19 @@
 //! A step's log as the timeline comment publishes it where the epic's readers
-//! may not all read the step's project (#9971): each list of file paths that
-//! larch wrote is their count. The log itself keeps them.
+//! may not all read the step's project (#9971).
 //!
-//! A count is one item of the note's own form, so every reader reads on.
+//! Each list of file paths that larch wrote is their count, one item of the
+//! note's own form, so every reader reads on. A landing's conflict names its
+//! paths in its cause, which goes whole. The log itself keeps them all.
 
 use super::{
     conflict_round::ConflictNote,
     table::project_of,
-    timeline::{RowsNote, Text, parse},
+    timeline::{LandingNote, RowsNote, Text, parse},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 const WITHHELD: &str = "paths withheld: ";
+const CAUSE: &str = "cause withheld";
 
 /// `paths` as the one item that counts them; none stay none.
 fn count(paths: &[String]) -> Vec<String> {
@@ -35,6 +37,7 @@ fn note(line: &str) -> Option<(&str, Text)> {
     let names = match &text {
         Text::Rows(note) => !(note.conflicts.is_empty() && note.merged.is_empty()),
         Text::Conflict(note) => !note.paths.is_empty(),
+        Text::Landing(LandingNote::Conflict { .. }) => true,
         _ => false,
     };
     names.then_some((before, text))
@@ -46,7 +49,8 @@ fn note(line: &str) -> Option<(&str, Text)> {
 pub fn projects(log: &str) -> Option<BTreeSet<String>> {
     let notes: Vec<Text> = log.lines().filter_map(note).map(|(_, text)| text).collect();
     let project = |text: &Text| match text {
-        Text::Conflict(note) => project_of(&note.pr).map(str::to_owned),
+        Text::Conflict(ConflictNote { pr, .. })
+        | Text::Landing(LandingNote::Conflict { pr, .. }) => project_of(pr).map(str::to_owned),
         _ => None,
     };
     (!notes.is_empty()).then(|| notes.iter().filter_map(project).collect())
@@ -64,14 +68,21 @@ pub fn withheld(log: &str) -> String {
                     conflicts: count(&note.conflicts),
                     merged: count(&note.merged),
                 };
-                text.push_str(&format!("{before} note: {note}{end}"));
+                let _ = write!(text, "{before} note: {note}{end}");
             }
             Some((before, Text::Conflict(note))) => {
                 let note = ConflictNote {
                     paths: count(&note.paths),
                     ..note
                 };
-                text.push_str(&format!("{before} note: {note}{end}"));
+                let _ = write!(text, "{before} note: {note}{end}");
+            }
+            Some((before, Text::Landing(LandingNote::Conflict { pr, .. }))) => {
+                let note = LandingNote::Conflict {
+                    pr,
+                    why: CAUSE.to_owned(),
+                };
+                let _ = write!(text, "{before} note: {note}{end}");
             }
             _ => text.push_str(line),
         }
@@ -92,6 +103,7 @@ mod tests {
              - 2026-12-14T10:01:00Z note: conflict 3 o/lib#4: merged {commit}, clean -\n\
              - 2026-12-14T10:02:00Z note: rows: conflicts secret/a.md; merged secret/b.md secret/c%20d.md\n\
              - 2026-12-14T10:03:00Z note: rows: clean; merged -\n\
+             - 2026-12-14T10:03:30Z note: landing: ends conflict o/app#5: secret/e.rs secret/f.rs\n\
              - 2026-12-14T10:04:00Z start: s1 own"
         );
         let public = withheld(&log);
@@ -102,6 +114,7 @@ mod tests {
                  - 2026-12-14T10:01:00Z note: conflict 3 o/lib#4: merged {commit}, clean -\n\
                  - 2026-12-14T10:02:00Z note: rows: conflicts paths%20withheld:%201; merged paths%20withheld:%202\n\
                  - 2026-12-14T10:03:00Z note: rows: clean; merged -\n\
+                 - 2026-12-14T10:03:30Z note: landing: ends conflict o/app#5: cause withheld\n\
                  - 2026-12-14T10:04:00Z start: s1 own"
             )
         );
@@ -109,7 +122,10 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert!(entries.iter().all(|entry| entry.form().is_ok()));
         assert!(is_count("paths withheld: 2") && !is_count("paths withheld: a.rs"));
-        assert_eq!(projects(&log), Some(["o/lib".to_owned()].into()));
+        assert_eq!(
+            projects(&log),
+            Some(["o/app".to_owned(), "o/lib".to_owned()].into())
+        );
         assert_eq!(
             projects("- 2026-12-14T10:03:00Z note: rows: clean; merged -\n"),
             None

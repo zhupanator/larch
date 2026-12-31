@@ -17,6 +17,7 @@ mod tests;
 
 use super::{
     forge::ForgeKind,
+    going_on::Harm,
     landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
     relocation::rename_project,
     staging::issues_named,
@@ -987,6 +988,27 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         add("gap", &name, Handed::Gap(gap.clone()))?;
     }
     Ok(items)
+}
+
+/// Let `carried` say what a check found wrong there, by the names in its `harms`.
+pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) {
+    for harm in harms {
+        let what = Handed::Open(Open {
+            item: harm.defect.clone(),
+            severity: harm.severity,
+            why: harm.why.clone(),
+        });
+        if let Some(known) = carried.iter_mut().find(|it| it.id == harm.defect) {
+            known.what = what;
+        } else {
+            carried.push(Carried {
+                id: harm.defect.clone(),
+                step: None,
+                what,
+                demands: None,
+            });
+        }
+    }
 }
 
 /// A direct child of the epic, or a step without an issue.

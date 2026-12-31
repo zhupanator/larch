@@ -2141,7 +2141,7 @@ cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, n
 **How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
 
 - The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
-- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows and gets it with its snapshot, or the resolution does.
+- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows, whose snapshot carries it with the reason of the checker, or the resolution gets it.
 - Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
 - The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
 - What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.

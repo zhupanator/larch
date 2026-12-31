@@ -43,6 +43,7 @@ use crate::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
+    HeldFile,
     implement_epic::{
         cost::prices::PriceTable,
         epic_snapshot::renamed,
@@ -526,10 +527,8 @@ pub(super) fn review_at(
     let run = Run::open(&args.run)?;
     let at = position(&run)?.filter(|at| at.phase == Phase::GrandReview);
     let at = at.ok_or("the epic is in no round of its review")?;
-    let (dir, of) = (dir(&run, at.cycle), round_work(at.round));
-    fs::create_dir_all(&dir).map_err(|error| unread(&dir, &error))?;
-    // One round at a time, whichever session asks.
-    let _held = held_in_turn(&dir)?;
+    let of = round_work(at.round);
+    let (dir, _held) = in_turn(&run, at.cycle)?;
     if !args.lost.is_empty() {
         return count_lost(&run, &dir, &of, &args.lost);
     }
@@ -544,10 +543,23 @@ pub(super) fn review_at(
         })
     });
     let now = answered_again(&of, &before, now);
+    stands(&run, (at.cycle, &dir), &of, now)
+}
+
+/// The folder of `cycle`, for one job at a time, whichever session asks.
+pub(super) fn in_turn(run: &Run, cycle: u8) -> Result<(PathBuf, HeldFile), String> {
+    let dir = dir(run, cycle);
+    fs::create_dir_all(&dir).map_err(|error| unread(&dir, &error))?;
+    let held = held_in_turn(&dir)?;
+    Ok((dir, held))
+}
+
+/// Keep where the work `of` stands `now` with what was decided, and tell it.
+pub(super) fn stands(run: &Run, (cycle, dir): (u8, &Path), of: &str, now: Standing) -> Verb {
     let lines = shown(&now);
     let code = u8::from(now.held.is_some());
-    keep(&run, &dir, &of, now)?;
-    epic_check::log_decided(&run, at.cycle)?;
+    keep(run, dir, of, now)?;
+    epic_check::log_decided(run, cycle)?;
     Ok(Outcome::with_code(lines, code))
 }
 
@@ -624,7 +636,7 @@ fn beside_filing(
     now
 }
 
-pub(super) fn shown(now: &Standing) -> Vec<String> {
+fn shown(now: &Standing) -> Vec<String> {
     let mut lines: Vec<String> = (now.questions.iter())
         .map(|it| format!("asked {}", it.name))
         .collect();

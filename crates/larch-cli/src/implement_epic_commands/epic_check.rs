@@ -7,11 +7,11 @@
 //! it, and moves the epic's phase.
 
 use super::{
-    GrandReviewArgs, Outcome, Run, RunArgs, Verb,
+    GrandReviewArgs, Run, RunArgs, Verb,
     binding::{Pace, with_forge},
     epic_driver::{
-        self, answered, answered_again, begins, count_lost, dir, filed, filing, keep, log, lost,
-        post, questions, shown, standing, unread, waiting, with_calls,
+        self, answered, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log,
+        lost, post, questions, standing, stands, unread, waiting, with_calls,
     },
     epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
     landed::{self, in_git},
@@ -21,17 +21,14 @@ use super::{
     review_cli::ReviewClone,
     write_atomic,
 };
-use crate::{
-    review_engine_commands::{
-        driving::written,
-        grand::{Calls, Question, take_judgment},
-        keeping::REVIEWS,
-        records::{Read, Records},
-        repair_check::since,
-        sorting::{Begin, at_once},
-        verifying::{Merged, SUBJECT},
-    },
-    run_and_debug_commands::review::held_in_turn,
+use crate::review_engine_commands::{
+    driving::written,
+    grand::{Calls, Question, take_judgment},
+    keeping::REVIEWS,
+    records::{Read, Records},
+    repair_check::since,
+    sorting::{Begin, at_once},
+    verifying::{Merged, SUBJECT},
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
@@ -606,10 +603,7 @@ pub(super) fn check_at(
 ) -> Verb {
     let run = Run::open(&args.run)?;
     let at = place_of(&run)?;
-    let dir = dir(&run, at.cycle);
-    fs::create_dir_all(&dir).map_err(|error| unread(&dir, &error))?;
-    // One job at a time, whichever session asks.
-    let _held = held_in_turn(&dir)?;
+    let (dir, _held) = in_turn(&run, at.cycle)?;
     if !args.lost.is_empty() {
         return count_lost(&run, &dir, CHECKS, &args.lost);
     }
@@ -623,11 +617,7 @@ pub(super) fn check_at(
     };
     let now = job.goes(with, settings);
     let now = now.unwrap_or_else(|why| Standing::held(&why, Vec::new()));
-    let lines = shown(&now);
-    let code = u8::from(now.held.is_some());
-    keep(&run, &dir, CHECKS, now)?;
-    log_decided(&run, at.cycle)?;
-    Ok(Outcome::with_code(lines, code))
+    stands(&run, (at.cycle, &dir), CHECKS, now)
 }
 
 struct Job<'a> {

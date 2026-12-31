@@ -160,6 +160,7 @@ fn left_due(one: &Carried, number: usize) -> Result<(Due, String), String> {
     }
     let severity = match &one.what {
         Handed::Open(open) => open.severity,
+        Handed::Disagreement(one) => one.severity().unwrap_or(Severity::Blocking),
         _ => Severity::Blocking,
     };
     let kind = match &one.what {

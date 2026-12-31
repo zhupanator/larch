@@ -359,6 +359,28 @@ mod review_engine_tests {
         assert!(harms[0].why.contains("the reader takes half"));
         verdicts.pop();
         assert!(subject.harms(&verdicts).is_err(), "one that nobody judged");
+
+        // A disagreement keeps the grade that it was settled with.
+        let mut apart = left().disagreements.remove(0);
+        for severity in [Severity::Critical, Severity::Blocking] {
+            apart.outcome = Settled::File {
+                severity: Some(severity),
+            };
+            let mut rest = nothing_left(place(1));
+            rest.disagreements.push(apart.clone());
+            let subject = Subject {
+                left: carried_from(&rest).expect("items"),
+                ..subject.clone()
+            };
+            let repairs = subject.repairs(&[]).expect("repairs");
+            let not_done = |due: &Due| Verdict {
+                done: false,
+                ..verdict(due)
+            };
+            let verdicts: Vec<Verdict> = repairs.due.iter().map(not_done).collect();
+            let harms = subject.harms(&verdicts).expect("harms");
+            assert_eq!(harms[0].severity, severity);
+        }
     }
 
     fn left() -> Left {

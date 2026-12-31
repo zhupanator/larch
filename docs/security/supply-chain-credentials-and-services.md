@@ -1722,7 +1722,7 @@ are limited to the documented `*.actions.githubusercontent.com` suffix and the
 adds authorization only for `api.github.com`, so cross-origin log requests do
 not carry `Authorization`. They preserve the signed query. A production-auth
 loopback test checks both hops. Failures return redacted errors. One Actions
-job's plain-text log, which protocol 2's `implement-epic post-merge` reads for
+job's plain-text log, which `implement-epic post-merge` reads for
 a failed checkout's error line, follows the same redirect, host, size, and time
 rules, and accepts only `text/plain` or `application/octet-stream`. The error
 line it prints has any secret redacted and is at most 200 characters.

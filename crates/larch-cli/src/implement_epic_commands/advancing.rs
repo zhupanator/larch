@@ -70,6 +70,9 @@ const END_POLL_SECONDS: u64 = 15;
 /// so that a killed one is told of too.
 const LEFT_FILE: &str = "advance-left";
 const CUT_OFF: &str = "it was cut off";
+/// Why the end of a session holds its steps: nothing that anybody puts right.
+const DRAINS: &str = "the run drains";
+const TRIPPED: &str = "the run's tripwire tripped";
 /// The owner and job of what `watch` told of so.
 const TOLD_FILE: &str = "advance-told";
 /// The `slow` lines for the reviewers.
@@ -208,6 +211,14 @@ fn refused(dir: &Path, end: &End) -> Result<bool, String> {
 pub(super) struct Left {
     pub job: String,
     pub why: String,
+}
+
+impl Left {
+    /// Whether only the end of a session held it, so that the next one goes on with it.
+    pub(super) fn by_an_end(&self, step: &str) -> bool {
+        let held = |why: &&str| self.why == format!("held {step}: {why}");
+        [DRAINS, TRIPPED].iter().any(held)
+    }
 }
 
 /// What the last `advance` of the due operation of `step` left, once no live
@@ -692,10 +703,10 @@ const HANDBACK_CHANGED: &str = "its handback.md changed after its record";
 /// Why the step may start nothing now.
 fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
     if run.exists("draining") {
-        return Ok(Some("the run drains".to_owned()));
+        return Ok(Some(DRAINS.to_owned()));
     }
     if run.exists("tripped") {
-        return Ok(Some("the run's tripwire tripped".to_owned()));
+        return Ok(Some(TRIPPED.to_owned()));
     }
     let (table, waiting) = (run.table()?, run.waiting()?);
     if scheduler::held(&table, &waiting).contains(step) {

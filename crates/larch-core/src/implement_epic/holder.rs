@@ -54,9 +54,10 @@ pub fn replaced(recorded: Option<&str>, now: Option<&str>) -> bool {
     matches!((recorded, now), (Some(recorded), Some(now)) if recorded != now)
 }
 
-/// Whether two starts that `ps` printed may be those of one process: the same
-/// time, or one that differs as two time zones do, by whole quarters of an hour
-/// and by 26 hours at most. One that can't be read proves nothing.
+/// Whether two starts that `ps` printed may be those of one process.
+///
+/// They are the same time, or differ as two time zones do: by whole quarters of
+/// an hour, and by 26 hours at most. One that can't be read proves nothing.
 #[must_use]
 pub fn may_be_one_start(recorded: &str, now: &str) -> bool {
     let time = |text| {

@@ -159,10 +159,18 @@ fn temporary_roots() -> Vec<PathBuf> {
 fn temporary_roots_of(test_root: Option<OsString>, tmpdir: Option<OsString>) -> Vec<PathBuf> {
     let (roots, skipped) = temporary_roots_with(test_root, tmpdir, Path::new(TMP_FALLBACK));
     for (root, why) in skipped {
-        let why = why.replace(char::is_control, " ");
-        eprintln!("Warning: skipped the temporary root {root:?}: {why}.");
+        eprintln!(
+            "Warning: skipped the temporary root '{}': {}.",
+            on_one_line(&root.display()),
+            on_one_line(&why)
+        );
     }
     roots
+}
+
+/// `text` without control characters: a name in `/tmp` can hold any.
+fn on_one_line(text: &dyn std::fmt::Display) -> String {
+    text.to_string().replace(char::is_control, " ")
 }
 
 /// The roots to sweep, with `fixed` for `/tmp`, and those that are skipped, each
@@ -393,11 +401,17 @@ fn sweep_temporary_root(
     let user = nix::unistd::geteuid().as_raw();
     let swept = swept_temporary_root(root, pointer_root, retention, active, user);
     for (path, why) in swept.kept.iter().take(MAX_KEPT_NAMES) {
-        let why = why.replace(char::is_control, " ");
-        eprintln!("Warning: kept {path:?}: {why}.");
+        eprintln!(
+            "Warning: kept '{}': {}.",
+            on_one_line(&path.display()),
+            on_one_line(why)
+        );
     }
     if let Some(more @ 1..) = swept.kept.len().checked_sub(MAX_KEPT_NAMES) {
-        eprintln!("Warning: kept {more} more in {root:?}.");
+        eprintln!(
+            "Warning: kept {more} more in '{}'.",
+            on_one_line(&root.display())
+        );
     }
     swept.removed
 }
@@ -432,7 +446,7 @@ struct Swept {
 #[cfg(test)]
 thread_local! {
     /// Where this test says that processes work, in place of the machine's.
-    static TEST_PLACES: std::cell::RefCell<Option<Option<Vec<PathBuf>>>> =
+    static TEST_PLACES: std::cell::RefCell<Option<Result<Vec<PathBuf>, ()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -440,7 +454,7 @@ thread_local! {
 fn working_directories() -> Option<Vec<PathBuf>> {
     #[cfg(test)]
     if let Some(places) = TEST_PLACES.with(|places| places.borrow().clone()) {
-        return places;
+        return places.ok();
     }
     let mut places = probe_working_directories()?;
     places.extend(env::current_dir());
@@ -449,7 +463,11 @@ fn working_directories() -> Option<Vec<PathBuf>> {
 
 /// Where the processes work, as last read.
 #[derive(Default)]
-struct Workplaces(Option<(Instant, Option<Vec<PathBuf>>)>);
+struct Workplaces {
+    read: Option<Instant>,
+    /// `None` when they can't be told.
+    places: Option<Vec<PathBuf>>,
+}
 
 impl Workplaces {
     /// Why the directory `path` may be in use by a process: one works in it, or
@@ -457,19 +475,17 @@ impl Workplaces {
     /// second.
     fn use_of(&mut self, path: &Path) -> Option<&'static str> {
         if self
-            .0
-            .as_ref()
-            .is_none_or(|(read, _)| read.elapsed() >= Duration::from_secs(1))
+            .read
+            .is_none_or(|read| read.elapsed() >= Duration::from_secs(1))
         {
-            self.0 = Some((Instant::now(), working_directories()));
+            self.places = working_directories();
+            self.read = Some(Instant::now());
         }
-        match self.0.as_ref().and_then(|(_, places)| places.as_ref()) {
-            None => Some("whether a process works in it can't be told"),
-            Some(places) => places
-                .iter()
-                .any(|place| place.starts_with(path))
-                .then_some("a process works in it"),
-        }
+        let Some(places) = &self.places else {
+            return Some("whether a process works in it can't be told");
+        };
+        let used = places.iter().any(|place| place.starts_with(path));
+        used.then_some("a process works in it")
     }
 }
 
@@ -579,18 +595,24 @@ fn sweep_root(
         if confined.revalidate().is_err() {
             continue;
         }
-        let removed = if refreshed_metadata.is_dir() {
-            remove_directory(confined.path())
-        } else {
-            fs::remove_file(confined.path()).map_err(|error| error.to_string())
-        };
-        match removed {
-            Ok(()) if fs::symlink_metadata(&path).is_err() => swept.removed += 1,
-            Ok(()) => {}
-            Err(why) => swept.kept.push((path, why)),
-        }
+        swept.remove(confined.path(), refreshed_metadata.is_dir());
     }
     swept
+}
+
+impl Swept {
+    fn remove(&mut self, path: &Path, directory: bool) {
+        let removed = if directory {
+            remove_directory(path)
+        } else {
+            fs::remove_file(path).map_err(|error| error.to_string())
+        };
+        match removed {
+            Ok(()) if fs::symlink_metadata(path).is_err() => self.removed += 1,
+            Ok(()) => {}
+            Err(why) => self.kept.push((path.to_owned(), why)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -666,8 +688,9 @@ enum Look {
     Unsure(String),
 }
 
-/// Look into `path`. With `temporary` a git repository makes it unsure: a clone
-/// with a name of larch's may be a person's, and hold work.
+/// Look into `path`, five levels deep. With `temporary` it is looked through
+/// whole, and a git repository makes it unsure: a clone with a name of larch's
+/// may be a person's, and hold work.
 fn look_into(path: &Path, cutoff: SystemTime, temporary: bool) -> Look {
     look_through(path, cutoff, temporary)
         .unwrap_or_else(|error| Look::Unsure(format!("it can't be read: {error}")))
@@ -693,7 +716,7 @@ fn look_through(path: &Path, cutoff: SystemTime, temporary: bool) -> Result<Look
         if metadata.modified().is_ok_and(|modified| modified >= cutoff) {
             return Ok(Look::Fresh);
         }
-        if depth == 5 || !metadata.is_dir() {
+        if !metadata.is_dir() || (depth == 5 && !temporary) {
             continue;
         }
         for child in fs::read_dir(&current)? {
@@ -885,7 +908,7 @@ mod tests {
             let skipped: Vec<PathBuf> = skipped
                 .into_iter()
                 .map(|(path, why)| {
-                    assert!(!why.is_empty());
+                    assert_ne!(why, "");
                     path
                 })
                 .collect();
@@ -983,8 +1006,11 @@ mod tests {
         }
         // Names of larch's on what may be a person's.
         fs::create_dir(made("larch-clone").join("in/.git")).expect("folder");
+        fs::create_dir_all(made("larch-deep").join("1/2/3/4/5/6/.git")).expect("folder");
         fs::write(made("larch-worktree").join(".git"), "gitdir: /x").expect("file");
-        symlink("/nowhere", made("larch-linked").join("in/link")).expect("link");
+        let below = made("larch-linked").join("1/2/3/4/5/6");
+        fs::create_dir_all(&below).expect("folder");
+        symlink("/nowhere", below.join("link")).expect("link");
         symlink(&top, temporary.join("larch-link")).expect("link");
         let used = made("larch-used").join("in");
         age_all(&temporary);
@@ -992,15 +1018,17 @@ mod tests {
         age(&temporary.join("larch-fresh"));
 
         // What the kernel tells of the processes is tested in larch-adapters.
-        let places = |places| super::TEST_PLACES.with(|slot| *slot.borrow_mut() = Some(places));
-        places(Some(vec![PathBuf::from("/"), used.clone()]));
+        let places = |places: Result<_, ()>| {
+            super::TEST_PLACES.with(|slot| *slot.borrow_mut() = Some(places));
+        };
+        places(Ok(vec![PathBuf::from("/"), used.clone()]));
         let before = names(&temporary);
         let active = active_session_directories(&pointers);
         assert!(!active.uncertain);
         let (roots, _) = temporary_roots_with(None, None, &fixed);
         assert_eq!(roots, [temporary.as_path()]);
-        let user = nix::unistd::geteuid().as_raw();
-        let swept = swept_temporary_root(&roots[0], &pointers, 1, &active, user);
+        let own = nix::unistd::geteuid().as_raw();
+        let swept = swept_temporary_root(&roots[0], &pointers, 1, &active, own);
 
         let left = names(&temporary);
         let gone: Vec<_> = before.iter().filter(|name| !left.contains(name)).collect();
@@ -1025,6 +1053,7 @@ mod tests {
             kept,
             BTreeMap::from([
                 (Some("larch-clone"), "a git repository is in it"),
+                (Some("larch-deep"), "a git repository is in it"),
                 (Some("larch-linked"), "a symbolic link is in it"),
                 (Some("larch-used"), "a process works in it"),
                 (Some("larch-worktree"), "a git repository is in it"),
@@ -1032,12 +1061,12 @@ mod tests {
         );
 
         // With no list of the processes nothing goes.
-        places(None);
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user);
+        places(Err(()));
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own);
         assert_eq!((swept.removed, names(&temporary)), (0, left.clone()));
 
         // The process ended, so its folder goes, but not with another user's sweep.
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user + 1);
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own + 1);
         assert_eq!((swept.removed, names(&temporary)), (0, left));
         assert!(
             swept
@@ -1045,10 +1074,10 @@ mod tests {
                 .iter()
                 .all(|(_, why)| why == "it belongs to another user")
         );
-        places(Some(vec![PathBuf::from("/")]));
-        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user);
+        places(Ok(vec![PathBuf::from("/")]));
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, own);
         assert!(!used.exists());
-        assert_eq!((swept.removed, swept.kept.len()), (1, 4));
+        assert_eq!((swept.removed, swept.kept.len()), (1, 5));
     }
 
     fn names(folder: &Path) -> Vec<String> {

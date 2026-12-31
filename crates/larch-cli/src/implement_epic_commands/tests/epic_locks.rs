@@ -1140,10 +1140,10 @@ mod epic_locks_tests {
         let processes = |start, birth| Fixed { start, birth };
         let here = processes("Wed Dec 30 22:14:05 2026", Some(born));
         let moved = processes("Thu Dec 31 07:14:05 2026", Some(born));
-        let line = loop_line(7, Some(born), dir, "m");
-        assert_eq!(line, format!("7\t-\t/d\tstarted {born}\tm\n"));
+        let newer = loop_line(7, Some(born), dir, "m");
+        assert_eq!(newer, format!("7\t-\t/d\tstarted {born}\tm\n"));
         let older = "7\tWed Dec 30 22:14:05 2026\t/d\tm\n";
-        for line in [&line, older, "7\t-\t/d\tm\n"] {
+        for line in [&newer, older, "7\t-\t/d\tm\n"] {
             for now in [&here, &moved, &processes("Wed Dec 30 22:14:05 2026", None)] {
                 assert_eq!(loop_holder(Some(line), 5, now), live, "{line}");
             }
@@ -1153,7 +1153,7 @@ mod epic_locks_tests {
         }
         // Another process has the number, born in the same second even.
         let other = processes("Wed Dec 30 22:14:05 2026", Some("darwin:1798668845:8"));
-        assert_eq!(loop_holder(Some(&line), 5, &other), LoopHolder::Free);
+        assert_eq!(loop_holder(Some(&newer), 5, &other), LoopHolder::Free);
         let later = processes("Wed Dec 30 22:16:41 2026", Some("darwin:1798669001:0"));
         assert_eq!(loop_holder(Some(older), 5, &later), LoopHolder::Free);
 

@@ -11,12 +11,13 @@ use super::{
     GrandReviewArgs, GrandTurnArgs, Outcome, Run, Verb,
     account::EpicAccount,
     admission::Places,
-    binding::{Pace, with_forge},
+    binding::{Pace, job_pace, with_forge},
     bindings,
     clone::Git,
     epic_check, epic_resolution,
     epic_snapshot::{self, TREES},
     grand_findings, one_owner,
+    outage::Waiting,
     programs::handed_on,
     progress, read_file, read_optional_file, relocating,
     repair_children::{self, Next, Reviewed},
@@ -35,7 +36,7 @@ use crate::{
         discovering::discover,
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
-        keeping::{Keeper, REVIEWS},
+        keeping::{Keeper, REVIEWS, every_conversation},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -67,6 +68,7 @@ use larch_core::{
     },
 };
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     fmt::Write as _,
     fs,
@@ -523,7 +525,7 @@ pub fn review(args: &GrandReviewArgs) -> Verb {
                 tell: &dyn Fn(&[Question]) -> Result<(), String>| {
         called(&run, review, (begin, lost), tell)
     };
-    review_at(args, &goes, &Pace::real(), &Run::settings()?)
+    review_at(args, &goes, &job_pace(), &Run::settings()?)
 }
 
 pub(super) fn review_at(
@@ -540,17 +542,19 @@ pub(super) fn review_at(
     if !args.lost.is_empty() {
         return count_lost(&run, &dir, &of, &args.lost);
     }
-    let before = answered(&dir)?;
-    let now = beside_filing(&run, (at.cycle, &dir), pace, || {
-        with_review(&run, (at.cycle, at.round), |review| {
-            let begin = begins(&run, settings, pace, at.cycle);
-            let tell =
-                |all: &[Question]| keep(&run, &dir, &of, Standing::asking(questions(&run, all)?));
-            let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
-            stood(&run, review, &stand, pace)
-        })
+    let now = through_outages(&run, (at.cycle, &dir), &of, pace, |before| {
+        let now = beside_filing(&run, (at.cycle, &dir), pace, || {
+            with_review(&run, (at.cycle, at.round), |review| {
+                let begin = begins(&run, settings, pace, at.cycle);
+                let tell = |all: &[Question]| {
+                    keep(&run, &dir, &of, Standing::asking(questions(&run, all)?))
+                };
+                let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
+                stood(&run, review, &stand, pace)
+            })
+        });
+        Ok(answered_again(&of, before, now))
     });
-    let now = answered_again(&of, &before, now);
     stands(&run, (at.cycle, &dir), &of, now)
 }
 
@@ -560,6 +564,47 @@ pub(super) fn in_turn(run: &Run, cycle: u8) -> Result<(PathBuf, HeldFile), Strin
     fs::create_dir_all(&dir).map_err(|error| unread(&dir, &error))?;
     let held = held_in_turn(&dir)?;
     Ok((dir, held))
+}
+
+/// Take the work `of` on by `goes`, told what was answered before, and wait in between
+/// while only reviewers that are out hold it. An answer of the driver ends a wait. At
+/// the end of the session or of the job's time, the next job goes on.
+pub(super) fn through_outages(
+    run: &Run,
+    (cycle, dir): (u8, &Path),
+    of: &str,
+    pace: &Pace,
+    mut goes: impl FnMut(&BTreeSet<String>) -> Result<Standing, String>,
+) -> Standing {
+    let before = RefCell::new(BTreeSet::new());
+    let reviews = epic_snapshot::folder(run).join(REVIEWS);
+    let waiting = Waiting {
+        run,
+        key: &key(cycle),
+        what: &format!("{of} of cycle {cycle} of the epic's final review"),
+        pace,
+        conversations: &|| every_conversation(&reviews),
+        holds: &|_| true,
+        stirs: &|| Ok(answered(dir)? != *before.borrow()),
+    };
+    let ended = waiting.through(
+        |now: &Standing| now.outage,
+        || {
+            let seen = answered(dir)?;
+            before.replace(seen.clone());
+            goes(&seen)
+        },
+    );
+    let left = ended.and_then(|(mut now, waits)| {
+        if waits {
+            now.held = None;
+            // What the driver was asked beside the wait is still open.
+            let kept = standing(run, dir, of)?;
+            now.questions = kept.map_or_else(Vec::new, |it| it.questions);
+        }
+        Ok(now)
+    });
+    left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
 }
 
 /// Keep where the work `of` stands `now` with what was decided, and tell it.
@@ -692,7 +737,9 @@ pub(super) fn waiting(run: &Run, stand: &Stand) -> Result<Standing, String> {
                 Held::Uncertain(open) => open.clone(),
                 _ => Vec::new(),
             };
-            Ok(Standing::held(&why(held), uncertain))
+            let mut now = Standing::held(&why(held), uncertain);
+            now.outage = held.is_outage();
+            Ok(now)
         }
         Stand::Done(_) => Ok(Standing::over()),
     }

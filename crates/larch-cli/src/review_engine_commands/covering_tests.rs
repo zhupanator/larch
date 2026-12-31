@@ -4,6 +4,7 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
         keeping_tests::review_engine_keeping_tests::ledger,
+        outages::Waits,
     };
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
@@ -18,7 +19,11 @@ mod review_engine_covering_tests {
         },
     };
     use larch_test_support::RunFolder;
-    use std::{cell::RefCell, fs, path::Path};
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+        path::Path,
+    };
 
     const ROLE: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
@@ -532,5 +537,121 @@ mod review_engine_covering_tests {
         let (shipped, changed) = (models(SHIPPED), models(&other));
         assert_eq!(shipped[..2], changed[..2]);
         assert_eq!((&*shipped[2], &*changed[2]), ("claude-opus-5-6", "another"));
+    }
+
+    /// What a wait showed: how long each sleep between two looks was, and who was told of.
+    struct Waited {
+        looks: Vec<i64>,
+        told: Vec<String>,
+    }
+
+    impl Child {
+        /// Have `work` covered by a job that begins at `began` and waits. Each of `looks`
+        /// has its launches, and the session ends in the wait after the last of them.
+        fn waits(
+            &self,
+            work: &CallId,
+            began: i64,
+            looks: &[&[Does]],
+        ) -> (Result<Covered<Read>, String>, Waited) {
+            let now = Cell::new(began);
+            let at = RefCell::new(Vec::new());
+            let told = RefCell::new(Vec::new());
+            let waits = Waits {
+                conversations: &|| {
+                    let dir = self.dir.path().to_owned();
+                    let is_there = dir.join(CONVERSATION).exists();
+                    Ok(is_there.then_some(dir).into_iter().collect())
+                },
+                holds: &|_| true,
+                now: &|| now.get(),
+                sleep: &|seconds| now.set(now.get() + i64::try_from(seconds).expect("few")),
+                stops: &|| at.borrow().len() == looks.len(),
+                stirs: &|| Ok(false),
+                tell: &|who, since| {
+                    let who: Vec<&str> = who.iter().map(Party::as_str).collect();
+                    told.borrow_mut().push(format!("{} {since}", who.join(" ")));
+                    Ok(())
+                },
+            };
+            let is_outage = |it: &Covered<Read>| matches!(it, Covered::NoReviewer(_));
+            let ended = waits.through(is_outage, || {
+                let look = at.borrow().len();
+                at.borrow_mut().push(now.get());
+                self.cover(work, looks[look])
+            });
+            let at = at.into_inner();
+            let looks = at.windows(2).map(|it| it[1] - it[0]).collect();
+            let told = told.into_inner();
+            let ended = ended.map(|(covered, waits)| {
+                assert_eq!(waits, is_outage(&covered));
+                covered
+            });
+            (ended, Waited { looks, told })
+        }
+    }
+
+    /// #10608: nobody who may do the work answers for several looks. The review waits
+    /// longer each time and tells of it once, and each reviewer has its attempts again,
+    /// in the same round.
+    #[test]
+    fn an_outage_uses_up_no_attempt() {
+        use Does::{Answers, Fails};
+        const OUT: &[Does] = &[Fails; 4];
+        for duty in [Duty::Search, Duty::Position, Duty::Check] {
+            let (child, work) = (Child::new(), call(ROLE, 2, duty));
+            let (ended, waited) = child.waits(&work, 0, &[OUT, OUT, OUT, OUT, &[Fails, Answers]]);
+            assert_eq!(by(&ended), (ROLE, None));
+            assert_eq!(waited.looks, [60, 60, 120, 240]);
+            let told = format!("{ROLE} {STAND_IN} 1970-01-01T00:00:00Z");
+            assert_eq!(waited.told, [told]);
+            let calls = child.conversation_of(&work).calls;
+            assert_eq!(calls.last().expect("one").id.attempt, 10);
+            assert!(calls.iter().all(|it| it.id.place.round == 2));
+            // Nobody is asked again for what was answered.
+            let (again, waited) = child.waits(&work, 9000, &[&[]]);
+            assert_eq!((by(&again), waited.told.len()), ((ROLE, None), 0));
+        }
+    }
+
+    /// The time between two looks grows to an hour, and a job ends well before the host
+    /// ends it.
+    #[test]
+    fn a_long_outage_is_looked_at_each_hour() {
+        let child = Child::new();
+        let gone = || Some(Out::Unavailable("gone".to_owned()));
+        child.is_out(ROLE, gone());
+        child.is_out(STAND_IN, gone());
+        let looks = [&[][..]; 40];
+        let (ended, waited) = child.waits(&call(ROLE, 1, Duty::Search), 0, &looks);
+        assert_eq!(missing(&ended), [(ROLE, "gone"), (STAND_IN, "gone")]);
+        assert_eq!(waited.looks.iter().max(), Some(&3600));
+        assert!(waited.looks.iter().sum::<i64>() <= 20 * 3600);
+        assert_eq!(waited.told.len(), 1);
+    }
+
+    /// A session ends in the outage. The next one looks at once, and its outage is as
+    /// old as it was. Without a wait the attempts stay spent.
+    #[test]
+    fn the_next_session_goes_on_with_an_outage() {
+        use Does::{Answers, Fails};
+        let (child, work) = (Child::new(), call(ROLE, 1, Duty::Search));
+        let (ended, _) = child.waits(&work, 0, &[&[Fails; 4]]);
+        assert_eq!(missing(&ended).len(), 2);
+        assert_eq!(missing(&child.cover(&work, &[])).len(), 2);
+        child.is_out(ROLE, Some(Out::Unavailable("gone".to_owned())));
+        let (ended, waited) = child.waits(&work, 600, &[&[Fails; 2], &[Fails, Answers]]);
+        assert_eq!(by(&ended), (STAND_IN, Some((ROLE, "gone"))));
+        assert_eq!(waited.looks, [600]);
+        assert!(waited.told[0].ends_with(" 1970-01-01T00:00:00Z"));
+    }
+
+    /// A judge that is out is never waited for (contract 7).
+    #[test]
+    fn a_judge_is_not_waited_for() {
+        let work = call("child-judge", 1, Duty::Sort);
+        let mut conversation = Conversation::new(&work);
+        conversation.miss(&work, "gone").expect("missed");
+        assert_eq!(conversation.outages(), Vec::<&_>::new());
     }
 }

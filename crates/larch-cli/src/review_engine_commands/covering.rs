@@ -7,7 +7,7 @@
 use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
-    conversation::{Launched, Missed, RunsOn},
+    conversation::{Launched, Missed, RunsOn, SPENT},
     left::Gap,
     panel::{Panel, Reviewer, Right},
     subject::Party,
@@ -33,9 +33,6 @@ pub struct Cover<'a> {
 /// machine, with the call.
 const GAP: &str = "it gave no answer";
 
-/// Why one is out that may not be called again.
-const SPENT: &str = "it has no attempt left at this";
-
 /// What became of a role's work. Only the first is an answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Covered<T> {
@@ -47,7 +44,7 @@ pub enum Covered<T> {
     /// A proposer is out. The round goes on, with this on record.
     Gap(Gap),
     /// No independent frontier reviewer answered, nor a stand-in. There is no
-    /// review and no agreement, and the session's outage procedure takes over.
+    /// review and no agreement. The caller waits with [`outages`](super::outages).
     NoReviewer(Vec<Missed>),
     /// This reviewer has no login.
     SignedOut(Party),
@@ -126,6 +123,7 @@ fn record(with: &Cover<'_>, call: &CallId, why: String) -> Result<Missed, String
     Ok(Missed {
         call: call.clone(),
         why,
+        outage: None,
     })
 }
 

@@ -2,7 +2,7 @@
 mod review_engine_confirming_tests {
     use super::super::{
         confirming::{Asked, Stands, confirm, confirmed, demands, keep_confirmed},
-        driving::{Brought, Ended},
+        driving::{Brought, Ended, change},
         keeping_tests::review_engine_keeping_tests::ledger,
     };
     use crate::{
@@ -240,6 +240,19 @@ mod review_engine_confirming_tests {
         demands: &Demands,
         word: &str,
     ) -> Confirmed {
+        match tried((step, dir), launches, demands, Some(word)) {
+            Ended::Answered(answer) => answer,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The same, where each call fails without a `word`.
+    fn tried(
+        (step, dir): (&Step, &str),
+        launches: &Cell<u32>,
+        demands: &Demands,
+        word: Option<&str>,
+    ) -> Ended<Confirmed> {
         let runs_on = RunsOn {
             setup: Setup {
                 cli: VendorProgram::Codex,
@@ -263,12 +276,19 @@ mod review_engine_confirming_tests {
                 launches.set(launches.get() + 1);
                 let words = fs::read_to_string(stage.join("words.md")).expect("words");
                 assert!(words.contains("the owner says: it says"), "{words}");
+                let ran = word.map_or_else(
+                    || Ran::Failed {
+                        why: "exit 1".to_owned(),
+                    },
+                    |_| Ran::Answered,
+                );
+                let word = word.unwrap_or_default();
                 let answer = format!(
                     "<<<IMPLEMENT-EPIC-ANSWER\nheads: {}\n## lists. holds: AGENTS.md:1\n## word 1. {word}\nIMPLEMENT-EPIC-ANSWER>>>\n",
                     step.head
                 );
                 Ok(Brought {
-                    ran: Ran::Answered,
+                    ran,
                     answer,
                     session: Some("s1".to_owned()),
                     spent: Spent {
@@ -278,10 +298,7 @@ mod review_engine_confirming_tests {
                 })
             },
         );
-        match ended.expect("asked") {
-            Ended::Answered(answer) => answer,
-            other => panic!("{other:?}"),
-        }
+        ended.expect("asked")
     }
 
     /// The owner's word counts once the reviewer confirmed it, and another word is a
@@ -337,8 +354,25 @@ mod review_engine_confirming_tests {
         let next = ask(restored, &Cell::new(0), &second, "holds: 12 files");
         assert_eq!(next.call.part, 2);
 
+        // #10608: an outage at the new question is waited for by itself.
+        let out = tried(own, &launches, &second, None);
+        assert_eq!(out, Ended::Failed("exit 1".to_owned()));
+        let out = change(&dir.join("reviewer"), |conversation| {
+            let out = conversation.outages().into_iter();
+            let out: Vec<CallId> = out.map(|it| it.call.clone()).collect();
+            conversation.wait_for(&out, "2026-12-31T10:00:00Z");
+            conversation.renew();
+            out
+        });
+        let parts = out
+            .expect("kept")
+            .iter()
+            .map(|it| it.part)
+            .collect::<Vec<_>>();
+        assert_eq!(parts, [2]);
+
         let answer = ask(own, &launches, &second, "holds: 12 files");
-        assert_eq!((answer.call.part, launches.get()), (2, 2));
+        assert_eq!((answer.call.part, launches.get()), (2, 4));
         keep_confirmed(dir, &answer).expect("kept");
         assert_eq!(confirmed(dir, &place, &second), Ok(()));
     }

@@ -35,6 +35,7 @@ pub mod keeping_tests;
 #[cfg(test)]
 mod launching_tests;
 pub mod local_findings;
+pub mod outages;
 pub mod records;
 pub mod repair_check;
 #[cfg(test)]

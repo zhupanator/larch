@@ -164,7 +164,7 @@ impl Several<'_> {
                 Covered::Stopped => Held::Stopped,
                 Covered::NotLaunched(why) => Held::NotLaunched(why),
             };
-            other = other.or(Some(held));
+            other = Some(held.or_before(other));
         }
         Ok(if !uncertain.is_empty() {
             Err(Held::Uncertain(uncertain))

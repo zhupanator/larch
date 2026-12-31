@@ -169,6 +169,24 @@ pub enum Held {
     Refused(String),
 }
 
+impl Held {
+    /// Whether the round goes on once somebody who is out can be called.
+    #[must_use]
+    pub const fn is_outage(&self) -> bool {
+        matches!(
+            self,
+            Self::Incomplete(_) | Self::NoReviewer(_) | Self::NoNegotiator(..)
+        )
+    }
+
+    /// The one to tell of `before` and `self`: what others can end goes before an
+    /// outage, which is waited for.
+    #[must_use]
+    pub fn or_before(self, before: Option<Self>) -> Self {
+        before.filter(|it| !it.is_outage()).unwrap_or(self)
+    }
+}
+
 /// A judgment that the driver owes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Question {
@@ -729,7 +747,7 @@ impl Settling<'_> {
                 Negotiated::NotLaunched(why) => Held::NotLaunched(why),
                 Negotiated::Refused(why) => Held::Refused(why),
             };
-            other = other.or(Some(end));
+            other = Some(end.or_before(other));
         }
         Ok(if uncertain.is_empty() {
             other

@@ -214,7 +214,7 @@ $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-vali
 # Start in the background, or join an equal request. ARGS takes `--measure`,
 # `--threads N` and `--progress DIR`.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(VALIDATE_CLASS) $(ARGS)
+	@$(VALIDATE_RUN) start $(VALIDATE_TESTS) $(VALIDATE_CLASS) $(ARGS)
 
 # A branch from before #10056 took the watcher of pull requests out still starts
 # its supervisor, which runs this target of main every 30 s and never ends by

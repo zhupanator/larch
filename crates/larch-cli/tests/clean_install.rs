@@ -1688,6 +1688,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "land-record",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-landed",
+        "implement-epic",
+        "landed",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clean",
         "implement-epic",
         "clean",

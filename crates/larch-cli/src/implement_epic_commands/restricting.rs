@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, fs, io::Write as _, path::Path};
 const WAY_ON: &str = "read the whole change with no --paths, or run `reformat-check` on the step again if its PR is a scripted reformat's";
 
 /// The mode of a directory's entry, whose files have entries of their own.
-const DIRECTORY: u32 = 0o040_000;
+pub(super) const DIRECTORY: u32 = 0o040_000;
 
 /// What the tree of `to` changed of `from`'s, in the repository at `dir`.
 ///

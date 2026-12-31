@@ -6,7 +6,7 @@
 //! `merged in the window` lines go into the session's report.
 
 use super::super::forge::{LiftReport, RunForge};
-use super::super::table::{one_line, project_of};
+use super::super::table::one_line;
 use std::fmt::Write as _;
 
 /// The issue's title when a setting is left lifted.
@@ -198,9 +198,9 @@ impl LeftBehind {
 /// End a landing whose lift left something behind, with its last line.
 ///
 /// It files the issue in the MR's project, or comments on an open issue
-/// there with the same title. That project is the one that the lift found by
-/// its number at its end ([`LiftReport::left_at`]), not the one that has `pr`'s
-/// path by now; when it couldn't be read, nothing is filed. `None` when the
+/// there with the same title. That project is the one that has the number the
+/// lift recorded ([`LiftReport::left_at`]), not the one that has `pr`'s path
+/// by now; when it couldn't be read, nothing is filed. `None` when the
 /// lift's restore finished. A filing that fails leaves `issue not filed`, its why
 /// beside the line; the run stops all the same.
 pub async fn end_left_lifted(
@@ -211,52 +211,21 @@ pub async fn end_left_lifted(
 ) -> Option<(String, Option<String>)> {
     let left = LeftBehind::of(report)?;
     let present = match &report.left_at {
-        Some(Ok(now)) => Ok(now.as_str()),
+        Some(Ok((project, now))) => Ok((*project, now.as_str())),
         Some(Err(why)) => Err(format!("the MR's project isn't known: {why}")),
         None => Err("the lift didn't say where the MR's project is".to_owned()),
     };
     // Without its path: that one may be another project's by now.
-    let pr = present.as_ref().map_or_else(|_| short(pr), |now| *now);
-    let issue = match present.map(project_of) {
-        Ok(Some(project)) => file(forge, project, left.title(), &left.body(pr, step)).await,
-        Ok(None) => Err(format!("{pr} is no PR reference")),
+    let pr = present.as_ref().map_or_else(|_| short(pr), |(_, now)| *now);
+    let issue = match present {
+        Ok((project, _)) => forge
+            .file_left_behind(project, left.title(), &left.body(pr, step))
+            .await
+            .map_err(|failure| failure.to_string()),
         Err(why) => Err(why),
     };
     let line = left.blocked_line(pr, issue.as_deref().ok());
     Some((line, issue.err()))
-}
-
-/// File `body` in `project` as an issue titled `title`, or as a comment on
-/// an open one with that title. The issue's URL, else its reference; `Err`
-/// says why the filing failed.
-async fn file(
-    forge: &dyn RunForge,
-    project: &str,
-    title: &str,
-    body: &str,
-) -> Result<String, String> {
-    let issue = match forge.find_open_issue(project, title).await {
-        Ok(Some(issue)) => {
-            forge
-                .post_comment(&issue, body)
-                .await
-                .map_err(|failure| failure.to_string())?;
-            issue
-        }
-        // A lookup that fails files a new issue: the project's maintainers
-        // are told either way.
-        Ok(None) | Err(_) => forge
-            .create_issue(project, title, body, &[])
-            .await
-            .map_err(|failure| failure.to_string())?,
-    };
-    Ok(forge
-        .read_issue(&issue)
-        .await
-        .ok()
-        .map(|read| read.url)
-        .filter(|url| !url.is_empty())
-        .unwrap_or(issue))
 }
 
 /// The step note a restored lift leaves: `approvals restored <what>,

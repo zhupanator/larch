@@ -131,8 +131,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
         }),
     )?;
-    let begun = lines.first().is_none_or(|line| line != "done");
-    if args.asap && begun {
+    if args.asap {
         super::urgent::note(&lines)?;
     }
     Ok(Outcome::ok(lines))

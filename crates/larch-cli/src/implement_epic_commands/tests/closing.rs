@@ -8,7 +8,9 @@ mod closing_tests {
         names,
         phases::phases_tests::{checkpoint, larch_runs, looped, session},
     };
-    use crate::implement_epic_commands::{Outcome, Run, closing::finish, progress::advance};
+    use crate::implement_epic_commands::{
+        Outcome, Run, closing::finish, progress::advance, urgent,
+    };
     use larch_core::{
         implement_epic::{
             closing::{Residual, Resolved, Review},
@@ -197,6 +199,7 @@ mod closing_tests {
             let calls = looped.world.forge.state().calls.len();
             let lines = looped.start_in_scratch().expect("the end");
             assert_eq!(lines[0], "done");
+            urgent::note(&lines).expect("`--asap` has nothing to mark");
             let ledger = fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
             assert!(ledger.trim_end().ends_with("broke off"), "{ledger}");
             assert!(ledger.contains("\tdone\t"), "{ledger}");

@@ -24,7 +24,9 @@ const PART: &str = "
 /// # Errors
 /// Names the file that can't be written.
 pub fn note(lines: &[String]) -> Result<(), String> {
-    if lines.iter().any(|line| line.starts_with("installation\t")) {
+    // An epic that is closed already has no loop to mark.
+    let over = lines.first().is_some_and(|line| line == "done");
+    if over || lines.iter().any(|line| line.starts_with("installation\t")) {
         return Ok(());
     }
     let dir = lines

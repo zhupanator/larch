@@ -15,6 +15,7 @@ use super::{
         Condition, EXCHANGES, Position, Positions, Refutation, Required, Same, StandsFor, View,
         Wording,
     },
+    posted::public,
     repairs::piece,
     subject::{ClaimId, ClaimRef, Digest, Evidence, ItemId, Party, Severity},
 };
@@ -568,7 +569,7 @@ impl Table<'_> {
         let items = self.read(request, answer)?;
         let positions = self.record((by, stands_for), request.exchange, items);
         self.admit(&positions).map_err(Fault::new)?;
-        Ok(positions)
+        public(&positions)
     }
 
     /// The record of what `by` answered in `exchange`, all its parts together.
@@ -583,6 +584,7 @@ impl Table<'_> {
             place: self.discussion.place.clone(),
             exchange,
             by: by.clone(),
+            calls: Vec::new(),
             stands_for,
             claims: self.discussion.claims.clone(),
             shown: self.shown(exchange),

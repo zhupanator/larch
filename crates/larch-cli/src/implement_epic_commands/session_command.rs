@@ -11,16 +11,16 @@
 
 use super::{
     COUNTED_FILE, HostMode, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, SessionArgs, Verb,
-    advancing::{left_by, live_jobs},
+    advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    dispatch,
+    cleaning, dispatch,
     ledger::{APPROVALS_LEFT, ledger},
     one_owner::{self, OWNER},
     outcomes, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
-    replying::{jobs_stopped, modified},
+    replying::{jobs_stopped, modified, stop_for_successor},
     review_first::dispatch::{job_files, start_step_job},
     revision::SUPERSEDED,
     session_requests::{
@@ -1199,6 +1199,10 @@ impl Driver<'_> {
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
+                // Its last agent ended with work left: another one finishes it.
+                ["close", step] if unfinished_skill(&table, &self.dir(step), step)? => {
+                    pass.began |= self.prepare(step, false, view)?;
+                }
                 ["record", step] => {
                     let row = super::named_step(&table, step)?;
                     if let Err(why) = self.record_named(row, view) {
@@ -1228,6 +1232,7 @@ impl Driver<'_> {
             }
         }
         pass.began |= self.instead(&held, view)?;
+        self.tidy(&table, view)?;
         pass.held = held;
         pass.waits |= pass.verdict == "wait"
             || pass
@@ -1236,6 +1241,34 @@ impl Driver<'_> {
                 .is_some_and(|left| left != "0");
         self.review_pass(&mut pass, view)?;
         Ok(pass)
+    }
+
+    /// Start the job that deletes the clones of each step that is over, once: what
+    /// it keeps, the end of the loop looks at again. Nothing waits for it.
+    fn tidy(&self, table: &StateTable, view: &View) -> Result<(), String> {
+        for step in table.steps.iter().filter(|it| it.state.is_finished()) {
+            let dir = self.run.step_dir(&step.name)?;
+            if view.holds.contains_key(&step.name)
+                || next_job(&dir, "clean")? > 1
+                || cleaning::clones_of(self.run, &step.name).0.is_empty()
+            {
+                continue;
+            }
+            let words = [
+                format!("{}/scripts/larch.sh", self.ports.root),
+                "implement-epic".to_owned(),
+                "clean".to_owned(),
+                "--run".to_owned(),
+                self.run_dir(),
+                "--step".to_owned(),
+                step.name.clone(),
+            ];
+            if let Err(why) = (self.ports.start)(&dir, "clean-1", &words, 900) {
+                self.run
+                    .log(&step.name, &format!("its clones not deleted: {why}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Prepare others for the slots of the steps whose request can't be prepared.
@@ -1526,6 +1559,13 @@ impl Driver<'_> {
                     return Ok(false);
                 }
                 Way::To(channel, agent) => {
+                    // Until its check has ended the owner has nothing more to do.
+                    if let Some(job) = long_check(&dir)
+                        && !one_owner::has_news(&dir)?
+                    {
+                        view.hold(step, &format!("long check {job}"));
+                        return Ok(false);
+                    }
                     let to = (channel, agent.as_str());
                     return self.ask_again(row, &dir, &requests, to, review, view);
                 }
@@ -1637,10 +1677,9 @@ impl Driver<'_> {
             // It starts no job.
             return Ok(Way::Start(Some(why)));
         }
-        let run = self.run_dir();
-        let stopped = self.verb(&["stop-jobs", "--run", &run, "--step", step])?;
+        let stopped = stop_for_successor(self.run, step)?;
         let unanswered = |line: &&String| line.starts_with("unanswered ");
-        let left = stopped.lines.iter().find(unanswered);
+        let left = stopped.iter().find(unanswered);
         Ok(left.map_or(Way::Start(Some(why)), |line| {
             Way::Hold(format!("uncertain: {line}"))
         }))
@@ -1709,6 +1748,12 @@ impl Driver<'_> {
         let root = self.ports.root;
         let template = format!("{root}/skills/implement-epic/references/{file}");
         let mut more = vec!["--role", role.word(), "--template", &template];
+        let dir = self.dir(step);
+        let another = role == Role::Skill && dir.join("brief-skill.md").exists();
+        let number = (steps::skill_brief_number(&dir) + 1).to_string();
+        if another {
+            more.extend(["--number", &number]);
+        }
         // The step's log keeps the whole reason, why an owner was lost too.
         let mut why = due.cause.as_str().to_owned();
         for one in &due.evidence {
@@ -1954,6 +1999,9 @@ impl Driver<'_> {
         let mut lines = vec![format!("action {} {}", act.kind.as_str(), act.name)];
         lines.extend(act.lines.iter().cloned());
         lines.extend(notes.iter().cloned());
+        // It holds nothing back: what can't be looked at is looked at again.
+        let seen = super::assignments::observe(self.run).unwrap_or_else(|why| vec![one_line(&why)]);
+        lines.extend(seen.iter().map(|line| format!("note {line}")));
         Ok(Outcome::ok(lines))
     }
 
@@ -2243,6 +2291,21 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })
+}
+
+/// Whether `step` is a skill's, under way, whose last agent handed back that
+/// the skill isn't done.
+fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, String> {
+    let row = super::named_step(table, step)?;
+    if row.kind != StepKind::Skill || row.state != StepState::Doing {
+        return Ok(false);
+    }
+    let text = super::read_optional_file(&dir.join("handback.md"))?;
+    let says = |line: &str| {
+        let pair = line.split_once(':');
+        pair.map(|(key, value)| (key.trim(), value.trim())) == Some(("finished", "no"))
+    };
+    Ok(text.lines().any(says))
 }
 
 /// The number of the next job of `verb` in the step directory `dir`.

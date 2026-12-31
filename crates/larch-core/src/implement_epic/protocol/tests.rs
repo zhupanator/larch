@@ -88,7 +88,7 @@ mod protocol_tests {
         assert_eq!(check_end_path(2), Ok(()));
         assert!(check_end_path(3).is_err_and(|why| why.contains("ends by itself")));
         assert_eq!([1, 2, 3, 4].map(runs), [false, true, true, false]);
-        assert_eq!([2, 3].map(briefs), ["v2", "v2"]);
+        assert_eq!([2, 3].map(briefs), ["v2", "v3"]);
         let source = include_str!("../protocol.rs");
         let asked = source.matches("pub const fn ").count();
         assert_eq!(

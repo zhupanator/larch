@@ -32,12 +32,14 @@ use super::{
     locks::{started, try_lock, unlock},
     named_step,
     recovering::refuse_hiding,
+    remainders,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
     reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
     unfinished::{self, Identity},
     write_atomic,
 };
+use crate::{checks_run_commands::lasting::goes_on, review_engine_commands::child_rounds::Child};
 use larch_core::implement_epic::{
     elsewhere::{self, Standing},
     forge::{ChangeState, RunForge},
@@ -357,17 +359,19 @@ fn stop_left(
     dirs: &[(String, PathBuf)],
     handback: &[u8],
 ) -> Result<Vec<String>, String> {
-    // The owner's work alone is over: a child's review goes on beside it.
-    let more = || {
-        let text = String::from_utf8_lossy(handback);
-        text.lines().any(|line| line.trim() == "verdict: more")
-    };
-    let spares: fn(&str) -> bool = if protocol::keeps_owner(run.protocol()?) && more() {
-        is_review
-    } else {
-        |_| false
-    };
-    let lines = stop_step_jobs_but(run, dirs, HANDBACK_STOP_REASON, spares);
+    // The owner's turn alone is over: its long check goes on, and after a `more`
+    // the review of its child too.
+    let table = run.table().ok();
+    let of_step = |step: &String| table.as_ref().and_then(|table| table.get(step));
+    let ended = dirs
+        .iter()
+        .any(|(step, _)| of_step(step).is_some_and(|row| row.state.is_finished()));
+    let keeps = protocol::keeps_owner(run.protocol()?) && !ended;
+    let text = String::from_utf8_lossy(handback);
+    let more = text.lines().any(|line| line.trim() == "verdict: more");
+    let lines = stop_step_jobs_but(run, dirs, HANDBACK_STOP_REASON, &|job| {
+        keeps && (goes_on(job) || (more && is_review(&job.step)))
+    });
     let lines = lines.map_err(|why| unstopped(&why))?;
     larch_adapters::remove_file_if_present(&dir.join(UNSTOPPED))?;
     Ok(lines)
@@ -386,6 +390,72 @@ fn parse_accounted(
         super::one_owner::hold_to_account(run, dir)?;
     }
     Ok(given)
+}
+
+/// Give the hand-back of a step whose review has evidence the counts that the
+/// evidence has (#9558): an owner's own never reach the state. What the review left
+/// isn't judged here: the gate refuses an agreement without it.
+///
+/// # Errors
+/// Refuses a count of an agreement that the evidence contradicts.
+fn hold_to_evidence(
+    run: &Run,
+    row: &Step,
+    dir: &Path,
+    handback: &mut OwnerHandbackV2,
+) -> Result<(), String> {
+    if !reviewing::by_evidence(run, row)? {
+        return Ok(());
+    }
+    // Protocol 3 has neither.
+    (handback.owner.capped, handback.decided_alone) = (0, 0);
+    // The landing counts its red ends, and the records know every count.
+    handback.owner.red_after = 0;
+    handback.unknown.clear();
+    let review = Child::load(dir, &remainders::place(run, &row.name, 1));
+    // The gate says what is wrong with a review whose records can't be read.
+    let known = review.map_or_else(|_| Vec::new(), |child| child.hand_back());
+    if handback.owner.verdict != Verdict::Agreed || known.is_empty() {
+        let of = |name: &str| {
+            let own = known.iter().find(|(key, _)| *key == name);
+            own.and_then(|(_, value)| value.parse::<u32>().ok())
+        };
+        let owner = &mut handback.owner;
+        owner.rounds = of("rounds").unwrap_or(0);
+        // Without a round of review there is nothing to count.
+        let begun = owner.rounds > 0;
+        // With one the step is in review, whether the owner gave a count or not.
+        owner.blocking = of("blocking").filter(|_| begun);
+        owner.other = of("other").filter(|_| begun);
+        handback.contested = of("contested").unwrap_or(0);
+        handback.reviewers = (known.into_iter())
+            .find(|(key, _)| begun && *key == "reviewers")
+            .map(|(_, value)| value);
+        return Ok(());
+    }
+    for (key, known) in known {
+        let number = || known.parse::<u32>().map_err(|error| error.to_string());
+        let owner = &mut handback.owner;
+        let agrees = match key {
+            "reviewers" => {
+                handback.reviewers = Some(known.clone());
+                true
+            }
+            "contested" => {
+                let given = std::mem::replace(&mut handback.contested, number()?);
+                given == 0 || given == number()?
+            }
+            "rounds" => owner.rounds == number()?,
+            "blocking" => *owner.blocking.get_or_insert(number()?) == number()?,
+            _ => *owner.other.get_or_insert(number()?) == number()?,
+        };
+        if !agrees {
+            return Err(format!(
+                "`{key}` isn't what the review's evidence has, which is `{known}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a recording cut off had saved the state of `step`, so that each forge
@@ -423,6 +493,7 @@ fn record_anew(
     let table = run.table()?;
     let mut handback = prepare(&table, &given)?;
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    hold_to_evidence(run, row, dir, &mut handback)?;
     recording::refuse_unreviewed(row, &handback)?;
     let done = row.state == StepState::Done;
     if matches!(

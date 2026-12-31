@@ -4,6 +4,7 @@ use super::{
     checked::form,
     claims::{Claim, Inventory, Outcome, Sorting},
     conversation::{Began, Launch, Launched},
+    panel::{HostRole, Panel},
     repairs::{Repairs, asked, inset},
     subject::{Commit, Revision, Unit},
 };
@@ -146,7 +147,7 @@ pub(super) fn session(launch: &Launch, read: &Read<'_>, refused: Option<&str>) -
                 "You stand in for a reviewer that can't be called. You know nothing of its session."
             }
         };
-        format!("{began} {afresh}\n")
+        format!("{began} {} {afresh}\n", apart(&launch.runs_on.setup.model))
     };
     text.push_str(&earlier(launch));
     if let Some(why) = refused {
@@ -156,6 +157,21 @@ pub(super) fn session(launch: &Launch, read: &Read<'_>, refused: Option<&str>) -
         );
     }
     text
+}
+
+/// How a reviewer on `model` stands to the change's owner. That both are assigned
+/// one model is told from their rows: another name shows no independence.
+fn apart(model: &str) -> String {
+    let own = "You judge apart from whoever wrote the change: what they say is evidence, and no reason to agree.";
+    let owner =
+        Panel::shipped().and_then(|panel| Ok(panel.hosted(HostRole::Owner)?.setup.model.clone()));
+    if owner.is_ok_and(|owner| owner == model) {
+        format!(
+            "{own} They are assigned the same model as you ({model}), so you may share their mistakes: check what looks right to you too."
+        )
+    } else {
+        own.to_owned()
+    }
 }
 
 /// The file with the answer of an earlier call of the same role.

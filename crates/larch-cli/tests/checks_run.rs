@@ -1636,12 +1636,14 @@ impl Brief {
                 words.extend(check.iter().map(|word| (*word).to_owned()));
                 continue;
             }
-            let mut word = word
-                .replace("<clone>", &sandbox.path("repo").display().to_string())
-                .replace("{{step_dir}}", &sandbox.path("step").display().to_string());
+            let mut word = word.clone();
             for (name, value) in given {
                 word = word.replace(name, value);
             }
+            let word = word
+                .replace("<list>", "{{step_dir}}/demanded.json")
+                .replace("<clone>", &sandbox.path("repo").display().to_string())
+                .replace("{{step_dir}}", &sandbox.path("step").display().to_string());
             assert!(!word.contains(['<', '{']), "{word}: nothing fills it");
             words.push(word);
         }
@@ -1777,7 +1779,7 @@ fn a_push_waits_for_no_check_that_runs_beside_ci() {
     owner.push("Change it");
     assert_eq!(owner.ran(), Vec::<String>::new(), "CI has it before any check");
 
-    let beside = [("<name>", "beside-1"), ("demanded.json", "beside-ci.json")];
+    let beside = [("<name>", "beside-1"), ("<list>", "{{step_dir}}/beside-ci.json")];
     let (code, answer) = owner.brief.call(&owner.sandbox, "checks run", &beside, &["pytest"]);
     assert_eq!(code, Some(1), "{answer}");
     assert_eq!(owner.sandbox.record().start.head, owner.git(&["rev-parse", "HEAD"]));
@@ -1789,7 +1791,7 @@ fn a_push_waits_for_no_check_that_runs_beside_ci() {
 }
 
 /// A demanded check that can't show a pass keeps the owner from its push, and
-/// the brief's two calls for the owner's word do what it says of them.
+/// the owner's word for it is refused.
 #[test]
 fn the_owners_brief_leaves_no_way_round_a_missing_check() {
     let mut owner = ScriptedOwner::new("Before each push run `cargo test --workspace`.\n");
@@ -1799,49 +1801,50 @@ fn the_owners_brief_leaves_no_way_round_a_missing_check() {
     let (code, answer) = owner.owed();
     assert_eq!(code, Some(8), "{answer}");
     assert!(answer.contains("ran no test"), "{answer}");
-    let word = |start: &str, check: &str, words: &[&str]| {
-        let log = owner.sandbox.path("step/checks").join(check).display().to_string();
-        owner.brief.call(&owner.sandbox, start, &[("<log>", &log), ("<seen>", "fine")], words)
-    };
-    let (code, answer) = word("checks vouch --check", "1", &[]);
+    let log = owner.sandbox.path("step/checks/1").display().to_string();
+    let word = [("<log>", &*log), ("<seen>", "fine")];
+    let (code, answer) = owner.brief.call(&owner.sandbox, "checks vouch", &word, &[]);
     assert_eq!(code, Some(1), "{answer}");
-    let (code, answer) = word("checks vouch --repo-root", "1", &whole);
-    assert_eq!(code, Some(1), "{answer}");
-    let (code, answer) = word("checks vouch --repo-root", "1", &["npm", "test"]);
-    assert_eq!(code, Some(0), "{answer}");
     assert_eq!(owner.owed().0, Some(8));
 }
 
-/// The brief's own example of a list: the same words at the top and below it,
-/// and a variable that `checks run` wouldn't hand on. No run stands for another.
+/// The brief's own example of a list: a check at the top, and one below it with a
+/// variable. larch can't read either output, so each passes by the word for its own run.
 #[test]
 fn each_check_of_the_briefs_list_is_passed_by_its_own_run_alone() {
-    let owner = ScriptedOwner::new("Three rules.");
+    let owner = ScriptedOwner::new("See CONTRIBUTING.md.");
     let sandbox = &owner.sandbox;
+    let rules = "\n".repeat(26)
+        + "Before a push run `npm test`.\nIn `api` run `env CI=1 pytest`.\n\n\nOn a busy machine `env CI=1 pytest` may be left to the CI check `tests`.\n";
+    sandbox.commit("CONTRIBUTING.md", &rules);
     fs::create_dir(sandbox.path("repo/api")).expect("api");
     sandbox.commit("api/lib.rs", "api");
-    sandbox.program("make", "[ -n \"$CI\" ] || echo fewer tests");
-    fs::write(sandbox.path("step/demanded.json"), &owner.brief.list).expect("demanded.json");
+    sandbox.git_ref();
+    sandbox.program("npm", "echo '12 passed'");
+    sandbox.program("pytest", "[ -n \"$CI\" ] && echo '3 passed'");
+    let list = sandbox.path("step/demanded.json");
+    fs::write(&list, &owner.brief.list).expect("demanded.json");
     let missing = || {
         let (_, answer) = owner.owed();
         answer.lines().filter(|line| line.starts_with("missing ")).count()
     };
-    assert_eq!(missing(), 3);
-    assert_eq!(sandbox.run(&["cargo", "test"]).0, Some(0));
-    assert_eq!(missing(), 2, "the top's run is not that of api");
-    assert_eq!(sandbox.run(&["--directory", "api", "cargo", "test"]).0, Some(0));
-    assert_eq!(missing(), 1);
-    // Without its variable the target is another check.
-    assert_eq!(sandbox.run(&["make", "test"]).0, Some(80));
-    let vouch = |start: &str, words: &[&str]| {
-        let log = sandbox.path("step/checks/3").display().to_string();
-        owner.brief.call(sandbox, start, &[("<log>", &log), ("<seen>", "12 passed")], words)
+    let vouch = |launch: &str| {
+        let log = sandbox.path("step/checks").join(launch).display().to_string();
+        let word = [("<log>", &*log), ("<seen>", "all passed")];
+        owner.brief.call(sandbox, "checks vouch", &word, &[])
     };
-    let (code, answer) = vouch("checks vouch --check", &[]);
+    assert_eq!(missing(), 2);
+    let run = [("<name>", "npm-1")];
+    let (code, answer) = owner.brief.call(sandbox, "checks run", &run, &["npm", "test"]);
+    assert_eq!(code, Some(80), "{answer}");
+    assert_eq!(missing(), 2, "nobody has read it");
+    let (code, answer) = vouch("1");
     assert_eq!((code, missing()), (Some(0), 1), "{answer}");
-    let words = ["env", "CI=1", "make", "test"];
-    assert_eq!(sandbox.run(&words).0, Some(EXIT_UNSUPPORTED.into()), "it is run by hand");
-    let (code, answer) = vouch("checks vouch --repo-root", &words);
+    let list = list.display().to_string();
+    let below = ["--directory", "api", "--demanded", &list, "--", "env", "CI=1", "pytest"];
+    let (code, answer) = sandbox.run(&below);
+    assert_eq!(code, Some(80), "{answer}");
+    let (code, answer) = vouch("2");
     assert_eq!((code, missing()), (Some(0), 0), "{answer}");
     assert_eq!(owner.owed().0, Some(7));
 }
@@ -1943,4 +1946,26 @@ fn a_long_check_without_room_is_left_to_ci_by_the_repositorys_word() {
     checks.run(&[]);
     assert_eq!(checks.sandbox.ran(), 1);
     drop(checks.held);
+}
+
+/// #9558: whoever ends the turn of the agent that started a long check finds its note
+/// until it has its result, so a check that runs is left alone as one that waits is.
+#[test]
+fn a_long_check_has_its_note_while_it_runs() {
+    let checks = LongChecks::new("Before a push run `make test`.\n");
+    let (sandbox, list) = (&checks.sandbox, checks.list(&serde_json::Value::Null));
+    let (note, seen) = (sandbox.path("step/long-check-check-1.json"), sandbox.path("seen"));
+    sandbox.program("make", &format!("cat {} > {}\n", note.display(), seen.display()));
+    // The machine's load, as the look for a place reads it.
+    sandbox.program("sh", "printf '1\\n8\\n0.10 0.10 0.10 1/1 1\\n'\n");
+    checks.held.unlock().expect("free");
+    let mut words = sandbox.command(&["--long", "--demanded", &list, "--"]);
+    words.extend(LongChecks::WORDS.map(str::to_owned));
+    let mut command = sandbox.spawnable(&words);
+    command.env("HOME", sandbox.path("home")).env("LARCH_LONG_CHECKS", "1");
+    command.env("LARCH_BGJOB_JOB", sandbox.path("step/check-1"));
+    let (_, answer) = told(&command.output().expect("larch"));
+    let text = fs::read_to_string(&seen).unwrap_or_default();
+    assert!(text.contains("\"head\""), "{text}: {answer}");
+    assert!(!note.exists(), "{answer}");
 }

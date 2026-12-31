@@ -167,6 +167,14 @@ pub(super) fn take(dir: &Path, number: u32, heads: &[String]) -> Result<Vec<Due>
     taken(dir, number)
 }
 
+/// Whether something became due that no request took yet.
+///
+/// # Errors
+/// Names a directory that can't be read.
+pub(super) fn has_news(dir: &Path) -> Result<bool, String> {
+    Ok(owed(dir)?.iter().any(|(_, by, _)| by.is_none()))
+}
+
 /// Everything that request `number` took, before it was given or since.
 ///
 /// # Errors
@@ -541,6 +549,11 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     due.retain(|one| still_counts(one, &heads));
     let mut lines = vec![format!("request {}", open.name())];
     lines.extend(due.iter().map(Due::line));
+    // What the operator decided stands in the note, which its brief had before.
+    let decided = |one: &Due| matches!(one.cause, Cause::Unblocked | Cause::Answered);
+    if due.iter().any(decided) {
+        lines.push(format!("step-note {}", one_line(&row.note)));
+    }
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
         let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);

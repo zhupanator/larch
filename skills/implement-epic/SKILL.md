@@ -60,7 +60,7 @@ A start is refused (exit 1, no loop or run file written) when what it needs is m
 
 ## Step 2: One session
 
-Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Never resume a session agent; every session is a new Agent call. Wait for its hand-back: the call returns when the session ends.
+Make one Agent call from `loop-start`'s lines, each value exact and whole: `agent-type` as `subagent_type`, `model`, `effort`, `description` (`session <n>`) and `prompt`. Without the first three lines (protocol 2) it is `general-purpose` and `opus`. Never resume a session agent; every session is a new Agent call. Wait for its hand-back: the call returns when the session ends.
 
 ## Step 3: Its end
 

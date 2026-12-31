@@ -285,7 +285,10 @@ impl<'a> Table<'a> {
         }
         for one in &positions.items {
             if (self.position(role, positions.exchange, &one.item)).is_some() {
-                return Err(format!("{role} has already taken a position on {}", one.item));
+                return Err(format!(
+                    "{role} has already taken a position on {}",
+                    one.item
+                ));
             }
         }
         if positions.exchange == 1 {
@@ -478,8 +481,9 @@ impl<'a> Table<'a> {
             match (whole.contains_key(&at), parts.get(&at)) {
                 (true, None) => {}
                 (false, Some(parts)) if parts.len() > 1 => {
-                    let held: BTreeSet<&ClaimId> =
-                        (parts.iter().flat_map(|it| &it.claims)).map(|it| &it.claim).collect();
+                    let held: BTreeSet<&ClaimId> = (parts.iter().flat_map(|it| &it.claims))
+                        .map(|it| &it.claim)
+                        .collect();
                     if let Some(lost) = kept.claims.iter().find(|it| !held.contains(&it.id)) {
                         return Err(format!("no part of {} holds claim {}", kept.id, lost.id));
                     }
@@ -550,11 +554,7 @@ impl<'a> Table<'a> {
 
     /// What `role` said in exchange 1 on what `joint` holds: once, or once for
     /// each item that was joined.
-    pub(super) fn firsts(
-        &self,
-        role: &Party,
-        joint: &Joint<'_>,
-    ) -> Vec<(&'a Given, &'a Position)> {
+    pub(super) fn firsts(&self, role: &Party, joint: &Joint<'_>) -> Vec<(&'a Given, &'a Position)> {
         if *role == self.discussion.lead {
             return self.position(role, 1, &joint.id).into_iter().collect();
         }
@@ -591,15 +591,16 @@ impl<'a> Table<'a> {
                     firsts.into_iter().map(|(_, position)| position).collect()
                 })
                 .collect();
-            let asked: BTreeSet<Asks> =
-                all.iter().flatten().map(|it| Asks::of(&it.view)).collect();
+            let asked: BTreeSet<Asks> = all.iter().flatten().map(|it| Asks::of(&it.view)).collect();
             let nothing = asked.iter().all(|asks| *asks == Asks::Nothing);
             asked.len() > 1
                 || (joint.regrouped.is_some() && !nothing)
                 || !alike(all.iter().flatten().map(|it| changes_contract(self, it)))
                 || !alike(all.iter().map(|own| {
                     let same = own.iter().flat_map(|it| &it.same);
-                    same.filter(|it| it.one_defect).map(|it| &it.claim).collect::<BTreeSet<_>>()
+                    same.filter(|it| it.one_defect)
+                        .map(|it| &it.claim)
+                        .collect::<BTreeSet<_>>()
                 }))
         });
         Ok(joints)
@@ -611,8 +612,7 @@ impl<'a> Table<'a> {
     /// A position that is missing in either exchange, or a reference that leads
     /// to nothing.
     pub fn settle(&self) -> Result<Settlement, String> {
-        let disputed: BTreeSet<ItemId> =
-            self.disputed()?.into_iter().map(|it| it.id).collect();
+        let disputed: BTreeSet<ItemId> = self.disputed()?.into_iter().map(|it| it.id).collect();
         self.complete(2)?;
         let items = (self.joints()?.iter())
             .map(|joint| self.settled(joint, disputed.contains(&joint.id)))
@@ -640,7 +640,9 @@ impl<'a> Table<'a> {
                 || "it holds other items or records".to_owned(),
                 |(own, _)| format!("item {} differs", own.id),
             );
-        Err(format!("the settlement is not what the positions make: {differs}"))
+        Err(format!(
+            "the settlement is not what the positions make: {differs}"
+        ))
     }
 
     fn settled(&self, joint: &Joint<'_>, discussed: bool) -> Result<Item, String> {
@@ -758,7 +760,8 @@ impl<'a> Table<'a> {
             if levels.is_empty() {
                 break;
             }
-            let answered = (sides.iter()).any(|it| it.asks >= level && it.position.against.is_some());
+            let answered =
+                (sides.iter()).any(|it| it.asks >= level && it.position.against.is_some());
             let refuting = (sides.iter().filter(|it| it.asks < level)).find_map(|side| {
                 let (refutation, seen) = self.refutation(joint, side)?;
                 let decisive = matches!(
@@ -785,13 +788,13 @@ impl<'a> Table<'a> {
 
     /// The evidence `side` has against a graver view, and whether the others saw
     /// it before their last word.
-    fn refutation(
-        &self,
-        joint: &Joint<'_>,
-        side: &Side<'a>,
-    ) -> Option<(&'a Refutation, bool)> {
+    fn refutation(&self, joint: &Joint<'_>, side: &Side<'a>) -> Option<(&'a Refutation, bool)> {
         let firsts = self.firsts(side.role, joint);
-        let before = || firsts.iter().filter_map(|(_, it)| Some((it, it.refutation.as_ref()?)));
+        let before = || {
+            firsts
+                .iter()
+                .filter_map(|(_, it)| Some((it, it.refutation.as_ref()?)))
+        };
         match &side.position.refutation {
             Some(last) => {
                 let named = |it: &Evidence| (it.kind, it.reference.clone());
@@ -941,7 +944,9 @@ fn alike<T: PartialEq>(all: impl IntoIterator<Item = T>) -> bool {
 fn part_of(id: &ItemId) -> Option<&str> {
     let id = id.as_str();
     let whole = id.strip_suffix(|last: char| last.is_ascii_lowercase())?;
-    whole.ends_with(|last: char| last.is_ascii_digit()).then_some(whole)
+    whole
+        .ends_with(|last: char| last.is_ascii_digit())
+        .then_some(whole)
 }
 
 /// The groups of a sorted inventory that are up for discussion.

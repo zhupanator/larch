@@ -6,12 +6,11 @@ mod review_engine_tests {
         landing::{Accounted, Landing, LandingPr, Since},
         left::{Carried, Cause, Change, Gap, LastRepair, Left, Open},
         position::{
-            Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View, Wording,
+            Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View,
+            Wording,
         },
         record::{Fault, Record, RecordRef, read, write},
-        settled::{
-            Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand,
-        },
+        settled::{Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
             ItemId, Obligation, Party, Place, Revision, Severity, Unit,

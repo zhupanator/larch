@@ -114,6 +114,10 @@ Under `/implement`, the terminal remote archive and unpacked local cache for `la
 
 A step's reviewers are command-line calls, not agents. The step's owner runs the first review, or, once the owner [transferred its push](implement-epic.md#a-step-that-goes-on-without-its-owner), the session's `advance` job does, in the same round, with the same briefs and gates. `larch implement-epic review-first` runs the first review: it records the panel (Codex, Sonnet and each reviewer the operator added), reserves the round, writes one brief for each reviewer, runs the panel in one job and, called again, gives each reviewer's outcome. A review that leaves no finding it takes on to its agreement: it writes and posts the empty triage and compiled list, reads the PRs and their CI again and asks the landing's own gate. A finding left is the owner's to judge, and no record is made over it. [The epic contract](implement-epic.md) describes its evidence and recovery.
 
+### The discussion under protocol 3
+
+Protocol 3 can't be chosen yet. In it nobody votes on a contested finding. The change's owner and the independent reviewer each take a position on every kept claim before they see the other's, by the brief `skills/shared/review/discuss.md`, and discuss only what stays disputed, once. Evidence decides, and a disagreement that stays goes on record. The rules are in [Protocol 3's discussion of a review's claims](implement-epic.md#protocol-3s-discussion-of-a-reviews-claims).
+
 ### The check of repairs under protocol 3
 
 Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, by the brief `skills/shared/review/check.md`. It judges each repair against its agreed condition, and raises what the change since its last review broke as new claims. An independent judge decides those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).

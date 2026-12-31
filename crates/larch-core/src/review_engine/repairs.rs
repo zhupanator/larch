@@ -7,8 +7,8 @@
 //! Whether a repair is right is for the reviewer that checks it.
 
 use super::{
-    left::Cause,
     discussion::Sources,
+    left::Cause,
     position::Required,
     record::Record,
     settled::{Item, Settled},

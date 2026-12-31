@@ -8,7 +8,9 @@
 
 use super::{
     claims::Claim,
+    conversation::Launch,
     discussion::{Joint, Kept, Table},
+    material::session,
     position::{
         Condition, EXCHANGES, Position, Positions, Refutation, Required, Same, StandsFor, View,
         Wording,
@@ -44,15 +46,36 @@ fn binding(body: &str) -> String {
 }
 
 impl Request {
-    /// Whether `text` is this request, unchanged.
-    #[must_use]
-    pub fn is(&self, text: &str) -> bool {
-        self.text == text
-    }
-
     fn binding(&self) -> &str {
         self.text.lines().next().unwrap_or_default()
     }
+}
+
+/// The request's file beside a reviewer's brief.
+pub const REQUEST: &str = "request.md";
+
+/// The files of a reviewer's call for `request`, launched as `launch`.
+/// `review` is the full material of the review, and `refused` why the last
+/// answer could not be read.
+#[must_use]
+pub fn files(
+    request: &Request,
+    review: &[(String, String)],
+    launch: &Launch,
+    refused: Option<&str>,
+) -> Vec<(String, String)> {
+    let goes_on = "Its material is in `review/` where you need it again.";
+    let brief = format!(
+        "# Take your positions\n\nRead `{REQUEST}` beside this brief whole, and answer it as it says. Your working directory is a clone at the reviewed commit. Reach no network, and change and write no file.\n\n{}",
+        session(launch, goes_on, refused)
+    );
+    let mut files = vec![
+        ("brief.md".to_owned(), brief),
+        (REQUEST.to_owned(), request.text.clone()),
+    ];
+    let review = review.iter();
+    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
+    files
 }
 
 /// The part of the shared text under `heading`.
@@ -122,7 +145,11 @@ impl Table<'_> {
             2 => (self.disputed()?.iter())
                 .map(|it| Ok((it.id.clone(), Vec::new(), self.second(it)?)))
                 .collect::<Result<_, String>>()?,
-            _ => return Err(format!("there are {EXCHANGES} exchanges, and no {exchange}")),
+            _ => {
+                return Err(format!(
+                    "there are {EXCHANGES} exchanges, and no {exchange}"
+                ));
+            }
         };
         let leads = *role == self.discussion.lead;
         let limit = if leads {
@@ -188,7 +215,11 @@ impl Table<'_> {
         let first = &self.kept[joint.of[0]];
         let mut text = format!("## {}. {}\n\n", joint.id, one_line(&first.claims[0].title));
         if let Some(why) = joint.regrouped {
-            let of: Vec<&str> = joint.of.iter().map(|at| self.kept[*at].id.as_str()).collect();
+            let of: Vec<&str> = joint
+                .of
+                .iter()
+                .map(|at| self.kept[*at].id.as_str())
+                .collect();
             let held: Vec<&str> = joint.claims.iter().map(|it| it.claim.as_str()).collect();
             let _ = writeln!(
                 text,
@@ -323,7 +354,11 @@ impl Table<'_> {
         let first_of_lead = request.role == self.discussion.lead && request.exchange == 1;
         let whole = names[0].trim_end_matches(|last: char| last.is_ascii_lowercase());
         let split = first_of_lead && !asked(names[0]);
-        for name in names.iter().skip(1).chain([if split { &whole } else { &names[0] }]) {
+        for name in names
+            .iter()
+            .skip(1)
+            .chain([if split { &whole } else { &names[0] }])
+        {
             if !asked(name) {
                 faults.push(format!("{} is no item asked about", quoted(name)));
             }
@@ -359,7 +394,10 @@ impl Table<'_> {
                 })
                 .collect()
         } else {
-            of.iter().flat_map(|it| &it.claims).map(|it| claim(&it.id)).collect()
+            of.iter()
+                .flat_map(|it| &it.claims)
+                .map(|it| claim(&it.id))
+                .collect()
         };
         let regrouped = match (split, names.len() > 1) {
             (true, _) => Some("split"),
@@ -468,9 +506,13 @@ impl Table<'_> {
                 let from = |on: &str| matches!(wording, Wording::Position { item, .. } if item.as_str() == on);
                 of.as_str() == role && on.is_none_or(from)
             };
-            let disputed = (request.exchange == 2).then(|| self.disputed().ok()).flatten();
+            let disputed = (request.exchange == 2)
+                .then(|| self.disputed().ok())
+                .flatten();
             let joint = disputed.iter().flatten().find(|it| it.id == *item);
-            let all = joint.map(|joint| self.alternatives(joint)).unwrap_or_default();
+            let all = joint
+                .map(|joint| self.alternatives(joint))
+                .unwrap_or_default();
             let mut fitting = all.iter().filter(named);
             return match (fitting.next(), fitting.next()) {
                 (Some((_, wording)), None) => Some(View::Repair {
@@ -511,6 +553,23 @@ impl Table<'_> {
                 contract: fields.one("changes contract", &what, faults),
             })),
         })
+    }
+
+    /// The positions that `by` gives in `answer` to `request`, checked against
+    /// what is known.
+    ///
+    /// # Errors
+    /// What is wrong with them, in words that can be told to their author.
+    pub fn take(
+        &self,
+        request: &Request,
+        (by, stands_for): (&Party, Option<StandsFor>),
+        answer: &str,
+    ) -> Result<Positions, Fault> {
+        let items = self.read(request, answer)?;
+        let positions = self.record((by, stands_for), request.exchange, items);
+        self.admit(&positions).map_err(Fault::new)?;
+        Ok(positions)
     }
 
     /// The record of what `by` answered in `exchange`, all its parts together.

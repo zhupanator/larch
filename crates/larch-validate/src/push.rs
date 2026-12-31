@@ -1,12 +1,14 @@
-//! `make push-check`: what takes seconds, before a push. It takes no turn and builds
-//! nothing. CI judges the rest.
+//! `make push-check`: what a free Mac finds in a short time, before a push. It takes no
+//! turn in the queue. CI judges everything before the merge.
 
 use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
 use crate::checks::{KEPT, Places, linters};
+use crate::compile;
 use crate::host::{Host, Step};
 use crate::publish::closed;
 use crate::trees;
@@ -22,25 +24,51 @@ const SAME_RULES: &str = r#"newer="$(find "$1/crates/larch-lint" -newer "$2" -pr
 
 type Said = Result<(Option<i32>, String), String>;
 
-/// Run the linters on the changed files, and beside them larch's own rules with a larch
-/// that is there already: that of the clone, or one from the folder of any validation.
-pub fn check(host: &(impl Host + Sync), root: &Path, state: &Path) -> Result<(), String> {
+/// Run the linters on the changed files, larch's own rules with a larch that is there
+/// already, and what compiles, all beside each other. Each part goes to its end, so that
+/// all faults are told together.
+pub fn check(
+    host: &(impl Host + Sync),
+    root: &Path,
+    state: &Path,
+    wanted: &(impl Fn() -> bool + Sync),
+) -> Result<(), String> {
     let request = root.join(format!("target/validate/push-{}", std::process::id()));
     let places = Places {
         root,
         request: &request,
     };
-    let (linted, scanned) = std::thread::scope(|scope| {
+    let faults = std::thread::scope(|scope| {
         let scan = scope.spawn(|| policy(host, root, state));
+        let compile = scope.spawn(|| compile::faults(host, root, state, wanted));
         let linted = judged("linters", run(host, &linters(&places, true)), linter_fault);
-        (linted, scan.join().unwrap_or(true))
+        let ended = |part: ScopedJoinHandle<'_, Vec<String>>| {
+            part.join()
+                .unwrap_or_else(|_| vec!["a part of push-check broke off".to_owned()])
+        };
+        let scan = ended(scan);
+        linted
+            .into_iter()
+            .chain(scan)
+            .chain(ended(compile))
+            .collect::<Vec<_>>()
     });
     let _ = fs::remove_dir_all(&request);
-    if linted && scanned {
+    if faults.is_empty() {
         println!("push-check has found nothing against a push. CI judges the rest");
         return Ok(());
     }
-    Err("repair this before the push, see above".to_owned())
+    for fault in &faults {
+        println!("\nFAIL {fault}");
+    }
+    let names: Vec<&str> = faults
+        .iter()
+        .filter_map(|fault| fault.lines().next())
+        .collect();
+    Err(format!(
+        "repair all of this before the push: {}",
+        names.join(", ")
+    ))
 }
 
 /// Closed off from the logins, as the steps of a validation.
@@ -50,23 +78,22 @@ fn run(host: &impl Host, step: &Step) -> Said {
     host.capture(&step)
 }
 
-/// Tell what a part has found, whose exit code is a `fault` or not. One without a result
+/// What a part has found wrong, whose exit code is a `fault` or not. One without a result
 /// is no fault of the code.
-fn judged(name: &str, said: Said, fault: impl Fn(i32) -> bool) -> bool {
+fn judged(name: &str, said: Said, fault: impl Fn(i32) -> bool) -> Option<String> {
     let why = match said {
         Ok((Some(0), _)) => {
             println!("ok {name}");
-            return true;
+            return None;
         }
         Ok((Some(code), said)) if fault(code) => {
-            println!("FAIL {name}\n{}", said.trim_end());
-            return false;
+            return Some(format!("{name}\n{}", said.trim_end()));
         }
         Ok((code, said)) => format!("exit {code:?}\n{}", said.trim_end()),
         Err(why) => why,
     };
     println!("no result of the {name}, which CI runs too: {why}");
-    true
+    None
 }
 
 /// 127 is a missing tool, which `make validate-tools` repairs. Above it a signal has ended a
@@ -76,26 +103,27 @@ const fn linter_fault(code: i32) -> bool {
 }
 
 /// larch's own rules. Only a larch that has them judges.
-fn policy(host: &impl Host, root: &Path, state: &Path) -> bool {
+fn policy(host: &impl Host, root: &Path, state: &Path) -> Vec<String> {
     let Some((from, larch, chosen_as_same)) = larch(host, root, state) else {
         println!("policy scan left out: there is no built larch. CI runs it");
-        return true;
+        return Vec::new();
     };
     // With another code it has no reliable result.
-    if judged("policy scan", run(host, &scan(root, &larch)), |code| {
+    let found = judged("policy scan", run(host, &scan(root, &larch)), |code| {
         code == 1
-    }) {
-        return true;
-    }
+    });
+    let Some(fault) = found else {
+        return Vec::new();
+    };
     // A validation can have replaced it since it was chosen.
-    let same = chosen_as_same && same_rules(host, root, &from, &larch);
-    if !same {
-        println!(
-            "the policy scan is advice only: its larch was built from other rules than this \
-             clone has"
-        );
+    if chosen_as_same && same_rules(host, root, &from, &larch) {
+        return vec![fault];
     }
-    !same
+    println!(
+        "advice only, since this larch was built from other rules than this clone has: \
+         {fault}"
+    );
+    Vec::new()
 }
 
 /// larch's own rules. It starts the program itself, since `scripts/larch.sh` refuses one
@@ -210,8 +238,9 @@ mod tests {
     #[test]
     fn a_part_without_a_result_is_no_fault() {
         let scan = |code: Option<i32>| judged("scan", Ok((code, String::new())), |code| code == 1);
-        assert!(scan(Some(0)) && scan(Some(2)) && scan(None) && !scan(Some(1)));
-        assert!(judged("scan", Err("late".to_owned()), |_| true));
+        assert_eq!([Some(0), Some(2), None].map(scan), [None, None, None]);
+        assert_eq!(scan(Some(1)).as_deref(), Some("scan\n"));
+        assert_eq!(judged("scan", Err("late".to_owned()), |_| true), None);
         assert!(linter_fault(2) && linter_fault(127) && !linter_fault(137));
     }
 
@@ -233,7 +262,7 @@ mod tests {
             &root.join("Makefile"),
             "validate-linters:\n\t@test ! -e fault\n",
         );
-        let checked = || check(&host, &root, &state).is_ok();
+        let checked = || check(&host, &root, &state, &|| true).is_ok();
         assert!(checked(), "without a larch the scan is left out");
 
         let rule = root.join("crates/larch-lint/rule");

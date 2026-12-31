@@ -6,6 +6,7 @@
 
 mod checks;
 mod children;
+mod compile;
 mod covered;
 #[path = "../../larch-core/src/credential_names.rs"]
 mod credential_names;
@@ -83,7 +84,12 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
         "quick" => detached("quick-worker", rest, "the quick run has no pass, see above")?,
         "quick-worker" => quick_worker(&root, rest)?,
-        "push-check" => push::check(&machine, &root, &state()?)?,
+        "push-check" => detached(
+            "push-worker",
+            rest,
+            "push-check has found faults, see above",
+        )?,
+        "push-worker" => push_worker(&root)?,
         "shared" => detached(
             "shared-worker",
             rest,
@@ -159,6 +165,15 @@ fn quick_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     let ended = quick::run(&host, root, &queue, limit, options.tests, class, &wanted);
     end_worker(ended, &wanted);
     Ok(())
+}
+
+/// The worker of `push-check`, in its own process group.
+fn push_worker(root: &Path) -> Result<(), String> {
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
+    push::check(&host, root, &state()?, &asker())
 }
 
 /// The worker of `shared [--repair] [--asap] -- PROGRAM...`, in its own process group.

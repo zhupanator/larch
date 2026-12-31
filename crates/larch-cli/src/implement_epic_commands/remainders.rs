@@ -9,12 +9,14 @@ use super::{
     posting::Unposted,
     publishing::establish,
     recording::StateLock,
+    relocating,
     round_files::{counting_files, post_once, write_durable},
 };
 use larch_core::{
     implement_epic::{
         forge::RunForge,
         protocol,
+        relocation::rename_project,
         remainder_record::{self, Named, noted},
         shared_notes,
     },
@@ -121,9 +123,17 @@ pub async fn read(forge: &dyn RunForge, run: &Run, step: &str) -> Result<Option<
     };
     let pr = (row.mr.first()).ok_or_else(|| format!("step {step} has no PR on record"))?;
     let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
-    let place = place(run, step, round);
-    let left = on_the_pr(forge, (step, pr), &named, &place).await?;
-    Ok(Some(left))
+    let mut place = place(run, step, round);
+    let mut left = on_the_pr(forge, (step, pr), &named, &place).await;
+    // One written before its epic's repository moved names the epic as it was.
+    for (from, to) in relocating::moves(run)?.iter().rev() {
+        if left.is_ok() {
+            break;
+        }
+        place.subject = rename_project(&place.subject, to, from);
+        left = left.or(on_the_pr(forge, (step, pr), &named, &place).await);
+    }
+    left.map(Some)
 }
 
 /// The record on `pr`, each part of it with the digest that `named` has.

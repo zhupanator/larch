@@ -1,0 +1,752 @@
+#[cfg(test)]
+mod epic_snapshot_tests {
+    use super::super::{
+        map::{Answer, By, Drawn, Interface, Judged, Kind, Map, Match},
+        *,
+    };
+    use crate::{
+        implement_epic::landed::{How, Paths},
+        review_engine::{
+            record,
+            repairs::{Due, Fix, Shown},
+            settled::{Disagreement, Settled},
+            subject::{Assignment, Evidence, EvidenceKind, Party, Severity},
+        },
+    };
+
+    /// What makes a map wrong.
+    type Harm = fn(&mut Map);
+
+    const EPIC: &str = "a/app#1";
+    const APP: &str = "a~app@main";
+    const LIB: &str = "a~lib@main";
+
+    fn commit(number: usize) -> Commit {
+        Commit::new(&format!("{number:040}")).expect("a commit")
+    }
+
+    fn path(text: &str) -> TreePath {
+        TreePath::new(text).expect("a path")
+    }
+
+    fn landing(pr: &str, step: &str, number: usize) -> Landing {
+        Landing {
+            pr: pr.to_owned(),
+            step: step.to_owned(),
+            branch: "main".to_owned(),
+            how: How::Squash,
+            reviewed: None,
+            head: None,
+            before: Some(commit(number).as_str().to_owned()),
+            last: Some(commit(number + 1).as_str().to_owned()),
+            sure: Sure::Attributed,
+            within: None,
+            identity: Some("1".to_owned()),
+            undo: None,
+            paths: Paths::default(),
+            text: None,
+            left: Vec::new(),
+        }
+    }
+
+    fn files(names: &[(&str, usize)]) -> Vec<FileChange> {
+        let file = |(name, lines): &(&str, usize)| FileChange {
+            path: (*name).to_owned(),
+            lines: vec!["+x".to_owned(); *lines],
+            ..FileChange::default()
+        };
+        names.iter().map(file).collect()
+    }
+
+    fn change(landing: &Landing, child: &str, text: &str, names: &[(&str, usize)]) -> Change {
+        let landed = Landed::default();
+        Change::with((&landed, landing), child, text, &files(names)).expect("a change")
+    }
+
+    fn child(name: &str, step: &str) -> Child {
+        Child {
+            name: name.to_owned(),
+            steps: vec![step.to_owned()],
+        }
+    }
+
+    fn source(role: Role, reference: &str, body: &str) -> Source {
+        Source::new(
+            role,
+            reference,
+            "https://forge.test/1",
+            "Title",
+            body.to_owned(),
+        )
+    }
+
+    /// Three children in two projects.
+    fn gathered() -> Gathered {
+        let mut second = landing("a/app#12", "s2", 5);
+        second.sure = Sure::Partly("a commit is missing".to_owned());
+        second.left = vec!["unread:q3".to_owned()];
+        Gathered {
+            sources: vec![
+                source(
+                    Role::Epic,
+                    EPIC,
+                    "What.\n\n## Exit\n\n1. All of it.\n2. Fast.\n",
+                ),
+                source(Role::Child, "a/app#2", "## Acceptance\n\n1. One.\n"),
+                source(Role::Child, "a/app#3", "Only prose.\n"),
+                source(
+                    Role::Child,
+                    "a/lib#4",
+                    "## Acceptance criteria\n- [ ] Lib.\n",
+                ),
+                source(Role::Reference, "a/app#9", "Something else."),
+            ],
+            children: vec![
+                child("a/app#2", "s1"),
+                child("a/app#3", "s2"),
+                child("a/lib#4", "s3"),
+            ],
+            changes: vec![
+                change(
+                    &landing("a/app#11", "s1", 1),
+                    "a/app#2",
+                    "Title\n\n## Changed interfaces\n\n- `run` takes `--x`\n",
+                    &[("src/a.rs", 30), ("src/b.rs", 5)],
+                ),
+                change(&second, "a/app#3", "Title\n\n", &[("src/a.rs", 2)]),
+                change(
+                    &landing("a/lib#11", "s3", 1),
+                    "a/lib#4",
+                    "",
+                    &[("lib.go", 3)],
+                ),
+            ],
+            carried: carried_by(&second).expect("items"),
+        }
+    }
+
+    fn snapshot() -> Snapshot {
+        let gathered = gathered();
+        let pinned = |project: &str| Pinned {
+            project: project.to_owned(),
+            branch: "main".to_owned(),
+            start: commit(1),
+            head: commit(9),
+        };
+        Snapshot {
+            place: place(EPIC, 1),
+            forge: "github".to_owned(),
+            host: "github.com".to_owned(),
+            revisions: vec![pinned("a/app"), pinned("a/lib")],
+            criteria: criteria(&gathered.sources),
+            collected: Collected {
+                children: 3,
+                named: 1,
+            },
+            gathered,
+            earlier: Vec::new(),
+            left_out: Vec::new(),
+            later: Vec::new(),
+            touches: Vec::new(),
+            missing: Vec::new(),
+        }
+    }
+
+    fn id_of(snapshot: &Snapshot) -> Digest {
+        Digest::of(&record::write(snapshot).expect("a snapshot"))
+    }
+
+    fn found<T>(one: T) -> Answer<T> {
+        Answer::Found(vec![one])
+    }
+
+    /// Every question of `snapshot` answered, in two areas.
+    fn judged(snapshot: &Snapshot) -> Judged {
+        let mut judged = Judged::open(snapshot, &id_of(snapshot));
+        for (id, answer) in &mut judged.criteria {
+            *answer = if id.ends_with("exit:2") {
+                let none = || "nobody measured it".to_owned();
+                Match {
+                    children: Answer::None(none()),
+                    paths: Answer::None(none()),
+                    tests: Answer::None(none()),
+                }
+            } else {
+                Match {
+                    children: found("a/app#2".to_owned()),
+                    paths: found(path("a~app@main/src/a.rs")),
+                    tests: Answer::None("there is none".to_owned()),
+                }
+            };
+        }
+        judged.interfaces = found(Interface {
+            name: "run".to_owned(),
+            kind: Kind::Command,
+            producers: found(path("a~app@main/src/a.rs")),
+            consumers: found(path("a~lib@main/lib.go")),
+            said: vec!["a/app#11:interface:1".to_owned()],
+        });
+        let area = |name: &str, tree: &str| Drawn {
+            name: Assignment::new(name).expect("a name"),
+            title: name.to_owned(),
+            within: vec![tree.to_owned()],
+        };
+        judged.areas = vec![area("app", APP), area("lib", LIB)];
+        judged
+    }
+
+    #[test]
+    fn criteria_are_the_items_of_their_lists() {
+        let body = "\
+Intro
+## Exit criteria (all)
+Before the list.
+
+1. First,
+   on two lines.
+
+   And a paragraph.
+2) Second
+```
+3. code
+```
+- a bullet
+  - nested
+
+After the list.
+
+### By the way
+* under a smaller heading
+## Not this
+- no
+## Exiting
+- no
+";
+        let epic = source(Role::Epic, EPIC, body);
+        let found = criteria(std::slice::from_ref(&epic));
+        let told: Vec<(&str, [usize; 2])> =
+            found.iter().map(|it| (it.id.as_str(), it.lines)).collect();
+        assert_eq!(
+            told,
+            [
+                ("a/app#1:exit:1", [5, 8]),
+                ("a/app#1:exit:2", [9, 12]),
+                ("a/app#1:exit:3", [13, 14]),
+                ("a/app#1:exit:4", [19, 19]),
+            ]
+        );
+        let of = |role, body: &str| -> Vec<String> {
+            let all = criteria(&[source(role, "a/app#2", body)]);
+            all.into_iter().map(|it| it.id).collect()
+        };
+        assert_eq!(
+            of(Role::Child, "# Acceptance\n- x\n"),
+            ["a/app#2:acceptance:1"]
+        );
+        assert_eq!(of(Role::Epic, "## Acceptance\n- x\n"), ["a/app#2:exit:1"]);
+        assert_eq!(
+            of(Role::Child, "## Acceptance\nProse.\n"),
+            ["a/app#2:whole"]
+        );
+        assert_eq!(of(Role::Child, ""), ["a/app#2:whole"]);
+        // Each list counts, also one further in than the last.
+        let two = "## Acceptance\n- x\n\nAnd:\n\n  - y\n    - nested\n  - z\n";
+        assert_eq!(of(Role::Child, two).len(), 3);
+        assert_eq!(of(Role::Reference, "## Acceptance\n- x\n"), [""; 0]);
+    }
+
+    #[test]
+    fn only_the_prose_of_a_text_names_issues() {
+        let text = "See #4 and `#5`, a ` b/lib#6.\n```\n#7\n```\nThen a/app#4.";
+        let of = |text: &str, group| named_in(text, &["a/app"], group, "gl.test");
+        assert_eq!(of(text, None), ["a/app#4", "b/lib#6"]);
+        let text = "Of &3 and (g/sub&4), `&5`, 2>&1, https://gl.test/groups/g/-/epics/6.";
+        assert_eq!(of(text, None), ["g&6"]);
+        assert_eq!(of(text, Some("g")), ["g&6", "g&3", "g/sub&4"]);
+        let text = "Of https://GL.test/g/p/-/work_items/5#note_1, a/.github#6 and ../docs#7.";
+        assert_eq!(of(text, Some("g")), ["g/p#5", "a/.github#6"]);
+        // What follows an issue's number in its address is no other issue, and a
+        // project's path can hold a word that pages have.
+        for (text, expected) in [
+            ("https://gl.test/b/lib/issues/5#123.", &["b/lib#5"][..]),
+            (
+                "https://gl.test/b/lib/-/issues/5?a=1#7, #8",
+                &["b/lib#5", "a/app#8"],
+            ),
+            (
+                "https://gl.test/g/epics/26/-/work_items/5",
+                &["g/epics/26#5"],
+            ),
+            (
+                "https://gl.test/A/App/issues/5,https://gl.test/b/lib/issues/6",
+                &["a/app#5", "b/lib#6"],
+            ),
+            ("[it](/groups/team/-/epics/7) of #8", &["a/app#8", "team&7"]),
+            (
+                "https://gl.test/b/lib/issues/new and https://gl.test/b/lib/pull/7#3",
+                &[],
+            ),
+        ] {
+            assert_eq!(of(text, Some("g")), expected, "{text}");
+        }
+        // On GitLab a project of the same group goes by its own name.
+        let text = "Of lib#5, step#3 and lib#5; not `no#1` or x#0.";
+        assert_eq!(of(text, Some("g/sub")), ["g/sub/lib#5", "g/sub/step#3"]);
+        assert_eq!(of(text, None), [""; 0]);
+    }
+
+    /// A record from before a repository moved compares with new ones, and what was
+    /// read is not touched.
+    #[test]
+    fn a_record_is_read_under_the_present_names() {
+        let mut old = snapshot();
+        let body = "## Acceptance\n\n1. As a/app#9 says.\n".to_owned();
+        old.gathered.sources[1] = Source::new(Role::Child, "a/app#2", "", "Title", body);
+        old.criteria = criteria(&old.gathered.sources);
+        let moves = [("a/app", "b/mid"), ("b/mid", "b/new")];
+        let moves = moves.map(|(from, to)| (from.to_owned(), to.to_owned()));
+        let now = renamed(&old, &moves).expect("a snapshot");
+        record::write(&now).expect("a whole one");
+        assert_eq!(now.place, place("b/new#1", 1));
+        assert_eq!(now.revisions[0].tree(), "b~new@main");
+        assert_eq!(now.revisions[1], old.revisions[1]);
+        assert_eq!(now.gathered.changes[0].pr, "b/new#11");
+        let first = now.paths().into_keys().next().cloned();
+        assert_eq!(first, Some(path("a~lib@main/lib.go")));
+        let bodies = |it: &Snapshot| -> Vec<String> {
+            let all = it.gathered.sources.iter();
+            all.map(|it| it.body.clone()).collect()
+        };
+        assert_eq!(bodies(&now), bodies(&old));
+        assert_eq!(renamed(&now, &moves).expect("again"), now);
+        // An interface can have a project's name, and keeps it.
+        let one = Interface {
+            name: "a/app".to_owned(),
+            kind: Kind::Api,
+            producers: found(path("a~app@main/x")),
+            consumers: Answer::None("nobody".to_owned()),
+            said: vec!["a/app#11:interface:1".to_owned()],
+        };
+        let now = renamed(&one, &moves).expect("an interface");
+        assert_eq!(now.name, one.name);
+        assert_eq!(now.producers, found(path("b~new@main/x")));
+        assert_eq!(now.said, ["b/new#11:interface:1"]);
+    }
+
+    /// An issue of another forge keeps its host: one of the same name here is
+    /// another issue.
+    #[test]
+    fn an_issue_of_another_forge_is_named_by_its_page() {
+        let pages = [
+            "https://other.test/a/app/issues/4",
+            "https://other.test/groups/g/-/epics/6",
+        ];
+        let text = format!("See [it]({}), {}. And #4.", pages[0], pages[1]);
+        let named = named_in(&text, &["a/app"], Some("g"), "gl.test");
+        assert_eq!(named, [pages[0], pages[1], "a/app#4"]);
+        let page = |host: &str| format!("https://{host}/g/p/-/issues/5");
+        for (at, host, is_here) in [
+            ("gl.test:8443", "gl.test:8443", true),
+            ("gl.test:443", "gl.test", true),
+            ("GL.test:08443", "gl.test:8443", true),
+            ("www.github.com", "github.com", true),
+            ("www.gl.test", "gl.test", false),
+            ("gl.test:8443", "gl.test", false),
+        ] {
+            let page = page(at);
+            let expected = if is_here { "g/p#5" } else { &page };
+            assert_eq!(named_in(&page, &[], None, host), [expected], "{at}");
+        }
+        assert!(pages.iter().all(|it| is_source(it) && is_elsewhere(it)));
+        assert!(!is_group_epic("https://other.test/a&5/b/issues/4"));
+        assert!(is_source("a/.github#6") && !is_elsewhere("a/.github#6"));
+        assert!(
+            !["a#1", "../a#1", "a/b#0", "a/b", "a/b#x"]
+                .iter()
+                .any(|it| is_source(it))
+        );
+    }
+
+    /// Acceptance 6: one id for the same, another for a changed source, and a lost
+    /// source is refused.
+    #[test]
+    fn the_id_is_that_of_all_that_was_read() {
+        let whole = snapshot();
+        assert_eq!(id_of(&whole), id_of(&snapshot()));
+        let text = record::write(&whole).expect("text");
+        // It is read back from its text alone.
+        let read = record::read(Snapshot::KIND, Some(&text), &place(EPIC, 1));
+        assert_eq!(read, Ok(Some(whole.clone())));
+
+        let mut other = whole.clone();
+        let body = "## Acceptance\n\n1. One, and more.\n".to_owned();
+        other.gathered.sources[1] = Source::new(Role::Child, "a/app#2", "", "Title", body);
+        assert!(record::write(&other).is_err(), "criteria of another text");
+        other.criteria = criteria(&other.gathered.sources);
+        assert_ne!(id_of(&other), id_of(&whole));
+
+        let lose = |lost: usize| {
+            let mut less = whole.clone();
+            less.gathered.sources.remove(lost);
+            less.criteria = criteria(&less.gathered.sources);
+            less
+        };
+        for lost in 0..whole.gathered.sources.len() {
+            assert!(record::write(&lose(lost)).is_err(), "{lost}");
+        }
+        // Named as missing, it is there, and never complete.
+        let mut less = lose(4);
+        less.missing.push(Missing {
+            what: "a/app#9".to_owned(),
+            why: "not found".to_owned(),
+        });
+        record::write(&less).expect("an incomplete one");
+        assert!(!less.is_complete());
+
+        let damaged = text.replace("Only prose.", "Other prose.");
+        assert!(record::read::<Snapshot>("it", Some(&damaged), &place(EPIC, 1)).is_err());
+        let mut unpinned = whole;
+        unpinned.revisions.pop();
+        let why = record::write(&unpinned).expect_err("a branch without a commit");
+        assert!(why.contains("a/lib#11"), "{why}");
+    }
+
+    /// Acceptance 1: every path, criterion and carried item once; a removed or
+    /// doubled one is refused.
+    #[test]
+    fn the_map_has_everything_once() {
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let map = Map::of(&snapshot, &id, judged(&snapshot)).expect("a map");
+        let text = record::write(&map).expect("text");
+        let read = record::read(Map::KIND, Some(&text), &place(EPIC, 1));
+        assert_eq!(read, Ok(Some(map.clone())));
+        let [app, lib] = map.areas.as_slice() else {
+            panic!("two areas");
+        };
+        assert_eq!(
+            app.paths,
+            [path("a~app@main/src/a.rs"), path("a~app@main/src/b.rs")]
+        );
+        assert_eq!(lib.paths, [path("a~lib@main/lib.go")]);
+        // The interface between them is in both.
+        assert_eq!(
+            (&app.interfaces, &lib.interfaces),
+            (&vec!["run".to_owned()], &app.interfaces)
+        );
+        assert_eq!(app.carried[0].as_str(), "s2.unread-q3");
+        assert_eq!(map.unsure[0].pr, "a/app#12");
+        assert_eq!(map.requirements[0].by, By::Judgment);
+        assert_eq!(map.children[2].changes, ["a/lib#11"]);
+
+        let harms: [(&str, Harm); 14] = [
+            ("criterion", |it| drop(it.requirements.remove(0))),
+            ("criterion", |it| {
+                it.requirements.push(it.requirements[0].clone());
+            }),
+            ("changed path", |it| drop(it.areas[0].paths.remove(1))),
+            ("changed path", |it| {
+                let one = it.areas[0].paths[0].clone();
+                it.areas[1].paths.push(one);
+            }),
+            ("carried item", |it| it.carried.clear()),
+            ("carried item", |it| it.areas[0].carried.clear()),
+            ("children", |it| drop(it.children.remove(0))),
+            ("children", |it| it.children[0].changes.clear()),
+            ("uncertain", |it| it.unsure.clear()),
+            ("leaves out run", |it| it.areas[1].interfaces.clear()),
+            ("not answered", |it| {
+                it.requirements[0].answer.tests = Answer::Open;
+            }),
+            ("interface that a PR names", |it| {
+                it.interfaces = Answer::None("none".to_owned());
+            }),
+            ("no child", |it| {
+                it.requirements[0].answer.children = found("s1".to_owned());
+            }),
+            ("no tree", |it| {
+                it.requirements[0].answer.tests = found(path("b@main/x"));
+            }),
+        ];
+        for (why, harm) in harms {
+            let mut map = map.clone();
+            harm(&mut map);
+            let said = map.check(&snapshot, &id).expect_err(why);
+            assert!(said.contains(why), "{why}: {said}");
+        }
+        assert!(map.check(&snapshot, &Digest::of("other")).is_err());
+
+        let why = map.check_paths(&snapshot, |_| false);
+        assert_eq!(why, Ok(()), "a path that the epic changed may be gone");
+        let mut other = judged(&snapshot);
+        let first = other.criteria.values_mut().next().expect("one");
+        first.paths = found(path("a~lib@main/old.go"));
+        let map = Map::of(&snapshot, &id, other).expect("a map");
+        assert!(map.check_paths(&snapshot, |_| true).is_ok());
+        let why = map
+            .check_paths(&snapshot, |_| false)
+            .expect_err("no such file");
+        assert!(why.contains("old.go"), "{why}");
+    }
+
+    /// An interface is also where the side lies that nobody changed.
+    #[test]
+    fn an_unchanged_consumer_puts_an_interface_in_its_area() {
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let mut judged = judged(&snapshot);
+        let Answer::Found(interfaces) = &mut judged.interfaces else {
+            panic!("an interface");
+        };
+        interfaces[0].consumers = found(path("a~lib@main/old.go"));
+        let mut map = Map::of(&snapshot, &id, judged).expect("a map");
+        assert_eq!(map.areas[1].interfaces, ["run"]);
+        map.areas[1].interfaces.clear();
+        let why = map.check(&snapshot, &id).expect_err("left out");
+        assert!(why.contains("leaves out run"), "{why}");
+    }
+
+    /// Two projects, and the larger is parted off: it has its paths.
+    #[test]
+    fn a_project_that_is_parted_off_keeps_its_paths() {
+        let mut two = snapshot();
+        let one = |pr: &str, step: &str, child: &str, file: &str, lines: usize| {
+            change(&landing(pr, step, 1), child, "", &[(file, lines)])
+        };
+        two.gathered.changes = vec![
+            one("a/app#11", "s1", "a/app#2", "a.rs", 2_000),
+            one("a/lib#11", "s3", "a/lib#4", "lib.go", 3_000),
+        ];
+        let mut open = judged(&two);
+        open.interfaces = Answer::None("no PR names one".to_owned());
+        open.areas = Judged::open(&two, &id_of(&two)).areas;
+        let map = Map::of(&two, &id_of(&two), open).expect("a map");
+        let paths: Vec<&[TreePath]> = map.areas.iter().map(|it| it.paths.as_slice()).collect();
+        assert_eq!(
+            paths,
+            [[path("a~app@main/a.rs")], [path("a~lib@main/lib.go")]]
+        );
+    }
+
+    /// A child that an earlier cycle read can answer a criterion of the epic's end.
+    #[test]
+    fn an_earlier_child_can_answer() {
+        let mut snapshot = snapshot();
+        let mut judged = judged(&snapshot);
+        let first = judged.criteria.values_mut().next().expect("one");
+        first.children = found("a/old#8".to_owned());
+        let why = Map::of(&snapshot, &id_of(&snapshot), judged.clone()).expect_err("unknown");
+        assert!(why.contains("no child"), "{why}");
+        snapshot.earlier.push(child("a/old#8", "s0"));
+        judged.snapshot = id_of(&snapshot);
+        let map = Map::of(&snapshot, &id_of(&snapshot), judged).expect("a map");
+        assert_eq!(map.children.len(), 3, "it is not read anew");
+        snapshot.earlier.push(child("a/app#2", "s1"));
+        assert!(record::write(&snapshot).is_err(), "there twice");
+    }
+
+    #[test]
+    fn an_interface_that_a_pr_names_can_be_none() {
+        let snapshot = snapshot();
+        let mut judged = judged(&snapshot);
+        judged.interfaces = Answer::None("the flag was there".to_owned());
+        let named = "a/app#11:interface:1".to_owned();
+        judged.no_interface.insert(named.clone(), " ".to_owned());
+        let id = id_of(&snapshot);
+        assert!(
+            Map::of(&snapshot, &id, judged.clone()).is_err(),
+            "no reason"
+        );
+        judged.no_interface.insert(named, "it was there".to_owned());
+        Map::of(&snapshot, &id, judged).expect("a map");
+    }
+
+    /// Acceptance 5: a small epic is one area; a large one is parted where most of
+    /// it is, never into more than six.
+    #[test]
+    fn the_areas_proposed_go_by_what_changed() {
+        let mut small = snapshot();
+        small.revisions.pop();
+        small.gathered.changes = vec![change(
+            &landing("a/app#11", "s1", 1),
+            "a/app#2",
+            "",
+            &[("a.txt", 20), ("dir/b.txt", 20)],
+        )];
+        let areas = Judged::open(&small, &id_of(&small)).areas;
+        assert_eq!(
+            (areas.len(), areas[0].within.as_slice()),
+            (1, &[APP.to_owned()][..])
+        );
+
+        let names = [
+            ("src/a/x.rs", 900),
+            ("src/a/y.rs", 900),
+            ("src/b/x.rs", 1_500),
+            ("docs/z.md", 100),
+        ];
+        let mut large = snapshot();
+        let one = change(&landing("a/app#11", "s1", 1), "a/app#2", "", &names);
+        large.gathered.changes[0] = one;
+        let areas = Judged::open(&large, &id_of(&large)).areas;
+        let drawn: Vec<&str> = areas[1..].iter().map(|it| it.within[0].as_str()).collect();
+        assert_eq!(areas[0].within, [APP, LIB]);
+        let app = ["", "/src", "/src/a", "/src/a/x.rs", "/src/b"].map(|it| format!("{APP}{it}"));
+        assert_eq!(drawn, app);
+        let many: Vec<(String, usize)> = (0..9).map(|at| (format!("d{at}/x"), 9_000)).collect();
+        let many: Vec<(&str, usize)> = many
+            .iter()
+            .map(|(name, lines)| (name.as_str(), *lines))
+            .collect();
+        large.gathered.changes[0] = change(&landing("a/app#11", "s1", 1), "a/app#2", "", &many);
+        let mut open = judged(&large);
+        open.interfaces = Answer::None("no PR names one".to_owned());
+        open.areas = Judged::open(&large, &id_of(&large)).areas;
+        assert_eq!(open.areas.len(), map::AREAS);
+        // As proposed, each area has something.
+        let drawn = Map::of(&large, &id_of(&large), open.clone()).expect("a map");
+        assert!(drawn.areas.iter().all(|it| !it.paths.is_empty()));
+        Map::of(&large, &id_of(&large), open.clone()).expect("each path has an area");
+        let one = open.areas[0].clone();
+        open.areas.push(Drawn {
+            name: Assignment::new("more").expect("a name"),
+            ..one
+        });
+        assert!(Map::of(&large, &id_of(&large), open).is_err(), "seven");
+    }
+
+    /// Acceptance 8, the comparison: what grew with the landings and is not so now.
+    #[test]
+    fn what_grew_is_compared_with_what_is_there() {
+        let now = gathered();
+        let mut grown = Gathered::default();
+        for change in &now.changes {
+            grown.take(Gathered {
+                sources: now
+                    .sources
+                    .iter()
+                    .filter(|it| it.reference == change.child)
+                    .cloned()
+                    .collect(),
+                children: now
+                    .children
+                    .iter()
+                    .filter(|it| it.name == change.child)
+                    .cloned()
+                    .collect(),
+                changes: vec![change.clone()],
+                carried: Vec::new(),
+            });
+        }
+        assert_eq!(grown.changes, now.changes);
+        assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
+        grown.changes.remove(0);
+        grown.changes[0].text = Digest::of("before");
+        let body = "## Acceptance\n- [ ] Another.\n".to_owned();
+        grown.sources[2] = Source::new(Role::Child, "a/lib#4", "", "Title", body);
+        assert_eq!(
+            now.differences(&grown, &[]),
+            [
+                "changed a/app#11: it was left out",
+                "changed a/app#12: its text",
+                "changed a/lib#4: a/lib#4:acceptance:1",
+            ]
+        );
+        let less = Gathered::default();
+        assert_eq!(
+            less.differences(&grown, &[snapshot()]),
+            Vec::<String>::new()
+        );
+        assert_eq!(less.differences(&grown, &[]).len(), 2);
+    }
+
+    #[test]
+    fn the_changes_of_a_target_take_their_landing_order() {
+        let mut all = gathered();
+        all.changes.swap(0, 1);
+        let line: Vec<String> = [2, 6].map(|at| commit(at).as_str().to_owned()).into();
+        all.order(APP, &line);
+        assert_eq!(all.changes, gathered().changes);
+    }
+
+    #[test]
+    fn what_a_review_left_is_carried_by_name() {
+        let evidence = vec![Evidence {
+            kind: EvidenceKind::Test,
+            reference: "a test".to_owned(),
+            shows: "it passes".to_owned(),
+        }];
+        let repair = |cause: Cause| LastRepair {
+            due: Due {
+                cause,
+                severity: Severity::Blocking,
+                failure: "it fails".to_owned(),
+                required: "it passes".to_owned(),
+                cases: Vec::new(),
+                proof: "a test".to_owned(),
+                evidence: Vec::new(),
+            },
+            fix: Fix {
+                commit: commit(2),
+                change: "the call".to_owned(),
+                failed: Shown::By(evidence.clone()),
+                cases: vec![evidence.clone()],
+                nearby: Shown::By(evidence.clone()),
+                recovery: Shown::By(evidence.clone()),
+                elsewhere: "nowhere".to_owned(),
+                no_test: None,
+                left: None,
+            },
+            reviewed: Vec::new(),
+            changes: Vec::new(),
+        };
+        let left = Left {
+            place: Place {
+                unit: Unit::Child {
+                    step: "s1".to_owned(),
+                },
+                ..place(EPIC, 1)
+            },
+            revisions: Vec::new(),
+            repairs: vec![
+                repair(Cause::Job("CI/a b".to_owned())),
+                repair(Cause::Job("CI/a/b".to_owned())),
+            ],
+            disagreements: vec![left::Carried {
+                item: ItemId::new("7b-1").expect("an item"),
+                about: Vec::new(),
+                outcome: Settled::Refuted,
+                disagreement: Disagreement {
+                    views: Vec::new(),
+                    decided_by: "a test".to_owned(),
+                    refuted_by: Vec::new(),
+                },
+            }],
+            open: Vec::new(),
+            gaps: vec![Gap {
+                reviewer: Party::new("epic-generic").expect("a reviewer"),
+                assignment: Assignment::new("whole").expect("a name"),
+                what: None,
+                why: "it was out".to_owned(),
+            }],
+        };
+        let ids = |left: &Left| -> Vec<String> {
+            let items = carried_from(left).expect("items");
+            items.iter().map(|it| it.id.to_string()).collect()
+        };
+        assert_eq!(
+            ids(&left),
+            [
+                "s1.repair.job-CI-a-b",
+                "s1.repair.job-CI-a-b.2",
+                "s1.disagreement.7b-1",
+                "s1.gap.epic-generic.whole",
+            ]
+        );
+        let cycle = Left {
+            place: place(EPIC, 1),
+            ..left
+        };
+        assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+    }
+}

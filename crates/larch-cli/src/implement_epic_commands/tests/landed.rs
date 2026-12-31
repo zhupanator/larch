@@ -2,7 +2,7 @@
 //! fake forges and real repositories: each way a PR gets in, what becomes of it
 //! later, and what is said when its commits don't show it.
 #[cfg(test)]
-mod landed_tests {
+pub(super) mod landed_tests {
     use super::super::{
         block_on, loop_ledger::loop_ledger_tests::Loop, names, phases::phases_tests,
     };
@@ -32,14 +32,14 @@ mod landed_tests {
     }
 
     /// An epic of protocol 3 with a run, over two projects with repositories.
-    struct Epic {
-        looped: Loop,
-        run: Run,
-        kind: ForgeKind,
+    pub(in super::super) struct Epic {
+        pub(in super::super) looped: Loop,
+        pub(in super::super) run: Run,
+        pub(in super::super) kind: ForgeKind,
     }
 
     impl Epic {
-        fn new(kind: ForgeKind) -> Self {
+        pub(in super::super) fn new(kind: ForgeKind) -> Self {
             set_test_programs(Arc::new(RecordedGit::new("landed")));
             let looped = phases_tests::looped(kind);
             phases_tests::larch_runs(3);
@@ -60,20 +60,25 @@ mod landed_tests {
             epic
         }
 
-        fn repo(&self, project: &str) -> PathBuf {
+        pub(in super::super) fn repo(&self, project: &str) -> PathBuf {
             self.looped.world.scratch().join(project.replace('/', "-"))
         }
 
-        fn app(&self) -> &'static str {
+        pub(in super::super) fn app(&self) -> &'static str {
             names(self.kind).app
         }
 
-        fn git(&self, project: &str, words: &[&str]) -> String {
+        pub(in super::super) fn git(&self, project: &str, words: &[&str]) -> String {
             git(&self.repo(project), words)
         }
 
         /// Commit `files` where the repository of `project` is.
-        fn commit(&self, project: &str, message: &str, files: &[(&str, &str)]) -> String {
+        pub(in super::super) fn commit(
+            &self,
+            project: &str,
+            message: &str,
+            files: &[(&str, &str)],
+        ) -> String {
             for (name, text) in files {
                 let path = self.repo(project).join(name);
                 fs::create_dir_all(path.parent().expect("folder")).expect("folder");
@@ -85,7 +90,12 @@ mod landed_tests {
         }
 
         /// A commit of `files` on `main`, by somebody.
-        fn on_main(&self, project: &str, message: &str, files: &[(&str, &str)]) -> String {
+        pub(in super::super) fn on_main(
+            &self,
+            project: &str,
+            message: &str,
+            files: &[(&str, &str)],
+        ) -> String {
             self.git(project, &["checkout", "-q", "main"]);
             let commit = self.commit(project, message, files);
             self.shown(project);
@@ -93,7 +103,7 @@ mod landed_tests {
         }
 
         /// The forge shows `main` as the repository has it.
-        fn shown(&self, project: &str) -> String {
+        pub(in super::super) fn shown(&self, project: &str) -> String {
             let head = self.git(project, &["rev-parse", "main"]);
             let branch = Branch {
                 head: head.clone(),
@@ -106,12 +116,12 @@ mod landed_tests {
             head
         }
 
-        fn pr(&self, project: &str, number: u32) -> String {
+        pub(in super::super) fn pr(&self, project: &str, number: u32) -> String {
             format!("{project}{}{number}", names(self.kind).change)
         }
 
         /// PR `number` from `base`'s tip, a commit for each of `commits`.
-        fn open(
+        pub(in super::super) fn open(
             &self,
             project: &str,
             number: u32,
@@ -147,7 +157,7 @@ mod landed_tests {
         }
 
         /// The forge shows PR `number` merged as `commit`.
-        fn merged(&self, project: &str, number: u32, commit: &str) {
+        pub(in super::super) fn merged(&self, project: &str, number: u32, commit: &str) {
             let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(&self.pr(project, number));
             let change = change.expect("change");
@@ -158,19 +168,30 @@ mod landed_tests {
         }
 
         /// PR `number`, opened on `main` and merged there as one commit.
-        fn squashed(&self, project: &str, number: u32, files: &[(&str, &str)]) -> String {
+        pub(in super::super) fn squashed(
+            &self,
+            project: &str,
+            number: u32,
+            files: &[(&str, &str)],
+        ) -> String {
             self.open(project, number, "main", &[files]);
             let commit = self.on_main(project, &format!("squash {number}"), files);
             self.merged(project, number, &commit);
             commit
         }
 
-        fn step(&self, name: &str, kind: StepKind, prs: &[u32]) -> Step {
+        pub(in super::super) fn step(&self, name: &str, kind: StepKind, prs: &[u32]) -> Step {
             self.step_in(self.app(), name, kind, prs)
         }
 
         /// A step of `project` whose `prs` merged at the heads the forge shows.
-        fn step_in(&self, project: &str, name: &str, kind: StepKind, prs: &[u32]) -> Step {
+        pub(in super::super) fn step_in(
+            &self,
+            project: &str,
+            name: &str,
+            kind: StepKind,
+            prs: &[u32],
+        ) -> Step {
             let mut step = Step::new(name, kind, Some(&format!("{project}#2")));
             step.mr = prs.iter().map(|pr| self.pr(project, *pr)).collect();
             let state = self.looped.world.forge.state();
@@ -184,7 +205,7 @@ mod landed_tests {
             step
         }
 
-        fn save(&self, steps: Vec<Step>) {
+        pub(in super::super) fn save(&self, steps: Vec<Step>) {
             let table = StateTable {
                 protocol: 3,
                 ..StateTable::new(steps)
@@ -196,7 +217,7 @@ mod landed_tests {
             self.run.save_table(&table).expect("table");
         }
 
-        fn verb(&self, words: &str) -> Result<Vec<String>, String> {
+        pub(in super::super) fn verb(&self, words: &str) -> Result<Vec<String>, String> {
             let dir = self.run.dir.display();
             let line = format!("implement-epic {words} --run {dir}");
             let line = Line::try_parse_from(line.split(' ')).expect("a verb");
@@ -204,14 +225,14 @@ mod landed_tests {
         }
 
         /// Record what is owed: nothing stays so.
-        fn record(&self) -> Landed {
+        pub(in super::super) fn record(&self) -> Landed {
             let forge = self.looped.world.dyn_forge();
             let lines = block_on(landed::record_owed(forge, &self.run)).expect("record");
             assert_eq!(lines, Vec::<String>::new());
             self.landed()
         }
 
-        fn landed(&self) -> Landed {
+        pub(in super::super) fn landed(&self) -> Landed {
             Landed::parse(&self.run.read("landed")).expect("record")
         }
 
@@ -301,6 +322,11 @@ mod landed_tests {
     fn the_epics_lines_and_no_others(kind: ForgeKind) {
         let epic = Epic::new(kind);
         let (app, lib) = (epic.app(), names(kind).lib);
+        let issue = format!("{lib}#2");
+        epic.looped
+            .world
+            .forge
+            .add_issue(&issue, "Child", "Text.\n");
         let mut steps = ways_in(&epic);
         epic.squashed(lib, 11, &[("lib.txt", "l1\n")]);
         epic.on_main(lib, "other", &[("o.txt", "other\n")]);

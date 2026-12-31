@@ -92,6 +92,7 @@ pub mod cost;
 pub mod cost_table;
 pub mod draft;
 pub mod elsewhere;
+pub mod epic_snapshot;
 pub mod evidence;
 pub mod finding_origin;
 pub mod first_parents;

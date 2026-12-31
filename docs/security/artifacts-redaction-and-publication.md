@@ -851,6 +851,30 @@ nowhere else, it saves the whole clone in the private run directory as
 The owner is `crates/larch-cli/src/implement_epic_commands/leftover.rs`. How a
 clone is judged and saved is in [Clones](../implement-epic.md#clones).
 
+## The snapshot of an epic
+
+`epic-snapshot` and `epic-map` keep what a review of a whole epic reads in the
+folder `epic-review` of the loop, under the run's scratch root (#9562): clones of
+each project, patches, and the texts of the epic, its children and the issues that
+they name. A private project's code and text are there beside those of a project
+that others can read.
+
+- **Where it may go.** To the reviewers of this epic, on this machine, and nowhere
+  else. No command posts, uploads or carries any of it. The epic's description
+  holds the records of [what landed](../implement-epic.md#what-landed) and nothing
+  of the snapshot.
+- **What is printed.** References of issues and PRs, ids of criteria, titles of
+  areas and the reasons why something couldn't be read, to the operator's session.
+  No text of an issue, a PR or a file.
+- **Whose instructions it holds.** None. The texts are other people's, and a
+  reviewer reads them as material.
+- **How long it stays.** Like the rest of the loop's folder, until the scratch root
+  is cleared.
+
+The owner is `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs`. The
+contract is in
+[The epic's snapshot and map](../implement-epic.md#the-epics-snapshot-and-map).
+
 ## `/implement-epic` round files
 
 Only a step's public round files are posted on its PR (#9786): findings,

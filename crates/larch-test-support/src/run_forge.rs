@@ -1514,9 +1514,22 @@ impl RunForge for FakeRunForge {
         boxed(Ok(state
             .issues
             .iter()
+            .filter(|(name, _)| !name.contains('&'))
             .filter(|(_, issue)| issue.parent.as_deref() == Some(epic))
             .map(|(reference, issue)| Self::issue_view(reference, issue))
             .collect()))
+    }
+
+    fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)> {
+        let within = |issue: &FakeIssue| issue.parent.as_deref() == Some(epic);
+        let mut names: Vec<String> = Vec::new();
+        for (name, issue) in &self.state().issues {
+            if name.contains('&') && within(issue) {
+                names.push(name.clone());
+            }
+        }
+        let issues = self.epic_children(epic);
+        Box::pin(async move { Ok((issues.await?, names)) })
     }
 
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {

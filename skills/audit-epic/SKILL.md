@@ -143,7 +143,7 @@ Each `obligations` row has these fields. `id` is a bounded ASCII identifier, uni
 - `gap`: `read_at`, code and test evidence each `found` or `none`, and a `reason` that says what is missing.
 - `not_applicable` or `blocked`: no evidence, a non-empty `reason`, and no mutation.
 
-A failed `validate-ledger` prints one stderr line naming the first violated constraint, the offending obligation or items, the uncovered/unknown item counts, and the first of those names, so one correction pass suffices. A correction keeps `snapshot_sha256`. Security-related words in source text, ledger evidence, or proposed leaves are ordinary audit content and do not cause a refusal. The form is [the ledger of obligations](../../docs/implement-epic.md#the-ledger-of-obligations), which the final review of an epic shares.
+A failed `validate-ledger` prints one stderr line naming the first violated constraint, the offending obligation or items, the uncovered/unknown item counts, and the first of those names, so one correction pass suffices. A correction keeps `snapshot_sha256`. Security-related words in source text, ledger evidence, or proposed leaves are ordinary audit content and do not cause a refusal. The final review of an epic uses the same form, which `docs/implement-epic.md` describes under *The ledger of obligations*.
 
 Validate before any gap partitioning:
 

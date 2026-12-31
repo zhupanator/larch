@@ -1803,7 +1803,7 @@ mod tests {
     use super::*;
     use crate::{
         issue::{epic_leaf_opening_text, umbrella_leaf_opening_text},
-        review_engine::ledger::{Answer, tests::each_line},
+        review_engine::ledger::{Answer, tests::ledger_tests::each_line},
     };
 
     fn issue(number: u64, title: &str, body: &str) -> AuditIssue {

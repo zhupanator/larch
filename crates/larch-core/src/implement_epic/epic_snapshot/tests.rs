@@ -11,7 +11,7 @@ mod epic_snapshot_tests {
         review_engine::{
             ledger::{
                 At, Kind as Why, Ledger, Status, Violation,
-                tests::{covered, each_line, excluded},
+                tests::ledger_tests::{covered, each_line, excluded},
             },
             record,
             repairs::{Due, Fix, Shown},

@@ -79,7 +79,10 @@ secrets.
 - **Policy scan**: it takes the newest built larch that has the rules of this clone, which are the
   files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: one of this
   clone, one that a validation of any clone on this Mac has kept, or the shared one in
-  `~/.cache/larch-validate/push/larch`, which the first push-check with the rules of main puts there.
+  `~/.cache/larch-validate/push/larch`. The first push-check of a clone that has built larch with
+  the rules and version of main puts it there. It goes before the others, since macOS checks each
+  new program at its first start. `make rust-check` and the commit hook drive Clippy with it
+  too, where it fits.
   If there is none, it builds larch after the tests, when the Mac has room. Without room the
   findings of one with other rules are advice, and the end says that the rules were not checked.
 - **Main**: how many commits main is ahead, and whether they change the same crates. Then

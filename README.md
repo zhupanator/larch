@@ -47,7 +47,7 @@ Active development, issues, and releases are hosted at [zhupanator/larch](https:
   - [Rust Architecture](ARCHITECTURE.md) — crate ownership, dependency direction, external boundaries, and release constraints
   - [Rust Async Runtime](docs/rust-async-runtime.md) — cancellation, timeouts, bounded tasks, signals, and child shutdown
   - [Rust Testing](docs/rust-testing.md) — shared fixtures, test boundaries, coverage, and CI partitioning
-  - [The Programs That a Test Run Starts](docs/test-program-starts.md) — how to count them, and the baseline
+  - [The Programs That a Test Run Starts](docs/test-program-starts.md) — how to count them, and what the count misses
   - [GitHub Service Inventory](docs/github-service-inventory.md): typed operation ownership and production consumers
   - [GitLab Service Inventory](docs/gitlab-service-inventory.md): GitLab adapter operation ownership and fake-server coverage
   - [Workflow Lifecycle](docs/workflow-lifecycle.md) — how skills compose end-to-end

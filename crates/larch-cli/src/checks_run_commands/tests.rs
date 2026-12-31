@@ -41,6 +41,7 @@ mod private_file_tests {
             tmpdir: run,
             timeout_s: 60,
             launch: launch.map(str::to_owned),
+            once: false,
             check: words.iter().map(|word| (*word).to_owned()).collect(),
         }
     }

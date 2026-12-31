@@ -10,7 +10,7 @@ use super::{
     bindings,
     landing::{Given, ended_unread, land_given, landing_effects, record_landing_checked},
     landing_left::{Left, begun_earlier, reconciled, replayed},
-    locks,
+    locks, named_step,
     recording::CheckedResult,
     round_files::write_durable,
     scripted::{
@@ -35,9 +35,7 @@ use std::{
 const DIR: &str = "attempts";
 
 fn step_of(run: &Run, name: &str) -> Result<Step, String> {
-    let table = run.table()?;
-    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
-    Ok(step.clone())
+    named_step(&run.table()?, name).cloned()
 }
 
 /// Hold the step's attempts: an attempt is registered, from the read of its

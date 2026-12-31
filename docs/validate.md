@@ -276,7 +276,8 @@ one that tested each merge on GitHub's Macs, since GitHub often had none for it
 No Mac tests:
 
 - What nobody ran there. Nothing enforces it: CI's checks are enough to merge.
-- What only a test left to GitHub shows, unless somebody runs `TESTS=all`.
+- What only a test left to GitHub shows, unless somebody runs `TESTS=all`,
+  as `/release` does for the files that it releases.
 - The merged state, when the tested branch lacked the tip of `main`. To test it,
   run `make validate` on `main` afterwards.
 - Another Mac than the developer's: an older macOS, a system without the

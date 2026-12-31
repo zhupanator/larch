@@ -1,0 +1,252 @@
+//! Which run of a check counts, and how the checks that a repository demands
+//! stand for one subject (#10467).
+//!
+//! A run counts for the same check on the same subject: tree, directory, tools,
+//! settings and chosen files. The last run of them decides, so a later failure
+//! ends an earlier pass.
+
+use crate::checked_run::{
+    CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState, NAME_CHARS, Subject, Verdict,
+    WHY_CHARS, one_line,
+};
+use serde::Deserialize;
+use std::fmt::Write as _;
+
+/// `checks owed`: nothing is missing, and a check rests on the owner's word.
+pub const EXIT_VOUCHED: u8 = 7;
+/// `checks owed`: a demanded check isn't shown to have passed.
+pub const EXIT_MISSING: u8 = 8;
+
+/// One check started in a step, and what became of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Launch {
+    pub state: CheckState,
+    /// The directory of its record.
+    pub directory: String,
+    /// What the owner read in an output that larch doesn't know.
+    pub vouched: Option<String>,
+}
+
+impl Launch {
+    /// The subject that the run speaks for or against. A success counts only when
+    /// its subject was the same at its end. A run that began on a tree and didn't
+    /// succeed speaks against that tree whatever it left behind.
+    fn subject(&self) -> Option<&Subject> {
+        match &self.state {
+            CheckState::Ended(record) if record.verdict.is_success() && !record.held => None,
+            state => state.start().subject.as_ref(),
+        }
+    }
+}
+
+/// Whether the owner may say what the output of `record` shows: the check exited
+/// 0, and larch neither knows its output nor saw anything bad or empty in it.
+///
+/// # Errors
+/// Why the owner's word can't stand for this result.
+pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
+    if record.verdict != Verdict::Unverified || record.end != CheckEnd::Exited(0) {
+        Err(format!(
+            "only an unverified check can be vouched for, and this one is {}",
+            record.verdict.words()
+        ))
+    } else if !record.vouchable {
+        Err(
+            "what larch does know of its output shows a failure, that nothing ran, or that a part is hidden"
+                .to_owned(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// The last run of `command` on `subject`. `launches` are in the order of their
+/// starts.
+fn last_run<'a>(
+    command: &[String],
+    subject: &Subject,
+    launches: &'a [Launch],
+) -> Option<&'a Launch> {
+    launches
+        .iter()
+        .rev()
+        .find(|launch| launch.state.start().command == command && launch.subject() == Some(subject))
+}
+
+/// The run that `start` can count on, when the last one on its subject is shown
+/// to have passed, and the directory of its record.
+#[must_use]
+pub fn earlier_pass<'a>(
+    start: &CheckStart,
+    launches: &'a [Launch],
+) -> Option<(&'a CheckRecord, &'a str)> {
+    let last = last_run(&start.command, start.subject.as_ref()?, launches)?;
+    match &last.state {
+        CheckState::Ended(record) if record.verdict.is_success() => {
+            Some((record, record.repeats.as_deref().unwrap_or(&last.directory)))
+        }
+        _ => None,
+    }
+}
+
+/// The checks that a repository's own instructions demand, as the owner read them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Demanded {
+    /// The files whose rules were read.
+    pub read: Vec<String>,
+    pub checks: Vec<Demand>,
+}
+
+/// One demanded check and the place of the rule that demands it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Demand {
+    pub rule: String,
+    pub words: Vec<String>,
+    /// Where in the checkout it runs, empty for its top.
+    #[serde(default)]
+    pub directory: String,
+}
+
+impl Demanded {
+    /// Read the owner's file.
+    ///
+    /// # Errors
+    /// What is missing in it. A list without the files read is no answer, since
+    /// "none" would then rest on nothing.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let demanded: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if demanded.read.is_empty() || demanded.read.iter().any(|file| file.trim().is_empty()) {
+            return Err("`read` names no file whose rules were read".to_owned());
+        }
+        for demand in &demanded.checks {
+            if demand.rule.trim().is_empty() {
+                return Err(format!("`{}` names no rule", demand.words.join(" ")));
+            }
+            if demand.words.is_empty() || demand.words.iter().any(String::is_empty) {
+                return Err(format!("the check of `{}` has no words", demand.rule));
+            }
+        }
+        Ok(demanded)
+    }
+}
+
+/// How one demanded check stands for a subject.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Standing {
+    /// larch saw it pass.
+    Passed,
+    /// It rests on what the owner says of it.
+    Vouched(String),
+    /// Nothing shows that it passed, and why.
+    Missing(String),
+}
+
+/// How `demand` stands for `subject`, or why that can't be told. `launches` are in
+/// the order of their starts.
+#[must_use]
+pub fn standing(
+    demand: &Demand,
+    subject: &Result<Subject, String>,
+    launches: &[Launch],
+) -> Standing {
+    let subject = match subject {
+        Ok(subject) => subject,
+        Err(why) => return Standing::Missing(why.clone()),
+    };
+    let Some(last) = last_run(&demand.words, subject, launches) else {
+        return Standing::Missing(no_run(demand, subject, launches));
+    };
+    let place = &last.directory;
+    let why = match &last.state {
+        CheckState::Running(_) => "it still runs".to_owned(),
+        CheckState::Unfinished(_) => "it never ended".to_owned(),
+        CheckState::Ended(record) if record.verdict.is_success() => return Standing::Passed,
+        CheckState::Ended(record) => match (&last.vouched, may_be_vouched(record)) {
+            (Some(text), Ok(())) if record.held => return Standing::Vouched(text.clone()),
+            (Some(_), Ok(())) => "the checkout or the tools changed while it ran".to_owned(),
+            _ => format!("its last run {}", ended(record.verdict)),
+        },
+    };
+    Standing::Missing(format!("{why} ({place})"))
+}
+
+/// Why no run speaks for or against `demand` on `subject`.
+fn no_run(demand: &Demand, subject: &Subject, launches: &[Launch]) -> String {
+    let near = launches.iter().rev().find_map(|launch| {
+        let ran = launch.subject()?;
+        (launch.state.start().command == demand.words
+            && ran.tree == subject.tree
+            && ran.directory == subject.directory)
+            .then_some((ran, &launch.directory))
+    });
+    if let Some((ran, directory)) = near {
+        let what = if ran.tools == subject.tools {
+            "it ran against another base, which chose its files"
+        } else {
+            "it ran with other tools or settings"
+        };
+        format!("{what} ({directory})")
+    } else if CheckCommand::parse_in(&demand.words, demand.directory.is_empty()).is_err() {
+        "larch can't run it, and nobody vouched for a run by hand on this tree".to_owned()
+    } else {
+        "no run of it on this tree is on record".to_owned()
+    }
+}
+
+const fn ended(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::NothingRan => "ran no test and no hook",
+        Verdict::Unverified => "exited 0 with an output that nobody vouched for",
+        Verdict::NotStarted => "could not start",
+        Verdict::Lost => "was lost",
+        Verdict::Failed => "failed",
+        Verdict::TimedOut => "timed out",
+        Verdict::Cancelled => "was cancelled",
+        Verdict::Signal => "was ended by a signal",
+        Verdict::Contradictory => "exited 0 with an output that contradicts it",
+        Verdict::Incomplete => "is not wholly recorded",
+        Verdict::Passed | Verdict::PassedWithWarnings | Verdict::NotApplicable => "passed",
+    }
+}
+
+/// Every demanded check on a line of its own, and whether all passed. `subjects`
+/// has one for each. The status is 0, [`EXIT_VOUCHED`] or [`EXIT_MISSING`].
+#[must_use]
+pub fn owed(
+    demanded: &Demanded,
+    tree: &str,
+    subjects: &[Result<Subject, String>],
+    launches: &[Launch],
+) -> (String, u8) {
+    let mut text = format!(
+        "demanded for the tree {tree}, by {}: {}\n",
+        one_line(&demanded.read.join(", "), NAME_CHARS),
+        match demanded.checks.len() {
+            0 => "no local check".to_owned(),
+            1 => "1 check".to_owned(),
+            count => format!("{count} checks"),
+        }
+    );
+    let mut exit = 0;
+    let untold = Err("what it looks at can't be told".to_owned());
+    for (at, demand) in demanded.checks.iter().enumerate() {
+        let name = one_line(&demand.words.join(" "), NAME_CHARS);
+        let rule = one_line(&demand.rule, NAME_CHARS);
+        let subject = subjects.get(at).unwrap_or(&untold);
+        let (word, why, own) = match standing(demand, subject, launches) {
+            Standing::Passed => ("passed", String::new(), 0),
+            Standing::Vouched(why) => ("vouched", why, EXIT_VOUCHED),
+            Standing::Missing(why) => ("missing", why, EXIT_MISSING),
+        };
+        let why = if why.is_empty() {
+            why
+        } else {
+            format!(": {}", one_line(&why, WHY_CHARS))
+        };
+        let _ = writeln!(text, "{word} {name}{why} [{rule}]");
+        exit = exit.max(own);
+    }
+    (text, exit)
+}

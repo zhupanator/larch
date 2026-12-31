@@ -30,7 +30,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// A protocol-2 world on `kind` whose epic body is `text`, with an open
     /// child issue titled by `title` for each of the table's steps.
-    fn world(
+    pub(in crate::implement_epic_commands::tests) fn world(
         kind: ForgeKind,
         text: &str,
         table: &StateTable,
@@ -79,14 +79,14 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// The epic text padded for `kind`: GitLab's copy is longer by the
     /// difference of the limits.
-    fn padded(kind: ForgeKind, text: &str) -> String {
+    pub(in crate::implement_epic_commands::tests) fn padded(kind: ForgeKind, text: &str) -> String {
         match kind {
             ForgeKind::GitHub => text.to_owned(),
             ForgeKind::GitLab => format!("{text}{}\n", "p".repeat(GITLAB_EXTRA)),
         }
     }
 
-    fn short_title(index: usize) -> String {
+    pub(in crate::implement_epic_commands::tests) fn short_title(index: usize) -> String {
         format!("Leaf {index}")
     }
 
@@ -95,7 +95,9 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         format!("Leaf {index}: one step of the plan, with a title as long as a real leaf's")
     }
 
-    fn checkpoint(world: &World) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn checkpoint(
+        world: &World,
+    ) -> Result<Vec<String>, String> {
         let transcripts = world.scratch().join("transcripts");
         fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
         block_on(checkpoint_with(
@@ -110,7 +112,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         .map(|outcome| outcome.lines)
     }
 
-    fn body(world: &World) -> String {
+    pub(in crate::implement_epic_commands::tests) fn body(world: &World) -> String {
         world.forge.state().issues[&epic(world)].body.clone()
     }
 
@@ -118,7 +120,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         world.run.epic()
     }
 
-    fn comments(world: &World) -> Vec<Comment> {
+    pub(in crate::implement_epic_commands::tests) fn comments(world: &World) -> Vec<Comment> {
         world.forge.state().issues[&epic(world)].comments.clone()
     }
 
@@ -139,7 +141,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             .collect()
     }
 
-    fn calls(world: &World, prefix: &str) -> usize {
+    pub(in crate::implement_epic_commands::tests) fn calls(world: &World, prefix: &str) -> usize {
         world
             .forge
             .state()
@@ -150,7 +152,9 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     }
 
     /// The checkpoint's `body` line: its size, and the rest.
-    fn body_line(lines: &[String]) -> (usize, String) {
+    pub(in crate::implement_epic_commands::tests) fn body_line(
+        lines: &[String],
+    ) -> (usize, String) {
         let line = lines
             .iter()
             .find(|line| line.starts_with("body "))
@@ -165,7 +169,11 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         (size.parse().expect("size"), rest.to_owned())
     }
 
-    fn start(world: &World, name: &str, protocol: u8) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn start(
+        world: &World,
+        name: &str,
+        protocol: u8,
+    ) -> Result<Vec<String>, String> {
         start_run(&StartRunArgs {
             scratch: world.scratch().join(name),
             epic: epic(world),
@@ -180,7 +188,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     }
 
     /// The run a `start-run` made.
-    fn started(lines: &[String]) -> Run {
+    pub(in crate::implement_epic_commands::tests) fn started(lines: &[String]) -> Run {
         Run {
             dir: PathBuf::from(lines[0].strip_prefix("run ").expect("run line")),
         }
@@ -234,7 +242,9 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         )
     }
 
-    fn draft(world: &World) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn draft(
+        world: &World,
+    ) -> Result<Vec<String>, String> {
         let file = world.scratch().join("draft.tsv");
         fs::write(&file, world.run.table().expect("table").render_for(2)).expect("draft");
         steps::draft(&DraftArgs {

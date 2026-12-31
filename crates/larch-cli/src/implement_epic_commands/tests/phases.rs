@@ -24,7 +24,6 @@ pub(super) mod phases_tests {
         forge::{Branch, Comment, ForgeKind},
         phases::{Phase, Position, Progress},
         settings::protocol_setting,
-        start_texts,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
@@ -49,11 +48,6 @@ pub(super) mod phases_tests {
         let plugin = r#"{"name":"larch","version":"99.1.0"}"#;
         fs::write(root.join(".claude-plugin/plugin.json"), plugin).expect("plugin.json");
         fs::write(root.join("owner.md"), "Owner.\n").expect("template");
-        for (path, text) in start_texts::shipped() {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
-            fs::write(path, text).expect("shipped text");
-        }
         set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
         let n = names(kind);
         looped.world.forge.add_project(n.app);
@@ -254,9 +248,8 @@ pub(super) mod phases_tests {
         beside("broken-off", None);
         session(&looped, 2, 2);
         beside("own", Some("forge.test"));
-        let id = value(&looped.start(), "id").to_owned();
-        refused(&looped, &["of protocol 3", "of protocol 2"], || {
-            start_run_of(&looped, 3, &id, 2)
+        refused(&looped, &["own is of protocol 3", "of protocol 2"], || {
+            looped.start_in_scratch()
         });
     }
 

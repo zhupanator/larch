@@ -16,6 +16,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             evidence_gate::{
                 Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
             },
+            land_check::land_check,
             landing::{land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
@@ -1260,14 +1261,24 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 assert!(why.contains("has yet to end"), "{why}");
             }
             step.state(StepState::Agreed);
+            let checked = || {
+                let (prs, heads) = (slice::from_ref(&step.pr), [sha('a')]);
+                let lines = land_check(forge, &step.world.pace, run, "s1", prs, &heads);
+                block_on(lines).expect("checked").pop().expect("a line")
+            };
             for others in &refused {
                 ci_shows(&step, 'a', others);
                 let line = step.land();
                 assert!(!line.starts_with("merged"), "{line}");
+                assert!(checked().starts_with("blocked "));
             }
             ci_shows(&step, 'a', &[green]);
+            assert!(checked().starts_with("mergeable "));
             assert_eq!(step.land(), "merged s1");
-            // Nor is one proven that somebody merged without it.
+            // Nor is one proven that somebody merged without it, and none is agreed as merged
+            // while the check still runs.
+            ci_shows(&step, 'a', &[("tests", CheckState::Running)]);
+            lost(When::Agreed).expect_err("it has yet to end");
             ci_shows(&step, 'a', &[]);
             let unproven = block_on(proven_landed(forge, run, row)).expect("asked");
             let why = unproven.expect("not proven");

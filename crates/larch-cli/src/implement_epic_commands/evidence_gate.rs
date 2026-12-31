@@ -252,8 +252,8 @@ fn demands_of(
 /// When the CI checks are asked for that judge what was left to them.
 #[derive(Clone, Copy)]
 pub(super) enum When<'a> {
-    /// Before the step is agreed. The review may end while CI still runs, or has yet to
-    /// begin: the landing waits for it.
+    /// Before the step is agreed. The review may end while the CI of an open PR still
+    /// runs: the landing waits for it.
     Agreed,
     /// Just before the merge of this PR. The other open PRs wait for their own.
     Merges(&'a str),
@@ -262,7 +262,7 @@ pub(super) enum When<'a> {
 }
 
 /// Why a check of `step` that was left to CI holds it back ([`not_green`]), at the heads
-/// of its row.
+/// of its row, or for a merge at those that the PRs have.
 ///
 /// # Errors
 /// As [`not_green`].
@@ -276,7 +276,13 @@ pub(super) async fn left_lost(
         Ok(agreed) => agreed,
         Err(why) => return Ok(Some(why)),
     };
-    let now = Now::read(forge, &step.mr, &step.head).await?;
+    let present = vec!["-".to_owned(); step.mr.len()];
+    let heads = if matches!(when, When::Merges(_)) {
+        &present
+    } else {
+        &step.head
+    };
+    let now = Now::read(forge, &step.mr, heads).await?;
     left_on(forge, run, step, &agreed, &now, when).await
 }
 
@@ -315,10 +321,10 @@ async fn not_green(
             continue;
         }
         let gate = forge.gating_ci(of, head).await;
-        let (checks, begun) = match gate.map_err(|failure| failure.to_string())? {
-            Gate::Ours { checks, .. } => (checks, true),
-            Gate::Absent(_) => (Vec::new(), !matches!(when, When::Agreed)),
-            Gate::NotYet | Gate::NoHead => (Vec::new(), false),
+        let checks = match gate.map_err(|failure| failure.to_string())? {
+            Gate::Ours { checks, .. } => checks,
+            Gate::Absent(_) => Vec::new(),
+            Gate::NotYet | Gate::NoHead => return Err(format!("{of} shows no CI of {head} yet")),
         };
         // One that is required and that nobody gave yet isn't there.
         let there = |it: &&Check| it.state != CiState::Missing;
@@ -335,14 +341,15 @@ async fn not_green(
                     && lower.branch == it.base
             })
         });
-        let may_come = !begun || on_another || !others.iter().all(ended);
+        let may_come = on_another || !others.iter().all(ended);
         if named.iter().any(lost) || named.is_empty() && !may_come {
             return Ok(Some(format!(
                 "{check} was left to CI, and its check `{by}` isn't green at {head}: repair what CI names, or run the check here"
             )));
         }
         let is_green = !named.is_empty() && named.iter().all(ended);
-        if !is_green && !matches!(when, When::Agreed) {
+        let may_run = matches!(when, When::Agreed) && change.is_some_and(is_open);
+        if !is_green && !may_run {
             return Err(format!("the CI check `{by}` has yet to end at {head}"));
         }
     }

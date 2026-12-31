@@ -850,8 +850,7 @@ id is a digest keyed by the run's `words.key`, a random key with mode `0600`
 that never leaves the run directory, so the id can't be used to test a guess at
 the text. The words stay in the run's own files alone. The owner is
 `crates/larch-core/src/implement_epic/withheld_words.rs`; who can read what is
-decided in `crates/larch-cli/src/implement_epic_commands/readers.rs`. A text
-published before a step was withheld stays in the forge's edit history.
+decided in `crates/larch-cli/src/implement_epic_commands/readers.rs`.
 
 The issue that
 `split` files names its epic only as a digest, since its project may have other

@@ -106,6 +106,7 @@ mod round_inputs;
 mod round_names;
 mod rows;
 mod rule;
+mod rule_change;
 mod same;
 mod scripted;
 mod session_command;
@@ -1679,6 +1680,9 @@ pub struct FoundArgs {
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
+    /// File it outside the epic: no step, and no child of the epic.
+    #[arg(long, conflicts_with_all = ["name", "blocked_by", "merge_after", "holds", "commit"])]
+    outside: bool,
 }
 
 #[derive(Args)]

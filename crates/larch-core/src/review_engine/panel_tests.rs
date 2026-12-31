@@ -84,7 +84,17 @@ mod role_tests {
             .skip(1)
             .map(|line| line.replace('\t', " "))
             .collect();
-        assert_eq!(rows, PANELS);
+        let (reviewers, hosted) = rows.split_at(PANELS.len());
+        assert_eq!(reviewers, PANELS);
+        assert_eq!(
+            hosted,
+            [
+                "loop-driver - - - claude claude-opus-5-6 -",
+                "session-agent - - - claude claude-opus-5-6 medium",
+                "step-owner - - - claude claude-opus-5-6 medium",
+                "skill-agent - - - claude claude-opus-5-6 -",
+            ]
+        );
         let panel = shipped();
         assert_eq!(
             ids(panel.finders(Level::Child)),
@@ -216,6 +226,57 @@ mod role_tests {
         ] {
             assert_eq!(found, Err(why.to_owned()));
         }
+    }
+
+    /// #9558: the host's own agents have rows too, and each its own launch.
+    #[test]
+    fn a_role_of_the_host_is_launched_by_its_own_row() {
+        let launch = |panel: &Panel, role| panel.hosted(role).expect("a row").launch_lines();
+        let was = shipped();
+        assert_eq!(
+            launch(&was, HostRole::Session),
+            ["agent-type larch:epic-session", "model opus", "effort medium"]
+        );
+        assert_eq!(
+            launch(&was, HostRole::Skill),
+            ["agent-type general-purpose", "model opus"]
+        );
+        let row = |line: &str| {
+            let line = line.replace("claude-opus-5-6", "claude-sonnet-5-6");
+            format!("{}\n", line.replace("medium", "high"))
+        };
+        let is = with("step-owner", row).expect("another assignment");
+        assert_eq!(
+            launch(&is, HostRole::Owner),
+            ["agent-type larch:epic-child-owner", "model sonnet", "effort high"]
+        );
+        for role in [HostRole::Session, HostRole::Skill, HostRole::LoopDriver] {
+            assert_eq!(launch(&is, role), launch(&was, role), "{role:?}");
+        }
+        assert_eq!(is.reviewers(), was.reviewers());
+        let opus = was.hosted(HostRole::Owner).expect("a row");
+        for (seen, same) in [
+            ("claude-opus-5-6", true),
+            ("claude-opus-5-6[1m]", true),
+            ("claude-opus-5-6-20261101", true),
+            ("claude-opus-5-5", false),
+            ("claude-opus-5-65", false),
+            ("claude-opus-5-6-fast", false),
+        ] {
+            assert_eq!(opus.runs_on(seen), same, "{seen}");
+        }
+        for (change, why) in [
+            (("\t-\tclaude", "\tpropose\tclaude"), "it is no reviewer"),
+            (("\tclaude\t", "\tcodex\t"), "the host runs it"),
+            (("claude-opus-5-6", "opus"), "the host runs it"),
+        ] {
+            let found = with("step-owner", |line| {
+                format!("{}\n", line.replacen(change.0, change.1, 1))
+            });
+            assert!(found.is_err_and(|error| error.contains(why)), "{change:?}");
+        }
+        let found = with("step-owner", |_| String::new());
+        assert_eq!(found, Err("no row assigns step-owner".to_owned()));
     }
 
     #[test]

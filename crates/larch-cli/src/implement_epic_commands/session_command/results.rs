@@ -8,6 +8,7 @@ use crate::implement_epic_commands::{
     outcomes::{self, OUTCOME},
     replying::modified,
     revision::SUPERSEDED,
+    rule_change,
     session_requests::SKILL,
 };
 use larch_core::implement_epic::{
@@ -78,7 +79,8 @@ impl Driver<'_> {
         let lines = match done {
             Ok(Outcome { lines, code: 0 }) => {
                 let again = lines.iter().any(|line| line.starts_with("replay "));
-                self.whole(step, &dir, of, again, lines)?
+                let lines = self.whole(step, &dir, of, again, lines)?;
+                self.without_rules((step, &dir), lines)
             }
             Ok(Outcome { lines, .. }) => {
                 let why = lines.last().map_or("-", String::as_str);
@@ -98,6 +100,19 @@ impl Driver<'_> {
         outcomes::keep(&dir, &name, &lines)?;
         view.taken = true;
         Ok(())
+    }
+
+    /// `lines` without those of a rule in the step's way, each of which is filed
+    /// or asked here. One that can't be is left, with why.
+    fn without_rules(&self, at: (&str, &Path), lines: Vec<String>) -> Vec<String> {
+        let settled = |line: &String| rule_change::settle(self.run, at, line, &|words| self.verb(words));
+        (lines.into_iter())
+            .filter_map(|line| match settled(&line) {
+                Ok(true) => None,
+                Ok(false) => Some(line),
+                Err(why) => Some(format!("{line}: not dealt with: {why}")),
+            })
+            .collect()
     }
 
     /// Every line of a recording, made `again` or not.

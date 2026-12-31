@@ -2,8 +2,7 @@
 # Written 2026-12-30. A run keeps the rows of the installation it started with.
 # reviewer, specialty, rights and covers are fixed by larch, and a row that says otherwise is refused. cli, model and effort are the assignment, and changing it changes no right.
 # covers names the role a substitute stands in for, and only while that one is out.
-# A judge (`sort`) is no panel member: it takes no position and proposes nothing.
-# The last four rows are no reviewers: the host runs them. The loop driver is only compared with its row, since it runs before larch does.
+# A judge (`sort`) is no panel member: it takes no position and proposes nothing. The last four rows are no reviewers: the host runs them. The loop driver, which runs before larch does, is only compared with its row.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 reviewer	specialty	rights	covers	cli	model	effort
 child-generic	generic	propose,negotiate,check	-	codex	gpt-6.3-astra	high

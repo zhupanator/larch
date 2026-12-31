@@ -1181,6 +1181,10 @@ impl Driver<'_> {
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
+                // Its last agent ended with work left: another one finishes it.
+                ["close", step] if unfinished_skill(&table, &self.dir(step), step)? => {
+                    pass.began |= self.prepare(step, false, view)?;
+                }
                 ["record", step] => {
                     let row = super::named_step(&table, step)?;
                     if let Err(why) = self.record_named(row, view) {
@@ -1680,6 +1684,12 @@ impl Driver<'_> {
         let root = self.ports.root;
         let template = format!("{root}/skills/implement-epic/references/{file}");
         let mut more = vec!["--role", role.word(), "--template", &template];
+        let dir = self.dir(step);
+        let another = role == Role::Skill && dir.join("brief-skill.md").exists();
+        let number = (steps::skill_brief_number(&dir) + 1).to_string();
+        if another {
+            more.extend(["--number", &number]);
+        }
         // The step's log keeps the whole reason, why an owner was lost too.
         let mut why = due.cause.as_str().to_owned();
         for one in &due.evidence {
@@ -2188,6 +2198,21 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })
+}
+
+/// Whether `step` is a skill's, under way, whose last agent handed back that
+/// the skill isn't done.
+fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, String> {
+    let row = super::named_step(table, step)?;
+    if row.kind != StepKind::Skill || row.state != StepState::Doing {
+        return Ok(false);
+    }
+    let text = super::read_optional_file(&dir.join("handback.md"))?;
+    let says = |line: &str| {
+        let pair = line.split_once(':');
+        pair.map(|(key, value)| (key.trim(), value.trim())) == Some(("finished", "no"))
+    };
+    Ok(text.lines().any(says))
 }
 
 /// The number of the next job of `verb` in the step directory `dir`.

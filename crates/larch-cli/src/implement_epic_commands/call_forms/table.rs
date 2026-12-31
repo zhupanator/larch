@@ -208,6 +208,10 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Session],
+        "found --run <run> --kind work --outside --step <step> --project <project> --title <title> --body-file <file> --against none [--issue <n>] [--labels <labels>]",
+    ),
+    (
+        &[Session],
         "found --run <run> --kind person --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--holds <steps>] [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>]",
     ),
     (&[Session], "found-sorted --run <run> --step <step>"),

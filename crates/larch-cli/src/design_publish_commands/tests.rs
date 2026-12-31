@@ -2008,6 +2008,21 @@ mod design_publish_commands_tests {
             super::super::stage_plan_text(&paths, &provenance).err(),
             Some(RC_FAILED)
         );
+
+        // A plan that can't be read isn't replaced by the provenance alone.
+        let paths = super::super::PublishPaths {
+            composed_plan: session.tmpdir.as_path().join("composed-plan.md"),
+            ..paths
+        };
+        fs::write(&paths.composed_plan, "## Plan\n\nThe steps.\n").expect("plan");
+        let refused = crate::launcher_support::unreadable_stays(&paths.composed_plan, || {
+            super::super::stage_plan_text(&paths, &provenance)
+        });
+        assert_eq!(refused.err(), Some(RC_FAILED));
+        let refused = crate::launcher_support::unreadable_stays(&paths.composed_plan, || {
+            super::super::stage_plan_text(&paths, &larch_core::ReviewProvenance::default())
+        });
+        assert_eq!(refused.err(), Some(RC_FAILED), "nothing to splice");
     }
 
     /// `Path` is only used through the helpers above; keep the import honest.

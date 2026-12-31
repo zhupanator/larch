@@ -43,7 +43,7 @@ use crate::{
         FlagScanError, LauncherArtifacts, PreflightRefusal, VendorLaunchExecution,
         VendorLaunchPlan, append_confined, cursor_configuration_context, cursor_launch_credential,
         cursor_usage_buckets, emit_launcher_result, is_control_character, is_non_empty_file,
-        is_positive_int, launch_claude_fix, read_text, record_codex_vendor_usage,
+        is_positive_int, launch_claude_fix, read_text, read_to_rewrite, record_codex_vendor_usage,
         run_vendor_launch_execution, scan_flag_arguments, valid_model_token, vendor_on_path,
         vendor_workdir, write_confined, write_preflight_bundle,
     },
@@ -670,7 +670,9 @@ fn refresh_stderr_tail(artifacts: &LauncherArtifacts, sidecar: &Path, source: &P
         return;
     }
     let tail = artifacts.path(LauncherArtifactKind::StderrTail);
-    let existing = read_text(&tail);
+    let Some(existing) = read_to_rewrite(&tail) else {
+        return;
+    };
     if existing == rendered {
         return;
     }
@@ -1580,5 +1582,20 @@ mod tests {
         assert_eq!(args.timing_kind(Coder::Cursor), "cursor-implement");
         args.timing_task_kind = "codex-implement-retry".to_owned();
         assert_eq!(args.timing_kind(Coder::Codex), "codex-implement-retry");
+    }
+
+    #[test]
+    fn a_stderr_tail_that_cannot_be_read_is_not_replaced() {
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("root");
+        let artifacts =
+            LauncherArtifacts::create(&root.join("out.md").display().to_string()).expect("family");
+        let source = root.join("agent.stderr");
+        std::fs::write(&source, "error: a later failure\n").expect("source");
+        let tail = artifacts.path(LauncherArtifactKind::StderrTail);
+        std::fs::write(&tail, "error: the first failure\n").expect("tail");
+        crate::launcher_support::unreadable_stays(&tail, || {
+            refresh_stderr_tail(&artifacts, &root.join("sidecar"), &source);
+        });
     }
 }

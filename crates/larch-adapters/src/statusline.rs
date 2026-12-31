@@ -6,16 +6,16 @@
 //! renders an empty line rather than failing the session.
 
 use crate::{
-    PathIntent, SystemProcessIdentityHost, TemporaryRoot, atomic_write_utf8, bgjob_registry,
+    PathIntent, SystemProcessIdentityHost, TemporaryRoot, atomic_write_utf8,
     ensure_directory_chain,
     progress_state::{self, ProgressPaths},
 };
 use larch_core::{
     DEFAULT_HIDE_AFTER_S, DEFAULT_STALE_AFTER_S, MAX_STATUSLINE_LINES, RUN_BREADCRUMB_FILENAME,
     StalenessDecision, apply_statusline, chained_user_command, classify_staleness,
-    is_breadcrumb_row, is_larch_statusline_command, positive_int, render_statusline_body,
-    resets_active_run, settings_statusline_command, stale_suffix, statusline_launcher_text,
-    statusline_payload_directory,
+    has_live_entry_at, is_breadcrumb_row, is_larch_statusline_command, positive_int,
+    render_statusline_body, resets_active_run, settings_statusline_command, stale_suffix,
+    statusline_launcher_text, statusline_payload_directory,
 };
 use serde_json::Value;
 use std::{
@@ -29,7 +29,7 @@ use std::{
 pub struct StatuslineEnvironment {
     /// Resolved larch cache home holding progress state.
     pub cache_home: PathBuf,
-    /// Background-job registry root, when overridden.
+    /// Registry root that the job daemons of this user use, if there is one.
     pub bgjob_registry_root: Option<PathBuf>,
     /// Rendered line budget from `LARCH_STATUSLINE_LINES`.
     pub lines: Option<String>,
@@ -244,22 +244,14 @@ fn has_live_bgjob(
     run_id: &str,
     environment: &StatuslineEnvironment,
 ) -> bool {
-    let Some(root) = environment.bgjob_registry_root.clone().or_else(|| {
-        paths
-            .clone_dir()
-            .parent()
-            .and_then(Path::parent)
-            .map(|larch| larch.join(bgjob_registry::REGISTRY_DIRNAME))
-    }) else {
+    let Some(root) = &environment.bgjob_registry_root else {
         return false;
     };
-    let host = SystemProcessIdentityHost::new();
-    bgjob_registry::has_live_entry(
-        &root,
+    has_live_entry_at(
+        &SystemProcessIdentityHost::new(),
         paths.clone_identity(),
         run_id,
-        &bgjob_registry::HostLiveness(&host),
-        unix_now(),
+        root,
     )
 }
 

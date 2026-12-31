@@ -48,6 +48,7 @@ pub mod mermaid;
 mod message_error;
 mod migration_governance;
 mod object_store;
+mod optional_read;
 mod ordered_json;
 mod outcome;
 mod plan_scope;
@@ -148,13 +149,13 @@ pub use bgjob::{
     CompletionTransaction, CompletionTransactionState, ENV_BGJOB_REGISTRY_ROOT,
     ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_STOP_GRACE_S, JobSpec, LaunchGate, LivenessVerdict,
     ORDINARY_STOP_GRACE, OwnerIdentity, RecoveryClaim, RecoveryLease, RegistryEntry, RegistryRow,
-    ResultEnvRows, SlotLock, WaitResult, bgjob_dir, checked_dir, child_identity_policy,
-    child_liveness, claim_recovery, clear_completion_residue, completion_env_path,
-    completion_result_is_visible, completion_stage_env_path, daemon_liveness, daemon_status_path,
-    default_run_id, ensure_under, entry_epic_verb, entry_expired, entry_expired_at,
-    entry_stop_grace, epic_stop_grace, epic_stop_grace_from_env, epoch_now,
-    finish_completion_transaction, has_live_entry, is_epic_command, is_same_job, iter_entries,
-    iter_entries_at, job_groups, job_is_gone, log_paths, phase_barrier,
+    ResultEnvRows, SlotLock, StrandedEntry, WaitResult, bgjob_dir, checked_dir,
+    child_identity_policy, child_liveness, claim_recovery, clear_completion_residue,
+    completion_env_path, completion_result_is_visible, completion_stage_env_path, daemon_liveness,
+    daemon_status_path, default_run_id, ensure_under, entry_epic_verb, entry_expired,
+    entry_expired_at, entry_stop_grace, epic_stop_grace, epic_stop_grace_from_env, epoch_now,
+    finish_completion_transaction, has_live_entry, has_live_entry_at, is_epic_command, is_same_job,
+    iter_entries, iter_entries_at, job_groups, job_is_gone, log_paths, phase_barrier,
     prepare_completion_transaction, private_atomic_write, private_registry_file,
     private_registry_root, read_completion_transaction, read_confined_regular_tail,
     read_confined_regular_text, read_confined_result_env, read_entry, read_for, read_for_at,
@@ -476,6 +477,7 @@ pub use migration_governance::{
 pub use object_store::{
     ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
 };
+pub use optional_read::{read_optional_bytes, read_optional_lossy, read_optional_text};
 pub use ordered_json::{OrderedJson, ordered_field, ordered_insert, ordered_value_is_truthy};
 pub use outcome::{ExitCode, WorkflowOutcome};
 pub use plan_scope::{SCOPE_PATH_FALLBACK, extract_firm_scope_paths, extract_scope_paths};

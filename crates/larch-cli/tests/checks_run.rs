@@ -354,6 +354,9 @@ fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
         .env("RUSTUP_TOOLCHAIN", "kept-toolchain")
         .env("CARGO_TARGET_DIR", "/kept/target")
         .env("PRE_COMMIT_HOME", "/kept/hooks")
+        .env("JAVA_HOME", "/kept/java")
+        .env("GOPATH", "/kept/go")
+        .env("VIRTUAL_ENV", "/kept/venv")
         .env("RUSTC_WRAPPER", "/dropped/wrapper")
         .output()
         .expect("larch");
@@ -367,6 +370,9 @@ fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
         ("RUSTUP_TOOLCHAIN=kept-toolchain", true),
         ("CARGO_TARGET_DIR=/kept/target", true),
         ("PRE_COMMIT_HOME=/kept/hooks", true),
+        ("JAVA_HOME=/kept/java", true),
+        ("GOPATH=/kept/go", true),
+        ("VIRTUAL_ENV=/kept/venv", true),
         ("RUSTC_WRAPPER", false),
         ("MAKEFLAGS", false),
     ] {
@@ -1428,6 +1434,24 @@ fn a_demanded_check_of_any_program_runs_once_and_is_told_as_unread() {
     assert_eq!(sandbox.ran(), 4);
 }
 
+/// #10537: a failure that a variable of the caller would explain says so.
+#[test]
+fn a_failed_demanded_check_names_the_variables_that_it_ran_without() {
+    let demanding = Demanding::new("exit 1");
+    let run = demanding
+        .0
+        .spawnable(&demanding.words(&[], "pytest"))
+        .env("JAVA_HOME", "/kept/java")
+        .env("SPARK_HOME", "/dropped/spark")
+        .env("NOBODYS_TOKEN_PATH_TOKEN", "x")
+        .output();
+    let (code, answer) = told(&run.expect("larch"));
+    assert_eq!(code, Some(1), "{answer}");
+    assert!(answer.contains("it ran without these variables that are set outside: "), "{answer}");
+    assert!(!answer.contains("/dropped/spark") && !answer.contains("TOKEN"), "{answer}");
+    assert!(!answer.contains("JAVA_HOME"), "{answer}");
+}
+
 /// #10535: permission to call `checks run` is none to start something else.
 #[test]
 fn only_what_the_accepted_instructions_spell_out_is_started() {
@@ -1457,7 +1481,8 @@ fn only_what_the_accepted_instructions_spell_out_is_started() {
         ("AGENTS.md:6", "pytest -x", "`\"directory\": \"api\"`"),
         ("AGENTS.md:6", "cd api && pytest -x", "`directory`"),
         ("AGENTS.md:2", "/bin/sh -c pytest", "inside the checkout"),
-        ("AGENTS.md:2", "make -C /x", "make: "),
+        ("AGENTS.md:2", "make -C /x", "exactly one plain target"),
+        ("AGENTS.md:2", "Make test", "no supported check"),
     ] {
         demanding.list(&[(rule, check)]);
         refused(&[], check, why);
@@ -1736,6 +1761,31 @@ fn an_owner_checks_what_it_changes_and_once_what_the_push_demands() {
         owner.push("One file");
         assert_eq!(owner.ran(), then_whole(&["test -p b"]), "{instructions}");
     }
+}
+
+/// #10524: a check that the repository names, not before a push, and that CI runs
+/// too, holds nothing back. It runs on the pushed commit, by the list for it.
+#[test]
+fn a_push_waits_for_no_check_that_runs_beside_ci() {
+    let mut owner = ScriptedOwner::new("Push first. `pytest` may run beside CI.\n");
+    owner.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    owner.sandbox.program("pytest", "echo pytest >> ../ran\nexit 1\n");
+    let checks = [serde_json::json!({"rule": "AGENTS.md:1", "words": ["pytest"]})];
+    let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks}).to_string();
+    fs::write(owner.sandbox.path("step/beside-ci.json"), &list).expect("beside-ci.json");
+    owner.write("a", "changed");
+    owner.push("Change it");
+    assert_eq!(owner.ran(), Vec::<String>::new(), "CI has it before any check");
+
+    let beside = [("<name>", "beside-1"), ("demanded.json", "beside-ci.json")];
+    let (code, answer) = owner.brief.call(&owner.sandbox, "checks run", &beside, &["pytest"]);
+    assert_eq!(code, Some(1), "{answer}");
+    assert_eq!(owner.sandbox.record().start.head, owner.git(&["rev-parse", "HEAD"]));
+    assert_eq!(owner.owed().0, Some(0), "its failure is no demand before the next push");
+    // Where CI doesn't run it, the brief has it among those before a push.
+    fs::write(owner.sandbox.path("step/demanded.json"), &list).expect("demanded.json");
+    let (code, answer) = owner.owed();
+    assert_eq!(code, Some(8), "{answer}");
 }
 
 /// A demanded check that can't show a pass keeps the owner from its push, and

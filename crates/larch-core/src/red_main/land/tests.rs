@@ -23,7 +23,7 @@ mod land_tests {
     }
 
     impl LandForge for Pull {
-        fn look(&self, _: u64, _: bool) -> RunFuture<'_, Look> {
+        fn look(&self, _: u64, _: Option<u64>) -> RunFuture<'_, Look> {
             done(self.look.lock().expect("a look").clone())
         }
 
@@ -75,6 +75,7 @@ mod land_tests {
         let own = Own {
             token: me.token,
             now: me.now,
+            waited: 0,
         };
         let generation = fake.claim().map_or(0, |claim| claim.generation);
         let head = &commit(70);
@@ -283,6 +284,7 @@ mod land_tests {
         let own = Own {
             token: &a.token,
             now: 1,
+            waited: 0,
         };
         let agreed = Agreed {
             number: 7,
@@ -333,6 +335,7 @@ mod land_tests {
                 Own {
                     token: me.token,
                     now: me.now,
+                    waited: 0,
                 },
             ))
         };
@@ -358,6 +361,7 @@ mod land_tests {
         let own = Own {
             token: &a.token,
             now: 700,
+            waited: 0,
         };
         let kept = block_on(change_own(&fake, own, &|_| {})).expect("an answer");
         assert_eq!((kept, fake.claim()), (None, Some(rival)));

@@ -3,7 +3,10 @@
 //! They hold numbers, commits and the bounded names of a [`Failure`], and no
 //! text of a log. Larch only adds to them, so what a person wrote stays.
 
-use super::claim::{Failure, Incident, Seen};
+use super::{
+    checks::CHECKS,
+    claim::{Failure, Incident, Seen},
+};
 use regex::Regex;
 use std::{fmt::Write as _, sync::LazyLock};
 
@@ -18,8 +21,10 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"<!-- larch-red-main-failure:([0-9a-f*]+\.[0-9a-f*]+) -->")
         .expect("failure marker pattern")
 });
-static RUN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/actions/runs/(\d+), attempt (\d+)").expect("run pattern"));
+static RUN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:/actions/runs/(\d+), attempt (\d+)|, the last of which ended at (\d+))")
+        .expect("run pattern")
+});
 
 /// What an issue is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,7 +87,7 @@ pub fn body(kind: Kind, incident: &Incident, repository: &str) -> String {
     let (marker, opening) = (marker(&incident.id), opening(kind));
     let mut body = format!("{marker}\n{opening}\n**Failed**\n\n");
     body.extend(incident.failures.iter().map(failure_line));
-    let _ = write!(body, "\n{}", run_line(incident.seen, repository));
+    let _ = write!(body, "\n{}", seen_line(incident, repository));
     let _ = writeln!(body, "- First red commit: {}", incident.first_red);
     if let Some(commit) = &incident.last_green {
         let _ = writeln!(body, "- Last green commit before it: {commit}");
@@ -104,6 +109,18 @@ pub fn run_line(seen: Seen, repository: &str) -> String {
     format!("- Run: https://github.com/{repository}/actions/runs/{run}, attempt {attempt}\n")
 }
 
+/// What showed the newest failure of `incident`: a run, or the checks of a commit.
+#[must_use]
+pub fn seen_line(incident: &Incident, repository: &str) -> String {
+    let Seen { run, .. } = incident.seen;
+    if incident.workflows.contains_key(CHECKS.name) {
+        return format!(
+            "- Checks of the default branch, the last of which ended at {run} (Unix time)\n"
+        );
+    }
+    run_line(incident.seen, repository)
+}
+
 /// The failures that an issue's `body` names.
 #[must_use]
 pub fn failures(body: &str) -> Vec<Failure> {
@@ -119,8 +136,15 @@ pub fn runs(body: &str) -> Vec<Seen> {
     RUN.captures_iter(body)
         .filter_map(|found| {
             Some(Seen {
-                run: found[1].parse().ok()?,
-                attempt: found[2].parse().ok()?,
+                run: found
+                    .get(1)
+                    .or_else(|| found.get(3))?
+                    .as_str()
+                    .parse()
+                    .ok()?,
+                attempt: found
+                    .get(2)
+                    .map_or(Some(1), |own| own.as_str().parse().ok())?,
             })
         })
         .collect()
@@ -132,6 +156,7 @@ mod tests {
     use crate::{
         red_main::{
             FailureKey,
+            checks::CHECKS,
             claim::{Failure, Incident, Seen},
         },
         redaction::redact,
@@ -177,6 +202,12 @@ mod tests {
         }
         assert!(text.starts_with(&format!("{}\n", marker(&one.id))));
         assert!(title(Kind::Emergency, &incident(3)).ends_with("a::t0 (+2)"));
+        let mut checks = one.clone();
+        checks.seen = Seen { run: 9, attempt: 1 };
+        (checks.workflows).insert(CHECKS.name.to_owned(), checks.seen);
+        let text = body(Kind::Emergency, &checks, "o/r");
+        assert!(!text.contains("/actions/"), "{text}");
+        assert_eq!(runs(&text), [checks.seen]);
         let text = body(Kind::Unrepaired, &one, "o/r");
         assert!(text.contains("nothing waits for it"), "{text}");
         assert!(!title(Kind::Unrepaired, &one).contains("Emergency"));

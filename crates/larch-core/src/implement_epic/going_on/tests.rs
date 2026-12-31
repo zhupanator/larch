@@ -546,11 +546,16 @@ mod going_on_tests {
         let refused = played.try_course().expect_err("another condition");
         assert!(refused.contains("kept nowhere"), "{refused}");
 
-        anew.go_on_as(&was);
+        // A second failed condition of the defect stands beside the first.
+        let mut other = was.clone();
+        let told = other.told.as_mut().expect("told");
+        told.due.required = "in their order".to_owned();
+        anew.go_on_as(&[&was, &other]);
+        assert!(anew.goes_on_as(&was) && anew.goes_on_as(&other));
         assert_eq!((anew.severity, anew.private), (Severity::Critical, true));
         let told = anew.told.as_ref().expect("told");
         assert_eq!(told.repair.text(), "read on");
-        assert_eq!(told.due.required, "every page comes");
+        assert_eq!(told.due.required, "every page comes\n\nin their order");
         assert_eq!(told.due.cases, ["an empty page", "the last page"]);
         assert_eq!(told.due.cause.item(), Some(&anew.defect));
         played.findings[1].findings[0] = anew;

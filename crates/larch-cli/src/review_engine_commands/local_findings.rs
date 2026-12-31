@@ -14,7 +14,9 @@ use larch_core::{
         epic_check::{Confirmed, confirmed},
         epic_snapshot::renamed,
         going_on::Verified,
-        grand_review::{Findings, FindingsId, back, earlier, findings, keep_open, named, projects},
+        grand_review::{
+            Finding, Findings, FindingsId, back, earlier, findings, keep_open, named, projects,
+        },
     },
     review_engine::{
         asking::Request,
@@ -206,11 +208,13 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
             again.or_else(|| failed.then_some(false))
         });
         // The same check can have settled something else as the same defect.
-        for (project, was) in failed {
-            let own = own.iter_mut().filter(|it| it.project == *project);
-            let own = own.flat_map(|it| &mut it.findings);
-            for one in own.filter(|it| it.known_as() == was.known_as()) {
-                one.go_on_as(was);
+        for record in &mut own {
+            let of = failed.iter().filter(|(at, _)| **at == record.project);
+            let of: Vec<&Finding> = of.map(|(_, it)| *it).collect();
+            for one in &mut record.findings {
+                let mut was = of.clone();
+                was.retain(|it| it.known_as() == one.known_as());
+                one.go_on_as(&was);
             }
         }
         all.push(Past {
@@ -225,8 +229,8 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
     Ok(all)
 }
 
-/// The defects of the rounds and checks `earlier` that `claims`, settled as
-/// `settlement`, repeat in the same words, each as it was settled first. Nobody
+/// The defects of the rounds and checks `earlier`, but for those of `confirmed`,
+/// that `claims` repeat in the same words, each as it was settled first. Nobody
 /// judges such a repeat, so only this tells that the defect is there again.
 ///
 /// # Errors
@@ -234,15 +238,12 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
 pub fn repeated(
     earlier: &[Past],
     claims: &Inventory,
-    settlement: &Settlement,
+    confirmed_now: &[Confirmed],
 ) -> Result<Vec<Confirmed>, String> {
     let shown = known(earlier)?;
     let settled: Vec<&Settlement> = earlier.iter().map(|it| &it.settlement).collect();
-    let mut again = back(claims, Some(settlement), &settled);
-    again.retain(|id, _| {
-        let mut own = settlement.items.iter();
-        !own.any(|it| it.known.as_ref() == Some(id))
-    });
+    let mut again = back(claims, None, &settled);
+    again.retain(|id, _| confirmed_now.iter().all(|it| it.defect != *id));
     let mut all = Vec::new();
     for one in earlier {
         let positions = |named: &RecordRef| named_in(&one.given, named);

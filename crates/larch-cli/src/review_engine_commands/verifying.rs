@@ -13,14 +13,14 @@ use super::{
         Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material, take_judgment,
     },
     keeping::Keeper,
-    local_findings::{Before, past, repeated},
+    local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
     sorting::at_once,
 };
 use larch_core::{
     implement_epic::{
-        epic_check::{Began, Confirmed, Subject, confirmed_new, verdicts},
+        epic_check::{Began, Confirmed, Subject, confirmed_new, returning, verdicts},
         epic_snapshot::{Snapshot, map::Map},
         going_on::{LateChecked, Verified},
         grand_review::Findings,
@@ -210,10 +210,24 @@ impl Merged<'_> {
         }
         let dir = self.records.dir(of.place);
         make(&dir)?;
-        let (earlier, late) = self.earlier(of.place)?;
+        let (earlier, late, began) = self.earlier(of.place)?;
         let earlier = past(&earlier)?;
         let mut known: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
         known.extend(late);
+        // What finishes before its first call may begin is still read.
+        let first = |batch: &[CallId]| {
+            let refused = (calls.begin)(batch)?;
+            if refused.is_none() {
+                save(&dir, BEGAN, &began)?;
+            }
+            Ok(refused)
+        };
+        let calls = &Calls {
+            begin: &first,
+            ..*calls
+        };
+        let note = of.note.to_owned() + &returning(&known_defects(&earlier)?, &known);
+        let of = &Check { note: &note, ..*of };
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,
@@ -245,7 +259,8 @@ impl Merged<'_> {
         let discussion = keeper.discussion(of.place.round);
         let settled = Discussed::again(&discussion, &sorted)?;
         let mut confirmed = settled.confirmed()?;
-        confirmed.extend(repeated(&earlier, &sorted, &settled.is_settled()?)?);
+        let again = repeated(&earlier, &sorted, &confirmed)?;
+        confirmed.extend(again);
         Ok(Ok(Outcome {
             verdicts: verdicts(of.repairs, &checked)?,
             confirmed,
@@ -255,7 +270,7 @@ impl Merged<'_> {
     /// The rounds and checks before the one at `place`, and the claims of the focused
     /// checks before it: those that were done when it began, however often it goes
     /// on. Another check can run beside it.
-    fn earlier(&self, place: &Place) -> Result<(Vec<Before<'_>>, Vec<Inventory>), String> {
+    fn earlier(&self, place: &Place) -> Result<(Vec<Before<'_>>, Vec<Inventory>, Began), String> {
         let mut earlier = self.records.before(Some(place))?;
         let late = self.records.late()?.into_iter().map(|(_, claims)| claims);
         let mut late: Vec<Inventory> = late.filter(|it| it.place != *place).collect();
@@ -266,13 +281,12 @@ impl Merged<'_> {
                 place: place.clone(),
                 earlier: all.map(|it| it.place.clone()).collect(),
             };
-            save(&dir, BEGAN, &began)?;
-            return Ok((earlier, late));
+            return Ok((earlier, late, began));
         };
         earlier.retain(|it| began.reads(&it.claims.place));
         late.retain(|it| began.reads(&it.place));
         if earlier.len() + late.len() == began.earlier.len() {
-            Ok((earlier, late))
+            Ok((earlier, late, began))
         } else {
             Err(format!("a round or check before {place} is gone"))
         }

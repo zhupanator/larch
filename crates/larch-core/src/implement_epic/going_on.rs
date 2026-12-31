@@ -195,6 +195,8 @@ pub struct Harm {
     /// What each project that it is still open in was told last. None for what a
     /// focused check found: `why` has it whole.
     pub findings: Vec<Reference>,
+    /// In words for the whole epic. They can name any of its projects, so none is
+    /// told them as they are.
     pub why: String,
 }
 

@@ -13,11 +13,12 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
+    claims::Inventory,
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
     record::Record,
-    repairs::{Answer, Due, Fix, Repairs, Shown},
+    repairs::{Answer, Due, Fix, Repairs, Shown, inset},
     settled::Settlement,
     subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
 };
@@ -128,8 +129,6 @@ fn cause(kind: &str, number: usize) -> Result<Cause, String> {
     ItemId::new(&format!("{kind}-{number}")).map(Cause::Item)
 }
 
-/// The one thing that a checker raises again.
-const BACK: &str = "`raised.md` also has defects that were confirmed and repaired before. When the code has one of them again, and you judge no repair of it here, raise it once more, with its place and its failure in the same words.";
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
 
@@ -237,13 +236,12 @@ impl Subject {
         if matches!(self.place.unit, Unit::Closing { .. }) {
             let _ = writeln!(
                 text,
-                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before. {BACK}",
+                "These PRs landed after the final review of the epic had read its code: {}. Nothing is to be repaired, so `settled.md` and `answers.md` are empty. Look at the change of these PRs, and at the interfaces that it touches with everybody who relies on them, for serious defects that nobody raised before.",
                 self.prs.join(", ")
             );
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
-        let _ = writeln!(text, "{BACK}\n");
         for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
             let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
         }
@@ -338,6 +336,26 @@ pub fn confirmed(
         });
     }
     Ok(all)
+}
+
+/// The one thing that a checker raises again, for its note: a defect of `known`, whose
+/// claims are in `all`. `raised.md` doesn't tell what the discussion confirmed.
+#[must_use]
+pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
+    let mut text = String::new();
+    for one in known.iter().flat_map(|it| &it.claims) {
+        let claim = all.iter().find(|it| it.place == one.place);
+        let claim = claim.and_then(|it| it.claim(&one.claim));
+        if let Some(claim) = claim {
+            let _ = writeln!(text, "- {}, at {}", inset(&claim.title), inset(&claim.at));
+        }
+    }
+    if text.is_empty() {
+        return text;
+    }
+    format!(
+        "\n## What to raise again\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
+    )
 }
 
 /// The new defects among `confirmed`.

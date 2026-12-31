@@ -104,14 +104,12 @@ mod review_engine_verifying_tests {
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
             }
         }
+        let mut count = 0;
         if !new.is_empty() {
+            count = 1 + new.matches("## new ").count();
             let _ = write!(answer, "## new 1. {new}");
         }
-        let _ = write!(
-            answer,
-            "new: {}\nIMPLEMENT-EPIC-ANSWER>>>",
-            u8::from(!new.is_empty())
-        );
+        let _ = write!(answer, "new: {count}\nIMPLEMENT-EPIC-ANSWER>>>");
         brought(Ran::Answered, answer)
     }
 
@@ -262,6 +260,11 @@ mod review_engine_verifying_tests {
 
         /// Check the late work to the end, with the driver's answers.
         fn late_to_the_end(&self, says: &Says<'_>) -> LateChecked {
+            self.late_by(says, &driver)
+        }
+
+        /// The same, with another driver.
+        fn late_by(&self, says: &Says<'_>, driver: &dyn Fn(&Question) -> String) -> LateChecked {
             let subject = self.late();
             for _ in 0..4 {
                 let stand = self.with(says, |merged, calls| {
@@ -406,7 +409,10 @@ mod review_engine_verifying_tests {
         let done = cycle.late_to_the_end(&|call, stage| {
             assert_eq!(call.duty, Duty::Check);
             let note = fs::read_to_string(stage.join("note.md")).expect("note");
-            assert!(note.contains("raise it once more"), "{note}");
+            assert!(
+                note.contains("- it is lost, at a~app@main/src/a.rs:1"),
+                "{note}"
+            );
             checks(stage, |_| true, LOST)
         });
         let [harm] = &done.harms[..] else {
@@ -416,6 +422,37 @@ mod review_engine_verifying_tests {
         assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
         assert_eq!(harm.why, "a loss\nRequired: refuse it");
         assert_eq!(cycle.late_to_the_end(&nobody), done);
+    }
+
+    /// Beside the repeat the checker raises the defect in other words, and that claim is
+    /// turned down. The repeat counts all the same.
+    #[test]
+    fn a_claim_turned_down_hides_no_defect_that_is_back() {
+        let cycle = Cycle::new();
+        let holds = |_: &CallId, stage: &Path| checks(stage, |_| true, "");
+        cycle.verified(&holds);
+        let no = |request: &str| {
+            let id = item_of(request);
+            positions(
+                request,
+                &format!(
+                    "## {id}. not needed: nobody reads it\nknown: C1-R1-B001\nevidence: code {TREE}/src/a.rs:1: nobody does\n"
+                ),
+            )
+        };
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, &format!("{LOST}## new 2. {LOCK}")),
+            Duty::Position | Duty::Discuss => {
+                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                brought(Ran::Answered, no(&request))
+            }
+            _ => agrees(call, stage),
+        };
+        let done = cycle.late_by(&says, &|question| {
+            no(&fs::read_to_string(&question.file).expect("request"))
+        });
+        let harms: Vec<&str> = done.harms.iter().map(|it| it.defect.as_str()).collect();
+        assert_eq!(harms, ["C1-R1-B001"]);
     }
 
     /// Both checks raise the same, and either can end while the other waits for the
@@ -518,6 +555,9 @@ mod review_engine_verifying_tests {
         });
         let held = Held::Refused("the tripwire".to_owned());
         assert_eq!(stand, Ok(Err(Stand::Held(held))));
+        // It hasn't begun, so it still reads what finishes meanwhile.
+        let began = cycle.records().dir(&subject.place).join("began.json");
+        assert!(!began.exists());
         assert_eq!(cycle.read().verified.len(), 0);
     }
 

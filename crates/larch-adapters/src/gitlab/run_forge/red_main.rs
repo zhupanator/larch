@@ -105,34 +105,6 @@ impl<'a> GitLabRepair<'a> {
         }
     }
 
-    async fn add(&self, number: u64, title: Option<&str>, more: &str) -> Result<(), Failure> {
-        let name = self.issue_name(number);
-        let issue = self.one(number).await?;
-        let issue = issue.ok_or_else(|| other(format!("{name} is gone")))?;
-        let body = issue.description.unwrap_or_default();
-        let is_full = body.len() + more.len() > MAX_BODY;
-        let text = |text: &str| redact_issue_text_outbound(text).map_err(other);
-        let update = super::GitLabIssueUpdate {
-            title: title.map(text).transpose()?,
-            description: (!is_full)
-                .then(|| text(&format!("{body}{more}")))
-                .transpose()?,
-            add_labels: Vec::new(),
-            remove_labels: Vec::new(),
-            state_event: None,
-        };
-        if update.title.is_some() || update.description.is_some() {
-            let project = project(self.project)?;
-            let (client, stop) = (self.forge.client, self.forge.cancellation);
-            let updated = client.update_issue(&project, number, &update, stop).await;
-            updated.map_err(|error| failure(&error))?;
-        }
-        if is_full {
-            self.run_forge().post_comment(&name, more).await?;
-        }
-        Ok(())
-    }
-
     async fn close(&self, number: u64, comment: &str) -> Result<(), Failure> {
         let issue = self.one(number).await?;
         if issue.is_none_or(|issue| issue.state == GitLabState::Closed) {
@@ -144,31 +116,47 @@ impl<'a> GitLabRepair<'a> {
         self.run_forge().post_comment(&name, comment).await?;
         Ok(())
     }
-
-    async fn read_look(&self, number: u64, waited: Option<u64>) -> Result<Look, Failure> {
-        let (_, default_branch) = self.place().await?;
-        let name = self.change_name(number);
-        let change = self.run_forge().read_change(&name).await?;
-        let is_open = waited.is_some() && change.state == ChangeState::Open;
-        let is_queued = is_open && self.run_forge().queued(&name).await?;
-        let checks = if is_open {
-            let gate = self.run_forge().gating_ci(&name, &change.head).await?;
-            // The default branch has CI, so a head without a pipeline waits for one.
-            if bare(&gate).is_some() {
-                Checks::Waiting
-            } else {
-                checks_of(gate)
-            }
-        } else {
-            Checks::Waiting
-        };
-        look_of(change, self.project, &default_branch, is_queued, checks)
-    }
 }
 
 impl RepairForge for GitLabRepair<'_> {
     fn repository(&self) -> &str {
         self.project
+    }
+
+    fn add_to_issue<'a>(
+        &'a self,
+        number: u64,
+        title: Option<&'a str>,
+        more: &'a str,
+    ) -> RunFuture<'a, ()> {
+        let added = async move {
+            let name = self.issue_name(number);
+            let issue = self.one(number).await?;
+            let issue = issue.ok_or_else(|| other(format!("{name} is gone")))?;
+            let body = issue.description.unwrap_or_default();
+            let is_full = body.len() + more.len() > MAX_BODY;
+            let text = |text: &str| redact_issue_text_outbound(text).map_err(other);
+            let update = super::GitLabIssueUpdate {
+                title: title.map(text).transpose()?,
+                description: (!is_full)
+                    .then(|| text(&format!("{body}{more}")))
+                    .transpose()?,
+                add_labels: Vec::new(),
+                remove_labels: Vec::new(),
+                state_event: None,
+            };
+            if update.title.is_some() || update.description.is_some() {
+                let project = project(self.project)?;
+                let (client, stop) = (self.forge.client, self.forge.cancellation);
+                let updated = client.update_issue(&project, number, &update, stop).await;
+                updated.map_err(|error| failure(&error))?;
+            }
+            if is_full {
+                self.run_forge().post_comment(&name, more).await?;
+            }
+            Ok(())
+        };
+        Box::pin(added)
     }
 
     /// Larch's workflows are GitHub's.
@@ -178,17 +166,6 @@ impl RepairForge for GitLabRepair<'_> {
 
     fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
         self.runs()
-    }
-
-    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
-        Box::pin(async move {
-            let (_, branch) = self.place().await?;
-            checks::read(self.forge, self.project, &branch, beside).await
-        })
-    }
-
-    fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
-        Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
     fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -205,7 +182,7 @@ impl RepairForge for GitLabRepair<'_> {
 
     fn change(&self, number: u64) -> RunFuture<'_, ChangeNow> {
         Box::pin(async move {
-            let look = self.read_look(number, None).await?;
+            let look = self.look(number, None).await?;
             // In another branch it repairs nothing here.
             Ok(if look.is_ours {
                 look.now
@@ -228,6 +205,13 @@ impl RepairForge for GitLabRepair<'_> {
     /// GitLab knows no reason for a closed issue; the comment gives it.
     fn close_issue<'a>(&'a self, number: u64, _: bool, comment: &'a str) -> RunFuture<'a, ()> {
         Box::pin(self.close(number, comment))
+    }
+
+    fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
+        Box::pin(async move {
+            let place = self.place().await?;
+            checks::read(self.forge, self.project, &place.1, beside).await
+        })
     }
 
     fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
@@ -270,19 +254,33 @@ impl RepairForge for GitLabRepair<'_> {
         })
     }
 
-    fn add_to_issue<'a>(
-        &'a self,
-        number: u64,
-        title: Option<&'a str>,
-        more: &'a str,
-    ) -> RunFuture<'a, ()> {
-        Box::pin(self.add(number, title, more))
+    fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
+        let log = checks::log_of(self.forge, self.project, check);
+        Box::pin(log)
     }
 }
 
 impl LandForge for GitLabRepair<'_> {
     fn look(&self, number: u64, waited: Option<u64>) -> RunFuture<'_, Look> {
-        Box::pin(self.read_look(number, waited))
+        Box::pin(async move {
+            let (_, default_branch) = self.place().await?;
+            let name = self.change_name(number);
+            let change = self.run_forge().read_change(&name).await?;
+            let is_open = waited.is_some() && change.state == ChangeState::Open;
+            let is_queued = is_open && self.run_forge().queued(&name).await?;
+            let checks = if is_open {
+                let gate = self.run_forge().gating_ci(&name, &change.head).await?;
+                // The default branch has CI, so a head without a pipeline waits for one.
+                if bare(&gate).is_some() {
+                    Checks::Waiting
+                } else {
+                    checks_of(gate)
+                }
+            } else {
+                Checks::Waiting
+            };
+            look_of(change, self.project, &default_branch, is_queued, checks)
+        })
     }
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {

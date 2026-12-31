@@ -10,6 +10,7 @@ mod record_once_tests {
         ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs, checkpoint::checkpoint_with,
         cleaning::clean_step, steps, unfinished::admit,
     };
+    use crate::launcher_support::unread_stays;
     use clap::Parser;
     use larch_core::{
         HeldFile,
@@ -1287,6 +1288,11 @@ mod record_once_tests {
         fs::remove_dir(&mark).expect("mark");
         assert_eq!(saved(&world, "s3").state, StepState::Agreed);
         change(&world, "s5", |row| row.state = StepState::Dropped);
+        // What is left can't be read at the next try: the step stays held.
+        for refused in unread_stays(&dir(&world, "s3").join("left.tsv"), || record(&world, "s3")) {
+            assert!(refused.expect_err("refused").contains("left.tsv"));
+            assert_eq!(row(&world, "s3").state, StepState::Doing);
+        }
         assert_eq!(
             lines(record(&world, "s3")),
             ["next agreed", "remainder linked s5"]

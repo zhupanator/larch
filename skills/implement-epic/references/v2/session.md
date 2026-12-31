@@ -159,7 +159,7 @@ By `next <verdict>`:
 - Any other `escalate stuck`: a successor `--why stuck`, with the why in its context.
 - An `older <n>: …` line: `found-sorted --handle $HANDLE --step <step>` files the older defects the independent judge found, each once. Run again, it files nothing twice.
 - Each `found <text>` line: `found --handle $HANDLE --kind work --step <step> --project <project> --title <title> --body-file <file> --against <step>` (`--against none` for work no merged step left).
-- `remainder linked <steps>` needs nothing. `remainder add <new> <issue> <step> <note>`: `add --handle $HANDLE --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`. `remainder <step>: unread ...`: do what it says.
+- `remainder linked <steps>` needs nothing. `remainder add <new> <issue> <step> <note>`: `add --handle $HANDLE --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
 
 **The outage rule.** A hand-back whose `reviewers:` line shows a panel CLI that failed is an anomaly (`anomaly`), and `reviewers --handle $HANDLE` runs again before the next start. Steps go on with the reviewers that run, Opus standing in; never wind the session down for an outage. An `escalate: infra` that names `account <cli>` is a login to repair: ask the operator to sign in again as the same user, then start the step again. Only on the operator's word to use another account run `reviewers --handle $HANDLE --replace-account`.
 

@@ -1034,6 +1034,10 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         findings.as_deref(),
         &mut values,
     )?;
+    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+        // One that can't be read refuses before the agent has a brief.
+        run.lists()?;
+    }
     let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
         owner_number(args, step, &dir, &names, &template, &mut values)?
@@ -2320,14 +2324,16 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         reparent(forge, &epic, &issue, args.to.as_deref()).await?;
         let _lock = StateLock::take(&run, &args.step)?;
         let mut table = run.table()?;
-        table.steps.retain(|step| step.name != args.step);
-        run.save_table(&table)?;
         let mut moved = run.moved()?;
+        // The step leaves last: until then the move can be made again.
+        moved.retain(|row| row.issue != issue);
         moved.push(MovedRow {
             issue: issue.clone(),
             to: args.to.clone(),
         });
         run.save_moved(&moved)?;
+        table.steps.retain(|step| step.name != args.step);
+        run.save_table(&table)?;
         Ok(Outcome::ok(vec![format!(
             "moved {issue} {}",
             args.to.as_deref().unwrap_or("-")

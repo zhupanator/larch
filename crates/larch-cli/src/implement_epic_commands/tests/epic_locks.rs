@@ -830,7 +830,7 @@ mod epic_locks_tests {
         world.forge.state().before.insert(
             "write_epic_body".to_owned(),
             CallHook(Box::new(move || {
-                fs::write(queued, "- theirs\n").expect("queued")
+                fs::write(queued, "- theirs\n").expect("queued");
             })),
         );
         checkpoint_on(&world, &world.run, &super::super::Pace::fake(0)).expect("checkpoint");
@@ -841,6 +841,42 @@ mod epic_locks_tests {
                 .any(|comment| comment.body.contains("- theirs"))
         );
         assert!(!note.exists());
+    }
+
+    /// #9945: a queue that can't be read once the epic is written keeps the
+    /// changes too, which no later checkpoint sees.
+    #[test]
+    fn a_change_is_queued_behind_what_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kind = ForgeKind::GitHub;
+        let world = World::new(kind, names(kind).epic);
+        world
+            .forge
+            .add_issue(names(kind).epic, "[EPIC] Ship it", "Plan.\n");
+        let step = Step::new(
+            "s1",
+            StepKind::Issue,
+            Some(&format!("{}#2", names(kind).app)),
+        );
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        let note = world.run.dir.join("plan-note.md");
+        fs::write(&note, "- theirs\n").expect("queued");
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let unread = note.clone();
+        world.forge.state().before.insert(
+            "write_epic_body".to_owned(),
+            CallHook(Box::new(move || set_mode(&unread, 0o200))),
+        );
+        checkpoint_on(&world, &world.run, &super::super::Pace::fake(0)).expect("checkpoint");
+        set_mode(&note, 0o600);
+        let queued = fs::read_to_string(&note).expect("queued");
+        assert!(queued.starts_with("- theirs\n- "), "{queued}");
+        assert_eq!(queued.lines().count(), 2, "{queued}");
     }
 
     /// #9945: two sessions of a user with different `TMPDIR`s share the

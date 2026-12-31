@@ -20,6 +20,7 @@ use super::{
         session_costs,
     },
 };
+use crate::launcher_support::append_in_place;
 use larch_core::implement_epic::{
     authority::{check_writers, session_comments},
     bindings::transcript_id,
@@ -1641,18 +1642,27 @@ async fn plan_note(
     rows: &str,
     changes: &[String],
 ) -> Result<String, String> {
-    let queued = run.read_kept(PLAN_NOTE)?;
+    let mut line = String::new();
+    if !changes.is_empty() {
+        let _ = writeln!(line, "- {}: {}", utc_now(), changes.join("; "));
+    }
+    let path = run.dir.join(PLAN_NOTE);
+    let queued = match run.read_kept(PLAN_NOTE) {
+        Ok(queued) => queued,
+        // The epic has these changes already, so no later checkpoint sees them.
+        Err(why) => {
+            append_in_place(&path, line.as_bytes()).map_err(|error| format!("{why}; {error}"))?;
+            return Ok(format!("plan {rows} unnoted {why}"));
+        }
+    };
     if changes.is_empty() && queued.is_empty() {
         return Ok(format!("plan {rows} unchanged"));
     }
-    let mut note = queued;
-    if !changes.is_empty() {
-        let _ = writeln!(note, "- {}: {}", utc_now(), changes.join("; "));
-    }
+    let note = queued + &line;
     let body = format!("The /implement-epic plan changed:\n\n{note}");
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
-            let _ = std::fs::remove_file(run.dir.join(PLAN_NOTE));
+            let _ = std::fs::remove_file(&path);
             Ok(format!("plan {rows} noted"))
         }
         Err(why) => {

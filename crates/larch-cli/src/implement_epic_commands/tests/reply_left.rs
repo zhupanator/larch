@@ -8,7 +8,7 @@ mod reply_left_tests {
     use super::super::{World, lines, names};
     use crate::{
         bgjob_commands::JobStop,
-        implement_epic_commands::{Outcome, RecordArgs, Run, replying},
+        implement_epic_commands::{Outcome, RecordArgs, Run, recording::REFUSED, replying},
         launcher_support::unread_stays,
     };
     use larch_core::implement_epic::{
@@ -507,7 +507,9 @@ mod reply_left_tests {
         write_handback(&world, "s4", &merged(kind, "the docs and more"));
         for refused in unread_stays(&path, || record(&world, "s4", None)) {
             assert!(refused.expect_err("refused").contains("left.tsv"));
-            assert!(!dir(&world, "s4").join("recording.json").exists());
+            for left in ["recording.json", "jobs-unstopped", REFUSED] {
+                assert!(!dir(&world, "s4").join(left).exists(), "{left}");
+            }
         }
         let recorded = lines(record(&world, "s4", None));
         assert!(!recorded[0].starts_with("replay "), "{recorded:?}");

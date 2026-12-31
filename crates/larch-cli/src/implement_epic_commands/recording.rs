@@ -246,18 +246,21 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         }
         return Ok(Outcome::ok(lines));
     }
-    // As the fixers' lines: a record makes no move while it can't be read.
-    if left_in(&bytes, step).is_some() {
-        read_optional_file(&dir.join(LEFT_TSV))?;
-    }
     write_atomic(&dir.join(UNSTOPPED), "")?;
-    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest, &fixers).map_err(|why| {
-        beside.extend(fixers);
-        match super::carrying::keep_refused(&file, &digest) {
-            Ok(()) => why,
-            Err(also) => format!("{why}; {also}"),
+    let recorded = match records_read(run, step, dir, &bytes) {
+        // No refusal of the hand-back, which is recorded once they can be read.
+        Err(why) => {
+            beside.extend(fixers);
+            Err(why)
         }
-    });
+        Ok(()) => record_anew(run, step, dir, bytes, &resolved, &digest, &fixers).map_err(|why| {
+            beside.extend(fixers);
+            match super::carrying::keep_refused(&file, &digest) {
+                Ok(()) => why,
+                Err(also) => format!("{why}; {also}"),
+            }
+        }),
+    };
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
     let stopped = stop_left(run, dir, &dirs);
@@ -269,6 +272,19 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         }
         (Err(why), Err(also)) => Err(format!("{why}; {also}")),
     }
+}
+
+/// Whether what the record of the hand-back `bytes` writes back can be read.
+///
+/// # Errors
+/// Names the file that can't.
+fn records_read(run: &Run, step: &str, dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    run.read_table("state.tsv")?;
+    run.lists()?;
+    if left_in(bytes, step).is_some() {
+        read_optional_file(&dir.join(LEFT_TSV))?;
+    }
+    Ok(())
 }
 
 /// A record's `outcome` with the lines of the stop after it. When that stop

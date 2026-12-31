@@ -1310,12 +1310,16 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         line = format!("{line} {}", kept.display());
     }
     let mut lines = vec![line];
-    // Read again: a wait may have tripped meanwhile.
-    let record = run.read_kept("tripped")?;
+    // Read again: a wait may have tripped meanwhile. One that can't be read now
+    // stays, since the limit is set.
+    let (record, unread) = match run.read_kept("tripped") {
+        Ok(record) => (record, false),
+        Err(why) => (format!("unread {why}"), true),
+    };
     // The trip's own figure decides whether it stands: a later reading may
     // have lost some of what it was made from (#9526).
     let record = record.lines().next().unwrap_or("");
-    let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
+    let mut tripped = unread || kept_trip_figure(record).is_some_and(|figure| figure > cents);
     let again = rejudge(&last, cents);
     // A session that was not priced, or whose record can't be read, stopped
     // for no figure: one that still trips is not told in its place (#9795).

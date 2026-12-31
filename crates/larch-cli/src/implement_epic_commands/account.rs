@@ -690,7 +690,7 @@ fn in_use_at(
         let line = match fs::read_to_string(&lock) {
             Ok(line) => Some(line),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(failed(&error)),
+            Err(error) => return Err(format!("{lock}: {error}")),
         };
         match loop_holder(line.as_deref(), std::process::id(), processes) {
             LoopHolder::Free => {}

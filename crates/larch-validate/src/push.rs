@@ -200,7 +200,12 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
         let log = fs::read(logs.join(format!("{name}.log"))).unwrap_or_default();
         let log = String::from_utf8_lossy(&log);
         let lines: Vec<&str> = log.trim_end().lines().collect();
-        let shown = shown(&lines, &logs.join(format!("{name}.log")));
+        // What the linters say is all of faults, each in its own form.
+        let shown = if step.argv.first().is_some_and(|program| program == "cargo") {
+            shown(&lines, &logs.join(format!("{name}.log")))
+        } else {
+            lines.join("\n")
+        };
         if is_fault(code, &log) {
             return Ended {
                 passed,
@@ -235,7 +240,7 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
     }
 }
 
-/// The end of a log, and of what is before it the lines that name a fault.
+/// The end of a log of Cargo, and of what is before it the lines that name a fault.
 fn shown(lines: &[&str], log: &Path) -> String {
     let (before, end) = lines.split_at(lines.len().saturating_sub(SHOWN));
     if before.is_empty() {

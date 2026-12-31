@@ -62,7 +62,10 @@ pub(super) fn keep(dir: &Path, name: &str, lines: &[String]) -> Result<(), Strin
     names.retain(|had| had != name);
     names.push(name.to_owned());
     let mut text = names.join("\t") + "\n";
-    for line in lines.iter().filter(|line| asks(line)) {
+    // Its owner is asked again, and reads there what blocked the landing.
+    let owners = lines.iter().any(|line| line.starts_with("owner "));
+    let own = |line: &&String| owners && line.starts_with("blocked ");
+    for line in lines.iter().filter(|line| asks(line) && !own(line)) {
         let _ = writeln!(text, "{}", one_line(line));
     }
     write_atomic(&dir.join(OUTCOME), &text)
@@ -101,13 +104,19 @@ pub(super) fn forget(dir: &Path, name: &str) -> Result<(), String> {
 /// scheduler or the waiting list tells by itself does not, and a line that isn't
 /// known here does.
 fn asks(line: &str) -> bool {
-    const TOLD: [&str; 6] = [
+    const TOLD: [&str; 10] = [
+        // A landing's: the state has the step, and its owner is asked by itself.
+        "step ",
+        "findings ",
+        "owner ",
         "replay ",
         "remainder linked ",
         "question ",
         "resolved ",
         "mr ",
         "landed ",
+        // A job of the owner's that its log names too.
+        "stopped ",
     ];
     // A skill whose work is done has its step closed.
     let next = line

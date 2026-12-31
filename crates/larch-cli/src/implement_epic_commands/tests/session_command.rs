@@ -51,7 +51,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     }
 
     /// The repository, whose templates the briefs are filled from.
-    fn root() -> String {
+    pub(in crate::implement_epic_commands) fn root() -> String {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::canonicalize(here).expect("root").display().to_string()
     }
@@ -63,9 +63,14 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
-    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
+    /// What larch's own parser makes of `words`.
+    pub(in crate::implement_epic_commands) fn parsed(words: &[&str]) -> ImplementEpicCommand {
         let words = std::iter::once("implement-epic").chain(words.iter().copied());
-        acted(Line::try_parse_from(words).expect("a verb").verb)
+        Line::try_parse_from(words).expect("a verb").verb
+    }
+
+    pub(in crate::implement_epic_commands) fn verb(words: &[&str]) -> Verb {
+        acted(parsed(words))
     }
 
     /// The jobs the command started, each with its words, and those that live.
@@ -425,6 +430,30 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let mut lists = self.run.lists().expect("lists");
             lists.running.retain(|name| name != step);
             self.run.save_lists(&lists).expect("lists");
+        }
+
+        /// The live jobs, each with its words.
+        pub fn live_jobs(&self) -> Vec<(String, Vec<String>)> {
+            let jobs = self.jobs.borrow();
+            let live = |name: &String| jobs.live.iter().any(|(job, _)| job == name);
+            // Another session's jobs may have the same names.
+            let of_this = |words: &Vec<String>| words.contains(&self.dir());
+            let started = jobs.started.iter();
+            let started = started.filter(|(name, words)| live(name) && of_this(words));
+            started.cloned().collect()
+        }
+
+        /// The job ends with `done`, as its own command prints it.
+        pub fn ended(&self, name: &str, done: &Outcome) {
+            self.end_job(name, i32::from(done.code));
+            let (step, job) = name.split_once(':').expect("a job");
+            let output = self.step_dir(step).join(format!("bgjob/{job}.stdout.log"));
+            fs::write(output, done.lines.join("\n") + "\n").expect("output");
+        }
+
+        /// The actions given so far.
+        pub fn all_given(&self) -> Vec<String> {
+            self.given.borrow().clone()
         }
 
         /// The job ends with `code`, its output written.

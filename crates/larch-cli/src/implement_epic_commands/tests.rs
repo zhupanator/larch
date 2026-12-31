@@ -16,6 +16,7 @@ mod call_forms;
 mod caps;
 mod checks;
 mod checks_after;
+mod child_ends;
 mod child_issues;
 mod child_panel;
 mod child_review;
@@ -132,6 +133,7 @@ mod transcripts;
 mod trip_outcomes;
 mod tripwire_v2;
 mod waitlist_v2;
+mod whole_child;
 mod whole_run;
 mod work_outside;
 

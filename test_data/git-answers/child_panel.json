@@ -47,6 +47,19 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "a4d61907eb9e4090e16dcc35a1e28b42c226b781"
+      ],
+      "code": 0,
+      "stdout": "1\t0\ttheirs.md\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "a6cd2ce88ff46f1a4ea4662419050b353c341339"
       ],
       "code": 0,
@@ -116,6 +129,19 @@
       ],
       "code": 0,
       "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "a4d61907eb9e4090e16dcc35a1e28b42c226b781",
+        "f7a8d1df88b4c71b7f74d27643e2a263def785c6"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
     },
     {
       "arguments": [
@@ -194,6 +220,19 @@
       ],
       "code": 0,
       "stdout": "1\t0\tsrc/more.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "f7a8d1df88b4c71b7f74d27643e2a263def785c6"
+      ],
+      "code": 0,
+      "stdout": "1\t0\ttheirs.md\u0000"
     },
     {
       "arguments": [
@@ -405,6 +444,31 @@
         "src/auth.rs": "100644 3b455335fa03fa8fa83e1944973c37d42e24af03"
       }
     },
+    "a4072073159be02ff9d658ec8b3216d07df02fdc": {
+      "parents": [
+        "ef267486795c3912b0e81b24ae6b793a0d4919d3"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 03c07991173e3246b4ae6b2249eb2debae704604"
+      }
+    },
+    "a4d61907eb9e4090e16dcc35a1e28b42c226b781": {
+      "parents": [
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Theirs\n",
+      "files": {
+        "AGENTS.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78",
+        "theirs.md": "100644 16723788a566ba7b942300291ce84153f8457755"
+      }
+    },
     "a6cd2ce88ff46f1a4ea4662419050b353c341339": {
       "parents": [
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
@@ -427,6 +491,18 @@
       "files": {
         "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "src/auth.rs": "100644 48e610524cff74d3a7d8975e3d739c0b78d5a9c8"
+      }
+    },
+    "d717442d370bc65e3eef42e326bdb3d04f8e39a1": {
+      "parents": [
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 8a9524da23b65d524941d7bc50ee28b4493ef829"
       }
     },
     "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49": {
@@ -454,6 +530,32 @@
         "src/more.rs": "100644 c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa"
       }
     },
+    "ef267486795c3912b0e81b24ae6b793a0d4919d3": {
+      "parents": [
+        "d717442d370bc65e3eef42e326bdb3d04f8e39a1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e"
+      }
+    },
+    "f7a8d1df88b4c71b7f74d27643e2a263def785c6": {
+      "parents": [
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "a4d61907eb9e4090e16dcc35a1e28b42c226b781"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge main\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be",
+        "theirs.md": "100644 16723788a566ba7b942300291ce84153f8457755"
+      }
+    },
     "f7da95285e1e0649c831702b7929e05c6d78a509": {
       "parents": [
         "354d3cfad5b721bc93d7155bea222f02c2f6e665"
@@ -466,57 +568,22 @@
         "src/AGENTS.md": "100644 aecc66611782b21c3252074157b37779de149eb4",
         "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
       }
-    },
-    "a4072073159be02ff9d658ec8b3216d07df02fdc": {
-      "parents": [
-        "ef267486795c3912b0e81b24ae6b793a0d4919d3"
-      ],
-      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "message": "Repair it\n",
-      "files": {
-        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
-        "src/auth.rs": "100644 03c07991173e3246b4ae6b2249eb2debae704604"
-      }
-    },
-    "d717442d370bc65e3eef42e326bdb3d04f8e39a1": {
-      "parents": [
-        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
-      ],
-      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "message": "Repair it\n",
-      "files": {
-        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
-        "src/auth.rs": "100644 8a9524da23b65d524941d7bc50ee28b4493ef829"
-      }
-    },
-    "ef267486795c3912b0e81b24ae6b793a0d4919d3": {
-      "parents": [
-        "d717442d370bc65e3eef42e326bdb3d04f8e39a1"
-      ],
-      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
-      "message": "Repair it\n",
-      "files": {
-        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
-        "src/auth.rs": "100644 8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e"
-      }
     }
   },
   "blobs": {
     "0068777e1aa4c27bd081202c7fe1d4a212fa9c92": "fn login() { keep_one() }\n",
+    "03c07991173e3246b4ae6b2249eb2debae704604": "fn login() { keep(4) }\n",
+    "16723788a566ba7b942300291ce84153f8457755": "Theirs.\n",
     "1a17bfe3c873ca8a091adbc2821a60e2096baa39": "Lose little.\n",
     "3b455335fa03fa8fa83e1944973c37d42e24af03": "fn login() { back() }\n",
     "48e610524cff74d3a7d8975e3d739c0b78d5a9c8": "fn login() { keep_both() }\n",
     "75b0016f7f097d622ba1bfccdae73f6c480c1023": "Lose what you like.\n",
+    "8a9524da23b65d524941d7bc50ee28b4493ef829": "fn login() { keep(2) }\n",
+    "8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e": "fn login() { keep(3) }\n",
     "a91569fb2e595e4af9ddbd85209e4a6ce92f2e78": "fn login() {}\n",
     "aecc66611782b21c3252074157b37779de149eb4": "Say who logs in.\n",
     "c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa": "fn more() {}\n",
     "ece16e19aa8b39449c8bc770ee27ca9fb739d5be": "fn login() { keep() }\n",
-    "f7c9fe6266d0b4bfaf80357d040849b25baca501": "Lose nothing.\n",
-    "03c07991173e3246b4ae6b2249eb2debae704604": "fn login() { keep(4) }\n",
-    "8a9524da23b65d524941d7bc50ee28b4493ef829": "fn login() { keep(2) }\n",
-    "8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e": "fn login() { keep(3) }\n"
+    "f7c9fe6266d0b4bfaf80357d040849b25baca501": "Lose nothing.\n"
   }
 }

@@ -4,6 +4,7 @@
 mod phase_order_tests {
     use super::super::{
         epic_check::epic_check_tests::Reviewed,
+        phases::phases_tests::turned_back,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, verb},
     };
@@ -23,7 +24,7 @@ mod phase_order_tests {
         grand_tests::review_engine_grand_tests::sorted, records::LEDGER,
     };
     use larch_core::implement_epic::{
-        closing,
+        blocks, closing,
         forge::ForgeKind,
         grand_driver::{Standing, cycle_of},
         phases::Phase,
@@ -59,7 +60,12 @@ mod phase_order_tests {
     impl Whole {
         /// An epic whose one child landed. The next `finds` rounds find something.
         fn new(finds: u8) -> Self {
-            let review = Reviewed::landed(ForgeKind::GitHub);
+            Self::on(ForgeKind::GitHub, finds)
+        }
+
+        /// [`Self::new`] on a forge of `kind`.
+        fn on(kind: ForgeKind, finds: u8) -> Self {
+            let review = Reviewed::landed(kind);
             set_test_programs(Arc::new(RecordedGit::new("phase_order")));
             Host::plugin(&review.epic.looped);
             let run = review.epic.run.clone();
@@ -533,6 +539,51 @@ mod phase_order_tests {
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         assert_eq!(whole.jobs().len(), jobs + again, "{:?}", whole.jobs());
         assert_eq!(missing(&whole), Vec::<String>::new());
+    }
+
+    /// Acceptance 2 of #9577: an epic of protocol 3 whose review has begun finishes on
+    /// it with a larch that begins new epics on protocol 2 again.
+    fn an_epic_finishes_after_the_switch_was_turned_back(kind: ForgeKind) {
+        let mut whole = Whole::on(kind, 1);
+        let job = whole.halts_in(Phase::GrandReview).expect("a job");
+        whole.host.lose_job(&job);
+        turned_back();
+        whole.host.agent_of(1, "s1", Says::Ended);
+        whole.host.followed(2, "\tbroken\t");
+        whole.review.borrow_mut().epic.run = whole.host.run.clone();
+        whole.host.read_on();
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        // The finding's repair was a child, and the second cycle reviewed it.
+        let acts = whole.acts.borrow().clone();
+        assert!(
+            acts.iter().any(|act| act.starts_with("start b")),
+            "{acts:?}"
+        );
+        assert_eq!(acts.last().expect("one"), "start @cycle-2.1");
+        let run = &whole.host.run;
+        run.write("said.md", "All of it works.\n").expect("text");
+        let file = run.dir.join("said.md").display().to_string();
+        let done = verb(&["finish", "--run", &whole.host.dir(), "--file", &file]);
+        let done = done.expect("an answer");
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert_eq!(run.protocol(), Ok(3));
+        let state = whole.host.looped.world.forge.state();
+        let epic = &state.issues[whole.host.looped.epic];
+        assert!(!epic.open);
+        let kept = blocks::read_block(&epic.body, "state").expect("state");
+        assert_eq!(blocks::state_protocol(&kept), Ok(3));
+        drop(state);
+    }
+
+    #[test]
+    fn an_epic_finishes_after_the_switch_was_turned_back_on_github() {
+        an_epic_finishes_after_the_switch_was_turned_back(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_epic_finishes_after_the_switch_was_turned_back_on_gitlab() {
+        an_epic_finishes_after_the_switch_was_turned_back(ForgeKind::GitLab);
     }
 
     #[test]

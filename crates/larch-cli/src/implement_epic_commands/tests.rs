@@ -510,6 +510,12 @@ fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
+/// Make the receipt at `path` one that isn't there and can't be written, until it is
+/// removed.
+fn no_receipt(path: &Path) {
+    std::os::unix::fs::symlink("gone/receipt", path).expect("no receipt");
+}
+
 #[cfg(test)]
 mod golden_switch_tests {
     use super::is_switched_on;

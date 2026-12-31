@@ -10,12 +10,13 @@ use super::{
 };
 use clap::Args;
 use larch_core::{
+    UnreadStep, WorkflowLogArchive,
     implement_epic::{
         ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
         conflict_round::Record,
         forge::{ChangeState, Gate, RunForge},
         protocol,
-        red_round::{Answers, End, Found, Log, Look, RedRound, wanted},
+        red_round::{Answers, End, Found, Log, Look, RedRound, Whole, wanted},
         table::project_of,
     },
     read_job_faults,
@@ -235,11 +236,49 @@ impl Red<'_> {
     }
 }
 
+/// Write the whole output of each of `parts`, which `job`'s log has and larch doesn't
+/// read in full, to a file in `dir`. One that can't be written is a gap of the round.
+fn keep_outputs(dir: &Path, round: u32, job: u64, parts: &[UnreadStep]) -> Vec<Whole> {
+    let keep = |(number, part): (usize, &UnreadStep)| {
+        let name = format!("red-{round}-{job}-{number}.log");
+        // The limit of the download itself.
+        match part.keep(&dir.join(&name), dir, WorkflowLogArchive::MAX_BYTES) {
+            Ok(kept) => Whole::File { name, kept },
+            Err(error) => {
+                // The round is posted, and the reason may name a local path.
+                eprintln!("{name} could not be written: {error}");
+                Whole::Lost
+            }
+        }
+    };
+    (1..).zip(parts).map(keep).collect()
+}
+
+/// The files of `round` that are not in `dir` any more, each with the log's address.
+fn gone(dir: &Path, round: &RedRound) -> Vec<String> {
+    let mut lines = Vec::new();
+    for job in &round.jobs {
+        for part in &job.unread {
+            if let Some(Whole::File { name, .. }) = &part.whole
+                && !dir.join(name).is_file()
+            {
+                lines.push(format!(
+                    "gone: {name}, so read all of the log at {}",
+                    job.url
+                ));
+            }
+        }
+    }
+    lines
+}
+
 /// Read the logs of the failed jobs that `last` hasn't read, each with the job's steps.
+/// What isn't read in full is kept whole in `dir`.
 async fn logs(
     forge: &dyn RunForge,
     pace: &Pace,
     end: i64,
+    (dir, round): (&Path, u32),
     run: &Pipeline,
     last: Option<&RedRound>,
 ) -> BTreeMap<String, Found> {
@@ -248,24 +287,30 @@ async fn logs(
         let (project, job) = (run.project.as_str(), check.job.as_str());
         let none = |why: &str| Found {
             log: Log::Refused(why.to_owned()),
+            whole: Vec::new(),
             steps: Vec::new(),
         };
         let found = if let Some(why) = run.without_log.get(job) {
             none(why)
-        } else if job.parse::<u64>().is_err() {
-            // The status of another service has no log here.
-            none("it is no job of the forge's")
-        } else {
+        } else if let Ok(id) = job.parse::<u64>() {
             let what = format!("the log of job {job}");
             let ask = || forge.job_log(project, job);
+            let mut whole = Vec::new();
             let log = match patient(pace, end, &what, &mut Vec::new(), ask).await {
-                Ok(Some(log)) => Log::Read(read_job_faults(&log)),
+                Ok(Some(log)) => {
+                    let found = read_job_faults(&log);
+                    whole = keep_outputs(dir, round, id, &found.unread);
+                    Log::Read(found)
+                }
                 Ok(None) => Log::Refused("the forge refuses it".to_owned()),
                 Err(why) => Log::Refused(why),
             };
             // Without them the round says that it doesn't know what never ran.
             let steps = forge.job_steps(project, job).await.unwrap_or_default();
-            Found { log, steps }
+            Found { log, whole, steps }
+        } else {
+            // The status of another service has no log here.
+            none("it is no job of the forge's")
         };
         logs.insert(check.job.clone(), found);
     }
@@ -349,7 +394,7 @@ pub(super) async fn red(
         last => {
             let end = pace.now() + READ_SECONDS;
             let run = red.look(forge, pace, end).await?;
-            let logs = logs(forge, pace, end, &run, last.as_ref()).await;
+            let logs = logs(forge, pace, end, (dir, round), &run, last.as_ref()).await;
             let look = Look {
                 round,
                 subject: &subject,
@@ -375,6 +420,7 @@ pub(super) async fn red(
             now.running.len()
         )];
         lines.extend(short.lines().map(str::to_owned));
+        lines.extend(gone(dir, &now));
         return Ok(Outcome::with_code(lines, OPEN));
     }
     if now.is_infra() {
@@ -397,6 +443,7 @@ pub(super) async fn red(
     if now.end == End::Limit {
         lines.push(format!("limit: {} without a result", now.running.len()));
     }
+    lines.extend(gone(dir, &now));
     Ok(Outcome::ok(lines))
 }
 

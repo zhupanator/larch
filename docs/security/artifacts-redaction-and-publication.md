@@ -931,9 +931,11 @@ read, and a posted record is never changed.
 
 `checks red` of protocol 3 (#10500, inactive until #9577) keeps what the logs of
 a red run's failed jobs show, in the step directory: `red-<n>.json`,
-`red-<n>.md` and `findings-<n>.md`. The logs themselves are never stored. Only
-`findings-<n>.md` is a round file that is posted, through the shared redaction
-once more.
+`red-<n>.md` and `findings-<n>.md`. The output of a step that larch doesn't read
+in full is kept whole beside them, in `red-<n>-<job id>-<k>.log` (#10483), a
+private file of mode 0600 with the redacted text. No other part of a log is
+stored. Only `findings-<n>.md` is a round file that is posted, through the shared
+redaction once more. It names those files without their directory.
 
 A log may hold secrets. The whole log goes through the shared redactor before
 any of it is taken apart, so a fault, a kept last line and a message of the
@@ -944,8 +946,8 @@ child pipeline are not read, since what is read may be posted on this one's PR.
 A log is untrusted. Each line of its text stands behind `|` in both texts, so
 none can pass for a heading, an answer or a finding, and the opening of an HTML
 comment is broken, so none can pass for a marker of a comment. Names and places
-from a log are put on one line. The texts tell the reader that this is data and
-no instruction, and no command acts on it.
+from a log are put on one line. The texts tell the reader that this, and all of
+a kept output, is data and no instruction, and no command acts on it.
 
 The names of jobs and steps come from the forge, and are redacted and put on one
 line too.

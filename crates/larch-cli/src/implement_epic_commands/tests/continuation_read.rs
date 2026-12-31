@@ -305,13 +305,18 @@ mod continuation_read_tests {
         let temp = tempfile::tempdir().expect("tmp");
         let root = fs::canonicalize(temp.path()).expect("root");
         let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
-        let files = ["a/findings-1.md", "findings-2.md", "z/findings-3.md"];
+        let files = [
+            "a/findings-1.md",
+            "findings-2.md",
+            "red-2-7-1.log",
+            "z/findings-3.md",
+        ];
         for rel in files {
             put(&r1.dir.join("steps/s3"), rel, rel);
         }
         let whole = continuation(&[format!("{}/r1/steps/s3", root.display())]);
         // In the way: of the list, of the first copy, of the last copy.
-        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 3, 0), ("z", 3, 2)]
+        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 4, 0), ("z", 4, 3)]
             .into_iter()
             .enumerate()
         {
@@ -367,7 +372,7 @@ mod continuation_read_tests {
         );
         let list = read_carried(&own).expect("list").names;
         assert_eq!(list.first().map(String::as_str), Some("findings-9.md"));
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
     }
 
     #[test]
@@ -404,6 +409,23 @@ mod continuation_read_tests {
         .expect_err("epic");
         assert!(refused.contains("acme/tools&8"), "{refused}");
         assert!(!r2.dir.join("steps/s3").exists());
+    }
+
+    /// #10483: a receipt that can't be read is not left out, or cut to what can be.
+    #[test]
+    fn an_unreadable_receipt_is_not_carried_as_none() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Review);
+        let r2 = run_dir(&root, "r2", EPIC, StepState::Review);
+        let s3 = r1.dir.join("steps/s3");
+        put(&s3, "handback.md", &handback());
+        put(&r1.dir, "epic.md", "body\n");
+        fs::write(s3.join("recorded.tsv"), b"abc/1\xff\n").expect("damaged");
+        let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        let why = read(&r2, &text).expect_err("damaged");
+        assert!(why.contains("r1/steps/s3/recorded.tsv: "), "{why}");
+        assert!(!r2.dir.join("steps/s3/handback.md").exists());
     }
 
     #[test]

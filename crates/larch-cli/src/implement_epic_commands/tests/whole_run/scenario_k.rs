@@ -17,6 +17,8 @@ use crate::implement_epic_commands::{
     bindings::set_test_var,
     version::{Release, set_test_release},
 };
+use crate::release_plugin_runtime::generate_projection;
+use larch_adapters::RepositoryRoot;
 use larch_core::implement_epic::{
     blocks,
     forge::ForgeKind,
@@ -29,41 +31,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// What `/implement-epic` needs of the package: its own directory, the texts
-/// that skills share, the agents and the launcher.
-const PACKAGE: [&str; 4] = [
-    "skills/implement-epic",
-    "skills/shared",
-    "agents",
-    "scripts/larch.sh",
-];
-
-fn copy(from: &Path, to: &Path) {
-    if from.is_dir() {
-        fs::create_dir_all(to).expect("a folder");
-        for entry in fs::read_dir(from).expect("a folder") {
-            let path = entry.expect("an entry").path();
-            copy(&path, &to.join(path.file_name().expect("a name")));
-        }
-    } else {
-        fs::create_dir_all(to.parent().expect("a folder")).expect("a folder");
-        fs::copy(from, to).expect("a copy");
-    }
-}
-
 /// The packaged plugin of `version` without `/implement`, installed below
-/// `cache`.
+/// `cache`: what a release ships, by the generator that the release runs.
 pub fn package(cache: &Path, version: &str) -> PathBuf {
     let root = cache.join(version);
-    package_at(&root, version);
+    fs::create_dir_all(cache).expect("a folder");
+    install(&root, version);
     root
 }
 
-/// The packaged plugin of `version` without `/implement`, in `root`.
-pub fn package_at(root: &Path, version: &str) {
-    for part in PACKAGE {
-        copy(&plugin_root().join(part), &root.join(part));
-    }
+/// [`package`] at `root`, in place of what is there.
+pub fn install(root: &Path, version: &str) {
+    let source = RepositoryRoot::resolve(Some(&plugin_root())).expect("the repository");
+    generate_projection(&source, root).expect("the package");
+    fs::remove_dir_all(root.join("skills/implement")).expect("`/implement` is packaged");
     for (path, text) in [
         ("bin/larch", format!("larch {version}")),
         (
@@ -77,7 +58,6 @@ pub fn package_at(root: &Path, version: &str) {
     }
     let mode = fs::Permissions::from_mode(0o755);
     fs::set_permissions(root.join("bin/larch"), mode).expect("mode");
-    assert!(!root.join("skills/implement").exists());
 }
 
 /// A session of the loop, begun by the release that is running.
@@ -188,7 +168,7 @@ pub fn scenario_k(kind: ForgeKind) -> Harness {
 
 #[cfg(test)]
 mod tests {
-    use super::{PACKAGE, plugin_root};
+    use super::package;
     use regex::Regex;
     use std::{collections::BTreeSet, fs, path::Path};
 
@@ -205,28 +185,41 @@ mod tests {
             .collect()
     }
 
-    /// What `/implement-epic`'s own texts tell an agent to read is in the
-    /// package that scenario k runs, so in none of `/implement`'s files.
+    /// Each file that `/implement-epic`'s own texts name is in the package that
+    /// scenario k runs, which has none of `/implement`'s.
     #[test]
     fn its_texts_name_no_file_outside_its_package() {
-        let named = Regex::new(r"(?:skills|agents)/[A-Za-z0-9/_-]+\.md").expect("a pattern");
-        let root = plugin_root();
+        let named = Regex::new(
+            r"(?:\$\{?CLAUDE_PLUGIN_ROOT\}?/|\b(?:skills|agents|scripts|hooks)/)[A-Za-z0-9/_.-]*\.[a-z]+\b",
+        )
+        .expect("a pattern");
+        let cache = tempfile::tempdir().expect("a folder");
+        let root = package(cache.path(), "61.4.0");
         let mut texts = texts(&root.join("skills/implement-epic"));
-        for agent in ["epic-owner", "epic-fixer"] {
-            let text = fs::read_to_string(root.join(format!("agents/{agent}.md")));
-            texts.push(text.expect("an agent"));
+        for entry in fs::read_dir(root.join("agents")).expect("agents") {
+            let path = entry.expect("an entry").path();
+            let name = path.file_name().expect("a name").to_string_lossy();
+            if name.starts_with("epic-") {
+                texts.push(fs::read_to_string(&path).expect("an agent"));
+            }
         }
-        let files: BTreeSet<&str> = texts
-            .iter()
-            .flat_map(|text| named.find_iter(text).map(|found| found.as_str()))
+        let files: BTreeSet<&str> = (texts.iter())
+            .flat_map(|text| named.find_iter(text))
+            .map(|found| {
+                found
+                    .as_str()
+                    .rsplit_once("PLUGIN_ROOT")
+                    .map_or(found.as_str(), |it| it.1)
+            })
+            .map(|file| file.trim_start_matches(['}', '/']))
             .collect();
-        assert!(files.contains("skills/shared/red-main.md"), "{files:?}");
-        for file in files {
-            assert!(root.join(file).is_file(), "{file} is no file");
-            assert!(
-                PACKAGE.iter().any(|part| file.starts_with(part)),
-                "{file} is not in the package"
-            );
+        for one in ["skills/shared/red-main.md", "docs/implement-epic.md"] {
+            assert!(files.contains(one), "{files:?}");
         }
+        let missing: Vec<_> = files
+            .iter()
+            .filter(|file| !root.join(file).is_file())
+            .collect();
+        assert!(missing.is_empty(), "not in the package: {missing:?}");
     }
 }

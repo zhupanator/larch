@@ -41,10 +41,50 @@ You settle each finding with the generic reviewer and its peer, by `skills/share
 The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what the epic owes, where that is, and in which areas it is searched. Your answer is that file with every question answered. Every reviewer works from it, and nobody can change it after the first of them has read it.
 
 - `ledger`: one obligation for each thing that the epic or a child has to do. Check each proposal against the issue's own words: split one that says two things, and add what the proposal leaves out. Say for each where it applies and how it stands, `satisfied`, `gap`, `not_applicable` or `blocked`, by evidence that you have read in the frozen trees: `<tree>/<path>:<line>: <what it shows>`. Look yourself. A child's word that it is done is no evidence. Where a test is missing, the obligation is a `gap`, and its `test_evidence` is `none` with the reason. A `blocked` one stops the review: use it only when nothing can show how it stands.
-- `children`: which children answer an obligation, where the file asks.
-- `about`: which obligations a carried item is about, where the file asks.
+- `children`: which children answer an obligation, and `about`: which obligations a carried item is about. The file leaves both empty. Where the command can't tell, its refusal names what needs an entry.
 - `interfaces`: each command, file format, schema, API, message or stored state that changed, with who produces and who consumes it in every project, also where the consumer did not change. The defects between children lie there.
 - `areas`: one to six parts of the code that one reviewer can hold in mind. Draw them along what works together, not along the children.
+
+Each part has this form. An answer that is `open` in the file becomes `{"found": [...]}`, or `{"none": "<why>"}`. The kind of an interface is `command`, `file-format`, `schema`, `api`, `message` or `stored-state`:
+
+```json
+{
+  "ledger": {
+    "version": 2,
+    "snapshot_sha256": "<as in the file>",
+    "coverage": [
+      {"items": "acme/app#12:title", "obligations": ["pages"]},
+      {"items": "acme/app#12:body:4-9", "excluded": {"kind": "context", "reason": "<why>"}}
+    ],
+    "obligations": [
+      {
+        "id": "pages",
+        "requirement": "<what is demanded, in one line>",
+        "status": "gap",
+        "read_at": {"found": [{"project": "acme/app", "revision": "<full commit>"}]},
+        "code_evidence": {"found": ["acme~app@main/src/pages.rs:12: <what it shows>"]},
+        "test_evidence": {"none": "<where you looked>"},
+        "reason": "<what is missing, empty when satisfied>"
+      }
+    ]
+  },
+  "children": {"pages": {"found": ["acme/app#12"]}},
+  "about": {"<carried item>": {"found": ["pages"]}},
+  "interfaces": {"found": [
+    {
+      "name": "The list of pages",
+      "kind": "api",
+      "producers": {"found": ["acme~app@main/src/pages.rs"]},
+      "consumers": {"none": "<where you looked>"},
+      "said": ["<id of a PR's words on it>"]
+    }
+  ]},
+  "no_interface": {"<id of a PR's words>": "<why they tell of none>"},
+  "areas": [{"name": "area-1", "title": "<what it is>", "within": ["acme~app@main/src"]}]
+}
+```
+
+An issue that lists no criteria owes what its title says, so its title needs an obligation.
 
 A refusal names what is missing or doubled. A long file is given as a whole again each time, so correct your own copy.
 

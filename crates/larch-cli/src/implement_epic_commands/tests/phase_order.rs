@@ -389,13 +389,31 @@ mod phase_order_tests {
         whole.halts_in(Phase::Resolution);
         let run = &whole.host.run;
         let mut last = Standing::asking(Vec::new());
-        last.lines = vec!["untold C1-R1-F1".to_owned(), "added b1".to_owned()];
+        last.lines = [
+            "filed\ta/app#9\thttps://forge.test/9",
+            "added\tb1",
+            "wait\t60",
+            "private\tb1\t/own/steps/b1/private-1.md",
+            "untold\tC1-R1-F1",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         last.done = true;
         let work = epic_driver::round_work(1);
         epic_driver::keep(run, &epic_driver::dir(run, 1), &work, last).expect("kept");
         let lines = whole.host.call(&[]);
+        let private = "line private b1 /own/steps/b1/private-1.md";
+        assert_eq!(lines[..2], ["action judge @cycle-1", private]);
+        let lines = whole.host.call(&[]);
         assert_eq!(lines[..2], ["action judge @cycle-1", "why untold C1-R1-F1"]);
-        assert_eq!(whole.host.next(), "wait -");
+        // What is left is told without the private file.
+        let lines = whole.host.call(&[]);
+        assert_eq!(lines[0], "action wait -");
+        assert!(lines.contains(&"open judge @cycle-1 untold C1-R1-F1".to_owned()));
+        assert!(
+            !lines.iter().any(|it| it.contains("private-1.md")),
+            "{lines:?}"
+        );
     }
 
     /// Acceptance 1: one with findings goes through every phase.

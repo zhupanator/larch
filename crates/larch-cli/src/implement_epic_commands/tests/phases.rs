@@ -7,7 +7,7 @@ pub(super) mod phases_tests {
         block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
-        whole_run::scenario_k::package_at,
+        whole_run::scenario_k::install,
     };
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StartRunArgs,
@@ -526,7 +526,7 @@ pub(super) mod phases_tests {
         for kind in KINDS {
             let packaged = || {
                 let looped = looped(kind);
-                package_at(looped.root(), "99.1.0");
+                install(looped.root(), "99.1.0");
                 set_test_var(TEST_ACTIVE_PROTOCOL, &ACTIVE.to_string());
                 looped
             };

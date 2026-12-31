@@ -201,18 +201,7 @@ pub fn read_answer(
                 .strip_prefix("new ")
                 .and_then(|rest| rest.split_once(". "));
             if let Some((number, title)) = new {
-                if number.parse() != Ok(raised.len() + 1) {
-                    return Err(Fault::new(format!(
-                        "the new claims are not numbered 1, 2, … in turn: {}",
-                        quoted(line)
-                    )));
-                }
-                raised.push(Raised {
-                    title: title.trim().to_owned(),
-                    at: String::new(),
-                    text: String::new(),
-                    older: None,
-                });
+                raised.push(new_claim(raised.len() + 1, number, title)?);
                 part = Some(Part::New);
                 continue;
             }
@@ -222,21 +211,10 @@ pub fn read_answer(
                     quoted(line)
                 )));
             };
-            let cause = &due[of].cause;
-            let (done, why) = [("done: ", true), ("not done: ", false)]
-                .into_iter()
-                .find_map(|(word, done)| Some((done, rest.strip_prefix(word)?)))
-                .ok_or_else(|| {
-                    Fault::new(format!("{cause} is neither `done: ` nor `not done: `"))
-                })?;
             if verdicts[of].is_some() {
-                return Err(Fault::new(format!("{cause} is judged twice")));
+                return Err(Fault::new(format!("{} is judged twice", due[of].cause)));
             }
-            verdicts[of] = Some(Verdict {
-                cause: cause.clone(),
-                done,
-                why: why.trim().to_owned(),
-            });
+            verdicts[of] = Some(verdict(&due[of].cause, rest)?);
             part = Some(Part::Verdict(of));
             continue;
         }
@@ -273,12 +251,10 @@ pub fn read_answer(
     if !missing.is_empty() {
         return Err(Fault::new(format!("not judged: {}", missing.join(", "))));
     }
-    for text in raised.iter_mut().map(|claim| &mut claim.text) {
-        text.truncate(text.trim_end().len());
-    }
     let mut verdicts: Vec<Verdict> = verdicts.into_iter().flatten().collect();
-    for why in verdicts.iter_mut().map(|verdict| &mut verdict.why) {
-        why.truncate(why.trim_end().len());
+    let whys = verdicts.iter_mut().map(|verdict| &mut verdict.why);
+    for text in whys.chain(raised.iter_mut().map(|claim| &mut claim.text)) {
+        text.truncate(text.trim_end().len());
     }
     let checked = Checked {
         call: call.clone(),
@@ -289,6 +265,35 @@ pub fn read_answer(
     };
     checked.check().map_err(Fault::new)?;
     Ok(checked)
+}
+
+/// The claim that a heading begins, which has to be numbered `due`.
+fn new_claim(due: usize, number: &str, title: &str) -> Result<Raised, Fault> {
+    if number.parse() != Ok(due) {
+        return Err(Fault::new(format!(
+            "the new claims are not numbered 1, 2, … in turn: {}",
+            quoted(title)
+        )));
+    }
+    Ok(Raised {
+        title: title.trim().to_owned(),
+        at: String::new(),
+        text: String::new(),
+        older: None,
+    })
+}
+
+/// What a heading says of `cause`.
+fn verdict(cause: &Cause, text: &str) -> Result<Verdict, Fault> {
+    let (done, why) = [("done: ", true), ("not done: ", false)]
+        .into_iter()
+        .find_map(|(word, done)| Some((done, text.strip_prefix(word)?)))
+        .ok_or_else(|| Fault::new(format!("{cause} is neither `done: ` nor `not done: `")))?;
+    Ok(Verdict {
+        cause: cause.clone(),
+        done,
+        why: why.trim().to_owned(),
+    })
 }
 
 #[derive(Clone, Copy)]

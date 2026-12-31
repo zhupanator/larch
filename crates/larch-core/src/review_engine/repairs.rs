@@ -501,20 +501,7 @@ fn answer(
 ) -> Result<Answer, Vec<String>> {
     let what = &due.cause;
     if let Some(left) = kind.strip_prefix("left: ") {
-        let reason = Because::ALL.into_iter().find_map(|because| {
-            let why = left.strip_prefix(because.word())?.strip_prefix(": ")?;
-            Some((because, why))
-        });
-        return match reason {
-            _ if !matches!(what, Cause::Job(_)) => Err(vec![format!("{what} can't be left")]),
-            Some((because, why)) => Ok(Answer::Left {
-                because,
-                why: why.trim().to_owned(),
-            }),
-            None => Err(vec![format!(
-                "{what} is left for no known reason: want `left: infrastructure: <why>`, `left: target: <why>` or `left: unrepaired: <why>`"
-            )]),
-        };
+        return left_answer(what, left).map_err(|why| vec![why]);
     }
     let Some(sha) = kind.strip_prefix("fixed in ") else {
         return Err(vec![format!("{what} is neither `fixed in <sha>` nor left")]);
@@ -604,6 +591,25 @@ fn answer(
     };
     fix.check(due).map_err(|why| vec![why])?;
     Ok(Answer::Fixed(Box::new(fix)))
+}
+
+/// What follows `left: `, which only a job may be.
+fn left_answer(what: &Cause, left: &str) -> Result<Answer, String> {
+    if !matches!(what, Cause::Job(_)) {
+        return Err(format!("{what} can't be left"));
+    }
+    Because::ALL
+        .into_iter()
+        .find_map(|because| {
+            let why = left.strip_prefix(because.word())?.strip_prefix(": ")?;
+            let why = why.trim().to_owned();
+            Some(Answer::Left { because, why })
+        })
+        .ok_or_else(|| {
+            format!(
+                "{what} is left for no known reason: want `left: infrastructure: <why>`, `left: target: <why>` or `left: unrepaired: <why>`"
+            )
+        })
 }
 
 /// `<kind> <reference>: <what it shows>`.

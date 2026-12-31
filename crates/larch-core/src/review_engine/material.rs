@@ -69,8 +69,9 @@ pub fn revisions(changes: &[PrChange]) -> Vec<Revision> {
     changes.iter().map(|change| change.now.clone()).collect()
 }
 
-/// The files of a check launched as `launch`. `refused` says why the last
-/// attempt's answer could not be read. A session that begins gets the same
+/// The files of a check launched as `launch`.
+///
+/// `refused` says why the last attempt's answer could not be read. A session that begins gets the same
 /// files, and is told to read all of them and the repository's rules first.
 #[must_use]
 pub fn files(

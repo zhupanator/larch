@@ -20,13 +20,14 @@ use super::{
 };
 use clap::Args;
 use larch_core::{
+    OrderedJson,
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
             is_elsewhere, is_group_epic, is_source, later_edits,
-            map::{Interface, Judged, Map},
+            map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
@@ -36,6 +37,7 @@ use larch_core::{
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
+        ledger::bounded,
         left::Left,
         record::{self, Record},
         subject::{Commit, Digest, Place, Unit},
@@ -113,6 +115,9 @@ fn kept<T: Record<Id = Place>>(
         return Ok(None);
     };
     let name = path.display().to_string();
+    // A key that is there twice could hide what the first one says.
+    OrderedJson::parse_unique(&text)
+        .map_err(|error| format!("{name}: {}", bounded(&error.to_string())))?;
     let record: T = record::take(&name, &text).map_err(|why| why.to_string())?;
     let found = renamed(&record.id(), moves)?;
     if found == *place {
@@ -279,6 +284,12 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let map: Map = kept(&dir.join(MAP), &at, &moves)?
             .ok_or_else(|| format!("cycle {cycle} has no map"))?;
         map.check(&snapshot, &id)?;
+        let blocked = map.ledger.summary().blocked;
+        if blocked != 0 {
+            return Err(format!(
+                "the map of cycle {cycle} is not complete: {blocked} obligation(s) are blocked, and this cycle would not ask for them again. Examine them, and run `epic-map` of that cycle again"
+            ));
+        }
         for one in map.interfaces.all() {
             interfaces.insert(one.name.clone(), renamed(one, &moves)?);
         }
@@ -509,7 +520,7 @@ fn patches(
     Ok(gone)
 }
 
-/// Write the sources and the inventory of criteria as a reader wants them.
+/// Write the sources and their inventories as a reader wants them.
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
         let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
@@ -528,7 +539,13 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
             lines_of(body, criterion)
         );
     }
-    write_atomic(&dir.join("criteria.md"), &all)
+    write_atomic(&dir.join("criteria.md"), &all)?;
+    let inventory = inventory(snapshot, "");
+    let mut items = String::new();
+    for item in inventory.items() {
+        let _ = writeln!(items, "{}\t{}", item.id, item.text);
+    }
+    write_atomic(&dir.join("items.tsv"), &items)
 }
 
 fn lines_of(body: &str, criterion: &Criterion) -> String {
@@ -1056,6 +1073,18 @@ impl Freeze<'_> {
     }
 }
 
+/// The map of `snapshot`, whose id is `id` and whose frozen trees are in `trees`,
+/// as `text` judges it.
+fn judged_map(text: &str, snapshot: &Snapshot, id: &Digest, trees: &Path) -> Result<Map, String> {
+    OrderedJson::parse_unique(text).map_err(|error| error.to_string())?;
+    let judged: Judged = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let map = Map::of(snapshot, id, judged)?;
+    map.check_paths(snapshot, |path| {
+        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
+    })?;
+    Ok(map)
+}
+
 /// `epic-map`: check the judgment on a cycle's snapshot, and write its map.
 ///
 /// # Errors
@@ -1072,13 +1101,8 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
         .ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
     let name = args.judged.display();
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
-    let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
-    let map = Map::of(&snapshot, &id, judged).map_err(|why| format!("{name}: {why}"))?;
-    let trees = dir.join(TREES);
-    map.check_paths(&snapshot, |path| {
-        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
-    })
-    .map_err(|why| format!("{name}: {why}"))?;
+    let map = judged_map(&text, &snapshot, &id, &dir.join(TREES))
+        .map_err(|why| format!("{name}: {}", bounded(&why)))?;
     let text = record::write(&map)?;
     write_atomic(&dir.join(MAP), &text)?;
     let mut lines: Vec<String> = map
@@ -1086,7 +1110,9 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
         .iter()
         .map(|area| format!("area {} {} {}", area.name, area.paths.len(), area.title))
         .collect();
-    let complete = whole(snapshot.is_complete());
+    let summary = map.ledger.summary();
+    lines.push(format!("obligations {summary}"));
+    let complete = whole(snapshot.is_complete() && summary.is_complete());
     lines.push(format!("map {} {complete}", Digest::of(&text)));
     Ok(Outcome::ok(lines))
 }

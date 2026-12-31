@@ -499,7 +499,10 @@ silent-skip rules live under
 ### Archives and remote copies
 
 A run-log archive contains a deterministic representation of an already
-sanitized run tree. Materialization validates identity, paths, types, sizes,
+sanitized run tree. It is made from a private copy of the tree, which is
+scrubbed after it was copied, so an entry that a process adds meanwhile is
+redacted or not in it. A file of the copy that can't be read or scrubbed stops
+the publication. Materialization validates identity, paths, types, sizes,
 digests, expansion, and collision limits before atomic promotion. Remote writes
 are create-only and identity-checked. Retained retry state and local archive
 caches remain private operator state. Moving an archive to object storage does
@@ -831,7 +834,26 @@ directory, and of a sibling run's whose name begins with its name, relative to
 it. It names the file paths of a step's merges and conflicts only when every
 project of the step is the epic's own, or the forge says that anyone can read
 its files. Elsewhere, or when that can't be established, it gives their count,
-and withholds the cause of a landing's conflict whole (#9971). The issue that
+and withholds the cause of a landing's conflict whole (#9971).
+
+The same test decides over words. The epic shows a step's free words only when
+its readers can read every project that the step's issue and PRs name.
+Elsewhere, or when that can't be established, only larch's fixed words, counts,
+step names, states and references are written to the epic: in the plan, the
+state, the continuation and the `timeline`, `anomalies` and `costs` comments. A
+text about the whole session is withheld as soon as one step's is. A private
+GitLab group's epic can be read by a member of any one of its projects, so its
+private projects do not pass the test.
+
+A withheld text of the state or the continuation leaves a mark with an id. The
+id is a digest keyed by the run's `words.key`, a random key with mode `0600`
+that never leaves the run directory, so the id can't be used to test a guess at
+the text. The words stay in the run's own files alone. The owner is
+`crates/larch-core/src/implement_epic/withheld_words.rs`; who can read what is
+decided in `crates/larch-cli/src/implement_epic_commands/readers.rs`. A text
+published before a step was withheld stays in the forge's edit history.
+
+The issue that
 `split` files names its epic only as a digest, since its project may have other
 readers.
 

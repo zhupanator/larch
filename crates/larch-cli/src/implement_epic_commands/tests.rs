@@ -92,6 +92,7 @@ mod protocol;
 mod publications;
 mod publishing;
 mod question_identity;
+mod readers;
 mod real_paths;
 mod real_trees;
 mod record_once;

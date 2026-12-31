@@ -195,6 +195,14 @@ impl Elsewhere {
     }
 }
 
+/// Whether `why` is [`Elsewhere::question`] of some merge, word for word.
+#[must_use]
+pub fn is_question(why: &str) -> bool {
+    why.split_once(": ").is_some_and(|(merged, _)| {
+        Elsewhere::blocked(merged, "").is_some_and(|merge| merge.question() == why)
+    })
+}
+
 /// The merges at another head `note` keeps.
 pub fn all(note: &str) -> impl Iterator<Item = Elsewhere> {
     note_parts(note).filter_map(Elsewhere::parse)

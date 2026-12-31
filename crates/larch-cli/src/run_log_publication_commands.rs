@@ -217,7 +217,10 @@ fn publish_outcome(
             println!("CACHE_DIR={}", result.cache_dir.display());
             println!("REMOTE_STATUS={}", result.remote_status.as_str());
             println!("CACHE_STATUS={}", result.cache_status.as_str());
-            println!("SECRET_SCRUB_VIOLATIONS={secret_scrub_violations}");
+            println!(
+                "SECRET_SCRUB_VIOLATIONS={}",
+                secret_scrub_violations.saturating_add(result.scrub_violations)
+            );
             println!("PUBLISH_OK=true");
             ExitCode::SUCCESS
         }

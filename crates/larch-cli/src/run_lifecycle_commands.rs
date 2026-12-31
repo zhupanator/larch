@@ -540,6 +540,7 @@ mod tests {
                 cache_dir: PathBuf::from("/cache/run-1"),
                 remote_status: RemotePublicationStatus::Created,
                 cache_status: CachePublicationStatus::Promoted,
+                scrub_violations: 0,
             }),
             kept_dir: None,
             secret_scrub_violations: 2,

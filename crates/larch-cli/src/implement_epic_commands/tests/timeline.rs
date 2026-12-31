@@ -304,7 +304,9 @@ mod timeline_tests {
                 world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
                 world.forge.add_project(n.app);
                 world.forge.add_project(n.lib);
-                if let Some(settings) = world.forge.state().settings.get_mut(n.lib) {
+                for (project, public) in [(n.app, false), (n.lib, public)] {
+                    let mut state = world.forge.state();
+                    let settings = state.settings.get_mut(project).expect("settings");
                     settings.public_files = public;
                 }
                 let step = Step::new("s1", StepKind::Issue, None);

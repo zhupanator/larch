@@ -1043,6 +1043,53 @@ fn a_scrub_keeps_the_entry_that_another_process_appends_meanwhile() {
     assert!(!RunLogLock::path_for(&log).exists());
 }
 
+/// The log is written once more while the scrub is at the files behind it. The
+/// archive has that entry too, redacted as the rest.
+#[tokio::test]
+async fn an_archive_holds_a_late_entry_as_redacted_as_the_rest() {
+    let harness = Harness::new();
+    let store = MemoryStore::default();
+    let secret = format!("ghp_{}", "D".repeat(24));
+    let source = standalone_source(&harness, "late-entry", "payload\n");
+    let log = source.join("a.log");
+    fs::write(&log, format!("first {secret}\n")).unwrap();
+    for index in 0..400 {
+        fs::write(source.join(format!("b-{index:03}.txt")), "text\n".repeat(400)).unwrap();
+    }
+    let writer = std::thread::spawn({
+        let (log, secret) = (log.clone(), secret.clone());
+        move || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::time::Instant::now() < end {
+                let text = fs::read_to_string(&log).unwrap_or_default();
+                if text.contains("<REDACTED-TOKEN>") {
+                    return fs::write(&log, format!("{text}late {secret}\n"));
+                }
+                std::thread::yield_now();
+            }
+            panic!("the log was never redacted");
+        }
+    });
+    let published =
+        publish_standalone(&harness, &store, "review", "late-entry", Some(&source)).await;
+    writer.join().unwrap().unwrap();
+    let object_key = format!(
+        "{}/{}",
+        harness.enabled.storage().unwrap().prefix(),
+        published.remote_key
+    );
+    let mut expanded = Vec::new();
+    GzDecoder::new(store.object(&object_key).as_slice())
+        .read_to_end(&mut expanded)
+        .unwrap();
+    let expanded = String::from_utf8_lossy(&expanded);
+    assert!(expanded.contains("late <REDACTED-TOKEN>"));
+    assert!(!expanded.contains(&secret));
+    let cached = fs::read_to_string(published.cache_dir.join("a.log")).unwrap();
+    assert!(!cached.contains(&secret), "{cached}");
+    assert_eq!(published.scrub_violations, 2);
+}
+
 #[tokio::test]
 async fn direct_staging_publication_scrubs_before_creating_the_pending_archive() {
     let harness = Harness::new();

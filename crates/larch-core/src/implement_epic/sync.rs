@@ -75,6 +75,16 @@ pub fn is_closed_early_question(why: &str, issue: &str, step: &str) -> bool {
     .is_some_and(|state| StepState::parse(state).is_some())
 }
 
+/// Whether `why` is [`closed_early_question`] about any issue and step.
+#[must_use]
+pub fn is_any_closed_early_question(why: &str) -> bool {
+    why.split_once(' ').is_some_and(|(issue, _)| {
+        why.split_once(" while step ")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .is_some_and(|step| is_closed_early_question(why, issue, step))
+    })
+}
+
 /// Why the forge will not make an issue a child of the epic, so the run
 /// records it once and never tries the add again (#9356).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

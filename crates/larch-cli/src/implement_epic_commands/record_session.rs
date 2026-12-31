@@ -7,12 +7,13 @@ use super::{
     binding::{normalize_epic, with_forge},
     bindings::{read_binding, runs},
     check_pin,
-    checkpoint::{update_from, write_comments},
+    checkpoint::{shown, update_from, write_comments},
     installation::loop_dirs,
     ledger::{ledger, session_runs},
     lifting::loop_dir,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
+    readers::Readers,
     recovering::run_gone,
     watching::{
         agent_files, calls_of, check_transcript, prices_of, recorded_agents, session_dir_of,
@@ -34,6 +35,7 @@ use larch_core::implement_epic::{
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
+    withheld_words::{self, Hidden},
 };
 use larch_core::review_engine::costs::{ExecutionKey, tells_as_much};
 use std::{
@@ -304,6 +306,26 @@ pub fn protocol_of(epic: &str, key: &str, state: Option<u8>) -> Result<u8, Strin
     let runs = runs();
     let named = runs.agreed(&records)?;
     runs.settled(&format!("session {key}"), named)
+}
+
+/// Whose words `epic` doesn't show, by the table of the session's `run` or,
+/// with that gone, by the epic's own.
+///
+/// # Errors
+/// Fails on a forge error, and on a record that cannot be read.
+async fn hidden_words(
+    forge: &dyn RunForge,
+    run: Option<&Run>,
+    epic: &str,
+) -> Result<Hidden, String> {
+    let table = if let Some(run) = run {
+        run.table()?
+    } else {
+        let view = (forge.read_epic(epic).await).map_err(|error| error.to_string())?;
+        let body = parts::unfold(forge, epic, &view.body).await?;
+        blocks::read_state(&body, &runs())?.map_or_default(|state| state.table)
+    };
+    Ok(Readers::new(forge, epic.to_owned()).hidden(&table).await)
 }
 
 /// The protocol of the session `key` and the names of its steps, which keep a
@@ -611,10 +633,12 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         note,
         patch.as_deref(),
     );
-    write_comments(forge, epic, "costs", key, &text).await?;
+    let hidden = hidden_words(forge, run.as_ref(), epic).await?;
+    let public = shown(&hidden, withheld_words::costs, Some(text)).unwrap_or_default();
+    write_comments(forge, epic, "costs", key, &public).await?;
     // The loop driver's cut is recorded once its comment is written.
     priced.driver.record()?;
-    if let Some(anomalies) = &anomalies {
+    if let Some(anomalies) = &shown(&hidden, withheld_words::anomalies, anomalies) {
         write_comments(forge, epic, "anomalies", key, anomalies).await?;
     }
     let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));

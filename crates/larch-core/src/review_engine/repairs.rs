@@ -8,7 +8,7 @@
 
 use super::{
     discussion::Sources,
-    left::Cause,
+    left::{Cause, Touched},
     position::Required,
     record::Record,
     settled::{Item, Settled},
@@ -16,7 +16,7 @@ use super::{
         Commit, Evidence, EvidenceKind, Place, Revision, Severity, check_evidence, distinct, filled,
     },
 };
-use crate::text::balanced_fence_line_indices;
+use crate::{private_key_line, text::balanced_fence_line_indices};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
@@ -84,7 +84,7 @@ impl Due {
         }
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         let what = self.cause.to_string();
         if what.contains(['\n', '\r']) || what.trim_end().len() != what.len() {
             return Err(format!("{what:?} is no name on one line"));
@@ -104,6 +104,12 @@ impl Due {
             Severity::Blocking => "blocking",
         };
         let _ = writeln!(text, "## {}. {severity}\n", self.cause);
+        self.body(text);
+        text.push('\n');
+    }
+
+    /// Its lines below the heading.
+    pub(super) fn body(&self, text: &mut String) {
         let _ = writeln!(text, "failure: {}", inset(&self.failure));
         let _ = writeln!(text, "required: {}", inset(&self.required));
         for (at, case) in self.all_cases().iter().enumerate() {
@@ -119,7 +125,6 @@ impl Due {
                 inset(&one.shows)
             );
         }
-        text.push('\n');
     }
 }
 
@@ -247,7 +252,25 @@ impl Fix {
             .collect()
     }
 
-    fn check(&self, due: &Due) -> Result<(), String> {
+    /// Its labelled lines.
+    pub(super) fn write(&self, text: &mut String) {
+        let _ = writeln!(text, "change: {}", inset(&self.change));
+        shown(text, "failed", &self.failed);
+        for (at, evidence) in self.cases.iter().enumerate() {
+            pieces(text, &format!("case {}", at + 1), evidence);
+        }
+        shown(text, "nearby", &self.nearby);
+        shown(text, "recovery", &self.recovery);
+        let _ = writeln!(text, "elsewhere: {}", inset(&self.elsewhere));
+        if let Some(why) = &self.no_test {
+            let _ = writeln!(text, "no test: {}", inset(why));
+        }
+        if let Some(left) = &self.left {
+            let _ = writeln!(text, "left: {}", inset(left));
+        }
+    }
+
+    pub(super) fn check(&self, due: &Due) -> Result<(), String> {
         let what = due.cause.to_string();
         filled(&what, "`change`", &self.change)?;
         filled(&what, "`elsewhere`", &self.elsewhere)?;
@@ -318,6 +341,85 @@ impl Record for Repairs {
     }
 }
 
+/// One push of a round: the answers that came with it, and what it changed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Push {
+    pub repairs: Repairs,
+    /// One for each PR whose head it moved.
+    pub changes: Vec<Touched>,
+}
+
+impl Push {
+    /// Whether something was repaired, and not only left.
+    #[must_use]
+    pub fn repairs_something(&self) -> bool {
+        let fixed = |answer: &Answer| matches!(answer, Answer::Fixed(_));
+        self.repairs.answers.iter().any(fixed)
+    }
+
+    /// Whether its repairs need a check: that of a settled item, and one that
+    /// isn't proven to leave the PR's own change as it was.
+    #[must_use]
+    pub fn needs_check(&self) -> bool {
+        let item = |(due, answer): (&Due, &Answer)| {
+            matches!((&due.cause, answer), (Cause::Item(_), Answer::Fixed(_)))
+        };
+        let changed = !self.changes.iter().all(|it| it.equivalent);
+        self.repairs_something()
+            && (changed || self.repairs.due.iter().zip(&self.repairs.answers).any(item))
+    }
+
+    /// Refuse a push that doesn't go on from `before`, where the PRs stood, and
+    /// one whose answers don't say what it did.
+    ///
+    /// # Errors
+    /// Says what the author has to answer otherwise.
+    pub fn follows(&self, before: &[Revision]) -> Result<(), String> {
+        let mut moved = Vec::new();
+        for now in &self.repairs.revisions {
+            let old = before.iter().find(|it| it.of == now.of);
+            let old = old.ok_or_else(|| format!("nobody reviewed {}", now.of))?;
+            if old.head != now.head {
+                moved.push((&now.of, &old.head, &now.head));
+            }
+        }
+        let changes = self.changes.iter().map(|it| &it.change);
+        if !changes.map(|it| (&it.pr, &it.from, &it.to)).eq(moved) {
+            return Err("what the push changed isn't on record".to_owned());
+        }
+        if self.repairs_something() {
+            if self.changes.is_empty() {
+                return Err(
+                    "an answer says `fixed` and nothing was pushed since the last one: push the repair, or say why the job is left"
+                        .to_owned(),
+                );
+            }
+        } else if let Some(other) = self.changes.iter().find(|it| !it.equivalent) {
+            return Err(format!(
+                "every job was left, and {} changed: a change that repairs nothing is reviewed by nobody",
+                other.change.pr
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Record for Push {
+    const KIND: &'static str = "review-push";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.repairs.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.repairs.check()?;
+        (self.changes.iter()).try_for_each(|it| it.change.check())
+    }
+}
+
 impl Repairs {
     /// The answers' text, in the form [`answered`] reads.
     #[must_use]
@@ -331,20 +433,7 @@ impl Repairs {
                 }
                 Answer::Fixed(fix) => {
                     let _ = writeln!(text, "## {}. fixed in {}\n", due.cause, fix.commit);
-                    let _ = writeln!(text, "change: {}", inset(&fix.change));
-                    shown(&mut text, "failed", &fix.failed);
-                    for (at, evidence) in fix.cases.iter().enumerate() {
-                        pieces(&mut text, &format!("case {}", at + 1), evidence);
-                    }
-                    shown(&mut text, "nearby", &fix.nearby);
-                    shown(&mut text, "recovery", &fix.recovery);
-                    let _ = writeln!(text, "elsewhere: {}", inset(&fix.elsewhere));
-                    if let Some(why) = &fix.no_test {
-                        let _ = writeln!(text, "no test: {}", inset(why));
-                    }
-                    if let Some(left) = &fix.left {
-                        let _ = writeln!(text, "left: {}", inset(left));
-                    }
+                    fix.write(&mut text);
                     text.push('\n');
                 }
             }
@@ -411,6 +500,12 @@ pub fn answered(
     let lines: Vec<&str> = text.lines().collect();
     let fenced = balanced_fence_line_indices(&lines);
     let mut faults = Vec::new();
+    // It couldn't be made public, and what follows the mark may be a key.
+    if let Some(line) = private_key_line(text) {
+        faults.push(format!(
+            "line {line} has a private key's BEGIN mark: write it in words, and no key"
+        ));
+    }
     let mut given: Vec<Option<(String, Fields)>> = vec![None; due.len()];
     let mut at = None;
     for (index, line) in lines.iter().enumerate() {

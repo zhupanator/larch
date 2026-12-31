@@ -123,6 +123,32 @@ pub fn read<T: Record>(name: &str, text: Option<&str>, id: &T::Id) -> Result<Opt
     }
 }
 
+/// The record of the round `place` that `text`, the content of `name`, holds,
+/// whichever of that round it is; `None` when there is no text at all.
+///
+/// # Errors
+/// As [`read`].
+pub fn read_at<T: Record>(
+    name: &str,
+    text: Option<&str>,
+    place: &Place,
+) -> Result<Option<T>, Fault> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let record: T = take(name, text)?;
+    let id = record.id();
+    let found = id.as_ref();
+    if found == place {
+        Ok(Some(record))
+    } else {
+        Err(Fault::Foreign {
+            name: name.to_owned(),
+            why: format!("of {found}, not of {place}"),
+        })
+    }
+}
+
 /// The record that `text`, the content of `name`, holds, whichever it is.
 fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
     let unreadable = |why: String| Fault::Unreadable {

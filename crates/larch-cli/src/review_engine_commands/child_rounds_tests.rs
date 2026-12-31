@@ -1,0 +1,417 @@
+#[cfg(test)]
+mod review_engine_child_rounds_tests {
+    use super::super::{
+        child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps, keep_repairs},
+        driving::save,
+    };
+    use crate::implement_epic_commands::review_cli::ReviewClone;
+    use larch_adapters::runtime::LarchRuntime;
+    use larch_core::review_engine::{
+        call::{CallId, Duty},
+        checked::{Checked, Verdict},
+        claims::{Claim, Group, Inventory, Outcome, Sorting},
+        decision::Decision,
+        left::{Cause, Gap, Gaps, Left},
+        position::{Condition, Position, Positions, Required, View, Wording},
+        record::{Record, RecordRef, write},
+        repairs::{Due, Repairs, answered},
+        rounds::Next,
+        settled::{Item, Settled, Settlement},
+        subject::{
+            Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
+            ItemId, Party, Place, Revision, Severity, Unit,
+        },
+    };
+    use larch_test_support::{RecordedGit, RunFolder, git};
+    use std::{fmt::Write as _, fs, path::Path};
+
+    fn place(round: u8) -> Place {
+        Place {
+            subject: "acme/widgets#7".to_owned(),
+            unit: Unit::Child {
+                step: "7b".to_owned(),
+            },
+            round,
+        }
+    }
+
+    fn call(round: u8, duty: Duty, reviewer: &str) -> CallId {
+        CallId {
+            place: place(round),
+            reviewer: Party::new(reviewer).expect("party"),
+            stands_for: None,
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    fn named<T: Record>(record: &T) -> RecordRef {
+        RecordRef::of(record, &write(record).expect("written"))
+    }
+
+    /// A repository, and the review whose records are beside it.
+    struct Review {
+        folder: RunFolder,
+        base: Commit,
+    }
+
+    impl Review {
+        fn new() -> Self {
+            let folder = RunFolder::new();
+            let repo = folder.path().join("repo");
+            fs::create_dir_all(&repo).expect("folder");
+            git(&repo, &["init", "--quiet", "-b", "main"]);
+            let base = commit(&repo, "base");
+            Self { folder, base }
+        }
+
+        fn repo(&self) -> std::path::PathBuf {
+            self.folder.path().join("repo")
+        }
+
+        fn dir(&self) -> std::path::PathBuf {
+            self.folder.path().join("records")
+        }
+
+        /// The PR at a new commit, which changes the file `name`.
+        fn push(&self, name: &str) -> Vec<Revision> {
+            vec![Revision {
+                of: "acme/widgets#12".to_owned(),
+                base: self.base.clone(),
+                head: commit(&self.repo(), name),
+            }]
+        }
+
+        /// The next operation as whoever comes now reads it from the disk.
+        fn next(&self, outside: &[Due]) -> Result<Next, String> {
+            Child::load(&self.dir(), &place(1))?.history(|history| history.next(outside))
+        }
+
+        /// Repair what is due in a push that changes `name`.
+        fn repair(&self, name: &str, outside: &[Due]) {
+            let Ok(Next::Repair { round, due }) = self.next(outside) else {
+                panic!("{:?}", self.next(outside));
+            };
+            let now = self.push(name);
+            let mut text = String::new();
+            for due in &due {
+                let _ = write!(
+                    text,
+                    "## {}. fixed in {}\nchange: it asks for the length\nfailed: run crash: it fails\ncase 1: test cut_file: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n",
+                    due.cause, now[0].head
+                );
+            }
+            let repairs = answered((&place(round), &now), &due, &text, &|_| true).expect("answers");
+            for _ in 0..2 {
+                self.keep(&repairs).expect("kept");
+            }
+        }
+
+        fn keep(&self, repairs: &Repairs) -> Result<(), String> {
+            let runner = RecordedGit::new("child_rounds");
+            let repo = self.repo();
+            let clone = ReviewClone::new(&repo, &runner);
+            let runtime = LarchRuntime::current_thread().expect("runtime");
+            runtime.block_on(keep_repairs(&self.dir(), &clone, repairs))
+        }
+
+        /// Check the last repairs, none of which is done.
+        fn check(&self) {
+            let Ok(Next::Check { round }) = self.next(&[]) else {
+                panic!("{:?}", self.next(&[]));
+            };
+            let child = Child::load(&self.dir(), &place(1)).expect("loaded");
+            let repairs = child.history(|history| {
+                let last = history.rounds.last().expect("a round");
+                last.repairs.last().expect("repairs").repairs.clone()
+            });
+            let checked = Checked {
+                call: call(round, Duty::Check, "child-generic"),
+                repairs: named(&repairs),
+                revisions: repairs.revisions.clone(),
+                verdicts: (repairs.due.iter())
+                    .map(|due| Verdict {
+                        cause: due.cause.clone(),
+                        done: false,
+                        why: "the test fails".to_owned(),
+                    })
+                    .collect(),
+                raised: Vec::new(),
+            };
+            keep_checked(&self.dir(), &checked).expect("kept");
+        }
+
+        fn left(&self) -> Result<Left, String> {
+            Child::load(&self.dir(), &place(1))?.left()
+        }
+    }
+
+    fn commit(repo: &Path, name: &str) -> Commit {
+        fs::write(repo.join(name), name).expect("written");
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "--quiet", "-m", name]);
+        Commit::new(&git(repo, &["rev-parse", "HEAD"])).expect("commit")
+    }
+
+    /// The claims of the first round: none, or one that the judge kept.
+    fn claims(revisions: Vec<Revision>, kept: bool) -> Inventory {
+        let id = ClaimId::new("B001").expect("claim id");
+        let claim = Claim {
+            id: id.clone(),
+            title: "a cut file".to_owned(),
+            at: "src/a.rs:3".to_owned(),
+            texts: vec!["it reads as empty".to_owned()],
+            from: vec![FindingRef {
+                place: place(1),
+                finder: Party::new("child-proposer").expect("party"),
+                assignment: Assignment::new("whole").expect("assignment"),
+                number: 1,
+                record: Digest::of("the search"),
+            }],
+            older: None,
+        };
+        let group = Group {
+            claims: vec![id],
+            outcome: Outcome::Decided {
+                decision: Decision::KeepHarm,
+                fact: "it does".to_owned(),
+            },
+        };
+        Inventory {
+            place: place(1),
+            revisions,
+            answered: vec![
+                call(1, Duty::Search, "child-generic"),
+                call(1, Duty::Search, "child-proposer"),
+            ],
+            coverage: Vec::new(),
+            claims: kept.then_some(claim).into_iter().collect(),
+            known: Vec::new(),
+            sorting: Sorting::Ended {
+                calls: (kept.then(|| call(1, Duty::Sort, "child-judge")).into_iter()).collect(),
+                groups: kept.then_some(group).into_iter().collect(),
+                maybe_same: Vec::new(),
+                same: Vec::new(),
+            },
+        }
+    }
+
+    fn red_job() -> Due {
+        Due {
+            cause: Cause::Job("CI/test".to_owned()),
+            severity: Severity::Blocking,
+            failure: "it fails".to_owned(),
+            required: "it passes".to_owned(),
+            cases: Vec::new(),
+            proof: "it runs".to_owned(),
+            evidence: Vec::new(),
+        }
+    }
+
+    /// Acceptance 1: three rounds, each operation by someone who has only the
+    /// records, and what the last push changed from the commits.
+    #[test]
+    fn a_review_goes_on_from_its_records_to_the_end() {
+        let review = Review::new();
+        assert_eq!(review.next(&[]), Ok(Next::Search));
+        let found = claims(review.push("change"), false);
+        keep_claims(&review.dir(), &found).expect("kept");
+        keep_claims(&review.dir(), &found).expect("the same again");
+        keep_claims(&review.dir(), &claims(found.revisions, true)).expect_err("others");
+        assert_eq!(review.next(&[]), Ok(Next::Agree { round: 1 }));
+        review.repair("one", &[red_job()]);
+        review.left().expect_err("the check is due");
+        review.check();
+        review.repair("two", &[]);
+        review.check();
+        review.repair("three", &[]);
+        assert_eq!(review.next(&[]), Ok(Next::Agree { round: 3 }));
+        let left = review.left().expect("left");
+        assert_eq!((left.place, left.repairs.len()), (place(3), 1));
+        assert_eq!(left.repairs[0].changes[0].paths, ["three"]);
+
+        // A round or a push that went missing is said, whatever is left of it.
+        fs::remove_file(folder(&review.dir(), 2).join("repairs-1.json")).expect("removed");
+        review
+            .next(&[])
+            .expect_err("the third round was opened by nothing");
+        fs::remove_dir_all(folder(&review.dir(), 2)).expect("removed");
+        review.next(&[]).expect_err("a round is missing");
+    }
+
+    /// A finder that was out is on record, or the review doesn't go on.
+    #[test]
+    fn a_gap_outlives_the_session_that_met_it() {
+        let review = Review::new();
+        let mut found = claims(review.push("change"), false);
+        found.answered.pop();
+        keep_claims(&review.dir(), &found).expect("kept");
+        review.next(&[]).expect_err("the proposer is missing");
+        let gaps = Gaps {
+            place: place(1),
+            gaps: vec![Gap {
+                reviewer: Party::new("child-proposer").expect("party"),
+                assignment: Assignment::new("whole").expect("assignment"),
+                what: None,
+                why: "both attempts failed".to_owned(),
+            }],
+        };
+        for _ in 0..2 {
+            keep_gaps(&review.dir(), &gaps).expect("kept");
+        }
+        assert_eq!(review.next(&[]), Ok(Next::Agree { round: 1 }));
+        assert_eq!(review.left().expect("left").gaps, gaps.gaps);
+    }
+
+    /// Answers that don't say what the push did are kept by nothing, and the
+    /// author can give them again.
+    #[test]
+    fn a_push_is_held_to_its_answers_before_it_is_kept() {
+        let review = Review::new();
+        let read = review.push("change");
+        keep_claims(&review.dir(), &claims(read.clone(), false)).expect("kept");
+        let answer = |now: &[Revision], text: &str| {
+            answered((&place(1), now), &[red_job()], text, &|_| true).expect("answers")
+        };
+        let fixed = |now: &[Revision]| {
+            answer(
+                now,
+                &format!(
+                    "## job CI/test. fixed in {}\nchange: it waits\nfailed: run crash: it fails\ncase 1: test cut_file: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n",
+                    now[0].head
+                ),
+            )
+        };
+        let left = "## job CI/test. left: infrastructure: the runner was lost\n";
+        review.keep(&fixed(&read)).expect_err("nothing was pushed");
+        review
+            .keep(&answer(&read, left))
+            .expect("left where it was");
+        assert_eq!(review.next(&[]), Ok(Next::Agree { round: 1 }));
+        let now = review.push("more");
+        review
+            .keep(&answer(&now, left))
+            .expect_err("nobody reviewed it");
+        review.keep(&fixed(&now)).expect("a repair");
+        assert_eq!(review.next(&[]), Ok(Next::Check { round: 2 }));
+    }
+
+    /// Contract 12: the target's changes alone keep the review.
+    #[test]
+    fn an_update_from_the_target_alone_opens_no_round() {
+        for own in [false, true] {
+            let review = Review::new();
+            let repo = review.repo();
+            git(&repo, &["checkout", "--quiet", "-b", "pr"]);
+            let read = review.push("change");
+            keep_claims(&review.dir(), &claims(read, false)).expect("kept");
+            git(&repo, &["checkout", "--quiet", "main"]);
+            let base = commit(&repo, "theirs");
+            git(&repo, &["checkout", "--quiet", "pr"]);
+            git(&repo, &["merge", "--quiet", "--no-edit", "main"]);
+            if own {
+                commit(&repo, "mine");
+            }
+            let now = vec![Revision {
+                of: "acme/widgets#12".to_owned(),
+                base,
+                head: Commit::new(&git(&repo, &["rev-parse", "HEAD"])).expect("commit"),
+            }];
+            let left = "## job CI/test. left: target: main had the failure\n";
+            let answer = answered((&place(1), &now), &[red_job()], left, &|_| true);
+            let kept = review.keep(&answer.expect("answers"));
+            assert_eq!(kept.is_err(), own, "{kept:?}");
+            assert_eq!(review.next(&[]), Ok(Next::Agree { round: 1 }));
+            if !own {
+                let left = review.left().expect("left");
+                assert_eq!(left.revisions, now);
+                assert!(left.is_empty());
+            }
+        }
+    }
+
+    /// The records of the judge and of the negotiators are read where those
+    /// wrote them.
+    #[test]
+    fn a_settled_claim_is_due_with_the_condition_of_its_position() {
+        let review = Review::new();
+        let claims = claims(review.push("change"), true);
+        let round = folder(&review.dir(), 1);
+        fs::create_dir_all(&round).expect("folder");
+        save(&round, "sorted.json", &claims).expect("sorted");
+        assert_eq!(review.next(&[]), Ok(Next::Settle { round: 1 }));
+        let item = ItemId::new("7b-1").expect("item id");
+        let of = vec![ClaimRef {
+            place: place(1),
+            claim: claims.claims[0].id.clone(),
+        }];
+        let evidence = vec![Evidence {
+            kind: EvidenceKind::Test,
+            reference: "cut_file".to_owned(),
+            shows: "the tail is gone".to_owned(),
+        }];
+        let condition = Condition {
+            failure: "a cut file reads as empty".to_owned(),
+            required: Required::Text("it is refused by name".to_owned()),
+            cases: Vec::new(),
+            proof: "cut it at every byte".to_owned(),
+            contract: None,
+        };
+        let positions = Positions {
+            place: place(1),
+            exchange: 1,
+            by: Party::new("child-generic").expect("party"),
+            stands_for: None,
+            claims: named(&claims),
+            shown: Vec::new(),
+            items: vec![Position {
+                item: item.clone(),
+                claims: of.clone(),
+                regrouped: None,
+                view: View::Repair {
+                    severity: Severity::Blocking,
+                    condition: Wording::Text(Box::new(condition)),
+                },
+                repairs: Vec::new(),
+                evidence: evidence.clone(),
+                refutations: Vec::new(),
+                against: Vec::new(),
+                changed: None,
+                same: Vec::new(),
+            }],
+        };
+        save(&round, "positions-1-child-generic.json", &positions).expect("positions");
+        let settlement = Settlement {
+            place: place(1),
+            claims: named(&claims),
+            positions: vec![named(&positions)],
+            items: vec![Item {
+                id: item.clone(),
+                claims: of,
+                finders: claims.claims[0].from.clone(),
+                outcome: Settled::Repair {
+                    severity: Severity::Blocking,
+                    condition: Wording::Position {
+                        record: named(&positions),
+                        item,
+                    },
+                    choice: None,
+                },
+                evidence,
+                unfiltered: false,
+                beside: Vec::new(),
+                disagreement: None,
+            }],
+        };
+        save(&round, "settlement.json", &settlement).expect("settlement");
+        let Ok(Next::Repair { round: 1, due }) = review.next(&[red_job()]) else {
+            panic!("{:?}", review.next(&[red_job()]));
+        };
+        assert_eq!(due.len(), 2, "the red job goes with it");
+        assert_eq!(due[0].required, "it is refused by name");
+        fs::remove_file(round.join("positions-1-child-generic.json")).expect("removed");
+        review.next(&[]).expect_err("the condition is gone");
+    }
+}

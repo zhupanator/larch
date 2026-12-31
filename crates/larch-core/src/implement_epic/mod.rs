@@ -126,6 +126,7 @@ pub mod records;
 pub mod red_round;
 pub mod reformat;
 pub mod relocation;
+pub mod remainder_record;
 pub mod reports;
 pub mod requests;
 pub mod reread;

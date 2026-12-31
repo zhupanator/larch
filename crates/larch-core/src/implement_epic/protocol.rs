@@ -115,6 +115,13 @@ pub const fn keeps_landings(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether what a child's review left goes on its PR, with its reference in the
+/// epic's state (#9556).
+#[must_use]
+pub const fn keeps_remainders(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether no step starts before the first checkpoint, which makes the epic
 /// itself hold its protocol.
 #[must_use]
@@ -314,6 +321,20 @@ pub fn check_vote(protocol: u8) -> Result<(), String> {
             "protocol {protocol} has no vote: its negotiators settle a review's claims by discussion"
         ))
     }
+}
+
+/// Refuse protocol 2's end of a review where the review ends by itself.
+///
+/// # Errors
+/// Under protocol 3, whose command counts the rounds from the review's records
+/// and whose owner decides no finding alone (#9556).
+pub fn check_end_path(protocol: u8) -> Result<(), String> {
+    if keeps_remainders(protocol) {
+        return Err(format!(
+            "a review of protocol {protocol} counts its own rounds and ends by itself: nobody reserves one, and no finding is decided alone"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether a fixer may make a round's fixes in the owner's place.

@@ -23,7 +23,7 @@ use larch_core::implement_epic::{
     checks::Files,
     forge::RunForge,
     inputs::{self, drop_strays},
-    reviewed,
+    protocol, reviewed,
     settings::round_lock_seconds_setting,
     table::{Step, reference_parts},
     timeline, utc_now, waiting,
@@ -175,7 +175,7 @@ async fn post(
 pub fn decide(args: &DecideArgs) -> Verb {
     let seconds = round_lock_seconds_setting(bindings::env)?;
     let (run, step) = step_of(&args.dir)?;
-    run.protocol()?;
+    protocol::check_end_path(run.protocol()?)?;
     let table = run.table()?;
     let row = table
         .get(&step)

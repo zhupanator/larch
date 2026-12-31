@@ -1,0 +1,161 @@
+//! The end of a child's review under protocol 3 (#9556): what it left goes on
+//! the child's PR, is read back, and only then is named in the epic's state.
+//!
+//! A new session reads it by that name. A file that is missing, changed or in
+//! another form is an error, and never says that nothing is left.
+
+use super::{
+    Run,
+    posting::Unposted,
+    publishing::establish,
+    recording::StateLock,
+    round_files::{counting_files, post_once, write_durable},
+};
+use larch_core::{
+    implement_epic::{
+        forge::RunForge,
+        protocol,
+        remainder_record::{self, Named, noted},
+        shared_notes,
+    },
+    review_engine::{
+        left::Left,
+        remainder::{file_name, read_parts, remainder},
+        subject::{Digest, Place, Unit},
+    },
+};
+
+/// Put what the review of `step` left on `pr`, its first PR, read it back, and
+/// name it in the step's row. The review has then ended in agreement. Done
+/// again, it posts nothing twice.
+///
+/// # Errors
+/// A record of another step or of heads that the PRs no longer have, a post
+/// that fails or that nothing shows to be there, a PR that shows another text,
+/// and a file error. The step then names no new file.
+pub async fn publish(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, pr): (&str, &str),
+    left: &Left,
+) -> Result<Named, Unposted> {
+    if !protocol::keeps_remainders(run.protocol()?) {
+        return Err("only a review of protocol 3 leaves such a file"
+            .to_owned()
+            .into());
+    }
+    if place(run, step, left.place.round) != left.place {
+        return Err(format!("what is left is of {}, not of step {step}", left.place).into());
+    }
+    for at in &left.revisions {
+        let now = forge.read_change(&at.of).await;
+        let now = now.map_err(|error| error.to_string())?.head;
+        if now != at.head.as_str() {
+            return Err(
+                format!("{} is at {now}, and its review ended at {}", at.of, at.head).into(),
+            );
+        }
+    }
+    let to = establish(forge, run, step, pr, None).await?;
+    let texts = remainder(left)?;
+    let round = u32::from(left.place.round);
+    let named = Named {
+        round,
+        digests: texts
+            .iter()
+            .map(|text| Digest::of(text).to_string())
+            .collect(),
+    };
+    // A part is judged with the others.
+    for (part, text) in (1..).zip(&texts) {
+        write_durable(&to.dir, &file_name(round, part), text.as_bytes(), None)?;
+    }
+    for (part, text) in (1..).zip(&texts) {
+        let file = file_name(round, part);
+        let what = (texts.len() > 1).then(|| {
+            format!(
+                "What the review left after round {round}, part {part} of {}",
+                texts.len()
+            )
+        });
+        post_once(
+            forge,
+            &to,
+            &[pr.to_owned()],
+            &file,
+            Ok(text.clone()),
+            what.as_deref(),
+        )
+        .await?;
+    }
+    if on_the_pr(forge, (step, pr), &named, &left.place).await? != read_back(&texts, &named, left)?
+    {
+        return Err(format!("{pr} shows another text of what the review left").into());
+    }
+    let _lock = StateLock::take(run, step)?;
+    let mut table = run.table()?;
+    let row = table.get_mut(step)?;
+    shared_notes::whole(row)?;
+    row.note = noted(&row.note, &named);
+    run.save_table(&table)?;
+    Ok(named)
+}
+
+/// The record as its own texts hold it, without its secrets.
+fn read_back(texts: &[String], named: &Named, left: &Left) -> Result<Left, String> {
+    let texts = texts.iter().cloned().map(Some);
+    let parts: Vec<_> = (named.parts().map(|(file, _)| file)).zip(texts).collect();
+    read_parts(&parts, &left.place).map_err(|fault| fault.to_string())
+}
+
+/// What the review of `step` left, by the file that its row names. `None` when
+/// the row names none: then nobody knows what is left.
+///
+/// # Errors
+/// A forge read that fails, and a file that is missing, changed or another's.
+pub async fn read(forge: &dyn RunForge, run: &Run, step: &str) -> Result<Option<Left>, String> {
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    let Some(named) = remainder_record::of(row) else {
+        return Ok(None);
+    };
+    let pr = (row.mr.first()).ok_or_else(|| format!("step {step} has no PR on record"))?;
+    let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
+    let place = place(run, step, round);
+    let left = on_the_pr(forge, (step, pr), &named, &place).await?;
+    Ok(Some(left))
+}
+
+/// The record on `pr`, each part of it with the digest that `named` has.
+async fn on_the_pr(
+    forge: &dyn RunForge,
+    (step, pr): (&str, &str),
+    named: &Named,
+    place: &Place,
+) -> Result<Left, String> {
+    let mut files = counting_files(forge, step, pr).await?;
+    let mut parts = Vec::new();
+    for (name, digest) in named.parts() {
+        let text = files.remove(&name);
+        if let Some(text) = &text
+            && Digest::of(text).to_string() != digest
+        {
+            return Err(format!(
+                "{name} on {pr} isn't the one that step {step} names"
+            ));
+        }
+        parts.push((name, text));
+    }
+    read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}"))
+}
+
+/// The place of round `round` of the review of `step`, whose subject is the epic.
+fn place(run: &Run, step: &str, round: u8) -> Place {
+    Place {
+        subject: run.epic(),
+        unit: Unit::Child {
+            step: step.to_owned(),
+        },
+        round,
+    }
+}

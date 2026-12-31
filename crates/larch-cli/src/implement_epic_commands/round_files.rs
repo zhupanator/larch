@@ -22,6 +22,7 @@ use larch_core::implement_epic::{
     handback::recording::digest,
     holder, inputs,
     preparation::{Mark, Reservation},
+    protocol,
     publishing::Kind,
     read_evidence, read_optional, reviewed, rounds,
     settings::round_lock_seconds_setting,
@@ -945,6 +946,7 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
 pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let seconds = lock_seconds()?;
     let (run, mut context) = protocol_two(&args.run, &args.step, &args.prs)?;
+    protocol::check_end_path(run.protocol()?)?;
     let mut lines = with_forge(&run.epic(), async |forge, _| {
         fetch(forge, &run, &context).await
     })?;

@@ -4,7 +4,7 @@
 
 use super::{
     Run, all_file_names, checkpoint,
-    round_files::{self, check_pr, is_carried},
+    round_files::{self, check_pr, is_carried, names_in},
     round_inputs::{associated, known, shown, trusted},
     steps::settle_files,
 };
@@ -230,8 +230,20 @@ impl Destination {
     /// and it: a post is judged as it will stand among them.
     pub(super) fn check(&self, file: &str, text: &str) -> Result<(), String> {
         let mut files = settle_files(&self.dir)?;
-        if let Some(Kind::Answers(_) | Kind::Decisions(_) | Kind::Inputs(_)) = Kind::of(file) {
-            files.extend(trusted(&self.dir)?);
+        match Kind::of(file) {
+            Some(Kind::Answers(_) | Kind::Decisions(_) | Kind::Inputs(_)) => {
+                files.extend(trusted(&self.dir)?);
+            }
+            // One file in parts, each of which is judged with the others.
+            Some(own @ Kind::Remainder(_)) => {
+                for name in names_in(&self.dir)? {
+                    if Kind::of(&name) == Some(own) {
+                        let part = self.local(&name)?;
+                        files.insert(name, part);
+                    }
+                }
+            }
+            _ => {}
         }
         if !matches!(Kind::of(file), Some(Kind::Triage(_))) {
             files.insert(file.to_owned(), text.to_owned());

@@ -19,7 +19,7 @@ use larch_core::{
     is_valid_plugin_root_value,
 };
 
-use crate::child_process::{bounded_request, bounded_request_in, run_bounded};
+use crate::child_process::{bounded_request, bounded_request_in, run_bounded, run_watched};
 
 const PLUGIN_ROOT_ENV: &str = "CLAUDE_PLUGIN_ROOT";
 const VERIFIED_LARCH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -230,6 +230,25 @@ pub fn with_verified_larch_context(mut request: ProcessRequest) -> ProcessReques
     request
 }
 
+/// Run verified larch for a wait that can take hours: its stderr is shown as it comes, and
+/// the output has only its stdout.
+///
+/// # Errors
+/// Returns the same resolution and process errors as
+/// [`run_verified_larch_with_options`].
+pub fn run_verified_larch_watched(
+    arguments: &[OsString],
+    environment: &[(ChildEnvironment, OsString)],
+    timeout: Duration,
+) -> Result<ProcessOutput, String> {
+    let request = verified_request(&plugin_root()?, arguments, environment, None, timeout)?;
+    run_watched(request, Box::new(std::io::stderr())).map_err(|error| not_started(&error))
+}
+
+fn not_started(error: &str) -> String {
+    format!("could not start verified larch entrypoint: {error}")
+}
+
 fn run_verified_larch_at_root(
     root: &Path,
     arguments: &[OsString],
@@ -237,6 +256,17 @@ fn run_verified_larch_at_root(
     working_directory: Option<&Path>,
     timeout: Duration,
 ) -> Result<ProcessOutput, String> {
+    let request = verified_request(root, arguments, environment, working_directory, timeout)?;
+    run_bounded(request).map_err(|error| not_started(&error))
+}
+
+fn verified_request(
+    root: &Path,
+    arguments: &[OsString],
+    environment: &[(ChildEnvironment, OsString)],
+    working_directory: Option<&Path>,
+    timeout: Duration,
+) -> Result<ProcessRequest, String> {
     let script = root.join("scripts").join("larch.sh");
     if !script.is_file() || script.is_symlink() {
         return Err("CLAUDE_PLUGIN_ROOT does not contain a safe scripts/larch.sh".to_owned());
@@ -271,8 +301,7 @@ fn run_verified_larch_at_root(
     for (key, value) in environment {
         request = request.with_environment(*key, value.clone());
     }
-    run_bounded(request)
-        .map_err(|error| format!("could not start verified larch entrypoint: {error}"))
+    Ok(request)
 }
 
 /// Resolve the active plugin root without falling back to the ambient cwd.

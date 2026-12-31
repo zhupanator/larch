@@ -9,7 +9,8 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 use larch_core::{ChildEnvironment, DuplicatePolicy, KvDocument, ParseOptions, ProcessOutput};
 
 use crate::runtime_entrypoint::{
-    plugin_root, run_verified_larch_with_environment, run_verified_larch_with_options,
+    plugin_root, run_verified_larch_watched, run_verified_larch_with_environment,
+    run_verified_larch_with_options,
 };
 
 #[cfg(test)]
@@ -107,6 +108,20 @@ pub fn delegate_larch_with_options(
         return hook(arguments, environment);
     }
     run_verified_larch_with_options(arguments, environment, timeout)
+}
+
+/// Run one already-owned larch command that waits for hours, and show its stderr as it
+/// comes.
+pub fn delegate_larch_watched(
+    arguments: &[OsString],
+    environment: &[(ChildEnvironment, OsString)],
+    timeout: Duration,
+) -> Result<ProcessOutput, String> {
+    #[cfg(test)]
+    if let Some(hook) = TEST_LARCH.with(|slot| slot.borrow().clone()) {
+        return hook(arguments, environment);
+    }
+    run_verified_larch_watched(arguments, environment, timeout)
 }
 
 /// Resolve the active plugin root that owns the verified larch entrypoint.

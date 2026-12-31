@@ -90,7 +90,7 @@ pub fn probe_bound(
 ///
 /// # Errors
 /// As [`probe_bound`].
-fn setups_bound(
+pub(super) fn setups_bound(
     account: Option<&EpicAccount>,
     setups: &[Setup],
     limits: &ProbeLimits,

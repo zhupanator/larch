@@ -22,7 +22,14 @@ pub struct DemandedProgram(String);
 
 impl CheckProgram {
     /// Those whose arguments larch knows.
-    pub(super) const KNOWN: [Self; 4] = [Self::Cargo, Self::PreCommit, Self::AgentLint, Self::Make];
+    const KNOWN: [Self; 4] = [Self::Cargo, Self::PreCommit, Self::AgentLint, Self::Make];
+
+    /// Whether `program` names one of them, as a file system that ignores case
+    /// takes it.
+    #[must_use]
+    pub fn is_known(program: &str) -> bool {
+        (Self::KNOWN.iter()).any(|known| known.executable().eq_ignore_ascii_case(program))
+    }
 
     /// The executable's fixed name, or the demanded one's name or absolute path.
     #[must_use]

@@ -734,11 +734,16 @@ const AROUND: usize = 8;
 
 /// Cut the longest of `parts` so that all fit one issue. Whether any was cut.
 fn fit(parts: Vec<&mut String>) -> bool {
+    fit_in(parts, TEXTS)
+}
+
+/// As [`fit`], for `room` bytes.
+pub(crate) fn fit_in(parts: Vec<&mut String>, room: usize) -> bool {
     let size: usize = parts.iter().map(|part| part.len() + AROUND).sum();
-    if size <= TEXTS {
+    if size <= room {
         return false;
     }
-    let most = (TEXTS / parts.len()).saturating_sub(AROUND);
+    let most = (room / parts.len()).saturating_sub(AROUND);
     for part in parts {
         if part.len() > most {
             part.truncate(part.floor_char_boundary(most));

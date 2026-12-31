@@ -4,13 +4,14 @@ mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        land_check::land_check,
         landing::{land, record_landing},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            ChangeState, Failure, ForgeKind, MergeResult, Mergeability, Moved, RebaseResult,
-            Review, ReviewKind, RunForge as _, UpdateResult,
+            ChangeState, DefaultCi, Failure, ForgeKind, MergeResult, Mergeability, Moved,
+            RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
         },
         landing::{MergeCall, SENT_SECONDS, SentMerge, settle_merge},
         settings::limits,
@@ -1119,5 +1120,29 @@ mod landing_rules_tests {
             landed(&world).last().map(String::as_str),
             Some("blocked merge_after s0")
         );
+    }
+
+    #[test]
+    fn a_check_for_the_landing_looks_for_ci_on_the_target_too() {
+        let (world, pr) = agreed(ForgeKind::GitLab, "elsewhere");
+        let project = pr.split('!').next().expect("project").to_owned();
+        world.forge.script_checks(&project, HEAD, vec![Vec::new()]);
+        let mut state = world.forge.state();
+        state.contents.clear();
+        let target = state.changes[&pr].base.clone();
+        drop(state);
+        for (has_ci, line) in [
+            (false, "review-required no CI and"),
+            (true, "blocked pipeline missing "),
+        ] {
+            let ci = has_ci.then(DefaultCi::default);
+            let key = format!("{project}@{target}");
+            world.forge.state().default_ci.insert(key, [ci].into());
+            let (prs, heads) = (vec![pr.clone()], vec![HEAD.to_owned()]);
+            let (forge, run) = (world.dyn_forge(), &world.run);
+            let lines = land_check(forge, &world.pace, run, "s1", &prs, &heads);
+            let lines = block_on(lines).expect("check");
+            assert!(lines[0].starts_with(line), "{lines:?}");
+        }
     }
 }

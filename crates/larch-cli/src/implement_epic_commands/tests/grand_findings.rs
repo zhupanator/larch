@@ -33,7 +33,7 @@ pub mod grand_findings_tests {
         unit: Unit,
     }
 
-    fn finding(number: u32, defect: &str, text: &str) -> Finding {
+    pub fn finding(number: u32, defect: &str, text: &str) -> Finding {
         let defect = ItemId::new(defect).expect("item");
         Finding {
             number,
@@ -91,7 +91,7 @@ pub mod grand_findings_tests {
             names(self.world.dyn_forge().kind())
         }
 
-        fn findings(&self, round: u8, project: &str, findings: Vec<Finding>) -> Findings {
+        pub fn findings(&self, round: u8, project: &str, findings: Vec<Finding>) -> Findings {
             let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
             Findings {
                 place: Place {

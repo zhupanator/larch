@@ -829,6 +829,18 @@ mod real_trees_tests {
             read_after(&step, 5, &head);
             assert_eq!(last(&step.land()), "merged s1", "{kind:?}");
 
+            // #9971: a new conflict's record starts at the PR's head of then,
+            // past the resolution. That is no reading of it either.
+            let step = past_the_cap(case, kind, &[&read, &fix, &head]);
+            write(
+                &step,
+                "findings-5.md",
+                &format!("heads: {head}\n\n## 1. blocking: a conflict with main\n"),
+            );
+            write(&step, "answers-5.md", &answer);
+            let line = gate_line(&step, &head);
+            assert!(line.contains(unread), "{kind:?}: {line}");
+
             // With no reviewer to be had, it stays held until a later round
             // has it read.
             let step = past_the_cap(case, kind, &[&read, &fix, &head]);

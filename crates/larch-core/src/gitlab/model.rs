@@ -301,6 +301,9 @@ pub struct GitLabProject {
     /// Who can see the project's issues: `enabled`, `private`, or `disabled`.
     #[serde(default)]
     pub issues_access_level: Option<String>,
+    /// Who can see the project's files, in the same words.
+    #[serde(default)]
+    pub repository_access_level: Option<String>,
 }
 
 open_enum!(

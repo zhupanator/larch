@@ -288,6 +288,19 @@ mod repair_children_tests {
         // A new cycle reads what the repair made of the code.
         let third = left(&all, &other, &table, &none);
         assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);
+        // Unless it is what the check left, which the new cycle repairs already.
+        let mut check = one;
+        check.unit = Unit::Repairs {
+            cycle: 1,
+            check: "repairs".to_owned(),
+        };
+        let mut all = all.to_vec();
+        all.push(findings(&check, vec![all[0].findings[0].clone()]));
+        let failed = left(&all, &check, &table, &none);
+        assert_eq!(failed, [Left::Group(name("C1-V-F1"), &all[3].findings[0])]);
+        let table = StateTable::new(vec![step("b5", &noted("", &names(&["C1-V-F1"])))]);
+        let again = Left::Again(name("C2-R1-F1"), &all[2].findings[0], "b5".to_owned());
+        assert_eq!(left(&all, &other, &table, &none), [again]);
     }
 
     #[test]

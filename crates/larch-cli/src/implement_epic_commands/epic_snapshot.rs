@@ -283,6 +283,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     let moves = relocating::moves(&run)?;
     let mut earlier = Vec::new();
     let mut interfaces: BTreeMap<String, Interface> = BTreeMap::new();
+    let mut last = None;
     for cycle in 1..args.cycle {
         let (dir, at) = (cycle_dir(&run, cycle), place(&epic, cycle));
         let (snapshot, id) = saved(&dir, &at, &moves)?
@@ -302,6 +303,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             interfaces.insert(one.name.clone(), renamed(one, &moves)?);
         }
         earlier.push(renamed(&snapshot, &moves)?);
+        last = Some((snapshot, map));
     }
     let known = saved(&dir, &at, &moves)?;
     if let Some((snapshot, id)) = &known
@@ -326,7 +328,13 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let lines = said.lines().map(str::to_owned).collect();
         return Ok(Outcome::ok(answer(&dir, lines, &missing, id)));
     }
-    let left = last_left(&epic, args, &moves)?;
+    let mut left = last_left(&epic, args, &moves)?;
+    if let Some((snapshot, map)) = &last {
+        for item in &mut left {
+            item.bind(snapshot, map);
+            item.demands = renamed(&item.demands, &moves)?;
+        }
+    }
     // The commits that were read stay those of the cycle.
     let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {

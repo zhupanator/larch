@@ -2036,8 +2036,8 @@ pub struct LoopEndArgs {
     /// as `cancelled` (protocol 2).
     #[arg(long)]
     cancel: bool,
-    /// The host has told that the session's agent ended, whatever its records
-    /// say (#10624).
+    /// The host, or the operator, has said that the session's agent ended or
+    /// never started, whatever the host's records show (#10624).
     #[arg(long)]
     ended: bool,
 }

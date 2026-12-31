@@ -1335,13 +1335,13 @@ fn read_handback(
     Ok(handback)
 }
 
-/// The `working` line of a `loop-end` that comes too early (#10624): the last
-/// session of the loop in `dir` has no end and no valid hand-back, and the
-/// host's records show its agent at work.
+/// The id of the last session of the loop in `dir`, and why a `loop-end` comes
+/// too early for it (#10624): it has no end and no valid hand-back, and its
+/// agent may still work.
 ///
 /// # Errors
-/// Why the agent's end can't be told, or the ledger can't be read.
-pub(super) fn still_working(dir: &Path) -> Result<Option<String>, String> {
+/// A ledger that can't be read.
+pub(super) fn still_working(dir: &Path) -> Result<Option<(String, String)>, String> {
     let rows = ledger(dir)?;
     let Some(last) = rows.last().filter(|last| last.verdict == "-") else {
         return Ok(None);
@@ -1352,9 +1352,10 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<String>, String> {
     if read_handback(dir, &epic, n, &last.id, limited).is_ok() {
         return Ok(None);
     }
-    let agent = super::addressing::session_working(n)?;
-    Ok(agent.map(|id| {
-        format!("working\tthe agent {id} of session {n} has not ended and has not handed back: nothing ended")
+    let why = super::addressing::may_work(n, &last.id, &epic);
+    Ok(why.map(|why| {
+        let why = format!("session {n} has not handed back, and {}", one_line(&why));
+        (last.id.clone(), why)
     }))
 }
 

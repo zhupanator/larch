@@ -4,14 +4,16 @@
 
 use super::{
     AgentIdArgs, Outcome, Run, Verb,
+    bindings::read_binding,
     ledger::ledger,
     origins::need_two,
     watching::{
-        AgentEnd, SessionAgent, agents_of_session, driver_transcript, find_transcripts,
-        session_dir_of,
+        AgentEnd, SessionAgent, agents_of_session, check_transcript, driver_transcript,
+        find_transcripts, session_dir_of,
     },
 };
 use larch_core::implement_epic::cost::{agent_id, owner_step};
+use std::path::Path;
 
 pub fn agent_id_of(args: &AgentIdArgs) -> Verb {
     let line = match (&args.run, &args.step, &args.dir) {
@@ -54,22 +56,27 @@ fn newest(agents: &[SessionAgent], is: impl Fn(&str) -> bool) -> Option<&Session
         .max_by_key(|agent| agent.started)
 }
 
-/// The id of the agent `session <session>` that this conversation started,
-/// while the host's records show it at work (#10624).
-///
-/// # Errors
-/// Why its end can't be told.
-pub(super) fn session_working(session: u32) -> Result<Option<String>, String> {
-    let host = session_dir_of(&driver_transcript(None)?);
+/// Why the agent of session `session`, whose key is `key`, may still work
+/// (#10624), by the records of the conversation that started it: they show it
+/// at work, or can't tell. None when they show its end.
+pub(super) fn may_work(session: u32, key: &str, epic: &str) -> Option<String> {
+    let unread = |why: &str| Some(format!("whether its agent has ended can't be told: {why}"));
+    let agents = read_binding(key, epic)
+        .and_then(|binding| binding.ok_or_else(|| "no binding names its transcript".to_owned()))
+        .and_then(|binding| check_transcript(Path::new(&binding.transcript)))
+        .and_then(|transcript| agents_of_session(&session_dir_of(&transcript), session));
+    let agents = match agents {
+        Ok(agents) => agents,
+        Err(why) => return unread(&why),
+    };
     let wanted = format!("session {session}");
-    let agents = agents_of_session(&host, session)?;
-    match newest(&agents, |description| description == wanted) {
-        Some(agent) => match &agent.end {
-            AgentEnd::Running => Ok(Some(agent.id().to_owned())),
-            AgentEnd::Ended => Ok(None),
-            AgentEnd::Unread(why) => Err(why.clone()),
-        },
-        None => Ok(None),
+    let Some(agent) = newest(&agents, |description| description == wanted) else {
+        return unread("its conversation shows no such agent");
+    };
+    match &agent.end {
+        AgentEnd::Running => Some(format!("its agent {} has not ended", agent.id())),
+        AgentEnd::Ended => None,
+        AgentEnd::Unread(why) => unread(why),
     }
 }
 

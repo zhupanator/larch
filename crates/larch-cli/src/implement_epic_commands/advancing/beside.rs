@@ -6,7 +6,8 @@
 //! first is on record before the review asks, so one push repairs both.
 
 use super::{
-    Ending, Halt, Operation, SLOW_FILE, again, asked, ci_words, keep_transfer, to_the_end,
+    Ending, Halt, Operation, SLOW_FILE, again, asked, ci_words, keep_transfer, note_words,
+    to_the_end,
 };
 use crate::implement_epic_commands::{
     CiWaitArgs, ReviewFirstArgs, Run,
@@ -471,7 +472,8 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     if merged.len() == all.len() {
         return Ok(());
     }
-    let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
+    let words = note_words(dir, row)?;
+    let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &words, text)?;
     made.merged = merged;
     keep_transfer(dir, &made)
 }

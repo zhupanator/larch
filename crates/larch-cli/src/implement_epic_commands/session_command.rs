@@ -37,7 +37,7 @@ use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
-        brief::Role,
+        brief::{NextPhase, Role},
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -1715,12 +1715,17 @@ impl Driver<'_> {
         role: &str,
     ) -> Result<Request, String> {
         let (session, key) = self.run.session();
-        Ok(Request::start(
+        let cause = cause(dir, row, last)?;
+        let mut made = Request::start(
             (&self.run_dir(), session, &key),
             (&row.name, last.map_or(1, |last| last.number + 1), role),
-            cause(dir, row, last)?,
+            cause,
             self.pace.now(),
-        ))
+        );
+        if cause == Cause::More {
+            made.due = vec![Due::new(cause, vec![what_is_more(dir)?])];
+        }
+        Ok(made)
     }
 
     /// How the step's next request reaches its owner.
@@ -2382,6 +2387,17 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })
+}
+
+/// What is left after the last hand-back `more` in the step directory `dir`: the
+/// phase that it named, with its why, else the hand-back itself.
+fn what_is_more(dir: &Path) -> Result<String, String> {
+    let next = super::read_optional_file(&dir.join("next-phase"))?;
+    if next.is_empty() {
+        return Ok(dir.join("handback.md").display().to_string());
+    }
+    let NextPhase { phase, advice } = NextPhase::parse_file(&next)?;
+    Ok(advice.map_or_else(|| phase.to_string(), |why| format!("{phase}: {why}")))
 }
 
 /// Whether `step` is a skill's, under way, whose last agent handed back that

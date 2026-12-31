@@ -7,6 +7,7 @@
 //! replaced by the session cannot lose it.
 
 use super::super::{
+    is_token,
     lift::NOTE_SEPARATOR,
     split::noted_parts,
     table::{StateTable, Step, StepKind, StepState},
@@ -239,6 +240,32 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
     } else {
         Some(format!("{note}{NOTE_SEPARATOR}{entry}"))
     }
+}
+
+/// `note` without each entry that [`noted`] wrote, by the texts that `tsv`, the
+/// step's `left.tsv`, keeps: a text may have a `; ` of its own.
+#[must_use]
+pub fn without(note: &str, tsv: &str) -> String {
+    let mut rest = note.to_owned();
+    for (text, _) in tsv.lines().filter_map(|line| line.rsplit_once('\t')) {
+        let entry = entry_start(text);
+        let mut from = 0;
+        while let Some(found) = rest[from..].find(&entry) {
+            let at = from + found;
+            let steps = at + entry.len();
+            let end = rest[steps..]
+                .find("; ")
+                .map_or(rest.len(), |after| steps + after);
+            let begins = at == 0 || rest[..at].ends_with("; ");
+            if begins && rest[steps..end].trim().split(',').all(is_token) {
+                rest.replace_range(at..end, "");
+                from = at;
+            } else {
+                from = steps;
+            }
+        }
+    }
+    rest
 }
 
 /// Link `name`'s `left` to the steps that hold the rest, or name the step

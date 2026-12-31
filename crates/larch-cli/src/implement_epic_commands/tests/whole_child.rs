@@ -33,7 +33,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         keeping::{REVIEWS, untaken},
     };
     use larch_core::implement_epic::{
-        advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
+        advance::HEADINGS,
+        ci::{Check, CheckState, Conclusion},
+        forge::ForgeKind,
+        requests::How,
+        table::StepState,
     };
     use larch_core::review_engine::{remainder::read_remainder, subject::Party};
     use larch_test_support::{CallHook, FakePipeline, git};
@@ -503,6 +507,106 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 ["start s1.1", "wake s1.2", "wake s1.3", "wake s1.4"]
             );
         }
+    }
+
+    impl Whole {
+        /// A child whose repair the review agreed to while CI ran, which then ended red.
+        /// Its owner has repaired that too, and CI runs at its push: the step's note
+        /// names already what the round before left.
+        fn repaired_after_an_agreement(kind: ForgeKind) -> Self {
+            let whole = Self::new(kind);
+            let of = &whole.child;
+            of.found();
+            of.says("codex", &format!("## {ITEM}. repair blocking\n{REPAIR}"));
+            let pr = whole.opened();
+            whole.owner_answers(&whole.on(), &pr);
+            let ends = |end| {
+                let app = names(kind).app;
+                let runs = Check {
+                    state: CheckState::Running,
+                    ..check("test", Conclusion::Success)
+                };
+                let mut polls = vec![vec![runs]; 4];
+                polls.push(vec![check("test", end)]);
+                whole.ci(&pr, end);
+                let forge = &of.looped.world.forge;
+                forge.script_checks(app, &of.head(), polls);
+            };
+            let next = whole.on();
+            let (id, description) = whole.owner.get();
+            whole.host.woken(&next[5..], id, description);
+            let turn = whole.turn();
+            let head = of.pushes(&pr, "fn login() { keep_both() }\n");
+            ends(Conclusion::Failure);
+            let request = said(&turn, "review request ");
+            of.answers(request, &repaired(ITEM, &head)).expect("taken");
+            of.says(
+                "codex",
+                &format!("heads: {head}\n## {ITEM}. done: it is\nnew: 0"),
+            );
+            whole.confirms();
+            whole.hands_back(&pr, "round 1 check");
+
+            let next = whole.on();
+            whole.host.woken(&next[5..], id, description);
+            let turn = whole.turn();
+            let evidence = fs::read_to_string(said(&turn, "review evidence "));
+            let evidence = evidence.expect("the request");
+            let job = evidence.lines().find_map(|it| it.strip_prefix("## job "));
+            let job = job.and_then(|it| it.split(". ").next()).expect("the job");
+            let row = whole.host.run.table().expect("table").steps.remove(0);
+            assert!(row.note.contains("review left review-remainder-2.md:"));
+            let head = of.pushes(&pr, "fn login() { keep_both(); }\n");
+            ends(Conclusion::Success);
+            let request = said(&turn, "review request ");
+            let answer = repaired(&format!("job {job}"), &head);
+            of.answers(request, &answer).expect("taken");
+            let done = format!("heads: {head}\n## job {job}. done: it is\nnew: 0");
+            of.says("codex", &done);
+            whole.confirms();
+            whole.hands_back(&pr, "round 2 check");
+            whole
+        }
+    }
+
+    /// Acceptance 1 of #10632: what larch itself writes into the step's note of what a
+    /// round left wakes nobody, though the note named an earlier round at the push.
+    fn lands_without_another_turn(kind: ForgeKind) {
+        let whole = Whole::repaired_after_an_agreement(kind);
+        let turns = whole.turns();
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(whole.turns(), turns);
+    }
+
+    #[test]
+    fn an_agreed_repair_lands_without_another_turn_on_github() {
+        lands_without_another_turn(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_agreed_repair_lands_without_another_turn_on_gitlab() {
+        lands_without_another_turn(ForgeKind::GitLab);
+    }
+
+    /// Acceptance 2 and 3 of #10632: a finding that another step's owner has put into
+    /// the note meanwhile reaches the owner before the landing, by its words.
+    #[test]
+    fn a_finding_in_the_note_reaches_the_owner_first() {
+        let whole = Whole::repaired_after_an_agreement(ForgeKind::GitHub);
+        let found = "s2's owner found: review left the logout open";
+        whole.host.row("s1", |row| {
+            row.note = format!("{} ; {found}", row.note);
+        });
+        let next = whole.on();
+        assert!(next.starts_with("wake s1."), "{next}");
+        let (id, description) = whole.owner.get();
+        whole.host.woken(&next[5..], id, description);
+        let due = format!(
+            "due more first review: the step's note changed since the owner's push: new: {found}"
+        );
+        assert!(whole.turn().contains(&due));
+        assert_eq!(whole.state(), StepState::Review);
     }
 
     /// Acceptance 2: where the session breaks off in a round or in the landing, the

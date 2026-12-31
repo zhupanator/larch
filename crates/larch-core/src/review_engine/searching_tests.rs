@@ -245,7 +245,20 @@ mod review_engine_searching_tests {
                 for claim in &mut claims.claims {
                     assert_eq!(std::mem::take(&mut claim.from).len(), 1);
                 }
-                (brief_on(setup.clone(), &call, &rules(), "x"), claims)
+                let brief = brief_on(setup.clone(), &call, &rules(), "x");
+                // Alone the one that shares the owner's model is told of that (#9558).
+                let told = brief
+                    .lines()
+                    .find(|line| line.contains("the same model as you"));
+                let alike = told.map_or_else(
+                    || brief.clone(),
+                    |told| {
+                        let (own, more) = told.split_once(" They are assigned").expect("it");
+                        let (_, rest) = more.split_once("right to you too.").expect("its end");
+                        brief.replace(told, &format!("{own}{rest}"))
+                    },
+                );
+                (alike, claims)
             });
             let results: Vec<_> = results.collect();
             assert!(results.iter().all(|one| *one == results[0]), "{}", role.id);

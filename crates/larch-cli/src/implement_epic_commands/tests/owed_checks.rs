@@ -382,7 +382,7 @@ mod owed_checks_tests {
                 assert_eq!(finished.code, 0, "{:?}", finished.lines);
                 let summary = fixture.run.read("summary.md");
                 assert_eq!(summary.contains("Unknown result: "), !ends_green);
-                assert!(fixture.run.waiting().expect("waiting").is_empty());
+                assert_eq!(fixture.run.waiting().expect("waiting").len(), 0);
             }
         }
     }
@@ -420,11 +420,8 @@ mod owed_checks_tests {
             assert_eq!(fixture.pace.now(), 1_000_000 + LIMIT);
             if kind == ForgeKind::GitLab {
                 let last = format!("default-ci {app} {} 1", sha('a'));
-                let state = forge.state();
-                let calls = state.calls.iter().rev();
-                let looked = calls
-                    .into_iter()
-                    .find(|call| call.starts_with("default-ci "));
+                let calls = forge.state().calls.clone();
+                let looked = calls.iter().rfind(|call| call.starts_with("default-ci "));
                 assert_eq!(looked, Some(&last), "the followed pipeline is kept");
             }
         }

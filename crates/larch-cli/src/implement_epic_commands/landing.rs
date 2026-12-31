@@ -3564,48 +3564,9 @@ async fn post_merge_look(
         }
         let mut say = |note: String| eprintln!("{note}");
         read.checks = patience.judged(pace.now(), &read.checks, &mut say);
-        let own = &progress.own;
-        let retries = most_retries(&read.retries, own);
-        let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
+        let retries = most_retries(&read.retries, &progress.own);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        // A retried job has ended once a newer push cancelled it, or a newer
-        // run of the same commit replaced its run.
-        let ended = |retried: &RetriedJob| {
-            let run = retried.run.as_ref();
-            run.is_some_and(|run| read.replaced.contains(run))
-                || read.superseded.iter().any(|check| check.job == retried.job)
-        };
-        let latest: Vec<String> = progress
-            .jobs
-            .iter()
-            .filter(|retried| retried.known && !ended(retried))
-            .map(|retried| retried.job.clone())
-            .collect();
-        // The rerun of a job whose new id is not known has not shown yet.
-        let stale = progress.jobs.iter().any(|retried| {
-            !retried.known
-                && !ended(retried)
-                && read.checks.iter().any(|check| check.job == retried.job)
-        });
-        let mut look = ci::post_merge_look(
-            &read.checks,
-            &retries,
-            &latest,
-            read.status == "failed",
-            after_retry,
-            elapsed,
-            requires_checks,
-        )
-        .sparing(&read.checks, &read.no_rerun);
-        if !read.superseded.is_empty() {
-            look = look.beside_superseded(&read.checks);
-        }
-        if stale {
-            look = ci::Look::Wait(ci::Unsettled::RetriedOpen);
-        }
-        if progress.seen && !there {
-            look = ci::Look::Wait(ci::Unsettled::Gone);
-        }
+        let look = judged_look(progress, &read, &retries, elapsed, requires_checks);
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
             // The retries' time is over: the red stands.
@@ -3624,9 +3585,9 @@ async fn post_merge_look(
                     &mut progress.followed,
                 );
                 let at = (project, commit, &read);
-                let retried = post_merge_retry(forge, at, jobs, mine, emit).await;
+                let left = post_merge_retry(forge, at, jobs, mine, emit).await;
                 keep(progress).map_err(PostMergeStop::Unkept)?;
-                match retried {
+                match left {
                     Some(unsettled) => unsettled,
                     None => break (CiVerdict::Red, read, retries),
                 }
@@ -3675,6 +3636,57 @@ async fn post_merge_look(
     let settled = Settled { lines, ends };
     let at = (project, commit);
     with_tags(forge, pace, (limit_at, late), &mut notes, at, settled).await
+}
+
+/// What one `read` of a default branch's CI says, by what this wait has seen
+/// and retried.
+fn judged_look(
+    progress: &Progress,
+    read: &DefaultCi,
+    retries: &BTreeMap<String, u32>,
+    elapsed: u64,
+    requires_checks: bool,
+) -> ci::Look {
+    let after_retry = !progress.own.is_empty() || retries.values().any(|count| *count > 0);
+    // A retried job has ended once a newer push cancelled it, or a newer
+    // run of the same commit replaced its run.
+    let ended = |retried: &RetriedJob| {
+        let run = retried.run.as_ref();
+        run.is_some_and(|run| read.replaced.contains(run))
+            || read.superseded.iter().any(|check| check.job == retried.job)
+    };
+    let latest: Vec<String> = progress
+        .jobs
+        .iter()
+        .filter(|retried| retried.known && !ended(retried))
+        .map(|retried| retried.job.clone())
+        .collect();
+    // The rerun of a job whose new id is not known has not shown yet.
+    let stale = progress.jobs.iter().any(|retried| {
+        !retried.known
+            && !ended(retried)
+            && read.checks.iter().any(|check| check.job == retried.job)
+    });
+    let mut look = ci::post_merge_look(
+        &read.checks,
+        retries,
+        &latest,
+        read.status == "failed",
+        after_retry,
+        elapsed,
+        requires_checks,
+    )
+    .sparing(&read.checks, &read.no_rerun);
+    if !read.superseded.is_empty() {
+        look = look.beside_superseded(&read.checks);
+    }
+    if stale {
+        look = ci::Look::Wait(ci::Unsettled::RetriedOpen);
+    }
+    if progress.seen && !shows_ci(read) {
+        look = ci::Look::Wait(ci::Unsettled::Gone);
+    }
+    look
 }
 
 /// Whether the forge shows any CI of the commit.

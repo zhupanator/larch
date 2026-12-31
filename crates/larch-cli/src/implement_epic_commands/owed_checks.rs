@@ -209,28 +209,28 @@ pub(super) async fn check(
     args: &PostMergeArgs,
     emit: &mut (dyn FnMut(&str) + Send),
 ) -> Verb {
-    let place = Place::of(run, &args.project, &args.commit);
-    let Some(_hold) = place.hold(pace).await? else {
+    let owed = Place::of(run, &args.project, &args.commit);
+    let Some(_hold) = owed.hold(pace).await? else {
         eprintln!(
             "post-merge on {}: another process checks it still: ask again",
             args.commit
         );
         return Ok(Outcome::with_code(Vec::new(), 3));
     };
-    let mut progress = place.read()?;
+    let mut progress = owed.read()?;
     if let Some(by) = &args.reported {
-        return reported(run, &place, &mut progress, by);
+        return reported(run, &owed, &mut progress, by);
     }
     if progress.settled.is_none() {
-        let keep = |progress: &Progress| place.keep(progress);
+        let keep = |progress: &Progress| owed.keep(progress);
         let settled =
-            super::landing::post_merge_wait(forge, pace, place.at, &mut progress, &keep, emit)
+            super::landing::post_merge_wait(forge, pace, owed.at, &mut progress, &keep, emit)
                 .await?;
         progress.spent = settled.is_none();
         progress.settled = settled;
-        place.keep(&progress)?;
+        owed.keep(&progress)?;
     }
-    conclude(run, &place, &mut progress)
+    conclude(run, &owed, &mut progress)
 }
 
 /// Make what the settled `progress` asks for, once, and give its lines; exit 3
@@ -389,14 +389,11 @@ pub(super) fn found(run: &Run, args: &FoundArgs, commit: &str, body: &str) -> Ve
         if progress.reported.is_some() {
             return conclude(run, &place, &mut progress);
         }
-        let title = match &progress.title {
-            Some(title) => title.clone(),
-            None => {
-                progress.title = Some(args.title.clone());
-                place.keep(&progress)?;
-                args.title.clone()
-            }
-        };
+        if progress.title.is_none() {
+            progress.title = Some(args.title.clone());
+            place.keep(&progress)?;
+        }
+        let title = progress.title.clone().unwrap_or_default();
         let marker = marker("post-merge", place.at);
         let own = FoundArgs {
             title,
@@ -511,6 +508,9 @@ pub(super) fn open_lines(run: &Run, table: &StateTable) -> Result<Vec<String>, S
     Ok(lines.iter().map(|line| format!("open {line}")).collect())
 }
 
+/// Projects and their landed commits.
+type Commits<'a> = Vec<&'a (String, String)>;
+
 /// What the runs of a larch without this record show of one step.
 #[derive(Default)]
 struct Older {
@@ -581,7 +581,7 @@ impl Older {
 
     /// The commits whose check is still owed, and those of which that can't be
     /// told.
-    fn judge(&self) -> (Vec<&(String, String)>, Vec<&(String, String)>) {
+    fn judge(&self) -> (Commits<'_>, Commits<'_>) {
         let all = || self.landed.iter();
         if self.ended >= self.landed.len() {
             // Whether a red one's bug was filed is not known.

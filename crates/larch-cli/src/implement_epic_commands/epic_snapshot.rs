@@ -88,7 +88,7 @@ const SNAPSHOT: &str = "snapshot.json";
 const SNAPSHOT_ID: &str = "snapshot.id";
 /// The lines of the freeze.
 const SAID: &str = "said.txt";
-const TREES: &str = "trees";
+pub(super) const TREES: &str = "trees";
 /// Beside the cycles: what the landings brought so far.
 const GROWN: &str = "grown.json";
 
@@ -98,7 +98,7 @@ pub(super) fn folder(run: &Run) -> PathBuf {
     shared.join("epic-review")
 }
 
-fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
+pub(super) fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
     folder(run).join(format!("cycle-{cycle}"))
 }
 
@@ -107,7 +107,7 @@ type Moves = [(String, String)];
 
 /// The record at `path` of `place`, as it was written: before one of `moves` it may
 /// name the epic as it was then.
-fn kept<T: Record<Id = Place>>(
+pub(super) fn kept<T: Record<Id = Place>>(
     path: &Path,
     place: &Place,
     moves: &Moves,
@@ -143,6 +143,16 @@ fn saved(dir: &Path, place: &Place, moves: &Moves) -> Result<Option<(Snapshot, D
         return Err(format!("{path} is not the snapshot {}", id.trim()));
     }
     Ok(kept(&path, place, moves)?.map(|snapshot| (snapshot, found)))
+}
+
+/// The snapshot of `cycle` with its id, `None` before one is whole.
+///
+/// # Errors
+/// As [`saved`].
+pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)>, String> {
+    let at = place(&run.epic(), cycle);
+    let found = saved(&cycle_dir(run, cycle), &at, &relocating::moves(run)?)?;
+    Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
 }
 
 /// Record `snapshot`, and then its id: a stop between them leaves none.

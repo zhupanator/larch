@@ -10,10 +10,6 @@ mod confirming_tests;
 pub mod covering;
 #[cfg(test)]
 mod covering_tests;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
-)]
 pub mod discovering;
 #[cfg(test)]
 mod discovering_tests;
@@ -21,13 +17,9 @@ pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;
 pub mod driving;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
-)]
 pub mod grand;
 #[cfg(test)]
-mod grand_tests;
+pub mod grand_tests;
 #[cfg_attr(
     not(test),
     expect(
@@ -40,18 +32,7 @@ pub mod keeping;
 mod keeping_tests;
 #[cfg(test)]
 mod launching_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the epic's final review, #9563, is its first caller"
-    )
-)]
 pub mod local_findings;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
-)]
 pub mod records;
 pub mod repair_check;
 #[cfg(test)]
@@ -64,7 +45,7 @@ pub mod sorting;
 mod sorting_tests;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+    expect(dead_code, reason = "the moves of #9567 are its first caller")
 )]
 pub mod verifying;
 #[cfg(test)]

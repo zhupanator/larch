@@ -4,29 +4,32 @@
 //! Which step repairs a finding stands in the step's note, which is part of the
 //! epic's state. So everything here can be done again after a stop: a finding
 //! that a step names is done, and each write outside is looked for before it is
-//! made. The driver's groups are kept on this machine before the first filing.
+//! made. The driver's groups are kept before the first filing, in a folder that the
+//! loop's sessions on this machine share.
 //! On another machine what no step names yet is grouped anew.
 
 use super::{
     FoundArgs, Repairs, Run,
     checkpoint::marked_by_run,
+    epic_driver,
+    epic_snapshot::{folder, kept},
     finding::file_found,
     recording::StateLock,
+    relocating,
     room::{self, unfiled},
     splitting::outsider,
     write_atomic,
 };
-use crate::{
-    review_engine_commands::driving::{load, save},
-    run_and_debug_commands::review::held_in_turn,
-};
+use crate::{review_engine_commands::driving::save, run_and_debug_commands::review::held_in_turn};
 use larch_core::{
     implement_epic::{
+        epic_snapshot::renamed,
         forge::{Failure, FailureKind, Issue, Parent, RunForge},
         found::{AGAINST_NONE, FoundKind, NewStep, check_new_step, new_step, step_name},
         grand_review::{Finding, Findings, Reference},
         ops::add_step,
         protocol,
+        relocation::rename_project,
         repair_children::{
             Beside, Left, Repaired, Waits, kept_alone, left, marked, marker as repair_marker,
             markers, noted, repaired_by, unmerged, waited,
@@ -36,7 +39,7 @@ use larch_core::{
     review_engine::{
         asking::Request,
         grouping::{Group, Grouping, MOST, On, Ordered, Ungrouped, combinable, order},
-        subject::{Place, Severity, Unit},
+        subject::{Digest, Place, Severity, Unit},
     },
 };
 use std::{
@@ -86,30 +89,45 @@ pub async fn next(
     work.go_on().await
 }
 
-/// Take the driver's `answer` to [`Next::Group`], and file its groups.
+/// Take the driver's `answer` to [`Next::Group`]. [`next`] files its groups.
 ///
 /// # Errors
 /// An answer that is refused, in words for the driver, and steps that the epic's
-/// description has no room for: nothing is filed then. Else as [`next`].
+/// description has no room for.
 pub async fn answered(
     forge: &dyn RunForge,
     run: &Run,
     reviewed: &Reviewed<'_>,
     answer: &str,
-) -> Result<(Next, Vec<String>), String> {
+) -> Result<(), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
+    work.moved = work.moved_out().await?;
     if work.is_pending()? {
         return Err(
             "nobody knows yet whether an issue of the kept groups was made: ask what is next first"
                 .to_owned(),
         );
     }
-    work.moved = work.moved_out().await?;
     let grouping = work.taken(answer).await?;
     work.room(&grouping).await?;
-    save(&work.dir, GROUPS, &grouping)?;
-    work.go_on().await
+    save(&work.dir, GROUPS, &grouping)
+}
+
+/// The request that [`Next::Group`] names, made anew. `None` when nothing is left to
+/// group.
+///
+/// # Errors
+/// What the forge refuses.
+pub async fn asked_anew(
+    forge: &dyn RunForge,
+    run: &Run,
+    reviewed: &Reviewed<'_>,
+) -> Result<Option<PathBuf>, String> {
+    let mut work = Work::open(forge, run, reviewed)?;
+    let _held = held_in_turn(&work.dir)?;
+    work.moved = work.moved_out().await?;
+    work.request().await
 }
 
 struct Work<'a> {
@@ -118,6 +136,8 @@ struct Work<'a> {
     reviewed: &'a Reviewed<'a>,
     dir: PathBuf,
     lines: Vec<String>,
+    /// The changes of name of the epic's projects: an older text has the old ones.
+    moves: Vec<(String, String)>,
     /// The findings of children that the operator moved out of the epic.
     moved: BTreeSet<Reference>,
 }
@@ -126,6 +146,14 @@ struct Work<'a> {
 struct There {
     issue: String,
     marker: String,
+}
+
+/// What was kept right before the forge was written to for a repair.
+struct Begun {
+    file: PathBuf,
+    /// `None` while nobody knows whether it was made.
+    issue: Option<String>,
+    findings: Vec<Reference>,
 }
 
 /// Whether an issue that the driver names can be used.
@@ -155,7 +183,7 @@ impl<'a> Work<'a> {
         if place.subject != run.epic() {
             return Err(format!("the findings are of {place}"));
         }
-        let dir = run.path("repairs").join(name);
+        let dir = folder(run).join("repairs").join(name);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Self {
             forge,
@@ -163,20 +191,85 @@ impl<'a> Work<'a> {
             reviewed,
             dir,
             lines: Vec::new(),
+            moves: relocating::moves(run)?,
             moved: BTreeSet::new(),
         })
     }
 
-    /// Whether the outcome of a creation is still to be found out.
-    fn is_pending(&self) -> Result<bool, String> {
+    /// The repairs that were begun and that no step of `table` holds. A session that
+    /// broke off can have had the step and recorded it nowhere.
+    fn begun(&self, table: &StateTable) -> Result<Vec<Begun>, String> {
         let shown = |error: std::io::Error| format!("{}: {error}", self.dir.display());
+        let held: BTreeSet<Reference> = table.steps.iter().flat_map(repaired_by).collect();
+        let mut all = Vec::new();
         for entry in fs::read_dir(&self.dir).map_err(shown)? {
-            let name = entry.map_err(shown)?.file_name();
-            if name.to_string_lossy().starts_with(PENDING) {
-                return Ok(true);
+            let file = entry.map_err(shown)?.path();
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if !name.starts_with(PENDING) {
+                continue;
+            }
+            let failed = |why: &dyn std::fmt::Display| format!("{}: {why}", file.display());
+            let text = self.now(&fs::read_to_string(&file).map_err(|error| failed(&error))?);
+            let mut lines = text.lines();
+            let issue = lines.next().filter(|it| *it != "-").map(str::to_owned);
+            let findings: Vec<Reference> = lines
+                .map(str::parse)
+                .collect::<Result<_, String>>()
+                .map_err(|why| failed(&why))?;
+            let is_known = |it: &Reference| held.contains(it) || self.moved.contains(it);
+            if !findings.iter().any(is_known) {
+                all.push(Begun {
+                    file,
+                    issue,
+                    findings,
+                });
             }
         }
+        all.sort_by(|one, other| one.findings.cmp(&other.findings));
+        Ok(all)
+    }
+
+    /// Whether the outcome of a creation is still to be found out.
+    fn is_pending(&self) -> Result<bool, String> {
+        Ok(!self.begun(&self.run.table()?)?.is_empty())
+    }
+
+    /// Whether an issue may still come that nobody finds. One that can't come any
+    /// more, or can't be used, is forgotten.
+    fn awaits(&mut self) -> Result<bool, String> {
+        for one in self.begun(&self.run.table()?)? {
+            if one.issue.is_none()
+                && let Some(left) = still_late(&one.file)?
+            {
+                self.lines.push(format!("wait\t{}", left.as_secs()));
+                return Ok(true);
+            }
+            fs::remove_file(&one.file).map_err(|error| error.to_string())?;
+        }
         Ok(false)
+    }
+
+    /// Whether `grouping` names a step that isn't in the state.
+    fn lacks(&self, grouping: &Grouping) -> Result<bool, String> {
+        let table = self.run.table()?;
+        let named = |group: &Group| {
+            let needed = group.needs.iter().filter_map(|it| match &it.on {
+                On::Step(step) => Some(step),
+                On::Group(_) => None,
+            });
+            (needed.chain(&group.joins)).any(|it| table.get(it).is_none())
+        };
+        Ok(grouping.groups.iter().any(named))
+    }
+
+    /// The line that `marker` is in `issue`, which may have the projects' older names.
+    async fn as_written(&self, issue: &str, marker: &str) -> Result<String, String> {
+        if self.moves.is_empty() {
+            return Ok(marker.to_owned());
+        }
+        let text = self.whole(issue).await?.body;
+        let line = text.lines().find(|line| self.now(line) == marker);
+        Ok(line.unwrap_or(marker).to_owned())
     }
 
     /// The text of an issue with the comments that the run's account made there.
@@ -197,7 +290,7 @@ impl<'a> Work<'a> {
         for row in self.run.moved()? {
             if let Some(project) = project_of(&row.issue) {
                 let text = self.whole(&row.issue).await?.body;
-                all.extend(marked(&text, &self.run.epic(), project));
+                all.extend(marked(&self.now(&text), &self.run.epic(), project));
             }
         }
         Ok(all)
@@ -205,18 +298,54 @@ impl<'a> Work<'a> {
 
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
         self.moved = self.moved_out().await?;
-        let grouping = load::<Grouping>(&self.dir, GROUPS, self.reviewed.place)?;
-        let done = match &grouping {
-            Some(grouping) => self.file(grouping).await?,
+        let file = self.dir.join(GROUPS);
+        let grouping = kept::<Grouping>(&file, self.reviewed.place, &self.moves)?;
+        let grouping = grouping.map(|it| renamed(&it, &self.moves)).transpose()?;
+        let mut grouping = grouping.as_ref();
+        if let Some(it) = grouping
+            && self.lacks(it)?
+        {
+            // An earlier session had the step. What it repairs is found by its issue.
+            self.recover().await?;
+            if self.lacks(it)? {
+                fs::remove_file(&file).map_err(|error| error.to_string())?;
+                grouping = None;
+            }
+        }
+        let done = match grouping {
+            Some(it) => {
+                let filed = self.file(it).await?;
+                // An earlier session may have filed groups before these.
+                filed && (!self.is_ungrouped()? || self.recover().await?)
+            }
             None => self.recover().await?,
         };
-        let next = if done {
+        let next = if !done || self.awaits()? {
+            Next::Wait
+        } else {
             self.repeated().await?;
             self.ask().await?
-        } else {
-            Next::Wait
         };
         Ok((next, std::mem::take(&mut self.lines)))
+    }
+
+    fn is_ungrouped(&self) -> Result<bool, String> {
+        let left = self.left(&self.run.table()?);
+        Ok(left.iter().any(|it| matches!(it, Left::Group(..))))
+    }
+
+    /// The marked `body` of an issue, by the names that the projects have now.
+    fn now(&self, body: &str) -> String {
+        let moves = self.moves.iter();
+        moves.fold(body.to_owned(), |text, (from, to)| {
+            rename_project(&text, from, to)
+        })
+    }
+
+    /// # Errors
+    /// The session is over: the next one goes on.
+    fn may_file(&self) -> Result<(), String> {
+        epic_driver::stops(self.run).map_or(Ok(()), Err)
     }
 
     fn left(&self, table: &StateTable) -> Vec<Left<'a>> {
@@ -285,13 +414,17 @@ impl<'a> Work<'a> {
                 Left::Group(..) | Left::Again(..) => {}
             }
         }
+        Ok(self.request().await?.map_or(Next::Filed, Next::Group))
+    }
+
+    async fn request(&self) -> Result<Option<PathBuf>, String> {
         let Some(request) = self.ungrouped(requested).await?? else {
-            return Ok(Next::Filed);
+            return Ok(None);
         };
         // An answer names the request it is to, so an older one is refused.
         let file = self.dir.join(REQUEST);
         write_atomic(&file, &request.text)?;
-        Ok(Next::Group(file))
+        Ok(Some(file))
     }
 
     /// See that the owner of each private finding of the round has its text.
@@ -455,7 +588,6 @@ impl<'a> Work<'a> {
                 let (new, beside) = (NewStep::default(), Beside::default());
                 self.found(&repaired, Some(there), &new, &beside).await?;
             }
-            self.settled(group)?;
             return Ok(Some(name));
         }
         if let Some(step) = &group.joins
@@ -490,13 +622,21 @@ impl<'a> Work<'a> {
                 (Usable::Unread, _) => {}
             }
         }
+        let begun = self.begun(&table)?;
+        let mut begun = begun.into_iter();
+        let begun = begun.find(|it| it.findings.iter().any(|one| group.findings.contains(one)));
+        if issue.is_none()
+            && let Some(made) = begun.as_ref().and_then(|it| it.issue.as_ref())
+            && let Usable::Yes(read) = self.usable(&group.project, made).await?
+        {
+            issue = Some(read.reference);
+        }
         if issue.is_none() {
             issue = self.arrived(&repaired).await?;
         }
-        let pending = self.pending(group);
         if issue.is_none()
-            && pending.exists()
-            && let Some(left) = still_late(&pending)?
+            && let Some(begun) = &begun
+            && let Some(left) = still_late(&begun.file)?
         {
             self.lines.push(format!("wait\t{}", left.as_secs()));
             return Ok(None);
@@ -508,26 +648,13 @@ impl<'a> Work<'a> {
         self.found(&repaired, there, &new, &beside).await.map(Some)
     }
 
-    fn pending(&self, group: &Group) -> PathBuf {
-        self.dir.join(format!("{PENDING}{}", group.number))
-    }
-
-    /// The issue of `group` has its step, so nothing is to be found out of it.
-    fn settled(&self, group: &Group) -> Result<(), String> {
-        let pending = self.pending(group);
-        if pending.exists() {
-            fs::remove_file(&pending).map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-
     /// The issue that this run made for `repaired`, if it is listed and may still
     /// be used.
     async fn arrived(&self, repaired: &Repaired<'_>) -> Result<Option<String>, String> {
         let marker = repaired.marker();
         let all = self.made(&repaired.group.project).await?;
         for issue in all {
-            if issue.body.lines().any(|line| line == marker)
+            if self.now(&issue.body).lines().any(|line| line == marker)
                 && let Usable::Yes(read) =
                     (self.usable(&repaired.group.project, &issue.reference)).await?
             {
@@ -607,6 +734,7 @@ impl<'a> Work<'a> {
         new: &NewStep,
         beside: &Beside,
     ) -> Result<String, String> {
+        self.may_file()?;
         let group = repaired.group;
         let (title, body) = match &there {
             Some(there) => {
@@ -622,6 +750,12 @@ impl<'a> Work<'a> {
             Some(there) => Some(number_of(&there.issue)?),
             None => None,
         };
+        let marker = match &there {
+            Some(there) => self.as_written(&there.issue, &there.marker).await?,
+            None => repaired.marker(),
+        };
+        let names = Digest::of(&repaired.marker());
+        let findings = group.findings.iter().map(ToString::to_string);
         let steps = |all: &[String]| (!all.is_empty()).then(|| all.join(","));
         let args = FoundArgs {
             run: self.run.dir.clone(),
@@ -633,10 +767,11 @@ impl<'a> Work<'a> {
             blocked_by: steps(&new.blocked_by),
             merge_after: steps(&new.merge_after),
             issue: number,
-            marker: Some(there.map_or_else(|| repaired.marker(), |it| it.marker)),
+            marker: Some(marker),
             repairs: Some(Repairs {
                 note: new.note.clone(),
-                pending: self.pending(group),
+                pending: (self.dir).join(format!("{PENDING}{}", &names.as_str()[..16])),
+                findings: findings.collect::<Vec<_>>().join("\n"),
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()
@@ -647,7 +782,6 @@ impl<'a> Work<'a> {
             .ok_or("found named no issue")?
             .to_owned();
         self.lines.extend(done.lines);
-        self.settled(group)?;
         let table = self.run.table()?;
         let name = (table.sharing(&issue).first())
             .map(|it| it.name.clone())
@@ -685,6 +819,7 @@ impl<'a> Work<'a> {
         new: &NewStep,
         limits: bool,
     ) -> Result<bool, String> {
+        self.may_file()?;
         let lock = StateLock::take(self.run, "repairs")?;
         let mut table = self.run.table()?;
         let Some((issue, state)) =
@@ -701,7 +836,7 @@ impl<'a> Work<'a> {
             }
         }
         let marker = repaired.marker();
-        let there = read.body.lines().any(|line| line == marker);
+        let there = self.now(&read.body).lines().any(|line| line == marker);
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))
@@ -749,6 +884,7 @@ impl<'a> Work<'a> {
         };
         room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
         if !there {
+            self.may_file()?;
             let written = self.forge.write_issue_body(&issue, &read.body, &text).await;
             written.map_err(|why| format!("{issue}: {why}"))?;
         }
@@ -780,8 +916,10 @@ impl<'a> Work<'a> {
             let table = self.run.table()?;
             let of = table.get(&step).filter(|it| !it.state.is_finished());
             if let Some(issue) = of.and_then(|it| it.issue.as_deref()) {
-                let there = marked_by_run(self.forge, issue, &repaired.marker()).await;
+                let marker = self.as_written(issue, &repaired.marker()).await?;
+                let there = marked_by_run(self.forge, issue, &marker).await;
                 if !there.map_err(|why| why.to_string())? {
+                    self.may_file()?;
                     let posted = self.forge.post_comment(issue, &repaired.comment()?).await;
                     posted.map_err(|why| format!("{issue}: {why}"))?;
                 }
@@ -827,7 +965,7 @@ impl<'a> Work<'a> {
                 continue;
             };
             let text = self.issue(issue).await?.body;
-            for names in markers(&text, &epic, &first.project) {
+            for names in markers(&self.now(&text), &epic, &first.project) {
                 if names.iter().any(|it| unheld.contains(it)) && names.iter().all(known) {
                     added.push((step.name.clone(), issue.clone(), Waits::read(&text), names));
                 }
@@ -837,7 +975,7 @@ impl<'a> Work<'a> {
         let projects: BTreeSet<String> = unheld.iter().map(|it| it.project.clone()).collect();
         for project in projects {
             for issue in self.made(&project).await? {
-                let findings = marked(&issue.body, &epic, &project);
+                let findings = marked(&self.now(&issue.body), &epic, &project);
                 if table.sharing(&issue.reference).is_empty()
                     && findings.iter().any(|it| unheld.contains(it))
                     && let Usable::Yes(read) = self.usable(&project, &issue.reference).await?
@@ -846,6 +984,8 @@ impl<'a> Work<'a> {
                 }
             }
         }
+        let begun = self.begun(&table)?;
+        self.kept(&table, &begun, &unheld, &mut orphans).await?;
         let of_added = added.iter().map(|(_, _, it, _)| it.clone()).collect();
         self.used(&table, of_added, &mut orphans).await?;
         orphans.sort_by_key(|(it, _)| number_of(&it.reference).unwrap_or_default());
@@ -872,12 +1012,14 @@ impl<'a> Work<'a> {
                 note: noted("", &findings),
                 ..self.waiting(&issue.reference, &Waits::read(&issue.body), &table)?
             };
-            let marker = markers(&issue.body, &epic, &findings[0].project);
+            let marker = markers(&self.now(&issue.body), &epic, &findings[0].project);
+            let begun = begun
+                .iter()
+                .find(|it| it.issue.as_ref() == Some(&issue.reference));
+            let by = begun.map(|it| &it.findings).or_else(|| marker.first());
             let there = There {
                 issue: issue.reference.clone(),
-                marker: marker
-                    .first()
-                    .map_or_else(String::new, |it| repair_marker(&epic, it)),
+                marker: by.map_or_else(String::new, |it| repair_marker(&epic, it)),
             };
             let told = findings.into_iter().filter(|it| self.finding(it).is_some());
             let group = alone(&issue.title, told.collect(), "Another session filed it.");
@@ -891,6 +1033,35 @@ impl<'a> Work<'a> {
             self.join(&step, &repaired, &new, true).await?;
         }
         Ok(true)
+    }
+
+    /// Add to `orphans` the issues that `begun` names for `unheld` findings, whoever
+    /// wrote them and whether or not the forge lists them.
+    async fn kept(
+        &self,
+        table: &StateTable,
+        begun: &[Begun],
+        unheld: &BTreeSet<Reference>,
+        orphans: &mut Vec<(Box<Issue>, Vec<Reference>)>,
+    ) -> Result<(), String> {
+        for one in begun {
+            let Some(made) = &one.issue else { continue };
+            if one.findings.iter().any(|it| unheld.contains(it))
+                && table.sharing(made).is_empty()
+                && !orphans.iter().any(|(it, _)| it.reference == *made)
+                && let Some(project) = project_of(made)
+                && let Usable::Yes(_) = self.usable(project, made).await?
+            {
+                let issue = self.whole(made).await?;
+                let mut findings = marked(&self.now(&issue.body), &self.run.epic(), project);
+                // The stop may have come before its comment.
+                findings.extend(one.findings.iter().cloned());
+                findings.sort();
+                findings.dedup();
+                orphans.push((Box::new(issue), findings));
+            }
+        }
+        Ok(())
     }
 
     /// Add to `orphans` the issues that they or `waits` wait for and that this run
@@ -938,7 +1109,7 @@ impl<'a> Work<'a> {
                     && let Usable::Yes(_) = self.usable(project, reference).await?
                 {
                     let issue = self.whole(reference).await?;
-                    let findings = marked(&issue.body, &epic, project);
+                    let findings = marked(&self.now(&issue.body), &epic, project);
                     if !findings.is_empty() {
                         orphans.push((Box::new(issue), findings));
                     }

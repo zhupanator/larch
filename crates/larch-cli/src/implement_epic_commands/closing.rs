@@ -251,7 +251,7 @@ pub(super) async fn finish(
     };
     // The words that not everyone can read stay in the copy of this machine.
     let state = readers::named(run)?;
-    let hidden = Readers::new(forge, epic.clone()).hidden(&state).await;
+    let hidden = Readers::new(forge, &epic).hidden(&state, Some(run)).await;
     let shown = withheld_words::published(&state, &hidden, &readers::marks(run, &hidden)?);
     let of = |said: Option<&str>| {
         let table = said.map_or(&shown.table, |_| &table);

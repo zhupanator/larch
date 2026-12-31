@@ -7,7 +7,7 @@ use super::Run;
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::{ForgeKind, RunForge},
-    table::{Step, WaitingKind, is_issue_ref, project_of},
+    table::{Step, StepKind, StepState, WaitingKind, is_issue_ref, project_of},
     withheld_words::{self, Hidden, Marks},
 };
 use std::{
@@ -31,15 +31,21 @@ const BLOCKS: [&str; 2] = ["state", "continuation"];
 /// read. One that the forge doesn't call so is not.
 pub(super) struct Readers<'a> {
     forge: &'a dyn RunForge,
-    epic: String,
+    home: Option<String>,
     asked: BTreeMap<String, bool>,
 }
 
 impl<'a> Readers<'a> {
-    pub(super) const fn new(forge: &'a dyn RunForge, epic: String) -> Self {
+    /// Those of `epic`.
+    pub(super) fn new(forge: &'a dyn RunForge, epic: &str) -> Self {
+        Self::of(forge, project_of(epic).map(str::to_owned))
+    }
+
+    /// Those of the project `home`.
+    const fn of(forge: &'a dyn RunForge, home: Option<String>) -> Self {
         Self {
             forge,
-            epic,
+            home,
             asked: BTreeMap::new(),
         }
     }
@@ -47,7 +53,7 @@ impl<'a> Readers<'a> {
     /// Whether they can read each of `projects`, of which there is one.
     pub(super) async fn read_all(&mut self, projects: &BTreeSet<String>) -> bool {
         for project in projects {
-            if project_of(&self.epic).is_some_and(|home| home.eq_ignore_ascii_case(project)) {
+            if (self.home.as_ref()).is_some_and(|home| home.eq_ignore_ascii_case(project)) {
                 continue;
             }
             let public = if let Some(public) = self.asked.get(project) {
@@ -102,11 +108,22 @@ impl<'a> Readers<'a> {
         closed
     }
 
-    /// Whose words of `state` the epic doesn't show.
-    pub(super) async fn hidden(&mut self, state: &DurableState) -> Hidden {
+    /// Whose words of `state` the epic doesn't show. The logs of its `run`
+    /// name what the state no longer has.
+    pub(super) async fn hidden(&mut self, state: &DurableState, run: Option<&Run>) -> Hidden {
         let mut closed = self
             .closed(state.waiting.iter().map(|row| &row.reference))
             .await;
+        closed.extend(self.closed(state.found.iter().map(|row| &row.issue)).await);
+        for row in &state.moved {
+            closed.extend(
+                self.closed(std::iter::once(&row.issue).chain(&row.to))
+                    .await,
+            );
+        }
+        let logs = run.map_or_default(super::checkpoint::step_logs);
+        closed.extend(self.closed(&withheld_words::held_refs(&logs)).await);
+        let mut works_in_closed = false;
         if let Some(landed) = &state.landed {
             let landings = landed.landings.iter();
             closed.extend(self.closed(landings.map(|landing| &landing.pr)).await);
@@ -115,6 +132,7 @@ impl<'a> Readers<'a> {
             for project in targets.chain(landed.later.iter().map(|it| &it.project)) {
                 if !self.read_all(&BTreeSet::from([project.clone()])).await {
                     closed.insert(project.clone());
+                    works_in_closed = true;
                 }
             }
         }
@@ -123,9 +141,12 @@ impl<'a> Readers<'a> {
             let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
             let names_project = !projects_of(own.iter().copied()).is_empty();
             let unread = self.closed(own).await;
+            // A skill's work can be in any project that a step started in.
+            let elsewhere =
+                works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
             steps.push((
                 step.name.as_str(),
-                names_project.then_some(unread.is_empty()),
+                (names_project || elsewhere).then_some(unread.is_empty() && !elsewhere),
             ));
             closed.extend(unread);
         }
@@ -141,6 +162,8 @@ pub(super) fn named(run: &Run) -> Result<DurableState, String> {
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
+        found: run.found()?,
+        moved: run.moved()?,
         landed: super::landed::of_run(run)?,
         ..DurableState::default()
     })
@@ -159,18 +182,18 @@ pub(super) async fn mark_outside(
     words: &str,
 ) -> Result<Option<String>, String> {
     let state = named(run)?;
-    let mut readers = Readers::new(forge, format!("{repo}#0"));
+    let mut readers = Readers::of(forge, Some(repo.to_owned()));
     let mut others = vec![run.epic()];
-    others.extend(run.found()?.into_iter().map(|row| row.issue));
-    for row in run.moved()? {
-        others.push(row.issue);
-        others.extend(row.to);
+    others.extend(state.found.iter().map(|row| row.issue.clone()));
+    for row in &state.moved {
+        others.push(row.issue.clone());
+        others.extend(row.to.clone());
     }
     let own = |step: &Step| step.mr.is_empty() && step.issue.is_none();
     let told = others.iter().all(|it| project_of(it).is_some())
         && !state.table.steps.iter().any(own)
         && readers.closed(&others).await.is_empty()
-        && !readers.hidden(&state).await.any();
+        && !readers.hidden(&state, Some(run)).await.any();
     if told {
         return Ok(None);
     }
@@ -297,6 +320,9 @@ pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
 pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
     let own = |root: &Path| {
         let shown = blocks_of(body).ok()?;
+        if !shown.contains(withheld_words::HELD) {
+            return None;
+        }
         let entries = fs::read_dir(root).ok()?.flatten();
         let whole = entries
             .filter_map(|entry| published(&Run { dir: entry.path() }))

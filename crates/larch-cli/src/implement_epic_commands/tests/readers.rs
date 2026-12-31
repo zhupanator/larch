@@ -8,13 +8,15 @@ mod readers_tests {
         ImplementEpicCommand, Run, StartRunArgs,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::{checkpoint, start_run},
-        steps,
+        landed, readers, steps, waitlist,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         forge::ForgeKind,
         landed::{How, Landed, Landing, Paths, Sure, Target},
-        table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of},
+        table::{
+            MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of,
+        },
         withheld_words::marks_in,
     };
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
@@ -472,7 +474,7 @@ mod readers_tests {
             write(&world, &run);
             assert!(!epic(&world).contains("hush-main"), "{}", epic(&world));
             landed.targets.push(target(&far, "hush-next"));
-            landed.landings.push(Landing {
+            let landing = |pr: String| Landing {
                 pr,
                 step: "s1".to_owned(),
                 branch: "hush-next".to_owned(),
@@ -488,7 +490,10 @@ mod readers_tests {
                 paths: Paths::default(),
                 text: None,
                 left: Vec::new(),
-            });
+            };
+            // The forge no longer has the first PR that landed there.
+            let gone = format!("{far}{}6", names(kind).change);
+            landed.landings = vec![landing(gone), landing(pr)];
             run.write("landed", &landed.render()).expect("landed");
             write(&world, &run);
             let shown = epic(&world);
@@ -501,6 +506,20 @@ mod readers_tests {
             let kept = Landed::parse(&away.read("landed")).expect("landed");
             assert_eq!(kept.targets, landed.targets, "{said:?}");
             assert_eq!(kept.landings[0].branch, "hush-next");
+
+            // A run that could not read it goes on with the name once it can.
+            let withheld = format!("withheld-{}", "0".repeat(16));
+            let mut unread = kept.clone();
+            unread.rename_branch(&far, "hush-next", &withheld);
+            assert_ne!(unread, kept);
+            away.write("landed", &unread.render()).expect("landed");
+            block_on(landed::name_again(world.dyn_forge(), &away)).expect("named");
+            assert_eq!(Landed::parse(&away.read("landed")), Ok(kept.clone()));
+            // One record has the name that the other lacks: it is one branch.
+            for (mut one, other) in [(kept.clone(), unread.clone()), (unread, kept.clone())] {
+                one.adopt(other);
+                assert_eq!(one, kept);
+            }
         }
     }
 
@@ -551,6 +570,103 @@ mod readers_tests {
             for words in ["hush one", "hush two", "hush place", "hush way"] {
                 assert!(kept.contains(words), "{kept}");
             }
+        }
+    }
+
+    /// A skill that works in a project before it has a PR there, a step that
+    /// left the plan, and a decision that only a log still names.
+    #[test]
+    fn what_the_table_no_longer_shows_counts_too() {
+        for (kind, case) in KINDS
+            .into_iter()
+            .flat_map(|kind| [0, 1, 2].map(|case| (kind, case)))
+        {
+            let world = world(kind, 3, Some(true));
+            let run = first(&world);
+            let app = names(kind).app;
+            let far = format!("{}-far", names(kind).lib);
+            world.forge.add_project(&far);
+            let mut state = world.forge.state();
+            state.settings.get_mut(&far).expect("far").public_files = false;
+            drop(state);
+            run.save_waiting(&[]).expect("waiting");
+            let mut table = run.table().expect("table");
+            table.steps.remove(0);
+            table.steps[0].note = "open words".to_owned();
+            match case {
+                0 => {
+                    table.steps[0].kind = StepKind::Skill;
+                    table.steps[0].state = StepState::Doing;
+                    table.steps[0].note = "hush skill".to_owned();
+                    let landed = Landed {
+                        targets: vec![Target {
+                            project: far,
+                            branch: "main".to_owned(),
+                            start: "a".repeat(40),
+                            by: "step s2".to_owned(),
+                            seen: "a".repeat(40),
+                        }],
+                        ..Landed::default()
+                    };
+                    run.write("landed", &landed.render()).expect("landed");
+                }
+                1 => (run.save_moved(&[MovedRow {
+                    issue: format!("{far}#4"),
+                    to: Some(format!("{app}#9")),
+                }]))
+                .expect("moved"),
+                _ => {
+                    let dir = run.step_dir("s2").expect("dir");
+                    let line = format!("- 2026-12-14T10:00:00Z escalate: held for {far}#4: hush\n");
+                    fs::write(dir.join("log.md"), line).expect("log");
+                }
+            }
+            run.save_table(&table).expect("table");
+            fs::remove_dir_all(run.dir.join("steps/s1")).expect("s1's log");
+            write(&world, &run);
+            assert!(!epic(&world).contains(PRIVATE), "{case}: {}", epic(&world));
+        }
+    }
+
+    /// The reason of a decision whose add was cut short is in the log of each
+    /// step it holds before its row leaves.
+    #[test]
+    fn a_decision_cut_short_is_logged_whole_before_it_leaves() {
+        let world = world(ForgeKind::GitHub, 3, Some(false));
+        let run = first(&world);
+        let row = WaitingRow {
+            kind: WaitingKind::Decision,
+            reference: "a/app#3".to_owned(),
+            holds: vec!["s2".to_owned(), "s1".to_owned()],
+            since: "2026-12-14T10:06:00Z".to_owned(),
+            why: "hush".to_owned(),
+        };
+        let line = "escalate: held for a/app#3: hush";
+        let logged = |step: &str| run.read(&format!("steps/{step}/log.md")).contains(line);
+        // Another run's add: this run's logs have nothing of it.
+        waitlist::finish_decision(&run, &row).expect("nothing owed");
+        assert!(!logged("s1") && !logged("s2"));
+        run.log("s2", &format!("- 2026-12-14T10:06:00Z {line}"))
+            .expect("log");
+        waitlist::finish_decision(&run, &row).expect("finished");
+        assert!(logged("s1"));
+        run.save_waiting(&[]).expect("waiting");
+        write(&world, &run);
+        assert!(!epic(&world).contains(PRIVATE), "{}", epic(&world));
+    }
+
+    /// A private repository's own readers can read it.
+    #[test]
+    fn a_private_repository_has_the_anomalies_of_its_own_epic_whole() {
+        let world = world(ForgeKind::GitHub, 3, Some(false));
+        let run = first(&world);
+        let mut table = run.table().expect("table");
+        table.steps.remove(0);
+        run.save_table(&table).expect("table");
+        run.save_waiting(&[]).expect("waiting");
+        for (repo, whole) in [("a/app", true), ("a/lib", false)] {
+            let mark = readers::mark_outside(&run, world.dyn_forge(), repo, "words");
+            assert_eq!(block_on(mark).expect("read").is_none(), whole, "{repo}");
         }
     }
 }

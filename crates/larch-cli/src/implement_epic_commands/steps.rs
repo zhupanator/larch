@@ -2773,6 +2773,7 @@ pub fn settle_two(
             super::waitlist::person_intent(run, &lock, reference, &[])?;
         }
         super::waitlist::finish_ask(run, &lock, &row)?;
+        super::waitlist::finish_decision(run, &row)?;
         let table = run.table()?;
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;

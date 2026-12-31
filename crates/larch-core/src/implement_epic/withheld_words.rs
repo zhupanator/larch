@@ -30,6 +30,8 @@ use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _};
 
+/// What each mark and each stand-in for a branch has in it.
+pub const HELD: &str = "withheld";
 /// What stands for free words where no session reads them back.
 pub const WITHHELD: &str = "words withheld";
 /// The plan's What of such a step.
@@ -47,8 +49,8 @@ const ACTED_ON: [&str; 5] = [
     "around the merge",
 ];
 
-/// The branches whose names tell nothing.
-const PLAIN_BRANCHES: [&str; 2] = ["main", "master"];
+/// The branches whose names tell nothing, so they are never withheld.
+pub const PLAIN_BRANCHES: [&str; 2] = ["main", "master"];
 
 /// Whose words the epic doesn't show: none's, or everyone's but the steps
 /// whose projects all its readers can read.
@@ -352,7 +354,9 @@ fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
 /// How the name begins that stands for a withheld branch.
 const BRANCH: &str = "withheld-";
 
-fn is_branch(name: &str) -> bool {
+/// Whether `name` stands for a withheld branch.
+#[must_use]
+pub fn is_branch(name: &str) -> bool {
     name.strip_prefix(BRANCH).is_some_and(is_id)
 }
 

@@ -761,8 +761,8 @@ pub(super) async fn composed(
     let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
-    let mut readers = Readers::new(forge, run.epic());
-    let hidden = readers.hidden(&state).await;
+    let mut readers = Readers::new(forge, &run.epic());
+    let hidden = readers.hidden(&state, Some(run)).await;
     let marks = readers::marks(run, &hidden)?;
     let shown = withheld_words::published(&state, &hidden, &marks);
     let mut what = blocks::known_what(body);
@@ -1737,8 +1737,8 @@ pub async fn checkpoint_with(
     let (costs_text, price_lines, mut exit, loop_row) =
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
-    let mut readers = Readers::new(forge, epic.clone());
-    let hidden = readers.hidden(&readers::named(run)?).await;
+    let mut readers = Readers::new(forge, &epic);
+    let hidden = readers.hidden(&readers::named(run)?, Some(run)).await;
     let timeline_text = timeline(&mut readers, run, &hidden).await?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;

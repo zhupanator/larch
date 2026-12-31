@@ -325,7 +325,7 @@ async fn hidden_words(
         let body = parts::unfold(forge, epic, &view.body).await?;
         blocks::read_state(&body, &runs())?.unwrap_or_default()
     };
-    Ok(Readers::new(forge, epic.to_owned()).hidden(&state).await)
+    Ok(Readers::new(forge, epic).hidden(&state, run).await)
 }
 
 /// The protocol of the session `key` and the names of its steps, which keep a

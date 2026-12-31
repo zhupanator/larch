@@ -77,6 +77,22 @@ pub(super) fn log_missing(run: &Run, logs: &[waiting::LogLine], since: &str) -> 
     Ok(())
 }
 
+/// Log what the add of the decision `row`, cut short, still owes the steps it
+/// holds, before the row leaves. An add that this run did not make wrote
+/// nothing here, and owes nothing.
+///
+/// # Errors
+/// Names a log that can't be read or written.
+pub(super) fn finish_decision(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let logs = waiting::escalations(row);
+    for log in &logs {
+        if waiting::logged_since(&log_text(run, &log.step)?, &row.since, &log.line) {
+            return log_missing(run, &logs, &row.since);
+        }
+    }
+    Ok(())
+}
+
 /// Read the run files a protocol-2 add rewrites after its first write,
 /// `adds`, `questions` and the loop's `settling`, and `parked`: the steps
 /// parked so far.
@@ -698,6 +714,7 @@ fn settle_row(
     parked: &mut Vec<String>,
 ) -> Result<String, String> {
     let row = rows[index].clone();
+    finish_decision(run, &row)?;
     if row.kind == WaitingKind::Approval && how == "merged" {
         let mut table = run.table()?;
         if waiting::merged_into_heads(&mut table, &row.reference) {

@@ -7,6 +7,7 @@
 
 use super::{
     forge::Issue,
+    going_on::Verified,
     grand_review::{Finding, Findings, Reference, Repair, repaired_in},
     lift::{note_parts, with_note},
     sorting::record::{fit_in, is_private},
@@ -16,9 +17,7 @@ use crate::{
     redact_issue_text_outbound,
     review_engine::{
         asking::{cited, severity, shown},
-        checked::Verdict,
         grouping::{Child, Group, Lines},
-        left::Cause,
         subject::{Digest, ItemId, Place, Unit},
     },
 };
@@ -539,43 +538,48 @@ fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, Str
     Some((format!("private-{}.md", reference.name()), text))
 }
 
-/// What became of one finding.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Traced<'a> {
-    pub finding: Reference,
-    /// The step that repairs it, with its issue, PRs and state.
-    pub step: Option<&'a Step>,
-    /// The last verdict on its repair.
-    pub verdict: Option<&'a Verdict>,
-}
-
-/// Each finding of `all` with its repair in `table` and the last of the `verdicts`
-/// on it. They stand from first to last, each with the step whose repair it judged.
+/// What became of each finding of `all`, a line each: the step that repairs it in
+/// `table`, with its issue, PRs and state, and what the last of the `checks` on it
+/// said. A private one is named without its words and the checker's, so the line of
+/// it tells no more than its number.
 #[must_use]
-pub fn traced<'a>(
-    all: &[Findings],
-    table: &'a StateTable,
-    verdicts: &'a [(String, Verdict)],
-) -> Vec<Traced<'a>> {
-    let mut found = Vec::new();
+pub fn traced(all: &[Findings], table: &StateTable, checks: &[Verified]) -> Vec<String> {
+    let mut lines = Vec::new();
     for record in all {
         for finding in &record.findings {
-            let reference = record.reference(finding.number);
-            let holds = |step: &&Step| repaired_by(step).contains(&reference);
-            let step = table.steps.iter().find(holds);
-            // A check of what an earlier round saw says nothing of this one.
-            let cause = Cause::Item(finding.defect.clone());
-            let last = verdicts.iter().rfind(|(of, verdict)| {
-                step.is_some_and(|it| it.name == *of) && verdict.cause == cause
-            });
-            found.push(Traced {
-                step,
-                verdict: last.map(|(_, verdict)| verdict),
-                finding: reference,
-            });
+            let name = record.reference(finding.number);
+            let told = finding.told.as_ref().filter(|_| !finding.private);
+            let mut line = name.to_string();
+            if finding.private {
+                line += " (private)";
+            }
+            if let Some(told) = told {
+                let _ = write!(line, " \"{}\"", told.title);
+            }
+            let step = table.steps.iter().find(|it| repaired_by(it).contains(&name));
+            let Some(step) = step else {
+                lines.push(format!("{line}: no repair"));
+                continue;
+            };
+            let _ = write!(line, ": {}", step.name);
+            for one in step.issue.iter().chain(&step.mr) {
+                let _ = write!(line, ", {one}");
+            }
+            let _ = write!(line, ", {}", step.state);
+            let conditions = checks.iter().flat_map(|it| &it.conditions);
+            match conditions.filter(|it| it.finding == name).last() {
+                None => line += "; not checked",
+                Some(it) if it.done => line += "; checked: it holds",
+                Some(_) if finding.private => line += "; checked: it doesn't hold",
+                Some(it) => {
+                    let why = it.why.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let _ = write!(line, "; checked: it doesn't hold: {why}");
+                }
+            }
+            lines.push(line);
         }
     }
-    found
+    lines
 }
 
 #[cfg(test)]

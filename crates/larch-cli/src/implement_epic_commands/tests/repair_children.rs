@@ -278,11 +278,13 @@ mod repair_children_tests {
             assert_eq!(unmet(&table, &rounds.step(1, 2)), None);
             let traced = traced(&rounds.all, &table, &[]);
             assert_eq!(traced.len(), 12);
-            let merged = traced[0].step.expect("a step");
-            assert_eq!(
-                (merged.issue.clone(), merged.state),
-                (first.issue, StepState::Done)
+            let issue = first.issue.expect("issue");
+            let merged = format!(
+                ": {}, {issue}, {}; not checked",
+                first.name,
+                StepState::Done
             );
+            assert!(traced[0].ends_with(&merged), "{traced:?}");
             assert_eq!(
                 rounds.next(),
                 Ok((Next::Filed, Vec::new())),

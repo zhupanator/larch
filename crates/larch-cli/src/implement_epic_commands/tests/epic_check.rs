@@ -9,6 +9,7 @@ pub(super) mod epic_check_tests {
         implement_epic_commands::{
             GrandReviewArgs, Verb,
             binding::Pace,
+            closing::reviewed,
             epic_check::{Work, check_at, course, freeze, works},
             epic_driver::{dir, open, position, review_at, stand_file, take},
             epic_snapshot::{folder, of_cycle},
@@ -48,6 +49,7 @@ pub(super) mod epic_check_tests {
     };
     use larch_test_support::{RecordedGit, git};
     use std::{
+        collections::BTreeSet,
         fs,
         path::Path,
         sync::{Arc, Mutex},
@@ -256,6 +258,12 @@ pub(super) mod epic_check_tests {
             self.moved(Phase::GrandReview, (1, 2));
             self.to_the_end(1, || self.review(false));
             assert_eq!(self.due(), [Action::Wait(vec![repair.clone()])]);
+            let told = reviewed(&self.epic.run, BTreeSet::new()).expect("records");
+            let line = &told.findings[0];
+            assert!(
+                line.contains(&repair) && line.ends_with("; not checked"),
+                "{line}"
+            );
             self.moved(Phase::Repairs, (1, 2));
             assert_eq!(works(&self.epic.run), Ok(Vec::new()));
             self.lands(&repair, 12, "one\nthree\n");
@@ -298,6 +306,17 @@ pub(super) mod epic_check_tests {
         assert!(epic.epic.landed().get(&repair.mr[0]).is_some());
         assert_eq!(epic.launched(), ["epic-generic Check", "epic-peer Check"]);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+        // What `finish` tells the operator of the finding.
+        let told = reviewed(&epic.epic.run, BTreeSet::new()).expect("records");
+        let [line] = told.findings.as_slice() else {
+            panic!("{:?}", told.findings);
+        };
+        let (issue, pr) = (repair.issue.as_ref().expect("issue"), &repair.mr[0]);
+        let what = format!(": {}, {issue}, {pr}, done; checked: it holds", repair.name);
+        assert!(
+            line.starts_with("a/app C1-R1-F1 ") && line.ends_with(&what),
+            "{line}"
+        );
         let said = course(&epic.epic.run).expect("a course").decided;
         let line = &said.last().expect("a line").1;
         let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);

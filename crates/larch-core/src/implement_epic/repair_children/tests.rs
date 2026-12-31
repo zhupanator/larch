@@ -7,13 +7,12 @@ mod repair_children_tests {
     use crate::{
         implement_epic::{
             forge::Issue,
-            grand_review::{Finding, Findings, Reference, Repair, Told, operation},
+            going_on::{Condition, Verified},
+            grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
             table::{StateTable, Step, StepKind},
         },
         review_engine::{
-            checked::Verdict,
             grouping::{Group, Lines},
-            left::Cause,
             repairs::Due,
             subject::{ItemId, Place, Severity, Unit},
         },
@@ -274,17 +273,34 @@ mod repair_children_tests {
                 Left::Group(name("C1-R2-F4"), &all[1].findings[3]),
             ]
         );
-        let verdict = |done| Verdict {
-            cause: Cause::Item(all[0].findings[0].defect.clone()),
-            done,
-            why: "a test".to_owned(),
+        let check = |step: &str, done| Verified {
+            place: two.clone(),
+            revisions: Vec::new(),
+            repairs: Vec::new(),
+            conditions: vec![Condition {
+                finding: name("C1-R1-F1"),
+                step: step.to_owned(),
+                done,
+                why: "a\n test".to_owned(),
+            }],
+            new: New::default(),
+            left: Vec::new(),
         };
-        let of = |step: &str, done| (step.to_owned(), verdict(done));
-        let verdicts = [of("b3", false), of("b3", true), of("b4", false)];
-        let traced = traced(&all[..2], &table, &verdicts);
-        assert_eq!(traced[0].step.map(|it| it.name.as_str()), Some("b3"));
-        assert_eq!(traced[0].verdict, Some(&verdicts[1].1));
-        assert_eq!((traced[1].step, traced[1].verdict), (None, None));
+        let first = |all: &[Findings], checks: &[Verified]| {
+            traced(&all[..1], &table, checks).swap_remove(0)
+        };
+        let failed = first(&all, &[check("b3", true), check("b3", false)]);
+        assert!(failed.ends_with("; checked: it doesn't hold: a test"), "{failed}");
+        assert!(first(&all, &[]).ends_with("; not checked"));
+        let mut hidden = all.to_vec();
+        hidden[0].findings[0].private = true;
+        let title = &all[0].findings[0].told.as_ref().expect("told").title;
+        let line = first(&hidden, &[check("b3", false)]);
+        assert!(failed.contains(title.as_str()) && !line.contains(title.as_str()));
+        assert!(line.contains(" (private): b3, "), "{line}");
+        assert!(line.ends_with("; checked: it doesn't hold"), "{line}");
+        let second = traced(&all[1..2], &table, &[]);
+        assert!(second[0].ends_with(": no repair"), "{second:?}");
         // A new cycle reads what the repair made of the code.
         let third = left(&all, &other, &table, &none);
         assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);

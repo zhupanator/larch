@@ -59,6 +59,7 @@ mod closing_tests {
                 ..Account::default()
             }),
             taken: BTreeSet::new(),
+            findings: Vec::new(),
             open: Vec::new(),
             unfiled: Vec::new(),
             private: Vec::new(),

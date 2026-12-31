@@ -177,6 +177,30 @@ fn succeeds_for_valid_design_tmpdir() {
         .stdout(predicate::str::contains("KILLED="));
 }
 
+/// #9940: a registration that can't be read may be a job of the session, so
+/// the operator is told of it, while nothing is reported as stopped.
+#[test]
+fn a_registration_that_cannot_be_read_is_noted() {
+    let root = TempDir::new().expect("tmpdir");
+    let registry = root.path().join("registry");
+    fs::create_dir(&registry).expect("registry");
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).expect("mode");
+    let row = registry.join("newer.env");
+    fs::write(&row, "RECOVERY_INPUTS_VERSION=2\n").expect("row");
+    larch()
+        .env("TMPDIR", root.path())
+        .env("LARCH_BGJOB_REGISTRY_ROOT", &registry)
+        .args(["session", "kill-background-processes", "--design-tmpdir"])
+        .arg(design_tmpdir(&root))
+        .assert()
+        .success()
+        .stdout("KILLED=false\n")
+        .stderr(predicate::str::contains(format!(
+            "a background job may be left, since its registration can't be read: {}: ",
+            fs::canonicalize(&row).expect("row").display()
+        )));
+}
+
 #[test]
 fn implement_tmpdir_path_is_accepted() {
     let root = TempDir::new().expect("tmpdir");

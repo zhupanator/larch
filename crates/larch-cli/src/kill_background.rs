@@ -58,6 +58,9 @@ pub fn end_session_jobs(tmpdir: &Path) -> SessionJobsEnd {
                     JobStop::NotAsked(why) => end
                         .notes
                         .push(format!("background job {step}: not signaled: {why}")),
+                    JobStop::Unread(why) => end.notes.push(format!(
+                        "a background job may be left, since its registration can't be read: {why}"
+                    )),
                 }
             }
             let deadline = Instant::now() + DAEMON_END_WAIT;

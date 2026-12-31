@@ -2765,7 +2765,14 @@ pub enum JobStop {
     Unanswered(i32),
     /// Its grace can't be told, for this reason, so nothing was signaled.
     NotAsked(String),
+    /// What may be a job of the directory too: the path of a registration, or of
+    /// the registry, that can't be read, and why. Nothing was signaled for it.
+    Unread(String),
 }
+
+/// The name under which a stop tells of [`JobStop::Unread`], since the step of
+/// such a job can't be told.
+const UNREAD_JOB: &str = "unread";
 
 /// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone,
 /// and what the same look at the registry could not resolve.
@@ -2838,7 +2845,9 @@ pub fn entries_left_under(
 /// process probe fails, as under heavy load, a job's stop and its check are
 /// made up to [`PROBE_ATTEMPTS`] times, all within the one grace. A
 /// job that ended before is left as it ended and named nowhere. Each other
-/// job is named by its bgjob step, in registry order.
+/// job is named by its bgjob step, in registry order. After them comes what the
+/// same look could not resolve, as [`JobStop::Unread`]: a caller must take it for
+/// a job that may still run.
 #[must_use]
 pub fn stop_jobs_under(
     tmpdir: &Path,
@@ -2847,9 +2856,10 @@ pub fn stop_jobs_under(
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
-    let mut running = left_under(tmpdir, registry_root).jobs;
+    let found = left_under(tmpdir, registry_root);
+    let mut running = found.jobs;
     running.retain(|(_, entry)| !is_own_job(entry));
-    thread::scope(|scope| {
+    let mut stopped: Vec<_> = thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()
             .map(|(path, entry)| {
@@ -2872,7 +2882,12 @@ pub fn stop_jobs_under(
                 (entry.step.clone(), outcome)
             })
             .collect()
-    })
+    });
+    stopped.extend(found.unresolved.into_iter().map(|(path, why)| {
+        let why = one_line(&format!("{}: {why}", path.display()));
+        (UNREAD_JOB.to_owned(), JobStop::Unread(why))
+    }));
+    stopped
 }
 
 /// Stop one registered job by its entry's child identity, logging each

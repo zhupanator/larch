@@ -318,7 +318,8 @@ pub(super) fn step_dirs(run: &Run, step: &str) -> Result<Vec<(String, PathBuf)>,
 /// Stop the jobs left running in each step directory, side by side: print
 /// `stopped <step> <job>` and log the note `stopped <job>: <reason>` for
 /// each job stopped, and `unanswered <step> <job> <pid>` for each that
-/// outlived its KILL or could not be checked.
+/// outlived its KILL or could not be checked. A registration that can't be read
+/// may be a job of the step, so it is `unanswered <step> unread <path>: <why>`.
 ///
 /// # Errors
 /// Refuses a malformed grace override; names a log that could not be written.
@@ -369,6 +370,7 @@ pub(super) fn stop_step_jobs_with(
                     lines.push(format!("stopped {step} {job}"));
                 }
                 JobStop::Unanswered(pid) => lines.push(format!("unanswered {step} {job} {pid}")),
+                JobStop::Unread(why) => lines.push(format!("unanswered {step} {job} {why}")),
                 // Only for a job's own grace, and this stop names one.
                 JobStop::NotAsked(why) => return Err(format!("{step} {job}: {why}")),
             }

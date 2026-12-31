@@ -247,26 +247,23 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         return Ok(Outcome::ok(lines));
     }
     write_atomic(&dir.join(UNSTOPPED), "")?;
-    let recorded = match records_read(run, step, dir, &bytes) {
+    let recorded = if let Err(why) = records_read(run, step, dir, &bytes) {
         // No refusal of the hand-back, which is recorded once they can be read.
-        Err(why) => {
+        beside.extend(fixers);
+        Err(why)
+    } else {
+        let anew = record_anew(run, step, dir, bytes.clone(), &resolved, &digest, &fixers);
+        anew.map_err(|why| {
             beside.extend(fixers);
-            Err(why)
-        }
-        Ok(()) => {
-            let anew = record_anew(run, step, dir, bytes.clone(), &resolved, &digest, &fixers);
-            anew.map_err(|why| {
-                beside.extend(fixers);
-                // One that became unreadable meanwhile refuses no hand-back.
-                if records_read(run, step, dir, &bytes).is_err() {
-                    return why;
-                }
-                match super::carrying::keep_refused(&file, &digest) {
-                    Ok(()) => why,
-                    Err(also) => format!("{why}; {also}"),
-                }
-            })
-        }
+            // One that became unreadable meanwhile refuses no hand-back.
+            if records_read(run, step, dir, &bytes).is_err() {
+                return why;
+            }
+            match super::carrying::keep_refused(&file, &digest) {
+                Ok(()) => why,
+                Err(also) => format!("{why}; {also}"),
+            }
+        })
     };
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.

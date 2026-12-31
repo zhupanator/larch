@@ -12,7 +12,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
         subject::{Commit, Revision},
@@ -75,6 +75,7 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
             lost: asked.lost,
             holds: asked.holds,
+            most: ATTEMPTS,
             ledger: asked.ledger,
             restored: &|of| {
                 let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {

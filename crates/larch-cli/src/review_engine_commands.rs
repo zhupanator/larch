@@ -10,6 +10,13 @@ mod confirming_tests;
 pub mod covering;
 #[cfg(test)]
 mod covering_tests;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's part of #9563 is its first caller")
+)]
+pub mod discovering;
+#[cfg(test)]
+mod discovering_tests;
 pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;

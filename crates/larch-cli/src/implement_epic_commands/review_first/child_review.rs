@@ -31,7 +31,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         claims::Inventory,
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         left::Gaps,
         material::{Material as CheckMaterial, PrChange},
         panel::{Level, Reviewer, Right},
@@ -330,6 +330,7 @@ impl Round<'_> {
             panel: &self.panel,
             runs_on: hands.runs_on,
             takes_part: &[],
+            attempts: [ATTEMPTS; 2],
         };
         let covered = cover(&call, &with, &mut |call, runs_on| {
             counting(hands.lost, |lost| {
@@ -564,6 +565,7 @@ impl Round<'_> {
             panel: &self.panel,
             runs_on: hands.runs_on,
             takes_part: &[],
+            attempts: [ATTEMPTS; 2],
         };
         let covered = cover(&call, &with, &mut |call, runs_on| {
             counting(hands.lost, |lost| {

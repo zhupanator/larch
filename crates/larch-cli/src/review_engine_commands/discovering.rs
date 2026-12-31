@@ -1,0 +1,428 @@
+//! The panel of an epic's review (#9564): it has the whole epic searched once, by
+//! the assignments of [`grand_panel`](larch_core::implement_epic::grand_panel).
+//!
+//! The assignments are on record before the first call. What an answer leaves out
+//! is asked again in the same round, while attempts are left for it. Asked again
+//! itself, this goes on from the records and repeats no answered call.
+
+use super::{
+    covering::Covered,
+    driving::{answered, load, save, text},
+    grand::{Discovered, Discovering, Held},
+    searching::{Asked, Ends, Searched, first_call, one, rule_files, together},
+    sorting::{Begin, at_once},
+};
+use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
+use larch_core::{
+    implement_epic::{
+        epic_snapshot::{Carried, Change, Handed, Pinned, Snapshot},
+        grand_panel::{
+            Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
+            read_nearest,
+        },
+    },
+    review_engine::{
+        call::CallId,
+        claims::Examined,
+        evidence::Findings,
+        examined::{Looked, NONE},
+        left::Gap,
+        record::write,
+        searching::{Material, StillFails, collect_with},
+        subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path},
+    sync::{Mutex, PoisonError},
+};
+
+const PLAN: &str = "assignments.json";
+/// The question which specialist is nearest to each item that was handed on.
+const NEAREST: &str = "specialists";
+const TREES: &str = "Your working directory holds the frozen trees after the epic, one folder for each project and branch.";
+
+/// Have the whole epic searched, as [`Discover`](super::grand::Discover) says.
+///
+/// # Errors
+/// Records that don't belong together, and what the calls refuse.
+pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
+    let revisions: Vec<Revision> = (given.snapshot.revisions.iter())
+        .map(Pinned::revision)
+        .collect();
+    let Some(mut plan) = planned(given)? else {
+        return Ok(Discovered::Asked);
+    };
+    let mut answers: Vec<Findings> = Vec::new();
+    let mut missing: Vec<Gap> = Vec::new();
+    let mut asked = 0;
+    loop {
+        let batch: Vec<&Assigned> = plan.all().skip(asked).collect();
+        asked += batch.len();
+        match searched(given, &revisions, &batch)? {
+            Ok((found, gaps)) => {
+                answers.extend(found);
+                missing.extend(gaps.into_iter().flat_map(|gap| unanswered(&batch, gap)));
+            }
+            Err(held) => return Ok(Discovered::Held(held)),
+        }
+        let seen = looked(given.trees, &answers);
+        let own = by_assignment(&plan, &answers, &seen)?;
+        let next = plan.next(&own)?;
+        if next.is_empty() {
+            missing.extend(plan.gaps(&own));
+            if !missing.is_empty() {
+                return Ok(Discovered::Held(Held::Incomplete(missing)));
+            }
+            let of = (given.place, revisions.as_slice());
+            let coverage = coverage(&own);
+            let settled = settled(given.snapshot);
+            let mut carried = Vec::new();
+            for answer in &answers {
+                for one in &answer.examined {
+                    if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
+                        && settled.contains(item)
+                    {
+                        carried.push(StillFails {
+                            call: answer.call.clone(),
+                            finding,
+                            item: item.clone(),
+                        });
+                    }
+                }
+            }
+            let found = collect_with(of, &answers, (coverage, &carried), given.earlier)?;
+            return Ok(Discovered::Searched(Box::new(found)));
+        }
+        plan.waves.push(next);
+        save(given.dir, PLAN, &plan)?;
+    }
+}
+
+/// The items that an earlier review settled and handed on. That one of them still
+/// fails is no new claim. What nobody reviewed gives new ones.
+fn settled(snapshot: &Snapshot) -> BTreeSet<&ItemId> {
+    let settled = |it: &&Carried| {
+        let what = &it.what;
+        matches!(
+            what,
+            Handed::Repair(_) | Handed::Disagreement(_) | Handed::Open(_)
+        )
+    };
+    let all = snapshot.gathered.carried.iter().filter(settled);
+    all.map(|it| &it.id).collect()
+}
+
+/// The round's assignments, on record. `None` while the driver owes an answer.
+fn planned(given: &Discovering<'_>) -> Result<Option<Assignments>, String> {
+    let map = Digest::of(&write(given.map)?);
+    if let Some(plan) = load::<Assignments>(given.dir, PLAN, given.place)? {
+        return if plan.map == map {
+            Ok(Some(plan))
+        } else {
+            Err("the round's assignments are of another map".to_owned())
+        };
+    }
+    let Some(nearest) = nearest(given)? else {
+        return Ok(None);
+    };
+    let plan = Assignments::first(
+        (given.place, given.snapshot),
+        (given.map, map),
+        given.panel,
+        &nearest,
+    )?;
+    save(given.dir, PLAN, &plan)?;
+    Ok(Some(plan))
+}
+
+/// The specialist nearest to each item that was handed on. `None` while the driver
+/// owes the answer.
+fn nearest(given: &Discovering<'_>) -> Result<Option<BTreeMap<ItemId, Party>>, String> {
+    let known = known(given.place, given.earlier);
+    if given.map.carried.iter().all(|it| known.contains_key(it)) {
+        return Ok(Some(known));
+    }
+    let (mut name, mut fault) = (NEAREST.to_owned(), None);
+    for number in 2.. {
+        let question = ask_nearest(given.snapshot, fault.as_deref())?;
+        let Some(answer) = (given.ask)(&name, &question)? else {
+            break;
+        };
+        match read_nearest(given.snapshot, &answer) {
+            Ok(nearest) => return Ok(Some(nearest)),
+            Err(why) => fault = Some(why),
+        }
+        name = format!("{NEAREST}-{number}");
+    }
+    Ok(None)
+}
+
+type Found = (Vec<Findings>, Vec<Gap>);
+
+/// Have all of `batch` searched at the same time: the answers, and the
+/// assignments that nobody answered.
+fn searched(
+    given: &Discovering<'_>,
+    revisions: &[Revision],
+    batch: &[&Assigned],
+) -> Result<Result<Found, Held>, String> {
+    let briefs = (batch.iter())
+        .map(|it| Brief::of(given, it))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut due = Vec::new();
+    for it in batch {
+        let call = first(given, it)?;
+        let dir = given.keeper.conversation(&it.reviewer, &it.assignment);
+        if !answered(&dir, &call)? {
+            due.push(call);
+        }
+    }
+    if !due.is_empty()
+        && let Some(why) = (given.calls.begin)(&due)?
+    {
+        return Ok(Err(Held::Refused(why)));
+    }
+    let refused = Mutex::new(None);
+    let begin = |calls: &[CallId]| {
+        let why = (given.calls.begin)(calls)?;
+        if why.is_some() {
+            (refused.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&why);
+        }
+        Ok(why)
+    };
+    let both: Vec<(&Assigned, Brief)> = batch.iter().copied().zip(briefs).collect();
+    let ends = at_once(&both, |(it, brief)| {
+        let end = brief.ask(given, (it, revisions), &begin)?;
+        Ok(match end {
+            // What an answer left out is a gap where nobody looks again. It takes
+            // no review away.
+            Covered::NoReviewer(missed) if it.part.kind == Kind::Gap => {
+                let whys = missed.iter().map(|one| one.why.as_str());
+                Covered::Gap(Gap {
+                    reviewer: it.reviewer.clone(),
+                    assignment: it.assignment.clone(),
+                    what: None,
+                    why: whys.collect::<Vec<_>>().join("; "),
+                })
+            }
+            other => other,
+        })
+    });
+    let refused = refused.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok(match (held(ends)?, refused) {
+        (Err(Held::Uncertain(open)), _) => Err(Held::Uncertain(open)),
+        (Err(_), Some(why)) => Err(Held::Refused(why)),
+        (other, _) => other,
+    })
+}
+
+/// `gap`, an assignment without an answer. One that was to close gaps leaves each of
+/// them open.
+fn unanswered(batch: &[&Assigned], gap: Gap) -> Vec<Gap> {
+    let own = batch.iter().find(|it| {
+        it.part.kind == Kind::Gap && it.reviewer == gap.reviewer && it.assignment == gap.assignment
+    });
+    let Some(own) = own else {
+        return vec![gap];
+    };
+    let open = own.part.owes.iter().map(|what| Gap {
+        what: Some(what.clone()),
+        ..gap.clone()
+    });
+    open.collect()
+}
+
+fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
+    Ok(Err(match together(ends)? {
+        Searched::Done { answers, gaps, .. } => return Ok(Ok((answers, gaps))),
+        Searched::NoReviewer(missed) => Held::NoReviewer(missed),
+        Searched::SignedOut(party) => Held::SignedOut(party),
+        Searched::Stopped => Held::Stopped,
+        Searched::NotLaunched(why) => Held::NotLaunched(why),
+        Searched::Uncertain(open) => Held::Uncertain(open),
+    }))
+}
+
+/// The first call that `it` can come to.
+fn first(given: &Discovering<'_>, it: &Assigned) -> Result<CallId, String> {
+    let mut call = first_call(given.place, &it.reviewer, &it.assignment);
+    if it.attempts[0] == 0
+        && let Some(second) = given.panel.substitute(&it.reviewer)
+    {
+        call.stands_for = Some(call.reviewer);
+        call.reviewer = Party::new(second.role.id)?;
+    }
+    Ok(call)
+}
+
+/// What one assignment's reviewer reads.
+struct Brief {
+    scope: String,
+    files: Vec<(String, String)>,
+    rules: Vec<(String, String)>,
+}
+
+impl Brief {
+    fn of(given: &Discovering<'_>, it: &Assigned) -> Result<Self, String> {
+        let later = given.earlier.iter().any(|round| !round.claims.is_empty());
+        let mut files = given.material.to_vec();
+        files.push(("assigned.md".to_owned(), it.list(given.map, given.snapshot)));
+        if later {
+            files.push((
+                "epic/earlier.md".to_owned(),
+                earlier(given.place, given.earlier)?,
+            ));
+        }
+        let whole = it.part.kind == Kind::Whole;
+        let about = it.paths(given.map);
+        let own = |change: &&Change| {
+            let mut paths = change.paths.iter();
+            whole || paths.any(|one| about.contains(&one.path))
+        };
+        for change in given.snapshot.gathered.changes.iter().filter(own) {
+            let name = change.patch();
+            // One whose commits nobody knows has no patch.
+            if let Some(patch) = text(&given.changes.join(&name))? {
+                files.push((format!("epic/changes/{name}"), patch));
+            }
+        }
+        Ok(Self {
+            scope: it.scope(given.scope, later)?,
+            files,
+            rules: rules(given, it)?,
+        })
+    }
+
+    fn ask(
+        &self,
+        given: &Discovering<'_>,
+        (it, revisions): (&Assigned, &[Revision]),
+        begin: &Begin<'_>,
+    ) -> Result<Covered<Findings>, String> {
+        let finder = (it.reviewer.clone(), it.assignment.clone());
+        let asked = Asked {
+            keeper: given.keeper,
+            place: given.place,
+            finders: std::slice::from_ref(&finder),
+            material: &Material {
+                scope: &self.scope,
+                files: &self.files,
+                rules: &self.rules,
+                rule_lists: "",
+                revisions,
+                holds: TREES,
+                owes: &it.part.owes,
+            },
+            panel: given.panel,
+            runs_on: given.calls.runs_on,
+            takes_part: &[],
+            holds: given.calls.holds,
+            ledger: given.calls.ledger,
+            lost: given.calls.lost,
+            attempts: it.attempts,
+            begin: Some(begin),
+        };
+        one(&asked, &finder, given.calls.launch)
+    }
+}
+
+/// The rule files of each repository that `it` has a part of, as they are after
+/// the epic, under the name of their tree.
+fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
+    let (all, about) = (given.snapshot.paths(), it.paths(given.map));
+    let mut changed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for path in all.keys() {
+        if it.part.kind == Kind::Whole || about.contains(*path) {
+            let (tree, name) = path.as_str().split_once('/').unwrap_or_default();
+            changed.entry(tree).or_default().insert(name.to_owned());
+        }
+    }
+    let runner = programs();
+    let mut rules = Vec::new();
+    for pinned in &given.snapshot.revisions {
+        let tree = pinned.tree();
+        let Some(changed) = changed.get(tree.as_str()) else {
+            continue;
+        };
+        let clone = ReviewClone::new(&given.trees.join(&tree), &runner);
+        let after = Revision {
+            base: pinned.head.clone(),
+            ..pinned.revision()
+        };
+        let own = rule_files(&clone, &after, changed)?;
+        rules.extend((own.into_iter()).map(|(name, text)| (format!("{tree}/{name}"), text)));
+    }
+    Ok(rules)
+}
+
+/// What each answer says of what it was assigned, where its evidence is in the
+/// frozen trees.
+fn looked(trees: &Path, answers: &[Findings]) -> Vec<Vec<Looked>> {
+    let one = |looked: &Looked| {
+        let mut looked = looked.clone();
+        if let Examined::Yes { evidence } = &looked.result {
+            let mut code = evidence.iter().filter(|it| {
+                matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test) && it.reference != NONE
+            });
+            if let Some(bad) = code.find(|it| !is_there(trees, &it.reference)) {
+                looked.result = Examined::No {
+                    why: format!("its evidence `{}` is not in the trees", bad.reference),
+                };
+            }
+        }
+        looked
+    };
+    (answers.iter())
+        .map(|it| it.examined.iter().map(one).collect())
+        .collect()
+}
+
+/// Whether `reference`, `<tree>/<file>:<line>`, names a line of a frozen tree.
+/// Without a line it names the file.
+fn is_there(trees: &Path, reference: &str) -> bool {
+    let reference = reference.trim_matches('`');
+    let (file, line) = match reference.rsplit_once(':') {
+        Some((file, lines)) => {
+            let digits = lines.find(|it: char| !it.is_ascii_digit());
+            let first = &lines[..digits.unwrap_or(lines.len())];
+            let Ok(line) = first.parse::<usize>() else {
+                return false;
+            };
+            (file, Some(line))
+        }
+        None => (reference, None),
+    };
+    let own = Path::new(file);
+    let own = own.strip_prefix(trees).unwrap_or(own);
+    let inside = own
+        .components()
+        .all(|it| matches!(it, Component::Normal(_)));
+    let path = trees.join(own);
+    if !inside || !path.is_file() {
+        return false;
+    }
+    line.is_none_or(|line| {
+        let count = fs::read(&path).map_or(0, |all| all.split(|it| *it == b'\n').count());
+        (1..=count).contains(&line)
+    })
+}
+
+/// `answers` with their assignments, and with what they say as `seen` has it.
+fn by_assignment<'a>(
+    plan: &'a Assignments,
+    answers: &'a [Findings],
+    seen: &'a [Vec<Looked>],
+) -> Result<Vec<Answered<'a>>, String> {
+    let of = |(answer, seen): (&'a Findings, &'a Vec<Looked>)| {
+        let call = &answer.call;
+        let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
+        let mut all = plan.all();
+        let own = all.find(|it| it.reviewer == *role && it.assignment == call.assignment);
+        let own = own.ok_or_else(|| format!("{call} has no assignment"))?;
+        Ok((own, call, seen.as_slice()))
+    };
+    answers.iter().zip(seen).map(of).collect()
+}

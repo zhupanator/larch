@@ -126,6 +126,11 @@ either. [What stays possible](security/artifacts-redaction-and-publication.md#ch
 says how far that goes. A check it refuses needs the permission it always needed.
 See [Local checks through larch](implement-epic.md#local-checks-through-larch).
 
+`/implement` starts the checks that the repository's instructions demand before a
+push the same way, from its ship driver, so they need no entry of their own. No
+setting adds or drops one: the repository's instructions decide. See
+[Checks before and beside the push](workflow-lifecycle.md#checks-before-and-beside-the-push).
+
 ## `claude -p` permission propagation
 
 Larch's loop drivers spawn `claude -p` subprocesses after selecting an explicit repository working directory. **Direct caller**: `scripts/larch.sh eval research`. This section documents how project-level `.claude/settings.json` propagates to `claude -p` children. Audit issue: [#586](https://github.com/character-ai/larch/issues/586). Tested against Claude Code CLI version `2.1.119`.

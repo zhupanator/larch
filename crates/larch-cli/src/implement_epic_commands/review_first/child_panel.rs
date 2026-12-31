@@ -46,9 +46,9 @@ use larch_core::{
     },
     review_engine::{
         call::{CallId, Duty},
-        conversation::{Launched, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         panel::{Level, Panel, Reviewer, SetupProbe},
-        searching::Material,
+        searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
 };
@@ -430,6 +430,8 @@ impl<'a> Round<'a> {
         let (_, _, launch) = hands.calls;
         Ok(search(
             &Asked {
+                attempts: [ATTEMPTS; 2],
+                begin: None,
                 keeper: &self.keeper(&root),
                 place: &self.place,
                 finders: &self.finders,
@@ -439,6 +441,8 @@ impl<'a> Round<'a> {
                     rules: &rules,
                     rule_lists: "",
                     revisions: &revisions,
+                    holds: A_CLONE,
+                    owes: &[],
                 },
                 panel: &self.panel,
                 runs_on: hands.runs_on,

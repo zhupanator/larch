@@ -916,6 +916,13 @@ fn claims(text: &mut String, item: &Kept<'_>) {
         text.push_str("The judge gave no decision on this item.\n\n");
     }
     for claim in &item.claims {
+        for own in &claim.carried {
+            let _ = writeln!(
+                text,
+                "Claim {} says that `{own}`, which an earlier review handed on, still fails. That review settled what it is and what has to hold. Say whether it holds now.\n",
+                claim.id
+            );
+        }
         proposals(text, &format!("Claim {}", claim.id), claim);
     }
     for other in &item.kin {

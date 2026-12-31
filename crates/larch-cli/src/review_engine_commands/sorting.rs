@@ -17,8 +17,8 @@ use larch_core::{
     redact_issue_text_outbound,
     review_engine::{
         call::{CallId, Duty},
-        claims::{Inventory, Outcome, Sorting},
-        conversation::{Launch, Launched, Ran, RunsOn},
+        claims::{Claim, Inventory, Outcome, Sorting},
+        conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
         record::{Record, RecordRef, write},
         sorting::{
@@ -217,7 +217,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
         }
     };
     let done = Inventory {
-        sorting: public(judged.sorted(all, twins.as_deref()))?,
+        sorting: public(judged.sorted(all, twins.as_deref()))?.with_carried(&inventory.claims),
         ..inventory.clone()
     };
     match before {
@@ -280,7 +280,8 @@ fn taken(asked: &Asked<'_>) -> Result<HeldFile, String> {
 fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String> {
     let inventory = asked.inventory;
     let place = &inventory.place;
-    if !inventory.claims.is_empty() && inventory.sorting != Sorting::Pending {
+    let is_due = inventory.claims.iter().any(Claim::is_new);
+    if is_due && inventory.sorting != Sorting::Pending {
         return Err(format!("the claims of {place} were sorted"));
     }
     // Before anything of it is kept here.
@@ -302,7 +303,7 @@ fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String>
         restored.sorted.map_or(Ok(()), Record::check)?;
     }
     hold_claims(asked)?;
-    if inventory.claims.is_empty() {
+    if !is_due {
         return Ok(None);
     }
     let judge = judge(asked)?;
@@ -502,6 +503,7 @@ fn ask<T>(
                 // No judge's answer is posted by itself. On another machine
                 // one from before the round's result is lost, and nobody is
                 // asked again for it.
+                most: ATTEMPTS,
                 restored: &|_| Ok(Some(None)),
                 holds: asked.holds,
                 ledger: asked.ledger,

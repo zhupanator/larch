@@ -65,6 +65,7 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
+    red_main::{claim::ClaimStore, enter::red_run},
     redact_issue_text_outbound,
 };
 use serde_json::Value;
@@ -96,6 +97,8 @@ pub struct GitLabRunForge<'a> {
     lift_watch: Option<LiftWatch>,
     /// Compares two heads on complete trees.
     trees: TreeJudge,
+    /// Where the claims on a red default branch are.
+    claims: Option<ClaimStore>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -826,6 +829,7 @@ impl<'a> GitLabRunForge<'a> {
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
             trees: no_judge,
+            claims: None,
             lift_watch: None,
         }
     }
@@ -842,6 +846,14 @@ impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn with_trees(mut self, trees: TreeJudge) -> Self {
         self.trees = trees;
+        self
+    }
+
+    /// The same forge, whose merges wait while a claim of `claims` shows that
+    /// somebody repairs the default branch.
+    #[must_use]
+    pub const fn with_claims(mut self, claims: ClaimStore) -> Self {
+        self.claims = Some(claims);
         self
     }
 
@@ -1176,13 +1188,14 @@ impl<'a> GitLabRunForge<'a> {
         project: &GitLabProjectPath,
         sha: &str,
         branch: &str,
+        scheduled_last: bool,
     ) -> Result<Option<GitLabPipeline>, Failure> {
         let listed = self
             .client
             .pipelines_for_sha_on_ref(project, sha, branch, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        for id in default_branch_candidates(&listed, branch) {
+        for id in default_branch_candidates(&listed, branch, scheduled_last) {
             let pipeline = self
                 .client
                 .pipeline(project, id, self.cancellation)
@@ -2834,7 +2847,7 @@ impl GitLabRunForge<'_> {
         branch: &str,
         pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), pipeline, false)
+        self.default_run((project_path, commit, branch), pipeline, false, false)
             .await
     }
 
@@ -2844,7 +2857,7 @@ impl GitLabRunForge<'_> {
         commit: &str,
         branch: &str,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), None, true)
+        self.default_run((project_path, commit, branch), None, true, false)
             .await
     }
 
@@ -2853,6 +2866,7 @@ impl GitLabRunForge<'_> {
         (project_path, commit, branch): (&str, &str, &str),
         pipeline: Option<&str>,
         lenient: bool,
+        scheduled_last: bool,
     ) -> Result<Option<DefaultCi>, Failure> {
         let project = project(project_path)?;
         let chosen = match pipeline {
@@ -2867,7 +2881,7 @@ impl GitLabRunForge<'_> {
                     .map_err(|error| failure(&error))?,
             ),
             None => {
-                self.default_branch_pipeline(&project, commit, branch)
+                self.default_branch_pipeline(&project, commit, branch, scheduled_last)
                     .await?
             }
         };
@@ -2881,8 +2895,11 @@ impl GitLabRunForge<'_> {
             pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
             url: self.pipeline_url(&project, &pipeline),
+            ended: pipeline.finished_at.as_deref().and_then(parse_utc),
             checks,
             retries,
+            // A job says itself whether it may fail.
+            requires: Some(true),
             ..DefaultCi::default()
         }))
     }
@@ -3146,10 +3163,14 @@ impl GitLabRunForge<'_> {
         std::future::ready(Ok(true))
     }
 
-    /// No reading of a pipeline as one of `larch red-main` yet.
-    #[expect(clippy::unused_self, reason = "`RunForge` calls it on the forge")]
-    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<String>, Failure>> {
-        std::future::ready(Ok(None))
+    /// What can't be read holds nothing: no merge waits for the claim's store.
+    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
+        let Some(claims) = self.claims else {
+            return Ok(None);
+        };
+        let repair = red_main::GitLabRepair::new(self, project, claims);
+        let red = red_run(&repair, jiff::Timestamp::now().as_second()).await;
+        Ok(red.unwrap_or_default())
     }
 
     async fn update_branch(
@@ -3740,6 +3761,7 @@ impl GitLabRunForge<'_> {
 larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
 
 mod lift;
+pub mod red_main;
 
 pub use lift::LiftWallClock;
 

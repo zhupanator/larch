@@ -41,6 +41,7 @@ mod red_round_tests {
                 faults: faults.to_vec(),
                 unread: Vec::new(),
             }),
+            whole: Vec::new(),
             steps: Vec::new(),
         };
         let jobs = jobs.iter();
@@ -417,6 +418,14 @@ mod red_round_tests {
                 )],
                 unread: vec![part(id)],
             }),
+            whole: vec![Whole::File {
+                name: format!("red-1-{id}-1.log"),
+                kept: KeptOutput {
+                    lines: 1_000_000,
+                    left_out: 1_000_000,
+                    cut: true,
+                },
+            }],
             steps: Vec::new(),
         };
         let logs = (0..60).map(|id| (id.to_string(), found(id))).collect();
@@ -568,5 +577,55 @@ mod red_round_tests {
             let why = RedRound::parse("red-1.json", bad).expect_err("refused");
             assert!(why.starts_with("red-1.json "), "{why}");
         }
+    }
+
+    #[test]
+    fn an_output_that_was_not_kept_is_asked_for_again() {
+        let checks = [check("1", FAILED)];
+        let part = ci_faults::UnreadStep {
+            step: String::new(),
+            why: "odd".to_owned(),
+            end: Vec::new(),
+            whole: "odd\n".to_owned(),
+            cut: false,
+        };
+        let found = |whole| Found {
+            log: Log::Read(JobFaults {
+                faults: Vec::new(),
+                unread: vec![part.clone()],
+            }),
+            whole,
+            steps: Vec::new(),
+        };
+        let read = |whole| {
+            round(
+                (1, HEAD),
+                &checks,
+                &[("1".to_owned(), found(whole))].into(),
+                &[],
+            )
+        };
+        let lost = read(vec![Whole::Lost]);
+        assert_eq!(wanted(Some(&lost), &checks).count(), 1);
+        for text in [lost.full(), lost.short("red-1.md")] {
+            assert!(text.contains("- its whole output could not be written to a file"));
+            assert!(text.contains("This list is not complete"), "{text}");
+        }
+        let kept = KeptOutput {
+            lines: 1,
+            left_out: 0,
+            cut: false,
+        };
+        let name = "red-1-1-1.log".to_owned();
+        let kept = read(vec![Whole::File { name, kept }]);
+        assert_eq!(wanted(Some(&kept), &checks).count(), 0);
+        let text = kept.write().expect("text");
+        assert_eq!(RedRound::parse("red-1.json", &text), Ok(kept));
+        // A record of before the files is still read.
+        let older = read(Vec::new());
+        let text = older.write().expect("text");
+        let text = text.replace(",\n          \"whole\": null", "");
+        assert!(!text.contains("whole"), "{text}");
+        assert_eq!(RedRound::parse("red-1.json", &text), Ok(older));
     }
 }

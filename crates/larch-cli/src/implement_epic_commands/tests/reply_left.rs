@@ -282,6 +282,40 @@ mod reply_left_tests {
 
     /// #9775: an unanswered stop gives no successor, since the job may still
     /// run; the anomaly says so.
+    #[test]
+    fn a_reply_beside_an_unreadable_receipt_changes_nothing_on_both_forges() {
+        for kind in KINDS {
+            let world = world(kind, Vec::new());
+            let step = dir(&world, "s4");
+            let receipt = step.join("recorded.tsv");
+            fs::write(&receipt, b"abc/1\xff\n").expect("damaged");
+            write_handback(&world, "s4", "an earlier one");
+            let file = step.join("handback.md");
+            aged(&file, 120);
+            let state = || {
+                let time = fs::metadata(&file).and_then(|meta| meta.modified());
+                let text = fs::read_to_string(&file).expect("hand-back");
+                (text, time.expect("time"), world.run.read("state.tsv"))
+            };
+            let before = state();
+            for reply in [&*form(kind, "agreed", &[]), SENTENCE] {
+                let why = record(&world, "s4", Some(reply)).map(drop);
+                let why = why.expect_err("unreadable");
+                assert!(why.contains("recorded.tsv: "), "{why}");
+                assert_eq!(state(), before);
+            }
+            // With no hand-back there, and once the receipt can be read again.
+            fs::remove_file(&file).expect("none");
+            let reply = form(kind, "agreed", &[]);
+            assert!(record(&world, "s4", Some(&reply)).is_err());
+            assert!(!file.exists());
+            fs::remove_file(&receipt).expect("mended");
+            super::super::reviewed_for(&step, &reply);
+            record(&world, "s4", Some(&reply)).expect("recorded");
+            assert_eq!(fs::read_to_string(&file).expect("hand-back"), reply);
+        }
+    }
+
     fn unanswered(kind: ForgeKind) {
         let world = world(kind, Vec::new());
         let end = |lines: &[&str]| {

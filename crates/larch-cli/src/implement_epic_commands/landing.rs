@@ -3145,8 +3145,8 @@ fn landing_op(
             }
             if step.kind == StepKind::Reformat {
                 step.kind = StepKind::Issue;
-                step.note =
-                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
+                let why = "conflict or red at landing";
+                step.note = larch_core::implement_epic::reformat::failed_note(&step.note, why);
             }
             Some(Op::Review)
         }

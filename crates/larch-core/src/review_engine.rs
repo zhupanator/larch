@@ -23,6 +23,8 @@
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
 //! * [`position`]: one negotiator's positions in one exchange.
+//! * [`remainder`]: what a child's review left, as the file on its PR (#9556).
+//! * [`rounds`]: which operation a child's review needs next (#9556).
 //! * [`settled`]: what the negotiators settled, item by item.
 //! * [`left`]: what is left after the last round.
 //! * [`landing`]: why a head may land.
@@ -62,9 +64,13 @@ mod panel_tests;
 pub mod position;
 pub mod posted;
 pub mod record;
+pub mod remainder;
 pub mod repairs;
 #[cfg(test)]
 mod repairs_tests;
+pub mod rounds;
+#[cfg(test)]
+mod rounds_tests;
 pub mod searching;
 #[cfg(test)]
 mod searching_tests;

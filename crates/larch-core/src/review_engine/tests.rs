@@ -4,13 +4,14 @@ mod review_engine_tests {
         call::{CallId, Duty},
         claims::{Claim, Coverage, Examined, Group, Inventory, Outcome, Sorting},
         landing::{Accounted, Landing, LandingPr, Since},
-        left::{Carried, Cause, Change, Gap, LastRepair, Left, Open},
+        left::{Carried, Cause, Change, Gap, LastRepair, Left, Open, Touched},
         position::{
             Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View,
             Wording,
         },
         posted::{Answer as _, public},
         record::{Fault, Record, RecordRef, read, write},
+        repairs::{Due, Fix, Shown},
         settled::{Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
@@ -318,13 +319,43 @@ mod review_engine_tests {
     fn left() -> Left {
         Left {
             place: place(1),
+            revisions: inventory().revisions,
             repairs: vec![LastRepair {
-                cause: Cause::Item(item_id("1")),
-                change: change('c', 'd'),
-                evidence: evidence(),
+                due: Due {
+                    cause: Cause::Item(item_id("1")),
+                    severity: Severity::Critical,
+                    failure: "a cut file reads as empty".to_owned(),
+                    required: "it is refused by name".to_owned(),
+                    cases: Vec::new(),
+                    proof: "cut it".to_owned(),
+                    evidence: evidence(),
+                },
+                fix: Fix {
+                    commit: commit('d'),
+                    change: "it asks for the length".to_owned(),
+                    failed: Shown::By(evidence()),
+                    cases: vec![evidence()],
+                    nearby: Shown::Not {
+                        why: "no other reader".to_owned(),
+                    },
+                    recovery: Shown::Not {
+                        why: "it writes nothing".to_owned(),
+                    },
+                    elsewhere: "no other".to_owned(),
+                    no_test: Some("it is a text".to_owned()),
+                    left: None,
+                },
+                reviewed: inventory().revisions,
+                changes: vec![Touched {
+                    change: change('c', 'd'),
+                    paths: vec!["src/a.rs".to_owned()],
+                    equivalent: false,
+                }],
             }],
             disagreements: vec![Carried {
                 item: item_id("1"),
+                about: vec!["src/a.rs:3: a cut file".to_owned()],
+                outcome: Settled::Refuted,
                 disagreement: apart(),
             }],
             open: vec![Open {
@@ -342,9 +373,10 @@ mod review_engine_tests {
     }
 
     /// What a review that leaves nothing hands on.
-    const fn nothing_left(place: Place) -> Left {
+    fn nothing_left(place: Place) -> Left {
         Left {
             place,
+            revisions: inventory().revisions,
             repairs: Vec::new(),
             disagreements: Vec::new(),
             open: Vec::new(),
@@ -844,8 +876,13 @@ mod review_engine_tests {
 
     #[test]
     fn what_is_left_names_each_thing_once() {
-        refused(left(), |it| it.repairs[0].evidence.clear(), "no evidence");
-        let still = |it: &mut Left| it.repairs[0].change.to = commit('c');
+        refused(
+            left(),
+            |it| it.repairs[0].changes.clear(),
+            "changed nothing",
+        );
+        refused(left(), |it| it.revisions.clear(), "no PR");
+        let still = |it: &mut Left| it.repairs[0].changes[0].change.to = commit('c');
         refused(left(), still, "to itself");
         let twice = |it: &mut Left| it.repairs.push(it.repairs[0].clone());
         refused(left(), twice, "named twice");

@@ -24,9 +24,9 @@ use larch_core::review_engine::{
 use std::path::{Path, PathBuf};
 
 const DISCUSSION: &str = "discussion.json";
-const SETTLEMENT: &str = "settlement.json";
 const CHOICES: &str = "choices.json";
 const CHOICE_REQUEST: &str = "request-choice-lead.md";
+pub(super) const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
 pub struct Held<'a> {

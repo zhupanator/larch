@@ -1253,7 +1253,7 @@ mod review_engine_discussion_tests {
     #[test]
     fn two_negotiators_tell_an_earlier_defect() {
         let earlier = |id: &str| Earlier {
-            id: item_id(id),
+            id: ItemId::new(id).expect("id"),
             title: "The tail is dropped".to_owned(),
             failure: "a cut file is taken as whole".to_owned(),
             required: "it is refused".to_owned(),
@@ -1274,7 +1274,8 @@ mod review_engine_discussion_tests {
         ] {
             talk.given.clear();
             talk.all_say(1, says.map(String::as_str));
-            assert_eq!(talk.settle().items[0].known, known.map(item_id));
+            let settled = talk.settle();
+            assert_eq!(settled.items[0].known.as_ref().map(ItemId::as_str), known);
         }
         let twice = vec![all[0].clone(), all[0].clone()];
         assert!(talk.discussion.clone().knowing(twice).is_err());

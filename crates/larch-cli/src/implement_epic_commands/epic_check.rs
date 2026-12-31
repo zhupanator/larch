@@ -8,10 +8,10 @@
 
 use super::{
     GrandReviewArgs, Run, RunArgs, Verb,
-    binding::{Pace, with_forge},
+    binding::{Pace, job_pace, with_forge},
     epic_driver::{
-        self, answered, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log,
-        lost, post, questions, standing, stands, unread, waiting, with_calls,
+        self, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log, lost,
+        post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
     landed::{self, in_git},
@@ -623,7 +623,7 @@ pub fn check(args: &GrandReviewArgs) -> Verb {
             Ok(())
         })
     };
-    check_at(args, &with, &Pace::real(), &Run::settings()?)
+    check_at(args, &with, &job_pace(), &Run::settings()?)
 }
 
 fn place_of(run: &Run) -> Result<Position, String> {
@@ -657,8 +657,10 @@ pub(super) fn check_at(
         dir: &dir,
         pace,
     };
-    let now = job.goes(with, settings);
-    let now = now.unwrap_or_else(|why| Standing::held(&why, Vec::new()));
+    let of = (at.cycle, dir.as_path());
+    let now = through_outages(&run, of, CHECKS, pace, |before| {
+        job.goes(with, settings, before)
+    });
     stands(&run, (at.cycle, &dir), CHECKS, now)
 }
 
@@ -670,7 +672,12 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
-    fn goes(&self, with: With<'_>, settings: &Settings) -> Result<Standing, String> {
+    fn goes(
+        &self,
+        with: With<'_>,
+        settings: &Settings,
+        before: &BTreeSet<String>,
+    ) -> Result<Standing, String> {
         let run = self.run;
         self.recorded()?;
         let mut known = Known::of(run)?;
@@ -701,7 +708,6 @@ impl Job<'_> {
                 }
             }
         }
-        let before = answered(self.dir)?;
         let mut works: Vec<String> = files.iter().map(filing).collect();
         let mut ends = at_once(&files, |place| {
             filed(run, place, (self.dir, &filing(place)), self.pace, None)
@@ -720,15 +726,24 @@ impl Job<'_> {
         }
         let mut whole = Standing::over();
         let mut why = Vec::new();
+        let mut others = false;
         for (of, end) in works.iter().zip(ends) {
             let now = end.unwrap_or_else(|why| Standing::held(&why, Vec::new()));
-            let mut now = answered_again(of, &before, now);
+            let mut now = answered_again(of, before, now);
             whole.done &= now.done;
             whole.uncertain.append(&mut now.uncertain);
             whole.lines.append(&mut now.lines);
+            if now.outage {
+                // What it asked the driver meanwhile stays open.
+                whole.outage = true;
+                why.extend(now.held);
+                continue;
+            }
+            others |= now.held.is_some();
             why.extend(now.held.take());
             keep(run, self.dir, of, now)?;
         }
+        whole.outage &= !others;
         whole.held = (!why.is_empty()).then(|| why.join("; "));
         Ok(whole)
     }

@@ -303,26 +303,41 @@ pub mod review_engine_grand_tests {
         tell: &dyn Fn(&[Question]) -> Result<(), String>,
         (launched, judge): (&Mutex<Vec<String>>, Option<Judge>),
     ) -> Result<Stand, String> {
+        a_round_by(review, (begin, lost), tell, &|call, stage| {
+            launched.lock().expect("launched").push(call.to_string());
+            plays(call, stage, judge)
+        })
+    }
+
+    /// The same, whose calls are answered by `says`.
+    pub fn a_round_by(
+        review: &Review<'_>,
+        (begin, lost): (&Begin<'_>, &[Launched]),
+        tell: &dyn Fn(&[Question]) -> Result<(), String>,
+        says: &(dyn Fn(&CallId, &Path) -> Brought + Sync),
+    ) -> Result<Stand, String> {
         let calls = Calls {
             runs_on: &runs_on,
             holds: &|_| Ok(true),
             ledger: ledger(),
             lost,
             begin,
-            launch: &|call, _, stage| {
-                launched.lock().expect("launched").push(call.to_string());
-                Ok(match call.duty {
-                    Duty::Search => finds(stage, judge.is_some()),
-                    Duty::Sort => judge.expect("a claim")(),
-                    _ => {
-                        let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                        let own = positions(&request, &wants(call.reviewer.as_str()));
-                        brought(Ran::Answered, own)
-                    }
-                })
-            },
+            launch: &|call, _, stage| Ok(says(call, stage)),
         };
         review.go_on(&calls, &alone, tell)
+    }
+
+    /// What a reviewer of [`a_round`] answers to `call`.
+    pub fn plays(call: &CallId, stage: &Path, judge: Option<Judge>) -> Brought {
+        match call.duty {
+            Duty::Search => finds(stage, judge.is_some()),
+            Duty::Sort => judge.expect("a claim")(),
+            _ => {
+                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                let own = positions(&request, &wants(call.reviewer.as_str()));
+                brought(Ran::Answered, own)
+            }
+        }
     }
 
     fn snapshot(start: Commit, head: Commit) -> Snapshot {

@@ -32,7 +32,7 @@ use std::{
 };
 
 /// The clock a run's waits use.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Pace {
     fake: Option<Arc<AtomicI64>>,
     #[cfg(test)]
@@ -41,7 +41,8 @@ pub struct Pace {
 
 /// What a test does after each sleep of a fake clock, told its seconds.
 #[cfg(test)]
-struct Slept(Box<dyn Fn(i64) + Send + Sync>);
+#[derive(Clone)]
+struct Slept(Arc<dyn Fn(i64) + Send + Sync>);
 
 #[cfg(test)]
 impl std::fmt::Debug for Slept {
@@ -78,7 +79,7 @@ impl Pace {
     #[must_use]
     pub fn fake_then(start: i64, then: impl Fn(i64) + Send + Sync + 'static) -> Self {
         Self {
-            slept: Some(Slept(Box::new(then))),
+            slept: Some(Slept(Arc::new(then))),
             ..Self::fake(start)
         }
     }
@@ -129,6 +130,7 @@ impl Pace {
 thread_local! {
     static TEST_FORGE: std::cell::RefCell<Option<std::sync::Arc<dyn RunForge>>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_PACE: std::cell::RefCell<Option<Pace>> = const { std::cell::RefCell::new(None) };
     static TEST_GITHUB: std::cell::RefCell<Option<std::sync::Arc<dyn RunForge>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -137,6 +139,13 @@ thread_local! {
 #[cfg(test)]
 pub fn set_test_forge(forge: Option<std::sync::Arc<dyn RunForge>>) {
     TEST_FORGE.with(|slot| *slot.borrow_mut() = forge);
+}
+
+/// Let the jobs of this thread wait for their reviewers by `pace`, or by the wall
+/// clock again with `None`.
+#[cfg(test)]
+pub fn set_test_pace(pace: Option<Pace>) {
+    TEST_PACE.set(pace);
 }
 
 /// What this thread's [`set_test_forge`] set.
@@ -150,6 +159,16 @@ pub fn test_forge() -> Option<std::sync::Arc<dyn RunForge>> {
 #[cfg(test)]
 pub fn set_test_github(forge: Option<std::sync::Arc<dyn RunForge>>) {
     TEST_GITHUB.with(|slot| *slot.borrow_mut() = forge);
+}
+
+/// The clock of a job that can wait for reviewers.
+#[must_use]
+pub fn job_pace() -> Pace {
+    #[cfg(test)]
+    if let Some(pace) = TEST_PACE.with_borrow(Clone::clone) {
+        return pace;
+    }
+    Pace::real()
 }
 
 /// Whether a reference names a GitLab epic or change.

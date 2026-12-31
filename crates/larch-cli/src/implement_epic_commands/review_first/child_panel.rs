@@ -10,19 +10,20 @@ use super::{
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
     child_older::{filed, unfiled},
     child_requests::Request,
-    child_review::{Books, Hands, Stand, repairs_before},
+    child_review::{Books, Hands, Stand, Stood, repairs_before},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
 use crate::{
     implement_epic_commands::{
         account::EpicAccount,
         admission::Places,
-        binding::with_forge,
+        binding::{job_pace, with_forge},
         bindings,
         cleaning::clones_dir,
         clone::Git,
         evidence_gate::{demands_at, put_on_record},
         named_step,
+        outage::Waiting,
         review_cli::{
             call_environment,
             launching::{Launching, stoppable},
@@ -224,7 +225,7 @@ pub fn look(
     lines.extend(round.unposted(&stood.stand, &inputs));
     let code = match &stood.stand {
         // The next look tells whether somebody has to be called.
-        Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) => {
+        Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) | Stand::NoReviewer(_) => {
             let (outcome, started) = round.start(args, root, effects, lines)?;
             return Ok(Looked {
                 outcome,
@@ -241,7 +242,7 @@ pub fn look(
             }));
             UNCERTAIN_EXIT
         }
-        Stand::NoReviewer(why) => {
+        Stand::Unread(why) => {
             lines.push(format!("no review: {}", one_line(why)));
             UNANSWERED_EXIT
         }
@@ -450,7 +451,11 @@ impl<'a> Round<'a> {
     fn unposted(&self, stand: &Stand, inputs: &Inputs) -> Option<String> {
         let by_others = matches!(
             stand,
-            Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) | Stand::Agreed(_)
+            Stand::Due(_)
+                | Stand::Stopped
+                | Stand::SignedOut(_)
+                | Stand::NoReviewer(_)
+                | Stand::Agreed(_)
         );
         let why = (!by_others).then(|| self.posted(inputs).err()).flatten()?;
         Some(format!("note {}", one_line(&why)))
@@ -704,8 +709,7 @@ impl<'a> Round<'a> {
                 setups.push(one.setup.clone());
             }
         }
-        let limits = probe_limits(bindings::env)?;
-        let (probes, admission) = setups_bound(Some(&account), &setups, &limits)?;
+        let probing = probe_limits(bindings::env)?;
         let limits = cli_limits(bindings::env)?;
         let given = call_environment();
         let one_by_one = Mutex::new(());
@@ -714,31 +718,56 @@ impl<'a> Round<'a> {
             self.clone(call, &inputs)
         };
         let mut said = Vec::new();
-        let stood = stoppable(|stop| {
-            let with = (&limits, &given);
-            let launching = Launching::new((self.run, self.step), &clone, with, stop);
-            self.go(
-                &inputs,
-                &Hands {
-                    runs_on: &|one| called_as(one, &probes, &admission.signed_out),
-                    calls: (
-                        &|call, launch| launching.admit(call, launch),
-                        &|call| launching.leave(call),
-                        &|call, launch, stage| launching.launch(call, launch, stage),
-                    ),
-                    lost: &[],
-                    counts: true,
-                    works: true,
-                },
-                &mut said,
-            )
-        })??;
+        let root = self.root();
+        let keeper = self.keeper(&root);
+        let waiting = Waiting {
+            run: self.run,
+            key: self.step,
+            what: &format!("the review of step {}", self.step),
+            pace: &job_pace(),
+            conversations: &|| keeper.conversations(),
+            // The round goes on without a proposer.
+            holds: &|call| {
+                let stands_in = call.stands_for.is_some();
+                stands_in || self.panel.substitute(&call.reviewer).is_some()
+            },
+            stirs: &|| Ok(false),
+        };
+        let is_out = |stood: &Stood| matches!(stood.stand, Stand::NoReviewer(_));
+        let (stood, waits) = waiting.through(is_out, || {
+            said.clear();
+            let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
+            stoppable(|stop| {
+                let with = (&limits, &given);
+                let launching = Launching::new((self.run, self.step), &clone, with, stop);
+                self.go(
+                    &inputs,
+                    &Hands {
+                        runs_on: &|one| called_as(one, &probes, &admission.signed_out),
+                        calls: (
+                            &|call, launch| launching.admit(call, launch),
+                            &|call| launching.leave(call),
+                            &|call, launch, stage| launching.launch(call, launch, stage),
+                        ),
+                        lost: &[],
+                        counts: true,
+                        works: true,
+                    },
+                    &mut said,
+                )
+            })?
+        })?;
         // The owner may take long, and nothing is to be paid for again.
         self.posted(&inputs)?;
         let code = match stood.stand {
             Stand::Unopened | Stand::Asks | Stand::Blocked(_) | Stand::Agreed(_) => 0,
             Stand::Uncertain(_) => UNCERTAIN_EXIT,
-            Stand::Due(why) | Stand::NoReviewer(why) => {
+            // It waited, and its session or its time is over. The next job goes on.
+            Stand::NoReviewer(why) if waits => {
+                said.push(format!("waits {}", one_line(&why)));
+                0
+            }
+            Stand::Due(why) | Stand::NoReviewer(why) | Stand::Unread(why) => {
                 said.push(format!("uncalled {}", one_line(&why)));
                 UNANSWERED_EXIT
             }

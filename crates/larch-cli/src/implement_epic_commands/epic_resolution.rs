@@ -8,11 +8,11 @@
 
 use super::{
     GrandReviewArgs, Run, Verb,
-    binding::{Pace, with_forge},
+    binding::{Pace, job_pace, with_forge},
     epic_check::{self, Frozen, course},
     epic_driver::{
-        self, EVERY_SECONDS, PENDING_SECONDS, REPAIRS, answer_file, answered, answered_again,
-        asked, begins, count_lost, in_turn, keep, lost, standing, stands, stops, unread, waiting,
+        self, EVERY_SECONDS, PENDING_SECONDS, REPAIRS, answer_file, answered_again, asked, begins,
+        count_lost, in_turn, keep, lost, standing, stands, stops, through_outages, unread, waiting,
         with_calls,
     },
     epic_snapshot,
@@ -253,7 +253,7 @@ pub fn resolve(args: &GrandReviewArgs) -> Verb {
         },
         calls: &|trees, went, act| with_calls(&run, (cycle, &panel), trees, went, act),
     };
-    resolve_at(&run, &args.lost, &does, (&Pace::real(), &Run::settings()?))
+    resolve_at(&run, &args.lost, &does, (&job_pace(), &Run::settings()?))
 }
 
 /// What the review's records call serious and open now that its last cycle is over.
@@ -302,8 +302,7 @@ pub(super) fn resolve_at(
         // From here on the driver can be asked, in the closing too.
         keep(run, &dir, WORK, Standing::asking(Vec::new()))?;
     }
-    let before = answered(&dir)?;
-    let goes = || {
+    let now = through_outages(run, (cycle, &dir), WORK, pace, |before| {
         let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
         let (snapshot, map) = read(run, cycle, &moves)?;
         let job = Job {
@@ -320,10 +319,9 @@ pub(super) fn resolve_at(
             pace,
             told: Mutex::new(BTreeMap::new()),
         };
-        job.go(&begins(run, settings, pace, cycle), &lost(&dir)?)
-    };
-    let now = goes().unwrap_or_else(|why| Standing::held(&why, Vec::new()));
-    let now = answered_again(WORK, &before, now);
+        let now = job.go(&begins(run, settings, pace, cycle), &lost(&dir)?)?;
+        Ok(answered_again(WORK, before, now))
+    });
     stands(run, (cycle, &dir), WORK, now)
 }
 
@@ -480,7 +478,7 @@ impl Job<'_> {
                 match one {
                     Said::Events(all) => events.push(all),
                     Said::Asked(all) => asked.extend(all),
-                    Said::Held(why) => held = held.or(Some(why)),
+                    Said::Held(why) => held = Some(why.or_before(held)),
                 }
             }
             if !events.is_empty() {

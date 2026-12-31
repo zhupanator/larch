@@ -148,7 +148,10 @@ pub fn together(ends: Ends) -> Result<Searched, String> {
             Covered::Stopped => Searched::Stopped,
             Covered::NotLaunched(why) => Searched::NotLaunched(why),
         };
-        halted = halted.or(Some(other));
+        // What others can end is told before an outage, which is waited for.
+        halted = halted
+            .filter(|it| !matches!(it, Searched::NoReviewer(_)))
+            .or(Some(other));
     }
     Ok(if !uncertain.is_empty() {
         Searched::Uncertain(uncertain)

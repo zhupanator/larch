@@ -75,6 +75,32 @@ pub struct Keeper<'a> {
     pub unit: &'a Unit,
 }
 
+/// The directory of each conversation in `answers`, the folder of one review.
+fn conversations_in(answers: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    for role in names(answers)? {
+        let role = answers.join(role);
+        if role.is_dir() {
+            let own = names(&role)?.into_iter().map(|it| role.join(it));
+            found.extend(own.filter(|it| it.join(CONVERSATION).is_file()));
+        }
+    }
+    Ok(found)
+}
+
+/// The directory of each conversation of every review in `root`, as
+/// [`Keeper::root`] has it.
+pub(crate) fn every_conversation(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    for unit in names(root)? {
+        let unit = root.join(unit);
+        if unit.is_dir() {
+            found.extend(conversations_in(&unit)?);
+        }
+    }
+    Ok(found)
+}
+
 impl Keeper<'_> {
     fn place(&self, round: u8) -> Place {
         Place {
@@ -532,17 +558,8 @@ impl Keeper<'_> {
     }
 
     /// The directory of each conversation here.
-    fn conversations(&self) -> Result<Vec<PathBuf>, String> {
-        let mut found = Vec::new();
-        let root = self.answers();
-        for role in names(&root)? {
-            let role = root.join(role);
-            if role.is_dir() {
-                let own = names(&role)?.into_iter().map(|it| role.join(it));
-                found.extend(own.filter(|it| it.join(CONVERSATION).is_file()));
-            }
-        }
-        Ok(found)
+    pub(crate) fn conversations(&self) -> Result<Vec<PathBuf>, String> {
+        conversations_in(&self.answers())
     }
 
     /// Have on `target`, the review's pull request, everything of the review that is

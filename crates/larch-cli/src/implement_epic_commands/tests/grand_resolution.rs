@@ -134,6 +134,8 @@ mod grand_resolution_tests {
         /// What each freezing starts from, by its folder.
         froze: Mutex<BTreeMap<PathBuf, Vec<Revision>>>,
         settings: Settings,
+        /// How many of the next calls fail.
+        away: Mutex<usize>,
     }
 
     impl Play {
@@ -163,6 +165,7 @@ mod grand_resolution_tests {
                 read: Mutex::default(),
                 froze: Mutex::default(),
                 settings: Settings::default(),
+                away: Mutex::default(),
             }
         }
 
@@ -293,6 +296,13 @@ mod grand_resolution_tests {
                             let at = (call.place.to_string(), trees(call)?);
                             self.read.lock().expect("read").extend([at]);
                             self.launched.lock().expect("launched").push(name);
+                            let mut away = self.away.lock().expect("away");
+                            if *away > 0 {
+                                *away -= 1;
+                                let why = "exit 1".to_owned();
+                                return Ok(brought(Ran::Failed { why }, String::new()));
+                            }
+                            drop(away);
                             Ok(self.answers(call, stage))
                         },
                     })
@@ -681,6 +691,21 @@ mod grand_resolution_tests {
                 let account = play.state().account();
                 assert!(account.left.is_empty() && account.open.is_empty());
             }
+        }
+    }
+
+    /// #10608: whoever weighs or checks is out for two looks. The job waits, and the harm
+    /// ends as it does without an outage.
+    #[test]
+    fn the_resolution_waits_for_its_reviewers() {
+        for kind in KINDS {
+            let play = Play::new(kind, Script::new());
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            *play.away.lock().expect("away") = 12;
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+            assert_eq!(play.series("h1").spent.len(), 1);
         }
     }
 

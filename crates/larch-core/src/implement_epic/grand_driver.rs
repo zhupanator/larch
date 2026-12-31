@@ -98,6 +98,10 @@ pub struct Standing {
     pub run: Option<String>,
     /// What the session is to be told of, all of it since the work began.
     pub lines: Vec<String>,
+    /// Whether `held` is an outage of its reviewers alone, for the job that waits
+    /// for them. Nobody else has to act.
+    #[serde(skip)]
+    pub outage: bool,
 }
 
 impl Standing {

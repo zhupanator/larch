@@ -70,6 +70,7 @@ pub mod moving;
 mod one_owner;
 mod operator_answers;
 mod origins;
+mod outage;
 mod outcomes;
 mod outstanding;
 mod owed_checks;

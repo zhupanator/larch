@@ -1859,7 +1859,12 @@ impl Driver<'_> {
         let budget = match verb {
             "advance" => {
                 words.extend(["--job".to_owned(), job.clone()]);
-                15_300
+                // Beside the review it waits as long as its job does.
+                if protocol::keeps_owner(self.run.protocol()?) {
+                    24 * 3600
+                } else {
+                    15_300
+                }
             }
             "land" => {
                 words.extend(["--prs".to_owned(), row.mr.join(",")]);

@@ -661,13 +661,20 @@ fn nextest_run(output: &mut Output<'_>, start: usize) -> usize {
     let mut end = last + 1;
     if let Some(summary) = summary {
         // The run ends with a list of what failed.
+        current = None;
         let mut failures = Vec::new();
         end = summary + 1;
         for (index, line) in lines.iter().enumerate().skip(summary + 1) {
             if let Some(not_run) = NOT_RUN.captures(line) {
                 output.whys.push(not_run[1].to_owned());
             } else if nextest_row(line).is_some_and(|(word, _)| word != "Starting") {
-                failures.extend(failed(line, true).map(|test| (index, test)));
+                current = failed(line, true);
+                failures.extend(current.clone().map(|test| (index, test)));
+            } else if let Some(test) = &current
+                && (line.is_empty() || line.starts_with("  "))
+            {
+                // Nextest can keep the output of the tests until here.
+                said_by.entry(test.clone()).or_default().push(line);
             } else {
                 end = index + usize::from(*line == "error: test run failed");
                 break;
@@ -1004,6 +1011,23 @@ fn diagnostics(output: &mut Output<'_>) {
     }
 }
 
+/// The column of `code` that a mark stands under after `width` spaces. A tab reaches to
+/// the next eighth place.
+fn column(code: &str, width: usize) -> usize {
+    let mut reached = 0;
+    let before = code.chars().take_while(|character| {
+        let here = reached < width;
+        reached += if *character == '\t' {
+            8 - reached % 8
+        } else {
+            1
+        };
+        here
+    });
+    let before = before.count();
+    before + width.saturating_sub(reached) + 1
+}
+
 fn shellcheck(output: &mut Output<'_>) {
     let free: Vec<(usize, &str)> = output.free().collect();
     for (index, line) in free {
@@ -1011,15 +1035,20 @@ fn shellcheck(output: &mut Output<'_>) {
             continue;
         };
         let place = format!("{}:{}", &found[1], &found[2]);
-        let block = output.block(index, |line| !line.is_empty() && !SHELLCHECK.is_match(line));
+        // The line of the script comes first, and can be empty.
+        let code = output.lines.get(index + 1).copied().unwrap_or_default();
+        let block = output.block(index + 1, |line| {
+            !line.is_empty() && !SHELLCHECK.is_match(line)
+        });
         for at in block.clone() {
-            if let Some(code) = SHELLCHECK_CODE.captures(output.lines[at]) {
-                // The mark stands under the column.
-                let place = format!("{place}:{}", code[1].chars().count() + 1);
-                let fault = fault(FaultKind::Lint, &code[2], &place, &code[3]);
+            if let Some(mark) = SHELLCHECK_CODE.captures(output.lines[at]) {
+                let column = column(code, mark[1].len());
+                let place = format!("{place}:{column}");
+                let fault = fault(FaultKind::Lint, &mark[2], &place, &mark[3]);
                 output.faults.push((at, fault));
             }
         }
+        output.take(index..index + 1);
         output.take(block);
     }
 }

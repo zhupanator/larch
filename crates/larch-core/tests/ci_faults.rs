@@ -638,6 +638,23 @@ fn a_test_that_failed_each_try_counts_once() {
         "  TRY 2 FAIL [   1.0s] (1/1) a t::x\nerror: test run failed",
     ));
     assert_eq!(rows(&found), [["test", "a t::x", "a.rs:1:2", "no"]]);
+
+    // Nextest can keep the output until its list.
+    let list = "        FAIL [   0.1s] (1/2) a x\n        FAIL [   0.1s] (2/2) a y\n";
+    let says = |line| format!("  stderr ───\n    thread 'x' (1) panicked at a.rs:{line}:2:\n    no\n\n");
+    let mut later = format!("{list}────────────\n     Summary [   0.1s] 2 tests run: 0 passed, 2 failed\n");
+    for (line, row) in list.lines().enumerate() {
+        later.extend([row, "\n", &says(line)]);
+    }
+    let found = github(&format!("{later}error: test run failed\nb.rs:1: x"));
+    assert_eq!(
+        rows(&found),
+        [
+            ["test", "a x", "a.rs:0:2", "no"],
+            ["test", "a y", "a.rs:1:2", "no"],
+            ["lint", "", "b.rs:1", "x"],
+        ]
+    );
 }
 
 #[test]
@@ -656,14 +673,17 @@ fn a_sum_is_no_failure_of_its_own() {
 #[test]
 fn a_diagnostic_ends_where_its_lines_end() {
     let found = github(concat!(
-        "In a.sh line 2:\ncp $1 $2\n   ^-- SC2086 (info): Double quote.\n      ^-- SC2086 (info): Double quote.\n\n",
+        "In a.sh line 2:\n\tcp $1 $2\n           ^-- SC2086 (info): Double quote.\n              ^-- SC2086 (info): Double quote.\n\n\n",
+        "In a.sh line 4:\n\n^-- SC1047 (error): Expected 'fi'.\n^-- SC1072 (error): Fix any.\n\n",
         "error[S062/large]: too large\nLint: 1 error(s), 0 warning(s)\nlarch 61.3.0\na.md:1: no owner",
     ));
     assert_eq!(
         rows(&found),
         [
-            ["lint", "SC2086", "a.sh:2:4", "Double quote."],
-            ["lint", "SC2086", "a.sh:2:7", "Double quote."],
+            ["lint", "SC2086", "a.sh:2:5", "Double quote."],
+            ["lint", "SC2086", "a.sh:2:8", "Double quote."],
+            ["lint", "SC1047", "a.sh:4:1", "Expected 'fi'."],
+            ["lint", "SC1072", "a.sh:4:1", "Fix any."],
             ["lint", "S062/large", "", "too large"],
             ["policy", "", "a.md:1", "no owner"],
         ]

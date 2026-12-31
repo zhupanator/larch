@@ -9,7 +9,12 @@ mod closing_tests {
         phases::phases_tests::{checkpoint, larch_runs, looped, session},
     };
     use crate::implement_epic_commands::{
-        Outcome, Run, closing::finish, progress::advance, urgent,
+        Outcome, Run,
+        closing::{finish, kept_private},
+        epic_resolution::{folder, private_lost},
+        lifting::loop_dir,
+        progress::advance,
+        urgent,
     };
     use larch_core::{
         implement_epic::{
@@ -49,9 +54,28 @@ mod closing_tests {
                 due: vec![Action::Resolve(Vec::new())],
                 decided: vec![(place, "round 1: C0 B0 = 0, enough".to_owned())],
             },
-            resolution: None,
+            resolution: Some(Account {
+                frozen: true,
+                ..Account::default()
+            }),
             taken: BTreeSet::new(),
             open: Vec::new(),
+            unfiled: Vec::new(),
+            private: Vec::new(),
+        }
+    }
+
+    /// A defect that stays in `project`, and of which nobody is told.
+    fn left_in(project: &str) -> LeftHarm {
+        LeftHarm {
+            name: "R1".to_owned(),
+            project: project.to_owned(),
+            severity: Severity::Blocking,
+            private: false,
+            regression: false,
+            what: None,
+            told: Vec::new(),
+            unmet: Vec::new(),
         }
     }
 
@@ -95,7 +119,7 @@ mod closing_tests {
                 self.looped.world.dyn_forge(),
                 &self.run,
                 WORDS,
-                || review.clone(),
+                |_| review.clone(),
             ))
         }
 
@@ -346,26 +370,62 @@ mod closing_tests {
                 ],
             );
 
+            let mut review = quiet();
+            review.resolution = None;
+            ended.refused(
+                &Ok(review),
+                &["missing resolution: nothing says that all was looked at"],
+            );
+
             // A defect that stays is told of in an issue that isn't there.
             let mut review = quiet();
             let told = format!("{app}#77");
             review.resolution = Some(Account {
                 left: vec![LeftHarm {
-                    name: "R1".to_owned(),
-                    project: app.to_owned(),
-                    severity: Severity::Blocking,
-                    private: false,
-                    regression: false,
-                    what: None,
                     told: vec![told.clone(), "docs/limits.md".to_owned()],
-                    unmet: Vec::new(),
+                    ..left_in(app)
                 }],
+                frozen: true,
                 ..Account::default()
             });
             let outcome = ended.finish_with(&Ok(review)).expect("an answer");
             let want = format!("missing follow-up issue {told}: ");
             assert!(outcome.lines[0].starts_with(&want), "{:?}", outcome.lines);
             assert_eq!((outcome.code, outcome.lines.len()), (1, 1));
+
+            // The private text about it is gone, or is no such text.
+            let mut account = Account {
+                left: vec![left_in(app)],
+                ..Account::default()
+            };
+            account.left[0].told =
+                vec!["the file left-x1-app.md on the machine that ran the epic".to_owned()];
+            let gone = ["private record left-x1-app.md of R1"];
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            let dir = folder(&ended.run);
+            fs::create_dir_all(&dir).expect("folder");
+            fs::write(dir.join("left-x1-app.md"), "").expect("cut");
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            let text = format!("# Left in {app}\nIt leaks.\n\n## What was tried\n\nnothing\n");
+            fs::write(dir.join("left-x1-app.md"), text).expect("text");
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
+            // The project got another name since: the file keeps the old one.
+            let shared = loop_dir(&ended.run).expect("a loop");
+            let line = format!("/loops/old\t{app}\tnew/home\t7\tdone\n");
+            fs::write(shared.join("relocations.tsv"), line).expect("a move");
+            account.left[0].project = "new/home".to_owned();
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
+            account.left[0].project = "a/other".to_owned();
+            assert_eq!(private_lost(&ended.run, &account).expect("read"), gone);
+            fs::remove_file(shared.join("relocations.tsv")).expect("no move");
+            // The summary names each, those of the repairs too.
+            let step = ended.run.step_dir("s1").expect("folder");
+            fs::create_dir_all(&step).expect("folder");
+            fs::write(step.join("private-C1-R1-F1.md"), "").expect("text");
+            let kept = kept_private(&ended.run).expect("read");
+            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
+            assert!(kept[1].ends_with("/left-x1-app.md"));
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");

@@ -67,6 +67,8 @@ mod closing_tests {
                     ),
                 ],
             },
+            unfiled: vec!["a password is printed (a security matter)".to_owned()],
+            private: vec!["steps/b1/private-C1-R1-F2.md".to_owned()],
             taken: BTreeSet::from([item("C1-R1-B001")]),
             resolution: Some(Account {
                 frozen: true,
@@ -79,15 +81,11 @@ mod closing_tests {
     }
 
     #[test]
-    fn each_piece_that_is_missing_is_named() {
-        assert_eq!(missing(END, Ok(&over())), [""; 0]);
-        let case = |change: &dyn Fn(&mut Review), want: &[&str]| {
-            let mut review = over();
-            change(&mut review);
-            assert_eq!(missing(END, Ok(&review)), want);
-        };
+    fn each_action_that_is_due_is_named() {
         let due = |action: Action, want: &[&str]| {
-            case(&|review| review.course.due = vec![action.clone()], want);
+            let mut review = over();
+            review.course.due = vec![action];
+            assert_eq!(missing(END, Ok(&review)), want);
         };
         due(
             Action::Freeze { cycle: 2 },
@@ -122,6 +120,31 @@ mod closing_tests {
         due(
             Action::Resolve(vec![harm("C1-R1-B002")]),
             &["missing resolution of acme/app C1-R1-F1"],
+        );
+        // One that a child's review left has no finding.
+        let mut left = harm("C1-R1-B002");
+        left.findings.clear();
+        due(
+            Action::Resolve(vec![left]),
+            &["missing resolution of C1-R1-B002"],
+        );
+    }
+
+    #[test]
+    fn each_piece_that_is_missing_is_named() {
+        assert_eq!(missing(END, Ok(&over())), [""; 0]);
+        let case = |change: &dyn Fn(&mut Review), want: &[&str]| {
+            let mut review = over();
+            change(&mut review);
+            assert_eq!(missing(END, Ok(&review)), want);
+        };
+        // Nothing serious is left, and no record says so.
+        case(
+            &|review| {
+                review.course.due = vec![Action::Resolve(Vec::new())];
+                review.resolution = None;
+            },
+            &["missing resolution: nothing says that all was looked at"],
         );
         case(
             &|review| review.taken.clear(),
@@ -252,6 +275,12 @@ Settled other than by a whole repair (1):
 Still there at the end:
 - R1 in acme/app, blocking, brought by a remedy: the page is slow; told in acme/app#9; exit criteria not met: it loads in a second
 
+Older defects that went to no tracker, for you alone:
+- a password is printed (a security matter)
+
+The private records, on this machine:
+- steps/b1/private-C1-R1-F2.md
+
 Time and dollars by phase, up to the closing:
 - the epic's own steps: 2 h 0 min, 10.00
 - the final review's rounds: 1 h 1 min, 4.00
@@ -269,10 +298,16 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             "behind a flag",
             "the page is slow",
             "loads in a second",
+            "password",
+            "C1-R1-F2",
         ] {
             assert!(!public.contains(private), "{public}");
         }
         assert!(public.contains("- R1 in acme/app, blocking"), "{public}");
+        assert!(
+            public.contains("can read more: 2 private records."),
+            "{public}"
+        );
         let mut hidden = over();
         let resolved = hidden.resolution.as_mut().expect("resolved");
         resolved.left[0].private = true;

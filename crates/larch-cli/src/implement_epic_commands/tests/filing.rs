@@ -167,6 +167,7 @@ mod filing_tests {
 
     fn looked(claim: &str, at: &[&String], same: Option<&String>) -> Looked {
         Looked {
+            round: 1,
             claim: claim.to_owned(),
             at: at.iter().map(|it| (*it).clone()).collect(),
             same: same.cloned(),
@@ -325,6 +326,11 @@ mod filing_tests {
             assert_eq!(asked[1], format!("maybe 1 B001 {issue} an old stop"));
             assert!(asked[2].starts_with("word 1 B001: "), "{asked:?}");
             let wrong = looked("B001", &[], Some(&"a/app#99".to_owned()));
+            let other_round = Looked {
+                round: 2,
+                ..looked("B001", &[&issue], Some(&issue))
+            };
+            assert_eq!(send(&epic, &two, None, &[other_round]), Ok(asked));
             assert!(send(&epic, &two, None, &[wrong]).is_err());
             let same = [looked("B001", &[&issue], Some(&issue))];
             let told = send(&epic, &two, None, &same);

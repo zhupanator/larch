@@ -5,7 +5,7 @@ mod grand_driver_tests {
     use super::super::{
         left_jobs::left_jobs_tests::processes,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS},
+        session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::{
         implement_epic_commands::{
@@ -22,7 +22,7 @@ mod grand_driver_tests {
             session_requests::{requests_of, save},
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
-            a_round, frozen, judged, positions, wants,
+            a_round, frozen, judged, kept, positions, wants,
         },
     };
     use larch_core::{
@@ -60,13 +60,17 @@ mod grand_driver_tests {
     }
 
     fn moved(host: &Host, phase: Phase, cycle: u8) {
-        let mut now = progress::of_run(&host.run).expect("read").expect("one");
-        now.position = Position {
+        let goal = Position {
             phase,
             cycle,
             round: 1,
         };
-        host.run.write("progress", &now.render()).expect("moved");
+        let run = host.run.dir.display().to_string();
+        let now = || progress::of_run(&host.run).expect("read").expect("one");
+        while let Some(next) = now().position.towards(goal) {
+            progress::advance(&host.run, next).expect("a legal move");
+            verb(&["checkpoint", "--run", &run]).expect("checkpoint");
+        }
         fs::create_dir_all(dir(&host.run, cycle)).expect("folder");
     }
 
@@ -141,7 +145,8 @@ mod grand_driver_tests {
         let done = review_at(
             &args,
             &|review, begin, lost, tell| {
-                a_round(review, (begin, lost), tell, (&launched, finds_one))
+                let judge = finds_one.then_some(kept as fn() -> _);
+                a_round(review, (begin, lost), tell, (&launched, judge))
             },
             &Pace::fake(Host::now()),
             &host.settings,
@@ -209,14 +214,10 @@ mod grand_driver_tests {
         assert_eq!(launched.len(), 1);
         host.end_job(SECOND, 0);
         let lines = host.call(&[]);
-        assert!(lines[0].starts_with("action end"), "{lines:?}");
-        let id = format!("snapshot {id}");
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("a round of the review is done") && line.contains(&id)),
-            "{lines:?}"
-        );
+        // Nothing was found, so the epic goes on by itself.
+        assert_eq!(lines[0], "action wait -");
+        let now = progress::of_run(&host.run).expect("read").expect("one");
+        assert_eq!(now.position.phase, Phase::Resolution);
 
         same_hand_back_again(&host);
         let logs = step_logs(&host.run);
@@ -228,7 +229,11 @@ mod grand_driver_tests {
     fn same_hand_back_again(host: &Host) {
         let own = dir(&host.run, 1);
         assert_eq!(review(host, &[]).1, Vec::<String>::new());
-        let place = position(&host.run).expect("read").expect("a review");
+        let place = Position {
+            phase: Phase::GrandReview,
+            cycle: 1,
+            round: 1,
+        };
         let kept = handed_back(&host.run, place).expect("read").expect("made");
         let kept = &kept.driver[0];
         assert_eq!(

@@ -9,6 +9,8 @@
 use super::{
     Outcome, Run, Verb,
     binding::{epic_host, with_forge},
+    epic_check,
+    evidence_gate::with_words,
     landed,
     lift_carry::{Bare, BareGit},
     lifting::loop_dir,
@@ -65,7 +67,7 @@ pub struct EpicSnapshotArgs {
     /// Which review of the epic it is for, from 1.
     #[arg(long)]
     cycle: u8,
-    /// The `review-left` record of the last cycle, which a later one has to have.
+    /// A `review-left` record of the last cycle, in place of what its records say.
     #[arg(long)]
     left: Option<PathBuf>,
     /// An issue that the epic or a child names and that is no source of its
@@ -99,6 +101,23 @@ const GROWN: &str = "grown.json";
 pub(super) fn folder(run: &Run) -> PathBuf {
     let shared = loop_dir(run).unwrap_or_else(|| run.dir.clone());
     shared.join("epic-review")
+}
+
+/// Let `act` have the records of the epic's review, by the names of today.
+///
+/// # Errors
+/// A record of moves that can't be read, and what `act` refuses.
+pub(super) fn with_records<T>(
+    run: &Run,
+    act: impl FnOnce(&Records<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (folder, moves) = (folder(run), relocating::moves(run)?);
+    act(&Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &run.epic(),
+    })
 }
 
 pub(super) fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
@@ -191,7 +210,7 @@ pub(super) async fn left_by(
     let left = remainders::read(forge, run, &step.name).await?;
     left.map_or_else(
         || Ok(vec![unknown_rest(&step.name)?]),
-        |left| carried_from(&left),
+        |left| carried_from(&with_words(run, step, left)?),
     )
 }
 
@@ -356,7 +375,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let lines = said.lines().map(str::to_owned).collect();
         return Ok(Outcome::ok(answer(&dir, lines, &missing, id)));
     }
-    let mut left = last_left(&epic, args, &moves)?;
+    let mut left = last_left(&run, args, &moves)?;
     if let Some((snapshot, map)) = &last {
         for item in &mut left {
             item.bind(snapshot, map);
@@ -430,23 +449,23 @@ fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
     args.without.chunks(2).map(one).collect()
 }
 
-/// What the cycle before hands on, from its record.
+/// What the cycle before hands on: from the record that was given, else from all
+/// that is on record of it.
 ///
 /// # Errors
-/// A later cycle without one, and a record that is damaged or another's.
-fn last_left(epic: &str, args: &EpicSnapshotArgs, moves: &Moves) -> Result<Vec<Carried>, String> {
+/// A record that is damaged or another's.
+fn last_left(run: &Run, args: &EpicSnapshotArgs, moves: &Moves) -> Result<Vec<Carried>, String> {
     let Some(path) = &args.left else {
         if args.cycle == 1 {
             return Ok(Vec::new());
         }
-        let last = args.cycle - 1;
-        return Err(format!("give what cycle {last} left as --left"));
+        return carried_from(&epic_check::handed_on(run, args.cycle - 1)?);
     };
     let name = path.display().to_string();
     let text = read_optional_text(path)?.ok_or_else(|| format!("{name} is not there"))?;
     let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
     let last = matches!(left.place.unit, Unit::Epic { cycle } if cycle + 1 == args.cycle);
-    if !last || renamed(&left.place.subject, moves)? != epic {
+    if !last || renamed(&left.place.subject, moves)? != run.epic() {
         let place = &left.place;
         return Err(format!("{name}: {place} hands nothing on to this cycle"));
     }

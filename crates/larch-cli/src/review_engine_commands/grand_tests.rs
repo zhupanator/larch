@@ -77,9 +77,17 @@ pub mod review_engine_grand_tests {
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
+    /// What the judge says of the one claim.
+    pub type Judge = fn() -> Brought;
+
     /// The judge keeps the one claim.
-    fn kept() -> Brought {
-        let line = "B001 | KEEP | harm | src/a.rs:1 loses it";
+    /// The judge keeps the one claim.
+    pub fn kept() -> Brought {
+        sorted("B001 | KEEP | harm | src/a.rs:1 loses it")
+    }
+
+    /// The judge's answer.
+    pub fn sorted(line: &str) -> Brought {
         brought(Ran::Answered, line.to_owned())
     }
 
@@ -288,12 +296,12 @@ pub mod review_engine_grand_tests {
     }
 
     /// Take `review` on with a panel of the generic reviewer alone, which finds
-    /// something in a round that `finds_one`, and note each call in `launched`.
+    /// something in a round that has a `judge` for it, and note each call in `launched`.
     pub fn a_round(
         review: &Review<'_>,
         (begin, lost): (&Begin<'_>, &[Launched]),
         tell: &dyn Fn(&[Question]) -> Result<(), String>,
-        (launched, finds_one): (&Mutex<Vec<String>>, bool),
+        (launched, judge): (&Mutex<Vec<String>>, Option<Judge>),
     ) -> Result<Stand, String> {
         let calls = Calls {
             runs_on: &runs_on,
@@ -304,8 +312,8 @@ pub mod review_engine_grand_tests {
             launch: &|call, _, stage| {
                 launched.lock().expect("launched").push(call.to_string());
                 Ok(match call.duty {
-                    Duty::Search => finds(stage, finds_one),
-                    Duty::Sort => kept(),
+                    Duty::Search => finds(stage, judge.is_some()),
+                    Duty::Sort => judge.expect("a claim")(),
                     _ => {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
                         let own = positions(&request, &wants(call.reviewer.as_str()));
@@ -416,6 +424,7 @@ pub mod review_engine_grand_tests {
             return Ok(Discovered::Held(Held::Refused(why)));
         }
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: given.keeper,

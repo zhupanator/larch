@@ -22,9 +22,11 @@ use larch_core::{
         asking::Request,
         claims::Inventory,
         discussion::{Earlier, Given, Sources},
+        left::Carried,
         localizing::{Locals, request, take},
         position::Positions,
         record::{Fault, RecordRef},
+        rounds::disagreements,
         settled::Settlement,
         subject::ItemId,
     },
@@ -157,6 +159,24 @@ pub struct Before<'a> {
     pub moves: &'a [(String, String)],
 }
 
+impl Before<'_> {
+    /// Ask `then` something that needs its settlement, with the texts of its positions
+    /// and the earlier defects that its discussion was shown, all as written.
+    ///
+    /// # Errors
+    /// It isn't settled, a record can't be read, or what `then` refuses.
+    pub fn settled<T>(
+        &self,
+        then: impl FnOnce(&Settlement, &Sources<'_>, &[Earlier]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let held = Held::again(&self.dir, &self.claims)?;
+        let settlement = held.is_settled()?;
+        with(&held, &held.given()?, |sources| {
+            then(&settlement, sources, &held.discussion.earlier)
+        })
+    }
+}
+
 /// What such a round or check came to, by the names that the projects have now.
 pub struct Past {
     pub settlement: Settlement,
@@ -168,6 +188,21 @@ pub struct Past {
     /// Each project's findings: what it confirmed, and then each earlier defect
     /// that it shows as still open.
     pub findings: Vec<Findings>,
+}
+
+impl Past {
+    /// Its standing disagreements, their texts in full.
+    ///
+    /// # Errors
+    /// A text that is gone.
+    pub fn disagreements(&self) -> Result<Vec<Carried>, String> {
+        let positions = |named: &RecordRef| named_in(&self.given, named);
+        let sources = Sources {
+            inventory: &self.claims,
+            positions: &positions,
+        };
+        disagreements(&self.settlement, &sources)
+    }
 }
 
 /// What each of `rounds` came to, which are all of a review from its first on.

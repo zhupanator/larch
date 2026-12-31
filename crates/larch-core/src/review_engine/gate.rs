@@ -10,6 +10,7 @@ use super::{
     claims::Inventory,
     landing::{Accounted, Landing, LandingPr, Since},
     left::{Cause, Change, Left, Touched},
+    posted::tells_private,
     record::{Record, RecordRef, write},
     repairs::{Answer, Push},
     rounds::{History, Next, ROUNDS},
@@ -22,6 +23,9 @@ use super::{
 pub struct Agreed {
     /// What the last round left.
     pub left: Left,
+    /// The same for a project that anyone may read, where the review told of something
+    /// about security: another text of it may do so in other words.
+    pub shown: Left,
     /// What a reviewer read last.
     pub reviewed: Vec<Revision>,
     /// Where the PRs stood at each reading and each answer of the review, the
@@ -111,8 +115,27 @@ impl Agreed {
         });
         let claims = history.rounds.iter().filter_map(|it| it.claims.as_ref());
         let settlements = (history.rounds.iter()).filter_map(|it| it.settlement.as_ref());
+        let mut private = history.rounds.iter().any(|it| {
+            tells_private(&it.claims)
+                || tells_private(&it.checked)
+                || tells_private(&it.settlement)
+                || it.repairs.iter().any(tells_private)
+        });
+        for named in (history.rounds.iter())
+            .flat_map(|it| &it.settlement)
+            .flat_map(|it| &it.positions)
+        {
+            let given = (history.positions)(named).map_err(|fault| fault.to_string())?;
+            private |= tells_private(&given);
+        }
+        let left = history.left()?;
         Ok(Self {
-            left: history.left()?,
+            shown: if private {
+                left.without_words()
+            } else {
+                left.clone()
+            },
+            left,
             reviewed: read.revisions.clone(),
             stood: stood.cloned().collect(),
             pushes: last.repairs.clone(),

@@ -50,7 +50,7 @@ pub(super) fn read_issued(dir: &Path) -> Result<Vec<Issued>, String> {
 /// # Errors
 /// Names a run root, or a run whose name is the epic's, that can't be read:
 /// what it holds is unknown, not absent (#10081).
-fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let epic = read_ledger(&dir.join("epic"))?;
     let named = format!("{}-", run_slug(epic.trim()));
     let mut runs = Vec::new();

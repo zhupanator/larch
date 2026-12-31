@@ -1663,6 +1663,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "found-sorted",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-file-older",
+        "implement-epic",
+        "file-older",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-sort-findings",
         "implement-epic",
         "sort-findings",

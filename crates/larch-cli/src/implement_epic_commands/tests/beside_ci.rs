@@ -199,11 +199,53 @@ mod beside_ci_tests {
         ci(&child, &now, vec![vec![check("test", Conclusion::Success)]]);
         handed(&child, &pr, "round 1 check");
         let text = agrees(&child);
-        let kept = fs::read_to_string(child.step_dir().join("slow-2.md")).expect("slow");
+        let kept = fs::read_to_string(child.step_dir().join("note-2.md")).expect("slow");
         assert!(kept.contains(slow), "{kept}");
         let filled = "rounds: 2\nblocking: 1\nother: 0\n";
         assert!(text.contains(filled), "{text}");
         assert!(text.contains("reviewers: 1 child-"), "{text}");
+        assert_eq!(child.machine.panel.reads().len(), 5);
+    }
+
+    /// Acceptance 1: an owner that is lost after its push, and one after its repair,
+    /// leave their successor the very request, and no call is made again.
+    #[test]
+    fn a_successor_goes_on_with_the_same_request() {
+        let (child, pr) = Child::begun();
+        let head = child.head();
+        child.found();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        child.says("codex", &item);
+        ci(&child, &head, vec![vec![running("test")]]);
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let succeeds = |n: u32| {
+            let brief = child.step_dir().join(format!("brief-own-{n}.md"));
+            fs::write(brief, "the brief").expect("brief");
+            let asks = request(&child.first());
+            let looks = beside::asks(&child.run, "s1", &[(pr.clone(), child.head())], &NO_JOB);
+            let own = format!("review request {}", asks.id);
+            assert!(looks.expect("asks").contains(&own));
+            asks
+        };
+        let first = succeeds(2);
+        assert_eq!(first.id, id);
+        child.answers(id, &ours(&first, &item)).expect("taken");
+        let repair = request(&child.first());
+
+        // It has pushed, and said nothing yet.
+        let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+        ci(&child, &now, vec![vec![check("test", Conclusion::Success)]]);
+        assert_eq!(succeeds(3).id, repair.id);
+        let answer = repaired(ITEM, &now);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {now}\n## {ITEM}. done: it is\nnew: 0"),
+        );
+        handed(&child, &pr, "round 1 check");
+        agrees(&child);
         assert_eq!(child.machine.panel.reads().len(), 5);
     }
 

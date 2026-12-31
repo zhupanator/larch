@@ -12,7 +12,9 @@ use super::{
     cleaning::clones_of,
     landed::in_git,
     lift_carry::{Bare, target_of},
-    one_owner, programs, red_round, remainders,
+    one_owner, programs,
+    recovering::earlier_dirs,
+    red_round, remainders,
     review_cli::ReviewClone,
     review_first::child_inputs::goes_elsewhere,
     same::LocalGit,
@@ -36,7 +38,7 @@ use larch_core::{
         landing::Outcome as Landed,
         last_line, read_optional,
         red_round::End,
-        remainder_record,
+        remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
@@ -47,7 +49,7 @@ use larch_core::{
         confirmed::{Demands, LeftToCi},
         gate::{Agreed, Permitted},
         landing::Landing,
-        left::{Cause, Touched},
+        left::{Cause, Left, Touched},
         record::Record as _,
         remainder::remainder,
         subject::{Commit, Digest, Place, Revision, Unit},
@@ -221,7 +223,7 @@ pub(super) async fn judge(
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
     let dir = run.step_dir(&step.name)?;
-    demands_of(run, step, agreed, repaired)?.map_or(Ok(()), |demands| {
+    demands_of(run, &step.name, &agreed.left.revisions, repaired)?.map_or(Ok(()), |demands| {
         confirming::confirmed(&dir, agreed.place(), &demands)
     })
 }
@@ -233,8 +235,8 @@ fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Res
 /// As [`confirming::demands`].
 fn demands_of(
     run: &Run,
-    step: &Step,
-    agreed: &Agreed,
+    step: &str,
+    revisions: &[Revision],
     repaired: &[String],
 ) -> Result<Option<Demands>, String> {
     #[cfg(test)]
@@ -243,15 +245,22 @@ fn demands_of(
     };
     #[cfg(not(test))]
     let found = confirming::demands;
-    let (clones, unread) = clones_of(run, &step.name);
+    let (clones, unread) = clones_of(run, step);
     found(&Stands {
-        step_dir: &run.step_dir(&step.name)?,
+        step_dir: &run.step_dir(step)?,
         clones: &clones,
         unread: &unread,
-        revisions: &agreed.left.revisions,
+        revisions,
         repaired,
     })
     .map(Some)
+}
+
+/// The demanded checks of `step` at `revisions`, for a call to be asked about beside its
+/// own work. `None` while they can't be told: then they are asked about by themselves
+/// once the review has ended.
+pub(super) fn demands_at(run: &Run, step: &str, revisions: &[Revision]) -> Option<Demands> {
+    demands_of(run, step, revisions, &[]).ok().flatten()
 }
 
 /// What the reviewer has still to confirm of `step`, whose review ended; `None` once
@@ -277,7 +286,7 @@ pub(super) async fn unconfirmed(
         Ok((_, repaired)) => repaired,
         Err(why) => return Ok(Err(why)),
     };
-    let demands = match demands_of(run, step, &agreed, &repaired) {
+    let demands = match demands_of(run, &step.name, &agreed.left.revisions, &repaired) {
         Ok(Some(demands)) => demands,
         none => return Ok(none),
     };
@@ -333,7 +342,7 @@ async fn left_on(
     now: &Now<'_>,
     when: When<'_>,
 ) -> Result<Option<String>, String> {
-    match demands_of(run, step, agreed, &[]) {
+    match demands_of(run, &step.name, &agreed.left.revisions, &[]) {
         Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
         Ok(None) => Ok(None),
         Err(why) => Ok(Some(one_line(&why))),
@@ -400,6 +409,11 @@ async fn not_green(
 /// What the review of `step` ended with. The inner error is a review that didn't
 /// end, or whose records can't be read.
 fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
+    Ok(agreed_in(run, step, &run.step_dir(&step.name)?))
+}
+
+/// [`agreed`], by the step's directory `dir` of this run or an earlier one.
+fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
     let first = Place {
         subject: run.epic(),
         unit: Unit::Child {
@@ -407,8 +421,35 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
         },
         round: 1,
     };
-    let child = Child::load(&run.step_dir(&step.name)?, &first);
-    Ok(child.and_then(|it| it.history(Agreed::of)))
+    Child::load(dir, &first)?.history(Agreed::of)
+}
+
+/// Whether `named` is the file of `left`.
+fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
+    let texts = remainder(left)?;
+    let digests = texts.iter().map(|text| Digest::of(text).to_string());
+    Ok(digests.eq(named.digests.iter().cloned()))
+}
+
+/// What the review of `step` left, with the words that a project which anyone may read
+/// doesn't show, from the review's own records. `shown` where no run here has them.
+///
+/// # Errors
+/// The runs or their records can't be read.
+pub(super) fn with_words(run: &Run, step: &Step, shown: Left) -> Result<Left, String> {
+    let Some(named) = remainder_record::of(step).filter(|_| shown.lacks_words()) else {
+        return Ok(shown);
+    };
+    let mut dirs = earlier_dirs(run, &step.name)?;
+    dirs.push(run.step_dir(&step.name)?);
+    for dir in dirs.iter().rev() {
+        if let Ok(agreed) = agreed_in(run, step, dir)
+            && is_of(&named, &agreed.shown)?
+        {
+            return Ok(agreed.left);
+        }
+    }
+    Ok(shown)
 }
 
 /// What lands, each change of it since the last reading accounted for, and the
@@ -592,10 +633,12 @@ async fn unpublished(
     let Some(named) = remainder_record::of(step) else {
         return Ok(Some(file.to_owned()));
     };
-    let texts = remainder(&agreed.left)?;
-    let digests = texts.iter().map(|text| Digest::of(text).to_string());
-    if named.round != u32::from(agreed.place().round) || !digests.eq(named.digests.iter().cloned())
-    {
+    let mut known = named.round == u32::from(agreed.place().round);
+    if known {
+        // Who may read the project can have changed since.
+        known = is_of(&named, &agreed.left)? || is_of(&named, &agreed.shown)?;
+    }
+    if !known {
         return Ok(Some(format!(
             "the step names another record of what the review left than its rounds give: {file}"
         )));
@@ -622,7 +665,15 @@ pub(super) async fn put_on_record(
         return Ok(());
     }
     let first = step.mr.first().unwrap_or(&prs[0]);
-    let put = remainders::publish(forge, run, (&step.name, first), &agreed.left).await;
+    let project = project_of(first).ok_or_else(|| format!("`{first}` is no PR reference"))?;
+    let settings = forge.settings(project).await;
+    let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
+    let left = if settings.public_files {
+        &agreed.shown
+    } else {
+        &agreed.left
+    };
+    let put = remainders::publish(forge, run, (&step.name, first), left).await;
     put.map(drop).map_err(|why| why.to_string())
 }
 

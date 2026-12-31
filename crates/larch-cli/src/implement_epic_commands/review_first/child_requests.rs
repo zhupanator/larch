@@ -25,7 +25,7 @@ use crate::{
 };
 use larch_adapters::GixRepository;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision,
+    RepositoryRead as _, Revision as GitRevision, redact_issue_text_outbound,
     review_engine::{
         claims::Inventory,
         discussion::{Discussion, Seat},
@@ -106,7 +106,7 @@ impl Request {
             String::new()
         };
         let first = if self.repairs {
-            "once the repairs are pushed, "
+            "once the repairs are committed, "
         } else {
             ""
         };
@@ -301,7 +301,13 @@ impl Round<'_> {
         inputs: &Inputs,
         (id, file): (&str, &Path),
     ) -> Result<(), String> {
-        let answer = read_file(file)?;
+        // It is posted, so it is taken in its public form.
+        let answer = redact_issue_text_outbound(&read_file(file)?).map_err(|_| {
+            format!(
+                "{}: a secret in it can't be taken out: write it without",
+                file.display()
+            )
+        })?;
         let child = Child::load(&self.dir, &self.place)?;
         match named(id) {
             Some(Named::Discussion(round, exchange, digest)) => {
@@ -431,7 +437,10 @@ pub(super) fn stands(of: &Records, push: usize) -> Option<&Vec<Revision>> {
 
 /// The failure as a request tells it.
 fn seen(one: &Fault) -> String {
-    format!("it failed at {}: {}", one.head, one.told)
+    // What a program printed is posted with the request.
+    let told = redact_issue_text_outbound(&one.told);
+    let told = told.unwrap_or_else(|_| "what it told holds a secret".to_owned());
+    format!("it failed at {}: {told}", one.head)
 }
 
 /// Whether `due` told its owner of this failure, by its head and its record.
@@ -440,12 +449,21 @@ fn tells(due: &Due, one: &Fault) -> bool {
 }
 
 /// The commits of the review.
-struct Commits(GixRepository);
+pub(super) struct Commits(GixRepository);
 
 impl Commits {
-    fn of(clone: &Path) -> Result<Self, String> {
+    pub(super) fn of(clone: &Path) -> Result<Self, String> {
         let failed = |error| format!("{}: {error}", clone.display());
         GixRepository::open(clone).map(Self).map_err(failed)
+    }
+
+    /// Whether `head` is a later commit that `before` leads to. Not if either isn't here.
+    pub(super) fn goes_on(&self, before: &str, head: &str) -> bool {
+        let id = |it: &str| self.0.resolve_revision(&GitRevision::new(it)).ok();
+        let (Some(first), Some(last)) = (id(before), id(head)) else {
+            return false;
+        };
+        before != head && self.0.is_ancestor(&first, &last).unwrap_or(false)
     }
 
     /// Whether `commit` came after a head of `before`, and is in one of `now`.

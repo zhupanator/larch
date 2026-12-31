@@ -155,8 +155,13 @@ impl Confirmed {
         if refused.is_empty() {
             Ok(())
         } else {
+            let again = if self.words.iter().all(|word| word.holds) {
+                ""
+            } else {
+                ". Run a check whose word fails again without `--once`, which only repeats the old run and its word, and vouch for the new run"
+            };
             Err(format!(
-                "the reviewer doesn't confirm the demanded checks: {}",
+                "the reviewer doesn't confirm the demanded checks: {}{again}",
                 refused.join("; ")
             ))
         }

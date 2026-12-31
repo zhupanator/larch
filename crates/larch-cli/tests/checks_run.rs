@@ -1738,6 +1738,31 @@ fn an_owner_checks_what_it_changes_and_once_what_the_push_demands() {
     }
 }
 
+/// #10524: a check that the repository names, not before a push, and that CI runs
+/// too, holds nothing back. It runs on the pushed commit, by the list for it.
+#[test]
+fn a_push_waits_for_no_check_that_runs_beside_ci() {
+    let mut owner = ScriptedOwner::new("Push first. `pytest` may run beside CI.\n");
+    owner.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    owner.sandbox.program("pytest", "echo pytest >> ../ran\nexit 1\n");
+    let checks = [serde_json::json!({"rule": "AGENTS.md:1", "words": ["pytest"]})];
+    let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks}).to_string();
+    fs::write(owner.sandbox.path("step/beside-ci.json"), &list).expect("beside-ci.json");
+    owner.write("a", "changed");
+    owner.push("Change it");
+    assert_eq!(owner.ran(), Vec::<String>::new(), "CI has it before any check");
+
+    let beside = [("<name>", "beside-1"), ("demanded.json", "beside-ci.json")];
+    let (code, answer) = owner.brief.call(&owner.sandbox, "checks run", &beside, &["pytest"]);
+    assert_eq!(code, Some(1), "{answer}");
+    assert_eq!(owner.sandbox.record().start.head, owner.git(&["rev-parse", "HEAD"]));
+    assert_eq!(owner.owed().0, Some(0), "its failure is no demand before the next push");
+    // Where CI doesn't run it, the brief has it among those before a push.
+    fs::write(owner.sandbox.path("step/demanded.json"), &list).expect("demanded.json");
+    let (code, answer) = owner.owed();
+    assert_eq!(code, Some(8), "{answer}");
+}
+
 /// A demanded check that can't show a pass keeps the owner from its push, and
 /// the brief's two calls for the owner's word do what it says of them.
 #[test]

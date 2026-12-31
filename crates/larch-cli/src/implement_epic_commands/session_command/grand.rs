@@ -18,7 +18,7 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{ASSIGNED, ROLE, Standing, description},
+    grand_driver::{ASSIGNED, ROLE, Standing, cycle_of, description},
     phases::{Phase, Position},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
@@ -58,15 +58,14 @@ impl Driver<'_> {
             return Ok(());
         };
         let own = operation.key == self.run.session().1;
-        let state = if own {
-            job_state(dir, &operation.job)
-        } else {
-            let holds = evidence.holds(key);
+        let broken = || {
+            let holds = !own && evidence.holds(key);
             holds.then(|| "uncertain: its session broke off".to_owned())
         };
+        let state = job_state(dir, &operation.job).or_else(broken);
         if let Some(state) = state {
             // A question that it asks meanwhile ends a wait.
-            let open = epic_driver::open(dir)?.len();
+            let open = epic_driver::open(self.run, dir)?.len();
             view.hold(
                 &operation.name(),
                 &format!("{state}, {open} question(s) open"),
@@ -90,7 +89,7 @@ impl Driver<'_> {
         let Some(deadline) = mtime(&file).and_then(|at| Deadline::parse(&text, at)) else {
             return Ok(());
         };
-        if epic_driver::back(dir, &request)? != Back::Nothing {
+        if epic_driver::back(self.run, dir, &request)? != Back::Nothing {
             return Ok(());
         }
         let worked = || {
@@ -165,13 +164,14 @@ impl Driver<'_> {
         (key, dir): (&str, &Path),
         view: &mut View,
     ) -> Result<bool, String> {
-        let asked = epic_driver::open(dir)?;
+        let asked = epic_driver::open(self.run, dir)?;
         let barred = view.holds.contains_key(key) || view.broken.contains_key(key);
         if asked.is_empty() || barred || self.stopping() {
             return Ok(false);
         }
         for (other, _) in epic_driver::dirs(self.run) {
-            if other != key && view.holds.contains_key(&other) {
+            // One that waits in its turn hasn't ended either.
+            if other != key && !recovering::not_ended(self.run, &other)?.is_empty() {
                 view.hold(key, &format!("the driver {other} has not ended"));
                 return Ok(false);
             }
@@ -309,7 +309,11 @@ impl Driver<'_> {
         view: &mut View,
     ) -> Result<Option<String>, String> {
         let of = epic_driver::round_work(at.round);
-        work_told(key, &standing(dir, &of)?.unwrap_or_default(), view);
+        work_told(
+            key,
+            &standing(self.run, dir, &of)?.unwrap_or_default(),
+            view,
+        );
         if let Some(handback) = epic_driver::handed_back(self.run, at)? {
             pass.handback = Some(handback.line());
             return Ok(None);
@@ -328,7 +332,7 @@ impl Driver<'_> {
         pass: &mut Pass,
         view: &mut View,
     ) -> Result<Option<String>, String> {
-        let stand = standing(dir, of)?.unwrap_or_default();
+        let stand = standing(self.run, dir, of)?.unwrap_or_default();
         if let Some(operation) = operation_of(dir)? {
             // What a stop held goes on in the next session.
             if self.stopping() || view.holds.contains_key(&operation.name()) {
@@ -347,7 +351,7 @@ impl Driver<'_> {
             }
             remove_file_if_present(&dir.join(OPERATION_FILE))?;
         }
-        if !epic_driver::open(dir)?.is_empty() || self.stopping() {
+        if !epic_driver::open(self.run, dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
         if epic_snapshot::of_cycle(self.run, cycle)?.is_none() {
@@ -428,11 +432,8 @@ impl Driver<'_> {
         write_atomic(&dir.join("deadline"), &deadline.text())?;
         let causes: Vec<&str> = request.due.iter().map(|due| due.cause.as_str()).collect();
         let text = format!("{} to the driver: {}", request.name(), causes.join(", "));
-        epic_driver::log(dir, &text)?;
-        self.run.log(
-            "-",
-            &format!("{} {text}", larch_core::implement_epic::utc_now()),
-        )
+        let cycle = cycle_of(&request.step).unwrap_or_default();
+        epic_driver::log(self.run, cycle, &text)
     }
 }
 

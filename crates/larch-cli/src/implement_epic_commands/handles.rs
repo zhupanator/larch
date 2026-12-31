@@ -523,7 +523,7 @@ fn stands_for(
             .any(|text| text == name || text.starts_with(&format!("{name}=")))
     };
     let of_driver = matches!(record.holder, Holder::Driver(_));
-    if of_driver != (verb == TURN) && (of_driver || record.step != NO_STEP) {
+    if of_driver != (verb == TURN) {
         return Err(if of_driver {
             format!("the driver of the epic's review runs `{TURN}` alone")
         } else {

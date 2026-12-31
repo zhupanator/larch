@@ -20,7 +20,7 @@ use super::{
     locks::{Processes as _, SystemProcesses},
     one_owner,
     operator_answers::pending,
-    replying::{modified, stop_step_jobs, swept},
+    replying::{jobs_of_drivers, modified, stop_step_jobs, swept},
     round_files::CARRIED,
     session_requests::{dir_of, last_request, never_given, requests_of},
     waitlist::ask_once,
@@ -807,6 +807,9 @@ impl<'a> Broken<'a> {
                 }
             }
         }
+        for (key, dir) in jobs_of_drivers(self.run, &self.row.id)? {
+            holds.extend(self.job_holds(&key, &dir));
+        }
         holds.retain(|hold| {
             !hold.kind.agent() || !confirmed.contains(&(hold.id.clone(), hold.who.clone()))
         });
@@ -1451,6 +1454,8 @@ pub fn recover(args: &RecoverArgs) -> Verb {
                 .collect();
             lines.extend(stop_step_jobs(old, &free, STOP_REASON)?);
         }
+        let own = jobs_of_drivers(&run, &row.id)?;
+        lines.extend(stop_step_jobs(&run, &own, STOP_REASON)?);
     }
     lines.extend(carry_left(&run, &dir)?);
     for row in &rows {

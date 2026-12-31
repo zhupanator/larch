@@ -10,13 +10,16 @@ mod grand_driver_tests {
     use crate::{
         implement_epic_commands::{
             GrandReviewArgs, GrandTurnArgs, Verb,
+            advancing::live_jobs,
             binding::Pace,
             bindings::set_test_processes,
+            checkpoint::step_logs,
             epic_driver::{dir, handed_back, keep, position, review_at, standing, turn_at},
             epic_snapshot::folder,
             handles::{Holder, expand, make},
+            one_owner::keep_mode,
             progress,
-            session_requests::requests_of,
+            session_requests::{requests_of, save},
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
             a_round, frozen, judged, positions, wants,
@@ -24,10 +27,12 @@ mod grand_driver_tests {
     };
     use larch_core::{
         implement_epic::{
-            epic_snapshot::{Snapshot, place},
+            epic_snapshot::{Snapshot, map::Judged, place, renamed, tree_name},
             forge::ForgeKind,
             grand_driver::{Asked, Standing},
+            one_owner::Mode,
             phases::{Phase, Position},
+            relocation::{RELOCATIONS, Relocation},
             requests::{Channel, How},
             watch::Deadline,
         },
@@ -86,7 +91,7 @@ mod grand_driver_tests {
         fs::create_dir_all(&own).expect("folder");
         let file = own.join(format!("{name}.md"));
         fs::write(&file, name).expect("question");
-        let mut all = standing(&own, "extra")
+        let mut all = standing(&host.run, &own, "extra")
             .expect("read")
             .map_or_else(Vec::new, |it| it.questions);
         all.push(Asked {
@@ -94,16 +99,21 @@ mod grand_driver_tests {
             file: file.display().to_string(),
             text: Digest::of(name),
         });
-        keep(&own, "extra", Standing::asking(all)).expect("asked");
+        keep(&host.run, &own, "extra", Standing::asking(all)).expect("asked");
     }
 
     fn turn(host: &Host, answer: Option<(&str, &str)>) -> Verb {
+        turn_of(host, KEY, answer)
+    }
+
+    fn turn_of(host: &Host, step: &str, answer: Option<(&str, &str)>) -> Verb {
         let file = host.run.dir.join("my-answer");
         if let Some((_, text)) = answer {
             fs::write(&file, text).expect("answer");
         }
         let args = GrandTurnArgs {
             run: host.run.dir.clone(),
+            step: step.to_owned(),
             answer: answer.map(|(name, _)| name.to_owned()),
             file: answer.map(|_| file),
         };
@@ -207,6 +217,9 @@ mod grand_driver_tests {
         );
 
         same_hand_back_again(&host);
+        let logs = step_logs(&host.run);
+        assert!(logs.contains("### @cycle-1\n- 20"), "{logs}");
+        assert!(logs.contains(" note: answered round-1/map"), "{logs}");
     }
 
     /// The same again launches nothing, and other counts are refused.
@@ -220,6 +233,29 @@ mod grand_driver_tests {
             (kept.agent.as_str(), kept.requested.as_str()),
             ("id-d", "larch:epic-driver opus medium")
         );
+        // A turn that a later session paid for, and the first one's records gone.
+        let mut later = requests_of(&own).expect("read").remove(0);
+        (later.number, later.channel) = (2, Channel::Wake);
+        later.agent = Some("id-d".to_owned());
+        let paid = |name: &str, model: &str| {
+            let at = host.run.dir.with_file_name(name);
+            fs::create_dir_all(&at).expect("run");
+            let columns = "key\titem\trole\trequests\tfirst\tlast\tcost\tdescription\tmodel";
+            let row = format!("k\t@cycle-1\tdriver\t1\t-\t-\t0.5000\tgrand 1\t{model}");
+            let row = format!("table agents\n{columns}\n{row}\n");
+            fs::write(at.join("priced-rows.tsv"), row).expect("rows");
+            at
+        };
+        later.run = paid("later", "claude-later").display().to_string();
+        save(&own, &later).expect("saved");
+        let observed = || {
+            let made = handed_back(&host.run, place).expect("read").expect("made");
+            made.driver[0].observed.clone()
+        };
+        assert_eq!(observed(), ["claude-later"]);
+        fs::remove_dir_all(&later.run).expect("gone");
+        assert_eq!(observed(), ["claude-later"]);
+
         let file = own.join("handback-1.json");
         let text = fs::read_to_string(&file).expect("hand-back");
         let more = text.replacen(
@@ -254,6 +290,10 @@ mod grand_driver_tests {
                 &told(&host, Some(("extra/one", "yes"))),
                 "ask extra/two "
             ));
+            // What it was shown is asked of it, too.
+            assert_eq!(host.next(), "wait -");
+            let request = requests_of(&dir(&host.run, 1)).expect("read").remove(0);
+            assert!(request.is_open() && request.over.is_none());
             assert!(has(&told(&host, Some(("extra/two", "no"))), "end"));
             let own = dir(&host.run, 1);
             let kept = fs::read_to_string(own.join("answer-extra-two.md"));
@@ -349,22 +389,18 @@ mod grand_driver_tests {
         assert_eq!(reviews(&host), ["done"]);
     }
 
-    /// Acceptance 1: a defect goes through the driver's judgments alone to the step
-    /// that repairs it.
-    #[test]
-    fn a_finding_gets_its_repair() {
-        let (host, snapshot, id) = reviewed();
-        let map = judged(&snapshot, &id, Status::Satisfied);
+    /// One round with a finding, until the driver has said what repairs it.
+    fn until_grouped(host: &Host, map: &str) {
         assert_eq!(host.next(), "wait -");
-        reviews(&host);
+        reviews(host);
         host.end_job(FIRST, 0);
         assert_eq!(host.next(), "start @cycle-1.1");
         assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
-        told(&host, Some(("round-1/map", &map)));
+        told(host, Some(("round-1/map", map)));
         let asks = || {
-            let done = review_of(&host, &[], true).0.expect("a round").lines;
+            let done = review_of(host, &[], true).0.expect("a round").lines;
             assert!(done[0].starts_with("asked "), "{done:?}");
-            let lines = told(&host, None);
+            let lines = told(host, None);
             let line = lines.iter().find_map(|line| line.strip_prefix("ask "));
             let (name, file) = line.expect("asked").split_once(' ').expect("a file");
             let request = fs::read_to_string(file).expect("request");
@@ -380,13 +416,146 @@ mod grand_driver_tests {
         ] {
             let (name, request) = asks();
             assert_eq!(name, question);
-            told(&host, Some((&name, &positions(&request, &answer))));
+            told(host, Some((&name, &positions(&request, &answer))));
         }
+    }
+
+    /// Acceptance 1: a defect goes through the driver's judgments alone to the step
+    /// that repairs it.
+    #[test]
+    fn a_finding_gets_its_repair() {
+        let (mut host, snapshot, id) = reviewed();
+        until_grouped(&host, &judged(&snapshot, &id, Status::Satisfied));
+        // The driver's own call files nothing.
+        assert_eq!(host.run.table().expect("table").steps.len(), 1);
         let done = review_of(&host, &[], true);
         assert!(done.0.expect("a round").lines.contains(&"done".to_owned()));
         assert_eq!(done.1, Vec::<String>::new());
         let table = host.run.table().expect("table");
         assert_eq!(table.steps.len(), 2);
+        let place = position(&host.run).expect("read").expect("a review");
+        assert!(handed_back(&host.run, place).expect("read").is_some());
+
+        // The next run has not the step yet: it is not done there.
+        let mut old = table;
+        old.steps.retain(|step| step.name == "a");
+        assert!(host.looped.end()[0].contains("\tbroken\t"));
+        host.run = Host::session(&host.looped, 2, None);
+        host.run.save_table(&old).expect("table");
+        moved(&host, Phase::GrandReview, 1);
+        assert_eq!(handed_back(&host.run, place), Ok(None));
+        let done = review_of(&host, &[], true).0.expect("a round");
+        assert!(done.lines.contains(&"done".to_owned()), "{:?}", done.lines);
+        assert_eq!(host.run.table().expect("table").steps.len(), 2);
+        assert!(handed_back(&host.run, place).expect("read").is_some());
+    }
+
+    /// The groups of a run that broke off before they were filed are filed by the
+    /// next one, and the driver is not asked again.
+    #[test]
+    fn groups_outlive_the_run_that_asked() {
+        let (mut host, snapshot, id) = reviewed();
+        until_grouped(&host, &judged(&snapshot, &id, Status::Satisfied));
+        assert_eq!(host.run.table().expect("table").steps.len(), 1);
+        let table = host.run.table().expect("table");
+        assert!(host.looped.end()[0].contains("\tbroken\t"));
+        host.run = Host::session(&host.looped, 2, None);
+        host.run.save_table(&table).expect("table");
+        moved(&host, Phase::GrandReview, 1);
+        let done = review_of(&host, &[], true).0.expect("a round");
+        assert!(done.lines.contains(&"done".to_owned()), "{:?}", done.lines);
+        assert_eq!(host.run.table().expect("table").steps.len(), 2);
+    }
+
+    /// The job of a broken session is stopped, and only then another one starts.
+    #[test]
+    fn a_broken_sessions_job_is_stopped() {
+        let (mut host, ..) = reviewed();
+        let own = dir(&host.run, 1);
+        assert_eq!(host.next(), "wait -");
+        host.broken_off_quietly(2);
+        moved(&host, Phase::GrandReview, 1);
+        assert_eq!(live_jobs(&own).0, ["grand-review-1"]);
+        host.read_on();
+        assert_eq!(live_jobs(&own).0, Vec::<String>::new());
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(live_jobs(&own).0, ["grand-review-2"]);
+    }
+
+    /// A driver that waits in its turn has not ended. It is told that its cycle is
+    /// over, and answers nothing more.
+    #[test]
+    fn a_waiting_driver_ends_with_its_cycle() {
+        let host = at(ForgeKind::GitHub, Phase::Repairs, 1);
+        keep_mode(&host.run, Mode::Waits).expect("mode");
+        ask(&host, 1, "one");
+        let early = turn(&host, Some(("extra/one", "yes"))).expect_err("early");
+        assert!(early.contains("nothing is asked"), "{early}");
+        assert_eq!(host.next(), "start @cycle-1.1");
+        assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
+        assert!(has(&told(&host, Some(("extra/one", "yes"))), "wait"));
+        moved(&host, Phase::Repairs, 2);
+        ask(&host, 2, "one");
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(requests_of(&dir(&host.run, 2)), Ok(Vec::new()));
+        assert!(turn(&host, Some(("extra/one", "yes"))).is_err());
+        assert!(turn_of(&host, "a", None).is_err());
+        assert!(has(&told(&host, None), "end: cycle 1"));
+        host.agent("id-d", "grand 1", Says::Ended);
+        assert_eq!(host.next(), "start @cycle-2.1");
+    }
+
+    /// An epic whose project got another name goes on with its frozen review.
+    #[test]
+    fn a_renamed_epic_goes_on_with_its_round() {
+        let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
+        let all = folder(&host.run);
+        let (now, _) = frozen(&all);
+        let back = [("a/app".to_owned(), "old/app".to_owned())];
+        let then: Snapshot = renamed(&now, &back).expect("older");
+        let id = Digest::of(&write(&then).expect("text"));
+        let cycle = all.join("cycle-1");
+        fs::write(cycle.join("snapshot.json"), write(&then).expect("text")).expect("snapshot");
+        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
+        let trees = [tree_name("a/app", ""), tree_name("old/app", "")];
+        let to_judge = cycle.join("to-judge.json");
+        let older = |text: String| {
+            let text = text.replace(&trees[0], &trees[1]);
+            text.replace("a/app", "old/app")
+        };
+        let open = serde_json::to_string(&Judged::open(&then, &id)).expect("questions");
+        fs::write(&to_judge, open).expect("questions");
+        for tree in fs::read_dir(cycle.join("trees")).expect("trees") {
+            let tree = tree.expect("tree").path();
+            let name = older(
+                tree.file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            fs::rename(&tree, tree.with_file_name(name)).expect("renamed");
+        }
+        let one = Relocation {
+            dir: "x".to_owned(),
+            from: "old/app".to_owned(),
+            to: "a/app".to_owned(),
+            id: 7,
+            done: true,
+        };
+        let shared = all.parent().expect("the loop");
+        fs::write(shared.join(RELOCATIONS), one.line()).expect("record");
+
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(reviews(&host), ["asked map"]);
+        host.end_job(FIRST, 0);
+        assert_eq!(host.next(), "start @cycle-1.1");
+        host.started("@cycle-1.1", "id-d", "grand 1");
+        let map = older(judged(&then, &id, Status::Satisfied));
+        told(&host, Some(("round-1/map", &map)));
+        assert_eq!(reviews(&host), ["done"]);
+        let place = position(&host.run).expect("read").expect("a review");
+        let made = handed_back(&host.run, place).expect("read").expect("made");
+        assert_eq!(made.result.snapshot, id);
     }
 
     /// A silent driver is asked once to stop, and is named after its last time.
@@ -433,6 +602,7 @@ mod grand_driver_tests {
         };
         let name = one.to_string();
         keep(
+            &host.run,
             &dir(&host.run, 1),
             "round-1",
             Standing::held("nobody knows", vec![one]),
@@ -472,6 +642,13 @@ mod grand_driver_tests {
             expand(words.map(OsString::from).to_vec())
         };
         assert!(of("grand-turn").is_ok());
+        let own = make(&host.run, None, Holder::Session(1)).expect("handle");
+        let owner = make(&host.run, Some("a"), Holder::Owner(1)).expect("handle");
+        for (verb, handle) in [("grand-turn", &own), ("grand-review", &owner)] {
+            let words = [verb, "--handle", handle];
+            let refused = expand(words.map(OsString::from).to_vec());
+            assert!(refused.is_err(), "{verb}");
+        }
         for verb in [
             "set",
             "step",

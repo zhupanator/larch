@@ -264,7 +264,7 @@ fn has_begun(request: &Request, agent: &SessionAgent) -> bool {
 /// Names a hand-back that can't be read.
 pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, String> {
     if cycle_of(&request.step).is_some() {
-        return epic_driver::back(dir, request);
+        return epic_driver::back(run, dir, request);
     }
     let written = mtime(&dir.join(&request.expects));
     let own = written

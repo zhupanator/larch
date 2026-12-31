@@ -1567,7 +1567,8 @@ Under protocol 3, which no epic can choose yet, the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,
 and no Edit, Agent or MCP tool. Its handle runs one verb, `grand-turn`, which
 takes answers alone: a call that would write the state, a step's record or an
-issue is refused by that handle. Bash and Write are no sandbox here either. So
+issue is refused by that handle, and the verb files nothing itself: the
+session's job does. Bash and Write are no sandbox here either. So
 the command takes no count, result or hand-back from the driver: it computes
 each from the reviewers' and the driver's checked answers, and refuses a record
 that says otherwise. What the driver reads of several projects stays on the

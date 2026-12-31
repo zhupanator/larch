@@ -784,6 +784,9 @@ pub struct OwnerTurnArgs {
 pub struct GrandTurnArgs {
     #[arg(long)]
     run: PathBuf,
+    /// Whose driver answers, `@cycle-<n>`.
+    #[arg(long)]
+    step: String,
     /// The question's name, as its `ask` line has it.
     #[arg(long, requires = "file")]
     answer: Option<String>,
@@ -2811,6 +2814,11 @@ impl Run {
     pub fn log(&self, step: &str, line: &str) -> Result<(), String> {
         let path = if step == "-" {
             self.path("log.md")
+        } else if larch_core::implement_epic::grand_driver::cycle_of(step).is_some() {
+            // It is no step, and its own records are in the loop's folder.
+            let dir = self.dir.join("steps").join(step);
+            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            dir.join("log.md")
         } else {
             self.step_dir(step)?.join("log.md")
         };

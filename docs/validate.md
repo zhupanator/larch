@@ -9,14 +9,14 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 
 | Command | What it does |
 |---|---|
-| `make push-check` | For every push. Runs side by side the linters on the changed files, larch's own rules (`lint all`) over the whole repository, and, while the Mac has room, Clippy and the fast tests of the changed crates. It takes no [turn](#one-at-a-time) and waits for nobody. At the end it names all faults together. See [Before a push](#before-a-push). |
+| `make push-check` | For every push, right after it and in the background. Looks at the pushed commit: always with the linters on the changed files and larch's own rules (`lint all`) over the whole repository, and, while the Mac has room, with Clippy and the fast tests of the changed crates. It takes no [turn](#one-at-a-time) and waits for nobody. See [After a push](#after-a-push). |
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy, their programs [side by side](#side-by-side-in-a-quick-run). A failed linter ends the rest. When it passes, its last line says how many unit and integration tests there were. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. `UNKNOWN`: the queue, which keeps the last 20 results, has none for this clone any more, and its commit has no receipt of its own. Ask again. `make` ends with 2 then as after `FAIL`, so read the word. |
 
-Nobody has to run a validation or a quick run before a push: GitHub's CI judges what
-`make push-check` leaves out, before the merge. Use them while the Mac is idle. If it isn't, push.
+No check is due before a push: GitHub's CI judges everything before the merge. Use a validation
+or a quick run while the Mac is idle.
 
 For `make validate` the checkout must be clean when you ask, since the receipt is for a commit. After
 that you can go on in it at once, edit, commit and switch: the validation runs in a
@@ -65,24 +65,35 @@ mistake in `deny.toml` are failures of the code.
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
 | `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
-## Before a push
+## After a push
 
-`make push-check` looks at the files as they are in the clone, so commit first. Each part goes
-to its end though another has failed. Repair what it names, all at once, and push. What it
-leaves out or doesn't finish is no reason to wait: CI runs everything again. It scans for no
-secrets.
+Commit, push, and when the push has returned, start `make push-check` as a background job. CI
+runs already, and needs a pull request for it, so open that, or its draft, with the first push.
+The command takes the commit that the clone is at when it starts. It checks that in a checkout of
+its own, `~/.cache/larch-validate/trees/<clone>-<hash of its path>/pushed`, so you can edit and
+commit in the clone meanwhile. It builds in the clone's `target/push`. The next push-check of the
+clone ends the one before. `make validate-clean` removes the checkout too.
+
+It tells of each fault as it finds it:
+
+- **Of the linters or the policy scan**: these take about 10 s and always run. When both have
+  ended, a fault ends the command. Repair it and push at once: CI's run is only seconds old,
+  and the new push ends it.
+- **Of Clippy or the tests**: nothing more is started then. Repair it at once, but push it only
+  with all that CI names, so that one push repairs everything.
+
+What it leaves out or doesn't finish is no reason to wait. It scans for no secrets. Its parts:
 
 - **Linters**: those that take files get the changed ones, the others look at the whole
-  repository. The pinned linters are for Macs. On Linux run `SKIP=cargo-clippy pre-commit
-  run --from-ref origin/main --to-ref HEAD` instead of all this.
-- **Policy scan**: it takes the newest built larch that has the rules of this clone, which are the
+  repository. The pinned linters are for Macs. On Linux leave the command out: CI does it all.
+- **Policy scan**: it takes the newest built larch that has the rules of this commit, which are the
   files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: one of this
   clone, one that a validation of any clone on this Mac has kept, or the shared one in
   `~/.cache/larch-validate/push/larch`. The first push-check of a clone that has built larch with
   the rules and version of main puts it there. It goes before the others, since macOS checks each
   new program at its first start. `make rust-check` and the commit hook drive Clippy with it
   too, where it fits.
-  If there is none, it builds larch after the tests, when the Mac has room. Without room the
+  If there is none, it builds larch after the tests, when the Mac has room and nothing has failed. Else the
   findings of one with other rules are advice, and the end says that the rules were not checked.
 - **Main**: how many commits main is ahead, and whether they change the same crates. Then
   merge main first, since CI checks what comes of both. This is no fault.
@@ -94,8 +105,8 @@ secrets.
   [slow ones](#which-tests-run-where) are left to GitHub.
 
 larch-cli counts as changed when a crate that it is built on is. Linters and policy scan end
-after 60 s each and get none of the developer's logins. Clippy and the tests with their build end
-after 120 s, in a clone that has never built them after 300 s.
+after 60 s each and get none of the developer's logins. All of it ends after 200 s, about when CI
+does, and in a clone that has never built it after 300 s.
 
 There is room for Clippy and the tests if
 
@@ -108,7 +119,7 @@ There is room for Clippy and the tests if
   number there is room for Clippy alone.
 
 Without room both are left out, and the command says why. Each run adds a line with its room,
-times and faults to `~/.cache/larch-validate/push-checks.tsv`. After
+times, faults, commit and the time of its first fault to `~/.cache/larch-validate/push-checks.tsv`. After
 a run it removes old builds, the oldest first: state of the compiler beyond 10 GB in each of its
 two folders below `target/push` and in `target/debug`, and there larch's own programs and
 libraries beyond 15 GB. It does nothing in a folder in which Cargo builds or, for the last, a

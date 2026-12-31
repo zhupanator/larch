@@ -306,13 +306,13 @@ mod review_engine_searching_tests {
         let two = read(&call("child-proposer"), 0, &marked).expect("two");
         let place = one.call.place.clone();
         let both = [one, two];
-        let claims = collect((&place, &revisions()), &both, Vec::new()).expect("claims");
+        let claims = collect((&place, &revisions()), &both, Vec::new(), &[]).expect("claims");
         assert_eq!(claims.claims.len(), 2);
         assert_eq!(claims.claims[0].from.len(), 2);
         assert_eq!(claims.claims[0].older.as_deref(), Some("the base has it"));
         let mut later = place;
         later.round = 2;
-        assert!(collect((&later, &revisions()), &both, Vec::new()).is_err());
-        assert!(collect((&later, &[]), &both, Vec::new()).is_err());
+        assert!(collect((&later, &revisions()), &both, Vec::new(), &[]).is_err());
+        assert!(collect((&later, &[]), &both, Vec::new(), &[]).is_err());
     }
 }

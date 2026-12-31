@@ -168,7 +168,8 @@ mod review_engine_searching_tests {
             let (found, gaps) = answers(found);
             assert_eq!((found.len(), gaps), (finders, 0));
             let place = found[0].call.place.clone();
-            let inventory = collect((&place, &revisions()), &found, Vec::new()).expect("claims");
+            let inventory =
+                collect((&place, &revisions()), &found, Vec::new(), &[]).expect("claims");
             assert_eq!(inventory.claims.len(), 2);
             assert_eq!(inventory.claims[0].from.len(), 2);
 

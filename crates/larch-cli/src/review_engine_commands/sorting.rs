@@ -5,7 +5,9 @@
 //! claims before anyone is told of them. So the same command again goes on where
 //! a stopped one ended, and no decision on record is asked for again.
 
-use super::driving::{Brought, Ended, Out, Work, attempted, drive, keep, load, miss, missed, save};
+use super::driving::{
+    Brought, Ended, Out, Work, attempted, counting, drive, keep, load, miss, missed, save,
+};
 use crate::run_and_debug_commands::review::held;
 use larch_adapters::GixRepository;
 use larch_core::{
@@ -342,8 +344,7 @@ fn ask<T>(
             Some(_) => (asked.runs_on)(reviewer),
             None => Err(Out::Unavailable("nobody is called again".to_owned())),
         };
-        let mut lost = None;
-        let ended = loop {
+        let ended = counting(asked.lost, &mut |lost| {
             let work = Work {
                 dir: &dir,
                 call: &call,
@@ -355,23 +356,16 @@ fn ask<T>(
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,
+                // No judge's answer is posted by itself.
+                restored: &|_| Ok(None),
             };
-            let ended = drive(&work, &mut |chosen, stage| {
+            drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(
                     || Err("nobody is called again".to_owned()),
                     |launch| launch(&call, chosen, stage),
                 )
-            })?;
-            // The open launch may be the other judge's.
-            let counted = match &ended {
-                Ended::Uncertain(open) => asked.lost.iter().find(|it| **it == **open),
-                _ => None,
-            };
-            if counted.is_none() || counted == lost {
-                break ended;
-            }
-            lost = counted;
-        };
+            })
+        })?;
         match ended {
             Ended::Out(_) if launch.is_none() => return Err(altered(asked)),
             Ended::Answered(answer) => return Ok(End::Answered(answer)),

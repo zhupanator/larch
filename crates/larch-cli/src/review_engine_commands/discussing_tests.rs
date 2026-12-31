@@ -3,17 +3,21 @@ mod review_engine_discussing_tests {
     use super::super::{
         discussing::{Held, Negotiated, Negotiator, Step},
         driving::Brought,
+        keeping::Keeper,
     };
+    use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
-        implement_epic::sorting::Decision,
+        implement_epic::{forge::ForgeKind, sorting::Decision},
         review_engine::{
             asking::REQUEST,
             call::{CallId, Duty},
             claims::{Claim, Group, Inventory, Outcome, Sorting},
             conversation::{Launch, Ran, RunsOn, Spent},
             discussion::{Discussion, Seat},
+            evidence::AnswerFile,
             panel::Setup,
+            position::Positions,
             record::{RecordRef, write},
             settled::{Settled, Settlement},
             subject::{
@@ -22,11 +26,13 @@ mod review_engine_discussing_tests {
             },
         },
     };
-    use larch_test_support::RunFolder;
+    use larch_test_support::{FakeRunForge, RunFolder};
     use std::{cell::RefCell, fs, path::Path};
 
     const ASTRA: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
+    const CONVERSED: &str = "7b/child-generic/whole";
+    const TARGET: &str = "acme/widgets#12";
 
     fn party(id: &str) -> Party {
         Party::new(id).expect("party")
@@ -124,7 +130,7 @@ mod review_engine_discussing_tests {
     impl Round {
         fn new(count: u32, part_chars: usize) -> Self {
             let folder = RunFolder::new();
-            for dir in ["round", "astra"] {
+            for dir in ["7b/discussion-1", CONVERSED] {
                 fs::create_dir_all(folder.path().join(dir)).expect("directory");
             }
             Self {
@@ -136,7 +142,7 @@ mod review_engine_discussing_tests {
         }
 
         fn dir(&self) -> std::path::PathBuf {
-            self.folder.path().join("round")
+            self.folder.path().join("7b/discussion-1")
         }
 
         fn with<T>(&self, act: impl Fn(&Held<'_>) -> T) -> T {
@@ -190,7 +196,7 @@ mod review_engine_discussing_tests {
             &self,
             ends: &dyn Fn(&CallId, &Path, &str) -> Result<Brought, String>,
         ) -> Result<Negotiated, String> {
-            let conversation = self.folder.path().join("astra");
+            let conversation = self.folder.path().join(CONVERSED);
             let (own, other) = (runs_on("astra"), runs_on("opus"));
             let assignment = whole();
             let review = [("diff.patch".to_owned(), "the diff".to_owned())];
@@ -219,6 +225,53 @@ mod review_engine_discussing_tests {
                     },
                 )
             })
+        }
+
+        fn keeper<T>(&self, act: impl FnOnce(&Keeper<'_>) -> T) -> T {
+            act(&Keeper {
+                root: self.folder.path(),
+                subject: "acme/widgets#7",
+                unit: &self.inventory.place.unit,
+            })
+        }
+
+        /// Post the positions of each of `by` in exchange 1.
+        fn posts(&self, forge: &FakeRunForge, by: &[(&str, Option<&str>)]) {
+            let runtime = LarchRuntime::current_thread().expect("runtime");
+            self.keeper(|keeper| {
+                let posted = keeper.post_record(forge, TARGET, &self.inventory);
+                runtime.block_on(posted).expect("the claims");
+                for (by, role) in by {
+                    let file = AnswerFile {
+                        duty: Duty::Position,
+                        round: 1,
+                        part: 1,
+                        reviewer: party(by),
+                        assignment: whole(),
+                        stands_for: role.map(party),
+                    };
+                    let kept: Positions = keeper.kept(&file).expect("read").expect("kept");
+                    let posted = runtime.block_on(keeper.post(forge, TARGET, &file));
+                    assert_eq!(posted, Ok(kept));
+                }
+            });
+        }
+
+        /// The same round on a machine that has only what was posted.
+        fn elsewhere(&self, forge: &FakeRunForge) -> Self {
+            let there = Self {
+                folder: RunFolder::new(),
+                inventory: self.inventory.clone(),
+                part_chars: self.part_chars,
+                calls: RefCell::default(),
+            };
+            let runtime = LarchRuntime::current_thread().expect("runtime");
+            there.keeper(|keeper| {
+                let fetched = runtime.block_on(keeper.fetch(forge, TARGET, &|_| Ok(true)));
+                let lines = fetched.expect("fetched");
+                assert!(!lines.iter().any(|line| line.starts_with("skipped")));
+            });
+            there
         }
 
         fn calls(&self) -> Vec<String> {
@@ -404,7 +457,7 @@ mod review_engine_discussing_tests {
         round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
         let ended = round.negotiate(&|call, _, request| {
             if call.reviewer.as_str() == ASTRA && call.part == 2 {
-                return Ok(failed("no answer"));
+                return Ok(failed("it printed /home/me"));
             }
             Ok(all_repairs(request))
         });
@@ -419,7 +472,8 @@ mod review_engine_discussing_tests {
             ]
         );
         let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
-        assert!(kept.expect("kept").contains("no answer"), "why it stood in");
+        let kept = kept.expect("kept");
+        assert!(kept.contains("it gave no answer") && !kept.contains("printed"));
         // It answers the second exchange too, in its own conversation.
         assert_eq!(round.asks(), (2, true, true));
         round.owner(2, &(refuted(1) + &refuted(2))).expect("taken");
@@ -521,5 +575,91 @@ mod review_engine_discussing_tests {
             Ok(Negotiated::Answered)
         );
         assert_eq!(round.calls(), Vec::<String>::new());
+    }
+
+    /// Two parts, the second one answered by the stand-in.
+    fn split() -> Round {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let ended = round.negotiate(&|call, _, request| {
+            if call.reviewer.as_str() == ASTRA && call.part == 2 {
+                return Ok(failed("no answer"));
+            }
+            Ok(all_repairs(request))
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        round
+    }
+
+    /// Elsewhere the stand-in goes on with the second exchange.
+    #[test]
+    fn a_takeover_comes_back_from_the_comments() {
+        let round = split();
+        let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_issue(TARGET, "The change", "");
+        round.posts(
+            &forge,
+            &[("owner", None), (ASTRA, None), (STAND_IN, Some(ASTRA))],
+        );
+        let there = round.elsewhere(&forge);
+        assert_eq!(there.asks(), (2, true, true));
+        there.owner(2, &(refuted(1) + &refuted(2))).expect("taken");
+        let ended = there.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        let calls = there.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls.iter().all(|call| call.starts_with(STAND_IN)),
+            "{calls:?}"
+        );
+        there.settled();
+    }
+
+    /// Only one part was posted: elsewhere the other one alone is asked for, and
+    /// the answer that comes too late doesn't count.
+    #[test]
+    fn a_posted_part_is_not_asked_for_again() {
+        let round = split();
+        let forge = FakeRunForge::new(ForgeKind::GitLab);
+        forge.add_issue(TARGET, "The change", "");
+        round.posts(&forge, &[("owner", None), (ASTRA, None)]);
+        let there = round.elsewhere(&forge);
+        let ended = there.negotiate(&|_, _, request| {
+            let items = repair(asked(&request[request.find("# The items").expect("items")..])[0]);
+            Ok(brought(answer(
+                request,
+                &items.replace("a loss", "a late loss"),
+            )))
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(there.calls(), [format!("{STAND_IN} Position 2 s1")]);
+        round.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
+        there.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
+        assert_eq!(there.asks(), (2, true, true));
+    }
+
+    /// Only the stand-in's part was posted. Elsewhere it takes the other one too,
+    /// and both of its parts count, there and on the next machine.
+    #[test]
+    fn a_stand_in_that_takes_more_parts_keeps_them() {
+        let round = split();
+        let forge = FakeRunForge::new(ForgeKind::GitHub);
+        forge.add_issue(TARGET, "The change", "");
+        round.posts(&forge, &[("owner", None), (STAND_IN, Some(ASTRA))]);
+        let there = round.elsewhere(&forge);
+        let ended = there.negotiate(&|call, _, request| {
+            Ok(if call.reviewer.as_str() == ASTRA {
+                failed("no answer")
+            } else {
+                all_repairs(request)
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        let calls = there.calls();
+        assert_eq!(calls.last(), Some(&format!("{STAND_IN} Position 1 s1")));
+        there.posts(&forge, &[(STAND_IN, Some(ASTRA))]);
+        let next = round.elsewhere(&forge);
+        assert_eq!(next.asks(), (2, true, true));
     }
 }

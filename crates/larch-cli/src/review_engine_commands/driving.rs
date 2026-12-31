@@ -58,6 +58,9 @@ pub struct Work<'a, T> {
     /// Count this launch, whose end nobody knows, as a failed attempt. It is
     /// one that [`Ended::Uncertain`] named, and holds for no other.
     pub lost: Option<&'a Launched>,
+    /// The answer of this launch when it came back from a comment, without the
+    /// reply it was read from. It must be to the same question.
+    pub restored: &'a dyn Fn(&Launched) -> Result<Option<T>, String>,
 }
 
 /// Why a reviewer can't be called, as the session's probe found it.
@@ -141,7 +144,7 @@ pub fn drive<T>(
     }
     let _held = held(work.dir)?;
     let mut kept = Kept::open(work)?;
-    bind(work)?;
+    is_bound(work)?;
     let mut id = work.call.clone();
     loop {
         let next = match work.runs_on {
@@ -167,8 +170,10 @@ pub fn drive<T>(
                 }
             }
             Next::Answered(by) => {
-                let reply = reply(work.dir, &by)?.ok_or_else(|| format!("{by} has no reply"))?;
-                let answer = (work.read)(&reply).map_err(|fault| fault.to_string())?;
+                let answer = match reply(work.dir, &by)? {
+                    Some(reply) => (work.read)(&reply).map_err(|fault| fault.to_string())?,
+                    None => (work.restored)(&by)?.ok_or_else(|| format!("{by} has no reply"))?,
+                };
                 return Ok(Ended::Answered(answer));
             }
             Next::Ended(_) if id.attempt < attempts(&id) => id.attempt += 1,
@@ -179,6 +184,30 @@ pub fn drive<T>(
                 }));
             }
         }
+    }
+}
+
+/// Have work answered by `drive`, with each launch of `lost` counted that it
+/// meets. Whoever the work is asked of, the open launch may be another
+/// reviewer's at the same work.
+///
+/// # Errors
+/// Those of `drive`.
+pub fn counting<T>(
+    lost: &[Launched],
+    drive: &mut dyn FnMut(Option<&Launched>) -> Result<Ended<T>, String>,
+) -> Result<Ended<T>, String> {
+    let mut counted = None;
+    loop {
+        let ended = drive(counted)?;
+        let next = match &ended {
+            Ended::Uncertain(open) => lost.iter().find(|it| **it == **open),
+            _ => None,
+        };
+        if next.is_none() || next == counted {
+            return Ok(ended);
+        }
+        counted = next;
     }
 }
 
@@ -258,12 +287,19 @@ impl<'a> Kept<'a> {
         (id, chosen): (&CallId, &Launch),
         launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
     ) -> Result<(), String> {
+        if !is_bound(work)? {
+            keep(self.dir, &asked(work.call), work.bound.as_bytes())?;
+        }
         self.save()?;
         let refused = self.conversation.refused_before(id);
         let mut files = (work.files)(chosen, refused);
         for of in &chosen.unseen {
-            let earlier = reply(self.dir, of)?.ok_or_else(|| format!("{of} has no reply"))?;
-            files.push((earlier_file(of), earlier.answer));
+            let answer = match reply(self.dir, of)? {
+                Some(earlier) => earlier.answer,
+                None => text(&self.dir.join(restored_file(&of.call)))?
+                    .ok_or_else(|| format!("{of} has no reply"))?,
+            };
+            files.push((earlier_file(of), answer));
         }
         let stage = stage(self.dir, id, &files)?;
         let of = self.conversation.start(id)?;
@@ -352,15 +388,27 @@ fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
     load(dir, &reply_file(of), of)
 }
 
-/// Keep what the call is about, or refuse one that was begun for something
-/// else: its reply would answer that.
-fn bind<T>(work: &Work<'_, T>) -> Result<(), String> {
-    let name = format!("{}/asked.json", below(work.call));
-    match text(&work.dir.join(&name))? {
-        None => keep(work.dir, &name, work.bound.as_bytes()),
-        Some(before) if before == work.bound => Ok(()),
+/// Whether what the call is about is on record here. One that was begun for
+/// something else is refused: its reply would answer that.
+///
+/// # Errors
+/// That refusal, or the record can't be read.
+pub(super) fn is_bound<T>(work: &Work<'_, T>) -> Result<bool, String> {
+    match text(&work.dir.join(asked(work.call)))? {
+        None => Ok(false),
+        Some(before) if before == work.bound => Ok(true),
         Some(_) => Err(format!("{} was begun for something else", work.call)),
     }
+}
+
+fn asked(call: &CallId) -> String {
+    format!("{}/asked.json", below(call))
+}
+
+/// Where the answer of `id` is, below the conversation's directory, that came
+/// back from a comment, without the reply it was read from.
+pub(super) fn restored_file(id: &CallId) -> String {
+    format!("{}/restored.json", call_dir(id))
 }
 
 /// Write the files of a call anew, and give their directory.

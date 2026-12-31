@@ -577,6 +577,7 @@ impl Table<'_> {
             place: self.discussion.place.clone(),
             exchange,
             by: by.clone(),
+            calls: Vec::new(),
             stands_for,
             claims: self.discussion.claims.clone(),
             shown: self.shown(exchange),

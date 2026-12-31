@@ -3,7 +3,7 @@ mod review_engine_conversation_tests {
     use super::super::{
         call::{CallId, Duty},
         conversation::{
-            Began, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
+            Began, Call, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Spent,
         },
         panel::Setup,
         record::{read, write},
@@ -360,5 +360,101 @@ mod review_engine_conversation_tests {
             .expect("cut");
         assert_eq!(conversation.used(), (usage(125), 1));
         write(&conversation).expect("a record");
+    }
+
+    /// A lost answer's work is due again, and that answer never counts.
+    #[test]
+    fn a_lost_answer_is_superseded_and_stays_charged() {
+        let mut conversation = searched();
+        let search = call(1, Duty::Search, 1);
+        let posted = conversation.clone();
+        conversation.lose_answers(|_| true);
+        assert_eq!(conversation, posted);
+        conversation.lose_answers(|_| false);
+        assert!(conversation.is_superseded(&search) && !conversation.is_answered(&search));
+        assert_eq!(charge(&conversation, &search), Charge::Known(usage(100)));
+        launch(&mut conversation, &call(1, Duty::Search, 2), &on("a", "m"));
+        // The machine that had it doesn't bring it back.
+        assert!(conversation.goes_on_from(&posted) && !posted.goes_on_from(&conversation));
+    }
+
+    /// A session of nobody known is left, by a new call and by a planned one.
+    #[test]
+    fn a_session_that_the_account_does_not_hold_is_left() {
+        let check = call(2, Duty::Check, 1);
+        for planned in [false, true] {
+            let mut conversation = searched();
+            if planned {
+                launch(&mut conversation, &check, &on("a", "m"));
+            }
+            conversation.disown(|id| Ok(id == "s1")).expect("held");
+            assert_eq!(conversation.generations[0].lost, None);
+            conversation.disown(|_| Ok(false)).expect("not held");
+            let chosen = launch(&mut conversation, &check, &on("a", "m"));
+            assert_eq!((chosen.resume, chosen.began), (None, Began::Lost));
+            assert_eq!(chosen.unseen.len(), 1);
+            write(&conversation).expect("a whole record");
+        }
+        searched()
+            .disown(|_| Err("it can't be told".to_owned()))
+            .expect_err("unknown");
+    }
+
+    /// Every state goes on from the ones before it, and from no fork.
+    #[test]
+    fn a_state_goes_on_from_the_earlier_ones_alone() {
+        let mut now = searched();
+        let mut states = vec![Conversation::new(&call(1, Duty::Search, 1)), now.clone()];
+        let check = call(2, Duty::Check, 1);
+        launch(&mut now, &check, &on("a", "m"));
+        states.push(now.clone());
+        now.start(&check).expect("started");
+        states.push(now.clone());
+        let nothing = Spent {
+            whole: true,
+            ..Spent::default()
+        };
+        now.again(&check, false, &nothing).expect("again");
+        states.push(now.clone());
+        now.start(&check).expect("started again");
+        states.push(now.clone());
+        let mut fork = now.clone();
+        let spent = spent("s1", 150, true);
+        now.end(&check, End::Answered, Some("s1"), Some(&spent))
+            .expect("ended");
+        states.push(now.clone());
+        for (at, state) in states.iter().enumerate() {
+            for (other, earlier) in states.iter().enumerate() {
+                assert_eq!(state.goes_on_from(earlier), other <= at, "{at} {other}");
+            }
+        }
+        fork.end(&check, failed(), Some("s1"), Some(&spent))
+            .expect("ended otherwise");
+        assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
+        // Another number of launches, or another charge of one, is a fork too.
+        for change in [
+            |call: &mut Call| call.launches += 1,
+            |call: &mut Call| call.before.push(Charge::Unknown),
+        ] {
+            let mut fork = now.clone();
+            change(fork.calls.last_mut().expect("the check"));
+            assert!(!fork.goes_on_from(&now) && !now.goes_on_from(&fork));
+        }
+    }
+
+    /// Why an answer was refused can quote it.
+    #[test]
+    fn no_reason_leaves_the_machine() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        launch(&mut conversation, &check, &on("a", "m"));
+        conversation.start(&check).expect("started");
+        let why = "`same as private text` is neither yes nor no".to_owned();
+        conversation
+            .end(&check, End::Refused { why }, None, None)
+            .expect("refused");
+        conversation.miss(&check, "private text").expect("missed");
+        let shown = write(&conversation.without_output()).expect("written");
+        assert!(!shown.contains("private text"), "{shown}");
     }
 }

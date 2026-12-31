@@ -4,13 +4,13 @@ mod review_engine_checked_tests {
         call::{CallId, Duty},
         checked::{Checked, form, read_answer},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        conversation::{Began, Launch, Launched, RunsOn},
+        conversation::{Began, Conversation, End, Launch, Launched, RunsOn},
         evidence::Texts,
         figures::{Checks, figures},
         left::Cause,
         material::{Material, Origin, PrChange, Push, files},
         panel::Setup,
-        posted::{answer_comment, restore},
+        posted::{Answer, answer_comments, conversation_comments, record_comments, restore},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
         subject::{
@@ -23,6 +23,12 @@ mod review_engine_checked_tests {
         implement_epic::{rounds::IdComment, sorting::Decision},
     };
     use std::slice::from_ref;
+
+    fn one_comment(answer: &impl Answer) -> Result<String, String> {
+        let comments = answer_comments(answer)?;
+        assert_eq!(comments.len(), 1);
+        Ok(comments.concat())
+    }
 
     fn commit(digit: char) -> Commit {
         Commit::new(&digit.to_string().repeat(40)).expect("commit")
@@ -165,14 +171,27 @@ new: 1";
         let split = SPLIT.replace("the lock stays", &format!("it logs {token}"));
         let checked = check(&split).expect("read");
         assert!(!write(&checked).expect("written").contains(&token));
-        let body = answer_comment(&checked).expect("comment");
-        let comment = IdComment {
+        let body = one_comment(&checked).expect("comment");
+        let mut conversation = Conversation::new(&checked.call);
+        let on = RunsOn {
+            setup: Setup {
+                cli: VendorProgram::Codex,
+                model: "m".to_owned(),
+                effort: None,
+            },
+            account: "own".to_owned(),
+        };
+        conversation.plan(&checked.call, &on).expect("planned");
+        conversation.start(&checked.call).expect("started");
+        (conversation.end(&checked.call, End::Answered, None, None)).expect("ended");
+        let conversation = conversation_comments(&conversation).expect("a conversation");
+        let comments = [body, conversation.concat()].map(|body| IdComment {
             id: "1".to_owned(),
             author: "me".to_owned(),
             body,
-        };
+        });
         let place = &checked.call.place;
-        let restored = restore(&place.subject, &place.unit, &[comment], &["me"]);
+        let restored = restore(&place.subject, &place.unit, &comments, &["me"]);
         assert_eq!(restored.skipped, [""; 0]);
         assert_eq!(restored.checks.values().collect::<Vec<_>>(), [&checked]);
         let mark = format!("-----BEGIN {} KEY-----", "PRIVATE");
@@ -534,5 +553,42 @@ new: 1";
                 additional_rounds: 1,
             }
         );
+    }
+
+    /// The repairs that a check names come back by that very name.
+    #[test]
+    fn a_checks_repairs_come_back_by_their_reference() {
+        let (repairs, named) = repairs();
+        let checked = check(SPLIT).expect("read");
+        assert_eq!(checked.needs(), [&named]);
+        let (name, bodies) = record_comments(&repairs).expect("comments");
+        assert_eq!(name, named);
+        let comment = |body: String| IdComment {
+            id: "1".to_owned(),
+            author: "me".to_owned(),
+            body,
+        };
+        let place = &named.place;
+        let read_back = |body| restore(&place.subject, &place.unit, &[comment(body)], &["me"]);
+        let restored = read_back(bodies.concat());
+        assert!(restored.holds(&named), "{:?}", restored.skipped);
+        let text = restored.records.get(&named.file()).map(String::as_str);
+        assert_eq!(named.resolve::<Repairs>("repairs", text), Ok(repairs));
+        let other = read_back(bodies.concat().replacen("ccccccc", "ddddddd", 1));
+        assert!(!other.holds(&named) && other.skipped.len() == 1);
+
+        // A cycle's are there for the check of them, which has a unit of its own.
+        let mut of_cycle = named.resolve::<Repairs>("repairs", text).expect("there");
+        of_cycle.place.unit = Unit::Epic { cycle: 1 };
+        let (name, bodies) = record_comments(&of_cycle).expect("comments");
+        let check = |cycle| Unit::Repairs {
+            cycle,
+            check: "7b".to_owned(),
+        };
+        let read_back = |unit| {
+            let comments = [comment(bodies.concat())];
+            restore(&place.subject, &unit, &comments, &["me"]).holds(&name)
+        };
+        assert!(read_back(check(1)) && !read_back(check(2)));
     }
 }

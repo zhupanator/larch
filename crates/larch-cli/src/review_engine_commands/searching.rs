@@ -3,8 +3,8 @@
 
 use super::{
     covering::{Cover, Covered, cover},
-    driving::{Out, Work},
-    keeping::Keeper,
+    driving::{Out, Work, counting},
+    keeping::{Keeper, restored},
     sorting::{Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -134,22 +134,34 @@ fn one(
     };
     cover(&call, &with, &mut |call, runs_on| {
         let setup = &asked.panel.reviewer(&call.reviewer)?.setup;
-        let lost = (asked.lost.iter())
-            .find(|it| it.call.assignment == call.assignment && it.call.reviewer == call.reviewer);
-        let work = Work {
-            dir: &dir,
-            call,
-            runs_on,
-            bound: &bound,
-            files: &|chosen, refused| texts.files(asked.material, chosen, refused),
-            read: &|reply| {
-                let of = (&reply.of.call, setup, version.as_str());
-                read_answer(of, revisions, before, &reply.answer)
-            },
-            lost,
+        let fits = |answer: &Findings| {
+            if answer.revisions == revisions {
+                Ok(())
+            } else {
+                Err(format!("{} searched other commits", answer.call))
+            }
         };
-        (asked.keeper).answer(&work, revisions, &mut |chosen, stage| {
-            launch(call, chosen, stage)
+        counting(asked.lost, &mut |lost| {
+            let work = Work {
+                dir: &dir,
+                call,
+                runs_on,
+                bound: &bound,
+                files: &|chosen, refused| texts.files(asked.material, chosen, refused),
+                read: &|reply| {
+                    let of = (&reply.of.call, setup, version.as_str());
+                    read_answer(of, revisions, before, &reply.answer)
+                },
+                lost,
+                restored: &|of| {
+                    let answer = restored::<Findings>(&dir, &of.call)?;
+                    answer.as_ref().map_or(Ok(()), fits)?;
+                    Ok(answer)
+                },
+            };
+            (asked.keeper).answer(&work, &fits, &mut |chosen, stage| {
+                launch(call, chosen, stage)
+            })
         })
     })
 }

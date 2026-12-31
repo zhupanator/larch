@@ -209,6 +209,7 @@ mod review_engine_tests {
             place: place(1),
             exchange: 1,
             by: party("child-generic"),
+            calls: Vec::new(),
             stands_for: None,
             claims: reference(&inventory()),
             shown: Vec::new(),

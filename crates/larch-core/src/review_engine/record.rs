@@ -167,6 +167,12 @@ pub struct RecordRef {
     pub digest: Digest,
 }
 
+impl fmt::Display for RecordRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of {}", self.file(), self.place)
+    }
+}
+
 impl RecordRef {
     /// The name of `record`, whose text is `text`.
     #[must_use]
@@ -176,6 +182,13 @@ impl RecordRef {
             place: record.id().as_ref().clone(),
             digest: Digest::of(text),
         }
+    }
+
+    /// The file that holds the record, in the directory of its unit's others.
+    #[must_use]
+    pub fn file(&self) -> String {
+        let digest = &self.digest.as_str()[..16];
+        format!("{}-{}-{digest}.md", self.record, self.place.round)
     }
 
     /// Whether this names a `T` of `place`.

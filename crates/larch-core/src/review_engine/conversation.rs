@@ -409,8 +409,8 @@ impl Conversation {
                     call.id
                 )
             });
-        if let Some(call) = own.iter().find(|call| call.id == *id) {
-            return barred.map_or_else(|| Ok(Next::Launch(self.launch(call))), Err);
+        if own.iter().any(|call| call.id == *id) {
+            return barred.map_or_else(|| self.again_planned(id, on), Err);
         }
         let attempts = attempts(id);
         if id.attempt > attempts {
@@ -439,6 +439,19 @@ impl Conversation {
         let launch = self.launch(&call);
         self.calls.push(call);
         Ok(Next::Launch(launch))
+    }
+
+    /// The choice made before for `id`, or a new one when its session is lost.
+    fn again_planned(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
+        let generation = self.call(id)?.generation;
+        if self.generations[generation].lost.is_some() {
+            let generation = self.generation(id, on);
+            let session = self.generations[generation].session.clone();
+            let call = self.call(id)?;
+            (call.generation, call.resumes) = (generation, session);
+        }
+        let call = self.call(id)?.clone();
+        Ok(Next::Launch(self.launch(&call)))
     }
 
     fn launch(&self, call: &Call) -> Launch {
@@ -685,15 +698,30 @@ impl Conversation {
             .map(|call| &call.id)
     }
 
-    /// It as others may read it: why a call failed or a session was lost can
-    /// quote what the program printed, which stays on its machine.
+    /// Take the answer of the attempt `id` itself.
+    ///
+    /// # Errors
+    /// Another attempt replaced it, or no answer of it is on record.
+    pub fn takes(&self, id: &CallId) -> Result<(), String> {
+        if (self.calls.iter()).any(|call| call.id == *id && call.answered()) {
+            Ok(())
+        } else if self.is_superseded(id) {
+            Err(format!("{id} was replaced before it answered"))
+        } else {
+            Err(format!("{} has no answer of {id}", self.id))
+        }
+    }
+
+    /// It as others may read it: why a call failed or was refused, a session was
+    /// lost or a reviewer was out can quote what the program printed, which stays
+    /// on its machine.
     #[must_use]
     pub fn without_output(&self) -> Self {
-        const LOCAL: &str = "why is on the machine that it ran on";
+        const LOCAL: &str = "the reason stayed on the machine that it ran on";
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
-                end: End::Failed { why } | End::SessionLost { why },
+                end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
                 ..
             } = &mut call.state
             {
@@ -707,11 +735,15 @@ impl Conversation {
         {
             LOCAL.clone_into(lost);
         }
+        for one in &mut shown.missed {
+            LOCAL.clone_into(&mut one.why);
+        }
         shown
     }
 
-    /// Count every answered call whose answer `is_here` denies as a failed
-    /// attempt, its charge kept: it was lost with the machine it was given on.
+    /// Count every answered call whose answer `is_here` denies as superseded,
+    /// its charge kept: it was lost with the machine it was given on. Its work
+    /// is due again, and should that answer come later, it is refused.
     pub fn lose_answers(&mut self, is_here: impl Fn(&CallId) -> bool) {
         for call in &mut self.calls {
             if let State::Ended {
@@ -720,11 +752,64 @@ impl Conversation {
             } = &mut call.state
                 && !is_here(&call.id)
             {
-                *end = End::Failed {
-                    why: "its answer was lost before it was posted".to_owned(),
-                };
+                *end = End::Superseded;
             }
         }
+    }
+
+    /// Go on in no session that `holds` denies: it isn't shown to be the
+    /// account's here. A call that was planned in one goes on in a new one.
+    ///
+    /// # Errors
+    /// What `holds` fails with.
+    pub fn disown(&mut self, holds: impl Fn(&str) -> Result<bool, String>) -> Result<(), String> {
+        for one in &mut self.generations {
+            if let Some(session) = &one.session
+                && one.lost.is_none()
+                && !holds(session)?
+            {
+                one.lost = Some("it isn't shown to be this account's".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `earlier` is a state that this conversation has been in, so that
+    /// nothing of it is missing here.
+    #[must_use]
+    pub fn goes_on_from(&self, earlier: &Self) -> bool {
+        let session = |now: &Generation, then: &Generation| {
+            (&now.by, &now.runs_on, now.began) == (&then.by, &then.runs_on, then.began)
+                && (then.session.is_none() || now.session == then.session)
+                && (then.lost.is_none() || now.lost.is_some())
+        };
+        let call = |now: &Call, then: &Call| {
+            // Only a call still to be launched may move to another session.
+            let same = (now.generation, &now.resumes) == (then.generation, &then.resumes);
+            now.id == then.id
+                && (same || then.state == State::Planned)
+                && now.launches >= then.launches
+                && now.before.starts_with(&then.before)
+                && now.signed_out >= then.signed_out
+                // What has ended is launched no more.
+                && (!matches!(then.state, State::Ended { .. })
+                    || (now.launches, &now.before) == (then.launches, &then.before))
+                && now.stage() >= then.stage()
+                && (now.stage() > then.stage() || now.state == then.state)
+        };
+        let totals = |then: &ThreadTotal| {
+            (self.totals.iter())
+                .any(|now| now.thread == then.thread && now.total.highest(&then.total) == now.total)
+        };
+        self.id == earlier.id
+            && self.generations.len() >= earlier.generations.len()
+            && (self.generations.iter().zip(&earlier.generations))
+                .all(|(now, then)| session(now, then))
+            && self.calls.len() >= earlier.calls.len()
+            && (self.calls.iter().zip(&earlier.calls)).all(|(now, then)| call(now, then))
+            && earlier.totals.iter().all(totals)
+            && (earlier.missed.iter())
+                .all(|then| self.missed.iter().any(|now| now.call == then.call))
     }
 
     /// Whether another attempt began before the end of `id` was known, so that
@@ -745,6 +830,19 @@ impl Conversation {
 }
 
 impl Call {
+    /// How far it is: a later state is greater.
+    const fn stage(&self) -> (u8, u32, bool) {
+        match &self.state {
+            State::Started => (0, self.launches, false),
+            State::Planned => (0, self.launches, true),
+            State::Ended { end, charge } => {
+                let superseded = matches!(end, End::Superseded);
+                let known = !matches!(charge, Charge::Unknown);
+                (1 + superseded as u8, 0, known)
+            }
+        }
+    }
+
     /// Its last launch.
     #[must_use]
     pub fn launched(&self) -> Launched {
@@ -754,7 +852,9 @@ impl Call {
         }
     }
 
-    const fn answered(&self) -> bool {
+    /// Whether its answer was taken.
+    #[must_use]
+    pub const fn answered(&self) -> bool {
         matches!(
             self.state,
             State::Ended {

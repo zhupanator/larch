@@ -443,7 +443,8 @@ impl Raised {
     }
 }
 
-/// The undecided claims of `place`, of all that `answers` found.
+/// The undecided claims of `place`, of all that `answers` found. A finding that
+/// repeats a claim of `before`, the review's earlier rounds, is linked to it.
 ///
 /// # Errors
 /// An answer of another round or about other revisions, and what
@@ -452,6 +453,7 @@ pub fn collect(
     (place, revisions): (&Place, &[Revision]),
     answers: &[Findings],
     coverage: Vec<Coverage>,
+    before: &[Inventory],
 ) -> Result<Inventory, String> {
     let mut proposals = Vec::new();
     for answer in answers {
@@ -472,5 +474,5 @@ pub fn collect(
         }
     }
     let answered = answers.iter().map(|answer| answer.call.clone()).collect();
-    Inventory::collect((place, revisions), answered, coverage, proposals)
+    Inventory::collect((place, revisions), answered, coverage, proposals, before)
 }

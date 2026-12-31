@@ -2596,10 +2596,19 @@ pub fn anomaly(args: &AnomalyArgs) -> Verb {
     with_forge(&run.epic(), async |forge, _| {
         let title = format!("/implement-epic: {}", one_line(what));
         let body = format!("What: {what}\nWhere: {place}\nInstead: {instead}\n");
-        let filed = forge
-            .create_issue(&repo, &title, &body, &["bug".to_owned()])
-            .await
-            .map_err(|error| error.to_string())?;
+        // An earlier call may have filed it, whose answer was lost.
+        let there = match forge.find_open_issue(&repo, &title).await {
+            Ok(Some(issue)) => (forge.read_issue(&issue).await)
+                .map(|read| is_public_comment_of(&read.body, &body).then_some(issue)),
+            other => other,
+        };
+        let filed = match there.map_err(|error| error.to_string())? {
+            Some(issue) => issue,
+            None => forge
+                .create_issue(&repo, &title, &body, &["bug".to_owned()])
+                .await
+                .map_err(|error| error.to_string())?,
+        };
         let number = log_anomaly(&run, what, place, instead, &filed)?;
         Ok(Outcome::ok(vec![format!("anomaly A{number} {filed}")]))
     })

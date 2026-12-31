@@ -149,6 +149,9 @@ mod own_closes_tests {
 
     fn own_closes(kind: ForgeKind) {
         let (world, closers) = fixture(kind, 2);
+        // The comment that reopens s4 lands, and its answer is lost.
+        (world.forge.state().lost_answers).insert("post_comment".to_owned());
+        block_on(sync_children(world.dyn_forge(), &world.run)).expect_err("no answer");
         let synced = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
         let (c50, c51, c52) = (name(&closers[0]), name(&closers[1]), name(&closers[2]));
         let s = |number| issue(kind, number);

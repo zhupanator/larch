@@ -1165,8 +1165,12 @@ commit has no other. No job is run again.
   directory, without hooks, by the address of the project that GitLab gives, and
   with the login that Git has for it. The commit has the name and address that
   Git is set to.
-- Where the project or the login doesn't allow that push, nobody claims the
-  repair and no merge waits. `/implement-epic` says so once.
+- Where the project or the login doesn't allow that push, or Git has no password
+  for it, nobody claims the repair and no merge waits. `/implement-epic` says so
+  once in a run. Only a refusal that the server names counts, or Git's own word
+  that it has no name or password (#9576). Any other failure, as of the
+  connection or of a ref that is locked, may pass and is tried again. A word in
+  the project's address counts for nothing.
 - `larch red-main land` merges by the project's own method, and only a merge
   request that GitLab calls mergeable and that owes no approval. It merges
   nothing while an approval rule of the project is lifted. A head without a

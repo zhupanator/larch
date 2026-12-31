@@ -27,6 +27,8 @@ mod landing_model;
 #[cfg(test)]
 mod landing_play;
 #[cfg(test)]
+mod lost_answers;
+#[cfg(test)]
 mod merged_by_hand;
 mod migrated;
 #[cfg(test)]
@@ -66,6 +68,8 @@ mod scenario_h;
 mod scenario_i;
 #[cfg(test)]
 mod scenario_j;
+#[cfg(test)]
+mod scenario_k;
 #[cfg(test)]
 mod served;
 #[cfg(test)]

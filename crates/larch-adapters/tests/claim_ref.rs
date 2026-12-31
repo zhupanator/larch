@@ -82,3 +82,21 @@ fn a_project_that_takes_no_such_push_is_told_from_a_failure() {
     let gone = (CLAIMS.read)("file:///nowhere/at/all");
     assert!(gone.is_err());
 }
+
+/// A failure that may pass is no refusal, whatever the project's address holds.
+#[test]
+fn a_ref_that_is_locked_for_a_moment_is_no_refusal() {
+    let root = tempfile::tempdir().expect("a folder");
+    let project = root.path().join("403/protected-denied.git");
+    std::fs::create_dir_all(&project).expect("a folder");
+    installed_git(&project, &["init", "-q", "--bare"]);
+    let url = format!("file://{}", project.display());
+    let lock = project.join(format!("{CLAIM_REF}.lock"));
+    std::fs::create_dir_all(lock.parent().expect("a folder")).expect("a folder");
+    std::fs::write(&lock, "").expect("a lock");
+    let write = || (CLAIMS.write)(&url, None, Some("one"));
+    let failed = write().expect_err("a failure");
+    assert!(failed.detail.contains("[remote rejected]"), "{failed:?}");
+    std::fs::remove_file(&lock).expect("no lock");
+    assert_eq!(write(), Ok(ClaimWrite::Written));
+}

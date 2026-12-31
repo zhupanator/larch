@@ -23,6 +23,8 @@ mod host_calls;
 #[cfg(test)]
 mod landing_cases;
 #[cfg(test)]
+mod landing_command;
+#[cfg(test)]
 mod landing_model;
 #[cfg(test)]
 mod landing_play;

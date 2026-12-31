@@ -41,6 +41,13 @@ pub(super) mod phases_tests {
         set_test_var(TEST_NEWEST_PROTOCOL, &newest.to_string());
     }
 
+    /// From here on this larch begins new epics on protocol 2, and goes on with those
+    /// of protocol 3 (#9577).
+    pub(in crate::implement_epic_commands::tests) fn turned_back() {
+        larch_runs(3);
+        set_test_var(TEST_ACTIVE_PROTOCOL, "2");
+    }
+
     /// A loop of larch 99.1.0, on an epic with one child.
     pub(in crate::implement_epic_commands::tests) fn looped(kind: ForgeKind) -> Loop {
         let looped = Loop::new(kind);

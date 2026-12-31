@@ -1,10 +1,14 @@
-//! A model of how one step of an epic lands under protocol 2 (#9521), in its
-//! own words: it calls nothing of larch. `landing_play.rs` plays the same
-//! events on larch, and `landing_cases.rs` compares the two after each one.
+//! A model of how one step of an epic lands (#9521), in its own words: it calls
+//! nothing of larch. `landing_play.rs` plays the same events on larch under
+//! protocol 2, `landing_command.rs` under protocol 3, and `landing_cases.rs`
+//! compares the two after each one.
 //!
-//! One step has one PR. Its owner lands it and then hands back, or, for a step
-//! that merges after others, hands back and leaves the landing to the session.
-//! The PR can do all of the issue or a part, whose rest is a step of its own.
+//! One step has one PR. Under protocol 2 its owner lands it and then hands
+//! back, or, for a step that merges after others, hands back and leaves the
+//! landing to the session. The PR can do all of the issue or a part, whose rest
+//! is a step of its own. Under protocol 3 the owner hands the PR over before its
+//! review, and larch's command has it reviewed and lands it. There a session may
+//! end in each [`Phase`] of the landing, and the next one goes on.
 //!
 //! Who may do what, and on what evidence:
 //!
@@ -17,15 +21,15 @@
 //!
 //! Left out, since they have procedures and tests of their own: a merge at a
 //! head that no reviewer read, a conflict before the first review, a second
-//! conflict of the PR, a push of others to it, CI, a session that breaks off
-//! before it recorded the hand-back, a later `hold` for a PR whose lift was
+//! conflict of the PR, a push of others to it, CI, a session of protocol 2 that
+//! breaks off before it recorded the hand-back, a later `hold` for a PR whose lift was
 //! answered, and a kill between two writes (#9522). #9407 (PRs in two projects), #9408 (the
 //! operator's word on a person's step) and #9444 (a fixer that ends without a
 //! word) are outside too.
 use Event::{
     Agree, AnswerLift, AnswerLost, Approve, CheckWaiting, Checkpoint, Close, Conflict,
-    ForgeRefuses, GrantLifts, HandBack, HoldLifts, LandAgain, LandRest, MergedByHand, OweApproval,
-    OwnerEnds, OwnerLands, Record, RefuseLift, Resolve, Restart, SessionLands,
+    ForgeRefuses, GrantLifts, HandBack, HoldLifts, LandAgain, LandRest, LandUnread, MergedByHand,
+    OweApproval, OwnerEnds, OwnerLands, Record, RefuseLift, Resolve, Restart, SessionLands,
 };
 
 /// Who lands the step.
@@ -33,6 +37,8 @@ use Event::{
 pub enum Lander {
     Owner,
     Session,
+    /// larch's command, under protocol 3.
+    Command,
 }
 
 /// What is fixed before the first event: an owner is at work, its PR is open.
@@ -81,6 +87,9 @@ pub enum Event {
     /// The session asks the forge about what it waits for.
     CheckWaiting,
     SessionLands,
+    /// The session lands the step and ends before it has read what came of it, and
+    /// a new one goes on.
+    LandUnread,
     /// The session tries to land the step once more after its merge is recorded.
     LandAgain,
     Close,
@@ -90,8 +99,8 @@ pub enum Event {
     Restart,
 }
 
-/// Every event but [`LandRest`], which only ends a sequence. The operator's words are here twice: few sequences come to
-/// their question.
+/// Every event of protocol 2 but [`LandRest`], which only ends a sequence. The
+/// operator's words are here twice: few sequences come to their question.
 pub const EVENTS: [Event; 26] = [
     Agree,
     Conflict,
@@ -134,10 +143,43 @@ pub enum Stage {
 /// What the session is to do next for the issue.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Next {
+    /// larch's command goes on with the review.
+    Review,
     Land,
     Close,
     StartRest,
 }
+
+/// Where a landing under protocol 3 stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    /// The owner writes the change, or resolves the conflict.
+    Building,
+    Resolving,
+    /// Its hand-back is there, and nobody has read it.
+    HandedBack,
+    Reviewing,
+    /// It is agreed, and its landing is due.
+    Landing,
+    /// An approval is missing.
+    Waiting,
+    /// The forge merged it, and no session has read that.
+    Unread,
+    Merged,
+    Done,
+}
+
+/// The phases that a session can end in.
+pub const PHASES: [Phase; 8] = [
+    Phase::Building,
+    Phase::Resolving,
+    Phase::HandedBack,
+    Phase::Reviewing,
+    Phase::Landing,
+    Phase::Waiting,
+    Phase::Unread,
+    Phase::Merged,
+];
 
 /// What can be seen of the step from outside, in the epic and on the forge.
 ///
@@ -258,6 +300,23 @@ impl Model {
         &self.seen
     }
 
+    pub fn phase(&self) -> Phase {
+        match self.owner {
+            Owner::AtWork(Some(Ended::Conflict)) => return Phase::Resolving,
+            Owner::AtWork(_) => return Phase::Building,
+            Owner::HandedBack(_) => return Phase::HandedBack,
+            Owner::Recorded | Owner::Past => {}
+        }
+        match self.seen.stage {
+            Stage::Doing | Stage::Review => Phase::Reviewing,
+            Stage::Agreed if self.seen.merged => Phase::Unread,
+            Stage::Agreed if self.seen.waits || self.seen.asked => Phase::Waiting,
+            Stage::Agreed => Phase::Landing,
+            Stage::Merged => Phase::Merged,
+            Stage::Done => Phase::Done,
+        }
+    }
+
     /// Whether `event` can happen now.
     pub fn allows(&self, event: Event) -> bool {
         let open = !self.seen.merged;
@@ -265,6 +324,7 @@ impl Model {
         let recorded = matches!(self.owner, Owner::Recorded | Owner::Past);
         let told = self.owner == Owner::AtWork(Some(Ended::Conflict));
         match event {
+            Agree if self.by_command() => recorded && open && !self.agreed,
             Agree => at_work && open && !self.agreed,
             Conflict => open && self.agreed && !self.conflicted,
             Resolve => told && open && self.conflict,
@@ -277,24 +337,31 @@ impl Model {
             OwnerLands => at_work && self.agreed && self.owner_lands() && !told_only(self),
             HandBack => match self.owner {
                 Owner::AtWork(Some(Ended::Merged | Ended::OwesApproval)) => true,
-                Owner::AtWork(None) => self.agreed && !self.owner_lands(),
+                Owner::AtWork(None) => self.by_command() || self.agreed && !self.owner_lands(),
                 _ => false,
             },
-            OwnerEnds => at_work,
+            // Protocol 3 has a test of its own for a lost owner.
+            OwnerEnds => at_work && !self.by_command(),
             Record => !at_work && self.owner != Owner::Past,
             Checkpoint | CheckWaiting => true,
             SessionLands => self.seen.next.contains(&Next::Land),
+            LandUnread => self.by_command() && self.seen.next.contains(&Next::Land),
             LandAgain => recorded && self.seen.stage == Stage::Merged,
             Close => self.seen.next.contains(&Next::Close),
             LandRest => self.seen.next.contains(&Next::StartRest),
-            Restart => recorded && self.seen.stage != Stage::Done,
+            Restart => (recorded || self.by_command()) && self.seen.stage != Stage::Done,
         }
     }
 
     /// `event`, which [`Self::allows`] allows, happens.
     pub fn apply(&mut self, event: Event) {
         match event {
-            Agree => self.agreed = true,
+            Agree => {
+                self.agreed = true;
+                if self.by_command() {
+                    self.seen.stage = Stage::Agreed;
+                }
+            }
             Conflict => {
                 self.conflict = true;
                 self.conflicted = true;
@@ -303,6 +370,8 @@ impl Model {
                 self.conflict = false;
                 self.head += 1;
                 self.owner = Owner::AtWork(None);
+                // Its reviewer checks the resolution.
+                self.agreed = !self.by_command();
             }
             OweApproval => self.owes = true,
             Approve => self.owes = false,
@@ -359,10 +428,10 @@ impl Model {
             }
             // An answer lifts in the session that asked, so the next one asks
             // again. A grant is good for the whole loop.
-            Restart => {
-                self.lift = None;
-                self.owner = Owner::Past;
-                self.settle_waits();
+            Restart => self.restart(),
+            LandUnread => {
+                self.land();
+                self.restart();
             }
         }
         self.seen.next = self.next();
@@ -373,12 +442,13 @@ impl Model {
     /// at the end.
     pub fn outstanding(&self) -> Option<Event> {
         let event = match self.owner {
-            Owner::AtWork(_) if !self.agreed => Agree,
             Owner::AtWork(_) if self.allows(Resolve) => Resolve,
             Owner::AtWork(_) if self.allows(HandBack) => HandBack,
+            Owner::AtWork(_) if !self.agreed => Agree,
             Owner::AtWork(_) => OwnerLands,
             Owner::HandedBack(_) => Record,
             Owner::Recorded | Owner::Past => match self.seen.next.first() {
+                Some(Next::Review) => Agree,
                 Some(Next::Land) => SessionLands,
                 Some(Next::Close) => Close,
                 Some(Next::StartRest) => LandRest,
@@ -392,6 +462,19 @@ impl Model {
 
     fn owner_lands(&self) -> bool {
         self.case.lander == Lander::Owner
+    }
+
+    fn by_command(&self) -> bool {
+        self.case.lander == Lander::Command
+    }
+
+    /// The next session takes over. An owner of protocol 3 at work goes on with it.
+    fn restart(&mut self) {
+        self.lift = None;
+        if self.owner == Owner::Recorded {
+            self.owner = Owner::Past;
+        }
+        self.settle_waits();
     }
 
     fn owes_only_approval(&self) -> bool {
@@ -413,6 +496,7 @@ impl Model {
             return next;
         }
         match self.seen.stage {
+            Stage::Review if self.by_command() => next.push(Next::Review),
             Stage::Agreed if !self.seen.waits && !self.seen.asked => next.push(Next::Land),
             Stage::Merged => next.push(Next::Close),
             _ => {}
@@ -497,7 +581,11 @@ impl Model {
         if let Some(ended) = ended {
             self.landed(ended);
         } else {
-            self.seen.stage = Stage::Agreed;
+            self.seen.stage = if self.agreed {
+                Stage::Agreed
+            } else {
+                Stage::Review
+            };
             self.seen.head = Some(self.head);
         }
         if self.case.rest && self.seen.rest.is_none() {

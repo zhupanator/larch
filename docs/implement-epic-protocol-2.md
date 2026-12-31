@@ -709,26 +709,6 @@ Past the caps a last fix lands unread, but a merge of the target resolved by han
 
 Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_epic_commands/tests/whole_run/` (#9210). Each scenario runs on the fake GitHub forge and on the fake GitLab forge. A scripted harness plays the loop driver, the session agent and each owner as the v2 briefs say. It calls `implement-epic` verbs by their command lines and records each Agent call's description and model, and every description must match the agents' grammar. The harness sets no protocol. No scenario runs protocol 1. Fake `codex` and `claude` programs stand first on the run's `PATH`, with no real one reachable. They list the shipped `reviewers.tsv` pins and report "logged in" unless a scenario logs them out. `loop-start`, `loop-end` and `reviewers` run their own code with that panel's probe. Every wait and poll runs on `LARCH_IMPLEMENT_EPIC_<NAME>` values shortened to seconds. The watchdogs of the panel's probe and of a reviewer call are longer ceilings, ten minutes each, that no answering call waits out; the scenario that times a call out shortens the call's to three seconds. `watch` and `await-file` run on a clock only the harness moves, so an owner can go past its deadline with no sleep. Each scenario ends by checking that no build output (`target/` or an `.rlib`) exists outside the step clones. A coverage gate fails when a verb the v2 briefs or `SKILL.md` name is called by no scenario. While scenarios are still being written, the gate lists the verbs they owe, and that list may only shrink. Each scenario's own test runs it once per forge, side by side, and compares the verbs it called and its work on the fake GitHub forge with its line in `fixtures/scenarios.txt`; where they differ, the test prints the new line. The gate runs nothing: it reads those lines, and fails when they make more than 3,500 calls together: verbs, calls of the fake programs and the harness's own git runs. The count is a limit on work, with five minutes on CI as the target: it can't enforce the time, since a slower call leaves it unchanged. It counts calls and not seconds, so a loaded machine can't fail it. Protocol 2 became the default once every scenario passed (#9211).
 
-### The landing model
-
-How one step lands under protocol 2 is also checked against a model (#9521), in three files of `whole_run/`:
-
-- **The model.** `landing_model.rs` says in its own words which states a step has, who may move it and on what evidence, and what can be seen after each event. It calls nothing of larch. Its first comment lists what it leaves out.
-- **The player.** `landing_play.rs` plays the same events through the harness: as the owner, the session, the operator and the forge. It also checks that no event but the session's writes the run's state.
-- **The sequences.** `landing_cases.rs` plays each sequence of up to eight events on both forges. After every event it compares what can be seen in the run with the model. That includes the head of each merge, the head that the operator's word was about, and every action that `next` has for the step. Then it plays what is outstanding, with a world outside that is kind: a missing approval is given and a conflict is resolved. At the end the step has landed once, its issue is closed, and the loop ends `done`.
-
-The fixed sequences are those of #9270, #9398 and #9399, three about an approval's question and its lift, and one with a part that lands, a restart and the step for the rest. The others are generated, one for each seed, and a seed always gives the same sequence. A plain test run plays the few seeds in `SEEDS`, which have every event between them.
-
-A sequence for which git's answers are not stored counts neither as passed nor as failed: the test names its seed and stops, and a failing sequence isn't shortened to one like that. A failure prints its seed and the shortest failing sequence that it found, as a test to paste into `landing_cases.rs`. Add the seed to `SEEDS` with the repair.
-
-To play more seeds, name the first and the last. The run needs git's answers for sequences that nobody played before, so let it ask the installed git:
-
-```bash
-make heavy NAME=landing RUN='env LARCH_LANDING_SEEDS=0-99 LARCH_COLLECT_GIT=/tmp/landing-git.txt cargo test -p larch-cli --lib landing_tests::generated'
-```
-
-After a change to `SEEDS`, the events or a fixed sequence, run `make store-whole-run-git` ([stored answers](rust-testing.md#stored-answers-of-git-in-a-whole-run)).
-
 ### How protocol 2 is measured
 
 Three measures, all offline, let a change to protocol 2 be compared with what it replaces.

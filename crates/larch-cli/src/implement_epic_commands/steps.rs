@@ -1254,7 +1254,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         take_slot(run, &lock, &args.step, &dir)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
-    lines.extend(launch_lines(role).into_iter().chain(clone_note));
+    if let Some(own) = super::assignments::launch_lines(run.protocol()?, role)? {
+        lines.retain(|line| !line.starts_with("model "));
+        lines.extend(own);
+    } else {
+        lines.extend(launch_lines(role));
+    }
+    lines.extend(clone_note);
     Ok(Outcome::ok(lines))
 }
 

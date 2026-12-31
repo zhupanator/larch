@@ -820,6 +820,9 @@ pub fn start_session(
     ];
     lines.extend(start.panel.0.iter().cloned());
     lines.push(format!("description\tsession {session}"));
+    let role = larch_core::implement_epic::brief::Role::Session;
+    let launch = super::assignments::launch_lines(start.protocol, role)?;
+    lines.extend((launch.iter().flatten()).map(|line| line.replacen(' ', "\t", 1)));
     lines.push(format!(
         "prompt\t{}",
         larch_core::implement_epic::brief::prompt_line(&brief_path.display().to_string())

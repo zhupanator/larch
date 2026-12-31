@@ -1905,6 +1905,9 @@ impl Driver<'_> {
         let mut lines = vec![format!("action {} {}", act.kind.as_str(), act.name)];
         lines.extend(act.lines.iter().cloned());
         lines.extend(notes.iter().cloned());
+        // It holds nothing back: what can't be looked at is looked at again.
+        let seen = super::assignments::observe(self.run).unwrap_or_else(|why| vec![one_line(&why)]);
+        lines.extend(seen.iter().map(|line| format!("note {line}")));
         Ok(Outcome::ok(lines))
     }
 

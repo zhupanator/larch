@@ -14,6 +14,7 @@ mod advancing;
 mod allowance;
 mod answering;
 mod approvals;
+mod assignments;
 mod attempts;
 mod authorizing;
 pub mod binding;

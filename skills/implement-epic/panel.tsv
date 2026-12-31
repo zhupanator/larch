@@ -3,6 +3,7 @@
 # reviewer, specialty, rights and covers are fixed by larch, and a row that says otherwise is refused. cli, model and effort are the assignment, and changing it changes no right.
 # covers names the role a substitute stands in for, and only while that one is out.
 # A judge (`sort`) is no panel member: it takes no position and proposes nothing.
+# The last four rows are no reviewers: the host runs them. The loop driver is only compared with its row, since it runs before larch does.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 reviewer	specialty	rights	covers	cli	model	effort
 child-generic	generic	propose,negotiate,check	-	codex	gpt-6.3-astra	high
@@ -20,3 +21,7 @@ epic-peer	generic	negotiate,check	-	claude	claude-opus-5-6	medium
 epic-generic-substitute	generic	propose,negotiate,check	epic-generic	claude	claude-opus-5-6	medium
 epic-judge	-	sort	-	claude	claude-opus-5-6	medium
 epic-judge-substitute	-	sort	epic-judge	claude	claude-sonnet-5-6	high
+loop-driver	-	-	-	claude	claude-opus-5-6	-
+session-agent	-	-	-	claude	claude-opus-5-6	medium
+step-owner	-	-	-	claude	claude-opus-5-6	medium
+skill-agent	-	-	-	claude	claude-opus-5-6	-

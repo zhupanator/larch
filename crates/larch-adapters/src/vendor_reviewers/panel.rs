@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     SecureTempDir,
-    accounts::{account_decision, installed_under, require_vendor},
+    accounts::{AccountError, account_decision, installed_under, require_vendor},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext},
     vendor_lifecycle::StartupLockGuard,
 };
@@ -23,7 +23,7 @@ use larch_core::{
     CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop, ExternalProcessRunner, ExternalProgram,
     PROBE_NO_RETRY_RC, PROBE_TIMEOUT_EXIT_CODE, ProbeRetryLimits, ProbeStep, ProcessCancellation,
     ProcessRequest, VendorProgram, account_vendor,
-    accounts::AccountRoute,
+    accounts::{AccountDecision, AccountRoute},
     binary_on_path, codex_env_auth_from_key,
     implement_epic::{
         panel_pins::{
@@ -33,9 +33,10 @@ use larch_core::{
         settings::ProbeLimits,
     },
     parse_cursor_model_list,
+    review_engine::panel::{Setup, SetupProbe},
     reviewer_panel::panel_variables,
 };
-use std::{collections::BTreeMap, ffi::OsString, num::NonZeroUsize};
+use std::{collections::BTreeMap, ffi::OsString, num::NonZeroUsize, slice};
 
 /// Capture ceiling for a model list: `codex debug models` prints each model's
 /// instructions, near 1 MB in codex-cli 0.177 (#9430).
@@ -66,73 +67,144 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
     context: PanelProbeContext<'_>,
     cancellation: &dyn ProcessCancellation,
 ) -> Vec<ReviewerProbe> {
-    let key_live =
-        codex_env_auth_from_key(context.reviewers.openai_api_key) == CodexEnvAuth::Include;
-    let decision = account_decision(context.reviewers.home);
-    let route = if key_live {
-        AccountRoute::ApiKey
-    } else {
-        decision
-            .as_ref()
-            .ok()
-            .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
-            .map_or(AccountRoute::Unknown, |account| account.route)
-    };
-    let mut claude: Option<Result<(), String>> = None;
+    let mut clis = Prober::new(runner, context, cancellation);
     let mut probes = Vec::new();
     for cli in Cli::ALL {
         let models = pins.models(cli);
         if cli == Cli::Cursor && models.is_empty() {
             continue;
         }
-        let mut newer = Vec::new();
         let outcome = if models.is_empty() {
             Err(NO_PIN.to_owned())
-        } else if let Some(why) = context.refused.get(cli.auth_tool()) {
-            Err(why.clone())
-        } else if let Err(why) = require_vendor(&decision, cli.program()) {
-            Err(why)
-        } else if !installed_under(
-            &decision,
-            account_vendor(cli.program()),
-            context.reviewers.path_env,
-            || binary_on_path(cli.binary(), context.reviewers.path_env),
-        ) {
-            Err(why::not_installed(cli.binary()))
         } else {
-            match cli {
-                Cli::Codex => probe_codex(runner, &models, key_live, context, cancellation)
-                    .await
-                    .map(|listed| newer = newer_models(&models, &listed)),
-                Cli::Cursor => probe_cursor(runner, &models, context, cancellation).await,
-                Cli::Sonnet | Cli::Opus | Cli::Fable => {
-                    // All are one `claude`: its status is asked once.
-                    if claude.is_none() {
-                        claude = Some(
-                            logged_in(
-                                runner,
-                                cli,
-                                &[],
-                                context.retry_limits,
-                                context,
-                                cancellation,
-                            )
-                            .await,
-                        );
-                    }
-                    claude.clone().unwrap_or(Ok(()))
-                }
-            }
+            clis.ask(cli, &models).await
+        };
+        let newer = match &outcome {
+            Ok(listed) if cli == Cli::Codex => newer_models(&models, listed),
+            _ => Vec::new(),
         };
         probes.push(ReviewerProbe {
             cli,
             models,
             unavailable: outcome.err(),
-            billing: cli.billing(route),
+            billing: cli.billing(clis.route),
             newer,
         });
     }
     probes
+}
+
+/// Probe each of `setups`, which are distinct (#9549). Its CLI is asked once
+/// whether it is installed and logged in, and for its models.
+/// A setup that can't run is reported, never an error.
+pub async fn probe_setups<R: ExternalProcessRunner>(
+    runner: &R,
+    setups: &[Setup],
+    context: PanelProbeContext<'_>,
+    cancellation: &dyn ProcessCancellation,
+) -> Vec<SetupProbe> {
+    let mut clis = Prober::new(runner, context, cancellation);
+    let mut asked: Vec<(VendorProgram, Result<Vec<String>, String>)> = Vec::new();
+    let mut probes = Vec::new();
+    for setup in setups {
+        // The three Claude names of protocol 2 are one CLI.
+        let cli = match setup.cli {
+            VendorProgram::Codex => Cli::Codex,
+            VendorProgram::Cursor => Cli::Cursor,
+            VendorProgram::Claude => Cli::Opus,
+        };
+        if asked.iter().all(|(program, _)| *program != setup.cli) {
+            asked.push((setup.cli, clis.ask(cli, &[]).await));
+        }
+        let answer = asked.iter().find(|(program, _)| *program == setup.cli);
+        let unavailable = answer.and_then(|(_, answer)| match answer {
+            Err(why) => Some(why.clone()),
+            // Claude lists no models.
+            Ok(_) if cli.list_command().is_none() => None,
+            Ok(listed) => {
+                check_listed(slice::from_ref(&setup.model), listed, &list_text(cli)).err()
+            }
+        });
+        probes.push(SetupProbe {
+            setup: setup.clone(),
+            unavailable,
+            billing: cli.billing(clis.route),
+        });
+    }
+    probes
+}
+
+/// What one probe of the panel asks its CLIs with.
+struct Prober<'a, R> {
+    runner: &'a R,
+    context: PanelProbeContext<'a>,
+    cancellation: &'a dyn ProcessCancellation,
+    key_live: bool,
+    decision: Result<AccountDecision, AccountError>,
+    route: AccountRoute,
+    /// All the Claude reviewers are one `claude`: its status is asked once.
+    claude: Option<Result<(), String>>,
+}
+
+impl<'a, R: ExternalProcessRunner> Prober<'a, R> {
+    fn new(
+        runner: &'a R,
+        context: PanelProbeContext<'a>,
+        cancellation: &'a dyn ProcessCancellation,
+    ) -> Self {
+        let key_live =
+            codex_env_auth_from_key(context.reviewers.openai_api_key) == CodexEnvAuth::Include;
+        let decision = account_decision(context.reviewers.home);
+        let route = if key_live {
+            AccountRoute::ApiKey
+        } else {
+            decision
+                .as_ref()
+                .ok()
+                .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
+                .map_or(AccountRoute::Unknown, |account| account.route)
+        };
+        Self {
+            runner,
+            context,
+            cancellation,
+            key_live,
+            decision,
+            route,
+            claude: None,
+        }
+    }
+
+    /// Whether `cli` can run all of `models`: the models it lists, none for
+    /// Claude, or why it can't.
+    async fn ask(&mut self, cli: Cli, models: &[String]) -> Result<Vec<String>, String> {
+        let context = self.context;
+        if let Some(why) = context.refused.get(cli.auth_tool()) {
+            return Err(why.clone());
+        }
+        require_vendor(&self.decision, cli.program())?;
+        if !installed_under(
+            &self.decision,
+            account_vendor(cli.program()),
+            context.reviewers.path_env,
+            || binary_on_path(cli.binary(), context.reviewers.path_env),
+        ) {
+            return Err(why::not_installed(cli.binary()));
+        }
+        let (runner, cancellation) = (self.runner, self.cancellation);
+        match cli {
+            Cli::Codex => probe_codex(runner, models, self.key_live, context, cancellation).await,
+            Cli::Cursor => probe_cursor(runner, models, context, cancellation).await,
+            Cli::Sonnet | Cli::Opus | Cli::Fable => {
+                if self.claude.is_none() {
+                    let retries = context.retry_limits;
+                    self.claude =
+                        Some(logged_in(runner, cli, &[], retries, context, cancellation).await);
+                }
+                self.claude.clone().unwrap_or(Ok(())).map(|()| Vec::new())
+            }
+        }
+    }
 }
 
 async fn probe_codex<R: ExternalProcessRunner>(
@@ -181,7 +253,7 @@ async fn probe_cursor<R: ExternalProcessRunner>(
     models: &[String],
     context: PanelProbeContext<'_>,
     cancellation: &dyn ProcessCancellation,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let preflight_config = CursorPreflightConfig::from_values(
         context.reviewers.platform,
         context.reviewers.cursor_api_key,
@@ -228,7 +300,7 @@ async fn probe_cursor<R: ExternalProcessRunner>(
             .await?;
         }
         let listed = listed(runner, Cli::Cursor, &environment, context, cancellation).await?;
-        check_listed(models, &listed, &list_text(Cli::Cursor))
+        check_listed(models, &listed, &list_text(Cli::Cursor)).map(|()| listed)
     }
     .await;
     let _ = session.close();

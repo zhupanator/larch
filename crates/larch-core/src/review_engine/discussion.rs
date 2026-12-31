@@ -11,6 +11,7 @@
 
 use super::{
     claims::{Claim, Group, Inventory, Outcome, Sorting},
+    panel::{Level, ROLES, Right},
     position::{Condition, Position, Positions, Refutation, Required, Same, View, Wording},
     record::{Fault, Record, RecordRef},
     settled::{Disagreement, Item, Settled, Settlement, Stand},
@@ -51,26 +52,31 @@ pub struct Seat {
     pub stand_in: Option<Party>,
 }
 
+impl Seat {
+    /// Refuse anyone whom the panel's contract gives no right to negotiate
+    /// here, or no right to stand in for this role.
+    fn check(&self, level: Level) -> Result<(), String> {
+        let may = |party: &Party, covers: Option<&str>| {
+            let role = ROLES.iter().find(|role| role.id == party.as_str());
+            if role.is_some_and(|role| {
+                role.level == level && role.may(Right::Negotiate) && role.covers == covers
+            }) {
+                Ok(())
+            } else {
+                Err(format!("{party} takes no position here"))
+            }
+        };
+        may(&self.role, None)?;
+        (self.stand_in.as_ref()).map_or(Ok(()), |it| may(it, Some(self.role.as_str())))
+    }
+}
+
 impl Discussion {
-    /// The discussion of the claims that `claims` names. `negotiates` tells
-    /// whether a reviewer has the right to take positions.
+    /// The discussion of the claims that `claims` names.
     ///
     /// # Errors
-    /// Names a party that may not take one.
-    pub fn new(
-        claims: RecordRef,
-        lead: Party,
-        others: Vec<Seat>,
-        negotiates: &dyn Fn(&Party) -> bool,
-    ) -> Result<Self, String> {
-        let seated = others
-            .iter()
-            .flat_map(|seat| std::iter::once(&seat.role).chain(&seat.stand_in));
-        for party in seated {
-            if !negotiates(party) {
-                return Err(format!("{party} proposes and takes no position"));
-            }
-        }
+    /// Names a party that may not take a position.
+    pub fn new(claims: RecordRef, lead: Party, others: Vec<Seat>) -> Result<Self, String> {
         let new = Self {
             place: claims.place.clone(),
             claims,
@@ -106,6 +112,13 @@ impl Record for Discussion {
         }
         if self.others.is_empty() {
             return Err("no independent negotiator takes part".to_owned());
+        }
+        let level = match self.place.unit {
+            Unit::Child { .. } => Level::Child,
+            _ => Level::Epic,
+        };
+        for seat in &self.others {
+            seat.check(level)?;
         }
         let stand_ins = self.others.iter().filter_map(|seat| seat.stand_in.as_ref());
         super::subject::distinct("a negotiator", self.roles().chain(stand_ins))

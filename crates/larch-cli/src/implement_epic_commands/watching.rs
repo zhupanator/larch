@@ -18,6 +18,7 @@ use larch_core::implement_epic::{
     },
     is_token,
     origins::text_of,
+    protocol,
     records::{CostRow, parse_costs},
     settings::{Settings, TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars},
     table::{StepKind, one_line, parse_list},
@@ -920,13 +921,27 @@ pub fn price_table(settings: &Settings) -> Result<PriceTable, String> {
     }
 }
 
-/// The prices of the prices file, read once per command.
+/// The prices a run of `protocol` goes by.
+///
+/// Protocol 3's are those of its own installation, and no setting replaces
+/// them (#9549).
 ///
 /// # Errors
-/// Fails when the run is not protocol 2's or the prices file cannot be read.
+/// As [`price_table`].
+pub fn prices_of(protocol: u8, settings: &Settings) -> Result<PriceTable, String> {
+    if protocol::names_reviewers(protocol) {
+        PriceTable::shipped_panel().map_err(|why| format!("the shipped panel-prices.tsv: {why}"))
+    } else {
+        price_table(settings)
+    }
+}
+
+/// The prices the run goes by, read once per command.
+///
+/// # Errors
+/// Fails when the run's protocol or its prices cannot be read.
 pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
-    run.protocol()?;
-    price_table(settings).map(Pricing::Table)
+    prices_of(run.protocol()?, settings).map(Pricing::Table)
 }
 
 /// The names of the run's steps, so a step's agent whose description a

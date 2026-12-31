@@ -127,9 +127,8 @@ mod review_engine_discussion_tests {
         fn new(inventory: Inventory) -> Self {
             let text = write(&inventory).expect("inventory");
             let claims = RecordRef::of(&inventory, &text);
-            let negotiates = |party: &Party| party.as_str() != "child-proposer";
             Self {
-                discussion: Discussion::new(claims, party("owner"), vec![seat()], &negotiates)
+                discussion: Discussion::new(claims, party("owner"), vec![seat()])
                     .expect("discussion"),
                 inventory,
                 given: Vec::new(),
@@ -284,22 +283,19 @@ mod review_engine_discussion_tests {
     #[test]
     fn nobody_without_the_right_takes_a_position() {
         let talk = Talk::kept(1);
-        let negotiates = |party: &Party| party.as_str() != "child-proposer";
         let seats = |role: &str, stand_in: Option<&str>| {
             let seat = Seat {
                 role: party(role),
                 stand_in: stand_in.map(party),
             };
-            Discussion::new(
-                talk.discussion.claims.clone(),
-                party("owner"),
-                vec![seat],
-                &negotiates,
-            )
+            Discussion::new(talk.discussion.claims.clone(), party("owner"), vec![seat])
         };
         for refused in [
             seats("child-proposer", None),
+            seats("epic-generic", None),
+            seats(STAND_IN, None),
             seats(ASTRA, Some("child-proposer")),
+            seats(ASTRA, Some("epic-generic-substitute")),
         ] {
             assert!(refused.expect_err("no right").contains("takes no position"));
         }

@@ -141,7 +141,7 @@ mod review_engine_discussing_tests {
                 stand_in: Some(party(STAND_IN)),
             };
             let mut discussion =
-                Discussion::new(claims, party("owner"), vec![seat], &|_| true).expect("discussion");
+                Discussion::new(claims, party("owner"), vec![seat]).expect("discussion");
             discussion.part_chars = self.part_chars;
             let dir = self.dir();
             act(&Held::open(&dir, discussion, &self.inventory).expect("open"))

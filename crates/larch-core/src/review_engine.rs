@@ -18,6 +18,7 @@
 //!   settle (#9554).
 //! * [`figures`]: what the repairs of a review cost (#9830).
 //! * [`material`]: what a checker of repairs gets (#9830).
+//! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
 //! * [`position`]: one negotiator's positions in one exchange.
 //! * [`settled`]: what the negotiators settled, item by item.
 //! * [`left`]: what is left after the last round.
@@ -45,6 +46,9 @@ pub mod figures;
 pub mod landing;
 pub mod left;
 pub mod material;
+pub mod panel;
+#[cfg(test)]
+mod panel_tests;
 pub mod position;
 pub mod record;
 pub mod repairs;

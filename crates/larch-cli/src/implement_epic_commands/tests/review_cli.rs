@@ -53,6 +53,7 @@ pub(super) mod review_cli_tests {
             staging::{MERGED_LINE, prompt},
             table::{StateTable, Step, StepKind},
         },
+        review_engine::panel::{self as roles, SetupProbe},
         reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
@@ -8454,6 +8455,10 @@ pub(super) mod review_cli_tests {
     impl StartPanel for Answering<'_> {
         fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
             self.epic.probe().map(|_| panel(self.down))
+        }
+
+        fn probe_setups(&self, setups: &[roles::Setup]) -> Result<Vec<SetupProbe>, String> {
+            self.epic.probe_setups(setups)
         }
 
         fn bind(&self, lock: &Path) -> Result<(), String> {

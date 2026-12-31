@@ -82,7 +82,7 @@ pub struct Column {
 }
 
 /// Declare `names` as columns with no alias and no default.
-const fn declare<const N: usize>(names: [&'static str; N]) -> [Column; N] {
+pub(super) const fn declare<const N: usize>(names: [&'static str; N]) -> [Column; N] {
     let mut columns = [Column {
         name: "",
         aliases: &[],
@@ -379,7 +379,7 @@ pub fn reference_step(item: &str) -> (&str, bool) {
         .map_or((item, false), |step| (step, true))
 }
 
-fn cell(text: &str) -> String {
+pub(super) fn cell(text: &str) -> String {
     if text.is_empty() {
         "-".to_owned()
     } else {
@@ -387,11 +387,11 @@ fn cell(text: &str) -> String {
     }
 }
 
-fn list_cell(items: &[String]) -> String {
+pub(super) fn list_cell(items: &[String]) -> String {
     cell(&items.join(","))
 }
 
-fn optional(text: &str) -> Option<String> {
+pub(super) fn optional(text: &str) -> Option<String> {
     (text != "-" && !text.is_empty()).then(|| text.to_owned())
 }
 
@@ -1256,7 +1256,7 @@ pub fn data_file_rows<'a>(
     (rows, faults)
 }
 
-fn render_rows(columns: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
+pub(super) fn render_rows(columns: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
     let mut text = columns.join("\t");
     text.push('\n');
     for row in rows {

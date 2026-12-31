@@ -15,6 +15,11 @@ use tempfile::TempDir;
 #[path = "support/vendor_end.rs"]
 mod vendor_end;
 
+/// The time limit, in seconds, of a launch whose test is not about the limit.
+/// It only ends a test that hangs. On a busy machine a fake vendor took more
+/// than five seconds, and the launch then ended with 124 (#10066).
+const HANGS: &str = "600";
+
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary should build")
 }
@@ -71,7 +76,7 @@ fn subprocess_promotes_json_result_and_writes_legacy_artifacts() {
         .arg(&prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "5", "--read-tools", "--read-tools-add-dir"])
+        .args(["--timeout", HANGS, "--read-tools", "--read-tools-add-dir"])
         .arg(fixture.path())
         .args(["--context-files"])
         .arg(&context)
@@ -138,7 +143,7 @@ fn a_terminated_subprocess_launcher_ends_its_claude() {
         .arg(&prompt)
         .arg("--output-file")
         .arg(fixture.path().join("review.out"))
-        .args(["--timeout", "60"])
+        .args(["--timeout", HANGS])
         .spawn()
         .expect("launcher");
     let written = fixture.path().join("vendor.pid");
@@ -151,22 +156,24 @@ fn subprocess_fast_fails_degraded_auth_and_preserves_failure_artifacts() {
     let fixture = TempDir::new().expect("fixture");
     claude_fixture(
         fixture.path(),
-        "#!/bin/sh\nprintf 'apiKeyHelper failed: did not return a value\\n' >&2\nexec sleep 60\n",
+        "#!/bin/sh\nprintf 'apiKeyHelper failed: did not return a value\\n' >&2\nexec sleep 300\n",
     );
     let prompt = fixture.path().join("prompt.txt");
     let output = fixture.path().join("review.out");
     write(&prompt, "Please review.\n");
+    // A launch that waits for its limit ends with 124 too, but not before it.
+    let limit = Duration::from_secs(120);
     let started = Instant::now();
     larch_with_claude(fixture.path())
         .args(["agent", "launch-claude-subprocess", "--prompt-file"])
         .arg(&prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "30"])
+        .args(["--timeout", &limit.as_secs().to_string()])
         .assert()
         .code(124)
         .stdout(predicate::str::contains("STATUS=TIMEOUT\n"));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < limit);
     assert!(
         fs::read_to_string(format!("{}.stderr", output.display()))
             .expect("stderr")
@@ -205,7 +212,7 @@ fn subprocess_rejects_prompt_and_context_outside_allowed_roots_before_launch() {
         .arg(&outside_prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "5"])
+        .args(["--timeout", HANGS])
         .assert()
         .code(2)
         .stderr(predicate::str::contains(
@@ -217,7 +224,7 @@ fn subprocess_rejects_prompt_and_context_outside_allowed_roots_before_launch() {
         .arg(&prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "5", "--context-files"])
+        .args(["--timeout", HANGS, "--context-files"])
         .arg(&outside_context)
         .assert()
         .code(2)
@@ -257,7 +264,7 @@ fn subprocess_maps_invalid_claude_envelopes_to_the_legacy_exit() {
             .arg(&prompt)
             .args(["--output-file"])
             .arg(&output)
-            .args(["--timeout", "5"])
+            .args(["--timeout", HANGS])
             .assert()
             .code(99)
             .stdout(predicate::str::contains("STATUS=ERROR\n"));
@@ -289,7 +296,7 @@ fn subprocess_preserves_a_nonzero_vendor_exit_and_raw_output() {
         .arg(&prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "5"])
+        .args(["--timeout", HANGS])
         .assert()
         .code(7)
         .stdout(predicate::str::contains("STATUS=ERROR\n"));
@@ -322,7 +329,7 @@ fn subprocess_records_usage_in_the_implement_token_ledger() {
         .arg(&prompt)
         .args(["--output-file"])
         .arg(&output)
-        .args(["--timeout", "5", "--model", "claude-haiku-4-5"])
+        .args(["--timeout", HANGS, "--model", "claude-haiku-4-5"])
         .env("IMPLEMENT_TMPDIR", &telemetry_root)
         .env("TMPDIR", &telemetry_root)
         .assert()
@@ -370,7 +377,7 @@ fn review_uses_the_same_confined_launcher() {
     larch_with_claude(fixture.path())
         .args(["agent", "launch-claude-review"])
         .arg(format!("--output={}", output.display()))
-        .args(["--prompt=Review this inline prompt.", "--timeout=5"])
+        .args(["--prompt=Review this inline prompt.", "--timeout=600"])
         .assert()
         .success();
     assert_eq!(
@@ -428,7 +435,7 @@ fn review_rejects_a_symlinked_derived_context_before_launch() {
         .arg(&output)
         .args(["--prompt", "Review this.", "--diff-file"])
         .arg(&symlinked_diff)
-        .args(["--timeout", "5"])
+        .args(["--timeout", HANGS])
         .assert()
         .code(2)
         .stderr(predicate::str::contains(
@@ -482,7 +489,7 @@ fn review_renders_agent_file_before_entering_the_confined_launcher() {
             "--session-env-path",
         ])
         .arg(&session_env_alias)
-        .args(["--timeout", "5"])
+        .args(["--timeout", HANGS])
         .env("LARCH_PANEL_SITE", "review Step 2")
         .env("LARCH_PANEL_PHASE", "review")
         .env("LARCH_PANEL_ROUND_NUM", "1")
@@ -525,7 +532,7 @@ fn review_preserves_voter_model_selection_and_panel_prompt_telemetry() {
         .arg(&output)
         .args(["--prompt-file"])
         .arg(&prompt)
-        .args(["--role", "voter", "--timeout", "5"])
+        .args(["--role", "voter", "--timeout", HANGS])
         .env("LARCH_VOTER_MODEL", "claude-voter-test")
         .env("LARCH_PANEL_ARTIFACT_DIR", &artifact_dir)
         .env("LARCH_PANEL_SITE", "review Step 2")
@@ -558,7 +565,7 @@ fn review_preserves_voter_model_selection_and_panel_prompt_telemetry() {
             "--model",
             "claude-explicit-test",
             "--timeout",
-            "5",
+            HANGS,
         ])
         .env("LARCH_VOTER_MODEL", "claude-voter-test")
         .assert()

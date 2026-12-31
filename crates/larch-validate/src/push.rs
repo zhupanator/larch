@@ -27,13 +27,13 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// So many last lines of each part with a fault are shown whole.
 const SHOWN: usize = 100;
 
-/// Whether the larch `$2` was built from the rules that the working directory has. `$1`
-/// is the root of the files that it was built from. Git gives a file that it changes the
+/// Whether the larch `$2` was built from the files `$3` and on that the working directory has.
+/// `$1` is the root of the files that it was built from. Git gives a file that it changes the
 /// present time, so a doubtful case is a no.
-const SAME_RULES: &str = r#"for part in larch-lint larch-core/src/credential_names.rs \
-    larch-core/data/credential-names.mk; do
-    newer="$(find "$1/crates/$part" -newer "$2" -print -quit)" && [ -z "$newer" ] \
-        && diff -rq "$1/crates/$part" "crates/$part" > /dev/null || exit 1
+const SAME_FILES: &str = r#"from="$1"; larch="$2"; shift 2
+for one in "$@"; do
+    newer="$(find "$from/$one" -newer "$larch" -print -quit)" && [ -z "$newer" ] \
+        && diff -rq "$from/$one" "$one" > /dev/null || exit 1
 done"#;
 
 /// Run the linters on the changed files, larch's own rules with a larch that is there
@@ -333,9 +333,9 @@ fn policy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>, state: &Path) -> Op
     }
     // A validation can have replaced it since it was chosen.
     let judges = chosen_as_same && same_rules(host, root, &from, &larch);
-    // A shared one can be replaced meanwhile, so each clone gives only its own.
-    if judges && from == root {
-        keep(host, root, state, &larch);
+    // The shared one can be replaced meanwhile, so each clone gives only its own.
+    for own in own(root) {
+        keep(host, root, state, &own);
     }
     if judges {
         return Some(faults);
@@ -357,21 +357,39 @@ const RULES: [&str; 3] = [
     "crates/larch-core/data/credential-names.mk",
 ];
 
-/// The larch of all clones, below the state, with the rules that it was built from.
+/// What the larch of all clones has to share with a clone: the rules, and for the Makefile,
+/// which drives Clippy with it, what chooses the changed files and their targets, and the
+/// version.
+const SHARES: [&str; 8] = [
+    RULES[0],
+    RULES[1],
+    RULES[2],
+    "crates/larch-cli/src/checks_rust_clippy_commands.rs",
+    "crates/larch-cli/src/changed_files.rs",
+    "crates/larch-core/src/implement/relevant_checks.rs",
+    "crates/larch-adapters/src/git",
+    ".claude-plugin/plugin.json",
+];
+
+/// The larch of all clones, below the state, with these files that it was built from. macOS
+/// checks each new program at its first start, so one for all is better than one for each.
 const SHARED: &str = "push/larch";
 
-/// Keep this larch for the clones that have none, if it has the rules of main and the one that
-/// is kept hasn't. The disk shares the bytes of a copy, and the times stay.
+/// Keep the larch of this clone for all, if it has the files of main and the one that is kept
+/// hasn't. The disk shares the bytes of a copy, and the times stay.
 fn keep(host: &impl Host, root: &Path, state: &Path, larch: &Path) {
     const KEEP: &str = r#"new="$1.new"; larch="$2"; kept="$3"; shift 3
-        rm -rf "$new"; mkdir -p "$new/crates/larch-core/src" "$new/crates/larch-core/data"
-        for rule in "$@"; do cp -Rp "$rule" "$new/$rule"; done
+        rm -rf "$new"
+        for one in "$@"; do mkdir -p "$new/${one%/*}"; cp -Rp "$one" "$new/$one"; done
         mkdir -p "$new/target/debug"
         cp -cp "$larch" "$new/target/debug/larch" 2> /dev/null || cp -p "$larch" "$new/target/debug/larch"
         rm -rf "$kept"; mv "$new" "$kept""#;
     let shared = state.join(SHARED);
-    let has_main = || Git::new(host, root).differs_from_main(&RULES);
-    if same_rules(host, root, &shared, &shared.join(OWN)) || !matches!(has_main(), Ok(false)) {
+    let same = |from: &Path, larch: &Path| same_files(host, root, from, larch, &SHARES);
+    if same(&shared, &shared.join(OWN))
+        || !same(root, larch)
+        || !matches!(Git::new(host, root).differs_from_main(&SHARES), Ok(false))
+    {
         return;
     }
     let Ok(Some(_alone)) = fs::create_dir_all(state.join("push"))
@@ -384,7 +402,7 @@ fn keep(host: &impl Host, root: &Path, state: &Path, larch: &Path) {
     let larch = larch.display().to_string();
     let argv = [
         &["sh", "-ec", KEEP, "keep", &shared, &larch, &shared][..],
-        &RULES,
+        &SHARES,
     ]
     .concat();
     let mut step = Step::new("keep-larch", root, &argv);
@@ -409,14 +427,11 @@ fn scan(root: &Path, larch: &Path) -> Step {
 const OWN: &str = "target/debug/larch";
 
 /// The root of the files that a larch was built from, the larch, and whether it has the rules
-/// of this clone: the newest that has them, else the newest of all.
+/// of this clone: the one of all clones if it has them, then the newest, else the newest of all.
 fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBuf, bool)> {
     let shared = state.join(SHARED);
-    let mut found = vec![
-        (root.to_owned(), root.join(OWN)),
-        (root.to_owned(), root.join(TEST_BUILD).join("debug/larch")),
-        (shared.clone(), shared.join(OWN)),
-    ];
+    let mut found = vec![(shared.clone(), shared.join(OWN))];
+    found.extend(own(root).map(|larch| (root.to_owned(), larch)));
     found.extend(trees::all(state).into_iter().map(|tree| {
         let larch = tree.join(KEPT);
         (tree, larch)
@@ -425,15 +440,26 @@ fn larch(host: &impl Host, root: &Path, state: &Path) -> Option<(PathBuf, PathBu
     found.retain(|(_, larch)| built(larch).is_some());
     found.sort_by_key(|(_, larch)| Reverse(built(larch)));
     let same = |one: &(PathBuf, PathBuf)| same_rules(host, root, &one.0, &one.1);
-    let first = found.iter().position(same);
+    let is_shared = |one: &(PathBuf, PathBuf)| one.0 == shared;
+    let first = found.iter().position(|one| is_shared(one) && same(one));
+    let first = first.or_else(|| found.iter().position(same));
     let (from, larch) = found.into_iter().nth(first.unwrap_or(0))?;
     Some((from, larch, first.is_some()))
 }
 
+/// Where this clone can have a larch.
+fn own(root: &Path) -> [PathBuf; 2] {
+    [root.join(OWN), root.join(TEST_BUILD).join("debug/larch")]
+}
+
 fn same_rules(host: &impl Host, root: &Path, from: &Path, larch: &Path) -> bool {
+    same_files(host, root, from, larch, &RULES)
+}
+
+fn same_files(host: &impl Host, root: &Path, from: &Path, larch: &Path, files: &[&str]) -> bool {
     let (from, larch) = (from.display().to_string(), larch.display().to_string());
-    let argv = ["sh", "-c", SAME_RULES, "same", &from, &larch];
-    let mut step = Step::new("same-rules", root, &argv);
+    let argv = [&["sh", "-c", SAME_FILES, "same", &from, &larch][..], files].concat();
+    let mut step = Step::new("same-files", root, &argv);
     step.within = Some(Duration::from_secs(5));
     host.capture(&step).is_ok_and(|(code, _)| code == Some(0))
 }
@@ -458,6 +484,9 @@ mod tests {
             "core/data/credential-names.mk",
         ] {
             file(&of.join(format!("crates/larch-{part}")), "a rule");
+        }
+        for one in &SHARES[3..] {
+            file(&of.join(one), "a part");
         }
     }
 
@@ -572,6 +601,7 @@ mod tests {
         let git = Git::new(&host, &root);
         let git = |arguments: &[&str]| git.git(arguments).expect("git");
         git(&["init", "--quiet"]);
+        file(&root.join(".gitignore"), "target");
         git(&["add", "."]);
         let who = [
             "-c",
@@ -595,9 +625,26 @@ mod tests {
         keep(&host, &root, &state, &own);
 
         fs::remove_file(&own).expect("gone");
-        let (_, kept, same) = larch(&host, &root, &state).expect("the kept one");
-        assert!(same);
-        assert_eq!(fs::read_to_string(kept).expect("a larch"), "a larch");
+        let kept = || {
+            let (from, kept, same) = larch(&host, &root, &state).expect("the kept one");
+            assert!(same && from == state.join(SHARED));
+            fs::read_to_string(kept).expect("a larch")
+        };
+        assert_eq!(kept(), "a larch");
+        file(&own, "another larch");
+        keep(&host, &root, &state, &own);
+        assert_eq!(kept(), "a larch", "one for all is enough");
+
+        // The next version has the same rules.
+        file(&root.join(SHARES[7]), "the next version");
+        file(&own, "the next larch");
+        git(&["add", "."]);
+        git(&[&who[..], &["commit", "--quiet", "--message", "b"]].concat());
+        keep(&host, &root, &state, &own);
+        assert_eq!(kept(), "a larch", "main hasn't that version");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        keep(&host, &root, &state, &own);
+        assert_eq!(kept(), "the next larch");
     }
 
     #[test]

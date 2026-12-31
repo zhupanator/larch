@@ -78,10 +78,22 @@ lint: test-harnesses rust-lint lint-only
 
 .PHONY: rust-check rust-clippy-binary release-driver rust-fmt rust-clippy rust-build rust-test rust-deny rust-lint rebalance-tests
 
-# Build the larch binary the Rust-owned changed-path clippy gate runs through,
-# unless the caller already supplied a prebuilt LARCH_BINARY.
+# The larch binary that the Rust-owned changed-path clippy gate runs through, unless the
+# caller already supplied a prebuilt LARCH_BINARY: the one that `make push-check` keeps for
+# all clones of a Mac, if the files kept with it are those of this clone, else a new build.
+# Sets `larch`.
+CLIPPY_LARCH = larch="$${HOME:-}/.cache/larch-validate/push/larch/target/debug/larch"; \
+	files="$$(cd "$${larch%/target/*}" 2>/dev/null && find crates .claude-plugin -type f)"; \
+	case "$$files" in *crates/larch-cli/src/checks_rust_clippy_commands.rs*) ;; *) larch="" ;; esac; \
+	if [ ! -x "$$larch" ] || \
+		[ "$$(cksum $$files 2>/dev/null)" != "$$(cd "$${larch%/target/*}" && cksum $$files)" ]; then \
+		cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \
+		larch="$$(pwd -P)/target/debug/larch"; \
+	fi
+
+# Says which one that is.
 rust-clippy-binary:
-	@cargo build --quiet --locked --package larch-cli --bin larch
+	@$(CLIPPY_LARCH); echo "$$larch"
 
 # Build the driver that runs /release from this checkout. It is never shipped, so
 # larch's own crates skip optimization; that is most of the compile time. The
@@ -129,10 +141,7 @@ rebalance-tests:
 	@$(RELEASE_LARCH) rebalance-tests run $(ARGS)
 
 rust-check:
-	@if [ -z "$${LARCH_BINARY:-}" ]; then \
-		cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \
-		export LARCH_BINARY="$$(pwd -P)/target/debug/larch"; \
-	fi; \
+	@if [ -z "$${LARCH_BINARY:-}" ]; then $(CLIPPY_LARCH); export LARCH_BINARY="$$larch"; fi; \
 	CLAUDE_PLUGIN_ROOT="$$(pwd -P)" scripts/larch.sh checks rust-clippy --repo-root "$$(pwd -P)" --changed-from-git
 
 rust-fmt:
@@ -205,7 +214,7 @@ $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-vali
 # Start in the background, or join an equal request. ARGS takes `--measure`,
 # `--threads N` and `--progress DIR`.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(VALIDATE_CLASS) $(ARGS)
+	@$(VALIDATE_RUN) start $(VALIDATE_TESTS) $(VALIDATE_CLASS) $(ARGS)
 
 # A branch from before #10056 took the watcher of pull requests out still starts
 # its supervisor, which runs this target of main every 30 s and never ends by

@@ -876,6 +876,8 @@ mod tests {
             let root = root.canonicalize().expect("a directory");
             said.replace(&root.display().to_string(), ".")
         };
+        // The folder of the kept larch has that name too.
+        let has_driver = |recipes: &str| recipes.contains("target/validate/larch-validate");
         for (target, class) in [
             ("rust-lint", "larch-validate shared -- "),
             ("rust-clippy", "larch-validate shared -- "),
@@ -890,12 +892,12 @@ mod tests {
         ] {
             let asks = recipes("", target);
             let expected = cfg!(target_os = "macos") && !class.is_empty();
-            assert_eq!(asks.contains("larch-validate"), expected, "{asks}");
+            assert_eq!(has_driver(&asks), expected, "{asks}");
             assert!(!expected || asks.contains(class), "{asks}");
             assert_eq!(recipes("GITHUB_ACTIONS=false LARCH_TURN=", target), asks);
             for setting in ["LARCH_TURN=held", "GITHUB_ACTIONS=true"] {
                 let asks = recipes(setting, target);
-                assert!(!asks.contains("larch-validate"), "{setting}: {asks}");
+                assert!(!has_driver(&asks), "{setting}: {asks}");
             }
         }
     }

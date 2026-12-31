@@ -978,18 +978,19 @@ fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
 
 /// Where a step lands by its review's evidence, whether its PRs' targets still
 /// hold what the review read them on: a target can be reset without a change of
-/// its name or of a head. `Some` ends the pass before the merge of `pr`.
+/// its name or of a head. `step` has the PRs that this landing was given, which its
+/// row can lack. `Some` ends the pass before the merge of `pr`.
 async fn target_stands(
     forge: &dyn RunForge,
     run: &Run,
-    row: &Step,
+    step: &Step,
     pr: &str,
 ) -> Result<Option<Next>, String> {
-    if !reviewing::by_evidence(run, row)? {
+    if !reviewing::by_evidence(run, step)? {
         return Ok(None);
     }
     Ok(
-        match super::evidence_gate::target_lost(forge, run, row).await {
+        match super::evidence_gate::target_lost(forge, run, step).await {
             Ok(lost) => lost.map(|(head, why)| {
                 Next::Done(Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}"))))
             }),
@@ -1282,7 +1283,7 @@ impl Lander<'_> {
         if let Some(end) = self.regate_reformat().await {
             return Ok(Some(Next::Done(Some(end))));
         }
-        if let Some(next) = target_stands(self.forge, self.run, self.row, &attempt.pr).await? {
+        if let Some(next) = target_stands(self.forge, self.run, &self.step, &attempt.pr).await? {
             return Ok(Some(next));
         }
         Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
@@ -2040,7 +2041,7 @@ impl Lander<'_> {
     async fn lift_stands(
         forge: &dyn RunForge,
         run: &Run,
-        row: &Step,
+        (step, row): (&Step, &Step),
         (pr, head, target, waived, absence): LiftFacts<'_>,
     ) -> Result<Option<Next>, String> {
         let stands: Result<bool, String> = async {
@@ -2069,7 +2070,7 @@ impl Lander<'_> {
             Ok(false) => return Ok(Some(Next::Again)),
             Err(why) => return Ok(Some(unread_again(pr, &why))),
         }
-        if let Some(next) = target_stands(forge, run, row, pr).await? {
+        if let Some(next) = target_stands(forge, run, step, pr).await? {
             return Ok(Some(next));
         }
         Ok(held(run, row)?.map(|end| Next::Done(Some(end))))
@@ -2107,7 +2108,7 @@ impl Lander<'_> {
             &waived,
             absence.as_ref(),
         );
-        if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+        if let Some(next) = Self::lift_stands(forge, run, (&self.step, row), facts).await? {
             return Ok(next);
         }
         self.sending(attempt, false)?;
@@ -2125,7 +2126,7 @@ impl Lander<'_> {
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
             > {
                 Box::pin(async move {
-                    if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+                    if let Some(next) = Self::lift_stands(forge, run, (step, row), facts).await? {
                         let why = match &next {
                             Next::Done(Some(Landing::Blocked(why))) => why.clone(),
                             _ => "the PR or its target changed".to_owned(),

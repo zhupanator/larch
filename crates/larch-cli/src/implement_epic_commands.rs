@@ -2577,6 +2577,10 @@ impl Run {
     /// write, and only [`Self::save_accepting`] adds one. The CI checks that
     /// row owes (#9792) stay too: only [`Self::save_accepting`] ends one.
     ///
+    /// Two writes of `state.tsv` pass it by: `loop-relocate` (`relocating.rs`),
+    /// which renames the project in what is saved, and the temporary run of a
+    /// migration for the `reviewed` gate (`migrating.rs`), which has no saved row.
+    ///
     /// # Errors
     /// Refuses a table without a step that has one, and a saved table that
     /// can't be read: nothing is lost by a write.

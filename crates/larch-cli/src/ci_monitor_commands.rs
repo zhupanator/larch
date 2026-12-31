@@ -6,6 +6,7 @@ use crate::{
         ParsedCommandLine, missing, option_text as text, parse_python_int, parse_with_flags,
     },
     github_repository_resolution::{commits_behind_base, repository_ref, valid_git_label},
+    merge_gate,
 };
 use clap::Args;
 use larch_adapters::{
@@ -16,10 +17,10 @@ use larch_adapters::{
 use larch_core::{
     CI_POLL_INTERVAL_SECONDS, CheckObservation, CheckRun, CiCounters, CiDecision, CiFailure,
     CiReport, CiStatus, CiStatusKind, ExternalProcessRunner, FailedCheck, GitHubActionsError,
-    GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, ProcessCancellation,
-    ProcessErrorKind, PullRequestCiState, PullRequestMergeState, StatusFailureState, WorkflowRun,
-    ci_decide, ci_line, ci_merge_state_conflicted, classify_checks, private_atomic_write,
-    read_job_faults,
+    GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef, MergeGate,
+    ProcessCancellation, ProcessErrorKind, PullRequestCiState, PullRequestMergeState,
+    StatusFailureState, WorkflowRun, ci_decide, ci_line, ci_merge_state_conflicted,
+    classify_checks, private_atomic_write, read_job_faults, sanitize_diagnostic_line,
 };
 use std::{
     ffi::OsString,
@@ -120,6 +121,13 @@ trait CiStatusService: Sync {
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(u32, Vec<String>), GitHubActionsError>;
+    /// Judge the head as the merge will.
+    async fn read_gate(
+        &self,
+        repository: &GitHubRepositoryRef,
+        number: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<MergeGate, String>;
 }
 
 impl CiStatusService for OctocrabGitHubService {
@@ -169,6 +177,20 @@ impl CiStatusService for OctocrabGitHubService {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(u32, Vec<String>), GitHubActionsError> {
         self.failed_job(repository, job_id, cancellation).await
+    }
+
+    async fn read_gate(
+        &self,
+        repository: &GitHubRepositoryRef,
+        number: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<MergeGate, String> {
+        let (owner, name) = (repository.owner(), repository.name());
+        let pull = self
+            .release_candidate_pull_request(cancellation, owner, name, number)
+            .await
+            .map_err(|error| error.to_string())?;
+        merge_gate::read(self, cancellation, repository, number, &pull.head_oid).await
     }
 }
 
@@ -248,6 +270,7 @@ pub fn decide(arguments: &Arguments) -> ExitCode {
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
+            open_checks: None,
             conflicted: conflicted_text.eq_ignore_ascii_case("true"),
             checks_empty: false,
             checks_observed: true,
@@ -319,7 +342,7 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
         Err(error) => {
             if let Some(path) = &query.output_file {
                 let fallback = unexpected_wait_result(0);
-                if publish_wait_files(path, &wait_output(&fallback, &query), 1).is_err() {
+                if publish_wait_files(path, &answer(&fallback, &query), 1).is_err() {
                     return ExitCode::from(1);
                 }
                 return ExitCode::SUCCESS;
@@ -334,7 +357,7 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
             let result = unexpected_wait_result(elapsed);
             let code = signal_exit_code(signal);
             if let Some(path) = &query.output_file
-                && publish_wait_files(path, &wait_output(&result, &query), code).is_err()
+                && publish_wait_files(path, &answer(&result, &query), code).is_err()
             {
                 return ExitCode::from(1);
             }
@@ -342,12 +365,12 @@ pub fn wait(arguments: &Arguments) -> ExitCode {
         }
     };
     if let Some(path) = &query.output_file {
-        let text = wait_output(&result, &query);
+        let text = answer(&result, &query);
         if publish_wait_files(path, &text, 0).is_err() {
             return ExitCode::from(1);
         }
     } else {
-        print!("{}", wait_output(&result, &query));
+        print!("{}", answer(&result, &query));
     }
     ExitCode::SUCCESS
 }
@@ -703,6 +726,8 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         cancellation,
     )
     .await;
+    let open_checks =
+        hold_unmergeable(service, arguments, number, &mut observation, cancellation).await?;
     let red = observation.kind == CiStatusKind::Fail;
     let run = observation.failed.iter().find_map(|check| check.run_id);
     Ok(CiStatus {
@@ -712,6 +737,7 @@ async fn gather_status<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         failed: observation.failed,
         unfinished: observation.unfinished,
         unchecked: observation.unchecked,
+        open_checks,
         conflicted,
         checks_empty: observation.empty,
         checks_observed: true,
@@ -955,6 +981,44 @@ async fn read_failure(
     failure
 }
 
+/// Take back a pass that the merge would refuse: what keeps the head from being merged.
+async fn hold_unmergeable(
+    service: &(impl CiStatusService + ?Sized),
+    arguments: &StatusArguments,
+    number: u64,
+    observation: &mut CheckObservation,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<Option<String>, String> {
+    if observation.kind != CiStatusKind::Pass {
+        return Ok(None);
+    }
+    let gate = service
+        .read_gate(&arguments.repository, number, cancellation)
+        .await?;
+    let MergeGate::Open(open) = gate else {
+        return Ok(None);
+    };
+    observation.kind = if open.failed {
+        CiStatusKind::Fail
+    } else {
+        CiStatusKind::Pending
+    };
+    let why = sanitize_diagnostic_line(&open.why);
+    if open.failed {
+        // No check failed, so the repair learns from this what is missing.
+        let run = open.failed_run_id.and_then(|run| run.parse().ok());
+        let (owner, name) = (arguments.repository.owner(), arguments.repository.name());
+        let url = |run: u64| format!("https://github.com/{owner}/{name}/actions/runs/{run}");
+        observation.failed.push(FailedCheck {
+            name: format!("the merge requires more: {why}"),
+            url: run.map_or_else(String::new, url),
+            run_id: run,
+            job_id: None,
+        });
+    }
+    Ok(Some(why))
+}
+
 async fn check_runs(
     service: &(impl CiStatusService + ?Sized),
     arguments: &StatusArguments,
@@ -1025,7 +1089,8 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
                 None => return Ok(terminal(CiStatus::error(), decision, started)),
             },
         };
-        let last = clock.elapsed().saturating_sub(suspended) + interval >= timeout;
+        let spent = clock.elapsed().saturating_sub(suspended);
+        let last = spent + interval >= timeout;
         if red.look(&mut status, last) {
             eprintln!(
                 "ci_monitor: failed so far: {}; others go on, and the answer comes when all have ended",
@@ -1076,21 +1141,35 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             ));
         }
         polls += 1;
+        let pause = pause(&status, timeout.saturating_sub(spent));
         eprintln!(
-            "ci_monitor: poll {polls} pending after {}s; sleeping {}s",
+            "ci_monitor: poll {polls} pending after {}s{}; sleeping {}s",
             started.elapsed().as_secs(),
-            CI_POLL_INTERVAL_SECONDS
+            open_told(&status),
+            pause.as_secs()
         );
         let sleep_started = Instant::now();
-        tokio::time::sleep(interval).await;
+        tokio::time::sleep(pause).await;
         if sleep_started.elapsed() > Duration::from_secs(60) {
             eprintln!(
                 "ci_monitor: detected {}s real-time gap during poll {polls} (threshold 60s); probable host suspend, not counting it",
                 sleep_started.elapsed().as_secs()
             );
-            suspended += sleep_started.elapsed().saturating_sub(interval);
+            suspended += sleep_started.elapsed().saturating_sub(pause);
         }
     }
+}
+
+/// How long to wait for the next look, with `left` of the time.
+fn pause(status: &CiStatus, left: Duration) -> Duration {
+    let interval = Duration::from_secs(CI_POLL_INTERVAL_SECONDS);
+    if status.open_checks.is_none() {
+        return interval;
+    }
+    // The look at what the target requires takes a dozen requests or more. But the last
+    // look comes at the end of the time.
+    let left = left.saturating_sub(interval);
+    (interval * 5).min(left).max(interval)
 }
 
 fn terminal(status: CiStatus, decision: CiDecision, started: Instant) -> WaitResult {
@@ -1098,11 +1177,12 @@ fn terminal(status: CiStatus, decision: CiDecision, started: Instant) -> WaitRes
         .bail_reason
         .map_or_else(String::new, |reason| format!(" ({reason})"));
     eprintln!(
-        "ci_monitor: CI {} after {}s -> {}{}",
+        "ci_monitor: CI {} after {}s -> {}{}{}",
         status.kind.as_str(),
         started.elapsed().as_secs(),
         decision.action,
-        suffix
+        suffix,
+        open_told(&status)
     );
     WaitResult {
         status,
@@ -1110,6 +1190,21 @@ fn terminal(status: CiStatus, decision: CiDecision, started: Instant) -> WaitRes
         elapsed: started.elapsed().as_secs(),
         report: None,
     }
+}
+
+fn open_told(status: &CiStatus) -> String {
+    status
+        .open_checks
+        .as_ref()
+        .map_or_else(String::new, |open| format!("; not passed: {open}"))
+}
+
+/// The line that names what keeps a head with green checks from being merged.
+fn open_line(status: &CiStatus) -> String {
+    status
+        .open_checks
+        .as_ref()
+        .map_or_else(String::new, |open| format!("OPEN_CHECKS={open}\n"))
 }
 
 const fn unexpected_wait_result(elapsed: u64) -> WaitResult {
@@ -1137,6 +1232,7 @@ fn emit_status(status: &CiStatus) {
         status.failed_run_id.as_deref().unwrap_or_default()
     );
     println!("CONFLICTED={}", status.conflicted);
+    print!("{}", open_line(status));
 }
 
 fn emit_decision(decision: CiDecision) {
@@ -1182,23 +1278,32 @@ fn write_failures(query: &WaitArguments, report: &CiReport) -> String {
     written.map_or_default(|()| file.display().to_string())
 }
 
-/// The result. A red has more fields: the file with every failure, the failed checks,
-/// the first faults, and how many others there are.
-fn wait_output(result: &WaitResult, query: &WaitArguments) -> String {
-    let mut text = format!(
-        "ACTION={}\nCI_STATUS={}\nBEHIND_COUNT={}\nCONFLICTED={}\nFAILED_RUN_ID={}\nBAIL_REASON={}\nITERATION={}\nELAPSED={}\n",
+fn wait_output(result: &WaitResult, iteration: u64) -> String {
+    format!(
+        "ACTION={}\nCI_STATUS={}\nBEHIND_COUNT={}\nCONFLICTED={}\nFAILED_RUN_ID={}\nBAIL_REASON={}\nITERATION={}\nELAPSED={}\n{}",
         result.decision.action,
         result.status.kind.as_str(),
         result.status.behind_count,
         result.status.conflicted,
         result.status.failed_run_id.as_deref().unwrap_or_default(),
         result.decision.bail_reason.unwrap_or_default(),
-        query.counters.iteration,
+        iteration,
         result.elapsed,
-    );
-    let Some(report) = &result.report else {
-        return text;
-    };
+        open_line(&result.status),
+    )
+}
+
+/// The whole answer of a wait.
+fn answer(result: &WaitResult, query: &WaitArguments) -> String {
+    let red = result.report.as_ref();
+    let red = red.map_or_else(String::new, |report| red_output(report, query));
+    wait_output(result, query.counters.iteration) + &red
+}
+
+/// What a red has more: the file with every failure, the failed checks, the first faults,
+/// and how many others there are.
+fn red_output(report: &CiReport, query: &WaitArguments) -> String {
+    let mut text = String::new();
     let file = write_failures(query, report);
     let mut field = |key: &str, value: &str| {
         let value = if value.len() > VALUE_BYTES {
@@ -1298,7 +1403,8 @@ fn appended(path: &Path, suffix: &str) -> PathBuf {
 mod tests {
     use super::*;
     use larch_core::{
-        CheckBucket, DuplicatePolicy, GitHubActionsError, KvDocument, ParseOptions, ProcessError,
+        CheckBucket, DuplicatePolicy, GitHubActionsError, KvDocument, OpenGate, ParseOptions,
+        ProcessError,
     };
     use larch_test_support::{
         FakeProcessRunner, GitFixture, GitRepository, NeverCancelled, ProcessOutputBuilder,
@@ -1321,6 +1427,8 @@ mod tests {
         logs: Mutex<BTreeMap<u64, VecDeque<String>>>,
         /// What the list of the checks takes.
         delay: Duration,
+        /// The merge's judgements, and a pass after the last.
+        gates: Mutex<VecDeque<Result<MergeGate, String>>>,
     }
 
     impl FakeCiService {
@@ -1345,6 +1453,9 @@ mod tests {
             let mut checks = self.checks.lock().unwrap();
             let next = if checks.len() > 1 { checks.pop_front() } else { checks.front().cloned() };
             async { tokio::time::sleep(self.delay).await; next.unwrap() }
+        }
+        fn read_gate(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<MergeGate, String>> {
+            std::future::ready(self.gates.lock().unwrap().pop_front().unwrap_or(Ok(MergeGate::Passed { unread: None })))
         }
         fn read_run(&self, _repository: &GitHubRepositoryRef, run_id: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<WorkflowRun, GitHubActionsError>> {
             let run = self.runs.lock().unwrap().get_mut(&run_id).and_then(|run| if run.len() > 1 { run.pop_front() } else { run.front().copied() });
@@ -1406,7 +1517,7 @@ mod tests {
         let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query)
             .await
             .unwrap();
-        let output = wait_output(&result, &query);
+        let output = answer(&result, &query);
         let fields = KvDocument::parse(&output, ParseOptions::legacy()).unwrap();
         let fields = fields.select(DuplicatePolicy::Last);
         let file = fs::read_to_string(root.path().join("failures.md"));
@@ -1561,6 +1672,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_pass_that_the_merge_refuses_is_a_failure_in_the_list() {
+        let polls = [Ok(vec![job(9, 4, "lint", CheckBucket::Cancel)])];
+        let clean = Ok(pull(false, PullRequestMergeState::Clean));
+        let mut service = FakeCiService::new([clean], polls);
+        let gate = MergeGate::Open(OpenGate {
+            why: "required check lint: cancelled".to_owned(),
+            failed: true,
+            failed_run_id: Some("9".to_owned()),
+        });
+        service.gates = Mutex::new([Ok(gate)].into());
+        let runner = FakeProcessRunner::new([Ok(ProcessOutputBuilder::success().build())]);
+        let root = tempfile::tempdir().unwrap();
+        service.runs = Mutex::new([(9, [("completed", 1)].into())].into());
+        let mut query = wait_query(600, 0, 0);
+        query.failures_file = root.path().join("failures.md");
+        let result = poll_ci(&service, &runner, &NeverCancelled, root.path(), &query);
+        let text = answer(&result.await.unwrap(), &query);
+        for part in [
+            "\nOPEN_CHECKS=required check lint: cancelled\nFAILED_CHECKS=1\n",
+            "\nFAILED_CHECK_1=the merge requires more: required check lint: cancelled https://github.com/o/r/actions/runs/9\n",
+            "\nNOT_CHECKED_1=lint\n",
+            "\nFAILED_RUN_IDS=9\n",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_time_of_requests_counts_too() {
         let slow = job(9, 5, "slow", CheckBucket::Pending);
         let polls = [Ok(vec![job(9, 4, "lint", CheckBucket::Fail), slow])];
@@ -1712,7 +1851,7 @@ mod tests {
     #[rustfmt::skip]
     fn output_file_contract_keeps_order_and_done_marker() {
         let root=tempfile::tempdir().unwrap(); let path=root.path().join("wait.env"); let result=WaitResult { status: CiStatus::pending(), decision: CiDecision::bail("poll-budget-exhausted"), elapsed: 12, report: None }; let mut query=wait_query(1,0,0); query.counters.iteration=3;
-        publish_wait_files(&path,&wait_output(&result,&query),0).unwrap();
+        publish_wait_files(&path,&wait_output(&result,3),0).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(),"ACTION=bail\nCI_STATUS=pending\nBEHIND_COUNT=0\nCONFLICTED=false\nFAILED_RUN_ID=\nBAIL_REASON=poll-budget-exhausted\nITERATION=3\nELAPSED=12\n"); assert_eq!(fs::read_to_string(root.path().join("wait.env.done")).unwrap(),"0\n");
     }
 
@@ -1738,6 +1877,87 @@ mod tests {
     fn immediate_passing_poll_reaches_the_terminal_merge_decision() {
         let result=LarchRuntime::new().unwrap().block_on(run_poll([Ok(pull(false,PullRequestMergeState::Clean))],[Ok(vec![pass_check()])],[Ok(ProcessOutputBuilder::success().build())],&wait_query(1,0,0)));
         assert_eq!(result.decision.action,"merge");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn green_checks_pass_only_when_the_merge_would_take_them() {
+        let open = |failed: bool, run: Option<&str>| {
+            Ok(MergeGate::Open(OpenGate {
+                why: "required check lint\nX=1".to_owned(),
+                failed,
+                failed_run_id: run.map(str::to_owned),
+            }))
+        };
+        let passed = || {
+            let unread = Some("the rules can't be read".to_owned());
+            Ok(MergeGate::Passed { unread })
+        };
+        let root = tempfile::tempdir().unwrap();
+        for (gates, action, kind, run) in [
+            (vec![passed()], "merge", CiStatusKind::Pass, None),
+            // Cancelled.
+            (
+                vec![open(true, Some("12"))],
+                "evaluate_failure",
+                CiStatusKind::Fail,
+                Some("12"),
+            ),
+            // Without a result, which may still come.
+            (
+                vec![open(false, None), passed()],
+                "merge",
+                CiStatusKind::Pass,
+                None,
+            ),
+            (
+                vec![open(false, None), open(false, None)],
+                "bail",
+                CiStatusKind::Pending,
+                None,
+            ),
+            // One failed read is no answer.
+            (
+                vec![Err("offline".to_owned()), passed()],
+                "merge",
+                CiStatusKind::Pass,
+                None,
+            ),
+        ] {
+            let clean = || Ok(pull(false, PullRequestMergeState::Clean));
+            let mut service = FakeCiService::new(
+                [clean(), clean()],
+                [Ok(vec![pass_check()]), Ok(vec![pass_check()])],
+            );
+            service.gates = Mutex::new(gates.into());
+            let runner =
+                FakeProcessRunner::new([0, 1].map(|_| Ok(ProcessOutputBuilder::success().build())));
+            let started = tokio::time::Instant::now();
+            let result = poll_ci(
+                &service,
+                &runner,
+                &NeverCancelled,
+                root.path(),
+                &wait_query(60, 0, 0),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (
+                    result.decision.action,
+                    result.status.kind,
+                    result.status.failed_run_id.as_deref()
+                ),
+                (action, kind, run)
+            );
+            assert!(started.elapsed() < Duration::from_secs(61));
+            // The answer names what is open, on one line of its own.
+            let output = wait_output(&result, 0);
+            assert_eq!(
+                output.contains("\nOPEN_CHECKS=required check lintX=1\n"),
+                kind != CiStatusKind::Pass,
+                "{output}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

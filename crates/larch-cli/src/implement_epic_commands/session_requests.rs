@@ -82,6 +82,15 @@ fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
 /// # Errors
 /// Names a directory or a request that can't be read.
 pub(super) fn requests_of(dir: &Path) -> Result<Vec<Request>, String> {
+    let numbers = numbers_of(dir)?;
+    numbers
+        .into_iter()
+        .map(|at| read_request(dir, at))
+        .collect()
+}
+
+/// The numbers of the requests of the step directory `dir`, in order.
+fn numbers_of(dir: &Path) -> Result<Vec<u32>, String> {
     let names = match super::all_file_names(dir) {
         Ok(names) => names,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -92,14 +101,23 @@ pub(super) fn requests_of(dir: &Path) -> Result<Vec<Request>, String> {
         .filter_map(|name| Request::number_of(name))
         .collect();
     numbers.sort_unstable();
-    numbers
-        .into_iter()
-        .map(|number| {
-            let path = dir.join(Request::file(number));
-            let text = read_optional_text(&path)?.ok_or_else(|| unread(&path, &"it is gone"))?;
-            Request::parse(&text).map_err(|why| unread(&path, &why))
-        })
-        .collect()
+    Ok(numbers)
+}
+
+fn read_request(dir: &Path, number: u32) -> Result<Request, String> {
+    let path = dir.join(Request::file(number));
+    let text = read_optional_text(&path)?.ok_or_else(|| unread(&path, &"it is gone"))?;
+    Request::parse(&text).map_err(|why| unread(&path, &why))
+}
+
+/// The newest request of the step directory `dir`.
+///
+/// # Errors
+/// As [`requests_of`].
+pub(super) fn last_request(dir: &Path) -> Result<Option<Request>, String> {
+    let numbers = numbers_of(dir)?;
+    let last = numbers.last();
+    last.map(|last| read_request(dir, *last)).transpose()
 }
 
 pub(super) fn save(dir: &Path, request: &Request) -> Result<(), String> {
@@ -165,7 +183,7 @@ impl Evidence {
             Ok(None) => return Seen::Nothing,
             Err(why) => return Seen::Unread(one_line(why)),
         };
-        let id = agent_id(agent);
+        let id = agent.id();
         match &agent.end {
             AgentEnd::Ended => Seen::Ended(id.to_owned()),
             AgentEnd::Running => Seen::Running(id.to_owned()),
@@ -177,7 +195,7 @@ impl Evidence {
     /// host's records, also when its end can't be told.
     pub(super) fn launched(&self, request: &Request) -> Option<String> {
         let agent = self.agent(request).ok()??;
-        self.is_own(request).then(|| agent_id(agent).to_owned())
+        self.is_own(request).then(|| agent.id().to_owned())
     }
 
     /// The agents of this session that repair a red default branch and may
@@ -188,7 +206,7 @@ impl Evidence {
         live.filter_map(|agent| {
             let named = agent.chain.first()?.strip_prefix("red-main ")?;
             let project = named.split(' ').next()?.to_ascii_lowercase();
-            Some((project, agent_id(agent).to_owned()))
+            Some((project, agent.id().to_owned()))
         })
         .collect()
     }
@@ -203,14 +221,18 @@ impl Evidence {
                     named == agent.chain.first()
                         && since.is_some_and(|(started, given)| started.as_second() >= given)
                 },
-                |known| known == agent_id(agent),
+                |known| agent.is(known) && has_begun(request, agent),
             )
         }))
     }
 }
 
-fn agent_id(agent: &SessionAgent) -> &str {
-    agent.stem.strip_prefix("agent-").unwrap_or(&agent.stem)
+/// Whether `agent` shows that it works on `request`, or did. A woken one still
+/// has the end of its turn before on record until the host writes it anew.
+fn has_begun(request: &Request, agent: &SessionAgent) -> bool {
+    request.channel != Channel::Wake
+        || !matches!(agent.end, AgentEnd::Ended)
+        || agent.changed > request.given
 }
 
 /// What became of the answer to `request`: a file written before the request
@@ -315,13 +337,18 @@ pub(super) fn unused_briefs(dir: &Path, request: &Request) -> Result<Vec<String>
 }
 
 /// The briefs of the newest request of the step directory `dir`, when it is a
-/// start that the host was never given: they prove no agent. `None` when it was
-/// given, or when the files don't show it.
+/// request that was never given: they prove no agent. `None` when it was given,
+/// or when the files don't show it.
 pub(super) fn never_given(dir: &Path) -> Option<Vec<String>> {
-    let last = requests_of(dir).ok()?.pop()?;
-    let ungiven = last.channel == Channel::Start && last.given.is_none();
-    ungiven.then(|| unused_briefs(dir, &last).ok())?
+    let last = last_request(dir).ok()??;
+    last.given
+        .is_none()
+        .then(|| unused_briefs(dir, &last).ok())?
 }
+
+/// The steps whose next request the session command can't prepare, a line each,
+/// while it asks the scheduler what else may take their slots.
+pub(super) const UNPREPARED: &str = "unprepared";
 
 /// How many starts of a step the host may fail in one session.
 pub(super) const FAILED_STARTS: usize = 2;
@@ -336,11 +363,13 @@ pub(super) fn unstartable(run: &Run, table: &StateTable) -> Result<Vec<String>, 
         return Ok(Vec::new());
     }
     let session = run.session().0;
+    let unprepared = read_optional_text(&run.dir.join(UNPREPARED))?.unwrap_or_default();
     let failed = |step: &&Step| {
         use StepState::{Doing, Review, Todo};
-        matches!(step.state, Todo | Doing | Review)
-            && requests_of(&run.dir.join("steps").join(&step.name))
-                .is_ok_and(|requests| failed_starts(&requests, session) >= FAILED_STARTS)
+        unprepared.lines().any(|name| name == step.name)
+            || matches!(step.state, Todo | Doing | Review)
+                && requests_of(&run.dir.join("steps").join(&step.name))
+                    .is_ok_and(|requests| failed_starts(&requests, session) >= FAILED_STARTS)
     };
     let steps = table.steps.iter().filter(failed);
     Ok(steps.map(|step| step.name.clone()).collect())

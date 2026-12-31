@@ -46,6 +46,7 @@ pub use issue::epic_parts;
 mod issue_mutation;
 mod logging_util;
 mod main_cache;
+mod merge_gate;
 pub mod mermaid;
 mod message_error;
 mod migration_governance;
@@ -461,6 +462,7 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
+pub use merge_gate::{MergeGate, OpenGate, merge_gate};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,

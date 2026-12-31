@@ -7,21 +7,25 @@
 
 use super::{
     Outcome, RecoverArgs, Run, Verb,
-    binding::Pace,
+    allowance::issued_runs,
+    binding::{Pace, with_forge},
     bindings,
     carrying::{
         CONTINUED, EPIC_CONTINUATION, carry_step, has_files, is_past, left_handback, own_waits,
         was_read,
     },
+    late_costs::{self, carry_ended},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
+    one_owner,
     operator_answers::pending,
     replying::{modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::never_given,
+    session_requests::{last_request, never_given},
     waitlist::ask_once,
     watching::{
-        AgentEnd, QUIET_SECONDS, SessionAgent, agents_of_session, run_transcript, session_dir_of,
+        AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
+        session_dir_of,
     },
     write_atomic,
 };
@@ -30,6 +34,7 @@ use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
     evidence::Evidence,
+    forge::RunForge,
     holder,
     ledger::{BROKEN, LedgerRow},
     operator_answers::{Answered, Occurrence},
@@ -44,9 +49,12 @@ use std::{
 
 /// The loop file of what was settled: `<session id>\t<what>\t<why>`, `<what>`
 /// an agent the operator said has stopped, the `<run dir>/<step>/files` that
-/// the run `<why>` names after [`INTO`] took over, or `-` for a session with
-/// nothing left.
+/// the run `<why>` names after [`INTO`] took over, [`COSTS`], or `-` for a
+/// session with nothing left.
 pub(super) const RECOVERED: &str = "recovered.tsv";
+
+/// The `<what>` of a session whose costs are recorded, or that had none.
+pub(super) const COSTS: &str = "costs";
 
 /// The start of the `<why>` of files taken over, before the run's directory.
 const INTO: &str = "carried into ";
@@ -136,6 +144,131 @@ fn broken_before(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
         .filter(broke_off)
         .filter(|row| !settled.contains(&(row.id.clone(), "-".to_owned())))
         .collect())
+}
+
+/// The sessions before this run's own that broke off and whose costs are not
+/// known to be recorded whole.
+///
+/// # Errors
+/// Names a loop file that can't be read.
+pub(super) fn uncounted(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
+    let (_, key) = run.session();
+    let settled = settled(dir)?;
+    Ok(ledger(dir)?
+        .into_iter()
+        .take_while(|row| row.id != key)
+        .filter(broke_off)
+        .filter(|row| !settled.contains(&(row.id.clone(), COSTS.to_owned())))
+        .collect())
+}
+
+/// Whether the broken session `row` began no run and its transcript shows no
+/// agent of it.
+///
+/// # Errors
+/// Names a loop or run file that can't be read.
+pub(super) fn started_nothing(run: &Run, dir: &Path, row: &LedgerRow) -> Result<bool, String> {
+    let broken = Broken::read(run, dir, row)?;
+    let gone = run_gone(dir, row.session, &[])?;
+    Ok(!gone && broken.runs.is_empty() && broken.agents().is_ok_and(|agents| agents.is_empty()))
+}
+
+/// Whether a run that the loop in `dir` noted for the session `session` is none
+/// of `runs`, those still there: what it had is not known.
+///
+/// # Errors
+/// Names the loop's record of the session when it can't be read.
+pub(super) fn run_gone(dir: &Path, session: u32, runs: &[PathBuf]) -> Result<bool, String> {
+    let names: BTreeSet<String> = runs.iter().map(|run| run_name(run)).collect();
+    let noted = issued_runs(dir, session)?;
+    Ok(noted.iter().any(|run| !names.contains(&run_name(run))))
+}
+
+/// The runs that may have acted on the continuation this run reads: those of
+/// the broken sessions right before it, and its own session's earlier ones.
+#[derive(Default)]
+pub(super) struct Readers {
+    /// Those still there.
+    pub runs: Vec<PathBuf>,
+    /// The names of all, those that are gone too.
+    pub names: BTreeSet<String>,
+    /// The names of the runs of the session before them, which ended in order
+    /// and wrote what they read; `None` when they can't be told.
+    pub writers: Option<BTreeSet<String>>,
+    /// Whether one of them is gone.
+    pub gone: bool,
+    /// Whether the continuation the newest broken session started from is, or
+    /// can't be told.
+    pub lost: bool,
+}
+
+/// # Errors
+/// Names a loop or run file that can't be read.
+pub(super) fn readers(run: &Run) -> Result<Readers, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Readers::default());
+    };
+    let (session, key) = run.session();
+    let mut readers = Readers {
+        lost: stale_continuation(run).map_or(true, |stale| {
+            stale.is_some_and(|stale| matches!(stale.started_from, StartedFrom::Lost(_)))
+        }),
+        writers: Some(BTreeSet::new()),
+        ..Readers::default()
+    };
+    let noted = |session| -> Result<Vec<String>, String> {
+        let runs = issued_runs(&dir, session)?;
+        Ok(runs.iter().map(|run| run_name(run)).collect())
+    };
+    let broken = just_broken(run)?;
+    let rows = ledger(&dir)?;
+    let before = rows.iter().take_while(|row| row.id != key).count();
+    if let Some(row) = before
+        .checked_sub(broken.len() + 1)
+        .and_then(|at| rows.get(at))
+    {
+        let runs = session_runs(&dir, &run.epic(), row.session, &row.id);
+        readers.writers = runs.ok().zip(noted(row.session).ok()).map(|(runs, noted)| {
+            let runs = runs.iter().map(|run| run_name(run));
+            runs.chain(noted).collect()
+        });
+    }
+    for (row, runs) in broken {
+        readers.gone = readers.gone || run_gone(&dir, row.session, &runs)?;
+        readers.names.extend(noted(row.session)?);
+        readers.runs.extend(runs);
+    }
+    let own = run_name(&run.dir);
+    readers.runs.extend(
+        session_runs(&dir, &run.epic(), session, &key)?
+            .into_iter()
+            .take_while(|dir| run_name(dir) != own),
+    );
+    let names = readers.runs.iter().map(|run| run_name(run));
+    readers.names.extend(names.chain([own]));
+    Ok(readers)
+}
+
+/// The sessions right before this run's own that broke off, with none that
+/// ended in order since, the newest first, each with its runs.
+///
+/// # Errors
+/// Names a loop or run file that can't be read.
+pub(super) fn just_broken(run: &Run) -> Result<Vec<(LedgerRow, Vec<PathBuf>)>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Vec::new());
+    };
+    let (_, key) = run.session();
+    let mut rows = ledger(&dir)?;
+    rows.truncate(rows.iter().take_while(|row| row.id != key).count());
+    rows.into_iter()
+        .rev()
+        .take_while(broke_off)
+        .map(|row| {
+            let runs = session_runs(&dir, &run.epic(), row.session, &row.id)?;
+            Ok((row, runs))
+        })
+        .collect()
 }
 
 /// Whether the session of `row`, no longer under way, broke off or never ended.
@@ -230,16 +363,9 @@ impl Stale {
 /// # Errors
 /// Names a loop, run or continuation file that can't be read.
 pub(super) fn stale_continuation(run: &Run) -> Result<Option<Stale>, String> {
-    let Some(dir) = loop_of(run) else {
-        return Ok(None);
-    };
-    let (_, key) = run.session();
     let now = run.read_kept(EPIC_CONTINUATION)?;
     let mut stale: Option<Stale> = None;
-    let mut rows = ledger(&dir)?;
-    rows.truncate(rows.iter().take_while(|row| row.id != key).count());
-    for row in rows.iter().rev().take_while(|row| broke_off(row)) {
-        let runs = session_runs(&dir, &run.epic(), row.session, &row.id)?;
+    for (row, runs) in just_broken(run)? {
         if let Some(first) = runs.first() {
             let first = Run { dir: first.clone() };
             if first.read_kept(EPIC_CONTINUATION)? != now {
@@ -273,7 +399,7 @@ fn settled(dir: &Path) -> Result<BTreeSet<(String, String)>, String> {
         .collect())
 }
 
-fn settle(dir: &Path, id: &str, who: &str, why: &str) -> Result<(), String> {
+pub(super) fn settle(dir: &Path, id: &str, who: &str, why: &str) -> Result<(), String> {
     let path = dir.join(RECOVERED);
     let mut text = super::granting::read_ledger(&path)?;
     let line = format!("{id}\t{who}\t{}", one_line(why));
@@ -406,7 +532,8 @@ impl<'a> Broken<'a> {
         })
     }
 
-    fn agents(&self) -> Result<Vec<SessionAgent>, String> {
+    /// The directory of the host's records that hold the session.
+    fn session_dir(&self) -> Result<PathBuf, String> {
         // The binding of the issued id names the transcript even with no run.
         let transcript = match (
             self.runs.last(),
@@ -419,9 +546,20 @@ impl<'a> Broken<'a> {
             (None, Ok(None)) => Err("no binding names its transcript".to_owned()),
             (None, Err(why)) => Err(why),
         }?;
-        let agents = agents_of_session(&session_dir_of(&transcript), self.row.session)?;
+        Ok(session_dir_of(&transcript))
+    }
+
+    /// Its agents, and those of an earlier session that it went on with.
+    fn agents(&self) -> Result<Vec<SessionAgent>, String> {
+        let dir = self.session_dir()?;
+        let mut agents = agents_of_session(&dir, self.row.session)?;
         if agents.is_empty() && !self.runs.is_empty() {
             return Err("its transcript shows no agent of it, yet it has a run".to_owned());
+        }
+        for id in gone_on_with(&self.runs, &self.row.id)? {
+            if !agents.iter().any(|agent| agent.is(&id)) {
+                agents.extend(agent_by_id(&dir, &id)?);
+            }
         }
         Ok(agents)
     }
@@ -437,8 +575,18 @@ impl<'a> Broken<'a> {
                 return Ok(vec![self.hold(Kind::Unsure, None, &who, &what)]);
             }
         };
+        let (_, own) = self.run.session();
+        // An agent that this run's own session went on with is its own now.
+        let taken_over = if self.row.id == own {
+            Vec::new()
+        } else {
+            gone_on_with(std::slice::from_ref(self.run), &own)?
+        };
         let mut holds = Vec::new();
         for agent in &agents {
+            if taken_over.iter().any(|id| agent.is(id)) {
+                continue;
+            }
             let (kind, why) = match &agent.end {
                 AgentEnd::Ended => continue,
                 AgentEnd::Running => (Kind::Running, "still at work"),
@@ -642,6 +790,24 @@ impl<'a> Broken<'a> {
     }
 }
 
+/// The agents that the session with the id `key` was given to go on with, by
+/// the newest request of each step of its `runs`. A step whose requests can't be
+/// read is held for that itself, and holds no other.
+///
+/// # Errors
+/// Names a run whose steps can't be listed.
+fn gone_on_with(runs: &[Run], key: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for run in runs {
+        for (_, dir) in swept(run, None)? {
+            let last = last_request(&dir).ok().flatten();
+            let last = last.filter(|last| last.key == key && last.given.is_some());
+            found.extend(last.and_then(|last| last.agent));
+        }
+    }
+    Ok(found)
+}
+
 /// The name [`RECOVERED`] has for the files of `step` in the run `old`.
 fn files_of(old: &Path, step: &str) -> String {
     format!("{}/{step}/files", run_name(old))
@@ -804,6 +970,21 @@ fn rows_to_own(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
 /// # Errors
 /// Names a run of no loop, or a loop or run file that can't be read.
 pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    // An owner that waits in its turn acts on nothing until it is asked.
+    let waits = one_owner::waiting(run, &run.dir.join("steps").join(step));
+    left_but(run, step, waits.map(|id| format!("agent-{id}")).as_deref())
+}
+
+/// What of `step` isn't proven to have ended, as [`may_act`], with an owner
+/// that waits in its turn: it takes the next request, also a successor's.
+///
+/// # Errors
+/// As [`may_act`].
+pub(super) fn not_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    left_but(run, step, None)
+}
+
+fn left_but(run: &Run, step: &str, waits: Option<&str>) -> Result<Vec<String>, String> {
     let dir = loop_of(run).ok_or("the run is no loop's")?;
     let rows = rows_to_own(run, &dir)?;
     let own = rows.len() - 1;
@@ -822,11 +1003,24 @@ pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
                 .into_iter()
                 .filter(|hold| hold.all_steps().iter().any(|name| name == step))
                 .filter(|hold| at != own || !hold.what.starts_with(&asking))
+                .filter(|hold| hold.kind != Kind::Running || waits != Some(hold.who.as_str()))
                 .filter(|hold| !confirmed.contains(&(hold.id.clone(), hold.who.clone())))
                 .map(|hold| format!("{} {}", hold.who, hold.what)),
         );
     }
     Ok(left)
+}
+
+/// The agent `id`, whichever session of this host started it; `None` when the
+/// records of the run's own session have no conversation of it.
+///
+/// # Errors
+/// As [`own_agents`].
+pub(super) fn agent_known(run: &Run, id: &str) -> Result<Option<SessionAgent>, String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let rows = rows_to_own(run, &dir)?;
+    let own = rows.last().ok_or("the loop's ledger is empty")?;
+    agent_by_id(&Broken::read(run, &dir, own)?.session_dir()?, id)
 }
 
 /// The agents of this run's own session, as the host's records have them.
@@ -1221,6 +1415,13 @@ pub fn recover(args: &RecoverArgs) -> Verb {
             settle(&dir, &row.id, "-", "its agents and jobs have ended")?;
             lines.push(format!("recovered session {}", row.session));
         }
+    }
+    if late_costs::any_ended(&run)? {
+        let carry = async |forge: &dyn RunForge, _: &Pace| carry_ended(forge, &run).await;
+        lines.extend(
+            with_forge(&run.epic(), carry)
+                .unwrap_or_else(|why| vec![format!("carried unread {}", one_line(&why))]),
+        );
     }
     let holds = all_holds(&run)?;
     let mut asked: Vec<String> = Vec::new();

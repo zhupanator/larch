@@ -456,6 +456,10 @@ fn run_merge_loop(
         ];
         patch_state(context, &progress).map_err(|error| DriverFailure::Result(internal(error)))?;
         let fields = wait_for_ci(context, number, iteration, rebase_count, fix_attempts)?;
+        // Not in a result's detail, which the stalled step gets its name from.
+        if let Some(open) = fields.get("OPEN_CHECKS") {
+            eprintln!("ship pr: CI has not passed: {}", safe_detail(open));
+        }
         match required_field(&fields, "ACTION")? {
             "already_merged" => {
                 let pull_request = read_pull_request(context, number)?;
@@ -614,6 +618,10 @@ fn submit_merge(context: &ShipPrContext, number: u64) -> Result<MergeDisposition
     let output = delegate_larch_with_options(&arguments, &[], Duration::from_secs(600))
         .map_err(|error| DriverFailure::Result(internal(error)))?;
     let fields = output_fields(output.stdout())?;
+    if fields.get("MERGE_RESULT").map(String::as_str) == Some("ci_not_ready") {
+        let why = fields.get("ERROR").map_or_default(String::as_str);
+        eprintln!("ship pr: not merged: {}", safe_detail(why));
+    }
     classify_merge(&fields).map_err(|error| DriverFailure::Result(internal(error)))
 }
 

@@ -105,6 +105,33 @@ impl Reason {
 pub struct Due {
     pub cause: Cause,
     pub evidence: Vec<String>,
+    /// Of a red, the head that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+impl Due {
+    #[must_use]
+    pub const fn new(cause: Cause, evidence: Vec<String>) -> Self {
+        Self {
+            cause,
+            evidence,
+            head: None,
+        }
+    }
+
+    /// `due <cause>[ at <head>][ <evidence>, …]`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let mut line = format!("due {}", self.cause.as_str());
+        if let Some(head) = &self.head {
+            let _ = write!(line, " at {head}");
+        }
+        if !self.evidence.is_empty() {
+            let _ = write!(line, " {}", self.evidence.join(", "));
+        }
+        line
+    }
 }
 
 /// The resolved arguments of the call that starts an agent, and its brief. The
@@ -223,10 +250,7 @@ impl Request {
             attempt: 0,
             role: role.to_owned(),
             channel: Channel::Start,
-            due: vec![Due {
-                cause,
-                evidence: Vec::new(),
-            }],
+            due: vec![Due::new(cause, Vec::new())],
             launch: None,
             agent: None,
             expects: "handback.md".to_owned(),
@@ -237,6 +261,19 @@ impl Request {
             over: None,
             reply_asked: false,
             ended: None,
+        }
+    }
+
+    /// It as a request to the agent `agent`, which already works on the step,
+    /// for all that is `due`.
+    #[must_use]
+    pub fn to(self, channel: Channel, agent: &str, attempt: u32, due: Vec<Due>) -> Self {
+        Self {
+            channel,
+            agent: Some(agent.to_owned()),
+            attempt,
+            due,
+            ..self
         }
     }
 
@@ -314,6 +351,13 @@ impl Request {
         known.or(self.agent.as_deref())
     }
 
+    /// Whether the host was asked to make its call, and never said that it did.
+    #[must_use]
+    pub fn is_unconfirmed(&self) -> bool {
+        let asks_host = self.channel != Channel::Serve;
+        asks_host && self.given.is_some() && self.acknowledged.is_none()
+    }
+
     /// How the open request stands, its agent `seen` so and its answer `back`.
     #[must_use]
     pub fn stands(&self, seen: &Seen, back: Back) -> Stands {
@@ -326,9 +370,7 @@ impl Request {
         match (back, seen) {
             (Back::Unrecorded, _) => Stands::Returned,
             // The host knows whether it made the call, whatever its records say.
-            (_, Seen::Nothing | Seen::Unread(_)) if self.agent_id().is_none() => {
-                Stands::Unconfirmed
-            }
+            (_, Seen::Nothing | Seen::Unread(_)) if self.is_unconfirmed() => Stands::Unconfirmed,
             (_, Seen::Nothing) => {
                 Stands::Uncertain("the host's records don't show its agent".to_owned())
             }

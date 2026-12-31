@@ -135,6 +135,7 @@ mod later;
 mod launcher_support;
 mod learn_from_bugs_commands;
 mod merge_commands;
+mod merge_gate;
 mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;

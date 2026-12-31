@@ -11,13 +11,13 @@
 
 use super::{
     claims::{Claim, Group, Inventory, Outcome, Sorting},
+    decision::Route,
     panel::{Level, ROLES, Right},
     position::{Condition, Position, Positions, Refutation, Required, Same, View, Wording},
     record::{Fault, Record, RecordRef},
     settled::{Disagreement, Item, Settled, Settlement, Stand},
     subject::{ClaimId, ClaimRef, Evidence, EvidenceKind, ItemId, Party, Place, Severity, Unit},
 };
-use crate::implement_epic::sorting::Route;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1137,10 +1137,7 @@ fn kept(inventory: &Inventory) -> Result<Vec<Kept<'_>>, String> {
     else {
         return Err("no position is asked for before the judge's work has ended".to_owned());
     };
-    let route = |group: &Group| match &group.outcome {
-        Outcome::Decided { decision, .. } => decision.route(),
-        Outcome::Unfiltered => Route::Keep,
-    };
+    let route = |group: &Group| group.outcome.route();
     let claims = |group: &Group| -> Vec<&Claim> {
         let named = |id: &ClaimId| inventory.claims.iter().find(|it| it.id == *id);
         group.claims.iter().filter_map(named).collect()

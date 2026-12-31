@@ -55,6 +55,8 @@ pub struct CiStatus {
     pub failed: Vec<FailedCheck>,
     pub unfinished: Vec<String>,
     pub unchecked: Vec<String>,
+    /// What keeps a head from being merged though each check it shows is green.
+    pub open_checks: Option<String>,
     pub conflicted: bool,
     pub checks_empty: bool,
     pub checks_observed: bool,
@@ -70,6 +72,7 @@ impl CiStatus {
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
+            open_checks: None,
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -85,6 +88,7 @@ impl CiStatus {
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
+            open_checks: None,
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -240,6 +244,12 @@ fn action_ids(repository: &GitHubRepositoryRef, url: &str) -> Option<(u64, Optio
     Some((run, job))
 }
 
+pub fn run_id_from_url(url: &str) -> Option<String> {
+    let tail = url.split("/actions/runs/").nth(1)?;
+    let id: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    (!id.is_empty()).then_some(id)
+}
+
 #[must_use]
 pub const fn conflicted(merge_state: PullRequestMergeState) -> bool {
     matches!(
@@ -278,7 +288,7 @@ mod tests {
     use super::*;
 
     #[rustfmt::skip]
-    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
+    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
 
     #[test]
     #[rustfmt::skip]

@@ -305,7 +305,15 @@ fn a_branch_that_others_put_back_or_deleted_stays_so() {
     let first = installed_git(&bare, &["rev-parse", "topic"]);
     commit(&repo, "more.txt", "more\n", "more work");
     installed_git(&repo, &["push", "-q", "origin", "topic"]);
-    let second = installed_git(&bare, &["rev-parse", "topic"]);
+    let pushed = installed_git(&bare, &["rev-parse", "topic"]);
+    // What came by a pull counts as what was pushed from here.
+    let other = root.path().join("other");
+    let paths = [&bare, &other].map(|path| path.to_str().expect("a UTF-8 path"));
+    installed_git(root.path(), &["clone", "-q", "-b", "topic", paths[0], paths[1]]);
+    commit(&other, "theirs.txt", "theirs\n", "their work");
+    installed_git(&other, &["push", "-q", "origin", "topic"]);
+    installed_git(&repo, &["pull", "-q", "--ff-only", "origin", "topic"]);
+    let pulled = installed_git(&bare, &["rev-parse", "topic"]);
     advance_main(&repo);
     let refused = |state: &str| {
         for (arguments, code) in [(["push", "rebase"], 2), (["push", "force"], 1)] {
@@ -314,23 +322,29 @@ fn a_branch_that_others_put_back_or_deleted_stays_so() {
             let said = String::from_utf8([refused.stdout, refused.stderr].concat());
             let said = said.expect("UTF-8");
             assert_eq!(refused.status.code(), Some(code), "{said}");
-            assert!(said.contains(state) && said.contains(&second[..12]), "{said}");
+            assert!(said.contains(state) && said.contains(&pulled[..12]), "{said}");
         }
     };
-    installed_git(&bare, &["update-ref", "refs/heads/topic", &first]);
-    refused("back from");
-    assert_eq!(installed_git(&bare, &["rev-parse", "topic"]), first);
+    for back in [&pushed, &first] {
+        installed_git(&bare, &["update-ref", "refs/heads/topic", back]);
+        refused("back from");
+        assert_eq!(installed_git(&bare, &["rev-parse", "topic"]), *back);
+    }
     installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
     refused("others deleted");
     assert_eq!(installed_git(&bare, &["branch", "--list", "topic"]), "");
 
     // Who goes on from there may push.
     installed_git(&bare, &["update-ref", "refs/heads/topic", &first]);
+    commit(&repo, "repair.txt", "repair\n", "a repair");
+    let repair = installed_git(&repo, &["rev-parse", "HEAD"]);
+    refused(&repair[..12]);
     installed_git(&repo, &["fetch", "-q", "origin", "topic"]);
     installed_git(&repo, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    installed_git(&repo, &["cherry-pick", &repair]);
     larch().args(["push", "rebase"]).current_dir(&repo).assert().success();
     let subjects = installed_git(&bare, &["log", "--format=%s", "topic"]);
-    assert_eq!(subjects, "topic work\nmain work\ninit");
+    assert_eq!(subjects, "a repair\ntopic work\nmain work\ninit");
     // Nor does the end of an earlier branch hold up a new one of its name.
     installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
     git(&repo, &["checkout", "main"]);

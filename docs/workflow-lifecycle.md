@@ -246,7 +246,7 @@ Before guarded push wrappers invoked by `/implement`, initial PR creation (`scri
 
 A push by force replaces the branch on the remote only if its tip is this checkout's own: it is in the history of `HEAD`, or of a commit where the local branch once was, by Git's reflog. The reflog outlasts a rebase, a held-back push and a resumed run, so nothing about it is kept in the run's folder. The lease then names exactly that tip. This holds for the `ship pr` driver, `push rebase`, `push force` and `pr create`.
 
-Otherwise nothing is pushed, and the message names up to five of the commits that would be lost. Nor is anything pushed where others put the branch back behind this checkout's last push, or deleted it. `ship pr` ends with `remote-branch-moved`, which goes to the operator; the rebase before a repair stalls. The message has the command that takes in what others did, and the run goes on from there. A checkout without a reflog, as with `core.logAllRefUpdates=false`, replaces nothing but what is in the history of `HEAD`.
+Otherwise nothing is pushed, and the message names up to five of the commits that would be lost. Nor is anything pushed where others put the branch back behind the last commit that this checkout pushed or pulled, or deleted it. `ship pr` ends with `remote-branch-moved`, which goes to the operator; the rebase before a repair stalls. The message has the commands that take in what others did and keep what was committed here since, and the run goes on from there. A checkout without a reflog, as with `core.logAllRefUpdates=false`, replaces nothing but what is in the history of `HEAD`.
 
 ## Resolution Protocols
 

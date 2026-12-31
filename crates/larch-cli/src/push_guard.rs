@@ -29,37 +29,44 @@ pub fn own_tip(root: &Path, remote: &str, branch: &str, tip: Option<&str>) -> Re
         .map(|(place, _)| place)
         .collect();
     let place_of = |commit: &str| places.iter().position(|place| place == commit);
-    // An earlier branch of this name isn't in the log of this one.
-    let pushed = log_of(&repository, &format!("refs/remotes/{remote}/{branch}"))
+    // What was on the remote since the last push from here, that push too, and of
+    // it where the local branch was last. An earlier branch of this name isn't
+    // in the log of this one.
+    let mut was_pushed = false;
+    let known = log_of(&repository, &format!("refs/remotes/{remote}/{branch}"))
         .into_iter()
-        .find(|(commit, what)| what == "update by push" && place_of(commit).is_some())
-        .map(|(commit, _)| commit);
+        .take_while(|(_, what)| !std::mem::replace(&mut was_pushed, what == "update by push"))
+        .filter_map(|(commit, _)| Some((place_of(&commit)?, commit)))
+        .min()
+        .map(|(_, commit)| commit);
     let Some(tip) = tip else {
-        return pushed.map_or(Ok(()), |pushed| {
+        return known.map_or(Ok(()), |known| {
             Err(format!(
                 "nothing was pushed: others deleted {branch} on {remote}, which was at {}. If it is to be there again, push it with your own Git, then go on",
-                short(&pushed)
+                short(&known)
             ))
         });
     };
-    if let Some(pushed) = pushed.filter(|pushed| pushed != tip) {
+    if let Some(known) = known.filter(|known| known != tip) {
         let commit = |id: &str| repository.resolve_revision(&Revision::new(id.as_bytes()));
         let is_in = |older: &str, newer: &str| {
             commit(older)
                 .and_then(|older| repository.is_ancestor(&older, &commit(newer)?))
                 .unwrap_or(false)
         };
-        // Whoever has gone back there too since that push knows of it.
+        // Whoever has gone back there too since then knows of it.
         let was_before = place_of(tip).map_or_else(
-            || is_in(tip, &pushed),
-            |place| Some(place) > place_of(&pushed),
+            || is_in(tip, &known),
+            |place| Some(place) > place_of(&known),
         );
-        let is_back = was_before && !is_in(&pushed, tip);
+        let is_back = was_before && !is_in(&known, tip);
         if is_back {
+            let head = commit("HEAD").map_or_else(|_| "HEAD".to_owned(), |head| head.to_hex());
             return Err(format!(
-                "nothing was pushed: others put {branch} on {remote} back from {} to {}. Go on from there after `git fetch {remote} {branch}` and `git reset --hard FETCH_HEAD`, or push with your own Git what is to be there again",
-                short(&pushed),
-                short(tip)
+                "nothing was pushed: others put {branch} on {remote} back from {} to {}. To go on from there: `git fetch {remote} {branch}`, `git reset --hard FETCH_HEAD`, then `git cherry-pick` what was committed here since, up to {}. Or push with your own Git what is to be there again",
+                short(&known),
+                short(tip),
+                short(&head)
             ));
         }
     }

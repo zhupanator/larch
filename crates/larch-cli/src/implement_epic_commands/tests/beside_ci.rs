@@ -375,6 +375,8 @@ mod beside_ci_tests {
         let failed = || check("test", Conclusion::Failure);
         let line = seen(vec![failed(), running("docs")]);
         assert!(line.contains("push nothing before"), "{line}");
+        let first = red_round::read(&child.step_dir(), 1).expect("read");
+        assert_eq!(first.expect("a round").still_to_end(), "ci/docs");
         let line = seen(vec![of("docs", CheckState::Missing)]);
         assert!(line.contains("ci/docs waits for an approval"), "{line}");
         let infra = Check {
@@ -383,7 +385,6 @@ mod beside_ci_tests {
         };
         let line = seen(vec![infra]);
         assert!(line.contains("for the infrastructure"), "{line}");
-        assert!(!child.step_dir().join("red-1.json").exists());
         let line = seen(vec![failed(), of("docs", CheckState::Missing)]);
         assert!(line.contains("ci/test failed: "), "{line}");
         // The answer came before the push.

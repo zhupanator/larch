@@ -244,7 +244,12 @@ pub(super) fn course_with(
     gone: BTreeSet<Reference>,
 ) -> Result<(Course, Vec<String>), String> {
     let known = Known::with(run, gone)?;
-    let findings = traced(&known.read.findings, &known.table, &known.read.verified);
+    let findings = traced(
+        &known.read.findings,
+        &known.table,
+        &known.read.verified,
+        &super::epic_resolution::ledger(run)?,
+    )?;
     Ok((known.review().course()?, findings))
 }
 

@@ -9,6 +9,7 @@ mod repair_children_tests {
             forge::Issue,
             going_on::{Condition, Verified},
             grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
+            resolution::Resolution,
             table::{StateTable, Step, StepKind},
         },
         review_engine::{
@@ -288,7 +289,10 @@ mod repair_children_tests {
             left: Vec::new(),
         };
         let first = |all: &[Findings], checks: &[Verified]| {
-            traced(&all[..1], &table, checks).swap_remove(0)
+            let none = Resolution::new(EPIC);
+            traced(&all[..1], &table, checks, &none)
+                .expect("traced")
+                .swap_remove(0)
         };
         let failed = first(&all, &[check("b3", true), check("b3", false)]);
         assert!(
@@ -303,7 +307,7 @@ mod repair_children_tests {
         assert!(failed.contains(title.as_str()) && !line.contains(title.as_str()));
         assert!(line.contains(" (private): b3, "), "{line}");
         assert!(line.ends_with("; checked: it doesn't hold"), "{line}");
-        let second = traced(&all[1..2], &table, &[]);
+        let second = traced(&all[1..2], &table, &[], &Resolution::new(EPIC)).expect("traced");
         assert!(second[0].ends_with(": no repair"), "{second:?}");
         // A new cycle reads what the repair made of the code.
         let third = left(&all, &other, &table, &none);

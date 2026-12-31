@@ -11,18 +11,23 @@ pub mod child_review_tests {
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb, bindings::set_test_var, epic_snapshot::left_by,
-        evidence_gate::TEST_DEMANDS, review_cli::sorting::UNCERTAIN_EXIT,
-        review_first::older_waiting,
+        Outcome, ReviewFirstArgs, Verb,
+        advancing::beside::asks as asks_of,
+        bindings::set_test_var,
+        epic_snapshot::left_by,
+        evidence_gate::TEST_DEMANDS,
+        red_round,
+        review_cli::sorting::UNCERTAIN_EXIT,
+        review_first::{dispatch::NO_JOB, older_waiting},
     };
     use larch_core::{
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
-            forge::{ChangeState, ForgeKind, RunForge},
+            forge::{ChangeState, DefaultCi, ForgeKind, RunForge},
         },
         review_engine::confirmed::{Demands, LeftToCi},
     };
-    use larch_test_support::git;
+    use larch_test_support::{FakePipeline, git};
     use std::{
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -327,8 +332,7 @@ pub mod child_review_tests {
     }
 
     /// Acceptance 5: a red CI goes to the owner with the settled findings, one that
-    /// comes while it repairs before its push, and one after the push only where the
-    /// failed head is still there.
+    /// comes while it repairs, before its push or after it.
     #[test]
     fn a_red_ci_is_repaired_in_the_same_push() {
         let (child, pr) = Child::begun();
@@ -346,10 +350,13 @@ pub mod child_review_tests {
         assert_ne!(open.id, repair.id);
         assert!(stale.is_err_and(|why| why.contains(&open.id) && why.contains("job docs")));
 
-        // Pushed before it saw that one, its answers are to what it was asked.
+        // A push before it saw that one changes nothing: that head was reviewed.
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
-        child.answers(&repair.id, &both(&head)).expect("taken");
-        child.checked(&head, &format!("{ITEM}. done: it is\n## job build"));
+        let stale = child.answers(&repair.id, &both(&head));
+        assert!(stale.is_err_and(|why| why.contains(&open.id)));
+        let all = repaired(ITEM, &head) + &repaired("job docs", &head);
+        child.answers(&open.id, &all).expect("taken");
+        child.checked(&head, &format!("{ITEM}. done: it is\n## job docs"));
         red(&child, 3, &head, "docs");
         let last = request(&child.first());
         let left = "## job docs. left: target: main has the same failure\n";
@@ -407,24 +414,175 @@ pub mod child_review_tests {
         }
     }
 
-    /// No push is taken while a job of the run may still fail. After the push the run of
-    /// the head before says nothing more to wait for.
+    /// What the CI of `pr` shows at `head`. On GitLab the pipeline ran on `ran`, which is
+    /// the head or a commit that merges it.
+    fn ci_shows(child: &Child, pr: &str, (head, ran): (&str, &str), checks: Vec<Check>) {
+        let forge = &child.looped.world.forge;
+        let app = names(child.kind).app;
+        if child.kind == ForgeKind::GitHub {
+            return forge.script_checks(app, head, vec![checks]);
+        }
+        forge.script_checks(app, ran, vec![checks.clone()]);
+        let merges = head != ran;
+        let made = FakePipeline {
+            change: pr.to_owned(),
+            project: app.to_owned(),
+            sha: Some(ran.to_owned()),
+            git_ref: if merges {
+                "refs/merge-requests/10/merge"
+            } else {
+                "keep"
+            }
+            .to_owned(),
+            created: Some(1),
+            ..FakePipeline::default()
+        };
+        forge.set_head_pipeline(pr, "7", made);
+        let parents = vec!["0".repeat(40), head.to_owned()];
+        let run = DefaultCi {
+            pipeline: "7".to_owned(),
+            url: format!("https://gitlab.example/{app}/-/pipelines/7"),
+            checks,
+            ..DefaultCi::default()
+        };
+        let of = format!("{app}@{ran}");
+        forge.state().parents.insert(of.clone(), parents);
+        forge.state().default_ci.insert(of, [Some(run)].into());
+    }
+
+    fn state_of(name: &str, state: CheckState) -> Check {
+        Check {
+            state,
+            ..check(name, Conclusion::Success)
+        }
+    }
+
+    const FAILED: CheckState = CheckState::Done(Conclusion::Failure);
+    const PASSED: CheckState = CheckState::Done(Conclusion::Success);
+
+    /// Point 15 of #10605: no answer with a repair is taken while a job of the red run
+    /// that it replaces may still fail, pushed or not, and whether or not the owner looked
+    /// first. What fails late joins the request.
     #[test]
     fn a_push_waits_for_the_red_run_to_end() {
+        for (kind, looks, pushes) in KINDS.into_iter().flat_map(|kind| {
+            [
+                (kind, true, false),
+                (kind, false, false),
+                (kind, false, true),
+            ]
+        }) {
+            let (child, pr) = Child::begun_on(kind);
+            let (_, first) = child.asked();
+            let asks = child.settled(&first);
+            let reviewed = child.head();
+            let ran = if pushes {
+                "a".repeat(40)
+            } else {
+                reviewed.clone()
+            };
+            let shows = |late| {
+                let checks = vec![state_of("test", FAILED), state_of("late", late)];
+                ci_shows(&child, &pr, (&reviewed, &ran), checks);
+            };
+            shows(CheckState::Running);
+            if looks {
+                let prs = [(pr.clone(), reviewed.clone())];
+                let lines = asks_of(&child.run, "s1", &prs, &NO_JOB).expect("asks");
+                assert!(lines[0].contains("push nothing before"), "{lines:?}");
+            }
+            let head = if pushes {
+                child.pushes(&pr, "fn login() { keep_both() }\n")
+            } else {
+                write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+                commit(&child.own, "Repair it");
+                child.head()
+            };
+            let refused = |id: &str, answer: &str| {
+                let refused = child.answers(id, answer);
+                refused.map(|it| it.lines).expect_err("refused")
+            };
+            let early = refused(&asks.id, &repaired(ITEM, &head));
+            let told = if pushes {
+                "came too early"
+            } else {
+                "push nothing"
+            };
+            assert!(early.contains("still to end, ci/late: "), "{early}");
+            assert!(early.contains(told), "{early}");
+            let read = || {
+                let round = red_round::read(&child.step_dir(), 1).expect("read");
+                round.expect("the round")
+            };
+            assert_eq!(read().still_to_end(), "ci/late");
+
+            shows(FAILED);
+            let more = refused(&asks.id, &repaired(ITEM, &head));
+            let asks = request(&child.first());
+            for told in ["ci/late", "ci/test", &asks.id] {
+                assert!(more.contains(told), "{told}: {more}");
+            }
+            let answer = [ITEM, "job ci/late", "job ci/test"].map(|it| repaired(it, &head));
+            child.answers(&asks.id, &answer.concat()).expect("taken");
+            assert_eq!(read().repair.expect("a repair").head, head);
+            assert!(!child.step_dir().join("red-2.json").exists());
+        }
+    }
+
+    /// A push that came before the end of the red run is taken once CI itself showed that
+    /// nothing else failed, and is told of. One that came in time needs no word.
+    #[test]
+    fn a_push_that_did_no_harm_is_told() {
+        let lost = CheckState::Done(Conclusion::Cancelled);
+        for (kind, late) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, PASSED), (kind, lost)])
+        {
+            let (child, pr) = Child::begun_on(kind);
+            let (_, first) = child.asked();
+            let asks = child.settled(&first);
+            let reviewed = child.head();
+            let shows = |late| {
+                let checks = vec![state_of("test", FAILED), state_of("late", late)];
+                ci_shows(&child, &pr, (&reviewed, &reviewed), checks);
+            };
+            shows(CheckState::Running);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            for state in [CheckState::Running, late] {
+                shows(state);
+                assert!(child.answers(&asks.id, &repaired(ITEM, &head)).is_err());
+            }
+            let asks = request(&child.first());
+            let answer = [ITEM, "job ci/test"].map(|it| repaired(it, &head)).concat();
+            let taken = child.answers(&asks.id, &answer).expect("taken").lines;
+            let end = if late == lost {
+                ", ci/late without a result"
+            } else {
+                ""
+            };
+            let told = format!(
+                "note {pr} at {reviewed} was pushed over while ci/late ran: the run has ended since{end}"
+            );
+            assert_eq!(taken[0], told);
+        }
+    }
+
+    /// A push after the end of the red run is taken without a word.
+    #[test]
+    fn a_push_in_time_is_taken() {
         for kind in KINDS {
             let (child, pr) = Child::begun_on(kind);
             let (_, first) = child.asked();
-            let repair = child.settled(&first);
             let reviewed = child.head();
-            two_groups(&child, &pr, &reviewed, &["late"]);
-            write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
-            commit(&child.own, "Repair it");
-            let early = child.answers(&repair.id, &repaired(ITEM, &child.head()));
-            let early = early.map(|it| it.lines).expect_err("a job still runs");
-            assert!(early.contains("jobs still to end, late"), "{early}");
-            let head = child.pushes(&pr, "fn login() { keep_two() }\n");
-            let answer = repaired(ITEM, &head);
-            child.answers(&repair.id, &answer).expect("taken");
+            let checks = vec![state_of("test", FAILED), state_of("late", PASSED)];
+            ci_shows(&child, &pr, (&reviewed, &reviewed), checks);
+            let prs = [(pr.clone(), reviewed)];
+            asks_of(&child.run, "s1", &prs, &NO_JOB).expect("asks");
+            let asks = child.settled(&first);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            let answer = [ITEM, "job ci/test"].map(|it| repaired(it, &head)).concat();
+            let taken = child.answers(&asks.id, &answer).expect("taken").lines;
+            assert!(taken[0].starts_with("accepted "), "{taken:?}");
         }
     }
 

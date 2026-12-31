@@ -7,11 +7,12 @@ pub(super) mod epic_check_tests {
     };
     use crate::{
         implement_epic_commands::{
-            GrandReviewArgs, Verb,
+            GrandReviewArgs, Run, Verb,
             binding::Pace,
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, works},
             epic_driver::{dir, open, position, review_at, stand_file, take},
+            epic_resolution,
             epic_snapshot::{folder, of_cycle},
             programs::set_test_programs,
             progress,
@@ -35,7 +36,9 @@ pub(super) mod epic_check_tests {
             forge::ForgeKind,
             going_on::{Action, check_place},
             grand_driver::asked_in,
+            grand_review::Finding,
             phases::{Phase, Position},
+            resolution::{Event, Harm, Resolution},
             settings::Settings,
             table::{Step, StepKind, StepState},
         },
@@ -44,7 +47,8 @@ pub(super) mod epic_check_tests {
             evidence::unit_name,
             ledger::Status,
             record::write,
-            subject::{Digest, Revision, Unit},
+            remedies::{Choice, Judgment, Leaving, Note, Open, Opinion, Plan, Weighed},
+            subject::{Digest, ItemId, Party, Revision, Severity, Unit},
         },
     };
     use larch_test_support::{RecordedGit, git};
@@ -343,6 +347,101 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.checked(), ["done"]);
         assert_eq!(works(run), Ok(Vec::new()));
         assert_eq!(epic.launched(), Vec::<String>::new());
+
+        // What the resolution did about it since is told behind that.
+        repaired_again(run);
+        let told = reviewed(run, BTreeSet::new()).expect("records");
+        let then = format!(
+            "{what}; then `repair` in the resolution: x9, a/app#99, dropped; it changed nothing"
+        );
+        assert!(told.findings[0].ends_with(&then), "{:?}", told.findings);
+    }
+
+    /// Put on record that the resolution was to repair the finding `C1-R1-B001` once
+    /// more, and that nothing of it landed.
+    fn repaired_again(run: &Run) {
+        let open = Open {
+            project: APP.to_owned(),
+            unworded: false,
+            finding: Finding {
+                number: 1,
+                defect: ItemId::new("C1-R1-B001").expect("item"),
+                first: None,
+                severity: Severity::Critical,
+                private: false,
+                told: None,
+            },
+        };
+        let weighed = |by: &str| Weighed {
+            by: Party::new(by).expect("party"),
+            opinions: (Choice::REMEDIES.into_iter())
+                .map(|choice| Opinion {
+                    choice,
+                    judgment: if choice == Choice::Repair {
+                        Judgment::Better
+                    } else {
+                        Judgment::Worse
+                    },
+                    why: "because".to_owned(),
+                    breaks: "nothing".to_owned(),
+                    stands: Vec::new(),
+                    plans: if choice == Choice::Repair {
+                        vec![Plan {
+                            project: APP.to_owned(),
+                            title: "change it".to_owned(),
+                            what: "change it".to_owned(),
+                            changes: Vec::new(),
+                            reverts: Vec::new(),
+                            needs: Vec::new(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
+            leaving: Some(Leaving {
+                remains: "as it is".to_owned(),
+                unmet: Vec::new(),
+                notes: vec![Note {
+                    project: APP.to_owned(),
+                    title: "left".to_owned(),
+                    effect: "it is cut".to_owned(),
+                    mitigation: "none".to_owned(),
+                    changes: Vec::new(),
+                }],
+            }),
+        };
+        let events = [
+            Event::Froze {
+                harms: vec![Harm {
+                    open: vec![open],
+                    touches: BTreeSet::new(),
+                }],
+            },
+            Event::Judged {
+                series: "h1".to_owned(),
+                weighed: ["driver", "epic-generic", "epic-peer"]
+                    .map(weighed)
+                    .to_vec(),
+                touches: BTreeSet::new(),
+                read: Vec::new(),
+            },
+            Event::Unlanded {
+                number: 1,
+                why: "its child was dropped".to_owned(),
+            },
+        ];
+        let ledger = Resolution::new(&run.epic())
+            .with(events)
+            .expect("it follows");
+        let own = epic_resolution::folder(run);
+        fs::create_dir_all(&own).expect("folder");
+        fs::write(own.join("ledger.json"), write(&ledger).expect("text")).expect("ledger");
+        let mut step = Step::new("x9", StepKind::Issue, Some("a/app#99"));
+        (step.state, step.note) = (StepState::Dropped, "repairs X1-F1".to_owned());
+        let mut table = run.table().expect("table");
+        table.steps.push(step);
+        run.save_table(&table).expect("saved");
     }
 
     /// Acceptance 7, 8 and 9: a repair that fell short is a finding of the check. The

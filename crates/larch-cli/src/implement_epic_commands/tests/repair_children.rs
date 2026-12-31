@@ -19,6 +19,7 @@ mod repair_children_tests {
         landed::Landed,
         panel_answer::{CLOSE, OPEN},
         repair_children::{repaired_by, traced},
+        resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
     };
@@ -276,7 +277,8 @@ mod repair_children_tests {
                 [] as [&str; 0]
             );
             assert_eq!(unmet(&table, &rounds.step(1, 2)), None);
-            let traced = traced(&rounds.all, &table, &[]);
+            let none = Resolution::new(n.epic);
+            let traced = traced(&rounds.all, &table, &[], &none).expect("traced");
             assert_eq!(traced.len(), 12);
             let issue = first.issue.expect("issue");
             let merged = format!(

@@ -194,6 +194,36 @@ mod closing_tests {
         }
     }
 
+    /// Point 1 of #10605: only the operator reads what became of each finding.
+    #[test]
+    fn what_became_of_the_findings_is_for_the_operator() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let app = names(kind).app;
+            let findings = vec![
+                format!(
+                    "{app} C1-R1-F1 \"A page is lost\": no repair in a cycle; then `repair` in the resolution: b3, {app}#9, done; checked: it holds"
+                ),
+                format!("{app} C1-R1-F2 (private): b4, {app}#10, done; checked: it doesn't hold"),
+            ];
+            let review = Review {
+                findings: findings.clone(),
+                ..quiet(ended.looped.epic)
+            };
+            let outcome = ended.finish_with(&Ok(review)).expect("an answer");
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            let summary = ended.run.read("summary.md");
+            let [kept] = &ended.kept()[..] else {
+                panic!("{:?}", ended.kept());
+            };
+            for line in findings {
+                assert!(summary.contains(&format!("- {line}\n")), "{summary}");
+                assert!(!kept.contains(&line), "{kept}");
+            }
+            assert!(!kept.contains("C1-R1-F"), "{kept}");
+        }
+    }
+
     #[test]
     fn a_lost_reply_is_read_from_the_epic() {
         for kind in KINDS {

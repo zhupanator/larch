@@ -175,6 +175,9 @@ pub struct RedRound {
     /// The jobs that have yet to end.
     pub running: Vec<Unchecked>,
     pub unchecked: Vec<Unchecked>,
+    /// The jobs that still ran when a push had replaced the head already.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub early: BTreeSet<String>,
     /// The push that is its repair.
     pub repair: Option<Repair>,
 }
@@ -507,6 +510,7 @@ impl RedRound {
             repeats: Vec::new(),
             running: Vec::new(),
             unchecked: Vec::new(),
+            early: last.map_or_else(BTreeSet::new, |last| last.early.clone()),
             repair: None,
         };
         let mut awaits = false;
@@ -903,6 +907,37 @@ impl RedRound {
         named.first().map_or(Ok(()), |(group, number)| {
             Err(format!("{cause} has no fault `{group} f{number}`"))
         })
+    }
+
+    /// Keep that a push came while the jobs that still run did.
+    pub fn pushed_over(&mut self) {
+        let names = self.running.iter().map(|it| it.name.clone());
+        self.early.extend(names);
+    }
+
+    /// What became of the jobs that a push came too early for, `None` where it didn't.
+    #[must_use]
+    pub fn told_early(&self) -> Option<String> {
+        if self.early.is_empty() {
+            return None;
+        }
+        let of = |all: &[&str]| all.join(", ");
+        let lost = self.unchecked.iter().chain(&self.running);
+        let lost: Vec<&str> = lost
+            .map(|it| it.name.as_str())
+            .filter(|name| self.early.contains(*name))
+            .collect();
+        let all: Vec<&str> = self.early.iter().map(String::as_str).collect();
+        let mut text = format!(
+            "note {} at {} was pushed over while {} ran: the run has ended since",
+            self.subject,
+            self.head,
+            of(&all)
+        );
+        if !lost.is_empty() {
+            let _ = write!(text, ", {} without a result", of(&lost));
+        }
+        Some(text)
     }
 
     /// The jobs that still run, by name.

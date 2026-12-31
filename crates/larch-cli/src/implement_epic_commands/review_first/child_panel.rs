@@ -347,8 +347,9 @@ impl<'a> Round<'a> {
             known = Some(self.inputs(args, effects)?.0);
         }
         let inputs = known.as_ref().ok_or("the review has asked nothing yet")?;
-        self.accept(args, inputs, (id, answer))?;
-        Ok((known, vec![format!("accepted {id}")]))
+        let mut told = self.accept(args, inputs, (id, answer))?;
+        told.push(format!("accepted {id}"));
+        Ok((known, told))
     }
 
     /// The round's inputs, fixed now if they weren't, a line for each PR that

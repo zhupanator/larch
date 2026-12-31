@@ -2,19 +2,19 @@
 //! answer to the review's request says what one push repairs.
 
 use super::{
-    Outcome, Verb, all_file_names,
+    Outcome, Run, Verb, all_file_names,
     binding::Pace,
     checks::read_optional,
     landing::{fetch_changed, patient},
-    write_atomic,
+    round_files, write_atomic,
 };
 use clap::Args;
 use larch_core::{
     UnreadStep, WorkflowLogArchive,
     implement_epic::{
-        ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
+        ci::{self, Check, CheckState, Conclusion, HeadPipeline, NEEDS_FAILED, Producer},
         conflict_round::Record,
-        forge::{ChangeState, Gate, RunForge},
+        forge::{ChangeRequest, ChangeState, Failure, Gate, RunForge, RunFuture},
         red_round::{End, Found, Log, Look, RedRound, Whole, wanted},
         table::project_of,
     },
@@ -58,6 +58,8 @@ pub(super) struct Red<'a> {
     head: &'a str,
     /// A wait for the run has reached its limit already.
     waited_out: bool,
+    /// The change may stand at a later head by now.
+    replaced: bool,
 }
 
 impl<'a> Red<'a> {
@@ -68,6 +70,7 @@ impl<'a> Red<'a> {
             target: Target::Change(pr),
             head,
             waited_out,
+            replaced: false,
         }
     }
 }
@@ -86,6 +89,7 @@ impl TargetArgs {
             target,
             head,
             waited_out: false,
+            replaced: false,
         }))
     }
 }
@@ -160,6 +164,67 @@ impl Pipeline {
     }
 }
 
+/// The pipeline of the merge request `pr` that ran for its earlier `head`, with the
+/// commit that it ran on: the newest where there are more.
+async fn earlier_run(
+    forge: &dyn RunForge,
+    pr: &str,
+    head: &str,
+) -> Result<Option<(String, String)>, Failure> {
+    let (project, iid) = pr.rsplit_once('!').unwrap_or_default();
+    let mut all = forge.ci_pipelines(pr).await?;
+    all.sort_by_key(|it| std::cmp::Reverse(it.created));
+    for it in all {
+        let ours = match ci::head_pipeline(iid, head, &it.sha, &it.git_ref) {
+            HeadPipeline::Head => true,
+            HeadPipeline::MergedResults => {
+                let commit = forge.commit(project, &it.sha).await?;
+                ci::merge_commit_of(&commit.parents, head)
+            }
+            HeadPipeline::Other => false,
+        };
+        if ours {
+            return Ok(Some((it.id, it.sha)));
+        }
+    }
+    Ok(None)
+}
+
+/// The run of `pr` at `head` without the pipelines below it, `None` where the forge
+/// shows none. A head that a push replaced has its run still.
+async fn change_run(
+    forge: &dyn RunForge,
+    (pace, end): (&Pace, i64),
+    (pr, head): (&str, &str),
+    change: &ChangeRequest,
+) -> Result<Option<Pipeline>, String> {
+    let notes = &mut Vec::new();
+    let own = project_of(pr).unwrap_or_default();
+    let what = format!("{pr}'s gating CI");
+    let gate = patient(pace, end, &what, notes, || forge.gating_ci(pr, head)).await?;
+    if let Gate::Ours {
+        checks,
+        url,
+        project,
+        ..
+    } = gate
+    {
+        let project = project.unwrap_or_else(|| own.to_owned());
+        let url = url.unwrap_or_else(|| change.url.clone());
+        return Ok(Some(Pipeline::new(checks, project, url)));
+    }
+    if change.head.eq_ignore_ascii_case(head) {
+        return Ok(None);
+    }
+    let ask = || -> RunFuture<'_, _> { Box::pin(earlier_run(forge, pr, head)) };
+    let Some((id, sha)) = patient(pace, end, &what, notes, ask).await? else {
+        return Ok(None);
+    };
+    let ask = || forge.default_ci(own, &sha, &change.base, Some(&id));
+    let run = patient(pace, end, &what, notes, ask).await?;
+    Ok(run.map(|it| Pipeline::new(it.checks, own.to_owned(), it.url)))
+}
+
 impl Red<'_> {
     fn subject(&self) -> String {
         match self.target {
@@ -175,25 +240,13 @@ impl Red<'_> {
         let mut read = match self.target {
             Target::Change(pr) => {
                 let change = patient(pace, end, pr, notes, || forge.read_change(pr)).await?;
-                if change.state == ChangeState::Open {
+                if change.state == ChangeState::Open && !self.replaced {
                     // The list of an earlier head is history.
                     ci::head_check(head, pr, &change.head)?;
                 }
-                let what = format!("{pr}'s gating CI");
-                match patient(pace, end, &what, notes, || forge.gating_ci(pr, head)).await? {
-                    Gate::Ours {
-                        checks,
-                        url,
-                        project,
-                        ..
-                    } => {
-                        base = Some((project_of(pr).unwrap_or_default(), change.base));
-                        let own = || project_of(pr).unwrap_or_default().to_owned();
-                        let project = project.unwrap_or_else(own);
-                        Pipeline::new(checks, project, url.unwrap_or(change.url))
-                    }
-                    Gate::NotYet | Gate::NoHead | Gate::Absent(_) => return Err(none()),
-                }
+                let run = change_run(forge, (pace, end), (pr, head), &change).await?;
+                base = Some((project_of(pr).unwrap_or_default(), change.base));
+                run.ok_or_else(none)?
             }
             Target::Branch(project, branch) => {
                 let ask = || forge.settings(project);
@@ -472,7 +525,9 @@ pub(super) async fn red(
                 waited_out: red.waited_out,
                 now: pace.now(),
             };
-            went_on(dir, round, &subject, red.head)?;
+            if !red.replaced {
+                went_on(dir, round, &subject, red.head)?;
+            }
             let earlier = earlier(dir, round, &subject, red.head)?;
             let now = RedRound::read(&look, &logs, last.as_ref(), &earlier)?;
             save(dir, &now)?;
@@ -560,11 +615,76 @@ pub(super) fn answered(
         .collect())
 }
 
-/// The red round of `subject` at `head` that has jobs still to end, if there is one.
+/// The round of the red run of `pr` at `head` with the jobs `failed`, the one it has or
+/// a new one.
 ///
 /// # Errors
-/// Names a record that can't be read.
-pub(super) fn open_at(dir: &Path, subject: &str, head: &str) -> Result<Option<RedRound>, String> {
-    let is = |red: &RedRound| red.end == End::Open && red.is_of(subject, head).is_ok();
-    Ok(all(dir)?.into_iter().rev().find(is))
+/// Names a record that can't be read or written.
+pub(super) fn reserved(
+    run: &Run,
+    step: &str,
+    subject: (&str, &str),
+    failed: &[(String, String)],
+) -> Result<u32, String> {
+    if let Some(round) = round_of(&run.step_dir(step)?, subject, failed)? {
+        return Ok(round);
+    }
+    round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
+}
+
+/// The id and the page of each of `checks` that failed. Empty where only the
+/// infrastructure did.
+pub(super) fn own_failures(checks: &[Check]) -> Vec<(String, String)> {
+    let failed: Vec<&Check> = checks.iter().filter(|it| it.failed()).collect();
+    if failed.iter().all(|it| it.infra.is_some()) {
+        return Vec::new();
+    }
+    (failed.iter())
+        .map(|it| (it.job.clone(), it.url.clone()))
+        .collect()
+}
+
+/// Read the red run of `pr` at `head`, which a repair replaces, to its end, whether or
+/// not anyone looked at it before. What became of the
+/// jobs that a push came too early for is returned.
+///
+/// # Errors
+/// A run that has jobs still to end, naming them, and one that can't be read.
+pub(super) async fn ended(
+    (forge, pace): (&dyn RunForge, &Pace),
+    (run, step): (&Run, &str),
+    (pr, head): (&str, &str),
+) -> Result<Option<String>, String> {
+    let end = pace.now() + READ_SECONDS;
+    let change = patient(pace, end, pr, &mut Vec::new(), || forge.read_change(pr)).await?;
+    let Some(now) = change_run(forge, (pace, end), (pr, head), &change).await? else {
+        return Ok(None);
+    };
+    let failed = own_failures(&now.checks);
+    if failed.is_empty() {
+        return Ok(None);
+    }
+    let dir = run.step_dir(step)?;
+    let round = reserved(run, step, (pr, head), &failed)?;
+    let of = Red {
+        replaced: true,
+        ..Red::waited(pr, head, false)
+    };
+    red(forge, pace, &dir, round, &of).await?;
+    let mut now = read(&dir, round)?.ok_or_else(|| format!("red round {round} is gone"))?;
+    let is_pushed = !change.head.eq_ignore_ascii_case(head);
+    if now.end == End::Open {
+        let first = if is_pushed {
+            now.pushed_over();
+            save(&dir, &now)?;
+            "the push came too early: answer again once they have ended"
+        } else {
+            "push nothing, and answer once they have ended"
+        };
+        return Err(format!(
+            "{pr} at {head} has jobs still to end, {}: {first}",
+            now.still_to_end()
+        ));
+    }
+    Ok(now.told_early())
 }

@@ -15,7 +15,7 @@ use crate::{
         evidence_gate::{Fault, conflicts, failures},
         programs::programs,
         read_file,
-        red_round::{answered as answered_reds, open_at, save},
+        red_round::{answered as answered_reds, ended, save},
         review_cli::ReviewClone,
     },
     review_engine_commands::{
@@ -303,7 +303,7 @@ impl Round<'_> {
         args: &ReviewFirstArgs,
         inputs: &Inputs,
         (id, file): (&str, &Path),
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         // It is posted, so it is taken in its public form.
         let answer = redact_issue_text_outbound(&read_file(file)?).map_err(|_| {
             format!(
@@ -314,7 +314,8 @@ impl Round<'_> {
         let child = Child::load(&self.dir, &self.place)?;
         match named(id) {
             Some(Named::Discussion(round, exchange, digest)) => {
-                self.answer_discussion(&child, id, (round, exchange, digest), &answer)
+                self.answer_discussion(&child, id, (round, exchange, digest), &answer)?;
+                Ok(Vec::new())
             }
             Some(Named::Repair(round)) => {
                 self.answer_repair(&child, (args, inputs), (id, round), &answer)
@@ -355,7 +356,7 @@ impl Round<'_> {
         (args, inputs): (&ReviewFirstArgs, &Inputs),
         (id, round): (&str, u8),
         answer: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let unknown =
             || format!("nothing on record asked `{id}`: call without --request for what is open");
         let record = text(&folder(&self.dir, round).join(wanted_file(id)))?.ok_or_else(unknown)?;
@@ -378,51 +379,41 @@ impl Round<'_> {
                 );
                 return if again.as_ref() == Ok(known) {
                     // The first call may have been cut off before it.
-                    self.settle_reds(&answered_reds(&self.dir, &wanted.revisions, known)?)
+                    self.settle_reds(&answered_reds(&self.dir, &wanted.revisions, known)?)?;
+                    Ok(Vec::new())
                 } else {
                     Err(format!("{id} has already been answered otherwise"))
                 };
             }
         }
-        let outside = self.outside(child)?;
-        let next = child.history(|it| it.next(&outside))?;
-        let open = match &next {
-            Next::Repair { round: now, due } if *now == round => due.clone(),
-            _ => Vec::new(),
+        let open = || {
+            let outside = self.outside(child)?;
+            Ok::<_, String>(match child.history(|it| it.next(&outside))? {
+                Next::Repair { round: now, due } if now == round => due,
+                _ => Vec::new(),
+            })
         };
-        if open.is_empty() || stood(records.repairs.len()) != Some(&wanted.revisions) {
+        if open()?.is_empty() || stood(records.repairs.len()) != Some(&wanted.revisions) {
             return Err(format!(
                 "{id} isn't open any more: call without --request for what is"
             ));
         }
-        let revisions = with_forge(&self.run.epic(), async |forge, _| {
+        let (revisions, early) = with_forge(&self.run.epic(), async |forge, pace| {
             let now = heads_of(forge, self.run, args, inputs, &wanted.revisions).await?;
             // A push before the run has ended costs what it would still show.
+            let mut early = Vec::new();
             for (before, now) in wanted.revisions.iter().zip(&now) {
-                if before.head == now.head {
-                    continue;
-                }
-                let Some(red) = open_at(&self.dir, &before.of, before.head.as_str())? else {
-                    continue;
-                };
-                let change = forge.read_change(&before.of).await;
-                let change =
-                    change.map_err(|error| format!("cannot read {}: {error}", before.of))?;
-                if change.head == before.head.as_str() {
-                    return Err(format!(
-                        "{} at {} has jobs still to end, {}: push nothing, and answer once `owner-turn` has read them",
-                        before.of,
-                        before.head,
-                        red.still_to_end()
-                    ));
+                if before.head != now.head {
+                    let of = (before.of.as_str(), before.head.as_str());
+                    early.extend(ended((forge, pace), (self.run, self.step), of).await?);
                 }
             }
-            Ok(now)
+            Ok((now, early))
         })?;
-        // What failed at a head that was pushed over is evidence of that head alone.
-        let still: Vec<&str> = (wanted.revisions.iter().zip(&revisions))
-            .filter(|(before, now)| before.head == now.head)
-            .map(|(before, _)| before.head.as_str())
+        let open = open()?;
+        // Also where the PR was pushed since: its new head may show it late, or never.
+        let still: Vec<&str> = (wanted.revisions.iter())
+            .map(|before| before.head.as_str())
             .collect();
         // One that the check of its repair met again is due as it was asked before.
         let told = |all: &[Due], one: &Fault| all.iter().any(|due| tells(due, one));
@@ -433,7 +424,7 @@ impl Round<'_> {
         if !more.is_empty() {
             let request = self.wanted(child, round, open)?;
             return Err(format!(
-                "since then {} failed, at a head that is still there: answer {} instead, in {}",
+                "since then {} failed, at a head that was reviewed: answer {} instead, in {}",
                 more.into_iter().collect::<Vec<_>>().join(", "),
                 request.id,
                 request.evidence.display()
@@ -450,7 +441,8 @@ impl Round<'_> {
         let runner = programs();
         let clone = ReviewClone::new(&inputs.commits, &runner);
         runtime.block_on(keep_repairs(&self.dir, &clone, &repairs))?;
-        self.settle_reds(&reds)
+        self.settle_reds(&reds)?;
+        Ok(early)
     }
 
     /// Keep the red rounds `reds` with their answers.

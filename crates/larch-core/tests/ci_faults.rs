@@ -963,14 +963,21 @@ fn pytest_loses_no_failure_and_makes_none_up() {
         "{start}{start}{rows_of}FAILED {row}{end}{rows_of}FAILED test_b.py::test_y - x\n{end}"
     ));
     assert_eq!(why(&found), "the lines of two runs of pytest are mixed");
-    // What a green test printed.
-    let printed = "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\ta/b\t0.1s\n";
-    let found = github(&format!(
-        "{start}==== PASSES ====\n_____ test_x _____\n----- Captured stdout call -----\n\
-         {printed}{rows_of}PASSED test_a.py::test_x\n=== 1 passed in 0.01s ==="
-    ));
-    assert_eq!(faults(&found), [[""; 4]; 0]);
-    assert_eq!(why(&found), "no known form of a fault");
+    // Failures of Go that a green test printed, or that ran beside pytest.
+    let go = "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\ta/b\t0.1s\n";
+    let green = "=== 1 passed in 0.01s ===\n";
+    let title = "==== PASSES ====\n_____ test_x _____\n----- Captured stdout call -----\n";
+    let among = "failures of go test are among the lines of pytest";
+    let without_end = "a run of pytest has no end, or one that isn't known";
+    let red = format!("{start}{rows_of}FAILED {row}{end}");
+    for (text, count, reason) in [
+        (format!("{start}{title}{go}{rows_of}PASSED test_a.py::test_x\n{green}"), 0, among),
+        (format!("{start}{title}{go}{green}"), 0, without_end),
+        (format!("{start}{go}{green}{red}"), 1, among),
+    ] {
+        let found = github(&text);
+        assert_eq!((faults(&found).len(), why(&found)), (count, reason));
+    }
 }
 
 #[test]

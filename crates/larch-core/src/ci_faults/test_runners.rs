@@ -57,6 +57,8 @@ fn pytest(output: &mut Output<'_>) {
     if depth > 0 {
         let why = "a run of pytest has no end, or one that isn't known";
         output.whys.push(why.to_owned());
+        // What a test printed is no fault.
+        output.take(start..output.lines.len());
     }
     if mixed {
         let why = "the lines of two runs of pytest are mixed";
@@ -120,6 +122,12 @@ fn pytest_run(output: &mut Output<'_>, run: Range<usize>) {
                 &format!("{outside}{message}"),
             ),
         ));
+    }
+    let of_go = |at: usize| GO_TEST.is_match(lines[at]) || lines[at].starts_with("FAIL\t");
+    if run.clone().any(of_go) {
+        // A test printed them, or `go test` ran beside pytest.
+        let why = "failures of go test are among the lines of pytest";
+        output.whys.push(why.to_owned());
     }
     output.take(run.start..run.end + 1);
 }

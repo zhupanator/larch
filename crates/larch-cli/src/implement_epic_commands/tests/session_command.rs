@@ -316,6 +316,10 @@ mod session_command_tests {
             assert!(lines.contains(&line), "{lines:?}");
         }
 
+        // c's owner made a repair and waits in its turn for the check.
+        let registry = host.looped.scratch().join("registry");
+        let check = leave(&host.step_dir("c"), &registry, "ci-wait-1");
+
         // b's owner finishes before its CI: a job of the session goes on, and
         // no owner starts for it.
         let n = names(kind);
@@ -347,7 +351,10 @@ mod session_command_tests {
         host.hand_back_read("a");
         host.agent("id-a", "a own", Says::Ended);
         assert_eq!(host.next(), "start d.1");
+        // c's check ends: that is its owner's to read, and starts nobody.
+        drop(check);
         assert_eq!(host.started("d.1", "id-d", "d own"), "wait -");
+        assert_eq!(host.how("c"), [None]);
         assert_eq!(host.how("a"), [Some(How::Result)]);
         assert_eq!(host.how("b"), [Some(How::Result)]);
         let requests = requests_of(&host.step_dir("d")).expect("requests");

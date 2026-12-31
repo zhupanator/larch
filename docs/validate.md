@@ -89,7 +89,7 @@ secrets.
 
 larch-cli counts as changed when a crate that it is built on is. Linters and policy scan end
 after 60 s each and get none of the developer's logins. Clippy and the tests with their build end
-after 90 s, in a clone that has never built them after 300 s.
+after 120 s, in a clone that has never built them after 300 s.
 
 There is room for Clippy and the tests if
 

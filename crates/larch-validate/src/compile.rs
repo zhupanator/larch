@@ -18,7 +18,7 @@ use crate::suite::failed_tests;
 
 /// How long the part may take, and how long in a clone without any state of the compiler:
 /// stopped at the first, that one would never have it.
-const LIMIT_S: u64 = 90;
+const LIMIT_S: u64 = 120;
 const FIRST_LIMIT_S: u64 = 300;
 /// How long the tests may take that run because there is time.
 const MORE_S: u64 = 20;

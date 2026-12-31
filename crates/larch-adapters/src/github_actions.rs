@@ -82,7 +82,6 @@ struct JobDto {
 
 #[derive(Deserialize)]
 struct JobSteps {
-    run_attempt: u32,
     steps: Vec<StepDto>,
 }
 
@@ -775,8 +774,7 @@ impl OctocrabGitHubService {
             .map(WorkflowLogArchive::new)
     }
 
-    /// The try of its run that a failed job is of, and its steps that didn't run after
-    /// the one that failed.
+    /// The steps of a failed job that didn't run after the one that failed.
     ///
     /// # Errors
     /// Returns an error when GitHub doesn't give the job.
@@ -785,12 +783,12 @@ impl OctocrabGitHubService {
         repository: &GitHubRepositoryRef,
         job_id: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<(u32, Vec<String>), GitHubActionsError> {
+    ) -> Result<Vec<String>, GitHubActionsError> {
         self.with_cancellation(cancellation, async move {
             require_positive_id(job_id)?;
             let route = format!("{}/actions/jobs/{job_id}", repository_route(repository));
             let job: JobSteps = self.read_json(&route).await?;
-            Ok((job.run_attempt, job.not_run()))
+            Ok(job.not_run())
         })
         .await
     }
@@ -1795,7 +1793,7 @@ mod tests {
     #[test]
     fn the_steps_after_the_failed_one_that_did_not_run_are_named() {
         let job: JobSteps = serde_json::from_str(
-            r#"{"run_attempt":2,"steps":[{"name":"again","conclusion":"skipped"},{"name":"lint","conclusion":"failure"},
+            r#"{"steps":[{"name":"again","conclusion":"skipped"},{"name":"lint","conclusion":"failure"},
                 {"name":"scan","conclusion":"skipped"},{"name":"always","conclusion":"success"}]}"#,
         )
         .unwrap();

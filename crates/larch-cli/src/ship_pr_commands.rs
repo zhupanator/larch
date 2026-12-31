@@ -460,6 +460,9 @@ fn run_merge_loop(
         if let Some(open) = fields.get("OPEN_CHECKS") {
             eprintln!("ship pr: CI has not passed: {}", safe_detail(open));
         }
+        if let Some(unread) = fields.get("CI_NOT_READ") {
+            eprintln!("ship pr: {}", safe_detail(unread));
+        }
         match required_field(&fields, "ACTION")? {
             "already_merged" => {
                 let pull_request = read_pull_request(context, number)?;

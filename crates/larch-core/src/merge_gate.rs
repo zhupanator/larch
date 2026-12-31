@@ -69,10 +69,7 @@ pub fn head_checks(gate: &Gate) -> HeadChecks {
         let open = checks.iter().filter(|it| !passed(it) || it.state == done);
         head.open = open
             .map(|check| OpenCheck {
-                name: match &*check.workflow {
-                    "" => check.name.clone(),
-                    workflow => format!("{workflow}/{}", check.name),
-                },
+                name: named(check),
                 told: told(check),
                 job: match check.producer {
                     Producer::Run => None,
@@ -126,6 +123,13 @@ pub fn merge_gate(gate: &Gate) -> MergeGate {
     })
 }
 
+fn named(check: &Check) -> String {
+    match &*check.workflow {
+        "" => check.name.clone(),
+        workflow => format!("{workflow}/{}", check.name),
+    }
+}
+
 fn told(check: &Check) -> String {
     let state = match check.state {
         CheckState::Pending | CheckState::Running => "has not ended",
@@ -134,7 +138,7 @@ fn told(check: &Check) -> String {
         CheckState::Done(end) => end.as_str(),
     };
     let required = if check.required { "required " } else { "" };
-    format!("{required}check {}: {state}", check.label())
+    format!("{required}check {}: {state}", named(check))
 }
 
 #[cfg(test)]

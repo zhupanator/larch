@@ -1,7 +1,6 @@
 //! Pure CI status classification and monitor transitions.
 
 use crate::{CheckBucket, CheckRun, GitHubRepositoryRef, PullRequestMergeState};
-use std::collections::BTreeSet;
 
 pub const CI_POLL_INTERVAL_SECONDS: u64 = 10;
 pub const CI_MAX_ITERATIONS: u64 = 50;
@@ -51,7 +50,10 @@ pub struct CiStatus {
     pub kind: CiStatusKind,
     pub behind_count: usize,
     pub failed_run_id: Option<String>,
-    /// The failed checks so far, also while others go on.
+    /// The names of the checks that show a failure while others go on: for watching only.
+    pub failing: Vec<String>,
+    /// What the merge's read of the head names: the failed checks, those without a result,
+    /// and those skipped or cancelled.
     pub failed: Vec<FailedCheck>,
     pub unfinished: Vec<String>,
     pub unchecked: Vec<String>,
@@ -69,6 +71,7 @@ impl CiStatus {
             kind: CiStatusKind::Pending,
             behind_count: 0,
             failed_run_id: None,
+            failing: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
@@ -85,6 +88,7 @@ impl CiStatus {
             kind: CiStatusKind::Error,
             behind_count: 0,
             failed_run_id: None,
+            failing: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
             unchecked: Vec::new(),
@@ -167,61 +171,22 @@ pub struct FailedCheck {
     pub job_id: Option<u64>,
 }
 
+/// What the list of the checks shows. It only tells when to read the head.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckObservation {
-    /// `Fail` or `Pass` only when every check has ended.
-    pub kind: CiStatusKind,
-    pub failed: Vec<FailedCheck>,
-    /// The checks without a result.
-    pub unfinished: Vec<String>,
-    /// The checks that were skipped or cancelled.
-    pub unchecked: Vec<String>,
-    /// The runs of GitHub Actions that the checks are of.
-    pub runs: BTreeSet<u64>,
+    pub failing: Vec<String>,
+    pub goes_on: bool,
     pub empty: bool,
 }
 
 #[must_use]
-pub fn classify_checks(
-    repository: &GitHubRepositoryRef,
-    checks: &[CheckRun],
-    empty_checks_grace: u64,
-) -> CheckObservation {
-    let ids = |check: &CheckRun| action_ids(repository, check.details_url.as_deref()?);
-    let names = |buckets: &[CheckBucket]| {
-        let of = checks
-            .iter()
-            .filter(|check| buckets.contains(&check.bucket));
-        of.map(|check| check.name.clone()).collect::<Vec<_>>()
-    };
-    let failed = checks
-        .iter()
-        .filter(|check| check.bucket == CheckBucket::Fail);
-    let mut failed: Vec<FailedCheck> = failed
-        .map(|check| FailedCheck {
-            name: check.name.clone(),
-            url: check.details_url.clone().unwrap_or_default(),
-            run_id: ids(check).map(|(run, _)| run),
-            job_id: ids(check).and_then(|(_, job)| job),
-        })
-        .collect();
-    // A gate gets its id after the jobs that it waits for.
-    failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
-    let unfinished = names(&[CheckBucket::Pending]);
+pub fn classify_checks(checks: &[CheckRun]) -> CheckObservation {
+    let of = |bucket| checks.iter().filter(move |check| check.bucket == bucket);
     CheckObservation {
-        kind: if checks.is_empty() && empty_checks_grace > 0 {
-            CiStatusKind::NoChecks
-        } else if checks.is_empty() || !unfinished.is_empty() {
-            CiStatusKind::Pending
-        } else if failed.is_empty() {
-            CiStatusKind::Pass
-        } else {
-            CiStatusKind::Fail
-        },
-        failed,
-        unfinished,
-        unchecked: names(&[CheckBucket::Cancel, CheckBucket::Skipping]),
-        runs: checks.iter().filter_map(ids).map(|(run, _)| run).collect(),
+        failing: of(CheckBucket::Fail)
+            .map(|check| check.name.clone())
+            .collect(),
+        goes_on: of(CheckBucket::Pending).next().is_some(),
         empty: checks.is_empty(),
     }
 }
@@ -289,7 +254,7 @@ mod tests {
     use super::*;
 
     #[rustfmt::skip]
-    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
+    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, failing: Vec::new(), failed: Vec::new(), unfinished: Vec::new(), unchecked: Vec::new(), conflicted, checks_empty: false, checks_observed: true } }
 
     #[test]
     #[rustfmt::skip]
@@ -336,55 +301,19 @@ mod tests {
     }
 
     #[test]
-    fn a_red_counts_when_every_check_has_ended() {
-        use CheckBucket::{Cancel, Fail, Pass, Pending, Skipping};
-        let mut checks = vec![
-            check(
-                "gate",
-                "https://github.com/o/r/actions/runs/123/job/9",
-                Fail,
-            ),
-            check("other", "https://ci.example/actions/runs/1/job/7", Fail),
-            check(
-                "lint",
-                "https://github.com/o/r/actions/runs/123/job/4",
-                Fail,
-            ),
-            check(
-                "slow",
-                "https://github.com/o/r/actions/runs/7/job/5",
-                Pending,
-            ),
-            check("later", "", Skipping),
-            check("stopped", "", Cancel),
-            check("good", "", Pass),
+    fn the_list_tells_whether_a_check_goes_on() {
+        use CheckBucket::{Cancel, Fail, Pass, Pending};
+        let checks = [
+            ("lint", Fail),
+            ("off", Cancel),
+            ("docs", Pass),
+            ("slow", Pending),
         ];
-        let observed = classify_checks(&repository("r"), &checks, 0);
-        assert_eq!(observed.kind, CiStatusKind::Pending);
-        assert_eq!(observed.unfinished, ["slow"]);
-        assert_eq!(observed.runs, BTreeSet::from([7, 123]));
-        assert_eq!(observed.unchecked, ["later", "stopped"]);
-        let failed = observed.failed.iter();
-        let failed: Vec<_> = failed
-            .map(|check| (&*check.name, check.run_id, check.job_id))
-            .collect();
-        assert_eq!(
-            failed,
-            [
-                ("lint", Some(123), Some(4)),
-                ("gate", Some(123), Some(9)),
-                ("other", None, None),
-            ]
-        );
-        checks[3].bucket = Pass;
-        assert_eq!(
-            classify_checks(&repository("r"), &checks, 0).kind,
-            CiStatusKind::Fail
-        );
-        assert_eq!(
-            classify_checks(&repository("r"), &checks[5..], 0).kind,
-            CiStatusKind::Pass
-        );
+        let checks = checks.map(|(name, bucket)| check(name, "", bucket));
+        let seen = classify_checks(&checks);
+        assert!(seen.goes_on && !seen.empty && seen.failing == ["lint"]);
+        assert!(!classify_checks(&checks[..3]).goes_on);
+        assert!(classify_checks(&[]).empty);
     }
 
     #[test]

@@ -1695,7 +1695,7 @@ so the monitor can still consume independently validated check data; a deadline
 remains a status failure. The commands are read-only and have no `gh api` or
 alternate implementation fallback. `ci wait --output-file` publishes its `KEY=value`
 result and completion marker through the shared private atomic wire writer.
-After a failure both also read the state of each run behind the checks, and
+Once no check goes on, both also read the head as `merge pr` does. After a failure
 `ci wait` reads the steps and the log of each failed job, within the limits of a
 log below and two minutes for each job's log. Only an address of the same repository on
 `github.com` names a run or a job, and the address of a check is shown without its

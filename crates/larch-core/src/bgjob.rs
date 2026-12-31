@@ -1689,6 +1689,11 @@ impl StrandedEntry {
         )
     }
 
+    /// As [`job_is_gone`].
+    fn is_gone(&self, host: &dyn ProcessIdentityHost) -> bool {
+        liveness(host, &self.child, self.child_policy).gone && self.daemon_liveness(host).gone
+    }
+
     /// As [`job_groups`].
     #[must_use]
     pub fn groups(&self, registry: &Path) -> JobGroups<'_> {
@@ -2072,22 +2077,19 @@ pub fn job_is_gone(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> boo
     child_liveness(host, entry).gone && daemon_liveness(host, entry).gone
 }
 
-/// Return whether an entry's daemon heartbeat is stale.
-#[must_use]
-pub fn entry_expired(entry: &RegistryEntry) -> bool {
-    entry_expired_at(entry, epoch_now())
-}
-
 /// Return whether an entry's daemon heartbeat is stale at `now_epoch`.
 #[must_use]
 pub const fn entry_expired_at(entry: &RegistryEntry, now_epoch: i64) -> bool {
     now_epoch.saturating_sub(entry.heartbeat_epoch) > BGJOB_HEARTBEAT_STALE_AFTER_S
 }
 
-/// Return whether a heartbeat-fresh registry entry whose job isn't proven gone
-/// belongs to a run and clone.
+/// Return whether a registry entry whose job isn't proven gone belongs to a run
+/// and clone.
 ///
-/// A probe that failed or timed out proves nothing, so the job then counts as live.
+/// Only the look at its processes proves a job gone. A job goes on without a
+/// heartbeat when its row can't be written. A probe that failed or timed out
+/// proves nothing, and neither does a row that can't be read and has the run in
+/// its name: the job then counts as live.
 #[must_use]
 pub fn has_live_entry(host: &dyn ProcessIdentityHost, repo_root: &Path, run_id: &str) -> bool {
     let Ok(root) = registry_root() else {
@@ -2112,15 +2114,27 @@ pub fn has_live_entry_at(
     };
     iter_entries_at(registry_root)
         .into_iter()
-        .any(|(_, entry)| {
-            let Some(entry) = entry else {
-                return false;
-            };
-            entry.run_id == run_id
-                && !entry_expired(&entry)
-                && fs::canonicalize(&entry.clone_path).is_ok_and(|clone| clone == repo_root)
-                && !job_is_gone(host, &entry)
+        .any(|(path, entry)| match entry {
+            Some(entry) => {
+                entry.run_id == run_id
+                    && fs::canonicalize(&entry.clone_path).is_ok_and(|clone| clone == repo_root)
+                    && !job_is_gone(host, &entry)
+            }
+            None => unread_row_may_be_live(host, &path, &run_id),
         })
+}
+
+/// Whether the row at `path`, which can't be read, may be of a job of `run_id`
+/// that isn't proven gone.
+fn unread_row_may_be_live(host: &dyn ProcessIdentityHost, path: &Path, run_id: &str) -> bool {
+    let is_of_run = path
+        .file_name()
+        .and_then(|name| name.to_str()?.strip_prefix(run_id))
+        .is_some_and(|rest| rest.starts_with('-'));
+    is_of_run
+        // A job that ended since the listing has taken its row away.
+        && matches!(read_row(path), RegistryRow::Unreadable)
+        && !StrandedEntry::read(path).is_some_and(|job| job.is_gone(host))
 }
 
 /// Atomically write a regular session-owned wire file with mode `0600`.
@@ -2710,7 +2724,7 @@ mod tests {
         REGISTRY_SENTINEL_PREFIX, RecoveryClaim, RecoveryLeaseFaultPhase, RegistryEntry,
         RegistryRow, absolute_path, bgjob_dir, checked_dir, child_liveness, claim_recovery,
         completion_result_is_visible, daemon_liveness, daemon_status_path, default_run_id,
-        ensure_directory, ensure_under, entry_expired, entry_expired_at, epoch_now, expand_home,
+        ensure_directory, ensure_under, entry_expired_at, epoch_now, expand_home,
         finish_completion_transaction, has_live_entry_at, identity_rows, iter_entries_at,
         job_is_gone, log_paths, parse_identity, prepare_completion_transaction,
         private_atomic_write, read_completion_transaction, read_entry, read_for_at,
@@ -3706,7 +3720,7 @@ mod tests {
         assert!(!entry_expired_at(&record, 10_030));
         assert!(entry_expired_at(&record, 10_031));
         record.heartbeat_epoch = i64::MAX;
-        assert!(!entry_expired(&record));
+        assert!(!entry_expired_at(&record, 10_031));
 
         let path = write_entry_at(&record, Some(&registry)).expect("write registry");
         assert!(read_entry(&path).is_some());
@@ -3794,7 +3808,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_is_live_for_its_run_with_a_fresh_heartbeat_until_it_is_proven_gone() {
+    fn a_job_is_live_for_its_run_until_it_is_proven_gone() {
         let sandbox = tempfile::tempdir().expect("tempdir");
         let registry = sandbox.path().join("registry");
         let mut job = entry(sandbox.path(), None);
@@ -3814,9 +3828,11 @@ mod tests {
         assert!(is_live(&job, "run-1", true));
         assert!(!is_live(&job, "another-run", true));
         assert!(!is_live(&job, "run-1", false));
+        // A job goes on when its heartbeat can't be written.
         let mut old = job.clone();
         old.heartbeat_epoch -= super::BGJOB_HEARTBEAT_STALE_AFTER_S + 60;
-        assert!(!is_live(&old, "run-1", true));
+        assert!(is_live(&old, "run-1", true));
+        assert!(!is_live(&old, "run-1", false));
         // The child has ended, and one failed probe tells nothing of the daemon.
         let mut ended = job.clone();
         ended.child.birth_identity = Some(ProcessBirthIdentity::Darwin {
@@ -3830,6 +3846,36 @@ mod tests {
         job.child.birth_identity = None;
         assert!(is_live(&job, "run-1", true));
         assert!(!is_live(&job, "run-1", false));
+    }
+
+    #[test]
+    fn a_row_that_cant_be_read_may_be_a_job_of_the_run_in_its_name() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let registry = sandbox.path().join("registry");
+        let session = sandbox.path().join("session");
+        fs::create_dir(&session).expect("session");
+        let mut job = entry(&session, None);
+        job.daemon = live_identity(11);
+        job.child = live_identity(12);
+        let row = write_entry_at(&job, Some(&registry)).expect("row");
+        let may_live = |run_id: &str, live: bool| {
+            let host = LivenessHost {
+                live,
+                current_pid: 0,
+                probe_error_pid: None,
+            };
+            has_live_entry_at(&host, &env::current_dir().expect("cwd"), run_id, &registry)
+        };
+        // Its session directory is gone, so only its processes are left to ask.
+        fs::remove_dir_all(&session).expect("no session");
+        assert!(read_entry(&row).is_none());
+        assert!(may_live("run-1", true));
+        assert!(!may_live("run-1", false));
+        assert!(!may_live("another-run", true));
+        // It doesn't say which processes are its own.
+        fs::write(&row, "RUN_ID=run-1\n").expect("damaged row");
+        assert!(may_live("run-1", false));
+        assert!(!may_live("another-run", false));
     }
 
     #[test]

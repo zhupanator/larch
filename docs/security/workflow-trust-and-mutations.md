@@ -1102,16 +1102,26 @@ land their steps, so they may merge a repair too.
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
-- Checks decide like this. Required checks do, and where the branch requires none,
-  every check does but one that its run passed without. Each counts by its newest
-  result in the 3 newest commits, or in up to 10 while all still run. One that is
-  missing, runs, waits for a person, was skipped or cancelled, or failed on the
-  forge's own machines says nothing, and neither do checks that can't be read. A
-  workflow `CI` that has runs is judged by them, as in larch's own repository, and
-  `CodeQL` counts only where it is required. The log of a failed job is read for
-  the names of tests; without one the name of the check is the failure. No job is
-  run again. Red checks hold a merge only while a session's claim is less than an
-  hour old, so nobody waits for a branch that nobody repairs.
+- Checks decide like this. Required checks do, and those of a required workflow.
+  Where the branch requires none, every check does but one that its run passed
+  without. Each counts by its newest result in the 3 newest commits, or in up to
+  10 while one runs without a result. One that is missing, runs, waits for a
+  person, was skipped or cancelled, or failed on the forge's own machines says
+  nothing, and neither does a failed job that isn't required while its run goes
+  on. The state is open, neither green nor red, while a check that runs has no
+  result, and when the checks or what the branch requires can't be read. A
+  workflow `CI` that has runs is judged by them, as in larch's own repository.
+  Code scanning, the workflow `CodeQL` or GitHub's own app, counts only where it
+  is required. The log of a failed job is read for the names of tests; without
+  one the name of the check is the failure. No job is run again. A repair is
+  proven only by the checks that failed: each needs a newer good result on a
+  commit with the repair. The issue doesn't list what other checks cover. Red
+  checks hold a merge only while a session's claim is less than an hour old and
+  its repair isn't merged, so nobody waits for a branch that nobody repairs, and
+  the next commits can show that a repair works.
+- A repair whose head has no check merges only once larch would take that head for
+  one without CI. Until then, and when that can't be read, `land` waits, and at the
+  end of its time leaves the pull request to a person.
 - A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
   new alerts, and an alert can be a false alarm that a person has to dismiss. The
   command files one ordinary issue with the numbers of the alerts, once `main` is

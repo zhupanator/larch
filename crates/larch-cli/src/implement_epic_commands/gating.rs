@@ -36,7 +36,7 @@ const TARGET_COMMITS: usize = 3;
 
 /// The pipeline that one of the newest commits of `target` has, and that the
 /// changes merged there had too, if larch finds one.
-async fn ci_on(
+pub(super) async fn ci_on(
     forge: &dyn RunForge,
     project: &str,
     target: &str,

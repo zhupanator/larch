@@ -420,8 +420,15 @@ mod post_merge_v2_tests {
             parents: Vec::new(),
             message: String::new(),
         };
-        // Which of the two older commits had a run, and how old both are.
-        for (ran, hours, ends) in [(None, 5, true), (Some('b'), 5, false), (None, 0, false)] {
+        // Which of the two older commits had a run, how old both are, and
+        // whether a workflow runs for some pushes.
+        for (ran, hours, pushes, ends) in [
+            (None, 5, false, true),
+            (Some('b'), 5, false, false),
+            (Some('b'), 0, false, false),
+            (None, 0, false, false),
+            (None, 5, true, false),
+        ] {
             let names = names(ForgeKind::GitHub);
             let world = World::new(ForgeKind::GitHub, names.epic);
             let project = names.lib.to_owned();
@@ -441,6 +448,9 @@ mod post_merge_v2_tests {
             state
                 .branch_commits
                 .insert(format!("{project}:{branch}"), commits);
+            if pushes {
+                state.push_workflows.insert(project.clone());
+            }
             if let Some(id) = ran {
                 let ci = read("success", vec![check("build", Conclusion::Success)], &[]);
                 let key = format!("{project}@{}", id.to_string().repeat(40));

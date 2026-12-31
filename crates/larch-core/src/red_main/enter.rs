@@ -3,7 +3,7 @@
 
 use super::{
     FailureKey, MainState, RedRun, WORKFLOWS, Workflow,
-    checks::{BranchState, CHECKS, Verdict},
+    checks::{BranchState, CHECKS, Passed, Verdict},
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
         Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
@@ -602,13 +602,19 @@ async fn read_main(
         }
     }
     if let Some(state) = checks_beside(forge, runs).await {
+        let is_named = named.contains(CHECKS.name);
         match state {
-            BranchState::Known(verdict) if verdict.failed.is_empty() => {
-                greens.push(green_checks(&verdict));
+            BranchState::Known(verdict) if !verdict.failed.is_empty() => {
+                reds.push(red_checks(forge, &verdict).await?);
             }
-            BranchState::Known(verdict) => reds.push(red_checks(forge, &verdict).await?),
-            BranchState::Open => is_unknown |= greens.is_empty() || named.contains(CHECKS.name),
-            BranchState::Nothing => is_unknown |= named.contains(CHECKS.name),
+            BranchState::Known(Verdict { passed, .. }) | BranchState::Open(passed) if is_named => {
+                let proof = claim.and_then(|claim| proof(claim, &passed));
+                is_unknown |= proof.is_none();
+                greens.extend(proof.as_ref().map(green_checks));
+            }
+            BranchState::Known(verdict) => greens.push(green_checks(&verdict)),
+            BranchState::Open(_) => is_unknown |= greens.is_empty(),
+            BranchState::Nothing => is_unknown |= is_named,
         }
     }
     if !reds.is_empty() {
@@ -635,7 +641,10 @@ async fn checks_beside(forge: &dyn RepairForge, runs: &[PushRun]) -> Option<Bran
         return None;
     }
     let beside = own.first().map(|workflow| workflow.name);
-    Some(forge.checks(beside).await.unwrap_or(BranchState::Open))
+    Some({
+        let unread = BranchState::Open(Vec::new());
+        forge.checks(beside).await.unwrap_or(unread)
+    })
 }
 
 /// The checks of a commit as the one run that a claim keeps of a workflow.
@@ -654,6 +663,32 @@ fn checks_run(verdict: &Verdict) -> WorkflowRun {
         workflow_name: CHECKS.name.to_owned(),
         attempt: 1,
     }
+}
+
+/// The newer good results of the checks that `claim` names, `None` while one of
+/// them has none. What other checks say proves nothing about these.
+fn proof(claim: &Claim, passed: &[Passed]) -> Option<Verdict> {
+    let mut all: Vec<&Passed> = Vec::new();
+    let incidents = claim.incidents.iter();
+    for incident in incidents.filter(|one| one.workflows.contains_key(CHECKS.name)) {
+        for failure in &incident.failures {
+            let own: Vec<_> = (passed.iter())
+                .filter(|own| failure.is_of(&own.name))
+                .collect();
+            if own.is_empty() {
+                return None;
+            }
+            all.extend(own);
+        }
+    }
+    // The newest commit's come first, and the others are its ancestors.
+    let place = |own: &&Passed| passed.iter().position(|one| one.commit == own.commit);
+    Some(Verdict {
+        commit: all.iter().copied().max_by_key(place)?.commit.clone(),
+        ended: all.iter().map(|own| own.ended).min()?,
+        failed: Vec::new(),
+        passed: Vec::new(),
+    })
 }
 
 fn green_checks(verdict: &Verdict) -> Green {
@@ -692,9 +727,11 @@ fn is_readable(job: &str) -> bool {
     !job.to_ascii_lowercase().contains("secret")
 }
 
-/// Whether somebody repairs the default branch now.
+/// Whether somebody repairs the default branch now. Once the repair is merged the
+/// next commits may be what shows that it works.
 async fn is_repaired(forge: &dyn RepairForge, now: i64) -> Result<bool, Failure> {
     let claim = parsed(forge.read_claim().await?.as_ref())?;
+    let claim = claim.filter(|claim| !matches!(claim.repair, Repair::Verifying { .. }));
     let owner = claim.and_then(|claim| claim.owner);
     Ok(owner.is_some_and(|own| now.abs_diff(own.seen) < CLAIM_STALE_AFTER_MINUTES * 60))
 }

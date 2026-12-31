@@ -182,7 +182,15 @@ async fn gate_line(
                 .ci_configured(project, head)
                 .await
                 .map_err(|error| error.to_string())?;
-            configured.then_some("missing")
+            // Without one the target may show another provider's CI (#10537).
+            let is_expected = configured || {
+                let shown = async {
+                    let target = forge.read_change(pr).await?.base;
+                    super::gating::ci_on(forge, project, &target).await
+                };
+                shown.await.map_err(|error| error.to_string())?.is_some()
+            };
+            is_expected.then_some("missing")
         }
         Gate::Ours { checks, .. } if checks.is_empty() => None,
         Gate::Ours { checks, notes, .. } => {

@@ -19,6 +19,7 @@ use larch_core::{
         forge::{DefaultCi, Failure, FailureKind},
         settings::limits,
     },
+    red_main::checks::SCAN_APP,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -28,6 +29,12 @@ const WORKFLOWS: &str = ".github/workflows";
 const EARLIER_HEADS: usize = 5;
 /// How many of the newest commits of the target are.
 const TARGET_COMMITS: usize = 3;
+
+/// The checks of other providers at a commit.
+fn others_of(read: &DefaultCi) -> BTreeSet<String> {
+    let others = read.checks.iter().filter(|check| external(check));
+    others.map(|check| check.name.clone()).collect()
+}
 
 /// `read`'s answer, or `None` where GitHub refuses the route.
 fn allowed<T>(read: Result<T, Failure>) -> Result<Option<T>, Failure> {
@@ -205,7 +212,7 @@ impl GitHubRunForge<'_> {
             Expected::Nothing | Expected::Unsure { .. }
         ) {
             let target = &evidence.target;
-            match allowed(self.on_target(&repository, target).await)? {
+            match allowed(self.on_target(&repository, target, &others_of(&here)).await)? {
                 Some(None) => {}
                 Some(Some(name)) => {
                     evidence.expected = Expected::shown(&format!("{target} has the check {name}"));
@@ -218,13 +225,15 @@ impl GitHubRunForge<'_> {
         Ok(evidence)
     }
 
-    /// A check of another provider that one of the newest commits of `target` has,
-    /// and that the head merged there had too. One that no head has comes for a
-    /// push to the target alone.
+    /// A check of another provider still to come: one of the newest commits of
+    /// `target` has such a check, and the head merged there had one that is not
+    /// among those `here`. A provider that no head has a check of reports on
+    /// pushes to the target alone. Its names there and at a head can differ.
     async fn on_target(
         &self,
         repository: &GitHubRepositoryRef,
         target: &str,
+        here: &BTreeSet<String>,
     ) -> Result<Option<String>, Failure> {
         let sha = encode_path_segment(target);
         let list = format!("commits?sha={sha}&per_page={TARGET_COMMITS}");
@@ -245,8 +254,8 @@ impl GitHubRunForge<'_> {
                     had.extend(self.ran(repository, head).await?.others);
                 }
             }
-            let shown = |name: &&String| had.as_ref().is_none_or(|had| had.contains(*name));
-            if let Some(name) = on_target.iter().find(shown) {
+            let had = had.unwrap_or(on_target);
+            if let Some(name) = had.difference(here).next() {
                 return Ok(Some(name.clone()));
             }
         }
@@ -413,13 +422,13 @@ impl GitHubRunForge<'_> {
         trees: &mut Trees,
     ) -> Result<Earlier, Failure> {
         let mut earlier = Earlier::default();
-        let others = here.checks.iter().filter(|check| external(check));
-        let others: BTreeSet<String> = others.map(|check| check.name.clone()).collect();
+        let others = others_of(here);
+        let files: BTreeSet<String> = here.workflows.values().cloned().collect();
         let project = format!("{}/{}", repository.owner(), repository.name());
         for head in heads {
             let there = self.ran(repository, &head.sha).await?;
             earlier.other = there.others.difference(&others).next().cloned();
-            let own = there.own.difference(&here.workflows).next().cloned();
+            let own = there.own.difference(&files).next().cloned();
             if head.pushed {
                 earlier.other = earlier.other.take().or(own);
                 let files = allowed(self.files(&project, &head.sha, trees).await)?;
@@ -464,7 +473,8 @@ impl GitHubRunForge<'_> {
         let checks = self.ci_rows(&checks, "check_runs", check_run_entry).await?;
         let foreign = checks.iter().filter(|check| {
             let app = check.pointer("/app/id").and_then(Value::as_u64);
-            app.is_some_and(|app| app != ACTIONS_APP)
+            let slug = check.pointer("/app/slug").and_then(Value::as_str);
+            app.is_some_and(|app| app != ACTIONS_APP) && slug != Some(SCAN_APP)
         });
         ran.others.extend(foreign.map(|check| text(check, "name")));
         let statuses = route(repository, &format!("commits/{sha}/status"));

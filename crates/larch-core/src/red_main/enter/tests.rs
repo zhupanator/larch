@@ -12,7 +12,7 @@ pub(in crate::red_main) mod enter_tests {
         },
         red_main::{
             SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
-            checks::{BranchState, Verdict},
+            checks::{BranchState, Passed, Verdict},
             claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             issue,
         },
@@ -699,7 +699,20 @@ pub(in crate::red_main) mod enter_tests {
             commit: commit(at),
             ended,
             failed: (failed.iter().map(|name| missing_check((*name).to_owned()))).collect(),
+            passed: if failed.is_empty() {
+                vec![passed("buildkite/build", at, ended)]
+            } else {
+                Vec::new()
+            },
         })
+    }
+
+    fn passed(name: &str, at: u64, ended: u64) -> Passed {
+        Passed {
+            name: name.to_owned(),
+            commit: commit(at),
+            ended,
+        }
     }
 
     #[test]
@@ -709,7 +722,7 @@ pub(in crate::red_main) mod enter_tests {
         let now = |checks: BranchState| fake.state(|state| state.checks = checks);
         let red = |at| block_on(red_run(&fake, at)).expect("an answer");
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::NoRuns);
-        now(BranchState::Open);
+        now(BranchState::Open(Vec::new()));
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
         fake.state(|state| state.no_checks = true);
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
@@ -735,10 +748,17 @@ pub(in crate::red_main) mod enter_tests {
                 merge_commit: commit(5),
             };
         });
+        // The next commits may be what shows it, so no merge waits for them.
+        assert_eq!(red(60), None);
+        // The check that failed proves it, and no other one does.
+        let lint = |at| passed("lint", at, 300);
         for (state, entry) in [
-            (BranchState::Open, Entry::Unknown),
+            (BranchState::Open(vec![lint(5)]), Entry::Unknown),
             (checks(4, 150, &[]), Entry::Verifying),
-            (checks(5, 200, &[]), Entry::Green),
+            (
+                BranchState::Open(vec![passed("buildkite/build", 5, 200), lint(4)]),
+                Entry::Green,
+            ),
         ] {
             now(state);
             assert_eq!(fake.enter(&a.at(60)).entry, entry);

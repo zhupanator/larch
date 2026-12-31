@@ -2,7 +2,7 @@
 
 **Consumer**: `/implement`, `/design` and `/implement-epic`.
 
-**Contract**: One session repairs a red default branch, before anything else of its own, whatever flags it has. The others go on working, and their merges wait. `larch red-main` decides who it is, files the one emergency issue, and closes it when a run of the default branch proves the repair. Never file, close or claim by hand.
+**Contract**: One session repairs a red default branch, before anything else of its own, whatever flags it has. The others go on working; their merges wait. `larch red-main` decides who it is, files the one emergency issue, and closes it when the default branch proves the repair. Never file, close or claim by hand.
 
 **When to load**: when `red-main enter` answers `mine`, and when a merge waits for a red default branch.
 

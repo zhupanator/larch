@@ -4,9 +4,9 @@
 use super::{SCAN, Workflow};
 use crate::implement_epic::{
     ci::{Check, CheckState, Conclusion, NO_RUNNER, Optional},
-    forge::{Commit, Failure, RunForge},
+    forge::{Commit, DefaultCi, Failure, RunForge},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// All checks together, as a claim names them beside the workflows.
 pub const CHECKS: Workflow = Workflow {
@@ -19,14 +19,19 @@ const COMMITS: usize = 3;
 /// The same while all their checks still run.
 const MOST_COMMITS: usize = 10;
 
+/// The app by which GitHub's code scanning reports. Its red is of another kind,
+/// as that of [`SCAN`].
+pub const SCAN_APP: &str = "github-advanced-security";
+
 /// What the checks say of the default branch.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum BranchState {
     /// No commit has a check.
     #[default]
     Nothing,
-    /// There are checks, and none of those that decide has a result.
-    Open,
+    /// None of the checks that decide failed, and one of them has no result, or
+    /// what decides isn't known. The newest results of those that passed.
+    Open(Vec<Passed>),
     Known(Verdict),
 }
 
@@ -40,6 +45,16 @@ pub struct Verdict {
     pub ended: u64,
     /// The checks that failed at `commit`; none when the branch is green.
     pub failed: Vec<Check>,
+    /// Those that passed, the newest commit's first.
+    pub passed: Vec<Passed>,
+}
+
+/// A check whose newest result is good.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Passed {
+    pub name: String,
+    pub commit: String,
+    pub ended: u64,
 }
 
 /// Whether the check passed. `None` for one that says nothing of its commit: it
@@ -48,11 +63,21 @@ fn passed(check: &Check) -> Option<bool> {
     if check.infra.is_some() || check.cause.as_deref() == Some(NO_RUNNER) {
         return None;
     }
+    // The run that has it passed all the same.
+    if check.failed() && check.optional != Optional::No && !check.required {
+        return Some(true);
+    }
     match check.state {
         CheckState::Done(Conclusion::Success | Conclusion::Neutral) => Some(true),
         CheckState::Done(Conclusion::Failure | Conclusion::TimedOut) => Some(false),
         _ => None,
     }
+}
+
+/// When the check ended, in seconds since 1970.
+fn ended(check: &Check) -> u64 {
+    let end = check.completed.or(check.started);
+    end.and_then(|end| u64::try_from(end).ok()).unwrap_or(0)
 }
 
 /// Judge the branch by the checks of its `commits`, the newest first.
@@ -69,53 +94,57 @@ pub fn judge(commits: &[(String, Vec<Check>)], names_required: bool) -> BranchSt
         if names_required {
             check.required
         } else {
-            check.optional == Optional::No
+            // A running one can't be shown to be optional before it ends.
+            check.optional == Optional::No || check.running() || check.failed()
         }
     };
     // By name, where the newest result is.
     let mut newest: BTreeMap<String, usize> = BTreeMap::new();
+    let mut running = BTreeSet::new();
     for (at, (_, checks)) in commits.iter().enumerate() {
         for check in checks.iter().filter(decides) {
             if passed(check).is_some() {
                 newest.entry(check.label()).or_insert(at);
+            } else if check.running() {
+                running.insert(check.label());
             }
         }
     }
-    let results = |at: usize| {
-        let of_commit = commits[at].1.iter().filter(decides);
+    let results = |at: usize, good: bool| {
         let newest = &newest;
-        of_commit
-            .filter(move |check| passed(check).is_some() && newest.get(&check.label()) == Some(&at))
+        (commits[at].1.iter().filter(decides))
+            .filter(move |check| passed(check) == Some(good))
+            .filter(move |check| newest.get(&check.label()) == Some(&at))
     };
-    let ended = |checks: &[&Check]| {
-        let ends = checks
-            .iter()
-            .filter_map(|check| check.completed.or(check.started));
-        ends.filter_map(|end| u64::try_from(end).ok())
-            .max()
-            .unwrap_or(0)
-    };
+    let passed: Vec<_> = (0..commits.len())
+        .flat_map(|at| results(at, true).map(move |check| (at, check)))
+        .map(|(at, check)| Passed {
+            name: check.name.clone(),
+            commit: commits[at].0.clone(),
+            ended: ended(check),
+        })
+        .collect();
     for (at, (commit, _)) in commits.iter().enumerate() {
-        let failed: Vec<_> = results(at)
-            .filter(|check| passed(check) == Some(false))
-            .collect();
+        let failed: Vec<_> = results(at, false).cloned().collect();
         if !failed.is_empty() {
             return BranchState::Known(Verdict {
                 commit: commit.clone(),
-                ended: ended(&failed),
-                failed: failed.into_iter().cloned().collect(),
+                ended: failed.iter().map(ended).max().unwrap_or(0),
+                failed,
+                passed,
             });
         }
     }
-    let Some(oldest) = newest.values().max() else {
-        return BranchState::Open;
-    };
-    let all: Vec<_> = (0..commits.len()).flat_map(results).collect();
-    BranchState::Known(Verdict {
-        commit: commits[*oldest].0.clone(),
-        ended: ended(&all),
-        failed: Vec::new(),
-    })
+    let is_open = running.iter().any(|label| !newest.contains_key(label));
+    match passed.last() {
+        Some(oldest) if !is_open => BranchState::Known(Verdict {
+            commit: oldest.commit.clone(),
+            ended: passed.iter().map(|own| own.ended).max().unwrap_or(0),
+            failed: Vec::new(),
+            passed,
+        }),
+        _ => BranchState::Open(passed),
+    }
 }
 
 /// Read `branch`, the default one of `project`, by the checks of its newest
@@ -130,30 +159,46 @@ pub async fn read(
     beside: Option<&str>,
 ) -> Result<BranchState, Failure> {
     let mut commits: Vec<(String, Vec<Check>)> = Vec::new();
+    let mut names_required = Some(false);
     let mut next = Some(branch.to_owned());
     while let Some(at) = next.filter(|_| commits.len() < MOST_COMMITS) {
         let Commit { id, parents } = forge.commit(project, &at).await?;
         let read = forge.default_ci(project, &id, branch, None).await?;
-        let mut checks = read.unwrap_or_default().checks;
+        let DefaultCi {
+            mut checks,
+            requires,
+            undecided,
+            ..
+        } = read.unwrap_or_default();
+        if !checks.is_empty() {
+            names_required = requires;
+        }
         checks.retain(|check| {
-            beside != Some(check.workflow.as_str())
-                // Its red is of another kind.
-                && (check.required || check.workflow != SCAN.name)
+            let is_scan = check.workflow == SCAN.name || check.workflow == SCAN_APP;
+            beside != Some(check.workflow.as_str()) && (check.required || !is_scan)
         });
+        for check in &mut checks {
+            if undecided.contains(&check.job) {
+                check.state = CheckState::Running;
+            }
+        }
         commits.push((id, checks));
-        let mut all = commits.iter().flat_map(|(_, checks)| checks);
-        let is_over = all.clone().any(|check| passed(check).is_some()) || all.next().is_none();
-        if commits.len() >= COMMITS && is_over {
+        let state = judge(&commits, names_required.unwrap_or(true));
+        let runs = |(_, checks): &(_, Vec<Check>)| {
+            let mut checks = checks.iter();
+            checks.any(|check| check.running() && (check.required || names_required == Some(false)))
+        };
+        let is_open = matches!(state, BranchState::Open(_)) && commits.iter().any(runs);
+        if commits.len() >= COMMITS && !is_open {
             break;
         }
         next = parents.into_iter().next();
     }
-    let mut all = commits.iter().flat_map(|(_, checks)| checks);
-    let has_checks = all.clone().next().is_some();
-    // Those that it requires can run on pull requests alone.
-    let names_required =
-        all.any(|check| check.required) || (has_checks && forge.requires_checks(project).await?);
-    Ok(judge(&commits, names_required))
+    Ok(names_required.map_or_else(
+        // Which checks decide isn't known.
+        || BranchState::Open(Vec::new()),
+        |names_required| judge(&commits, names_required),
+    ))
 }
 
 #[cfg(test)]
@@ -190,6 +235,7 @@ mod tests {
             commit,
             ended,
             failed,
+            ..
         }) = state
         else {
             panic!("{state:?}");
@@ -219,14 +265,17 @@ mod tests {
             known(state(&[&[required(good.clone()), bad.clone()]], true)),
             green
         );
-        assert_eq!(
-            known(state(&[&[good.clone(), optional(bad.clone())]], false)),
-            green
-        );
+        let may_fail = optional(bad.clone());
+        // It ends what the same job did in a run that failed.
+        let passed = known(state(
+            &[&[good.clone(), may_fail], std::slice::from_ref(&bad)],
+            false,
+        ));
+        assert_eq!(passed, ("c0".to_owned(), 7, Vec::new()));
         let red = known(state(&[&[good.clone(), required(bad.clone())]], true));
         assert_eq!(red.2, ["lint"]);
         // The required ones run on pull requests alone.
-        assert_eq!(state(&[&[good, bad]], true), BranchState::Open);
+        assert_eq!(state(&[&[good, bad]], true), BranchState::Open(Vec::new()));
     }
 
     #[test]
@@ -242,7 +291,7 @@ mod tests {
             let open = check("build", open, 9);
             assert_eq!(
                 state(&[std::slice::from_ref(&open)], false),
-                BranchState::Open
+                BranchState::Open(Vec::new())
             );
             // An older result stands meanwhile.
             let red = state(&[&[open], &[done("build", BAD, 3)]], false);
@@ -250,7 +299,20 @@ mod tests {
         }
         let mut infra = done("build", BAD, 9);
         infra.infra = Some("no-runner".to_owned());
-        assert_eq!(state(&[&[infra]], false), BranchState::Open);
+        assert_eq!(state(&[&[infra]], false), BranchState::Open(Vec::new()));
+    }
+
+    #[test]
+    fn a_check_that_runs_without_a_result_leaves_the_others_open() {
+        let (lint, runs) = (done("lint", GOOD, 9), check("test", CheckState::Running, 9));
+        let open = state(&[&[lint.clone(), runs.clone()]], false);
+        let BranchState::Open(passed) = open else {
+            panic!("{open:?}");
+        };
+        assert_eq!(passed[0].name, "lint");
+        // Its last result counts, whatever it is.
+        let states = state(&[&[lint, runs], &[done("test", GOOD, 3)]], false);
+        assert_eq!(known(states), ("c1".to_owned(), 9, Vec::new()));
     }
 
     #[test]

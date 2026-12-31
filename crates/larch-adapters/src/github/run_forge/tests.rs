@@ -3100,6 +3100,100 @@ pub(super) mod github_run_forge_tests {
         with(run_of(number, "completed", conclusion), &push)
     }
 
+    #[tokio::test]
+    async fn a_push_workflow_shows_in_the_runs_of_the_branch() {
+        const RUNS: &str =
+            "/repos/o/r/actions/runs?branch=main&event=push&created=%3E%3D2026-12-01&per_page=1";
+        for (answer, ran) in [
+            (json!({"total_count": 0, "workflow_runs": []}), Some(false)),
+            (json!({"total_count": 4, "workflow_runs": [{}]}), Some(true)),
+            (json!({}), None),
+        ] {
+            let (service, _) = scripted(vec![("GET", RUNS, 200, answer)]);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let read = forge.ran_on_push("o/r", "main", 1_796_125_000).await;
+            assert_eq!(read.ok(), ran);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_the_default_branch_requires_decides_by_check_and_by_workflow() {
+        const PROTECTION: &str = "/repos/o/r/branches/main/protection/required_status_checks";
+        const RULES: &str = "/repos/o/r/rules/branches/main";
+        const NOTES: &str = "/repos/o/r/check-runs/10/annotations";
+        let of = |id: u64, conclusion: &str| {
+            let run = with(push_run(id, conclusion), &json!({"path": CI_FILE}));
+            if conclusion == "null" {
+                with(run, &json!({"status": "in_progress", "conclusion": null}))
+            } else {
+                run
+            }
+        };
+        let workflow = json!([{"type": "workflows", "ruleset_id": 1,
+            "parameters": {"workflows": [{"path": CI_FILE}]}}]);
+        let denied = (403, json!({"message": "Resource not accessible"}));
+        let named = (200, json!({"contexts": ["ext"], "checks": []}));
+        // The run, the rules; whether something is required, whether the failed
+        // job is, and whether it is still undecided.
+        for (run, protection, rules, expected) in [
+            (
+                of(1, "failure"),
+                None,
+                json!([]),
+                (Some(false), false, false),
+            ),
+            (
+                of(1, "failure"),
+                None,
+                workflow.clone(),
+                (Some(true), true, false),
+            ),
+            // The workflow passed without it.
+            (
+                of(1, "success"),
+                None,
+                workflow.clone(),
+                (Some(true), false, false),
+            ),
+            (of(1, "null"), None, workflow, (Some(true), true, true)),
+            (
+                of(1, "failure"),
+                Some(named),
+                json!([]),
+                (Some(true), false, false),
+            ),
+            (
+                of(1, "failure"),
+                Some(denied),
+                json!([]),
+                (None, false, false),
+            ),
+        ] {
+            let jobs = json!([job_of(10, "build", "failure")]);
+            let mut answers = head_answers(&[run], vec![(JOBS_1, jobs)]);
+            answers.push(("GET", NOTES, 200, json!([])));
+            answers.push(protection.map_or_else(
+                || not_protected(PROTECTION),
+                |(status, answer)| ("GET", PROTECTION, status, answer),
+            ));
+            let denied = json!({"message": "Resource not accessible"});
+            answers.push(("GET", "/repos/o/r/branches/main", 403, denied));
+            answers.push(("GET", RULES, 200, rules));
+            let (service, _) = scripted(answers);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let read = forge.default_branch_checks("o/r", "h1").await;
+            let read = read.expect("read");
+            let found = (
+                read.requires,
+                read.checks[0].required,
+                read.undecided.contains("10"),
+            );
+            assert_eq!(found, expected);
+        }
+    }
+
     #[test]
     fn a_job_without_a_page_has_its_own_runs() {
         crate::runtime::LarchRuntime::new()
@@ -6836,6 +6930,7 @@ pub(super) mod github_run_forge_tests {
             json!([]),
             json!([{"id": 1, "context": "ext", "state": "success"}]),
         );
+        let other = json!([{"id": 2, "context": "pr", "state": "success"}]);
         let runs = |events: &[&str]| -> Answers {
             let run = |event: &&str| json!({"id": 3, "event": event, "path": ".github/workflows/ci.yml", "head_branch": "rel", "status": "completed", "conclusion": "success", "workflow_id": 5, "run_number": 1, "head_sha": "t1"});
             let rows: Vec<_> = events.iter().map(run).collect();
@@ -6872,6 +6967,11 @@ pub(super) mod github_run_forge_tests {
         for (answers, want) in [
             (target(&ext, None, &[]), shown.clone()),
             (target(&ext, Some(&ext), &[]), shown),
+            // It can have another name there.
+            (
+                target(&ext, Some(&other), &[]),
+                Expected::Checks("rel has the check pr".to_owned()),
+            ),
             // It comes for a push to the target alone.
             (target(&ext, Some(&none), &[]), Expected::Nothing),
             (target(&none, None, &[]), Expected::Nothing),

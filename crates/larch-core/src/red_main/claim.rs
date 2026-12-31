@@ -225,6 +225,11 @@ impl Failure {
         self.test == other.test && (self.test != ANY || self.job == other.job)
     }
 
+    /// Whether it failed in the job named `job`, or in any.
+    pub(super) fn is_of(&self, job: &str) -> bool {
+        self.job == ANY || self.job == short_hash(&format!("\n{job}"))
+    }
+
     /// Whether two readings can be of one failure. A test may run in another
     /// job next time, as in another shard.
     fn meets(&self, other: &Self) -> bool {

@@ -3447,36 +3447,41 @@ async fn awaits_checks(
 }
 
 /// How old a commit is once its CI must have begun, how far back the last ones
-/// are looked for, and in how many pages of commits.
+/// are looked for, in how many pages of commits, and how many are looked at.
 const CI_BEGUN_SECONDS: i64 = 3_600;
 const LAST_COMMITS_SECONDS: i64 = 90 * 24 * 3_600;
 const LAST_COMMITS_PAGES: usize = 10;
+const LAST_COMMITS: usize = 10;
+/// How long ago a workflow may last have run for a push where none does now.
+const LAST_PUSH_SECONDS: i64 = 30 * 24 * 3_600;
 
-/// Whether the last commits before `commit` show that nothing runs on the default
-/// branch, as where the required checks run on pull requests alone. A read that
-/// fails, and a branch too young to tell, show nothing.
+/// Whether the commits that `commit` came after show that nothing runs on the
+/// default branch, as where the required checks run on pull requests alone. A
+/// branch too young to tell shows nothing, and one with a workflow for some
+/// pushes shows that this one's may be late.
 async fn runs_no_ci(
     forge: &dyn RunForge,
     (project, commit): (&str, &str),
     branch: &str,
     now: i64,
-) -> bool {
-    let (since, until) = (now - LAST_COMMITS_SECONDS, now - CI_BEGUN_SECONDS);
-    let read = forge.first_parent_commits(project, branch, since, until, LAST_COMMITS_PAGES);
-    let Ok(commits) = read.await else {
-        return false;
-    };
-    let last: Vec<_> = (commits.iter().rev())
-        .filter(|own| own.sha != commit)
-        .take(3)
-        .collect();
-    for own in &last {
-        match forge.default_ci(project, &own.sha, branch, None).await {
-            Ok(read) if !read.as_ref().is_some_and(shows_ci) => {}
-            _ => return false,
+) -> Result<bool, Failure> {
+    let since = now - LAST_COMMITS_SECONDS;
+    let read = forge.first_parent_commits(project, commit, since, now, LAST_COMMITS_PAGES);
+    let commits = read.await?;
+    let before = commits.iter().rev().filter(|own| own.sha != commit);
+    let mut quiet = 0;
+    for own in before.take(LAST_COMMITS) {
+        let read = forge.default_ci(project, &own.sha, branch, None).await?;
+        if read.as_ref().is_some_and(shows_ci) {
+            return Ok(false);
+        }
+        quiet += usize::from(own.time <= now - CI_BEGUN_SECONDS);
+        if quiet == 3 {
+            break;
         }
     }
-    last.len() > 1
+    let since = now - LAST_PUSH_SECONDS;
+    Ok(quiet > 1 && !forge.ran_on_push(project, branch, since).await?)
 }
 
 /// Why a `post-merge` wait stopped without a result.
@@ -3629,8 +3634,10 @@ async fn post_merge_look(
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         let is_probed = elapsed >= limits::CI_NONE_PROBE_SECONDS;
         if requires_checks && !progress.seen && is_probed && !looked_back {
-            looked_back = true;
-            if runs_no_ci(forge, (project, commit), &branch, pace.now()).await {
+            let read_back = runs_no_ci(forge, (project, commit), &branch, pace.now()).await;
+            // What fails for a while is asked again at the next poll.
+            looked_back = !matches!(&read_back, Err(failure) if !lasts(failure.kind));
+            if read_back == Ok(true) {
                 eprintln!(
                     "post-merge on {commit}: nothing runs on {branch} of {project}, whose required checks run on pull requests alone"
                 );

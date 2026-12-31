@@ -120,7 +120,7 @@ impl Local {
         }
     }
 
-    fn texts(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
         let one = [
             &self.title,
             &self.failure,
@@ -194,6 +194,14 @@ fn names(text: &str, other: &str, own: &str) -> bool {
     })
 }
 
+/// Refuse a place that is no round of an epic's final review.
+pub(crate) fn of_an_epic(place: &Place) -> Result<(), String> {
+    match place.unit {
+        Unit::Epic { .. } => Ok(()),
+        _ => Err(format!("{place} is no round of an epic's review")),
+    }
+}
+
 impl Record for Locals {
     const KIND: &'static str = "review-epic-locals";
     const VERSION: u32 = 1;
@@ -204,9 +212,7 @@ impl Record for Locals {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Epic { .. }) {
-            return Err(format!("{} is no round of an epic's review", self.place));
-        }
+        of_an_epic(&self.place)?;
         if !self.settlement.is_of::<Settlement>(&self.place) {
             return Err("the words are of another round's settlement".to_owned());
         }

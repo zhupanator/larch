@@ -67,6 +67,7 @@ mod told_tests {
     struct Round {
         inventory: Inventory,
         settlement: Settlement,
+        known: Vec<Earlier>,
     }
 
     impl Round {
@@ -135,6 +136,7 @@ mod told_tests {
             Self {
                 inventory,
                 settlement,
+                known: Vec::new(),
             }
         }
 
@@ -151,7 +153,12 @@ mod told_tests {
         }
 
         fn findings(&self, locals: Option<&Locals>) -> Result<Vec<Findings>, String> {
-            self.sources(|it| findings(&self.settlement, it, locals))
+            self.sources(|it| findings(&self.settlement, it, locals, &self.known))
+        }
+
+        /// What it confirmed, for the next round.
+        fn earlier(&self, told: &[Findings]) -> Result<Vec<Earlier>, String> {
+            self.sources(|it| earlier(&[(&self.settlement, Sources { ..*it })], told))
         }
 
         fn projects(&self) -> Vec<String> {
@@ -372,6 +379,85 @@ mod told_tests {
         );
     }
 
+    /// One word of security, wherever it was said of a defect, withholds its text
+    /// from every project.
+    #[test]
+    fn a_defect_is_private_in_every_project_or_in_none() {
+        let at = place(1, 1);
+        let word = "any user may exploit it".to_owned();
+        let private = |round: &Round, web: &str| {
+            let item = id(&at, 1);
+            let words = local(&item, APP, "it is late") + &local(&item, WEB, web);
+            let locals = round.words(&words).expect("words");
+            let all = round.findings(Some(&locals)).expect("findings");
+            assert_eq!(all.len(), 2);
+            let public = all.iter().map(|it| it.public().expect("public"));
+            let told: Vec<bool> = public.map(|it| it.findings[0].told.is_none()).collect();
+            assert_eq!(told[0], told[1], "one decision");
+            told[0]
+        };
+        let new = || Round::new(&at, &[APP, WEB], &["it is slow"]);
+        assert!(!private(&new(), "it is late"));
+        assert!(private(&new(), &word), "one project's words");
+        let changes: [fn(&mut Round, String); 6] = [
+            |round, word| round.inventory.claims[0].at = word,
+            |round, word| round.inventory.claims[0].older = Some(word),
+            |round, word| round.settlement.items[0].evidence[0].shows = word,
+            |round, word| {
+                let item = &mut round.settlement.items[0].outcome;
+                if let Settled::Repair { condition, .. } = item {
+                    let Wording::Text(own) = condition else {
+                        panic!("a text");
+                    };
+                    own.proof = word;
+                }
+            },
+            |round, word| {
+                let choice = Choice {
+                    candidates: Vec::new(),
+                    chosen: Chosen::Written { repair: word },
+                };
+                round.choose(0, Severity::Blocking, choice);
+            },
+            |round, word| {
+                let choice = Choice {
+                    candidates: Vec::new(),
+                    chosen: Chosen::Infeasible { why: word },
+                };
+                round.choose(0, Severity::Blocking, choice);
+            },
+        ];
+        for (number, change) in changes.iter().enumerate() {
+            let mut round = new();
+            change(&mut round, word.clone());
+            assert!(private(&round, "it is late"), "change {number}");
+        }
+    }
+
+    /// A defect stays private whenever it is back, however mildly it is told then,
+    /// and also when only a later occurrence showed it to be about security.
+    #[test]
+    fn a_private_defect_stays_private_when_it_is_back() {
+        let (first, second, third) = (place(1, 1), place(1, 2), place(2, 1));
+        let secret = "any user may exploit it";
+        for (one, two) in [(secret, "it is slow"), ("it is slow", secret)] {
+            let one = Round::new(&first, &[APP], &[one]);
+            let mut told = one.findings(None).expect("first");
+            let mut two = Round::new(&second, &[APP], &[two]);
+            two.settlement.items[0].known = Some(id(&first, 1));
+            two.known = one.earlier(&told).expect("known");
+            told.extend(two.findings(None).expect("second"));
+            assert!(told[1].findings[0].private);
+            let mut three = Round::new(&third, &[APP], &["it is late", "new"]);
+            three.settlement.items[0].known = Some(id(&first, 1));
+            three.known = one.earlier(&told).expect("known");
+            let all = three.findings(None).expect("third");
+            let public = all[0].public().expect("public");
+            assert_eq!(public.findings[0].told, None);
+            assert!(public.findings[1].told.is_some());
+        }
+    }
+
     /// Acceptance 5 of #9565: a defect that is back is told, and counts once.
     #[test]
     fn a_defect_of_an_earlier_round_counts_once() {
@@ -385,16 +471,22 @@ mod told_tests {
         }];
         let count = |of: &Round| new_defects(&of.settlement).expect("count").blocking;
         assert_eq!((count(&one), count(&two)), (2, 1));
-        let told = two.findings(None).expect("findings");
-        assert_eq!(told[0].findings[0].first, Some(id(&first, 1)));
+        let mut told = one.findings(None).expect("findings");
+        let refused = two.findings(None).expect_err("not shown");
+        assert!(refused.contains("which wasn't shown"), "{refused}");
+        two.known = one.earlier(&told).expect("known");
+        assert!(one.earlier(&[]).expect_err("none").contains("no findings"));
+        told.extend(two.findings(None).expect("findings"));
+        assert_eq!(told[1].findings[0].first, Some(id(&first, 1)));
         let again = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
         assert_eq!(again, BTreeSet::from([id(&first, 1), id(&first, 2)]));
         let names = one.sources(|a| {
             two.sources(|b| {
-                let known = earlier(&[
+                let rounds = [
                     (&one.settlement, Sources { ..*a }),
                     (&two.settlement, Sources { ..*b }),
-                ]);
+                ];
+                let known = earlier(&rounds, &told);
                 known
                     .expect("known")
                     .into_iter()

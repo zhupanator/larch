@@ -891,7 +891,9 @@ nothing by themselves.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
-finding or of its claims is enough, or that the security specialist raised it.
+finding, of its claims, of its settlement or of the words for any project is
+enough, or that the security specialist raised it. The decision is one for the
+defect: it holds in every project, and each time the defect comes back.
 The text stays in the review's directory on the machine of the run.
 
 Everything else goes through the shared redaction, and a text with a private

@@ -80,7 +80,7 @@ impl Held<'_> {
             return self.requested(LOCALS_REQUEST, &request).map(Told::Word);
         }
         let all = with(self, &self.given()?, |it| {
-            findings(&settlement, it, locals.as_ref())
+            findings(&settlement, it, locals.as_ref(), &self.discussion.earlier)
         })?;
         for one in &all {
             let name = format!("findings-{}.json", one.project.replace('/', "~"));

@@ -32,7 +32,7 @@ pub(super) const SETTLEMENT: &str = "settlement.json";
 pub struct Held<'a> {
     pub(super) dir: &'a Path,
     pub(super) inventory: &'a Inventory,
-    discussion: Discussion,
+    pub(super) discussion: Discussion,
 }
 
 /// What a discussion needs next.

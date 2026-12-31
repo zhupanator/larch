@@ -13,7 +13,7 @@ use super::{sorting::record::is_private, table::project_of};
 use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
-    localizing::{Defect, Locals, defects, project_in, title},
+    localizing::{Defect, Local, Locals, defects, of_an_epic, project_in, title},
     posted::public,
     record::Record,
     repairs::Due,
@@ -211,9 +211,7 @@ impl Record for Findings {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Epic { .. }) {
-            return Err(format!("{} is no round of an epic's review", self.place));
-        }
+        of_an_epic(&self.place)?;
         let own = |it: &Revision| project_in(&it.of).as_ref() == Some(&self.project);
         if self.revisions.is_empty() || !self.revisions.iter().all(own) {
             return Err(format!("not every branch read is one of {}", self.project));
@@ -298,13 +296,16 @@ pub fn projects(revisions: &[Revision]) -> Result<Vec<String>, String> {
 /// alone: [`Findings::public`] is what may be posted.
 ///
 /// `locals` are the driver's words, needed when there are several projects.
+/// `known` are the defects that the discussion was shown as confirmed before.
 ///
 /// # Errors
-/// Records that don't belong together, and words that are missing or don't fit.
+/// Records that don't belong together, words that are missing or don't fit, and a
+/// defect that is back though it wasn't shown.
 pub fn findings(
     settlement: &Settlement,
     sources: &Sources<'_>,
     locals: Option<&Locals>,
+    known: &[Earlier],
 ) -> Result<Vec<Findings>, String> {
     let inventory = sources.inventory;
     let projects = projects(&inventory.revisions)?;
@@ -315,14 +316,21 @@ pub fn findings(
     } else if several && !defects.is_empty() {
         return Err("the driver has not worded the findings for each project".to_owned());
     }
+    // Decided once for a defect, so that no project shows what another withholds.
+    let mut settled = Vec::new();
+    for defect in &defects {
+        let whole = derived(defect, sources)?;
+        let private = about_security(defect, &whole, inventory, locals, known)?;
+        settled.push((defect, whole, private));
+    }
     let mut all = Vec::new();
     for project in projects {
         let mut own = Vec::new();
-        for defect in &defects {
+        for (defect, whole, private) in &settled {
             let told = if several {
                 worded(defect, &project, locals)
             } else {
-                Some(derived(defect, sources)?)
+                Some(whole.clone())
             };
             let Some(told) = told else {
                 continue;
@@ -333,7 +341,7 @@ pub fn findings(
                 defect: defect.item.id.clone(),
                 first: defect.item.known.clone(),
                 severity: defect.severity,
-                private: about_security(defect, &told, inventory),
+                private: *private,
                 told: Some(Box::new(told)),
             });
         }
@@ -351,7 +359,8 @@ pub fn findings(
     Ok(all)
 }
 
-/// The finding in the settlement's own words, for an epic of one project.
+/// The finding in the settlement's own words, as an epic of one project is told
+/// it.
 fn derived(defect: &Defect<'_>, sources: &Sources<'_>) -> Result<Told, String> {
     let item = defect.item;
     let due = Due::of(item, sources)?.ok_or_else(|| format!("{} is no defect", item.id))?;
@@ -386,18 +395,35 @@ fn worded(defect: &Defect<'_>, project: &str, locals: Option<&Locals>) -> Option
     })
 }
 
-/// Whether the finding is about security, by what its finders said or by what
-/// is told now.
-fn about_security(defect: &Defect<'_>, told: &Told, inventory: &Inventory) -> bool {
-    let mut texts = vec![told.title.clone(), told.repair.text().to_owned()];
-    texts.extend(told.due.texts().map(str::to_owned));
-    for claim in &defect.item.claims {
-        if let Some(claim) = inventory.claim(&claim.claim) {
-            texts.push(claim.title.clone());
-            texts.extend(claim.texts.iter().cloned());
+/// Whether the defect is about security, by anything that was said of it: by its
+/// finders, in its settlement, to any project, or when it was found before.
+fn about_security(
+    defect: &Defect<'_>,
+    whole: &Told,
+    inventory: &Inventory,
+    locals: Option<&Locals>,
+    known: &[Earlier],
+) -> Result<bool, String> {
+    let item = defect.item;
+    if let Some(first) = &item.known {
+        let first = (known.iter().find(|it| it.id == *first))
+            .ok_or_else(|| format!("{} is {first} come back, which wasn't shown", item.id))?;
+        if first.private {
+            return Ok(true);
         }
     }
-    is_private(&texts.join("\n"), &defect.item.finders)
+    let mut texts = vec![whole.title.as_str(), whole.repair.text()];
+    texts.extend(whole.due.texts());
+    texts.extend((defect.choice.candidates.iter()).map(|it| it.repair.as_str()));
+    for claim in &item.claims {
+        if let Some(claim) = inventory.claim(&claim.claim) {
+            texts.extend([claim.title.as_str(), &claim.at]);
+            texts.extend(claim.texts.iter().chain(&claim.older).map(String::as_str));
+        }
+    }
+    let worded = locals.iter().flat_map(|it| &it.items);
+    texts.extend((worded.filter(|it| it.item == item.id)).flat_map(Local::texts));
+    Ok(is_private(&texts.join("\n"), &item.finders))
 }
 
 /// The new defects of a round, which decide on another one. A defect of several
@@ -426,18 +452,30 @@ pub fn new_defects(settlement: &Settlement) -> Result<New, String> {
 }
 
 /// What `rounds` confirmed, for the next discussion: each defect once, under its
-/// first name.
+/// first name. `told` are the findings of these rounds: a defect is private when
+/// any of them that is this defect is.
 ///
 /// # Errors
-/// A condition whose text isn't there.
-pub fn earlier(rounds: &[(&Settlement, Sources<'_>)]) -> Result<Vec<Earlier>, String> {
+/// A condition whose text isn't there, and a round whose findings aren't.
+pub fn earlier(
+    rounds: &[(&Settlement, Sources<'_>)],
+    told: &[Findings],
+) -> Result<Vec<Earlier>, String> {
+    let findings: Vec<&Finding> = told.iter().flat_map(|it| &it.findings).collect();
     let mut all = Vec::new();
     for (settlement, sources) in rounds {
         for defect in defects(settlement)? {
+            let id = &defect.item.id;
+            if !findings.iter().any(|it| it.defect == *id) {
+                return Err(format!("{id} is in no findings"));
+            }
             if defect.item.known.is_none() {
                 let told = derived(&defect, sources)?;
+                let mut same = (findings.iter())
+                    .filter(|it| it.defect == *id || it.first.as_ref() == Some(id));
                 all.push(Earlier {
-                    id: defect.item.id.clone(),
+                    id: id.clone(),
+                    private: same.any(|it| it.private),
                     title: told.title,
                     failure: told.due.failure,
                     required: told.due.required,

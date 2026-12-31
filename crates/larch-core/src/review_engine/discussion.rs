@@ -55,6 +55,8 @@ pub struct Earlier {
     pub title: String,
     pub failure: String,
     pub required: String,
+    /// It is about security, or may be, and so is each time it comes back.
+    pub private: bool,
 }
 
 /// One independent negotiator's place in the discussion.

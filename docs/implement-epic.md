@@ -526,7 +526,7 @@ When nothing is ready and nothing is under way, `session` ends the session in th
 | `limit` | `limit` |
 | `tripwire` | `tripwire` |
 | `blocked`, `operator`, `infrastructure` | `blocked` |
-| `phase-done` | `done` once `finish` wrote its summary. Until then the action says so, and there is no hand-back |
+| `phase-done` | `done` once `finish` wrote its summary, with [the evidence of each phase](#the-end-of-an-epic-of-protocol-3). Until then the action says so, and there is no hand-back |
 
 **Recovery.** While `ending` is there, the next call makes the same end again, with the same reason, and starts nothing. If a step of it fails, the action is `judge ending`, with why, the reason of the end and what is pending. Settle that and call `session` again. A session that broke off before 5 has no hand-back, so the loop driver takes it for [broken](#after-a-broken-session).
 
@@ -813,6 +813,7 @@ GitHub caps an issue body, and each comment, at 65,536 characters. So only the b
 | `timeline` | comment per session | that session's step owners' `log.md` lines |
 | `anomalies` | comment per session | that session's `anomalies.md` |
 | `costs` | comment per session | the session's row, one line per agent, periodic driver lines |
+| `closing` | comment of the session that closes | the decision to close an epic of [protocol 3](#the-end-of-an-epic-of-protocol-3) |
 
 Each per-session comment is written by the run account, starts with `<!-- implement-epic:<name>:<session key> -->`, and is edited in place at each checkpoint. A comment that would pass 65,000 characters continues in a second one with the suffix `:2`. Every earlier session's comments are kept, and a later session reads every session's comments whose author has write access. A checkpoint fails before writing anything when the body would pass the cap.
 
@@ -882,7 +883,7 @@ There is one row per step except dropped ones. Each row comes after its blockers
 
 - **Which loop this is.** `loop-start --scratch <dir> --epic <ref> [--continuation <file>]` first reads the epic. An epic of protocol 1 is refused as [Epics run by larch 58](#9-epics-run-by-larch-58) says. Any other loop that has ended is left on disk unchanged, and this start begins a new loop, pinned as [Protocols](#protocols) says. A directory of larch 58's name whose `protocol` holds `2` was a trial loop of protocol 2 started before this ledger: it counts as ended.
 - **The directory name.** `<scratch>/implement-epic/loop-<key>`, where `<key>` is `<forge host>/<normalized ref>` (`github.com/acme/widgets#12`) with every byte outside `[A-Za-z0-9.-]` written as `_` and two lowercase hex digits (`_2f` for `/`, `_5f` for `_`), so the name is one-to-one with the epic. An escaped key longer than 200 bytes is cut to its first 150 bytes, `-`, and the first 16 hex digits of the key's SHA-256. A directory whose `epic` file names another epic is refused, `<dir> is the loop directory of <other epic>: end that loop, or use another scratch directory`, and nothing in it changes.
-- **Refusals before anything is written.** No loop, run or epic is changed; the panel probe's temporary Codex home is removed when it ends. A closed epic, `<ref> is closed: there is no run to start`; an unreadable one, with the forge's error. At a new loop's first start, the panel probe of [Reviewers](#reviewers) runs; when neither Codex nor Sonnet is usable it refuses, `neither Codex nor Sonnet can review: codex <why>; sonnet <why>`. With one down the run goes on, a `panel` line names it, and the brief's `{{panel}}` value says so. At a later session's start the probe runs again, and a Codex or Sonnet that is down is only reported. Every start, a loop's first or a later one, refuses when a reviewer CLI that can review pins a model with no row for its billing mode in the prices file in effect (see [Prices](#prices)), since that CLI's first call would leave the session unpriced: `no price for <cli> <model> (<mode>)[, …]: add each row to <file>`, or with no `LARCH_IMPLEMENT_EPIC_PRICES`, `add each row to a copy of skills/implement-epic/prices.tsv and name the copy in LARCH_IMPLEMENT_EPIC_PRICES`. A CLI that is down needs no price. A prices file that can't be read or parsed also refuses the start, with its path and faults. This is a stated exception to larch's degraded-tools gate: the loop asks the operator nothing but a blocked run's questions.
+- **Refusals before anything is written.** No loop, run or epic is changed; the panel probe's temporary Codex home is removed when it ends. A closed epic, `<ref> is closed: there is no run to start` (under protocol 3 it may print [how the epic ended](#the-end-of-an-epic-of-protocol-3) instead); an unreadable one, with the forge's error. At a new loop's first start, the panel probe of [Reviewers](#reviewers) runs; when neither Codex nor Sonnet is usable it refuses, `neither Codex nor Sonnet can review: codex <why>; sonnet <why>`. With one down the run goes on, a `panel` line names it, and the brief's `{{panel}}` value says so. At a later session's start the probe runs again, and a Codex or Sonnet that is down is only reported. Every start, a loop's first or a later one, refuses when a reviewer CLI that can review pins a model with no row for its billing mode in the prices file in effect (see [Prices](#prices)), since that CLI's first call would leave the session unpriced: `no price for <cli> <model> (<mode>)[, …]: add each row to <file>`, or with no `LARCH_IMPLEMENT_EPIC_PRICES`, `add each row to a copy of skills/implement-epic/prices.tsv and name the copy in LARCH_IMPLEMENT_EPIC_PRICES`. A CLI that is down needs no price. A prices file that can't be read or parsed also refuses the start, with its path and faults. This is a stated exception to larch's degraded-tools gate: the loop asks the operator nothing but a blocked run's questions.
 - **One loop per epic.** `loop-start` takes the loop lock (see [One writer machine per epic](#one-writer-machine-per-epic)) before it issues a session, and puts it back as it found it when it fails before printing `prompt`. It reads everything it can refuse (the ledger, the continuation, the state block, the transcript's name, the `skill` line) before it writes the session's files. A start that fails or is stopped after that removes the session's answers file, binding and brief, and leaves `answers.md` as it was. Its `sessions.tsv` line is written last, so a failed start leaves no line, and only then does `answers.md` go. `loop-end` lets go of it at every end that starts no next session.
 - **The loop's files.** `epic` (written whole), `protocol` (`2`), `installation.tsv` ([the installation](#the-installation-a-run-keeps)), `resume`, the command of the last `loop-end`'s `resume` line or empty, and `loop`, the loop id: the session id of the loop's first session. A loop directory whose ledger records its end is reused by the next new loop of that epic, which writes a new loop id.
 - **Session ids.** A session's number is as [Transcripts](#transcripts) says. Its id is `<YYYYMMDDTHHMMSSZ>-<4 lowercase hex>`, such as `20260102T030405Z-9f3a`: a start second and four hex digits from the system's random source. Under the epic's write lock, `loop-start` issues a start second later than any it issued for that epic: the current second, or one past the last one issued when that is not earlier. It refuses while its record of the last one, `last-start`, can't be read or holds no second. The last one is kept in `$XDG_STATE_HOME/larch/implement-epic/<epic key>/last-start` (`$HOME/.local/state` when `XDG_STATE_HOME` is unset or not absolute), `<epic key>` being the first 32 hex digits of the SHA-256 of the directory name's key. So two starts in one second under two scratch roots get two ids, in order. The session id keys the session's comments and binding; `record-session` and `/audit-epic-run` read both key forms.
@@ -1731,6 +1732,44 @@ Summary: <the file's text>
 - **One header.** The file holds the text alone. If it starts with this header anyway, the header is dropped, and so is a `Summary:` label that starts the text. The header is the first non-blank line starting `FYI: Epic done:`, the line after it, then count, list and URL lines up to a blank line or the text. A URL after that blank line belongs to the text. A file that is missing, empty, or holds the header alone is refused with exit 1, and nothing is closed or written.
 - **At done.** `loop-end` prints `done`, any approvals left lifted (see [the tripwire](#cost-accounting-and-the-tripwire)), the summary as `finish` wrote it, a blank line, then `table --all` for the hand-back's run. When the table can't be made, it prints `Each step's cost: none, <why>` instead, so a failed table never blocks the end of a finished run.
 - **Both forges.** Reads go through the run's forge interface: GitHub's sub-issues and PR additions and deletions, and GitLab's epic children and MR diff statistics. Only the reference forms (`#`, `!`) and URLs differ.
+
+#### The end of an epic of protocol 3
+
+Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the evidence of each phase, never because of the phase's name. The code is `closing.rs` in `crates/larch-core/src/implement_epic/` and beside the other verbs.
+
+**What it asks for.** With anything missing it prints a line for each, exits 1, and closes nothing. The `open` lines are those of [`finish`](#child-issues-and-the-epics-end) above. The others are:
+
+| Line | What is missing |
+|---|---|
+| `open epic <ref>: …` | The epic holds another one, open or closed, and larch closes no such epic. Move it out, or close the epic by hand and run `finish` again |
+| `missing landing record of <PR> (<step>)` | How a merged PR landed. The reason has its own line, `landed <PR> unrecorded: <why>`. A line `grown unrecorded: <why>` says that the review's map lacks what the PR brought |
+| `missing phase closing: …` | The epic is at another phase |
+| `missing the final review's records: <why>` | They can't be read, or contradict each other |
+| `missing review cycle <n>: its snapshot`, `missing review cycle <n> round <m>` | A cycle or a round that is due, or the last round, which isn't on record |
+| `missing repairs of <place>: …`, `missing repair <step>` | A child for a finding, or a repair that hasn't landed |
+| `missing check of the repairs of cycle <n>`, `missing check of late <PR>` | The check of the merged result, or of work that landed after the last snapshot |
+| `missing resolution of <findings>` | A serious defect that is still there, and that nobody took up. That no remedy is left settles none |
+| `missing <part>` | What the resolution still has open, such as the outcome of a recovery, or a finding that needs an issue |
+| `missing disclosure of the defect <name> …`, `missing disclosure of the regression <name> …` | A defect stays, and no place tells people of it |
+| `missing follow-up issue <ref>: <why>` | That place is an issue that isn't there |
+| `missing <ref>: it is outstanding` | Work that the epic's `Outstanding:` line names |
+| `missing checkpoint: …` | The epic's description doesn't hold the end yet. Run `checkpoint` |
+
+This larch can't read the records of the final review yet, so `finish` refuses every epic of protocol 3 with that line.
+
+**The decision comes before the close.** With nothing missing, `finish` posts a copy of the summary as the session's `closing` comment on the epic, and then writes the whole to `closing.md` in the loop's directory. Where the comment fails, there is no decision yet, and the next `finish` makes both. Only then does it ask for the close. Others can read the epic, so the copy lacks the session's own words, the titles of findings, and what was done about them. Of a private finding it says only that a private record exists.
+
+**A lost reply.** The epic, not the reply, says whether it was closed. So `finish` reads the epic after the close, whatever the reply was. While it is open, the next `finish` reads all the evidence again. Once it is closed, `finish` and `loop-start` of any session take the summary from the decision: from the loop's directory, else from a comment of an account that can write there. They read no other evidence, start no session and send no second close. `loop-start` then prints `done`, the summary and the `terminal` line. The decision begins with a digest of the end that it was taken at: the phase, and each step with its state and PRs. It counts only while the epic's description says the same. A loop whose last session broke off is ended too: its ledger says `done`, its standing grants end, the record of its moves is kept up, and its lock is let go, unless another process has it. A loop that ended otherwise, or a directory of another epic, stays as it is. A closed epic without one is refused, as under protocol 2.
+
+**The summary** has [protocol 2's form](#the-done-summary). After the session's own words come, from the records alone:
+
+- the cycles and rounds of the final review, each with its counts and what was decided;
+- what was settled other than by a whole repair, and what stays, with the exit criteria that aren't met. A line before it says that this part is for the operator alone;
+- time and dollars by phase: the epic's own steps, the rounds of the final review, its repairs, its resolution and the closing. What no phase owns is apart: the sessions, the loop driver and works outside steps;
+- the dollars of each finished issue, and their average without and with a share of everything else;
+- what the models were woken for, by reason.
+
+The dollars are sums of the figures of [the cost table](#the-per-step-cost-table), with its `≥` and `?`. The time comes from the log: each move of the phase writes a `note` line `the epic is now at <phase> C<cycle>-R<round>`. Where one of these moves isn't told, the time is `unknown`. A phase whose cost may be lacking shows `≥` or `?`, never `0.00`.
 
 ### Cost accounting and the tripwire
 

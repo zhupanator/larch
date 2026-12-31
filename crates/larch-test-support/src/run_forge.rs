@@ -1637,7 +1637,7 @@ impl RunForge for FakeRunForge {
                 .open = false;
             state.calls.push(format!("close-epic {epic}"));
             drop(state);
-            Ok(())
+            self.answered("close_epic")
         }))
     }
 

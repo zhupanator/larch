@@ -799,10 +799,7 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
         );
     }
 
-    let pushed = match leave_push(tmpdir, state) {
-        Ok(is_drivers) => run_rebase_command(cwd, remote, is_drivers),
-        Err(error) => return pre_fix_failure(&format!("handoff setup failed: {error}")),
-    };
+    let pushed = run_rebase_command(cwd, remote, leave_push(tmpdir, state));
     if pushed.setup_error {
         return pre_fix_failure(&format!("handoff setup failed: {}", pushed.detail));
     }
@@ -831,21 +828,10 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
     finish_pre_fix(tmpdir, "ok", "continue", "")
 }
 
-/// Whether the push is the ship driver's, after what the repository demands before it.
-/// That is the first one, and a later one that is no repair of a red CI run: the flag
-/// has the driver push a rebased branch.
-fn leave_push(tmpdir: &Path, state: &BTreeMap<String, String>) -> Result<bool, String> {
-    if state.get("PR_NUMBER").is_none_or(String::is_empty) {
-        return Ok(true);
-    }
-    let is_reship = read_kv(&tmpdir.join(HANDOFF_ENV))
-        .get("NEXT_ACTION")
-        .is_some_and(|action| action == "reship");
-    if !is_reship || !holds_a_push(tmpdir) {
-        return Ok(false);
-    }
-    let flag = format!("RESUME_PHASE={CONFLICT_RESUME_PHASE}\n");
-    write_private(&tmpdir.join(PHASE14_FLAG), &flag, tmpdir).map(|()| true)
+/// Whether the push is the ship driver's, after what the repository demands before it:
+/// the first one, and every later one where something is demanded.
+fn leave_push(tmpdir: &Path, state: &BTreeMap<String, String>) -> bool {
+    state.get("PR_NUMBER").is_none_or(String::is_empty) || holds_a_push(tmpdir)
 }
 
 struct RebaseCommandResult {

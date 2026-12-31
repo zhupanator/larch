@@ -894,12 +894,12 @@ fn pre_fix_handles_active_rebases_phase14_proof_and_unsafe_conflicts() {
 }
 
 #[test]
-fn pre_fix_leaves_the_push_of_a_reship_to_the_driver_where_a_check_is_demanded() {
+fn pre_fix_leaves_the_push_to_the_driver_where_a_check_is_demanded() {
     for (action, checks, is_pushed) in [
         ("reship", r#"{"rule": "AGENTS.md:1", "words": ["make", "test"]}"#, false),
         ("reship", "", true),
-        // The repair of a red CI run goes out at once.
-        ("ci-fix", r#"{"rule": "AGENTS.md:1", "words": ["make", "test"]}"#, true),
+        ("ci-fix", r#"{"rule": "AGENTS.md:1", "words": ["make", "test"]}"#, false),
+        ("ci-fix", "", true),
     ] {
         let root = repository("");
         let tmpdir = root.path().join("tmp");
@@ -925,8 +925,6 @@ fn pre_fix_leaves_the_push_of_a_reship_to_the_driver_where_a_check_is_demanded()
         assert!(output.status.success(), "{}", output_text(&output.stderr));
         let events = fs::read_to_string(root.path().join("events.log")).expect("events");
         assert_eq!(events.contains("push rebase --base-remote"), is_pushed, "{events}");
-        let flag = tmpdir.join("ship-pr-rrr-after-phase14.flag");
-        assert_eq!(flag.exists(), !is_pushed);
     }
 }
 

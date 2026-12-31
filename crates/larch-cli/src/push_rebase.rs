@@ -7,7 +7,7 @@ use std::{
     env,
     fmt::Write as _,
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     thread,
     time::Duration,
@@ -25,6 +25,7 @@ use larch_core::{
 use crate::git_command_runtime::is_git_ref_label;
 use crate::git_commands::is_transient_net;
 use crate::programs::{Programs, programs};
+use crate::push_guard::own_tip;
 use crate::push_network::current_branch;
 
 const DEFAULT_REMOTE: &str = "origin";
@@ -344,14 +345,21 @@ fn rebase_push(git: &Git, options: &RebaseOptions) -> RebasePushResult {
     };
     let push_remote = resolve_branch_push_remote(&branch);
     let _ = transient_retry(|| git.fetch(&push_remote, &branch));
-    let mut expected_oid = resolve_hex(&format!("{push_remote}/{branch}")).unwrap_or_default();
-    if expected_oid.is_empty() {
-        let probe = transient_retry(|| git.ls_remote_ref(&push_remote, &branch));
-        if probe.ok
-            && let Some(first) = probe.stdout.split_whitespace().next()
-        {
-            first.clone_into(&mut expected_oid);
-        }
+    // The remote's own word first: the fetched ref outlives a branch that is gone.
+    let probe = transient_retry(|| git.ls_remote_ref(&push_remote, &branch));
+    let expected_oid = if probe.ok {
+        let tip = probe.stdout.split_whitespace().next();
+        tip.map_or_default(ToOwned::to_owned)
+    } else {
+        resolve_hex(&format!("{push_remote}/{branch}")).unwrap_or_default()
+    };
+    let tip = Some(expected_oid.as_str()).filter(|tip| !tip.is_empty());
+    if let Err(push_error) = own_tip(Path::new("."), &push_remote, &branch, tip) {
+        return RebasePushResult {
+            exit_code: 2,
+            push_error,
+            ..RebasePushResult::default()
+        };
     }
     let (pushed, push_error) =
         rebase_push_force_with_lease(git, &push_remote, &branch, &expected_oid);

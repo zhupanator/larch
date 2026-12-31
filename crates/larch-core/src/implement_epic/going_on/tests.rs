@@ -11,7 +11,7 @@ mod going_on_tests {
                 map::{Interface, Kind},
             },
             grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open},
-            phases::Phase,
+            phases::{Phase, Position},
             repair_children::noted,
             table::{StateTable, Step, StepKind, StepState},
         },
@@ -60,7 +60,7 @@ mod going_on_tests {
         moved: BTreeSet<Reference>,
         late: Vec<Late>,
         late_checked: Vec<LateChecked>,
-        resolving: bool,
+        ended: Option<Position>,
     }
 
     impl Played {
@@ -194,7 +194,7 @@ mod going_on_tests {
                 moved: &self.moved,
                 late: &self.late,
                 late_checked: &self.late_checked,
-                resolving: self.resolving,
+                ended: self.ended,
             }
             .course()
         }
@@ -414,10 +414,17 @@ mod going_on_tests {
         assert_eq!(work.due(), next);
         assert!(work.last().ends_with("new work: acme/app!s4"));
         // Once the resolution has begun, it is checked and no cycle follows.
-        work.resolving = true;
-        let late = vec![format!("{APP}!s4")];
-        assert_eq!(work.due(), [Action::CheckLate(late)]);
-        assert_eq!(work.course().position.phase, Phase::Resolution);
+        for phase in [Phase::Resolution, Phase::Closing] {
+            let ended = Position {
+                phase,
+                cycle: 1,
+                round: 1,
+            };
+            work.ended = Some(ended);
+            let late = vec![format!("{APP}!s4")];
+            assert_eq!(work.due(), [Action::CheckLate(late)]);
+            assert_eq!(work.course().position, ended, "it never moves back");
+        }
     }
 
     #[test]
@@ -434,7 +441,7 @@ mod going_on_tests {
             "{refused}"
         );
         let (before, own) = played.findings.split_at_mut(3);
-        keep_open(own, before, |it, _| *it == defect);
+        keep_open(own, before, |it, _| (*it == defect).then_some(false));
         assert_eq!(
             played.due(),
             [Action::Repair(place(2, 1))],

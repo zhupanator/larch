@@ -2818,7 +2818,7 @@ For each obligation the map has:
 - the lines that it comes from, and the exit and acceptance criteria that these belong to. Each criterion has at least one obligation;
 - the children whose own texts demand it or whose PRs changed a path of its evidence, and apart from them the children that the judgment names;
 - the changed paths and the interfaces that belong to it;
-- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. A gap of the last cycle names the obligation whose criterion still has the same text, whatever its number is now. It is judgment when it goes by a child or an obligation that somebody named;
+- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. A gap of the last cycle names the obligation whose criterion says the same in the same issue, whatever its number is now. It is judgment when it goes by a child or an obligation that somebody named;
 - its areas: those of its evidence, else the one where its children changed the most. Whoever is assigned an area has to examine its obligations. A reviewer gets these with the references to their lines, and doesn't sort the lines again.
 
 #### The ledger of obligations

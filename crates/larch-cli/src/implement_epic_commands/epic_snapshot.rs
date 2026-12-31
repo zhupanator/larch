@@ -322,6 +322,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     if let Some((snapshot, map)) = &last {
         for item in &mut left {
             item.bind(snapshot, map);
+            item.demands = renamed(&item.demands, &moves)?;
         }
     }
     // The commits that were read stay those of the cycle.

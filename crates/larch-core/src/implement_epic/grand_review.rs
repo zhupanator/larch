@@ -647,38 +647,46 @@ fn occurrences(
 /// first names.
 ///
 /// Its `claims` repeat a claim of theirs, or its `settlement` takes an
-/// item for one. Each may be open again. None is a new one.
+/// item for one. Each may be open again. None is a new one. With each goes whether
+/// this round shows that it is private.
 #[must_use]
 pub fn back(
     claims: &Inventory,
     settlement: Option<&Settlement>,
     before: &[&Settlement],
-) -> BTreeSet<ItemId> {
+) -> BTreeMap<ItemId, bool> {
     let repairs = |it: &Settled| matches!(it, Settled::Repair { .. });
     let told = settlement.iter().flat_map(|it| &it.items);
-    let mut all: BTreeSet<ItemId> = told
+    let mut all: BTreeMap<ItemId, bool> = told
         .filter(|it| repairs(&it.outcome))
-        .filter_map(|it| it.known.clone())
+        .filter_map(|it| Some((it.known.clone()?, false)))
         .collect();
     let again: Vec<&ClaimRef> = claims.known.iter().map(|it| &it.claim).collect();
     for item in before.iter().flat_map(|it| &it.items) {
         if repairs(&item.outcome) && item.claims.iter().any(|it| again.contains(&it)) {
-            all.insert(item.known.clone().unwrap_or_else(|| item.id.clone()));
+            let id = item.known.clone().unwrap_or_else(|| item.id.clone());
+            *all.entry(id).or_default() |= repeated_by_security(claims, &item.claims);
         }
     }
     all
 }
 
-/// Add to `own`, the records of one round or check, each defect that `is_open`
-/// there in a project, by its first name.
+/// Add to `own`, the records of one round or check, each defect that is `open`
+/// there in a project, by its first name. `open` says whether it is private by now.
 ///
 /// It is unchanged, as the last of the records `before` has it. So it is repaired
-/// again, against the condition that it had. One that the same cycle's repairs are for already is left out.
+/// again, against the condition that it had. It is private when it was so in any
+/// project. One that the same cycle's repairs are for already is left out.
 pub fn keep_open(
     own: &mut [Findings],
     before: &[Findings],
-    is_open: impl Fn(&ItemId, &str) -> bool,
+    open: impl Fn(&ItemId, &str) -> Option<bool>,
 ) {
+    let known = before.iter().flat_map(|it| &it.findings);
+    let private: BTreeSet<&ItemId> = known
+        .filter(|it| it.private)
+        .map(Finding::known_as)
+        .collect();
     for record in own {
         let mut last: BTreeMap<&ItemId, (Reference, &Finding)> = BTreeMap::new();
         for known in before.iter().filter(|it| it.project == record.project) {
@@ -693,13 +701,16 @@ pub fn keep_open(
         let cycle = repaired_in(&record.place);
         for (defect, (at, finding)) in last {
             let there = |it: &Finding| it.known_as() == defect;
-            if is_open(defect, &record.project)
+            if let Some(is_private) = open(defect, &record.project)
                 && at.repaired_in() < cycle
                 && !record.findings.iter().any(there)
             {
                 let number = record.findings.last().map_or(0, |it| it.number) + 1;
-                let finding = finding.clone();
-                record.findings.push(Finding { number, ..finding });
+                record.findings.push(Finding {
+                    number,
+                    private: is_private || private.contains(defect),
+                    ..finding.clone()
+                });
             }
         }
     }

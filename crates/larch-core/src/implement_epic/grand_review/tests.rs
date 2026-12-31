@@ -702,7 +702,8 @@ mod told_tests {
         told.extend(two.findings(None).expect("findings"));
         assert_eq!(told[1].findings[0].first, Some(id(&first, 1)));
         let again = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
-        assert_eq!(again, BTreeSet::from([id(&first, 1), id(&first, 2)]));
+        let all = [(id(&first, 1), false), (id(&first, 2), false)];
+        assert_eq!(again, all.into());
         let names = one.sources(|a| {
             two.sources(|b| {
                 let rounds = [
@@ -732,7 +733,7 @@ mod told_tests {
             record.findings.clear();
             vec![record]
         };
-        let back = |it: &ItemId, _: &str| *it == id(&first, 2);
+        let back = |it: &ItemId, _: &str| (*it == id(&first, 2)).then_some(false);
         let mut same = empty(&second);
         keep_open(&mut same, &told, back);
         assert_eq!(same[0].findings, [], "its repair is under way");
@@ -753,7 +754,35 @@ mod told_tests {
             assert_eq!((kept.number, &kept.defect), (1, &was.defect));
             assert_eq!(kept.told, was.told, "its condition is the same");
             assert_eq!(own[0].check(), Ok(()));
+            assert!(own[0].public().expect("public").findings[0].told.is_some());
+            // The security specialist repeats it, or it was private elsewhere.
+            let mut withheld = empty(&at);
+            keep_open(&mut withheld, &told, |_, _| Some(true));
+            let public = withheld[0].public().expect("public");
+            assert!(public.findings.iter().all(|it| it.told.is_none()));
+            let mut other = told.clone();
+            other[0].project = "acme/web".to_owned();
+            other[0].findings[1].private = true;
+            let before = [told.clone(), other].concat();
+            let mut withheld = empty(&at);
+            keep_open(&mut withheld, &before, back);
+            assert!(withheld[0].findings[0].private);
         }
+    }
+
+    #[test]
+    fn a_repeat_by_the_security_specialist_is_told_as_private() {
+        let (first, second) = (place(1, 1), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let mut two = Round::new(&second, &[APP], &["new"]);
+        let again = |by: &str, number| Known {
+            from: finding(by, &second),
+            claim: claim_ref(&first, number),
+        };
+        two.inventory.known = vec![again("epic-security", 1), again("epic-state", 2)];
+        let told = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
+        let all = [(id(&first, 1), true), (id(&first, 2), false)];
+        assert_eq!(told, all.into());
     }
 
     #[test]

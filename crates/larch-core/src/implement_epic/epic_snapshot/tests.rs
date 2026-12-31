@@ -706,17 +706,23 @@ After the list.
         assert_eq!(links, [(&named.id, By::Program), (&whole.id, By::Judgment)]);
         // Both are where that obligation is.
         assert_eq!(map.areas[1].carried, [named.id.clone(), whole.id.clone()]);
-        // The next cycle's exit 1 has the text that exit 2 had, so the gap is of that.
+        // In the next cycle, somebody has put another exit above, and numbered anew.
         let was = snapshot.clone();
         for item in &mut snapshot.gathered.carried {
             item.bind(&was, &map);
         }
-        assert_eq!(snapshot.gathered.carried[1].criteria, None);
-        let digest = |at: usize| was.criteria[at].digest.clone();
-        let own = snapshot.gathered.carried[0].criteria.clone();
-        assert_eq!(own, Some(vec![digest(1)]));
-        snapshot.gathered.carried[0].criteria = Some(vec![digest(0)]);
-        let next = ask(&snapshot, Some(exit)).expect("a map");
+        assert_eq!(snapshot.gathered.carried[1].demands, None);
+        let with = |exits: &str, child: &str| {
+            let mut own = snapshot.clone();
+            let body = format!("What.\n\n## Exit\n\n{exits}\n");
+            own.gathered.sources[0] = source(Role::Epic, EPIC, &body);
+            let body = format!("## Acceptance\n\n1. {child}\n");
+            own.gathered.sources[1] = source(Role::Child, "a/app#2", &body);
+            own.criteria = criteria(&own.gathered.sources);
+            own
+        };
+        let later = with("1. New.\n2. All of it.\n3. Fast.", "One.");
+        let next = ask(&later, Some(exit)).expect("a map");
         let is_named = |row: &&Requirement| {
             let mut links = row.carried.iter();
             links.any(|it| it.item == named.id && it.by == By::Program)
@@ -724,10 +730,9 @@ After the list.
         let rows: Vec<&str> = (next.requirements.iter().filter(is_named))
             .map(|it| it.id.as_str())
             .collect();
-        assert_eq!(rows, ["a-app-1-exit-1"]);
-        // A text that is nowhere now has to be placed by somebody.
-        snapshot.gathered.carried[0].criteria = Some(Vec::new());
-        let why = ask(&snapshot, None).expect_err("nobody");
+        assert_eq!(rows, ["a-app-1-exit-3"]);
+        // The same words of another issue are another demand: somebody places it.
+        let why = ask(&with("1. All of it.\n2. Slow.", "Fast."), None).expect_err("nobody");
         assert!(why.contains(named.id.as_str()), "{why}");
 
         // Other names for the items leave a requirement of the same name alone.

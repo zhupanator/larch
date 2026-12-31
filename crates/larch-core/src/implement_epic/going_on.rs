@@ -222,8 +222,9 @@ pub struct Review<'a> {
     /// which has checks of its own.
     pub late: &'a [Late],
     pub late_checked: &'a [LateChecked],
-    /// The resolution has begun. No cycle follows any more.
-    pub resolving: bool,
+    /// Where the epic's record says that it stands, once the resolution has begun.
+    /// No cycle follows any more.
+    pub ended: Option<Position>,
 }
 
 /// Something that is due now.
@@ -410,11 +411,11 @@ impl Review<'_> {
             }
             return (repairs, due);
         }
-        if cycle < LIMIT && !self.resolving && !self.reasons(cycle).is_empty() {
+        if cycle < LIMIT && self.ended.is_none() && !self.reasons(cycle).is_empty() {
             due.push(Action::Freeze { cycle: cycle + 1 });
             return (repairs, due);
         }
-        let resolution = at(Phase::Resolution, round);
+        let resolution = (self.ended).unwrap_or_else(|| at(Phase::Resolution, round));
         let late = self.unread(false);
         if !late.is_empty() {
             due.push(Action::CheckLate(late));
@@ -522,7 +523,7 @@ impl Review<'_> {
             "another cycle"
         } else if reasons.is_empty() {
             "enough"
-        } else if cycle < LIMIT && !self.resolving {
+        } else if cycle < LIMIT && self.ended.is_none() {
             "another cycle"
         } else {
             "the last cycle"

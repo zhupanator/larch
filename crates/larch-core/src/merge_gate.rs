@@ -3,7 +3,7 @@
 use crate::{
     ci_monitor::run_id_from_url,
     implement_epic::{
-        ci::{Check, CheckState, Conclusion},
+        ci::{Check, CheckState, Conclusion, Producer},
         forge::Gate,
     },
 };
@@ -33,11 +33,12 @@ pub struct OpenGate {
 /// One check that gave no success.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenCheck {
+    /// Its workflow and its name, as the forge writes them.
     pub name: String,
     /// The name with the state.
     pub told: String,
-    /// The forge's id.
-    pub job: String,
+    /// The forge's id of the job, unless the check stands for a whole run.
+    pub job: Option<u64>,
     pub url: String,
     pub state: CheckState,
 }
@@ -68,9 +69,15 @@ pub fn head_checks(gate: &Gate) -> HeadChecks {
         let open = checks.iter().filter(|it| !passed(it) || it.state == done);
         head.open = open
             .map(|check| OpenCheck {
-                name: check.label(),
+                name: match &*check.workflow {
+                    "" => check.name.clone(),
+                    workflow => format!("{workflow}/{}", check.name),
+                },
                 told: told(check),
-                job: check.job.clone(),
+                job: match check.producer {
+                    Producer::Run => None,
+                    _ => check.job.parse().ok(),
+                },
                 url: check.url.clone(),
                 state: check.state,
             })
@@ -236,7 +243,7 @@ mod tests {
     fn the_list_has_every_check_without_a_success() {
         let checks = vec![
             check("green", CheckState::Done(Success)),
-            check("off", CheckState::Done(Skipped)),
+            check("not now", CheckState::Done(Skipped)),
             check("slow", CheckState::Running),
         ];
         let head = head_checks(&Gate::Ours {
@@ -248,7 +255,7 @@ mod tests {
             unshown: Unshown::default(),
         });
         let names: Vec<_> = head.open.iter().map(|check| &check.name).collect();
-        assert_eq!(names, ["CI/off", "CI/slow"]);
+        assert_eq!(names, ["CI/not now", "CI/slow"]);
         assert_eq!(head.open[1].told, "check CI/slow: has not ended");
         assert!(matches!(head.gate, MergeGate::Open(_)));
     }

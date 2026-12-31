@@ -800,24 +800,34 @@ struct Red {
     told: String,
     /// The status with the newest failures.
     known: Option<CiStatus>,
+    /// The failures that the merge read last. The list of the checks can lack some.
+    merge: Vec<FailedCheck>,
 }
 
 impl Red {
     /// Keep what has failed so far, and say whether it is another list than before. The
-    /// last look ends the wait with it, and a status that could not be read changes
-    /// nothing of it.
+    /// last look ends the wait with it. A status that could not be read, or not whole,
+    /// takes nothing away.
     fn look(&mut self, status: &mut CiStatus, last: bool) -> bool {
-        if status.kind == CiStatusKind::Pending
-            && !status.checks_observed
-            && let Some(known) = &self.known
-        {
-            *status = known.clone();
-        }
-        if status.kind != CiStatusKind::Pending || status.failed.is_empty() {
-            self.known = None;
+        if status.kind != CiStatusKind::Pending {
+            *self = Self::default();
             return false;
         }
-        self.known = Some(status.clone());
+        if !status.checks_observed {
+            match &self.known {
+                Some(known) if status.failed.is_empty() => *status = known.clone(),
+                Some(known) => add_failures(status, &known.failed),
+                None => {}
+            }
+        } else if status.open_checks.is_some() {
+            self.merge.clone_from(&status.failed);
+        }
+        let mut known = status.clone();
+        add_failures(&mut known, &self.merge);
+        self.known = (!known.failed.is_empty()).then_some(known);
+        if status.failed.is_empty() {
+            return false;
+        }
         let names: Vec<_> = status
             .failed
             .iter()
@@ -839,6 +849,19 @@ impl Red {
         status.unfinished.push(lost.to_owned());
         end_red(&mut status);
         Some(status)
+    }
+}
+
+/// Add the failures that `status` lacks.
+fn add_failures(status: &mut CiStatus, others: &[FailedCheck]) {
+    for other in others {
+        let is_same = |check: &FailedCheck| match (check.job_id, other.job_id) {
+            (Some(job), Some(of)) => job == of,
+            _ => check.url == other.url && check.name == other.name,
+        };
+        if !status.failed.iter().any(is_same) {
+            status.failed.push(other.clone());
+        }
     }
 }
 
@@ -955,30 +978,26 @@ async fn ask_merge(
 }
 
 fn take_head(repository: &GitHubRepositoryRef, status: &mut CiStatus, head: HeadChecks) {
-    let MergeGate::Open(gate) = head.gate else {
-        return;
-    };
     let is_result = |check: &OpenCheck| check.state != CheckState::Missing;
-    if head.open.is_empty() || status.checks_empty && !head.open.iter().any(is_result) {
+    if status.checks_empty && !head.open.iter().any(is_result) {
         // Only that nothing is there yet.
-        if status.kind == CiStatusKind::Pass {
-            status.kind = CiStatusKind::Pending;
-            status.open_checks = Some(ci_line(&sanitize_diagnostic_line(&gate.why)));
-        }
         return;
     }
+    let why = match head.gate {
+        MergeGate::Open(gate) => Some(ci_line(&sanitize_diagnostic_line(&gate.why))),
+        MergeGate::Passed { .. } => None,
+    };
     let (mut failed, mut cancelled) = (Vec::new(), Vec::new());
     let (mut unfinished, mut unchecked) = (Vec::new(), Vec::new());
     let mut goes_on = false;
     for check in head.open {
         let ids = ci_action_ids(repository, &check.url);
-        // GitHub can give a job no page of its own.
-        let job = |job: Option<u64>| job.or_else(|| check.job.parse().ok());
         let row = |name: &str| FailedCheck {
             name: name.to_owned(),
             url: check.url.clone(),
             run_id: ids.map(|(run, _)| run),
-            job_id: ids.and_then(|(_, id)| job(id)),
+            // GitHub can give a job no page of its own.
+            job_id: ids.and_then(|(_, job)| job.or(check.job)),
         };
         match check.state {
             CheckState::Done(Conclusion::Skipped) => unchecked.push(check.name),
@@ -998,22 +1017,22 @@ fn take_head(repository: &GitHubRepositoryRef, status: &mut CiStatus, head: Head
         failed = cancelled;
     }
     failed.sort_by_key(|check| check.job_id.unwrap_or(u64::MAX));
-    let was_red = status.kind == CiStatusKind::Fail;
-    status.kind = if goes_on || failed.is_empty() {
-        CiStatusKind::Pending
-    } else {
-        CiStatusKind::Fail
-    };
-    if status.kind == CiStatusKind::Fail
+    if why.is_some()
         && let Some(unread) = head.unread
     {
         unfinished.push(format!(
             "what the target requires, of which a part could not be read: {unread}"
         ));
     }
-    if !was_red || goes_on {
-        status.open_checks = Some(ci_line(&sanitize_diagnostic_line(&gate.why)));
-    }
+    let was_red = status.kind == CiStatusKind::Fail;
+    status.kind = if why.is_none() {
+        CiStatusKind::Pass
+    } else if goes_on || failed.is_empty() {
+        CiStatusKind::Pending
+    } else {
+        CiStatusKind::Fail
+    };
+    status.open_checks = why.filter(|_| !was_red || goes_on);
     status.failed = failed;
     status.unfinished = unfinished;
     status.unchecked = unchecked;
@@ -1056,6 +1075,19 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
+/// Every failure, and the whole output of each step that is not understood in a file.
+async fn report(
+    service: &(impl CiStatusService + ?Sized),
+    arguments: &WaitArguments,
+    status: &CiStatus,
+    cancellation: &dyn ProcessCancellation,
+) -> CiReport {
+    let repository = &arguments.status.repository;
+    let mut report = read_report(service, repository, status, cancellation).await;
+    keep_outputs(arguments, &mut report);
+    report
+}
+
 async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
     service: &S,
     runner: &R,
@@ -1080,7 +1112,10 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
             polls + 1,
             started.elapsed().as_secs()
         );
-        let raw = gather_status(service, runner, cancellation, cwd, &arguments.status)
+        let left = timeout.saturating_sub(clock.elapsed().saturating_sub(suspended));
+        let mut query = arguments.status.clone();
+        query.empty_checks_grace = query.empty_checks_grace.min(left.as_secs().max(1));
+        let raw = gather_status(service, runner, cancellation, cwd, &query)
             .await
             .unwrap_or_else(|_| CiStatus::error());
         let mut status = match failures.observe(raw) {
@@ -1110,13 +1145,10 @@ async fn poll_ci<R: ExternalProcessRunner, S: CiStatusService + ?Sized>(
         }
         let decision = ci_decide(&status, arguments.counters);
         if decision.action != "wait" {
-            let repository = &arguments.status.repository;
             let mut result = terminal(status, decision, started);
             if result.status.kind == CiStatusKind::Fail {
-                let mut report =
-                    read_report(service, repository, &result.status, cancellation).await;
-                keep_outputs(arguments, &mut report);
-                result.report = Some(report);
+                result.report =
+                    Some(report(service, arguments, &result.status, cancellation).await);
             }
             return Ok(result);
         }
@@ -1454,7 +1486,7 @@ mod tests {
         OpenCheck {
             name: name.to_owned(),
             told: name.to_owned(),
-            job: String::new(),
+            job: None,
             url: format!("https://github.com/o/r/actions/runs/{at}"),
             state,
         }
@@ -1772,7 +1804,7 @@ mod tests {
         };
         // The second job has no page of its own, and two commit statuses no address.
         let mut second = open("CI/tests", "9", Done(Failure));
-        second.job = "5".to_owned();
+        second.job = Some(5);
         let mut own = open("status/a", "", Done(Failure));
         own.url = String::new();
         let rows = vec![
@@ -1857,9 +1889,32 @@ mod tests {
         let one = service(vec![lint()]);
         let lost = || Err("offline".to_owned());
         *one.gates.lock().unwrap() = [Ok(refusal("bad", Some("7"))), lost(), lost(), lost()].into();
-        *one.open.lock().unwrap() = [rows].into();
+        *one.open.lock().unwrap() = [rows.clone()].into();
         let (_, fields, _) = wait_on(one, &runs, &[], 600).await;
         assert_eq!(fields["FAILED_RUN_IDS"], "7,9");
+        // Nor does the list of the checks forget it, or a failure that it shows anew.
+        let docs = job(9, 6, "docs", Fail);
+        let slow = || job(8, 5, "slow", Pending);
+        let one = always([
+            Ok(vec![lint()]),
+            Ok(vec![slow()]),
+            Ok(vec![lint(), docs]),
+            Err(offline()),
+        ]);
+        let going = rows;
+        *one.gates.lock().unwrap() = [Ok(refusal("bad", Some("7"))), lost()].into();
+        *one.open.lock().unwrap() = [going].into();
+        let (_, fields, _) = wait_on(one, &runs, &[], 600).await;
+        assert_eq!(fields["FAILED_CHECKS"], "3");
+        assert_eq!(fields["FAILED_RUN_IDS"], "7,9");
+        // A try that passed in the meantime is a pass.
+        for checks in [vec![lint()], vec![slow()]] {
+            let one = service(checks);
+            let passed = MergeGate::Passed { unread: None };
+            *one.gates.lock().unwrap() = [Ok(passed)].into();
+            let (result, ..) = wait_on(one, &runs, &[], 10).await;
+            assert_eq!(result.decision.action, "merge");
+        }
         // It never succeeds: what the checks show is the answer, and says so.
         let one = service(vec![lint()]);
         *one.gates.lock().unwrap() = [lost(), lost(), lost()].into();

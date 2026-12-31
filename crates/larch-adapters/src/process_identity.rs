@@ -1753,6 +1753,36 @@ mod tests {
         }
     }
 
+    /// The kernel cuts a name after 15 bytes, also in the middle of a letter. The
+    /// symlink's name becomes the program's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_whose_name_is_no_text_is_found_and_known() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let place = tempfile::tempdir().expect("place");
+        let name = std::ffi::OsStr::from_bytes(b"cut-in-a-lette\xc3\xa9");
+        let program = place.path().join(name);
+        std::os::unix::fs::symlink("/bin/sleep", &program).expect("symlink");
+        let mut child = std::process::Command::new(&program) // lint-subprocess-via-runner: ok the test needs a real process with such a name
+            .arg("60")
+            .spawn()
+            .expect("sleep");
+        let process_id = i32::try_from(child.id()).expect("pid");
+        let stat = std::fs::read(format!("/proc/{process_id}/stat"));
+        let identity = super::probe_system_process_birth_identity(process_id);
+        let own = i32::try_from(std::process::id()).expect("pid");
+        let children = super::direct_child_process_ids(own);
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert!(std::str::from_utf8(&stat.expect("stat")).is_err());
+        assert!(
+            matches!(identity, ProcessBirthIdentityProbeOutput::Identity(_)),
+            "{identity:?}"
+        );
+        assert!(children.expect("children").contains(&process_id));
+    }
+
     #[test]
     fn a_stat_line_of_linux_tells_the_living_from_the_ended() {
         let line = |state: &str, session: i32, threads: u32| {

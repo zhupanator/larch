@@ -497,18 +497,23 @@ pub async fn adopt(run: &Run, step: &str, place: &Place) -> Result<(), String> {
 /// Hold the first review of the step in `dir`, of an earlier run, so that none
 /// of its calls ends while it is copied.
 fn still(dir: &Path) -> Result<HeldFile, String> {
-    let path = dir.join(LOCK);
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    let file = (fs::File::options().create(true).truncate(false).write(true))
-        .open(&path)
-        .map_err(failed)?;
-    HeldFile::try_lock(file).map_err(|(_, error)| match error {
+    HeldFile::try_lock(lock_file(dir)?).map_err(|(_, error)| match error {
         TryLockError::WouldBlock => format!(
             "{}: the first review that an earlier run started still runs. Call again once it has ended",
             dir.display()
         ),
-        TryLockError::Error(error) => failed(error),
+        TryLockError::Error(error) => format!("{}: {error}", dir.join(LOCK).display()),
     })
+}
+
+/// The file of the lock that a step's first review holds.
+///
+/// # Errors
+/// It can't be opened.
+pub fn lock_file(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join(LOCK);
+    let file = (fs::File::options().create(true).truncate(false).write(true)).open(&path);
+    file.map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Copy each file below `from` to its place below `to`.

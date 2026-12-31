@@ -7,7 +7,7 @@
 
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
-    child_inputs::{Inputs, adopt, cloned, fix, opened},
+    child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
 };
 use crate::{
@@ -52,7 +52,6 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -250,12 +249,8 @@ impl<'a> Round<'a> {
 
     /// One command at a time fixes the inputs or runs the panel.
     fn held(&self) -> Result<HeldFile, String> {
-        let path = self.dir.join(LOCK);
-        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-        let file = (fs::File::options().create(true).truncate(false).write(true))
-            .open(&path)
-            .map_err(failed)?;
-        HeldFile::lock(file).map_err(failed)
+        let failed = |error| format!("{}: {error}", self.dir.join(LOCK).display());
+        HeldFile::lock(lock_file(&self.dir)?).map_err(failed)
     }
 
     /// Have the answers of `finder` read again from its replies as answers about

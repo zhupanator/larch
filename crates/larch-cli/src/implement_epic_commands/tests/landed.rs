@@ -17,7 +17,7 @@ mod landed_tests {
         blocks,
         forge::{Branch, ChangeState, ForgeKind},
         identity::{ObjectSource, Target},
-        landed::{self as core_landed, How, Landed, Relation, Standing, Sure, patch_of},
+        landed::{How, Landed, Relation, Standing, Sure, patch_of},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, git};
@@ -215,6 +215,16 @@ mod landed_tests {
             Landed::parse(&self.run.read("landed")).expect("record")
         }
 
+        /// The record that the epic's description holds.
+        fn described(&self) -> Landed {
+            let body = self.looped.world.forge.state().issues[self.looped.epic]
+                .body
+                .clone();
+            let block = blocks::read_block(&body, "state");
+            let state = blocks::parse_state_for(&block.expect("state"), 3);
+            state.expect("state").landed.expect("landed")
+        }
+
         /// The lines that the counted landings of `project` add, read only from
         /// the records and the forge's `main`.
         fn added(&self, landed: &Landed, project: &str) -> Vec<String> {
@@ -313,12 +323,7 @@ mod landed_tests {
         assert_eq!((paths.count, paths.names.is_some()), (1, false));
 
         phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
-        let body = epic.looped.world.forge.state().issues[epic.looped.epic]
-            .body
-            .clone();
-        let block = blocks::read_block(&body, "state").expect("state");
-        let kept = blocks::parse_state_for(&block, 3).expect("state").landed;
-        let kept = kept.expect("landed");
+        let kept = epic.described();
         assert_eq!(kept, landed);
         let lines: &[&str] = if github {
             &["+e1", "+e2", "+e4", "+e5"]
@@ -337,6 +342,40 @@ mod landed_tests {
             "{said:?}"
         );
         assert_eq!(epic.landed().landings, landed.landings);
+    }
+
+    /// Steps of other kinds, from the epic's description: a skill's own PR, a
+    /// scripted reformat, a part of a split, and a step that was done before by
+    /// another's PR.
+    #[test]
+    fn each_kind_of_step_comes_back_from_the_description() {
+        let epic = Epic::new(ForgeKind::GitLab);
+        let app = epic.app();
+        epic.squashed(app, 16, &[("d.txt", "done before\n")]);
+        let mut done = epic.step("done", StepKind::Issue, &[]);
+        done.state = StepState::Done;
+        done.note = format!("already done by {}", epic.pr(app, 16));
+        let mut steps = vec![done];
+        for (number, name, kind, files) in [
+            (17, "skill", StepKind::Skill, [("k.txt", "e8\n")]),
+            (
+                18,
+                "reformat",
+                StepKind::Reformat,
+                [("a.txt", "e9\nb\nc\n")],
+            ),
+            (19, "done-2", StepKind::Issue, [("p.txt", "e10\n")]),
+        ] {
+            epic.squashed(app, number, &files);
+            steps.push(epic.step(name, kind, &[number]));
+            epic.on_main(app, "other", &[("o.txt", name)]);
+        }
+        epic.save(steps);
+        epic.record();
+        phases_tests::checkpoint(&epic.looped, &epic.run).expect("checkpoint");
+        let kept = epic.described();
+        assert_eq!(kept.landings.len(), 3);
+        assert_eq!(epic.added(&kept, app), ["+e10", "+e8", "+e9"]);
     }
 
     /// A PR that goes into another's branch counts within it. One that brings
@@ -474,12 +513,7 @@ mod landed_tests {
             // The next session has it all, though no checkpoint kept it.
             let (next, _) = phases_tests::session(&epic.looped, 2, 3);
             let taken = landed::of_run(&next).expect("record").expect("record");
-            assert_eq!(taken.landings, landed.landings);
-            let starts = |landed: &Landed| -> Vec<_> {
-                let of = |it: &core_landed::Target| (it.by.clone(), it.start.clone());
-                landed.targets.iter().map(of).collect()
-            };
-            assert_eq!(starts(&taken), starts(&landed));
+            assert_eq!(taken, landed);
         }
     }
 
@@ -536,7 +570,7 @@ mod landed_tests {
             heads: vec![given.clone()],
             base: None,
             end: None,
-            accepted: false,
+            accepted: true,
         };
         let folder = epic.run.step_dir("three").expect("step folder");
         fs::create_dir_all(folder.join("attempts")).expect("attempts");

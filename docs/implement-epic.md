@@ -2402,7 +2402,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's stat
 - **`targets.tsv`** (`project branch start by seen`): one row for each project and branch. `start` is the commit the branch was at before the epic changed it. `by` says what saw it: `step <name>`, before that step started, or `landing <PR>`, the commit before that PR's. A step that started after such a landing follows it: `landing <PR>, step <name>`. The first observation stays, also in later sessions. Only an earlier landing that is recorded late moves the start of a `landing` row back. `seen` is how far the branch's later history was read.
 - **`landed.tsv`** (`pr step branch how reviewed head before last sure within identity undo paths text left`): one row for each PR.
   - `how` is `squash`, `merge`, `rebase`, `fast-forward`, or `-` when it can't be told.
-  - `reviewed` is the head that the review agreed to, as the step's newest landing was given it, or by the last `agreed` line of the step's log, and `-` without either. `head` is the one that merged.
+  - `reviewed` is the head that the review agreed to, as the step's newest recorded landing was given it. Else it is that of the last `agreed` line of the step's log, if the PR's own head has it in its history, and `-` without either. `head` is the one that merged.
   - `before` and `last` are commits of the target. The landed patch is what changed between them.
   - `identity` tells whether two patches change the same lines, and `undo` is that of the patch which takes this one back. No patch can be made from either.
   - `within` names the PR into whose branch this one merged, or the one whose commits hold its own. Its lines count there, once.

@@ -51,8 +51,9 @@ pub(super) fn begin(
     let landed = state.and_then(|state| state.landed.clone());
     let mut landed = landed.unwrap_or_default();
     if let Some((dir, last)) = earlier {
-        for session in 1..=last {
-            for dir in allowance::issued_runs(dir, session)? {
+        // The newest has what it took from those before it.
+        for session in (1..=last).rev() {
+            for dir in allowance::issued_runs(dir, session)?.into_iter().rev() {
                 // One of protocol 2 has none, and a run's folder may be gone.
                 if dir != run.dir && dir.join(LANDED).exists() {
                     landed.adopt(read(&Run { dir })?);
@@ -249,28 +250,43 @@ fn owes(pr: &str, why: &str) -> String {
     format!("landed {pr} unrecorded: {why}")
 }
 
-/// The head that the review of `pr` agreed to: the one that the step's newest
-/// landing was given, or that of the log's last `agreed` line. The step's row
-/// proves none: a merge that nobody reviewed gets there too.
-fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<String> {
+/// The head that a review agreed to for a PR.
+enum Reviewed {
+    /// A landing was given it for this PR, and was checked and recorded.
+    Landed(String),
+    /// The log's last `agreed` line has it at the PR's place. The step may have
+    /// had another PR there, so it has to be in the history of this one's head.
+    Logged(String),
+}
+
+/// The head that the review of `pr` agreed to. The step's row proves none: a
+/// merge that nobody reviewed gets there too.
+fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<Reviewed> {
     let of = |prs: &[String], heads: &[String]| {
         let at = prs.iter().position(|one| one == pr)?;
         heads.get(at).filter(|_| heads.len() == prs.len()).cloned()
     };
     let landing = newest_landing(run, &step.name).ok().flatten();
+    // One that was refused proves nothing.
+    let landing = landing
+        .filter(|it| it.accepted || it.end.as_ref().is_some_and(|end| end.merged))
+        .and_then(|it| of(&it.prs, &it.heads));
+    let logged = || {
+        of(
+            &step.mr,
+            &logged_heads(&run.dir.join("steps").join(&step.name)),
+        )
+    };
     landing
-        .and_then(|attempt| of(&attempt.prs, &attempt.heads))
-        .or_else(|| {
-            of(
-                &step.mr,
-                &logged_heads(&run.dir.join("steps").join(&step.name)),
-            )
-        })
+        .map(Reviewed::Landed)
+        .or_else(|| logged().map(Reviewed::Logged))
 }
 
 /// One PR to record, and where its commits are.
 struct Work {
     merged: Merged,
+    /// The [`Reviewed::Logged`] head.
+    logged: Option<String>,
     /// The clone URL of its project.
     url: String,
     /// The ref that holds its landed commits: its target branch, or the head of
@@ -292,14 +308,20 @@ async fn work(
     (epic, table): (&str, &StateTable),
     step: &Step,
     pr: &str,
-    reviewed: Option<String>,
+    reviewed: Option<Reviewed>,
 ) -> Result<Work, String> {
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
+    let (reviewed, logged) = match reviewed {
+        Some(Reviewed::Landed(head)) => (Some(head), None),
+        Some(Reviewed::Logged(head)) => (None, Some(head)),
+        None => (None, None),
+    };
     let mut work = Work {
+        logged,
         merged: Merged {
+            reviewed,
             pr: pr.to_owned(),
             step: step.name.clone(),
-            reviewed,
             left: landed::left(step),
             // Another project's files are not named to the epic's readers.
             named: project_of(epic) == Some(project),
@@ -519,9 +541,13 @@ fn add<'a>(
         let recorded = places.tip(&works, landed).and_then(|(git, tip)| {
             let merged: Vec<Merged> = works
                 .iter()
-                .map(|work| Merged {
-                    tip: tip.clone(),
-                    ..work.merged.clone()
+                .map(|work| {
+                    let mut merged = work.merged.clone();
+                    merged.tip.clone_from(&tip);
+                    let own = |head: &&String| git.is_ancestor(head, &merged.head).unwrap_or(false);
+                    let logged = work.logged.as_ref().filter(own).cloned();
+                    merged.reviewed = merged.reviewed.take().or(logged);
+                    merged
                 })
                 .collect();
             let merged: Vec<&Merged> = merged.iter().collect();
@@ -559,15 +585,15 @@ pub(super) async fn read_again(
         for pr in &step.mr {
             let known = landed.get(pr).is_some();
             // What a step carries on is settled when it ends.
-            let ended =
-                step.state.is_finished() || landed::merged_prs(step).any(|merged| merged == pr);
+            let merged = landed::merged_prs(step).any(|merged| merged == pr);
+            let ended = merged || step.state.is_finished();
             if works.iter().any(|work| work.merged.pr == *pr) || !(known || ended) {
                 continue;
             }
             let reviewed = reviewed_head(run, step, pr);
             let found = work(forge, (&run.epic(), table), step, pr, reviewed).await;
             let found = found.map_err(|why| format!("{pr} can't be read: {why}"))?;
-            if known || found.unknown.is_none() || step.state.is_landed() {
+            if known || merged || found.unknown.is_none() {
                 works.push(found);
             }
         }

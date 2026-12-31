@@ -823,22 +823,32 @@ impl Landed {
     }
 
     /// Take over from `other`, the record of an earlier run of the same epic,
-    /// the rows that this one lacks: a run can end before it is kept.
+    /// the rows that this one lacks: a run can end before it is kept. Where it
+    /// brings a landing it looked at the branch last, so what came later there
+    /// is taken from it too.
     pub fn adopt(&mut self, other: Self) {
+        let key = |target: &Target| (target.project.clone(), target.branch.clone());
+        let mut newer = BTreeSet::new();
         for landing in other.landings {
             if self.get(&landing.pr).is_none() {
+                newer.insert((landing.project().to_owned(), landing.branch.clone()));
                 self.landings.push(landing);
             }
         }
         for target in other.targets {
-            if self.target(&target.project, &target.branch).is_none() {
-                self.targets.push(target);
+            let at = self.targets.iter().position(|it| key(it) == key(&target));
+            match at {
+                None => {
+                    newer.insert(key(&target));
+                    self.targets.push(target);
+                }
+                Some(at) if newer.contains(&key(&target)) => self.targets[at].seen = target.seen,
+                Some(_) => {}
             }
         }
-        // What came later is told anew from the start.
-        for target in &mut self.targets {
-            target.seen.clone_from(&target.start);
-        }
+        let new = |it: &Later| newer.contains(&(it.project.clone(), it.branch.clone()));
+        self.later.retain(|it| !new(it));
+        self.later.extend(other.later.into_iter().filter(new));
     }
 
     /// The landings that count: each change once, without those inside
@@ -959,17 +969,18 @@ impl Landed {
             .collect();
         kept.within = kept.within.take().or(now.within);
         kept.reviewed = kept.reviewed.take().or(now.reviewed);
+        kept.head = kept.head.take().or(now.head);
         kept.last = kept.last.take().or(now.last);
         kept.text = kept.text.take().or(now.text);
         if !known && same {
             kept.how = now.how;
-            kept.head = now.head;
             kept.before = now.before;
             kept.identity = now.identity;
             kept.undo = now.undo;
             kept.paths = now.paths;
-        } else if kept.head.is_none() {
-            kept.head = now.head;
+        }
+        if matches!(kept.branch.as_str(), "" | "-") {
+            kept.branch = now.branch;
         }
         kept.sure = sure;
         (!differs.is_empty()).then(|| format!("changed {}: its {}", kept.pr, differs.join(", ")))
@@ -1955,7 +1966,9 @@ mod tests {
         // An earlier run's record adds what is missing and changes nothing.
         let mut new = Landed::default();
         new.starts("a/app", "main", &edit, "s3");
-        let kept = new.targets.clone();
+        // But for how far that run looked: it recorded the landings.
+        let mut kept = new.targets.clone();
+        kept[0].seen.clone_from(&landed.targets[0].seen);
         new.adopt(landed.clone());
         assert_eq!((&new.targets, &new.landings), (&kept, &landed.landings));
     }
@@ -2037,6 +2050,40 @@ mod tests {
             (row.range(), &row.sure),
             (Some((base.as_str(), one.as_str())), &Sure::Attributed)
         );
+    }
+
+    /// The forge had no such PR at first, so not even its branch was known.
+    #[test]
+    fn a_landing_found_late_is_followed_on_its_branch() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("a", "0")]);
+        let one = repo.on(&base, "one", EPIC, &[("a", "1")]);
+        let edit = repo.on(&one, "edit", EPIC, &[("a", "2")]);
+        let gone = Merged {
+            pr: "a/app#1".to_owned(),
+            step: "s1".to_owned(),
+            ..Merged::default()
+        };
+        let mut landed = Landed::default();
+        landed.unknown(&gone, "the forge doesn't have the PR");
+        let mut landed = Landed::parse(&landed.render()).expect("a record");
+        let found = Merged {
+            base: Some(base),
+            ..merged(1, &one, &one, &edit)
+        };
+        landed.add(&repo, &[&found]).expect("read");
+        assert_eq!(landed.landings[0].branch, "main");
+        assert_eq!(landed.later[0].commit, edit);
+
+        // A later session takes what came later over with the landing.
+        let mut new = Landed::default();
+        new.starts("a/app", "main", &id("base"), "s1");
+        new.adopt(landed.clone());
+        assert_eq!(
+            (&new.later, &new.landings),
+            (&landed.later, &landed.landings)
+        );
+        assert_eq!(new.targets[0].seen, edit);
     }
 
     #[test]

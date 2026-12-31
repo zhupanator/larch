@@ -98,11 +98,11 @@ impl Record for Discussion {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.claims.names::<Inventory>() || self.claims.place != self.place {
-            return Err("the discussion is of no inventory of its round".to_owned());
-        }
         if !matches!(self.lead.as_str(), "owner" | "driver") {
             return Err(format!("{} leads no discussion", self.lead));
+        }
+        if !self.claims.is_of::<Inventory>(&self.place) {
+            return Err("the discussion is of no inventory of its round".to_owned());
         }
         if self.others.is_empty() {
             return Err("no independent negotiator takes part".to_owned());

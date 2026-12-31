@@ -270,7 +270,7 @@ impl Record for Positions {
             }
             filled(&self.by.to_string(), "reason to stand in", &other.why)?;
         }
-        if !self.claims.names::<super::claims::Inventory>() || self.claims.place != self.place {
+        if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the positions answer no inventory of their round".to_owned());
         }
         distinct("an item", self.items.iter().map(|it| &it.item))?;

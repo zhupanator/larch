@@ -530,7 +530,7 @@ mod review_engine_discussion_tests {
         let settled = talk.settle();
         assert!(talk.required(&settled.items[0]).ends_with("repair 1"));
         talk.table().verify(&settled).expect("its own");
-        let mut altered = settled.clone();
+        let mut altered = settled;
         if let Settled::Repair { severity, .. } = &mut altered.items[0].outcome {
             *severity = Critical;
         }

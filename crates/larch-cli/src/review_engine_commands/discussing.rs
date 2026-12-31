@@ -305,14 +305,15 @@ impl<'a> Held<'a> {
                 };
                 let ended = drive(&work, &mut |chosen, stage| {
                     let brought = launch(&call, chosen, stage)?;
-                    Ok(match unchanged(&stage.join(REQUEST), &request) {
-                        Ok(()) => brought,
-                        Err(why) if brought.ran == Ran::Answered => Brought {
+                    if brought.ran == Ran::Answered
+                        && let Err(why) = unchanged(&stage.join(REQUEST), &request)
+                    {
+                        return Ok(Brought {
                             ran: Ran::Failed { why },
                             ..brought
-                        },
-                        Err(_) => brought,
-                    })
+                        });
+                    }
+                    Ok(brought)
                 })?;
                 match ended {
                     Ended::Answered(positions) => {

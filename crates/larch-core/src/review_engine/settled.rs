@@ -203,11 +203,10 @@ impl Record for Settlement {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.claims.names::<super::claims::Inventory>() || self.claims.place != self.place {
+        if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
             return Err("the settlement answers no inventory of its round".to_owned());
         }
-        let own =
-            |it: &RecordRef| it.names::<super::position::Positions>() && it.place == self.place;
+        let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
         if !self.positions.iter().all(own) {
             return Err("the settlement names a position of another round".to_owned());
         }

@@ -148,6 +148,10 @@ mod review_engine_discussing_tests {
         }
 
         fn next(&self) -> Result<Step, String> {
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method's path would fix one lifetime"
+            )]
             self.with(|held| held.next())
         }
 
@@ -508,6 +512,6 @@ mod review_engine_discussing_tests {
             round.negotiate(&|_, _, _| Err("called".to_owned())),
             Ok(Negotiated::Answered)
         );
-        assert!(round.calls().is_empty());
+        assert_eq!(round.calls(), Vec::<String>::new());
     }
 }

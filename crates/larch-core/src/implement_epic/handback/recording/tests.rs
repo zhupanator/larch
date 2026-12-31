@@ -75,7 +75,7 @@ mod recording_tests {
     fn walk(table: &mut StateTable, handback: &OwnerHandbackV2) -> Vec<Move> {
         let prepared = prepare(table, handback).expect("prepared");
         let mut lists = lists();
-        moves(&prepared)
+        moves(&prepared, table.protocol)
             .into_iter()
             .filter(|next| make(table, &mut lists, &prepared, next).expect("made"))
             .collect()
@@ -98,11 +98,11 @@ mod recording_tests {
             ),
             (
                 parsed("more", &[("next", "first review"), ("blocking", "-")]),
-                vec![Move::Fields, Move::Start],
+                vec![Move::Fields],
             ),
             (
                 parsed("more", &[("next", "round 1 triage")]),
-                vec![Move::Fields, Move::Start, Move::Review],
+                vec![Move::Fields, Move::Review],
             ),
             (
                 parsed("escalate", &[("escalate", "infra ci down")]),
@@ -128,8 +128,10 @@ mod recording_tests {
                 ],
             ),
         ] {
-            assert_eq!(moves(&handback), want);
+            assert_eq!(moves(&handback, 2), want);
         }
+        let more = parsed("more", &[("next", "first review"), ("blocking", "-")]);
+        assert_eq!(moves(&more, 3), [Move::Fields, Move::Start]);
         assert!(Move::Note.calls_forge() && !Move::Agreed.calls_forge());
         assert_eq!(Move::ReadMerged(pr).describe(), "the read of o/r#12");
     }
@@ -162,7 +164,7 @@ mod recording_tests {
     }
 
     #[test]
-    fn a_more_starts_a_step_that_the_epic_holds_as_not_begun() {
+    fn a_step_that_the_epic_holds_as_not_begun_is_started() {
         let first = parsed("more", &[("next", "first review"), ("blocking", "-")]);
         let later = parsed("more", &[("next", "round 1 triage")]);
         for (handback, protocol, want) in [

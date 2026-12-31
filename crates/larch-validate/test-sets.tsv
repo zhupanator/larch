@@ -639,6 +639,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::la
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_that_is_gone_before_the_landing_is_asked_for_again	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_part_a_restart_and_the_rest_close_the_issue_once	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_question_ends_with_the_approval	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_start_that_no_checkpoint_holds_is_gone_on_with	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_answered_approval_outlives_its_owner_on_github	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_answered_approval_outlives_its_owner_on_gitlab	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_approval_that_the_owner_found_missing_can_be_lifted	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_owner_resolves_the_conflict_of_its_own_landing	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::generated_sequences_land_as_the_model_says	github	a whole run or more on each forge

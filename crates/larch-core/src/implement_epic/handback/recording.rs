@@ -110,11 +110,13 @@ impl Move {
     }
 }
 
-/// The moves of a prepared hand-back ([`super::v2::prepare`]), in order:
-/// the fields; to `review`; to `agreed`; to `merged`, or the approval row;
-/// or, for an `already-done`, its forge steps and then its move.
+/// The moves of a prepared hand-back ([`super::v2::prepare`]) under `protocol`, in order.
+///
+/// They are the fields; the start, for a `more` of an owner that keeps its step; to
+/// `review`; to `agreed`; to `merged`, or the approval row; or, for an
+/// `already-done`, its forge steps and then its move.
 #[must_use]
-pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
+pub fn moves(handback: &OwnerHandbackV2, protocol: u8) -> Vec<Move> {
     let owner = &handback.owner;
     let mut moves = vec![Move::Fields];
     match owner.verdict {
@@ -127,7 +129,7 @@ pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
             }
         }
         Verdict::Escalate | Verdict::More => {
-            if owner.verdict == Verdict::More {
+            if owner.verdict == Verdict::More && protocol::keeps_owner(protocol) {
                 moves.push(Move::Start);
             }
             if owner.blocking.is_some() {
@@ -282,13 +284,7 @@ pub fn make(
             op
         }
         // A session that broke off before its checkpoint left the epic without the start.
-        Move::Start
-            if protocol::keeps_owner(table.protocol)
-                && step.state == StepState::Todo
-                && !step.mr.is_empty() =>
-        {
-            Op::Start
-        }
+        Move::Start if step.state == StepState::Todo && !step.mr.is_empty() => Op::Start,
         Move::Review if step.state == StepState::Doing && !step.mr.is_empty() => Op::Review,
         Move::AlreadyDone(_) | Move::Done(_) if step.state == StepState::Done => return Ok(false),
         Move::AlreadyDone(pr) => Op::AlreadyDone(pr.clone()),

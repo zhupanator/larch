@@ -212,7 +212,7 @@ fn hundreds_of_failed_tests_all_have_a_name() {
         list += &row;
     }
     // One of them prints what looks like a summary.
-    output += "    Summary [ 0.1s] 1 tests run: 0 passed, 1 failed\n        FAIL [ 0.1s] (1/1) a printed\n";
+    output += "         Summary [ 0.1s] 1 tests run: 0 passed, 1 failed\n            FAIL [ 0.1s] (1/1) a printed\n";
     let summary = |failed| format!("     Summary [   9.0s] 900 tests run: 590 passed, {failed}\n");
     let whole = github(&format!("{output}{}{list}", summary("300 failed")));
     let found = rows(&whole);
@@ -260,7 +260,7 @@ fn cargo_test_and_shell_harnesses_name_what_failed() {
         "failures:\n\n---- t::one stdout ----\n\nthread 't::one' (7) panicked at src/a.rs:5:9:\nno\n",
         "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n",
         "---- src/lib.rs - doc (line 3) stdout ----\nerror[E0425]: no `x`\n\n",
-        "failures:\n    t::one\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n",
+        "failures:\n    src/lib.rs - doc (line 3)\n    t::one\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n",
     );
     let tests = [
         ["test", "t::one", "src/a.rs:5:9", "no"],
@@ -319,7 +319,7 @@ fn the_output_of_a_test_names_no_failure() {
     );
     let found = rows(&github(&cargo)).len();
     assert_eq!(found, 1, "{cargo}");
-    let indented: String = inner.lines().map(|line| format!("    {line}\n")).collect();
+    let indented = format!("    {}\n", inner.trim_end().replace('\n', "\n    "));
     let row = "        FAIL [   0.1s] (1/1) a real";
     let nextest = format!(
         "{row}\n{indented}         Summary [ 1.0s] 1 test run: 0 passed, 1 failed\n            FAIL [ 0.1s] (1/1) a imaginary\n\
@@ -505,4 +505,100 @@ fn each_kind_has_a_text_of_its_own() {
         assert_eq!(FaultKind::parse(text).map(FaultKind::as_str), Some(text));
     }
     assert_eq!(FaultKind::parse("tests"), None);
+}
+
+const RUN: &str = " Nextest run ID 1 with nextest profile: ci\n";
+
+/// A program that died has no result, and doesn't get that of the next one.
+#[test]
+fn a_run_that_was_ended_borrows_nothing_from_the_next() {
+    let found = github(concat!(
+        "running 1 test\ntest hangs ...\nerror: test failed, to rerun pass `--test broken`\n",
+        "running 1 test\ntest healthy ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n",
+        "Diff in src/lib.rs:4:\n-a.rs:1: x\n+b\n",
+    ));
+    let format = "not formatted as `cargo fmt` does it";
+    let row = ["lint", "rustfmt", "src/lib.rs:4", format];
+    assert_eq!(faults(&found), [row]);
+    assert_eq!(why(&found), "a test program has no result");
+
+    let first = "        FAIL [   0.1s] (1/2) a first\n";
+    let second = "        FAIL [   0.1s] (1/1) b second\n";
+    let found = github(&format!(
+        "{RUN}{first}{RUN}{second}     Summary [   0.2s] 1 test run: 0 passed, 1 failed\n{second}"
+    ));
+    let rows = [["test", "a first", "", ""], ["test", "b second", "", ""]];
+    assert_eq!(faults(&found), rows);
+    assert_eq!(why(&found), "a run of tests has no summary");
+
+    let twice = concat!(
+        "running 2 tests\ntest a ... FAILED\ntest a ... FAILED\n\nfailures:\n\nfailures:\n    a\n    b\n\n",
+        "test result: FAILED. 0 passed; 2 failed; 0 ignored",
+    );
+    assert_eq!(why(&github(twice)), "2 tests failed, and 1 have a name");
+}
+
+#[test]
+fn a_harness_keeps_what_it_says_under_a_failure() {
+    let found = github(concat!(
+        "error: cannot find `y`\n --> c.rs:1:2\n\nFAIL: x.sh - 2 failed\n  first case\n  second case\nLARCH_HARNESS_TIMING\tstep-7a-bash-harness\t0.2s\n",
+        "make: *** [Makefile:6: step-7a-bash-harness] Error 1\nDATABASE ERROR no connection\n",
+        "error[E0425]: no `x`\n --> b.rs:1:2\n\ndocs/a.md:17:3 error MD001 Heading levels",
+    ));
+    let message = "FAIL: x.sh - 2 failed | first case | second case";
+    assert_eq!(
+        rows(&found),
+        [
+            ["compile", "", "c.rs:1:2", "cannot find `y`"],
+            ["harness", "step-7a-bash-harness", "", message],
+            ["compile", "E0425", "b.rs:1:2", "no `x`"],
+            ["lint", "", "docs/a.md:17:3", "error MD001 Heading levels"],
+        ]
+    );
+}
+
+#[test]
+fn a_hook_takes_only_its_own_output() {
+    let found = github(concat!(
+        "Rust tests.........Failed\n- hook id: tests\n- exit code: 1\n\nrunning 1 test\ntest real ... FAILED\n\n",
+        "failures:\n\n---- real stdout ----\nx.rs:1: imaginary\n     Summary [   0.1s] 1 test run: 0 passed, 1 failed\n",
+        "        FAIL [   0.1s] (1/1) a imaginary\n\nfailures:\n    real\n\n",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored\n\nJSON.........Passed\n",
+        "error[E0425]: no `x`\n --> b.rs:1:2",
+    ));
+    let found: Vec<_> = rows(&found).iter().map(|row| [row[0], row[1]]).collect();
+    assert_eq!(found, [["test", "real"], ["compile", "E0425"]]);
+}
+
+#[test]
+fn a_cancelled_step_keeps_its_faults_and_says_so() {
+    let step = |output: &str, conclusion: &str| {
+        format!(
+            "##[start-action display=x;id=a]\n{output}\n\
+             ##[end-action id=a;outcome={conclusion};conclusion={conclusion};duration_ms=1]\n"
+        )
+    };
+    let compile = "error[E0425]: no `x`\n --> a.rs:1:2\n";
+    let log = format!(
+        "{}{}{END}\n",
+        step(compile, "cancelled"),
+        step("Diff in b.rs:3:", "failure")
+    );
+    let found = read_job_faults(&log);
+    assert_eq!(found.faults.len(), 2);
+    assert_eq!(why(&found), "the step was cancelled");
+}
+
+#[test]
+fn a_key_within_a_line_is_hidden_and_ends_with_its_step() {
+    let body = "QUJDREVGR0hJSktMTU5PUA==";
+    let key = format!("##[error]bad key: -----BEGIN PRIVATE KEY-----\n{body}\n");
+    let whole = github(&format!("{key}-----END PRIVATE KEY-----\na.rs:1: x"));
+    assert!(!format!("{whole:?}").contains(body));
+    assert_eq!(whole.faults.len(), 2);
+    let open = github(&format!("{key}##[group]Run y\n##[endgroup]\na.rs:1: x"));
+    assert!(!format!("{open:?}").contains(body));
+    assert!(faults(&open).contains(&["lint", "", "a.rs:1", "x"]));
+    let hidden = "a private key without an end hides a part of the log";
+    assert!(open.unread.iter().any(|unread| unread.why.starts_with(hidden)));
 }

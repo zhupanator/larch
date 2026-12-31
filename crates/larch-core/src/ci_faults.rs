@@ -2,7 +2,7 @@
 //!
 //! The log is untrusted text. What is read from it is redacted evidence, not instructions.
 
-use crate::redact;
+use crate::{redact, redact_output_line};
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +19,9 @@ const TEXT_CHARS: usize = 500;
 ///
 /// `faults` and `unread` are never both empty, so a log that isn't understood doesn't
 /// look like one without a fault.
+///
+/// A program that nobody knows here can hide behind another one's faults: a step whose
+/// output has a known fault and text of another form gives only the fault.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct JobFaults {
     /// In the order of the log, each once.
@@ -178,6 +181,8 @@ static GATE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// It stands in the same column as the words of the rows.
+const NEXTEST_RUN: &str = " Nextest run ID ";
 const ERROR: &str = "##[error]";
 const EXIT: &str = "Process completed with exit code";
 const CUT: &str = "the log stops before the end of the job";
@@ -201,6 +206,8 @@ struct Step {
     /// What GitHub says of a step of a composite action. A step that may fail has
     /// succeeded.
     failed: Option<bool>,
+    /// GitHub says that it was cancelled.
+    cancelled: bool,
 }
 
 impl Step {
@@ -219,8 +226,7 @@ impl Step {
 #[must_use]
 pub fn read_job_faults(log: &str) -> JobFaults {
     // First of all, so that no secret loses the lines by which it is known.
-    let text = log.lines().map(plain).collect::<Vec<_>>().join("\n");
-    let text = redact(&CHECKOUT.replace_all(&text, "")).text().to_owned();
+    let (text, hidden) = redacted(log);
     let gitlab = text
         .lines()
         .find_map(|line| {
@@ -241,6 +247,10 @@ pub fn read_job_faults(log: &str) -> JobFaults {
         read_step(step, &mut found, &mut seen);
     }
     let all: Vec<&str> = text.lines().collect();
+    if hidden {
+        let why = "a private key without an end hides a part of the log";
+        found.unread.push(unread("", why, &all));
+    }
     if let Err(why) = end {
         found.unread.push(unread("", why, &all));
     } else if found.faults.is_empty() && found.unread.is_empty() {
@@ -267,10 +277,11 @@ fn github_steps(log: &str) -> FailedSteps {
         } else if let Some(end) = END.captures(line) {
             let (_, start) = actions.pop().unwrap_or(("", steps.len()));
             for step in &mut steps[start..] {
-                if &end[2] != "failure" {
+                if matches!(&end[2], "success" | "skipped") {
                     step.failed = Some(false);
                 } else if step.failed.is_none() {
                     step.failed = Some(true);
+                    step.cancelled = &end[2] == "cancelled";
                 }
             }
             steps.push(Step::named(actions.last().map_or("", |(name, _)| name)));
@@ -352,6 +363,26 @@ fn gitlab_steps(log: &str) -> FailedSteps {
     (failed.into_iter().collect(), ended)
 }
 
+/// The log without its secrets, and whether a private key without an end hides a part.
+fn redacted(log: &str) -> (String, bool) {
+    let mut text = String::new();
+    let mut in_key = false;
+    let mut hidden = false;
+    for line in log.lines().map(plain) {
+        // No key goes on in the next step.
+        let next = line.starts_with("##[") && !line.starts_with(ERROR) || line == GITHUB_END;
+        if in_key && next {
+            in_key = false;
+            hidden = true;
+        }
+        let line = redact_output_line(&CHECKOUT.replace_all(&line, ""), in_key);
+        in_key = line.in_pem();
+        text.push_str(line.text());
+        text.push('\n');
+    }
+    (redact(&text).text().to_owned(), hidden || in_key)
+}
+
 /// One line without the forge's time, colours and other control characters.
 fn plain(line: &str) -> String {
     let line = TIME.replace(line, "");
@@ -367,7 +398,7 @@ fn plain(line: &str) -> String {
 
 /// The output of a failed step while it is read.
 struct Output<'a> {
-    lines: Vec<&'a str>,
+    lines: &'a [&'a str],
     /// The lines that one reader has understood. The others don't look at them, since
     /// a test prints what it likes.
     taken: Vec<bool>,
@@ -378,7 +409,7 @@ struct Output<'a> {
 }
 
 impl<'a> Output<'a> {
-    fn new(lines: Vec<&'a str>) -> Self {
+    fn new(lines: &'a [&'a str]) -> Self {
         Self {
             taken: vec![false; lines.len()],
             lines,
@@ -396,6 +427,13 @@ impl<'a> Output<'a> {
         self.taken[lines].fill(true);
     }
 
+    /// The lines from `start` on that no reader has understood and `wanted` holds for.
+    fn block(&self, start: usize, wanted: impl Fn(&str) -> bool) -> Range<usize> {
+        let end = (start + 1..self.lines.len())
+            .find(|index| self.taken[*index] || !wanted(self.lines[*index]));
+        start..end.unwrap_or(self.lines.len())
+    }
+
     /// Compare how many failed tests a run counts with those that it names.
     fn count(&mut self, count: usize, names: usize) {
         if count != names {
@@ -408,10 +446,12 @@ impl<'a> Output<'a> {
 /// Read one failed step. It gives a fault or something unread, or both.
 fn read_step(step: &Step, found: &mut JobFaults, seen: &mut HashSet<Fault>) {
     let lines: Vec<&str> = step.lines.iter().map(String::as_str).collect();
-    let mut output = Output::new(lines.clone());
+    let mut output = Output::new(&lines);
     annotations(&mut output);
-    nextest(&mut output);
-    cargo_tests(&mut output);
+    if step.cancelled && output.whys.is_empty() {
+        output.whys.push("the step was cancelled".to_owned());
+    }
+    test_runs(&mut output);
     harnesses(&mut output);
     hooks(&mut output);
     diagnostics(&mut output);
@@ -545,23 +585,35 @@ fn nextest_row(line: &str) -> Option<(&str, &str)> {
         .then(|| (word.as_str(), rest.as_str()))
 }
 
-fn nextest(output: &mut Output<'_>) {
+/// Read the runs of nextest and the test programs of `cargo test`, one after the other.
+/// What a test prints is a part of its run, also when it looks like another one.
+fn test_runs(output: &mut Output<'_>) {
     let mut at = 0;
     while at < output.lines.len() {
-        let started = |line: &str| {
-            nextest_row(line).is_some() || line.trim_start().starts_with("Nextest run ID ")
+        let line = output.lines[at];
+        let nextest = line.starts_with(NEXTEST_RUN)
+            || nextest_row(line).is_some_and(|(word, rest)| {
+                NEXTEST_TEST.is_match(rest) || word == "Summary" && rest.contains(" run: ")
+            });
+        at = if nextest {
+            nextest_run(output, at)
+        } else if RUNNING.is_match(line) {
+            cargo_run(output, at)
+        } else {
+            at + 1
         };
-        let Some(start) = (at..output.lines.len()).find(|index| started(output.lines[*index]))
-        else {
-            return;
-        };
-        at = nextest_run(output, start);
     }
+}
+
+/// Keep the first row of each test.
+fn distinct(rows: &mut Vec<(usize, String)>) {
+    let mut names = HashSet::new();
+    rows.retain(|(_, test)| names.insert(test.clone()));
 }
 
 /// Read the run of nextest that starts at `start`, and give the line after it.
 fn nextest_run(output: &mut Output<'_>, start: usize) -> usize {
-    let lines = output.lines.clone();
+    let lines = output.lines;
     let failed = |line: &str| {
         let (status, rest) = nextest_row(line)?;
         let test = NEXTEST_TEST.captures(rest)?;
@@ -570,16 +622,19 @@ fn nextest_run(output: &mut Output<'_>, start: usize) -> usize {
                 .contains(&status.split(' ').next().unwrap_or_default());
         (!passed).then(|| test[1].to_owned())
     };
-    let summary = lines[start..]
-        .iter()
-        .position(|line| nextest_row(line).is_some_and(|(word, _)| word == "Summary"))
-        .map(|index| start + index);
-    let until = summary.unwrap_or(lines.len());
+    let limit = (start + 1..lines.len())
+        .find(|index| lines[*index].starts_with(NEXTEST_RUN))
+        .unwrap_or(lines.len());
+    let summary = (start..limit)
+        .find(|index| nextest_row(lines[*index]).is_some_and(|(word, _)| word == "Summary"));
+    let until = summary.unwrap_or(limit);
+    let mut last = start;
     let mut said_by: HashMap<String, Vec<&str>> = HashMap::new();
     let mut rows: Vec<(usize, String)> = Vec::new();
     let mut current = None;
     for (index, line) in lines.iter().copied().enumerate().take(until).skip(start) {
         if nextest_row(line).is_some() {
+            last = index;
             current = failed(line);
             rows.extend(current.clone().map(|test| (index, test)));
         } else if let Some(test) = &current
@@ -588,35 +643,37 @@ fn nextest_run(output: &mut Output<'_>, start: usize) -> usize {
             said_by.entry(test.clone()).or_default().push(line);
         }
     }
-    let mut end = until;
+    // What follows the last row of a run without a summary can be of another program.
+    let mut end = last + 1;
     if let Some(summary) = summary {
         // The run ends with a list of what failed.
-        let mut list = Vec::new();
+        let mut failures = Vec::new();
         end = summary + 1;
         for (index, line) in lines.iter().enumerate().skip(summary + 1) {
             if let Some(not_run) = NOT_RUN.captures(line) {
                 output.whys.push(not_run[1].to_owned());
             } else if nextest_row(line).is_some_and(|(word, _)| word != "Starting") {
-                list.extend(failed(line).map(|test| (index, test)));
+                failures.extend(failed(line).map(|test| (index, test)));
             } else {
                 end = index + usize::from(*line == "error: test run failed");
                 break;
             }
             end = index + 1;
         }
-        if !list.is_empty() {
-            rows = list;
-        }
-    }
-    let mut names = HashSet::new();
-    rows.retain(|(_, test)| names.insert(test.clone()));
-    if let Some(summary) = summary {
         let count = NEXTEST_COUNT
             .captures_iter(lines[summary])
             .filter_map(|count| count[1].parse::<usize>().ok())
             .sum();
+        distinct(&mut failures);
+        if failures.len() == count {
+            rows = failures;
+        } else {
+            rows.extend(failures);
+            distinct(&mut rows);
+        }
         output.count(count, rows.len());
     } else {
+        distinct(&mut rows);
         output.whys.push("a run of tests has no summary".to_owned());
     }
     for (index, test) in rows {
@@ -628,78 +685,86 @@ fn nextest_run(output: &mut Output<'_>, start: usize) -> usize {
     end
 }
 
-fn cargo_tests(output: &mut Output<'_>) {
-    let mut at = 0;
-    while let Some(start) = (at..output.lines.len())
-        .find(|index| !output.taken[*index] && RUNNING.is_match(output.lines[*index]))
-    {
-        at = cargo_run(output, start);
-    }
-}
-
 /// Read the test program of `cargo test` that starts at `start`, and give the line after
 /// it.
 fn cargo_run(output: &mut Output<'_>, start: usize) -> usize {
-    let lines = output.lines.clone();
+    let lines = output.lines;
     let rest = &lines[start..];
     // The tests' output follows the rows and isn't indented, so it can look like them.
-    let rows = rest
-        .iter()
-        .position(|line| *line == "failures:" || line.starts_with("test result: "))
+    let rows = (1..rest.len())
+        .find(|index| {
+            let line = rest[*index];
+            line == "failures:"
+                || line.starts_with("test result: ")
+                || line.starts_with("error: test failed, to rerun")
+                || line.starts_with(NEXTEST_RUN)
+                || RUNNING.is_match(line)
+        })
         .unwrap_or(rest.len());
-    let mut names = Vec::new();
+    let mut names: Vec<(usize, &str)> = Vec::new();
+    let mut seen = HashSet::new();
     for (index, line) in rest[..rows].iter().enumerate() {
-        if let Some(test) = CARGO_TEST.captures(line) {
-            names.push((start + index, test[1].to_owned()));
+        let test = CARGO_TEST.captures(line).and_then(|test| test.get(1));
+        if let Some(test) = test.filter(|test| seen.insert(test.as_str())) {
+            names.push((start + index, test.as_str()));
         }
     }
     // The program's own result follows a list of the same names.
-    let mut expected: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
+    let mut expected: Vec<&str> = names.iter().map(|(_, name)| *name).collect();
     expected.sort_unstable();
-    let results: Vec<usize> = (rows..rest.len())
-        .filter(|index| rest[*index].starts_with("test result: "))
-        .collect();
-    let own = results.iter().find(|result| {
-        let list = rest[..**result]
+    let is_result = |index: &usize| rest[*index].starts_with("test result: ");
+    let is_own = |result: &usize| {
+        let list = rest[..*result]
             .iter()
             .rev()
             .skip_while(|line| line.is_empty());
         let mut list: Vec<&str> = list.map_while(|line| line.strip_prefix("    ")).collect();
         list.sort_unstable();
         list == expected
-    });
-    let Some(result) = own.or_else(|| results.first()).copied() else {
-        output.whys.push("a test program has no result".to_owned());
-        output.take(start..lines.len());
-        return lines.len();
     };
-    let count = CARGO_COUNT
-        .captures(rest[result])
-        .and_then(|count| count[1].parse().ok())
-        .unwrap_or_default();
-    output.count(count, names.len());
+    let result = match rest.get(rows) {
+        Some(&"failures:") => (rows..rest.len())
+            .filter(is_result)
+            .find(is_own)
+            .or_else(|| (rows..rest.len()).find(is_result)),
+        _ => (rows..rest.len()).next().filter(is_result),
+    };
+    let end = if let Some(result) = result {
+        let count = CARGO_COUNT
+            .captures(rest[result])
+            .and_then(|count| count[1].parse().ok())
+            .unwrap_or_default();
+        output.count(count, names.len());
+        if count == names.len() && count > 0 && !is_own(&result) {
+            let why = "a test program lists other failed tests than it ran";
+            output.whys.push(why.to_owned());
+        }
+        result + 1
+    } else {
+        output.whys.push("a test program has no result".to_owned());
+        rows
+    };
     let mut blocks: HashMap<&str, usize> = HashMap::new();
     let mut ends = Vec::new();
-    for (index, line) in rest[..result].iter().enumerate().skip(rows) {
+    for (index, line) in rest[..end].iter().enumerate().skip(rows) {
         let block = CARGO_OUTPUT.captures(line).and_then(|block| block.get(1));
         if let Some(block) = block.filter(|block| expected.binary_search(&block.as_str()).is_ok()) {
             let _first = blocks.entry(block.as_str()).or_insert(index);
             ends.push(index);
         }
     }
-    let list = rest[..result].iter().rposition(|line| *line == "failures:");
-    ends.push(list.unwrap_or(result));
+    let list = rest[..end].iter().rposition(|line| *line == "failures:");
+    ends.push(list.unwrap_or(end));
     for (index, name) in &names {
-        let (place, message) = blocks.get(name.as_str()).map_or_default(|block| {
+        let (place, message) = blocks.get(name).map_or_default(|block| {
             let end = ends[ends.partition_point(|end| end <= block)..].first();
-            said(&rest[block + 1..end.map_or(result, |end| (*end).max(block + 1))])
+            said(&rest[block + 1..end.map_or(block + 1, |end| *end)])
         });
         let fault = fault(FaultKind::Test, name, &place, &message);
         output.faults.push((*index, fault));
     }
-    let end = start + result + 1;
-    output.take(start..end);
-    end
+    output.take(start..start + end);
+    start + end
 }
 
 /// The harnesses that failed under `make --keep-going`. A target whose tests have
@@ -713,11 +778,9 @@ fn harnesses(output: &mut Output<'_>) {
         }
         let Some(target) = MAKE.captures(line) else {
             // A harness that passed has ended.
-            if let Some(timing) = line.strip_prefix("LARCH_HARNESS_TIMING\t")
-                && !output.lines[index + 1..].first().is_some_and(|next| {
-                    MAKE.captures(next)
-                        .is_some_and(|target| timing.split('\t').next() == Some(&target[1]))
-                })
+            let next = output.lines.get(index + 1);
+            if line.starts_with("LARCH_HARNESS_TIMING\t")
+                && !next.is_some_and(|next| MAKE.is_match(next))
             {
                 start = index + 1;
             }
@@ -726,36 +789,49 @@ fn harnesses(output: &mut Output<'_>) {
         let own = start..index;
         start = index + 1;
         let name = &target[1];
-        if !name.starts_with("test-") || name.starts_with("test-harnesses") {
+        let harness = name.starts_with("test-") || name.ends_with("-harness");
+        if !harness || name.starts_with("test-harnesses") {
             continue;
         }
         let of_tests =
             |(at, fault): &(usize, Fault)| own.contains(at) && fault.kind == FaultKind::Test;
         let has_tests = output.faults.iter().any(of_tests);
-        let free: Vec<(usize, &str)> = own
-            .clone()
-            .filter(|at| !output.taken[*at])
-            .map(|at| (at, output.lines[at].trim()))
-            .filter(|(_, line)| !line.is_empty() && !line.starts_with("LARCH_HARNESS_"))
-            .collect();
-        let mut rows: Vec<_> = free
-            .iter()
-            .filter(|(_, line)| HARNESS_FAILURE.is_match(line))
-            .collect();
+        let mut rows: Vec<(usize, String)> = Vec::new();
+        let mut last = None;
+        let mut open = false;
+        for at in own.clone() {
+            if output.taken[at] {
+                continue;
+            }
+            let line = output.lines[at];
+            let words = line.trim();
+            if words.is_empty() || words.starts_with("LARCH_HARNESS_") {
+                open = false;
+                continue;
+            }
+            last = Some((at, words.to_owned()));
+            if HARNESS_FAILURE.is_match(words) {
+                rows.push((at, words.to_owned()));
+                output.take(at..at + 1);
+                open = true;
+            } else if let Some((_, row)) = rows.last_mut().filter(|_| open && words != line) {
+                // Indented lines tell more of the same failure.
+                *row = format!("{row} | {words}");
+                output.take(at..at + 1);
+            } else {
+                open = false;
+            }
+        }
+        // The other lines can be those of a compiler or a linter that the harness ran.
         if rows.is_empty() && !has_tests {
-            rows.extend(free.last());
             let why = format!("the harness {name} names no failure in a known form");
             output.whys.push(why);
+            rows.push(last.unwrap_or_else(|| (index, String::new())));
         }
-        if free.is_empty() && !has_tests {
-            let silent = fault(FaultKind::Harness, name, "", "");
-            output.faults.push((index, silent));
+        for (at, row) in rows {
+            let fault = fault(FaultKind::Harness, name, "", &row);
+            output.faults.push((at, fault));
         }
-        for (at, line) in rows {
-            let fault = fault(FaultKind::Harness, name, "", line);
-            output.faults.push((*at, fault));
-        }
-        output.take(own.start..index + 1);
     }
 }
 
@@ -767,51 +843,53 @@ fn hooks(output: &mut Output<'_>) {
         .map(|(index, _)| index)
         .collect();
     for (number, start) in rows.iter().copied().enumerate() {
-        let end = rows.get(number + 1).copied().unwrap_or(output.lines.len());
         let Some(row) = HOOK_ROW.captures(output.lines[start]) else {
             continue;
         };
-        if &row[2] == "Failed" {
-            let body: Vec<&str> = output.lines[start + 1..end]
-                .iter()
-                .copied()
-                .take_while(|line| !MAKE.is_match(line))
-                .collect();
-            let name = body
-                .iter()
-                .find_map(|line| line.strip_prefix("- hook id: "))
-                .unwrap_or(&row[1]);
-            let mut hook = Output::new(body);
-            for index in 0..hook.lines.len() {
-                let line = hook.lines[index];
-                let changed = line
-                    .strip_prefix("- ")
-                    .filter(|line| line.starts_with("files were modified"))
-                    .map(|line| fault(FaultKind::Hook, name, "", line));
-                if let Some(fault) = changed.or_else(|| placed(FaultKind::Hook, name, line)) {
-                    hook.faults.push((index, fault));
-                }
-            }
-            // A hook can run a compiler or a linter with a form of its own.
-            if hook.faults.is_empty() {
-                diagnostics(&mut hook);
-                shellcheck(&mut hook);
-            }
-            if hook.faults.is_empty() {
-                hook.whys.push(format!("no known form in the hook {name}"));
-            }
-            let faults = hook.faults.into_iter();
-            output
-                .faults
-                .extend(faults.map(|(index, fault)| (start + 1 + index, fault)));
-            output.whys.extend(hook.whys);
+        if &row[2] != "Failed" {
+            output.take(start..start + 1);
+            continue;
         }
-        // The last hook has no next one that would show where its output ends.
-        let last = output.lines[start..end]
-            .iter()
-            .position(|line| MAKE.is_match(line));
-        output.take(start..last.map_or(end, |last| start + last));
+        let next = rows.get(number + 1).copied().unwrap_or(output.lines.len());
+        let end = (start + 1..next)
+            .find(|index| MAKE.is_match(output.lines[*index]))
+            .unwrap_or(next);
+        failed_hook(output, start + 1..end, &row[1]);
+        output.take(start..end);
     }
+}
+
+fn failed_hook(output: &mut Output<'_>, body: Range<usize>, title: &str) {
+    let mut hook = Output::new(&output.lines[body.clone()]);
+    hook.taken.copy_from_slice(&output.taken[body.clone()]);
+    let id = |line: &&str| line.strip_prefix("- hook id: ").map(str::to_owned);
+    let name = hook.lines.iter().find_map(id);
+    let name = name.unwrap_or_else(|| title.to_owned());
+    for (index, line) in hook.lines.iter().enumerate() {
+        if hook.taken[index] {
+            continue;
+        }
+        let changed = line
+            .strip_prefix("- ")
+            .filter(|line| line.starts_with("files were modified"))
+            .map(|line| fault(FaultKind::Hook, &name, "", line));
+        if let Some(fault) = changed.or_else(|| placed(FaultKind::Hook, &name, line)) {
+            hook.faults.push((index, fault));
+            hook.taken[index] = true;
+        }
+    }
+    // A hook can run a compiler or a linter with a form of its own.
+    diagnostics(&mut hook);
+    shellcheck(&mut hook);
+    let has_tests = output.faults.iter().any(|(at, _)| body.contains(at));
+    if hook.faults.is_empty() && !has_tests {
+        hook.whys.push(format!("no known form in the hook {name}"));
+    }
+    let faults = hook.faults.into_iter();
+    output
+        .faults
+        .extend(faults.map(|(index, fault)| (body.start + index, fault)));
+    output.whys.extend(hook.whys);
 }
 
 /// Errors in the form of rustc: of the compiler, Clippy, rustfmt and agent-lint.
@@ -823,11 +901,13 @@ fn diagnostics(output: &mut Output<'_>) {
     let denied = any(&|line| line.contains("warnings are denied by"));
     let mut broken = false;
     let mut read = 0;
-    for (number, (index, line)) in free.iter().enumerate() {
+    for (index, line) in &free {
         if let Some(place) = UNFORMATTED.captures(line) {
             let message = "not formatted as `cargo fmt` does it";
             let fault = fault(FaultKind::Lint, "rustfmt", &place[1], message);
             output.faults.push((*index, fault));
+            let diff = |line: &str| line.is_empty() || line.starts_with([' ', '+', '-']);
+            output.take(output.block(*index, diff));
             continue;
         }
         let Some(header) = DIAGNOSTIC.captures(line) else {
@@ -838,11 +918,13 @@ fn diagnostics(output: &mut Output<'_>) {
             broken |= !warning && header[3].contains("could not compile");
             continue;
         }
-        let rest = || {
-            let rest = free[number + 1..].iter().map(|(_, line)| *line);
-            rest.take_while(|line| !DIAGNOSTIC.is_match(line))
-        };
-        let place = rest().find_map(|line| Some(ARROW.captures(line)?[1].to_owned()));
+        let block = output.block(*index, |line| {
+            !line.is_empty() && !DIAGNOSTIC.is_match(line)
+        });
+        let rest = &output.lines[block.clone()];
+        let place = rest
+            .iter()
+            .find_map(|line| Some(ARROW.captures(line)?[1].to_owned()));
         let code = header.get(2).map(|code| code.as_str());
         if warning && !(denied && place.is_some()) {
             continue;
@@ -852,7 +934,9 @@ fn diagnostics(output: &mut Output<'_>) {
             output.whys.push(why);
             continue;
         }
-        let note = rest().find_map(|line| Some(LINT_NOTE.captures(line)?[1].to_owned()));
+        let note = rest
+            .iter()
+            .find_map(|line| Some(LINT_NOTE.captures(line)?[1].to_owned()));
         // rustc's own codes are like E0425, those of agent-lint like S062/large.
         let lint = warning || code.map_or_else(|| note.is_some(), |code| code.contains('/'));
         let kind = if lint {
@@ -861,6 +945,7 @@ fn diagnostics(output: &mut Output<'_>) {
             FaultKind::Compile
         };
         read += 1;
+        output.take(block);
         let name = code.or(note.as_deref()).unwrap_or_default();
         let place = place.unwrap_or_default();
         output
@@ -874,19 +959,21 @@ fn diagnostics(output: &mut Output<'_>) {
 }
 
 fn shellcheck(output: &mut Output<'_>) {
-    let mut place = None;
-    let mut faults = Vec::new();
-    for (index, line) in output.free() {
-        if let Some(found) = SHELLCHECK.captures(line) {
-            place = Some(format!("{}:{}", &found[1], &found[2]));
-        } else if line.starts_with("For more information:") {
-            place = None;
-        } else if let (Some(place), Some(code)) = (&place, SHELLCHECK_CODE.captures(line)) {
-            let fault = fault(FaultKind::Lint, &code[1], place, &code[2]);
-            faults.push((index, fault));
+    let free: Vec<(usize, &str)> = output.free().collect();
+    for (index, line) in free {
+        let Some(found) = SHELLCHECK.captures(line) else {
+            continue;
+        };
+        let place = format!("{}:{}", &found[1], &found[2]);
+        let block = output.block(index, |line| !line.is_empty() && !SHELLCHECK.is_match(line));
+        for at in block.clone() {
+            if let Some(code) = SHELLCHECK_CODE.captures(output.lines[at]) {
+                let fault = fault(FaultKind::Lint, &code[1], &place, &code[2]);
+                output.faults.push((at, fault));
+            }
         }
+        output.take(block);
     }
-    output.faults.extend(faults);
 }
 
 /// The fault of a row `path:line: message`.
@@ -896,28 +983,31 @@ fn placed(kind: FaultKind, name: &str, line: &str) -> Option<Fault> {
     Some(fault(kind, name, &place, &row[3]))
 }
 
-/// Rows with a place: of the policy scan after the version of larch, else of another
-/// linter when nothing else is understood.
+/// Rows with a place: of the policy scan after the version of larch, else of a linter.
 fn places(output: &mut Output<'_>) {
     let free: Vec<(usize, &str)> = output.free().collect();
     let policy = free
         .iter()
-        .position(|(_, line)| LARCH_VERSION.is_match(line));
-    let (kind, rows) = match policy {
-        Some(version) => (FaultKind::Policy, &free[version + 1..]),
-        None if output.faults.is_empty() => (FaultKind::Lint, &free[..]),
-        None => return,
-    };
-    let before = output.faults.len();
+        .find(|(_, line)| LARCH_VERSION.is_match(line))
+        .map(|(version, _)| *version);
+    let alone = output.faults.is_empty();
+    let mut read = 0;
     let mut others = 0;
-    for (index, line) in rows {
+    for (index, line) in free {
+        let in_policy = policy.is_some_and(|version| index > version);
+        let kind = if in_policy {
+            FaultKind::Policy
+        } else {
+            FaultKind::Lint
+        };
         if let Some(fault) = placed(kind, "", line) {
-            output.faults.push((*index, fault));
-        } else if !line.trim().is_empty() {
+            output.faults.push((index, fault));
+            read += 1;
+        } else if !line.trim().is_empty() && (in_policy || policy.is_none() && alone) {
             others += 1;
         }
     }
-    if output.faults.len() > before && others > 0 {
+    if read > 0 && others > 0 {
         output
             .whys
             .push(format!("{others} other lines have no known form"));

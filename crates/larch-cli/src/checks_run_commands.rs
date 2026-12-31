@@ -27,10 +27,11 @@ use larch_core::{
     ChildEnvironment, ExternalProgram, GitPath, ObjectId, ProcessError, ProcessErrorKind,
     ProcessOutput, ProcessRequest, RepositoryRead as _,
     checked_run::{
-        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState,
-        EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading, Stream,
-        Subject, Verdict, about, judge, one_line, page, render,
+        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
+        CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
+        Stream, Subject, Verdict, about, judge, one_line, page, render,
     },
+    credential_names::is_credential,
     durable::flush,
     private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
     review_engine::{
@@ -74,7 +75,7 @@ const VIEW_LINE_BYTES: usize = 900;
 const INDEX_LINES: u64 = 512;
 
 /// What a run by hand takes from the caller, beside the shared list.
-const CALLER_ENVIRONMENT: [ChildEnvironment; 10] = [
+const CALLER_ENVIRONMENT: [ChildEnvironment; 19] = [
     ChildEnvironment::XdgCacheHome,
     ChildEnvironment::XdgConfigHome,
     ChildEnvironment::CargoIncremental,
@@ -85,7 +86,22 @@ const CALLER_ENVIRONMENT: [ChildEnvironment; 10] = [
     ChildEnvironment::RustupToolchain,
     ChildEnvironment::CargoTargetDir,
     ChildEnvironment::PreCommitHome,
+    ChildEnvironment::JavaHome,
+    ChildEnvironment::GoPath,
+    ChildEnvironment::GoRoot,
+    ChildEnvironment::VirtualEnv,
+    ChildEnvironment::CondaPrefix,
+    ChildEnvironment::AndroidHome,
+    ChildEnvironment::DotnetRoot,
+    ChildEnvironment::PyenvRoot,
+    ChildEnvironment::NvmDir,
 ];
+/// How the name of a variable ends that tells a tool where something is or how
+/// to work, and how many of them an answer names.
+const OF_A_TOOL: [&str; 7] = [
+    "_HOME", "_ROOT", "_DIR", "PATH", "FLAGS", "_OPTS", "_OPTIONS",
+];
+const SHOWN_VARIABLES: usize = 8;
 
 const START_FILE: &str = "start.json";
 pub const RESULT_FILE: &str = "result.json";
@@ -524,6 +540,8 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
         place,
     } = asked(arguments)?;
     let command = match (command, &arguments.demanded) {
+        // Of a check that larch knows, its own reason says more.
+        (Err(why), Some(_)) if CheckProgram::is_known(&arguments.check[0]) => Err(why),
         (Err(_), Some(list)) => demanding::command(&place, &arguments.check, list),
         (command, _) => command,
     }
@@ -905,6 +923,15 @@ impl Prepared {
             log.as_deref(),
             view.as_ref().err().map(String::as_str),
         );
+        let why = match (verdict, self.command.program()) {
+            (Verdict::Failed, CheckProgram::Demanded(_)) => {
+                [why, ran_without(crate::child_credentials::caller_names())]
+                    .join("; ")
+                    .trim_matches([';', ' '])
+                    .to_owned()
+            }
+            _ => why,
+        };
         // Without a failure of the check's own, a signal to larch gives its status.
         let exit = end
             .failing_status()
@@ -1099,6 +1126,39 @@ impl ViewWriter {
         self.reader.left_out(lines, self.shape.lines, bytes, open);
         Ok(())
     }
+}
+
+/// Which of the caller's variables `names` that a tool may need a check ran
+/// without; empty when none.
+fn ran_without(names: impl Iterator<Item = String>) -> String {
+    let handed = |name: &String| {
+        let mut all = ChildEnvironment::production().chain(CALLER_ENVIRONMENT);
+        all.any(|key| key.name() == name)
+    };
+    let own = |name: &String| {
+        ["CLAUDE", "CODEX", "LARCH"]
+            .iter()
+            .any(|own| name.starts_with(own))
+    };
+    let mut left: Vec<_> = names
+        .filter(|name| OF_A_TOOL.iter().any(|end| name.ends_with(end)))
+        .filter(|name| !handed(name) && !own(name) && !is_credential(name))
+        .collect();
+    left.sort();
+    let more = left.len().saturating_sub(SHOWN_VARIABLES);
+    left.truncate(SHOWN_VARIABLES);
+    if left.is_empty() {
+        return String::new();
+    }
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "it ran without these variables that are set outside: {}{more}",
+        left.join(", ")
+    )
 }
 
 /// Why the raw log doesn't hold every byte, if it doesn't. `gap` is what the

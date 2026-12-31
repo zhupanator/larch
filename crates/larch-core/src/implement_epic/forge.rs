@@ -1064,8 +1064,14 @@ pub struct DefaultCi {
     /// The ids of the workflow runs a newer run of the same commit replaced
     /// (GitHub), whose jobs `checks` no longer lists.
     pub replaced: BTreeSet<String>,
-    /// The files of the workflows that have a run at the commit (GitHub).
-    pub workflows: BTreeSet<String>,
+    /// The files of the workflows that have a run at the commit, by run id
+    /// (GitHub).
+    pub workflows: BTreeMap<String, String>,
+    /// Whether the branch requires a check; `None` when that isn't known.
+    pub requires: Option<bool>,
+    /// The failed jobs whose run hasn't ended, by job id (GitHub): it can still
+    /// pass without them.
+    pub undecided: BTreeSet<String>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,
@@ -1522,9 +1528,17 @@ pub trait RunForge: Send + Sync {
     /// on GitLab its merge setting. What a PR's own target requires is in
     /// [`Self::gating_ci`].
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool>;
-    /// The run that says that `project`'s default branch is red, as
-    /// [`crate::red_main`] reads it; none on GitLab.
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>>;
+    /// Whether a workflow ran for a push to `branch` since `since`, in seconds
+    /// since 1970 (GitHub). GitLab is never asked, and says yes.
+    fn ran_on_push<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        since: i64,
+    ) -> RunFuture<'a, bool>;
+    /// The run or the commit by which `project`'s default branch is red and holds
+    /// a merge, as [`crate::red_main`] reads it; none on GitLab.
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits) and
     /// otherwise merges the base in.
@@ -1914,7 +1928,11 @@ macro_rules! impl_run_forge {
                 Box::pin(self.requires_checks(project))
             }
 
-            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<u64>> {
+            fn ran_on_push<'a>(&'a self, project: &'a str, branch: &'a str, since: i64) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.ran_on_push(project, branch, since))
+            }
+
+            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.red_main(project))
             }
 

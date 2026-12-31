@@ -22,6 +22,7 @@ mod red_main_tests {
             answer.clone().map(|entry| Entered {
                 entry,
                 run: Some(7),
+                commit: None,
                 claim: None,
                 problem: None,
             })

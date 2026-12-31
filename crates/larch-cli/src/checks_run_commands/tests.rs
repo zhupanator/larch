@@ -364,6 +364,32 @@ mod private_file_tests {
     }
 
     #[test]
+    fn what_a_check_ran_without_is_told_by_name() {
+        assert!(
+            CALLER_ENVIRONMENT
+                .iter()
+                .all(|key| !is_credential(key.name()))
+        );
+        let said = |names: &[&str]| ran_without(names.iter().map(|name| (*name).to_owned()));
+        assert_eq!(
+            said(&[
+                "SPARK_HOME",
+                "JAVA_HOME",
+                "PATH",
+                "EDITOR",
+                "X_TOKEN",
+                "CLAUDE_CONFIG_DIR",
+                "CGO_CFLAGS"
+            ]),
+            "it ran without these variables that are set outside: CGO_CFLAGS, SPARK_HOME"
+        );
+        assert_eq!(said(&["GOPATH", "HOME"]), "");
+        let many: Vec<_> = (0..10).map(|id| format!("A{id}_HOME")).collect();
+        let many: Vec<_> = many.iter().map(String::as_str).collect();
+        assert!(said(&many).ends_with("A7_HOME and 2 more"));
+    }
+
+    #[test]
     fn a_line_becomes_plain_text_and_a_huge_one_is_cut_loudly() {
         let read = |bytes: &[u8]| next_line(&mut io::Cursor::new(bytes)).expect("line");
         assert_eq!(read(b""), None);

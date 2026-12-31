@@ -269,6 +269,8 @@ pub struct FakeState {
     /// Whether a project requires checks (GitHub: of its default branch and
     /// of any PR's target).
     pub requires_checks: BTreeMap<String, bool>,
+    /// The projects where a workflow runs for some pushes (GitHub).
+    pub push_workflows: BTreeSet<String>,
     /// The red runs of a project's default branch: each read takes one, and
     /// then it is green.
     pub red_main: BTreeMap<String, VecDeque<u64>>,
@@ -589,6 +591,8 @@ impl FakeRunForge {
         self.state()
             .requires_checks
             .insert(project.to_owned(), true);
+        // The head of the default branch, which a commit is read by too.
+        (self.state().parents).insert(format!("{project}@main"), Vec::new());
         self.state().settings.insert(
             project.to_owned(),
             RepoSettings {
@@ -2213,17 +2217,23 @@ impl RunForge for FakeRunForge {
         )
     }
 
+    fn ran_on_push<'a>(&'a self, project: &'a str, _: &'a str, _: i64) -> RunFuture<'a, bool> {
+        let ran = self.state().push_workflows.contains(project);
+        boxed(self.check("ran_on_push").map(|()| ran))
+    }
+
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool> {
         let required = self.state().requires_checks.get(project).copied();
         boxed(required.ok_or_else(|| not_found(project)))
     }
 
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>> {
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>> {
         let mut state = self.state();
         boxed(Ok(state
             .red_main
             .get_mut(project)
-            .and_then(VecDeque::pop_front)))
+            .and_then(VecDeque::pop_front)
+            .map(|run| format!("run {run}"))))
     }
 
     fn update_branch<'a>(

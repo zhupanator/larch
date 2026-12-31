@@ -202,6 +202,9 @@ fn answer(entered: &Entered) -> String {
     if let Some(run) = entered.run {
         line("RUN", &run.to_string());
     }
+    if let Some(commit) = &entered.commit {
+        line("COMMIT", commit);
+    }
     let is_mine = entered.entry == Entry::Mine;
     if let Some(branch) = entered.branch().filter(|_| is_mine) {
         line("BRANCH", &branch);
@@ -377,6 +380,7 @@ mod tests {
         let entered = |entry| Entered {
             entry,
             run: None,
+            commit: None,
             claim: None,
             problem: None,
         };
@@ -404,6 +408,7 @@ mod tests {
         let entered = Entered {
             entry: Entry::Green,
             run: Some(7),
+            commit: None,
             claim: None,
             problem: None,
         };

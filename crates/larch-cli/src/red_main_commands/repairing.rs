@@ -109,6 +109,7 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
     let own = Own {
         token: &token,
         now: now(),
+        waited: 0,
     };
     let left = ask!(&project, |repair| give_up(repair, own))?;
     let word = if left.is_some() {
@@ -128,10 +129,12 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
     }
     let begin = Instant::now();
     loop {
-        let is_last = begin.elapsed().as_secs() >= arguments.wait_seconds;
+        let waited = begin.elapsed().as_secs();
+        let is_last = waited >= arguments.wait_seconds;
         let own = Own {
             token: &token,
             now: now(),
+            waited,
         };
         let landing = ask!(&project, |repair| land(
             repair,
@@ -172,12 +175,13 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     let own = Own {
         token: &token,
         now: now(),
+        waited: 0,
     };
     let read = ask!(&project, |repair| async {
         let claim = change_own(repair, own, &|_| {}).await?;
         Ok::<_, larch_core::implement_epic::forge::Failure>((
             claim,
-            repair.look(number, false).await?,
+            repair.look(number, None).await?,
         ))
     })?;
     let (Some(claim), look) = read else {

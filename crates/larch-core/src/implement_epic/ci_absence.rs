@@ -402,7 +402,13 @@ impl Expected {
     /// A check or workflow that `target` requires.
     #[must_use]
     pub fn required(target: &str, name: &str) -> Self {
-        Self::Checks(printable(&format!("{target} requires {name}")))
+        Self::shown(&format!("{target} requires {name}"))
+    }
+
+    /// Checks that `what` shows to come.
+    #[must_use]
+    pub fn shown(what: &str) -> Self {
+        Self::Checks(printable(what))
     }
 }
 

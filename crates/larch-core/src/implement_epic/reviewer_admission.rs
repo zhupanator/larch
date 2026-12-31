@@ -41,6 +41,26 @@ pub enum Stage {
     Running,
 }
 
+/// What tells a process from a later one of its number, and its group from a later
+/// one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    /// As [`ProcessRow::started`] gives it.
+    pub started: i64,
+    /// Its session. A group never changes its own.
+    pub sid: i32,
+}
+
+impl Seen {
+    const fn of(row: &ProcessRow) -> Self {
+        Self {
+            started: row.started,
+            sid: row.sid,
+        }
+    }
+}
+
 /// One call that waits for a place, or has one.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -56,10 +76,9 @@ pub struct Ticket {
     /// The process that makes the call, `None` once it gave the call up.
     pub launcher: Option<Process>,
     pub stage: Stage,
-    /// The processes of the call that the looks found, by their numbers, with the
-    /// time that [`ProcessRow::started`] gives. One that ended stays for as long as
-    /// the group it led has a member.
-    pub work: BTreeMap<i32, i64>,
+    /// The processes of the call that the looks found, by their numbers. One that
+    /// ended stays for as long as the group it led has a member.
+    pub work: BTreeMap<i32, Seen>,
 }
 
 impl Ticket {
@@ -67,21 +86,24 @@ impl Ticket {
     /// whatever group they went to, those in a group that one of them led, and
     /// whatever any of these started.
     fn look(&mut self, rows: &[ProcessRow]) {
-        self.work.retain(|pid, started| {
+        self.work.retain(|pid, seen| {
             // A number is given to no other process while its group has a member.
-            let now = rows.iter().find(|row| row.pid == *pid);
-            now.map_or_else(
-                || rows.iter().any(|row| row.pgid == *pid),
-                |row| row.started == *started,
-            )
+            let Some(now) = rows.iter().find(|row| row.pid == *pid) else {
+                return rows.iter().any(|it| it.pgid == *pid && it.sid == seen.sid);
+            };
+            seen.sid = now.sid;
+            seen.started == now.started
         });
         loop {
             let before = self.work.len();
             for row in rows {
                 // The parent may have ended, and its number be a later process's.
-                let is_child = (self.work.get(&row.ppid)).is_some_and(|it| *it <= row.started);
-                if is_child || self.work.contains_key(&row.pgid) {
-                    self.work.entry(row.pid).or_insert(row.started);
+                let parent = self.work.get(&row.ppid);
+                let leader = self.work.get(&row.pgid);
+                if parent.is_some_and(|it| it.started <= row.started)
+                    || leader.is_some_and(|it| it.sid == row.sid)
+                {
+                    self.work.entry(row.pid).or_insert_with(|| Seen::of(row));
                 }
             }
             if self.work.len() == before {
@@ -114,9 +136,23 @@ pub struct Queue {
     /// Which of them each child had last.
     served: BTreeMap<String, u64>,
     tickets: Vec<Ticket>,
+    /// The start of the machine that the tickets are from, where a process is told
+    /// by the time since then.
+    boot: Option<String>,
 }
 
 impl Queue {
+    /// Take every ticket out when the machine was started anew since: nothing of
+    /// theirs runs. `now` is a process that runs.
+    pub fn booted(&mut self, now: &ProcessBirthIdentity) {
+        if let ProcessBirthIdentity::Linux { boot_id, .. } = now
+            && self.boot.as_ref() != Some(boot_id)
+        {
+            self.tickets.clear();
+            self.boot = Some(boot_id.clone());
+        }
+    }
+
     /// Let a call of `child` wait: the number of its ticket.
     pub fn join(&mut self, child: &str, call: &str, first: bool, launcher: Process) -> u64 {
         self.newest += 1;
@@ -184,16 +220,21 @@ impl Queue {
         Ok(())
     }
 
-    /// Record the program that started for ticket `number`, which leads a process
-    /// group of its own, as the table of the processes tells it.
+    /// Record that the program `pid` started for ticket `number`, which leads a
+    /// process group of its own, and what `rows`, every process there is, tells of
+    /// it. Without it there its start stays uncertain: its launcher tells the end.
     ///
     /// # Errors
     /// The ticket has no place.
-    pub fn runs(&mut self, number: u64, program: &ProcessRow) -> Result<(), String> {
+    pub fn runs(&mut self, number: u64, pid: i32, rows: &[ProcessRow]) -> Result<(), String> {
+        let Some(program) = rows.iter().find(|row| row.pid == pid) else {
+            return Ok(());
+        };
         self.at(number, Stage::Running)?;
         let held = self.tickets.iter_mut().filter(|it| it.number == number);
         held.for_each(|it| {
-            it.work.insert(program.pid, program.started);
+            it.work.insert(pid, Seen::of(program));
+            it.look(rows);
         });
         Ok(())
     }
@@ -404,7 +445,7 @@ mod reviewer_admission_tests {
                 queue.at(number, stage.clone()).expect("placed");
             }
             if stage == Stage::Running {
-                queue.runs(number, &PROGRAM).expect("placed");
+                queue.runs(number, 2, &[PROGRAM]).expect("placed");
             }
             queue.look(&table);
             queue.reclaim(&table);
@@ -423,9 +464,9 @@ mod reviewer_admission_tests {
     fn a_place_given_back_waits_for_the_programs_children() {
         let mut queue = Queue::default();
         let number = join(&mut queue, "a", "call", false);
-        assert!(queue.runs(number, &PROGRAM).is_err(), "no place yet");
+        assert!(queue.runs(number, 2, &[PROGRAM]).is_err(), "no place yet");
         queue.give(1);
-        queue.runs(number, &PROGRAM).expect("placed");
+        queue.runs(number, 2, &[PROGRAM]).expect("placed");
         // Another program that nobody saw run.
         queue.at(number, Stage::Starting).expect("placed");
         queue.give_back(number);
@@ -477,18 +518,26 @@ mod reviewer_admission_tests {
         ]);
         // Its number is another's later.
         cases.push(vec![vec![program, row(3, 2, 3, 3)], vec![row(3, 0, 3, 9)]]);
+        // So is its group's, in another session.
+        let stranger = ProcessRow {
+            sid: 5,
+            ..row(4, 0, 3, 9)
+        };
+        cases.push(vec![vec![program, row(3, 2, 3, 3)], vec![stranger]]);
         for looks in &cases {
             for killed in [false, true] {
                 let mut queue = Queue::default();
                 let number = join(&mut queue, "a", "call", false);
                 queue.give(1);
-                queue.runs(number, &program).expect("placed");
+                // What the first look saw is known from the start alone.
+                let first = with(&looks[0]).0.expect("rows");
+                queue.runs(number, 2, &first).expect("placed");
                 for (at, rows) in looks.iter().enumerate() {
                     let table = with(rows);
                     // One that can't be read in between proves nothing.
-                    for table in [&Table(None), &table] {
-                        queue.look(table);
-                        queue.reclaim(table);
+                    for table in [&Table(None), &table].iter().take(at + 1) {
+                        queue.look(*table);
+                        queue.reclaim(*table);
                     }
                     if at == 0 && killed {
                         queue.tickets[0].launcher = Some(process(9));
@@ -502,12 +551,32 @@ mod reviewer_admission_tests {
         }
     }
 
+    /// Linux tells a process by the time since the machine's start, so nothing of
+    /// another start is compared.
+    #[test]
+    fn no_ticket_outlives_the_machines_start() {
+        let from = |boot_id: &str| ProcessBirthIdentity::Linux {
+            boot_id: boot_id.to_owned(),
+            start_ticks: 1,
+        };
+        let mut queue = Queue::default();
+        queue.booted(&from("a"));
+        let number = join(&mut queue, "a", "call", false);
+        queue.give(1);
+        queue.runs(number, 2, &[PROGRAM]).expect("placed");
+        for (boot, left) in [("a", 1), ("b", 0)] {
+            queue.booted(&from(boot));
+            queue.booted(&process(1).birth);
+            assert_eq!(queue.tickets.len(), left, "{boot}");
+        }
+    }
+
     #[test]
     fn a_queue_reads_back_as_written() {
         let mut queue = Queue::default();
         let number = join(&mut queue, "a", "call", true);
         queue.give(1);
-        queue.runs(number, &PROGRAM).expect("placed");
+        queue.runs(number, 2, &[PROGRAM]).expect("placed");
         join(&mut queue, "b", "other", false);
         let text = serde_json::to_string(&queue).expect("json");
         assert_eq!(serde_json::from_str::<Queue>(&text).expect("queue"), queue);

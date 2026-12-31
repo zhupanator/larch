@@ -134,6 +134,7 @@ impl Places {
             Err(error) => return Err(failed(&error)),
         };
         let before = queue.clone();
+        queue.booted(&self.launcher.birth);
         let changed = change(&mut queue);
         if queue != before {
             let text = serde_json::to_string_pretty(&queue).map_err(|error| failed(&error))?;
@@ -288,15 +289,15 @@ impl ProcessObserver for Watch {
     }
 
     fn spawned(&self, pid: i32) {
-        let row = move || {
-            let rows = process_host().process_table()?;
-            rows.into_iter().find(|row| row.pid == pid)
-        };
         // It is called within an asynchronous runtime, where the host, which has
         // one of its own, can't be dropped.
-        let asked = thread::scope(|scope| scope.spawn(handed_on(row)).join());
+        let asked = thread::scope(|scope| {
+            scope
+                .spawn(handed_on(|| process_host().process_table()))
+                .join()
+        });
         match joined(asked, "the look at a started program") {
-            Ok(Some(program)) => self.record(|queue| queue.runs(self.1, &program)),
+            Ok(Some(rows)) => self.record(|queue| queue.runs(self.1, pid, &rows)),
             // Its start stays uncertain: its launcher tells how it ended.
             Ok(None) => {}
             Err(why) => eprintln!("{why}"),

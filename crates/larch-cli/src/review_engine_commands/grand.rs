@@ -13,8 +13,9 @@ use super::{
     discussing::{Held as Discussed, Negotiated, Negotiator, Step},
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
-    local_findings::{Before, Told, known, to_repair},
-    sorting::{self, Begin, CLAIMS, Launcher, SORTED, Sorted, Trees, at_once},
+    local_findings::{Past, Told, known, past},
+    records::Records,
+    sorting::{self, Begin, CLAIMS, Launcher, Sorted, Trees, at_once},
 };
 use larch_core::{
     OrderedJson,
@@ -22,14 +23,13 @@ use larch_core::{
         epic_snapshot::{
             Pinned, Role, Snapshot, Source,
             map::{Judged, Map},
-            renamed,
         },
         grand_result::{GrandResult, unexamined, with_gaps},
         grand_review::Findings,
     },
     review_engine::{
         call::Duty,
-        claims::{Inventory, Sorting},
+        claims::Inventory,
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
         ledger::Status,
@@ -38,7 +38,7 @@ use larch_core::{
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
         sorting::{Material, PART_TOKENS},
-        subject::{Assignment, Commit, Digest, ItemId, LIMIT, Party, Place, Revision, Unit},
+        subject::{Assignment, Commit, Digest, ItemId, Party, Place, Revision},
     },
 };
 use std::{
@@ -62,13 +62,13 @@ pub const MAP: &str = "map.json";
 pub const TO_JUDGE: &str = "to-judge.json";
 /// The map that the cycle's reviewers read, a copy.
 const READ_MAP: &str = "map-read.json";
-const RESULT: &str = "result.json";
+pub(super) const RESULT: &str = "result.json";
 /// The driver's part in the round.
 const DRIVER: &str = "driver";
-const GENERIC: &str = "epic-generic";
+pub(super) const GENERIC: &str = "epic-generic";
 const JUDGE: &str = "epic-judge";
-const PEER: &str = "epic-peer";
-const WHOLE: &str = "whole";
+pub(super) const PEER: &str = "epic-peer";
+pub(super) const WHOLE: &str = "whole";
 /// The questions to the driver, besides those of the panel and the positions.
 const ASKED_MAP: &str = "map";
 const ASKED_CHOICE: &str = "choice";
@@ -105,6 +105,9 @@ pub struct Calls<'a> {
     pub launch: &'a Launcher<'a>,
 }
 
+/// Hears of the questions to the driver before the calls that run beside them.
+pub type Tell<'a> = dyn Fn(&[Question]) -> Result<(), String> + 'a;
+
 /// Has the whole epic searched once (#9564). Asked again with the same round, it
 /// goes on, and repeats no answered call.
 pub type Discover<'a> = dyn Fn(&Discovering<'_>) -> Result<Discovered, String> + 'a;
@@ -119,6 +122,7 @@ pub struct Discovering<'a> {
     /// That of the patch of each landed change.
     pub changes: &'a Path,
     pub snapshot: &'a Snapshot,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
     pub map: &'a Map,
@@ -197,7 +201,7 @@ impl Review<'_> {
         &self,
         calls: &Calls<'_>,
         discover: &Discover<'_>,
-        tell: &dyn Fn(&[Question]) -> Result<(), String>,
+        tell: &Tell<'_>,
     ) -> Result<Stand, String> {
         self.check()?;
         let Some(map) = self.map()? else {
@@ -211,21 +215,29 @@ impl Review<'_> {
             }]));
         };
         self.hold_map(&map)?;
-        let earlier = self.earlier()?;
+        let earlier = past(&self.kept().before(Some(&self.place()))?)?;
         let material = material(self.snapshot, &map)?;
-        let inventories: Vec<Inventory> = (earlier.iter())
-            .map(|it| renamed(&it.claims, it.moves))
-            .collect::<Result<_, _>>()?;
+        let inventories: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
         let found = match self.found(&map, (&inventories, &material), calls, discover)? {
             Ok(found) => found,
             Err(stand) => return Ok(stand),
         };
-        let sorted = match self.sorted((&map, &found), material.clone(), calls)? {
+        let (place, dir) = (self.place(), self.dir());
+        let settling = Settling {
+            place: &place,
+            dir: &dir,
+            trees: &self.cycle().join("trees"),
+            snapshot: self.snapshot,
+            map: &map,
+            material: &material,
+            keeper: self.keeper,
+            panel: self.panel,
+        };
+        let sorted = match settling.settled(&found, &earlier, calls, tell)? {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(stand),
         };
-        self.begin_discussion(&sorted, &earlier)?;
-        let findings = match self.settled(&sorted, &material, calls, tell)? {
+        let findings = match settling.worded(&sorted)? {
             Ok(findings) => findings,
             Err(stand) => return Ok(stand),
         };
@@ -249,19 +261,7 @@ impl Review<'_> {
         if let Some(own) = name.strip_prefix(PANEL) {
             return self.take_panel(own, answer);
         }
-        let sorted = self.on_record(&self.place())?;
-        let sorted = sorted.ok_or_else(|| format!("`{name}` is not asked"))?;
-        let dir = self.keeper.discussion(self.round);
-        let held = Discussed::again(&dir, &sorted)?;
-        match name {
-            ASKED_CHOICE => held.lead_chooses(answer).map(drop),
-            ASKED_WORDS => held.lead_words(answer).map(drop),
-            _ => {
-                let exchange = name.strip_prefix(POSITIONS).and_then(|it| it.parse().ok());
-                let exchange = exchange.ok_or_else(|| format!("`{name}` is not asked"))?;
-                held.lead_answers(exchange, answer)
-            }
-        }
+        take_judgment(&self.kept(), &self.place(), name, answer)
     }
 
     /// The result of the round, `None` when it isn't done. It is computed again
@@ -275,7 +275,8 @@ impl Review<'_> {
             return Ok(None);
         };
         let map = self.map()?.ok_or("the round's map is gone")?;
-        let sorted = (self.on_record(&self.place())?).ok_or("the round's claims are gone")?;
+        let sorted = self.kept().claims(&self.place())?;
+        let sorted = sorted.ok_or("the round's claims are gone")?;
         let dir = self.keeper.discussion(self.round);
         let Told::Findings(findings) = Discussed::again(&dir, &sorted)?.told()? else {
             return Err("the round's findings aren't worded".to_owned());
@@ -294,14 +295,7 @@ impl Review<'_> {
     /// together.
     pub fn findings(&self) -> Result<Vec<Findings>, String> {
         self.check()?;
-        let claims = self.on_record(&self.place())?;
-        let mut rounds = self.earlier()?;
-        rounds.push(Before {
-            dir: self.keeper.discussion(self.round),
-            claims: claims.ok_or("the round's claims are gone")?,
-            moves: &[],
-        });
-        to_repair(&rounds)
+        Ok(self.kept().read()?.findings)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -318,6 +312,15 @@ impl Review<'_> {
         self.place().check()
     }
 
+    const fn kept(&self) -> Records<'_> {
+        Records {
+            folder: self.folder,
+            root: self.keeper.root,
+            moves: self.moves,
+            epic: self.keeper.subject,
+        }
+    }
+
     fn place(&self) -> Place {
         Place {
             round: self.round,
@@ -330,16 +333,7 @@ impl Review<'_> {
     }
 
     fn dir(&self) -> PathBuf {
-        self.dir_of(&self.place())
-    }
-
-    fn dir_of(&self, place: &Place) -> PathBuf {
-        let cycle = match place.unit {
-            Unit::Epic { cycle } => cycle,
-            _ => 0,
-        };
-        let round = round_dir(place.round);
-        self.folder.join(format!("cycle-{cycle}")).join(round)
+        self.kept().dir(&self.place())
     }
 
     fn computed(
@@ -438,69 +432,6 @@ impl Review<'_> {
         Ok((text(&dir.join(answer_file(&name[PANEL.len()..])))?).ok_or(Question { name, file }))
     }
 
-    /// The claims of `place` as far as they are decided for good.
-    fn on_record(&self, place: &Place) -> Result<Option<Inventory>, String> {
-        let dir = self.dir_of(place);
-        if let Some(sorted) = load::<Inventory>(&dir, SORTED, place)? {
-            return Ok(Some(sorted));
-        }
-        // Nobody sorts a round without a claim.
-        let claims = load::<Inventory>(&dir, CLAIMS, place)?;
-        Ok(claims.filter(|it| it.sorting != Sorting::Pending))
-    }
-
-    /// The changes of name that lie between `then`, a place as it was written, and
-    /// `now`. The latest that do are the names of today.
-    fn moved(&self, then: &Place, now: &Place) -> Result<&[(String, String)], String> {
-        for count in (0..=self.moves.len()).rev() {
-            let moves = &self.moves[..count];
-            if renamed(then, moves)? == *now {
-                return Ok(moves);
-            }
-        }
-        Err(format!("a record is of {then}, not of {now}"))
-    }
-
-    /// The review's earlier rounds.
-    fn earlier(&self) -> Result<Vec<Before<'_>>, String> {
-        let mut all = Vec::new();
-        for cycle in 1..=self.snapshot.cycle() {
-            for round in 1..=LIMIT {
-                let place = Place {
-                    unit: Unit::Epic { cycle },
-                    round,
-                    ..self.snapshot.place.clone()
-                };
-                let own = cycle == self.snapshot.cycle();
-                if own && round >= self.round {
-                    break;
-                }
-                let done = written::<GrandResult>(&self.dir_of(&place).join(RESULT))?;
-                let Some(done) = done else {
-                    // An earlier cycle can have ended with an open round.
-                    if own {
-                        return Err(format!("{place} is not done"));
-                    }
-                    break;
-                };
-                let moves = self.moved(&done.place, &place)?;
-                let claims = self.on_record(&done.place)?;
-                let claims = claims.ok_or_else(|| format!("the claims of {place} are gone"))?;
-                let keeper = Keeper {
-                    root: self.keeper.root,
-                    subject: self.keeper.subject,
-                    unit: &place.unit,
-                };
-                all.push(Before {
-                    dir: keeper.discussion(round),
-                    claims,
-                    moves,
-                });
-            }
-        }
-        Ok(all)
-    }
-
     /// The round's claims, undecided.
     fn found(
         &self,
@@ -581,23 +512,73 @@ impl Review<'_> {
             Err(Stand::Held(Held::Incomplete(gaps)))
         })
     }
+}
+
+/// What the claims of a round or a check are settled with.
+pub(super) struct Settling<'a> {
+    pub place: &'a Place,
+    /// The folder of the round or the check.
+    pub dir: &'a Path,
+    /// That of the trees that were read.
+    pub trees: &'a Path,
+    /// The cycle's.
+    pub snapshot: &'a Snapshot,
+    pub map: &'a Map,
+    /// What every reviewer reads: see [`material`].
+    pub material: &'a [(String, String)],
+    /// Its unit is that of `place`.
+    pub keeper: &'a Keeper<'a>,
+    pub panel: &'a Panel,
+}
+
+impl Settling<'_> {
+    /// Have the claims `found` judged and then settled by the driver, the generic
+    /// reviewer and its peer. It gives them as the judge decided them.
+    ///
+    /// # Errors
+    /// Records that don't belong together, and what the calls refuse.
+    pub fn settled(
+        &self,
+        found: &Inventory,
+        earlier: &[Past],
+        calls: &Calls<'_>,
+        tell: &Tell<'_>,
+    ) -> Result<Result<Inventory, Stand>, String> {
+        let sorted = match self.sorted(found, calls)? {
+            Ok(sorted) => sorted,
+            Err(stand) => return Ok(Err(stand)),
+        };
+        self.begin_discussion(&sorted, earlier)?;
+        let waits = self.discussed(&sorted, calls, tell)?;
+        Ok(waits.map_or(Ok(sorted), Err))
+    }
+
+    /// Each project's findings, once `sorted` is settled.
+    ///
+    /// # Errors
+    /// It isn't, and records that don't belong together.
+    pub fn worded(&self, sorted: &Inventory) -> Result<Result<Vec<Findings>, Stand>, String> {
+        let dir = self.keeper.discussion(self.place.round);
+        Ok(match Discussed::again(&dir, sorted)?.told()? {
+            Told::Word(file) => Err(asks(ASKED_WORDS, file)),
+            Told::Findings(all) => Ok(all),
+        })
+    }
 
     /// The same claims, decided by the judge.
     fn sorted(
         &self,
-        (map, found): (&Map, &Inventory),
-        material: Vec<(String, String)>,
+        found: &Inventory,
         calls: &Calls<'_>,
     ) -> Result<Result<Inventory, Stand>, String> {
-        let dir = self.dir();
         let judge = Party::new(JUDGE)?;
         let conversation = |assignment: &Assignment| self.keeper.conversation(&judge, assignment);
         let spec = spec(self.snapshot);
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
-        let trees = self.trees()?;
-        let (material, known_as) = judges(self.snapshot, map, material)?;
+        let trees = self.trees(&found.revisions)?;
+        let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
         let asked = sorting::Asked {
-            dir: &dir,
+            dir: self.dir,
             conversation: &conversation,
             inventory: found,
             panel: self.panel,
@@ -626,19 +607,18 @@ impl Review<'_> {
         })
     }
 
-    /// The files of each frozen tree at the commits that are read, by its name.
-    fn trees(&self) -> Result<Vec<(String, Trees)>, String> {
-        let trees = self.cycle().join("trees");
-        (self.snapshot.revisions.iter())
+    /// The files of each tree at the commits `read`, by its name.
+    fn trees(&self, read: &[Revision]) -> Result<Vec<(String, Trees)>, String> {
+        read.iter()
             .map(|it| {
-                let own = Trees::new(&[(&trees.join(it.tree()), &it.revision())])?;
-                Ok((it.tree(), own))
+                let own = Trees::new(&[(&self.trees.join(&it.of), it)])?;
+                Ok((it.of.clone(), own))
             })
             .collect()
     }
 
     /// Begin the discussion of the driver, the generic reviewer and its peer.
-    fn begin_discussion(&self, sorted: &Inventory, earlier: &[Before<'_>]) -> Result<(), String> {
+    fn begin_discussion(&self, sorted: &Inventory, earlier: &[Past]) -> Result<(), String> {
         let seats = [GENERIC, PEER].map(|role| {
             let role = Party::new(role)?;
             let stand_in = self.panel.substitute(&role);
@@ -651,25 +631,20 @@ impl Review<'_> {
         let claims = RecordRef::of(sorted, &write(sorted)?);
         let discussion = Discussion::new(claims, Party::new(DRIVER)?, seats)?;
         let discussion = discussion.knowing(known(earlier)?)?;
-        let dir = self.keeper.discussion(self.round);
+        let dir = self.keeper.discussion(self.place.round);
         make(&dir)?;
         Discussed::open(&dir, discussion, sorted).map(drop)
     }
 
-    /// Each project's findings of the settled round.
-    fn settled(
+    /// Discuss `sorted` until it is settled, or say what that waits for.
+    fn discussed(
         &self,
         sorted: &Inventory,
-        material: &[(String, String)],
         calls: &Calls<'_>,
-        tell: &dyn Fn(&[Question]) -> Result<(), String>,
-    ) -> Result<Result<Vec<Findings>, Stand>, String> {
-        let dir = self.keeper.discussion(self.round);
+        tell: &Tell<'_>,
+    ) -> Result<Option<Stand>, String> {
+        let dir = self.keeper.discussion(self.place.round);
         let held = Discussed::again(&dir, sorted)?;
-        let asked = |name: &str, file| {
-            let name = name.to_owned();
-            Ok(Err(Stand::Asked(vec![Question { name, file }])))
-        };
         loop {
             let (exchange, lead, others) = match held.next()? {
                 Step::Ask {
@@ -677,24 +652,20 @@ impl Review<'_> {
                     lead,
                     others,
                 } => (exchange, lead, others),
-                Step::Choose(file) => return asked(ASKED_CHOICE, file),
-                Step::Settled(_) => break,
+                Step::Choose(file) => return Ok(Some(asks(ASKED_CHOICE, file))),
+                Step::Settled(_) => return Ok(None),
             };
             let question = lead.map(|file| Question {
                 name: format!("{POSITIONS}{exchange}"),
                 file,
             });
             if others.is_empty() {
-                return Ok(Err(Stand::Asked(question.into_iter().collect())));
+                return Ok(Some(Stand::Asked(question.into_iter().collect())));
             }
             tell(question.as_slice())?;
-            if let Some(why) = self.negotiated(&held, (exchange, &others), material, calls)? {
-                return Ok(Err(Stand::Held(why)));
+            if let Some(why) = self.negotiated(&held, (exchange, &others), calls)? {
+                return Ok(Some(Stand::Held(why)));
             }
-        }
-        match held.told()? {
-            Told::Word(file) => asked(ASKED_WORDS, file),
-            Told::Findings(all) => Ok(Ok(all)),
         }
     }
 
@@ -703,10 +674,8 @@ impl Review<'_> {
         &self,
         held: &Discussed<'_>,
         (exchange, others): (u8, &[Party]),
-        material: &[(String, String)],
         calls: &Calls<'_>,
     ) -> Result<Option<Held>, String> {
-        let place = self.place();
         let whole = Assignment::new(WHOLE)?;
         let duty = if exchange == 1 {
             Duty::Position
@@ -727,7 +696,7 @@ impl Review<'_> {
             let own = (calls.runs_on)(self.panel.reviewer(role)?);
             let stand_in = self.panel.substitute(role).map(calls.runs_on);
             let of = |it: &&Launched| {
-                it.call.place == place
+                it.call.place == *self.place
                     && it.call.duty == duty
                     && (it.call.reviewer == *role || it.call.stands_for.as_ref() == Some(role))
             };
@@ -739,7 +708,7 @@ impl Review<'_> {
                 stand_in: stand_in.as_ref().map(Result::as_ref),
                 holds: &|session| (calls.holds)(session),
                 ledger: calls.ledger,
-                review: material,
+                review: self.material,
                 // The last one counted is the one that is open.
                 lost: calls.lost.iter().rev().find(of),
                 begin: Some(calls.begin),
@@ -771,6 +740,36 @@ impl Review<'_> {
         } else {
             Some(Held::Uncertain(uncertain))
         })
+    }
+}
+
+fn asks(name: &str, file: PathBuf) -> Stand {
+    let name = name.to_owned();
+    Stand::Asked(vec![Question { name, file }])
+}
+
+/// Take the driver's `answer` to the question `name` of the discussion of a round
+/// or a check at `place`.
+///
+/// # Errors
+/// As [`Review::answer`].
+pub(super) fn take_judgment(
+    records: &Records<'_>,
+    place: &Place,
+    name: &str,
+    answer: &str,
+) -> Result<(), String> {
+    let not_asked = || format!("`{name}` is not asked");
+    let sorted = records.claims(place)?.ok_or_else(not_asked)?;
+    let dir = records.discussion(place);
+    let held = Discussed::again(&dir, &sorted)?;
+    match name {
+        ASKED_CHOICE => held.lead_chooses(answer).map(drop),
+        ASKED_WORDS => held.lead_words(answer).map(drop),
+        _ => {
+            let exchange = name.strip_prefix(POSITIONS).and_then(|it| it.parse().ok());
+            held.lead_answers(exchange.ok_or_else(not_asked)?, answer)
+        }
     }
 }
 
@@ -819,7 +818,7 @@ pub fn as_read(dir: &Path, map: &Map) -> Result<(), String> {
     }
 }
 
-fn round_dir(round: u8) -> String {
+pub(super) fn round_dir(round: u8) -> String {
     format!("round-{round}")
 }
 
@@ -967,6 +966,6 @@ fn answer_file(name: &str) -> String {
     format!("answer-{name}.md")
 }
 
-fn make(dir: &Path) -> Result<(), String> {
+pub(super) fn make(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))
 }

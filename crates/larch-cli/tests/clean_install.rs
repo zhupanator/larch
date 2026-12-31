@@ -1933,6 +1933,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-report",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-forms",
+        "implement-epic",
+        "forms",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-inbox",
         "implement-epic",
         "inbox",

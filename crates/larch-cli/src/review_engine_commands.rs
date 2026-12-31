@@ -17,10 +17,6 @@ pub mod discussing;
 #[cfg(test)]
 mod discussing_tests;
 pub mod driving;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's part of #9563 is its first caller")
-)]
 pub mod grand;
 #[cfg(test)]
 pub mod grand_tests;
@@ -37,6 +33,7 @@ mod keeping_tests;
 #[cfg(test)]
 mod launching_tests;
 pub mod local_findings;
+pub mod records;
 pub mod repair_check;
 #[cfg(test)]
 mod repair_check_tests;
@@ -46,3 +43,10 @@ mod searching_tests;
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the moves of #9567 are its first caller")
+)]
+pub mod verifying;
+#[cfg(test)]
+mod verifying_tests;

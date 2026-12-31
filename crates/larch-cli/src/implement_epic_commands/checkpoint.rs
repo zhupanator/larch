@@ -1665,6 +1665,15 @@ async fn post_comments(
 /// The changes of the plan that no comment tells yet.
 const PLAN_NOTE: &str = "plan-note.md";
 
+/// Add `line` to the queue at `path`, which can't be read. Only a regular file
+/// is opened: a named pipe would wait for a reader.
+pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("no regular file"));
+    }
+    append_in_place(path, line.as_bytes())
+}
+
 /// Post what changed in the plan, after what is queued in [`PLAN_NOTE`].
 async fn plan_note(
     forge: &dyn RunForge,
@@ -1682,7 +1691,7 @@ async fn plan_note(
         Ok(queued) => queued,
         // The epic has these changes already, so no later checkpoint sees them.
         Err(why) => {
-            append_in_place(&path, line.as_bytes()).map_err(|error| format!("{why}; {error}"))?;
+            queue_behind(&path, &line).map_err(|error| format!("{why}; {error}"))?;
             return Ok(format!("plan {rows} unnoted {why}"));
         }
     };

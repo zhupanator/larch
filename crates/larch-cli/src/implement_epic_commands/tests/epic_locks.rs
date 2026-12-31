@@ -11,7 +11,7 @@ mod epic_locks_tests {
     use crate::implement_epic_commands::{
         Run,
         bindings::set_test_var,
-        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, write_failed},
+        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, queue_behind, write_failed},
         ledger::{issue_start, v2_loop_dir},
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
@@ -841,6 +841,18 @@ mod epic_locks_tests {
                 .any(|comment| comment.body.contains("- theirs"))
         );
         assert!(!note.exists());
+    }
+
+    /// #9945: a named pipe in the queue's place is refused and not waited on.
+    #[test]
+    fn a_named_pipe_in_place_of_the_queue_is_refused_at_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let pipe = dir.path().join("plan-note.md");
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        let (told, tells) = std::sync::mpsc::channel();
+        std::thread::spawn(move || told.send(queue_behind(&pipe, "- a change\n")));
+        let ended = tells.recv_timeout(std::time::Duration::from_secs(10));
+        ended.expect("no wait").expect_err("refused");
     }
 
     /// #9945: a queue that can't be read once the epic is written keeps the

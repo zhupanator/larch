@@ -515,6 +515,32 @@ mod reply_left_tests {
         assert!(!recorded[0].starts_with("replay "), "{recorded:?}");
     }
 
+    /// #9945: a list that can't be read once the forge was asked is no refusal
+    /// of the hand-back, which stays there to be recorded.
+    #[test]
+    fn a_list_unread_after_the_forge_refuses_no_hand_back() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kind = ForgeKind::GitHub;
+        let world = world(kind, Vec::new());
+        write_handback(&world, "s4", &merged(kind, "the docs"));
+        let list = world.run.dir.join("running");
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let unread = list.clone();
+        world.forge.state().before.insert(
+            "read_change".to_owned(),
+            CallHook(Box::new(move || set_mode(&unread, 0o200))),
+        );
+        let why = record(&world, "s4", None).expect_err("unread");
+        assert!(why.contains("running"), "{why}");
+        assert!(!dir(&world, "s4").join(REFUSED).exists());
+        set_mode(&list, 0o600);
+        lines(record(&world, "s4", None));
+        assert_eq!(row(&world, "s4").state, StepState::Merged);
+        assert_eq!(world.run.lists().expect("lists").running, ["s3"]);
+    }
+
     /// #9945: a `left.tsv` that can't be read once the moves are made ends no
     /// recording: the step stays held, and a run again records it whole.
     #[test]

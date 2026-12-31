@@ -1096,13 +1096,16 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .map(|(path, _)| path)
         .or_else(|| panel.file.map(|file| dir.join(file)))
         .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
+    // Read before the brief is there, which alone makes the agent the newest.
+    let lists = matches!(role, brief::Role::Owner | brief::Role::Skill)
+        .then(|| run.lists())
+        .transpose()?;
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
     }
-    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+    if let Some(mut lists) = lists {
         // The step now has an agent: it holds a slot until its hand-back.
-        let mut lists = run.lists()?;
         let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;

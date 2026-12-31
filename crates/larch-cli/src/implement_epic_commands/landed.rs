@@ -480,10 +480,10 @@ impl Places {
             bare.fetch_ref(&first.on, TIP)?;
             tip = read()?;
         }
-        match missing(&tip) {
-            None => Ok((git, tip)),
-            Some(work) => Err(format!("git doesn't show {} at {} yet", work.on, work.at)),
+        if let Some(work) = missing(&tip) {
+            return Err(format!("git doesn't show {} at {} yet", work.on, work.at));
         }
+        Ok((git, tip))
     }
 }
 

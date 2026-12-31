@@ -1340,8 +1340,9 @@ pub fn owed(table: &StateTable, landed: &Landed) -> Vec<(String, String)> {
     owed
 }
 
-/// The projects that `step` of `epic` can change, as far as `table` tells: that
-/// of its issue. A skill opens PRs where it sees fit, so for its step it is each
+/// The projects that `step` of `epic` can change, as far as `table` tells.
+///
+/// It is that of its issue. A skill opens PRs where it sees fit, so for its step it is each
 /// project of the epic's steps and PRs, and that of the epic itself.
 #[must_use]
 pub fn projects<'a>(epic: &'a str, table: &'a StateTable, step: &'a Step) -> BTreeSet<&'a str> {
@@ -1946,10 +1947,7 @@ mod tests {
             base: Some(base.clone()),
             ..merged(3, &new, &new, &new)
         };
-        let gone = Merged {
-            tip: new.clone(),
-            ..gone
-        };
+        let gone = Merged { tip: new, ..gone };
         alone.add(&repo, &[&gone, &there]).expect("read");
         assert_eq!(alone.get("a/app#3").expect("3").sure, Sure::Attributed);
         assert!(matches!(alone.landings[0].sure, Sure::Unknown(_)));
@@ -2024,7 +2022,7 @@ mod tests {
             ..first.clone()
         };
         assert_eq!(landed.unknown(&gone, LEFT_TARGET), None);
-        assert_eq!(landed.landings, [kept.clone()]);
+        assert_eq!(landed.landings, std::slice::from_ref(&kept));
         let now = Merged {
             tip: one.clone(),
             reviewed: None,

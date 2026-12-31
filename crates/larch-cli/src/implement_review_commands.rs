@@ -37,6 +37,7 @@ use crate::{
         publish_identity_child, publish_rows, rehydrate_session, resolve_repo_root_output,
         run_bgjob_adapt, safe_merge_env, tmpdir_from_env, unlink_safe, worker_deadline,
     },
+    ship_checks::{owe_check, settle_check},
 };
 
 const STEP5_REVIEW_STEP: &str = "implement-step5-review";
@@ -592,7 +593,11 @@ fn step6_entry_worker(forked_target: &str, force_checks: &str, tmpdir: &Path) ->
         .append(true)
         .open(tmpdir.join(".review-boundary-passed"));
     if force_checks == "true" {
-        return run_step6_composite(forked_target);
+        let (rc, text) = run_step6_composite(forked_target, false);
+        if parse_line_anchored(&text, "NEXT_ACTION") == ["continue"] {
+            settle_check(tmpdir);
+        }
+        return (rc, text);
     }
     let mut out = String::new();
     let (cc_rc, cc_stdout) = forward_worker(larch(&[
@@ -617,13 +622,16 @@ fn step6_entry_worker(forked_target: &str, force_checks: &str, tmpdir: &Path) ->
         out.push_str("NEXT_ACTION=skip-to-7a\n");
         return (0, out);
     }
-    let (rc, text) = run_step6_composite(forked_target);
+    // Only what the repository demands may hold the push: the check of these
+    // changes runs beside CI, and `ship pr` doesn't end or merge without it.
+    let checks_later = owe_check(tmpdir).is_ok();
+    let (rc, text) = run_step6_composite(forked_target, checks_later);
     out.push_str(&text);
     (rc, out)
 }
 
-fn run_step6_composite(forked_target: &str) -> (i32, String) {
-    let args = vec![
+fn run_step6_composite(forked_target: &str, checks_later: bool) -> (i32, String) {
+    let mut args = vec![
         OsString::from("implement"),
         OsString::from("checks-commit-route"),
         OsString::from("--checks-site"),
@@ -635,6 +643,9 @@ fn run_step6_composite(forked_target: &str) -> (i32, String) {
         OsString::from("--forked-target"),
         OsString::from(forked_target),
     ];
+    if checks_later {
+        args.push(OsString::from("--checks-later"));
+    }
     forward_worker(
         larch_timeout(&args, worker_deadline(STEP6_CHECKS_BUDGET_S))
             .map_err(|error| error.to_string()),
@@ -2524,7 +2535,7 @@ mod tests {
 
         let _ = step5_review_worker(tmp.path());
         let _ = step5_resume_worker(tmp.path(), "1", "", false);
-        let _ = run_step6_composite("false");
+        let _ = run_step6_composite("false", false);
 
         let observed = observed.lock().unwrap();
         for (needle, budget_s) in [
@@ -2693,6 +2704,32 @@ mod tests {
         let (rc, text) = step6_entry_worker("false", "false", tmp.path());
         assert_eq!(rc, 0);
         assert!(text.contains("NEXT_ACTION=continue"));
+    }
+
+    #[test]
+    fn step6_leaves_its_check_to_the_ship_driver_unless_it_is_forced() {
+        let tmp = TempDir::new().unwrap();
+        let _guard = arm_plugin_root(&tmp);
+        for (force, checks, owed) in [
+            ("false", "continue", true),
+            ("true", "checks-failed", true),
+            ("true", "continue", false),
+        ] {
+            install_test_larch(move |_c, _r, args| {
+                if arg_at(args, 0) == "review-and-fix" {
+                    return Ok(out(0, "FILES_CHANGED=true\n"));
+                }
+                let later = args.iter().any(|word| word == "--checks-later");
+                assert_eq!(later, force == "false");
+                Ok(out(0, &format!("NEXT_ACTION={checks}\n")))
+            });
+            step6_entry_worker("false", force, tmp.path());
+            assert_eq!(
+                crate::ship_checks::check_is_owed(tmp.path()),
+                owed,
+                "{force} {checks}"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::checked_run::{
 use serde::Deserialize;
 use std::{fmt::Write as _, path::Path};
 
-/// `checks owed`: nothing is missing, and a check rests on the owner's word.
+/// `checks owed`: nothing is missing, and a check rests on the owner's word or on CI.
 pub const EXIT_VOUCHED: u8 = 7;
 /// `checks owed`: a demanded check isn't shown to have passed.
 pub const EXIT_MISSING: u8 = 8;
@@ -35,6 +35,27 @@ impl Launch {
         match &self.state {
             CheckState::Ended(record) if record.verdict.is_success() && !record.held => None,
             state => state.start().subject.as_ref(),
+        }
+    }
+
+    /// Whether it is of the tree, directory and base of `subject`, with any tools.
+    fn is_on(&self, subject: &Subject) -> bool {
+        self.subject().is_some_and(|ran| {
+            (&ran.tree, &ran.directory, &ran.base)
+                == (&subject.tree, &subject.directory, &subject.base)
+        })
+    }
+
+    fn is_left(&self) -> bool {
+        matches!(&self.state, CheckState::Ended(record) if record.verdict == Verdict::LeftToCi)
+    }
+
+    /// Whether it runs, or its end says something of the subject.
+    fn tells(&self) -> bool {
+        match &self.state {
+            CheckState::Ended(record) => record.verdict.tells(),
+            CheckState::Running(_) => true,
+            CheckState::Unfinished(_) => false,
         }
     }
 
@@ -75,17 +96,15 @@ pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
 /// `subject` with the tools of the last run of `demand` on it.
 ///
 /// An update of a tool takes nothing from a check that passed before it, and
-/// a run after the update counts in its place. `launches` are in the order of their
-/// starts.
+/// a run after the update counts in its place. A check that was left to CI ran with
+/// none. `launches` are in the order of their starts.
 #[must_use]
 pub fn as_last_run(demand: &Demand, subject: Subject, launches: &[Launch]) -> Subject {
-    let tools = launches.iter().rev().find_map(|launch| {
-        let ran = launch.subject()?;
-        let same = launch.state.start().command == demand.words
-            && (&ran.tree, &ran.directory, &ran.base)
-                == (&subject.tree, &subject.directory, &subject.base);
-        same.then(|| ran.tools.clone())
+    let is_told = was_told(&demand.words, &subject, launches);
+    let last = last_of(launches, is_told, |launch| {
+        launch.state.start().command == demand.words && launch.is_on(&subject)
     });
+    let tools = last.and_then(|last| Some(last.subject()?.tools.clone()));
     Subject {
         tools: tools.unwrap_or(subject.tools),
         ..subject
@@ -93,7 +112,10 @@ pub fn as_last_run(demand: &Demand, subject: Subject, launches: &[Launch]) -> Su
 }
 
 /// The last run of `command` on `subject`. `launches` are in the order of their
-/// starts. Beside a run that larch began, one by hand says nothing.
+/// starts.
+///
+/// Beside a run that larch began, one by hand says nothing. A check that was
+/// left to CI stands only where no run told anything.
 #[must_use]
 pub fn last_run<'a>(
     command: &[String],
@@ -101,10 +123,42 @@ pub fn last_run<'a>(
     launches: &'a [Launch],
 ) -> Option<&'a Launch> {
     let own = own_run(command, Some(subject), launches).is_some();
-    launches.iter().rev().find(|launch| {
+    let of_it = |launch: &&Launch| {
         let start = launch.state.start();
         start.command == command && launch.subject() == Some(subject) && !(own && start.by_hand)
+    };
+    let is_told = was_told(command, subject, launches);
+    last_of(launches, is_told, |launch| of_it(&launch))
+}
+
+/// The last of those `launches` that `counts` takes. When a run told anything (`is_told`),
+/// no check that was left to CI is among them.
+fn last_of(
+    launches: &[Launch],
+    is_told: bool,
+    counts: impl Fn(&Launch) -> bool,
+) -> Option<&Launch> {
+    let last = |is_left: bool| {
+        let mut newest = launches.iter().rev();
+        newest.find(|launch| counts(launch) && launch.is_left() == is_left)
+    };
+    let left = if is_told { None } else { last(true) };
+    left.or_else(|| last(false))
+}
+
+/// Whether a run of `command` told anything of the commit of `subject`, whatever its
+/// tools.
+fn was_told(command: &[String], subject: &Subject, launches: &[Launch]) -> bool {
+    launches.iter().any(|launch| {
+        launch.state.start().command == command && launch.is_on(subject) && launch.tells()
     })
+}
+
+/// Whether the check that `start` begins may still be left to CI: it is of a commit
+/// without any change, and no run told anything there.
+#[must_use]
+pub fn may_be_left(start: &CheckStart, launches: &[Launch]) -> bool {
+    (start.subject.as_ref()).is_some_and(|subject| !was_told(&start.command, subject, launches))
 }
 
 /// The directory of the last run of `command` on `subject` that larch began
@@ -121,7 +175,7 @@ pub fn own_run<'a>(
         .rev()
         .find(|launch| {
             let start = launch.state.start();
-            let began = !matches!(&launch.state, CheckState::Ended(record) if record.verdict == Verdict::NotStarted);
+            let began = !matches!(&launch.state, CheckState::Ended(record) if matches!(record.verdict, Verdict::NotStarted | Verdict::LeftToCi));
             began
                 && !start.by_hand
                 && start.command == command
@@ -172,6 +226,18 @@ pub struct Demand {
     /// Where in the checkout it runs, empty for its top.
     #[serde(default)]
     pub directory: String,
+    /// The repository's word that CI may judge it when the machine has no room.
+    #[serde(default)]
+    pub ci: Option<LeftTo>,
+}
+
+/// The CI check that may judge in place of a local one, and the place of the line that
+/// says so.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LeftTo {
+    pub rule: String,
+    pub check: String,
 }
 
 impl Demanded {
@@ -207,6 +273,8 @@ pub enum Standing {
     Passed,
     /// It rests on what the owner says of it.
     Vouched(String),
+    /// The CI check of this name judges it, and why it didn't run here.
+    LeftToCi(String, String),
     /// Nothing shows that it passed, and why.
     Missing(String),
 }
@@ -231,6 +299,9 @@ pub fn standing(
         CheckState::Running(_) => "it still runs".to_owned(),
         CheckState::Unfinished(_) => "it never ended".to_owned(),
         CheckState::Ended(record) if record.verdict.is_success() => return Standing::Passed,
+        CheckState::Ended(record) if let Some(check) = &record.left_to => {
+            return Standing::LeftToCi(check.clone(), record.why.clone());
+        }
         CheckState::Ended(record) => match (word_for(last, launches), may_be_vouched(record)) {
             (Some(text), Ok(())) if record.held => {
                 return Standing::Vouched(if record.verdict == Verdict::Unread {
@@ -284,6 +355,7 @@ const fn ended(verdict: Verdict) -> &'static str {
         Verdict::Unverified => "exited 0 with an output that nobody vouched for",
         Verdict::Unread => "ended with 0, larch didn't read its output, and nobody vouched for it",
         Verdict::NotStarted => "could not start",
+        Verdict::LeftToCi => "was left to CI",
         Verdict::Lost => "was lost",
         Verdict::Failed => "failed",
         Verdict::TimedOut => "timed out",
@@ -326,6 +398,7 @@ pub fn owed(
         let (word, why, own) = match standing(demand, subject, launches) {
             Standing::Passed => ("passed", String::new(), 0),
             Standing::Vouched(why) => ("vouched", why, EXIT_VOUCHED),
+            Standing::LeftToCi(_, why) => ("left to CI", why, EXIT_VOUCHED),
             Standing::Missing(why) => ("missing", why, EXIT_MISSING),
         };
         let why = if why.is_empty() {

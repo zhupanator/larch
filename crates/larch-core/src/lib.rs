@@ -46,6 +46,7 @@ pub use issue::epic_parts;
 pub use issue::epic_reasons;
 mod issue_mutation;
 mod logging_util;
+pub mod machine_room;
 mod main_cache;
 mod merge_gate;
 pub mod mermaid;

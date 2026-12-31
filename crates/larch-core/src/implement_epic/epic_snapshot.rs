@@ -865,6 +865,20 @@ pub struct Carried {
     /// The step it comes from; `None` for the epic's own review.
     pub step: Option<String>,
     pub what: Handed,
+    /// For a gap of the last cycle in an obligation, what the obligation demanded.
+    /// Its id goes by the numbers of its criteria, which are others when somebody
+    /// adds one above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demands: Option<Vec<Demand>>,
+}
+
+/// A criterion by what it says, wherever it stands in its source.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Demand {
+    pub source: String,
+    /// The digest of its text without its list's mark.
+    pub said: Digest,
 }
 
 /// `parts` as one item's id: whatever an id can't hold becomes `-`.
@@ -885,6 +899,7 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             id: item_id(&[&landing.step, name])?,
             step: Some(landing.step.clone()),
             what: Handed::Named(name.clone()),
+            demands: None,
         })
     };
     let names = landing.left.iter();
@@ -905,6 +920,7 @@ pub fn unknown_rest(step: &str) -> Result<Carried, String> {
         id: item_id(&[step, NAME])?,
         step: Some(step.to_owned()),
         what: Handed::Named(NAME.to_owned()),
+        demands: None,
     })
 }
 
@@ -933,6 +949,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
             id,
             step: step.clone(),
             what,
+            demands: None,
         });
         Ok::<_, String>(())
     };
@@ -1220,6 +1237,23 @@ impl Snapshot {
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.missing.is_empty()
+    }
+
+    /// What `criterion` of this demands.
+    pub(super) fn demand(&self, criterion: &Criterion) -> Demand {
+        let mut sources = self.gathered.sources.iter();
+        let source = sources.find(|it| it.reference == criterion.source);
+        let [first, last] = criterion.lines;
+        let lines = source.map_or("", |it| &it.body).lines();
+        let lines: Vec<&str> = (lines.skip(first.saturating_sub(1)))
+            .take((last + 1).saturating_sub(first))
+            .map(str::trim)
+            .collect();
+        let text = lines.join(" ");
+        Demand {
+            source: criterion.source.clone(),
+            said: Digest::of(unmarked(&text).unwrap_or(&text).trim()),
+        }
     }
 
     #[must_use]

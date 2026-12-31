@@ -731,6 +731,7 @@ mod review_engine_grand_tests {
     fn the_judge_knows_no_earlier_judgment() {
         let mut epic = Epic::new();
         epic.snapshot.gathered.carried = vec![Carried {
+            demands: None,
             id: ItemId::new("s1.gap.child-generic.whole").expect("id"),
             step: Some("s1".to_owned()),
             what: Handed::Gap(Gap {
@@ -859,6 +860,7 @@ mod review_engine_grand_tests {
         let map = Map::of(&epic.snapshot, &epic.id, judged).expect("a map");
         let mut snapshot = epic.snapshot;
         snapshot.gathered.carried = vec![Carried {
+            demands: None,
             id: ItemId::new("s1.q3").expect("id"),
             step: Some("s1".to_owned()),
             what: Handed::Named("unread:q3".to_owned()),

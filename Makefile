@@ -276,7 +276,7 @@ VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
 	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else code=$$?; said=FAIL; [ "$$code" -lt 128 ] || said='no result of'; printf '%s %s\n%s\n' "$$said" "$@" "$$out"; exit "$$code"; fi
 
 $(VALIDATE_HOOK_TARGETS): validate-hook-%:
-	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))
+	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),set -f; IFS="$$(printf '\n_')"; IFS="$${IFS%_}"; files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))
 
 validate-lint-rust-fmt:
 	$(call VALIDATE_LINT,cargo fmt --all -- --check)

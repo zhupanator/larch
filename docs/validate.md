@@ -77,7 +77,7 @@ secrets.
   repository. The pinned linters are for Macs. On Linux run `SKIP=cargo-clippy pre-commit
   run --from-ref origin/main --to-ref HEAD` instead of all this.
 - **Policy scan**: it needs a built larch, and builds none. It takes the newest one that was
-  built from the same rules, which are the files of `crates/larch-lint`: that of `target/debug` in
+  built from the same rules, which are the files of `crates/larch-lint` and the names of credentials in `crates/larch-core`: that of `target/debug` in
   the clone, or one that a validation of any clone on this Mac has kept. If there is only one with
   other rules, its findings are advice. If there is none, the scan is left out.
 - **Clippy** of the changed crates and all their tests. It goes on past a lint, so it also finds

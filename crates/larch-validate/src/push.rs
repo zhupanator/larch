@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,8 +27,11 @@ const SHOWN: usize = 150;
 /// Whether the larch `$2` was built from the rules that the working directory has. `$1`
 /// is the root of the files that it was built from. Git gives a file that it changes the
 /// present time, so a doubtful case is a no.
-const SAME_RULES: &str = r#"newer="$(find "$1/crates/larch-lint" -newer "$2" -print -quit)" \
-    && [ -z "$newer" ] && diff -rq "$1/crates/larch-lint" crates/larch-lint > /dev/null"#;
+const SAME_RULES: &str = r#"for part in larch-lint larch-core/src/credential_names.rs \
+    larch-core/data/credential-names.mk; do
+    newer="$(find "$1/crates/$part" -newer "$2" -print -quit)" && [ -z "$newer" ] \
+        && diff -rq "$1/crates/$part" "crates/$part" > /dev/null || exit 1
+done"#;
 
 /// Run the linters on the changed files, larch's own rules with a larch that is there
 /// already, and what compiles, all beside each other. Each part goes to its end, so that
@@ -53,6 +57,7 @@ pub fn check(
         root,
         directory: &directory,
         wanted,
+        stuck: AtomicBool::new(false),
     };
     let plan = compile::plan(host, root, state);
     let faults = std::thread::scope(|scope| {
@@ -84,6 +89,8 @@ pub struct Parts<'a, H, W> {
     pub root: &'a Path,
     directory: &'a Path,
     wanted: &'a W,
+    /// A program of ours couldn't be stopped, so no other may start.
+    stuck: AtomicBool,
 }
 
 /// What came of a command. One without a result has neither passed nor a fault, and one that
@@ -103,6 +110,12 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
         let limit_s = at.saturating_duration_since(Instant::now()).as_secs();
         if limit_s == 0 || !(self.wanted)() {
             tell(&format!("{name} not started, the time is up. CI runs it"));
+            return Ended::default();
+        }
+        if self.stuck.load(Ordering::Relaxed) {
+            tell(&format!(
+                "{name} not started, a program before it still runs. CI runs it"
+            ));
             return Ended::default();
         }
         // Each has its own record of the programs that it has started.
@@ -128,6 +141,10 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
             has_turn: &|| Ok(true),
         }
         .all(std::slice::from_ref(step));
+        if let Some(left) = &left {
+            self.stuck.store(true, Ordering::Relaxed);
+            tell(&format!("{name}: {left}"));
+        }
         let passed = failures.is_empty() && end.is_none() && left.is_none();
         let code = if passed {
             Some(0)
@@ -156,11 +173,10 @@ impl<H: Host, W: Fn() -> bool> Parts<'_, H, W> {
                 faults: Vec::new(),
             };
         }
-        let why = match (end, left) {
-            (Some(End::Late { .. }), _) => format!("not finished in {limit_s} s"),
-            (Some(end), _) => format!("{end:?}"),
-            (_, Some(left)) => left,
-            _ => shown,
+        let why = match end {
+            Some(End::Late { .. }) => format!("not finished in {limit_s} s"),
+            Some(end) => format!("{end:?}"),
+            None => shown,
         };
         tell(&format!("no result of {name}, which CI runs too: {why}"));
         Ended::default()
@@ -269,6 +285,16 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
     }
 
+    fn rules(of: &Path) {
+        for part in [
+            "lint/rule",
+            "core/src/credential_names.rs",
+            "core/data/credential-names.mk",
+        ] {
+            file(&of.join(format!("crates/larch-{part}")), "a rule");
+        }
+    }
+
     /// A step closed off from the logins needs a sandbox, and a full validation of a Mac
     /// runs this in one, in which macOS starts no other.
     fn in_a_sandbox(host: &Machine) -> bool {
@@ -287,7 +313,7 @@ mod tests {
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
         let tree = state.join("trees/one-1/tree");
         for from in [&root, &tree] {
-            file(&from.join("crates/larch-lint/rule"), "a rule");
+            rules(from);
         }
         let chosen = || {
             let (from, _, same) = larch(&host, &root, &state)?;
@@ -321,7 +347,10 @@ mod tests {
         rule.and_then(|rule| rule.set_modified(later))
             .expect("its time");
         assert_eq!(chosen(), Some((true, true)));
-        file(&root.join("crates/larch-lint/rule"), "another rule");
+        file(
+            &root.join("crates/larch-core/data/credential-names.mk"),
+            "another",
+        );
         assert_eq!(chosen(), Some((false, true)));
         fs::remove_file(&own).expect("gone");
         assert_eq!(chosen(), Some((true, false)));
@@ -347,7 +376,7 @@ mod tests {
         }
         let home = tempfile::tempdir().expect("home");
         let (root, state) = (home.path().join("clone"), home.path().join("state"));
-        file(&root.join("crates/larch-lint/rule"), "a rule");
+        rules(&root);
         file(
             &root.join("Makefile"),
             "validate-linters:\n\t@test ! -e fault\n",

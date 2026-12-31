@@ -10,7 +10,7 @@ use crate::checks::{COMPILER_STATE_MIB, old_compiler_state};
 use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::push::Parts;
-use crate::queue::{lock, try_lock};
+use crate::queue::try_lock;
 use crate::quick::packages;
 use crate::run::tell;
 use crate::sets::{Tests, left_out};
@@ -139,41 +139,61 @@ fn cargo(root: &Path, name: &str, command: &[&str], of: &BTreeSet<String>, more:
     Step::new(name, root, &words).with_env(&settings(root, name))
 }
 
-/// Build the unit tests of the packages that have a library. The packages that it built.
+/// `cargo test` for the unit tests, which programs can have too. Cargo refuses `--lib` if
+/// no package has a library.
+fn unit_tests(root: &Path, of: &BTreeSet<String>) -> Vec<&'static str> {
+    let has_library = |package: &String| {
+        let package = root.join("crates").join(package);
+        let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap_or_default();
+        package.join("src/lib.rs").exists() || manifest.lines().any(|line| line == "[lib]")
+    };
+    let mut command = vec!["test", "--no-fail-fast", "--bins"];
+    if of.iter().any(has_library) {
+        command.push("--lib");
+    }
+    command
+}
+
+/// Build the unit tests. The packages that it built.
 fn build<H: Host, W: Fn() -> bool>(
     parts: &Parts<'_, H, W>,
     affected: &BTreeSet<String>,
     end: Instant,
     faults: &mut Vec<String>,
 ) -> BTreeSet<String> {
-    let root = parts.root;
-    let mut of = affected.clone();
-    of.retain(|one| has_library(root, one));
-    if of.is_empty() {
-        return of;
+    let attempt = |name: &str, of: &BTreeSet<String>| {
+        let command = unit_tests(parts.root, of);
+        let step = cargo(parts.root, name, &command, of, &["--no-run"]);
+        parts.run(&step, end, is_compile_fault)
+    };
+    let whole = attempt("test-build", affected);
+    if whole.passed {
+        return affected.clone();
     }
-    let command = ["test", "--lib", "--no-run", "--no-fail-fast"];
-    let whole = parts.run(
-        &cargo(root, "test-build", &command, &of, &[]),
-        end,
-        is_compile_fault,
-    );
-    let is_fault = !whole.faults.is_empty();
+    let found = whole.faults.join("");
     faults.extend(whole.faults);
-    if !whole.passed && (!is_fault || of.len() == 1) {
-        of.clear();
-    } else if !whole.passed {
-        // The tests of the others run all the same.
-        // The last first, since larch-cli takes the longest.
-        let built = of.iter().rev().filter(|one| {
-            let name = format!("test-build-of-{one}");
-            let one = BTreeSet::from([(*one).clone()]);
-            let step = cargo(root, &name, &command, &one, &[]);
-            parts.run(&step, end, |_, _| false).passed
-        });
-        of = built.cloned().collect();
+    if found.is_empty() || affected.len() == 1 {
+        return BTreeSet::new();
     }
-    of
+    // The tests of the others run all the same. The last first, since larch-cli takes the
+    // longest.
+    let mut built = BTreeSet::new();
+    for one in affected.iter().rev() {
+        let name = format!("test-build-of-{one}");
+        let one = BTreeSet::from([one.clone()]);
+        let alone = attempt(&name, &one);
+        if alone.passed {
+            built.extend(one);
+        }
+        // Most are told already.
+        let is_new = |fault: &String| {
+            fault
+                .lines()
+                .any(|line| is_place(line) && !found.contains(line))
+        };
+        faults.extend(alone.faults.into_iter().filter(is_new));
+    }
+    built
 }
 
 /// Run the tests of the changed files, and then others while there is time.
@@ -186,7 +206,7 @@ fn test<H: Host, W: Fn() -> bool>(
     faults: &mut Vec<String>,
 ) {
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
-    let command = ["test", "--lib", "--no-fail-fast"];
+    let command = unit_tests(parts.root, of);
     let step = |name, more: &[&str]| cargo(parts.root, name, &command, of, &[with, more].concat());
     if !own.is_empty() {
         let step = step("tests-of-the-change", &own);
@@ -202,35 +222,43 @@ fn test<H: Host, W: Fn() -> bool>(
     faults.extend(parts.run(&step, end, is_test_fault).faults);
 }
 
-/// Whether the compiler has found something. What Cargo says by itself can be a download
-/// that failed.
-fn is_compile_fault(_: Option<i32>, log: &str) -> bool {
-    says_where(log, &["error"])
+/// What Cargo and the compiler say when it isn't the code that made them fail.
+const NOT_THE_CODE: [&str; 5] = [
+    "failed to download",
+    "failed to get `",
+    "Unable to update",
+    "No space left on device",
+    "signal: ",
+];
+
+/// Whether the build has failed by the code, or was stopped after an error in a file.
+fn is_compile_fault(code: Option<i32>, log: &str) -> bool {
+    let failed = code.is_some_and(|code| code != 0);
+    says_where(log, "error") || failed && !NOT_THE_CODE.iter().any(|one| log.contains(one))
 }
 
 /// Clippy has every lint as a warning, see `settings`.
-fn is_lint(_: Option<i32>, log: &str) -> bool {
-    says_where(log, &["error", "warning"])
+fn is_lint(code: Option<i32>, log: &str) -> bool {
+    says_where(log, "warning") || is_compile_fault(code, log)
 }
 
-/// Whether a message of these levels names a place in a file.
-fn says_where(log: &str, levels: &[&str]) -> bool {
-    let of_the_level = |line: &str| levels.iter().any(|level| line.starts_with(level));
-    let place = |line: &str| line.trim_start().starts_with("--> ");
+/// Whether a message of this level names a place in a file.
+fn says_where(log: &str, level: &str) -> bool {
     log.split("\n\n").any(|message| {
-        let mut lines = message.lines().skip_while(|line| !of_the_level(line));
-        lines.any(place)
+        let mut lines = message.lines().skip_while(|line| !line.starts_with(level));
+        lines.any(is_place)
     })
 }
 
-fn is_test_fault(_: Option<i32>, log: &str) -> bool {
-    failed_tests(log).next().is_some()
+fn is_place(line: &str) -> bool {
+    line.trim_start().starts_with("--> ")
 }
 
-fn has_library(root: &Path, package: &str) -> bool {
-    let package = root.join("crates").join(package);
-    let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap_or_default();
-    package.join("src/lib.rs").exists() || manifest.lines().any(|line| line == "[lib]")
+/// A program can fail though all its tests have passed, when one of them has started what
+/// it isn't to start.
+fn is_test_fault(code: Option<i32>, log: &str) -> bool {
+    let failed = |line: &str| line.starts_with("error: test failed");
+    failed_tests(log).next().is_some() || code == Some(101) && log.lines().any(failed)
 }
 
 /// Cargo lets one program at a time into a build directory, so each has its own.
@@ -245,6 +273,7 @@ fn settings(root: &Path, name: &str) -> Vec<(String, String)> {
         ("CARGO_PROFILE_DEV_DEBUG", "0".to_owned()),
         ("CARGO_PROFILE_TEST_DEBUG", "0".to_owned()),
         ("CARGO_BUILD_JOBS", PROCESSORS.to_string()),
+        ("CARGO_TERM_COLOR", "never".to_owned()),
         ("CARGO_TARGET_DIR", build.display().to_string()),
         // A lint in a library is told, but keeps nobody from checking and testing what is
         // built on it.
@@ -298,7 +327,18 @@ fn own_filters(changed: &[String]) -> BTreeSet<String> {
 fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, &'static str), String> {
     let places = state.join("push");
     fs::create_dir_all(&places).map_err(|error| error.to_string())?;
-    let _looks = lock(&places.join("look"))?;
+    let looks = places.join("look");
+    // A look takes 1 to 2 s.
+    let until = Instant::now() + Duration::from_secs(5);
+    let _looks = loop {
+        if let Some(looks) = try_lock(&looks)? {
+            break looks;
+        }
+        if Instant::now() > until {
+            return Err("too many others ask for room now".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     let mut look = Step::new("look", root, &["sh", "-ec", LOOK]);
     look.within = Some(Duration::from_secs(15));
     let (code, said) = host.capture(&look)?;
@@ -435,6 +475,13 @@ mod tests {
         ));
         assert!(is_test_fault(None, "test a::b ... FAILED\n"));
         assert!(!is_test_fault(Some(101), "test a::b ... ok\n"));
+        assert!(is_test_fault(
+            Some(101),
+            "test a::b ... ok\nerror: test failed, to rerun\n"
+        ));
+        assert!(fault(
+            "error: cannot update the lock file because --locked was passed\n"
+        ));
     }
 
     #[test]

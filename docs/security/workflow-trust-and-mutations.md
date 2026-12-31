@@ -657,7 +657,9 @@ not as a bare PID. Cleanup retains any marker whose live identity is
 unverifiable or matches. Markers written before the birth field, including ones
 with only a PID and start time, are legacy: cleanup may reclaim them only when
 the PID is absent and otherwise retains them rather than treating a
-same-second `lstart` comparison as proof of reuse. The setup writer uses one
+same-second `lstart` comparison as proof of reuse. With a birth field on both
+sides, that field alone decides: another start time does not make a live owner
+stale (#9944). The setup writer uses one
 cancellation-versus-transfer decision after the ordered stdout envelope is
 written and flushed, so a signal before transfer cannot become a silent
 successful commit and a signal after transfer cannot retract a published
@@ -775,9 +777,15 @@ BSD-process creation seconds and microseconds; Linux combines its boot UUID
 with `/proc/<pid>/stat` start ticks. Capture brackets the `ps` and
 process-group fields with birth probes and fails closed if either probe is
 unavailable or differs. A child may legitimately replace its wrapper through `exec`; that
-transition retains the recorded kernel birth identity, PID, process group, and
-start time, so `AllowCommandTransition` permits the changed command only after
+transition retains the recorded kernel birth identity, PID and process group,
+so `AllowCommandTransition` permits the changed command only after
 those fields all match. Command text alone is never proof of continuity.
+`ps` prints the start time in a time zone, so a matching birth identity outranks
+another start time (#9944). Without a matching birth identity the start times
+must be equal. larch asks `ps` for it in UTC, except for the locks of
+`/implement-epic`, which hold the text that earlier versions wrote. `ps` and
+`pgrep` run in `/`, so a daemon can still stop its worker once the directory that
+it was started in is gone.
 Records that predate the birth field, including registry rows, recovery leases,
 and loop sidecars, remain readable for diagnostics and recovery but cannot
 authorize a live result or a signal. A legacy recovery lease with a live PID
@@ -815,7 +823,10 @@ Git and forge calls with a short limit of their own are not cancelled.
 The supervisor's `setsid` gives the job a session no other process can
 join. While a process with a recorded birth identity is still in that session,
 its groups are the job's, even after the wrapper that started one has exited. A
-descendant that left the session is found through its live parent. Before each
+descendant that left the session is found through its live parent. One that a
+look recorded is followed by its PID and birth identity into any group and
+session it goes to later (#9944). The group is the job's if this member leads
+it, or if it is in the job's session. Any other group is reported as unverified. Before each
 signal to a group, larch revalidates the recorded birth identity of one of its
 members. A group in the session with no recorded process left to prove it is
 reported as unverified and never signaled. larch reads the process table from
@@ -823,7 +834,11 @@ the kernel, and lists the processes again until nobody who was alive can be
 missing (#10202). A table that does not get there within five seconds or the
 caller's limit, or that cannot be read, proves nothing. In each case the teardown fails as below. Whoever is in a session that a
 process of the job made, or may have made since a look saw it, is reported as
-unverified too. A descendant that left the session and whose parent exited before
+unverified too. A look records whom its first process table shows, and then whom
+the table read after that shows. The table read just before the first TERM is
+recorded from too. A descendant that only a later table shows is
+known, and the next look records it while a parent or a recorded process still
+ties it to the job. A descendant that left the session and whose parent exited before
 a look read the two of them is not found, and neither is a process that Linux hides from the user,
 with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
 

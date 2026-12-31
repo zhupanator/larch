@@ -936,10 +936,16 @@ fn loop_end_prints_the_terminal_command_of_the_end() {
         hold_run(&sandbox, "a/app#1");
         put(&sandbox.join("loop/sessions.tsv"), format!("{head}{rows}").as_bytes());
         let looped = sandbox.join("loop").display().to_string();
-        let end = ["loop-end", "--loop", &looped];
-        let ended = output(&sandbox, &cargo_bin("larch"), &sandbox.join("plugin"), &end);
-        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-        let printed = String::from_utf8(ended.stdout).expect("text");
+        let end = |more: &[&str]| {
+            let words = [&["loop-end", "--loop", &looped], more].concat();
+            let ended = output(&sandbox, &cargo_bin("larch"), &sandbox.join("plugin"), &words);
+            assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+            String::from_utf8(ended.stdout).expect("text")
+        };
+        // Nothing shows that the session's agent has ended (#10624).
+        let printed = end(&[]);
+        assert!(printed.starts_with("working\t") && printed.lines().count() == 1, "{printed}");
+        let printed = end(&["--ended"]);
         assert!(printed.starts_with(first), "{printed}");
         let named = printed.lines().filter(|line| line.starts_with("terminal\t"));
         assert_eq!(Vec::from_iter(named), Vec::from_iter(terminal), "{printed}");

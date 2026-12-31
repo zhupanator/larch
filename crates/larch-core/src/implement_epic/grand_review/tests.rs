@@ -8,8 +8,8 @@ mod told_tests {
         claims::{Claim, Known, Sorting},
         left::Cause,
         localizing::{request, take},
-        position::{Condition, Required, Wording},
-        record::{Fault, RecordRef, write},
+        position::{Answer, Condition, Position, Positions, Required, View, Wording},
+        record::{RecordRef, write},
         settled::{Candidate, Item},
         subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
     };
@@ -68,6 +68,8 @@ mod told_tests {
         inventory: Inventory,
         settlement: Settlement,
         known: Vec<Earlier>,
+        /// What a negotiator said of its items.
+        said: Vec<Position>,
     }
 
     impl Round {
@@ -137,6 +139,7 @@ mod told_tests {
                 inventory,
                 settlement,
                 known: Vec::new(),
+                said: Vec::new(),
             }
         }
 
@@ -144,9 +147,15 @@ mod told_tests {
             then(&Sources {
                 inventory: &self.inventory,
                 positions: &|_| {
-                    Err(Fault::Unreadable {
-                        name: "positions".to_owned(),
-                        why: "none is referred to".to_owned(),
+                    Ok(Positions {
+                        place: self.settlement.place.clone(),
+                        exchange: 1,
+                        by: party("epic-generic"),
+                        calls: Vec::new(),
+                        stands_for: None,
+                        claims: self.settlement.claims.clone(),
+                        shown: Vec::new(),
+                        items: self.said.clone(),
                     })
                 },
             })
@@ -399,7 +408,29 @@ mod told_tests {
         let new = || Round::new(&at, &[APP, WEB], &["it is slow"]);
         assert!(!private(&new(), "it is late"));
         assert!(private(&new(), &word), "one project's words");
-        let changes: [fn(&mut Round, String); 6] = [
+        let changes: [fn(&mut Round, String); 7] = [
+            // Said against a refutation, and left out of the settlement.
+            |round, word| {
+                let item = &round.settlement.items[0];
+                let mut shown = evidence(APP);
+                shown.shows = word;
+                round.said = vec![Position {
+                    item: item.id.clone(),
+                    claims: item.claims.clone(),
+                    regrouped: None,
+                    view: View::NoDefect,
+                    repairs: Vec::new(),
+                    evidence: Vec::new(),
+                    refutations: Vec::new(),
+                    against: vec![Answer {
+                        to: "test a.rs::cut".to_owned(),
+                        evidence: shown,
+                    }],
+                    changed: None,
+                    same: Vec::new(),
+                    known: None,
+                }];
+            },
             |round, word| round.inventory.claims[0].at = word,
             |round, word| round.inventory.claims[0].older = Some(word),
             |round, word| round.settlement.items[0].evidence[0].shows = word,
@@ -456,6 +487,70 @@ mod told_tests {
             assert_eq!(public.findings[0].told, None);
             assert!(public.findings[1].told.is_some());
         }
+    }
+
+    /// The security specialist that repeats a claim word for word is on record in
+    /// the inventory alone.
+    #[test]
+    fn a_defect_that_the_security_specialist_repeats_is_private() {
+        let (first, second, third) = (place(1, 1), place(1, 2), place(1, 3));
+        let one = Round::new(&first, &[APP], &["it is slow"]);
+        let mut told = one.findings(None).expect("first");
+        assert!(!one.earlier(&told).expect("known")[0].private);
+        let again = |at: &Place| {
+            vec![Known {
+                from: finding("epic-security", at),
+                claim: claim_ref(&first, 1),
+            }]
+        };
+        let back = |at: &Place| {
+            let mut round = Round::new(at, &[APP], &["it is late"]);
+            round.settlement.items[0].known = Some(id(&first, 1));
+            round
+        };
+        // In the round where it is back.
+        let mut same = back(&second);
+        same.known = one.earlier(&told).expect("known");
+        same.inventory.known = again(&second);
+        assert!(same.findings(None).expect("second")[0].findings[0].private);
+        // In a round between.
+        let mut two = Round::new(&second, &[APP], &["new"]);
+        two.inventory.known = again(&second);
+        told.extend(two.findings(None).expect("second"));
+        let known = one.sources(|a| {
+            two.sources(|b| {
+                let rounds = [
+                    (&one.settlement, Sources { ..*a }),
+                    (&two.settlement, Sources { ..*b }),
+                ];
+                earlier(&rounds, &told)
+            })
+        });
+        let mut three = back(&third);
+        three.known = known.expect("known");
+        let private: Vec<bool> = three.known.iter().map(|it| it.private).collect();
+        assert_eq!(private, [true, false]);
+        assert!(three.findings(None).expect("third")[0].findings[0].private);
+    }
+
+    /// Items of two epics have the same names.
+    #[test]
+    fn only_the_reviews_own_findings_tell_what_is_private() {
+        let at = place(1, 1);
+        let one = Round::new(&at, &[APP], &["any user may exploit it"]);
+        let elsewhere = Place {
+            subject: "acme/app#8".to_owned(),
+            ..at
+        };
+        let other = Round::new(&elsewhere, &[APP], &["it is slow"]);
+        let told = other.findings(None).expect("findings");
+        let refused = one.earlier(&told).expect_err("another epic's");
+        assert!(refused.contains("in no findings of"), "{refused}");
+        assert!(
+            one.earlier(&one.findings(None).expect("own"))
+                .expect("known")[0]
+                .private
+        );
     }
 
     /// Acceptance 5 of #9565: a defect that is back is told, and counts once.

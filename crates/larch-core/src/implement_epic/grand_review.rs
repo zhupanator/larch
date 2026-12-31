@@ -17,10 +17,11 @@ use crate::review_engine::{
     posted::public,
     record::Record,
     repairs::Due,
-    settled::{Choice, Chosen, Settled, Settlement},
+    settled::{Choice, Chosen, Item, Settled, Settlement},
     subject::{ClaimRef, ItemId, Place, Revision, Severity, Unit, distinct, filled},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
 /// What one round found that one project has to change.
@@ -319,18 +320,17 @@ pub fn findings(
     // Decided once for a defect, so that no project shows what another withholds.
     let mut settled = Vec::new();
     for defect in &defects {
-        let whole = derived(defect, sources)?;
-        let private = about_security(defect, &whole, inventory, locals, known)?;
-        settled.push((defect, whole, private));
+        let private = about_security(defect, (settlement, sources), locals, known)?;
+        settled.push((defect, private));
     }
     let mut all = Vec::new();
     for project in projects {
         let mut own = Vec::new();
-        for (defect, whole, private) in &settled {
+        for (defect, private) in &settled {
             let told = if several {
                 worded(defect, &project, locals)
             } else {
-                Some(whole.clone())
+                Some(derived(defect, sources)?)
             };
             let Some(told) = told else {
                 continue;
@@ -396,11 +396,10 @@ fn worded(defect: &Defect<'_>, project: &str, locals: Option<&Locals>) -> Option
 }
 
 /// Whether the defect is about security, by anything that was said of it: by its
-/// finders, in its settlement, to any project, or when it was found before.
+/// finders, by the negotiators, to any project, or when it was found before.
 fn about_security(
     defect: &Defect<'_>,
-    whole: &Told,
-    inventory: &Inventory,
+    (settlement, sources): (&Settlement, &Sources<'_>),
     locals: Option<&Locals>,
     known: &[Earlier],
 ) -> Result<bool, String> {
@@ -408,22 +407,63 @@ fn about_security(
     if let Some(first) = &item.known {
         let first = (known.iter().find(|it| it.id == *first))
             .ok_or_else(|| format!("{} is {first} come back, which wasn't shown", item.id))?;
-        if first.private {
+        if first.private || repeated_by_security(sources.inventory, &first.claims) {
             return Ok(true);
         }
     }
-    let mut texts = vec![whole.title.as_str(), whole.repair.text()];
-    texts.extend(whole.due.texts());
-    texts.extend((defect.choice.candidates.iter()).map(|it| it.repair.as_str()));
+    let worded = locals.iter().flat_map(|it| &it.items);
+    let own = worded.filter(|it| it.item == item.id);
+    let texts: Vec<&str> = own.flat_map(Local::texts).collect();
+    Ok(is_private(&texts.join("\n"), &item.finders) || settled_private(item, settlement, sources)?)
+}
+
+/// Whether what the finders and the negotiators of a round said of `item` is
+/// about security, also what the settlement left out or overruled.
+fn settled_private(
+    item: &Item,
+    settlement: &Settlement,
+    sources: &Sources<'_>,
+) -> Result<bool, String> {
+    let mut texts = Vec::new();
+    strings(&json(item)?, &mut texts);
     for claim in &item.claims {
-        if let Some(claim) = inventory.claim(&claim.claim) {
-            texts.extend([claim.title.as_str(), &claim.at]);
-            texts.extend(claim.texts.iter().chain(&claim.older).map(String::as_str));
+        if let Some(claim) = sources.inventory.claim(&claim.claim) {
+            strings(&json(claim)?, &mut texts);
         }
     }
-    let worded = locals.iter().flat_map(|it| &it.items);
-    texts.extend((worded.filter(|it| it.item == item.id)).flat_map(Local::texts));
+    for record in &settlement.positions {
+        let given = (sources.positions)(record).map_err(|fault| fault.to_string())?;
+        for one in &given.items {
+            if one.item == item.id || one.claims.iter().any(|it| item.claims.contains(it)) {
+                strings(&json(one)?, &mut texts);
+            }
+        }
+    }
     Ok(is_private(&texts.join("\n"), &item.finders))
+}
+
+fn json(record: &impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(record).map_err(|error| error.to_string())
+}
+
+/// Every text in `value`, but for the names of reviews, which hold a project's.
+fn strings(value: &Value, texts: &mut Vec<String>) {
+    match value {
+        Value::String(text) => texts.push(text.clone()),
+        Value::Array(all) => all.iter().for_each(|it| strings(it, texts)),
+        Value::Object(all) => {
+            let said = all.iter().filter(|(name, _)| *name != "place");
+            said.for_each(|(_, it)| strings(it, texts));
+        }
+        _ => {}
+    }
+}
+
+/// Whether the security specialist raised one of `claims` once more in the same
+/// words: then only `inventory.known` tells it.
+fn repeated_by_security(inventory: &Inventory, claims: &[ClaimRef]) -> bool {
+    let mut again = inventory.known.iter();
+    again.any(|it| claims.contains(&it.claim) && is_private("", [&it.from]))
 }
 
 /// The new defects of a round, which decide on another one. A defect of several
@@ -451,39 +491,67 @@ pub fn new_defects(settlement: &Settlement) -> Result<New, String> {
     Ok(new)
 }
 
-/// What `rounds` confirmed, for the next discussion: each defect once, under its
-/// first name. `told` are the findings of these rounds: a defect is private when
-/// any of them that is this defect is.
+/// What the `rounds` of one review confirmed, for the next discussion: each
+/// defect once, under its first name. `told` are their findings. A defect is
+/// private when any occurrence of it in these rounds or findings is.
 ///
 /// # Errors
-/// A condition whose text isn't there, and a round whose findings aren't.
+/// A condition whose text isn't there, rounds of several reviews, and a round
+/// whose findings aren't there.
 pub fn earlier(
     rounds: &[(&Settlement, Sources<'_>)],
     told: &[Findings],
 ) -> Result<Vec<Earlier>, String> {
-    let findings: Vec<&Finding> = told.iter().flat_map(|it| &it.findings).collect();
     let mut all = Vec::new();
     for (settlement, sources) in rounds {
+        let place = &settlement.place;
+        if !rounds.iter().all(|(it, _)| it.place.of_one_review(place)) {
+            return Err(format!("not every round is of {place}'s review"));
+        }
         for defect in defects(settlement)? {
             let id = &defect.item.id;
-            if !findings.iter().any(|it| it.defect == *id) {
-                return Err(format!("{id} is in no findings"));
+            let mut own = told.iter().filter(|it| it.place == *place);
+            if !own.any(|it| it.findings.iter().any(|it| it.defect == *id)) {
+                return Err(format!("{id} is in no findings of {place}"));
             }
             if defect.item.known.is_none() {
+                let (claims, private) = occurrences(id, rounds, told)?;
                 let told = derived(&defect, sources)?;
-                let mut same = (findings.iter())
-                    .filter(|it| it.defect == *id || it.first.as_ref() == Some(id));
                 all.push(Earlier {
                     id: id.clone(),
-                    private: same.any(|it| it.private),
                     title: told.title,
                     failure: told.due.failure,
                     required: told.due.required,
+                    claims,
+                    private,
                 });
             }
         }
     }
     Ok(all)
+}
+
+/// The claims of every item of `rounds` that is the defect `id`, however it was
+/// settled, and whether one of these is private.
+fn occurrences(
+    id: &ItemId,
+    rounds: &[(&Settlement, Sources<'_>)],
+    told: &[Findings],
+) -> Result<(Vec<ClaimRef>, bool), String> {
+    let mut claims = Vec::new();
+    let mut private = false;
+    for (settlement, sources) in rounds {
+        let own = |it: &&Item| it.id == *id || it.known.as_ref() == Some(id);
+        for item in settlement.items.iter().filter(own) {
+            claims.extend(item.claims.iter().cloned());
+            private |= settled_private(item, settlement, sources)?;
+        }
+        let findings = (told.iter()).filter(|it| it.place.of_one_review(&settlement.place));
+        private |= (findings.flat_map(|it| &it.findings))
+            .any(|it| it.private && (it.defect == *id || it.first.as_ref() == Some(id)));
+    }
+    private |= (rounds.iter()).any(|(_, it)| repeated_by_security(it.inventory, &claims));
+    Ok((claims, private))
 }
 
 /// The defects of the rounds `before` that a later round found again, by their

@@ -1523,6 +1523,7 @@ mod review_engine_discussion_tests {
             title: "The tail is dropped".to_owned(),
             failure: "a cut file is taken as whole".to_owned(),
             required: "it is refused".to_owned(),
+            claims: Vec::new(),
             private: false,
         };
         let all = vec![earlier("C1-R0-B001"), earlier("C1-R0-B002")];

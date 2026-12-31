@@ -702,6 +702,14 @@ pub struct LaterEdit {
     pub paths: Vec<Touched>,
 }
 
+impl LaterEdit {
+    /// The name of the file with its patch, beside a snapshot.
+    #[must_use]
+    pub fn patch(&self) -> String {
+        format!("later-{}.patch", self.commit)
+    }
+}
+
 /// The later commits up to the head of `pinned` that `landed` relates to the
 /// epic's `changes`.
 ///

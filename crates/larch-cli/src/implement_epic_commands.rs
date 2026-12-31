@@ -37,13 +37,6 @@ pub mod evidence_gate;
 mod finding;
 mod fixing;
 mod gating;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 mod grand_findings;
 mod granting;
 pub mod handles;
@@ -120,7 +113,7 @@ mod waitlist;
 pub mod watching;
 mod work;
 
-pub use epic_snapshot::{EpicMapArgs, EpicSnapshotArgs};
+pub use epic_snapshot::EpicSnapshotArgs;
 pub use ledger::suffix as id_suffix;
 pub use merge_target::MergeTargetArgs;
 pub use resolving::ResolutionArgs;
@@ -393,10 +386,6 @@ pub enum ImplementEpicCommand {
     /// and map).
     #[command(name = "epic-snapshot")]
     EpicSnapshot(EpicSnapshotArgs),
-    /// Protocol 3: check the map of a snapshot (section 6, The epic's snapshot
-    /// and map).
-    #[command(name = "epic-map")]
-    EpicMap(EpicMapArgs),
     /// Delete a merged step's clones and their build output.
     Clean(CleanArgs),
     /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).
@@ -2358,7 +2347,6 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Next(RunArgs { run, .. })
         | C::Landed(RunArgs { run, .. })
         | C::EpicSnapshot(EpicSnapshotArgs { run, .. })
-        | C::EpicMap(EpicMapArgs { run, .. })
         | C::Sync(RunArgs { run, .. })
         | C::WaitingCheck(RunArgs { run, .. })
         | C::WaitingShow(RunArgs { run, .. })
@@ -2520,7 +2508,6 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::LandRecord(args) => landing::land_record(&args),
         C::Landed(args) => landed::landed(&args),
         C::EpicSnapshot(args) => epic_snapshot::snapshot_verb(&args),
-        C::EpicMap(args) => epic_snapshot::map_verb(&args),
         C::Clean(args) => cleaning::clean(&args),
         C::PostMerge(args) => landing::post_merge_verb(&args),
         C::ReformatDo(args) => scripted::reformat_do(&args),

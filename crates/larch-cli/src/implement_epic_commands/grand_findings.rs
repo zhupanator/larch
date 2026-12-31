@@ -88,6 +88,10 @@ pub async fn publish(
 ///
 /// # Errors
 /// Comments that can't be read, and two different records of the round.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "#9569 reads the posted records")
+)]
 pub async fn read(
     forge: &dyn RunForge,
     run: &Run,

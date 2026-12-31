@@ -27,6 +27,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
         review_engine_commands::{
             child_rounds::{self, Child, folder, keep_checked, keep_claims},
+            child_rounds_tests::review_engine_child_rounds_tests::what_is_left,
             confirming::keep_confirmed,
             driving::save,
         },
@@ -63,7 +64,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         collections::BTreeMap,
         fmt::Write as _,
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         slice,
         sync::{Arc, Mutex},
     };
@@ -78,6 +79,39 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         } else {
             format!("{:040x}", u32::from(letter))
         }
+    }
+
+    /// The repository demands `make lint` in each of these directories, and it failed there
+    /// at the commit beside it.
+    pub fn lint_fails(dir: &Path, runs: &[(&str, &str)]) {
+        let words = ["make", "lint"];
+        let of = |(directory, _): &(&str, &str)| serde_json::json!({"rule": "AGENTS.md:1", "words": words, "directory": directory});
+        let checks: Vec<_> = runs.iter().map(of).collect();
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks});
+        fs::write(dir.join("demanded.json"), list.to_string()).expect("list");
+        for (number, (directory, head)) in (1..).zip(runs) {
+            let mut record = serde_json::json!({
+                "schema_version": CHECK_SCHEMA_VERSION,
+                "command": words,
+                "repo_root": "/clone",
+                "working_directory": "/clone",
+                "head": head,
+                "started_at": 1,
+                "subject": {"tree": "t", "directory": directory, "tools": "now"},
+            });
+            let place = dir.join(format!("checks/{number}"));
+            fs::create_dir_all(&place).expect("record");
+            fs::write(place.join("start.json"), record.to_string()).expect("start");
+            let ended = serde_json::json!({
+                "seconds": 1, "end": CheckEnd::Exited(1), "verdict": Failure::Failed,
+                "why": "", "exit": 1, "log_complete": true, "stdout_bytes": 0,
+                "stderr_bytes": 0, "warnings": 0, "held": true, "vouchable": false,
+            });
+            let fields = record.as_object_mut().expect("fields");
+            fields.extend(ended.as_object().expect("fields").clone());
+            fs::write(place.join("result.json"), record.to_string()).expect("result");
+        }
+        fs::write(dir.join("checks/lock"), "").expect("lock");
     }
 
     fn commit(digit: char) -> Commit {
@@ -232,7 +266,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     fn published(world: &World, step: &str, pr: &str) {
         let dir = world.run.step_dir(step).expect("dir");
         let child = Child::load(&dir, &place(&world.run.epic(), step, 1)).expect("loaded");
-        let left = child.left().expect("the review ended");
+        let left = what_is_left(&child).expect("the review ended");
         let forge: &dyn RunForge = &*world.forge;
         block_on(publish(forge, &world.run, (step, pr), &left))
             .map(drop)
@@ -988,34 +1022,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.third();
             step.commit('d', "src/d.rs");
             step.moved('d');
-            let words = ["make", "lint"];
-            let of = |directory: &str| serde_json::json!({"rule": "AGENTS.md:1", "words": words, "directory": directory});
-            let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [of(""), of("web")]});
-            fs::write(step.dir().join("demanded.json"), list.to_string()).expect("list");
             // One failed on the head that the review left, the other elsewhere.
-            for (number, (directory, head)) in (1..).zip([("web", 'c'), ("", 'a')]) {
-                let mut record = serde_json::json!({
-                    "schema_version": CHECK_SCHEMA_VERSION,
-                    "command": words,
-                    "repo_root": "/clone",
-                    "working_directory": "/clone",
-                    "head": sha(head),
-                    "started_at": 1,
-                    "subject": {"tree": "t", "directory": directory, "tools": "now"},
-                });
-                let place = step.dir().join(format!("checks/{number}"));
-                fs::create_dir_all(&place).expect("record");
-                fs::write(place.join("start.json"), record.to_string()).expect("start");
-                let ended = serde_json::json!({
-                    "seconds": 1, "end": CheckEnd::Exited(1), "verdict": Failure::Failed,
-                    "why": "", "exit": 1, "log_complete": true, "stdout_bytes": 0,
-                    "stderr_bytes": 0, "warnings": 0, "held": true, "vouchable": false,
-                });
-                let fields = record.as_object_mut().expect("fields");
-                fields.extend(ended.as_object().expect("fields").clone());
-                fs::write(place.join("result.json"), record.to_string()).expect("result");
-            }
-            fs::write(step.dir().join("checks/lock"), "").expect("lock");
+            lint_fails(&step.dir(), &[("web", &sha('c')), ("", &sha('a'))]);
             step.repair(1, 'd', Cause::job("make lint"));
             step.publish();
             TEST_DEMANDS.set(Some(Arc::new(|of| {

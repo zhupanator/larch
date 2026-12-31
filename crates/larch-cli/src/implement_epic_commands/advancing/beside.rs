@@ -80,20 +80,6 @@ fn review_args(run: &Run, step: &str, prs: &[String]) -> ReviewFirstArgs {
     }
 }
 
-/// The round of the red run of `pr` at `head` with the jobs `failed`, the one it has or
-/// a new one.
-fn red_round_of(
-    run: &Run,
-    step: &str,
-    subject: (&str, &str),
-    failed: &[(String, String)],
-) -> Result<u32, String> {
-    if let Some(round) = red_round::round_of(&run.step_dir(step)?, subject, failed)? {
-        return Ok(round);
-    }
-    round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
-}
-
 /// The id and the page of each job that a wait's `lines` call failed.
 fn failed_in(lines: &[String]) -> Vec<(String, String)> {
     let failed = lines.iter().filter_map(|line| line.strip_prefix("failed "));
@@ -243,7 +229,12 @@ impl Operation<'_> {
             },
             CiVerdict::Red => {
                 let step = self.kept.transfer.step.clone();
-                let round = red_round_of(self.run, &step, (&pr, &head), &failed_in(&result.lines))?;
+                let round = red_round::reserved(
+                    self.run,
+                    &step,
+                    (&pr, &head),
+                    (&failed_in(&result.lines), false),
+                )?;
                 let dir = self.dir;
                 let red = Red::waited(&pr, &head, result.waited_out);
                 let outcome = with_forge(&self.run.epic(), async |forge, pace| {
@@ -583,31 +574,36 @@ fn ci_now(
         }
         return Ok(None);
     }
-    let infra = failed.iter().all(|it| it.infra.is_some());
-    let jobs: Vec<_> = failed
-        .iter()
-        .map(|it| (it.job.clone(), it.url.clone()))
-        .collect();
+    let jobs = with_forge(&run.epic(), async |forge, _| {
+        red_round::own_failures(forge, (pr, head), &checks).await
+    })?;
     let failed = failed
         .iter()
         .map(|it| it.label())
         .collect::<Vec<_>>()
         .join(", ");
-    if running > 0 {
-        return Ok(Some(format!(
-            "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"
-        )));
-    }
-    if infra {
+    if jobs.is_empty() {
         // `advance` has them run again, and only what they show then counts.
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed for the infrastructure, which is no repair of yours"
         )));
     }
-    let round = red_round_of(run, step, (pr, head), &jobs)?;
+    let round = red_round::reserved(run, step, (pr, head), (&jobs, running > 0))?;
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
     })?;
+    if running > 0 {
+        return Ok(Some(format!(
+            "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"
+        )));
+    }
+    let known = red_round::read(dir, round)?.and_then(|red| red.repair);
+    if let Some(repair) = known.filter(|repair| repair.head != head) {
+        return Ok(Some(format!(
+            "ci {pr} {head}: {failed} failed, and round {round} is answered: push its repair, {}",
+            repair.head
+        )));
+    }
     let first = outcome.lines.first().map_or("", String::as_str);
     Ok(Some(format!("ci {pr} {head}: {failed} failed: {first}")))
 }

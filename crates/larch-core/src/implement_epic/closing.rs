@@ -35,6 +35,9 @@ pub struct Review {
     pub resolution: Option<Account>,
     /// Every defect that the resolution took up.
     pub taken: BTreeSet<ItemId>,
+    /// What became of each finding, by [`traced`](super::repair_children::traced).
+    /// Only the operator may read of them.
+    pub findings: Vec<String>,
     /// What else isn't finished, such as a finding that needs an issue.
     pub open: Vec<String>,
     /// The older defects that go to no tracker, each with why. Only the operator may
@@ -208,6 +211,12 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
     let mut text = said.unwrap_or(KEPT_BACK).trim_end().to_owned();
     text.push_str("\n\n");
     text += &rounds(&review.course);
+    if said.is_some() && !review.findings.is_empty() {
+        text += "\nWhat became of each finding, for you alone:\n";
+        for one in &review.findings {
+            let _ = writeln!(text, "- {one}");
+        }
+    }
     if let Some(resolved) = &review.resolution {
         text += &ended(resolved, said.is_some());
     }

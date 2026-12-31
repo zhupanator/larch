@@ -1338,12 +1338,17 @@ impl FakeRunForge {
         let Some(id) = id else {
             return Ok(Gate::Absent(Unshown::default()));
         };
+        self.gitlab_run(change, &item_head, &id)
+    }
+
+    /// Whether the pipeline `id` of `change` is `head`'s, and what it shows.
+    fn gitlab_run(&self, change: &str, head: &str, id: &str) -> Result<Gate, Failure> {
         let pipeline = self
             .state()
             .pipelines
-            .get(&id)
+            .get(id)
             .cloned()
-            .ok_or_else(|| not_found(&id))?;
+            .ok_or_else(|| not_found(id))?;
         let sha = match pipeline.sha.clone() {
             Some(sha) => sha,
             None if self.check("pipeline").is_err() => return Ok(Gate::NotYet),
@@ -1353,12 +1358,12 @@ impl FakeRunForge {
             },
         };
         let iid = change.rsplit_once('!').map_or("", |(_, iid)| iid);
-        let ours = match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
+        let ours = match ci::head_pipeline(iid, head, &sha, &pipeline.git_ref) {
             HeadPipeline::Head => true,
             HeadPipeline::MergedResults => {
                 let key = format!("{}@{sha}", pipeline.project);
                 match self.state().parents.get(&key) {
-                    Some(parents) => ci::merge_commit_of(parents, &item_head),
+                    Some(parents) => ci::merge_commit_of(parents, head),
                     None => return Ok(Gate::NotYet),
                 }
             }
@@ -1371,7 +1376,7 @@ impl FakeRunForge {
         let checks = Self::next_snapshot(&mut self.state(), &key).unwrap_or_default();
         Ok(Gate::Ours {
             checks,
-            url: Some(Self::pipeline_url(&pipeline.project, &id)),
+            url: Some(Self::pipeline_url(&pipeline.project, id)),
             seconds: pipeline.seconds,
             project: Some(pipeline.project),
             notes: pipeline.notes,
@@ -2200,6 +2205,21 @@ impl RunForge for FakeRunForge {
             ForgeKind::GitHub => self.github_gate(change, head),
             ForgeKind::GitLab => self.gitlab_gate(change, head),
         })
+    }
+
+    fn earlier_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {
+        let is_there = (self.state().changes.get(change)).is_some_and(|it| it.head == head);
+        if self.kind == ForgeKind::GitHub || is_there {
+            return self.gating_ci(change, head);
+        }
+        let own: Vec<String> = (self.state().pipelines.iter())
+            .filter(|(_, it)| it.change == change)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let runs = own.iter().rev().map(|id| self.gitlab_run(change, head, id));
+        let none = || Ok(Gate::Absent(Unshown::default()));
+        let ours = runs.into_iter().find(|it| !matches!(it, Ok(Gate::NotYet)));
+        boxed(ours.unwrap_or_else(none))
     }
 
     fn ci_evidence<'a>(&'a self, change: &'a str) -> RunFuture<'a, Evidence> {

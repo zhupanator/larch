@@ -67,6 +67,7 @@ mod closing_tests {
                     ),
                 ],
             },
+            findings: vec!["acme/app C1-R1-F1 \"a slow page\": no repair".to_owned()],
             unfiled: vec!["a password is printed (a security matter)".to_owned()],
             private: vec!["steps/b1/private-C1-R1-F2.md".to_owned()],
             taken: BTreeSet::from([item("C1-R1-B001")]),
@@ -267,6 +268,9 @@ The final review: 1 cycle, 1 round.
 - cycle 1, round 1: C1 B0 = 12, enough
 - cycle 1: repairs 0, critical 0 = the last cycle
 
+What became of each finding, for you alone:
+- acme/app C1-R1-F1 \"a slow page\": no repair
+
 The next lines are for you alone: they tell of findings, which other readers may not see.
 
 Settled other than by a whole repair (1):
@@ -296,6 +300,7 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
         for private in [
             "Shipped",
             "behind a flag",
+            "a slow page",
             "the page is slow",
             "loads in a second",
             "password",

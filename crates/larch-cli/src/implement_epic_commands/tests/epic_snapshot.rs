@@ -7,6 +7,7 @@ pub(super) mod epic_snapshot_tests {
         epic_snapshot::{self, folder},
         programs::set_test_programs,
     };
+    use crate::review_engine_commands::grand::judged_map;
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
@@ -213,20 +214,18 @@ pub(super) mod epic_snapshot_tests {
             }
             let file = dir.join("judged.json");
             let text = serde_json::to_string(&judged).expect("judged");
-            fs::write(&file, text).expect("judged");
-            let words = format!("epic-map --cycle {cycle} --judged {}", file.display());
-            let lines = self.epic.verb(&words).expect("a map");
-            let count = judged.ledger.obligations.len();
-            assert_eq!(
-                value(&lines, "obligations "),
-                format!("{count} satisfied=0 gap=0 untested=0 not-applicable={count} blocked=0")
-            );
-            assert!(lines.last().expect("a line").ends_with(" complete"));
-            let text = fs::read_to_string(dir.join("map.json")).expect("map");
-            let at = place(&self.epic.run.epic(), cycle);
-            record::read("it", Some(&text), &at)
-                .expect("a map")
-                .expect("a map")
+            fs::write(&file, &text).expect("judged");
+            self.mapped(cycle, &text)
+        }
+
+        /// The map of the cycle as `judged`, kept as the driver's answer is.
+        fn mapped(&self, cycle: u8, judged: &str) -> Map {
+            let (dir, snapshot) = (self.dir(cycle), self.snapshot(cycle));
+            let id = Digest::of(&record::write(&snapshot).expect("a snapshot"));
+            let map = judged_map(judged, &snapshot, &id, &dir.join("trees")).expect("a map");
+            let text = record::write(&map).expect("a map");
+            fs::write(dir.join("map.json"), text).expect("map");
+            map
         }
 
         fn url(&self, project: &str, url: String) {
@@ -314,6 +313,23 @@ pub(super) mod epic_snapshot_tests {
         let id = value(&lines, "snapshot ").to_owned();
         assert!(id.ends_with(" complete"), "{lines:?}");
 
+        // Each file has a reader, which docs/implement-epic.md names.
+        let files = fs::read_dir(review.dir(1)).expect("the folder");
+        let names = files.map(|it| it.expect("a file").file_name().into_string());
+        let mut names: Vec<_> = names.map(|it| it.expect("a name")).collect();
+        names.sort();
+        let expected = [
+            "changes",
+            "items.tsv",
+            "said.txt",
+            "snapshot.id",
+            "snapshot.json",
+            "sources",
+            "to-judge.json",
+            "trees",
+        ];
+        assert_eq!(names, expected);
+
         let snapshot = review.snapshot(1);
         let changes = &snapshot.gathered.changes;
         let prs: Vec<&str> = changes.iter().map(|it| it.pr.as_str()).collect();
@@ -335,26 +351,6 @@ pub(super) mod epic_snapshot_tests {
         let control = snapshot.gathered.sources.iter();
         let control = control.filter(|it| it.role == Role::Control).count();
         assert_eq!(control, usize::from(kind == ForgeKind::GitLab));
-        // Questions that nobody answered are refused by the first open line.
-        let words = "epic-map --cycle 1 --judged";
-        let file = review.dir(1).join("to-judge.json");
-        let words = format!("{words} {}", file.display());
-        let why = epic.verb(&words).expect_err("open questions");
-        let fault = "ledger-violation constraint=revision entry=";
-        assert!(why.contains(fault), "{why}");
-        // Whatever a judgment holds, its refusal is one short line.
-        let text = fs::read_to_string(review.dir(1).join("to-judge.json")).expect("questions");
-        let twice = format!("\\u001b[2J{}", "x".repeat(9_000));
-        let twice = format!(
-            "{{\"{twice}\":1,\"{twice}\":1,{}",
-            &text[text.find('{').expect("an object") + 1..]
-        );
-        let file = review.dir(1).join("twice.json");
-        fs::write(&file, twice).expect("a judgment");
-        let why = epic
-            .verb(&format!("epic-map --cycle 1 --judged {}", file.display()))
-            .expect_err("a key is there twice");
-        assert!(why.len() < 1_500 && !why.contains('\u{1b}'), "{why}");
         let map = review.judge(1, none());
         assert_eq!(map.areas.len(), 1);
         assert_eq!(map.areas[0].obligations.len(), map.ledger.obligations.len());
@@ -523,35 +519,48 @@ pub(super) mod epic_snapshot_tests {
         );
     }
 
+    /// What somebody else did to a line of the epic is there as context, with its patch.
+    #[test]
+    fn a_later_edit_of_others_is_frozen_with_its_patch() {
+        let review = Review::landed(ForgeKind::GitHub);
+        let app = review.projects().0;
+        let commit = review
+            .epic
+            .on_main(app, "other", &[("src/one.txt", "theirs\n")]);
+        review.freeze(1, "");
+        let snapshot = review.snapshot(1);
+        assert_eq!(snapshot.later.len(), 1);
+        let later = &snapshot.later[0];
+        assert_eq!(
+            (later.commit.as_str(), &*later.relation),
+            (&*commit, "edits")
+        );
+        assert_eq!(later.same_lines, [review.epic.pr(app, 11)]);
+        let patch = review.dir(1).join("changes").join(later.patch());
+        let patch = fs::read_to_string(patch).expect("the patch");
+        assert!(patch.contains("\n+theirs"), "{patch}");
+    }
+
     /// The map that a cycle's reviewers read stays that cycle's map (#9563).
     #[test]
-    fn a_map_that_was_read_is_not_replaced() {
+    fn a_map_that_was_not_read_starts_no_cycle() {
         let review = Review::landed(ForgeKind::GitHub);
-        review.snapshot(1);
         review.judge(1, none());
         let of = |name: &str| review.dir(1).join(name);
         let map = fs::read_to_string(of("map.json")).expect("map");
         let read = map.replace("it is settled elsewhere", "it is settled there");
         assert_ne!(read, map);
         fs::write(of("map-read.json"), &read).expect("the copy");
-        let again = format!(
-            "epic-map --cycle 1 --judged {}",
-            of("judged.json").display()
-        );
-        for words in [again.as_str(), "epic-snapshot --cycle 2"] {
-            let why = review.epic.verb(words).expect_err("another map");
-            assert!(why.contains("is not the map that"), "{words}: {why}");
-        }
-        assert_eq!(fs::read_to_string(of("map.json")).expect("map"), map);
+        let next = || review.epic.verb("epic-snapshot --cycle 2");
+        let why = next().expect_err("another map");
+        assert!(why.contains("is not the map that"), "{why}");
         fs::write(of("map-read.json"), "{}").expect("the copy");
-        assert!(review.epic.verb(&again).is_err(), "a damaged copy");
+        assert!(next().is_err(), "a damaged copy");
         // A round began, and nothing says what its reviewers read.
         fs::remove_file(of("map-read.json")).expect("removed");
         fs::create_dir(of("round-1")).expect("a round");
-        for words in [again.as_str(), "epic-snapshot --cycle 2"] {
-            let why = review.epic.verb(words).expect_err("no copy");
-            assert!(why.contains("map-read.json is gone"), "{words}: {why}");
-        }
+        let why = next().expect_err("no copy");
+        assert!(why.contains("map-read.json is gone"), "{why}");
     }
 
     /// Acceptance 3: the second cycle reads the repairs, what they touch, and
@@ -586,21 +595,17 @@ pub(super) mod epic_snapshot_tests {
             .verb("epic-snapshot --cycle 2")
             .expect_err("no rest");
         assert!(why.contains("cycle 1 has no round"), "{why}");
-        // What nobody could examine is not lost with an unchanged child.
+        // A map with something that nobody examined is none.
         let judged = review.dir(1).join("judged.json");
         let whole = fs::read_to_string(&judged).expect("judged");
         let blocked = whole.replacen("\"not_applicable\"", "\"blocked\"", 1);
-        let words = format!("epic-map --cycle 1 --judged {}", judged.display());
-        fs::write(&judged, blocked).expect("judged");
-        let lines = review.epic.verb(&words).expect("a map");
-        assert!(lines.last().expect("a line").ends_with(" incomplete"));
+        review.mapped(1, &blocked);
         let why = review
             .epic
             .verb("epic-snapshot --cycle 2")
             .expect_err("blocked");
         assert!(why.contains("1 obligation(s) are blocked"), "{why}");
-        fs::write(&judged, whole).expect("judged");
-        review.epic.verb(&words).expect("a map");
+        review.mapped(1, &whole);
         // A damaged map can't hide it behind a second key.
         let map = review.dir(1).join("map.json");
         let sound = fs::read_to_string(&map).expect("map");

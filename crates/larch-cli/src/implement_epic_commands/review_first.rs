@@ -558,9 +558,14 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
     if protocol::names_reviewers(run.protocol()?) {
         return child_panel::child_panel(&run, args, root, effects);
     }
-    if !args.clone.is_empty() || !args.pr_text.is_empty() || args.target.is_some() {
+    if !args.clone.is_empty() || !args.pr_text.is_empty() || !args.target.is_empty() {
         return Err("--clone, --pr-text and --target are protocol 3's".to_owned());
     }
+    by_cli(args, root, effects)
+}
+
+/// [`review_first_at`] under protocol 2.
+fn by_cli(args: &ReviewFirstArgs, root: &str, effects: &Effects<'_>) -> Verb {
     let added = added(args)?;
     let (run, mut context) = opened(args)?;
     let (owner, _) = newest_owner(&context.dir, &args.step)

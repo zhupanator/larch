@@ -1008,7 +1008,7 @@ impl Operation<'_> {
                     spent: Vec::new(),
                     clone: Vec::new(),
                     pr_text: Vec::new(),
-                    target: None,
+                    target: Vec::new(),
                     in_job,
                 },
                 self.ports.root,

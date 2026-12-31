@@ -88,7 +88,7 @@ mod review_first_tests {
             spent: Vec::new(),
             clone: Vec::new(),
             pr_text: Vec::new(),
-            target: None,
+            target: Vec::new(),
             in_job: false,
         }
     }

@@ -1263,10 +1263,10 @@ pub struct ReviewFirstArgs {
     /// that the PR of a change is to have; once for each change without a PR.
     #[arg(long)]
     pr_text: Vec<PathBuf>,
-    /// Protocol 3: the branch that a change without a PR goes to, when it isn't
-    /// the project's default branch.
+    /// Protocol 3: the branch that a change without a PR goes to; once for each,
+    /// in their order. Without one it is the project's default branch.
     #[arg(long)]
-    target: Option<String>,
+    target: Vec<String>,
     /// Run the panel here: what the job that `review-first` starts is given.
     #[arg(long, hide = true)]
     in_job: bool,

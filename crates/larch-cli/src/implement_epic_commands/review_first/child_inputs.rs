@@ -31,7 +31,7 @@ use larch_core::{
     },
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -113,13 +113,11 @@ pub async fn opened(
     let mut prs = table
         .get(&args.step)
         .map_or_else(Vec::new, |step| step.mr.clone());
-    prs.extend(
-        args.prs
-            .iter()
-            .filter(|pr| !prs.contains(pr))
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    for pr in &args.prs {
+        if !prs.contains(pr) {
+            prs.push(pr.clone());
+        }
+    }
     let mut found = Vec::new();
     for pr in prs {
         let change = forge.read_change(&pr).await;
@@ -203,29 +201,35 @@ async fn changes(
         .map(str::to_owned)
         .collect();
     projects.extend(prs.iter().map(|(opened, _)| opened.project.clone()));
-    let mut texts = args.pr_text.iter();
+    let (mut texts, mut targets) = (args.pr_text.iter(), args.target.iter());
     let mut all = Vec::new();
     for dir in &args.clone {
         let (project, branch, default) = origin(forge, &projects, dir).await?;
         let own = |(it, _): &&(Opened, ChangeRequest)| it.project == project && it.branch == branch;
-        let (target, pr, title, description) = match prs.iter().find(own) {
-            Some((opened, change)) => (
+        let (target, pr, title, description) = if let Some((opened, change)) = prs.iter().find(own)
+        {
+            (
                 opened.target.clone(),
                 Some(opened.pr.clone()),
                 change.title.clone(),
                 change.description.clone(),
-            ),
-            None => {
-                let file = texts.next().ok_or_else(|| {
-                    format!("{branch} of {project} has no PR: give the text it is to have with --pr-text")
-                })?;
-                let (title, description) = prepared(&read_file(file)?);
-                if title.is_empty() {
-                    return Err(format!("{}: its first line is the title", file.display()));
-                }
-                let target = args.target.clone().unwrap_or(default);
-                (target, None, title, description)
+            )
+        } else {
+            let file = texts.next().ok_or_else(|| {
+                format!(
+                    "{branch} of {project} has no PR: give the text it is to have with --pr-text"
+                )
+            })?;
+            let (title, description) = prepared(&read_file(file)?);
+            if title.is_empty() {
+                return Err(format!("{}: its first line is the title", file.display()));
             }
+            (
+                targets.next().cloned().unwrap_or(default),
+                None,
+                title,
+                description,
+            )
         };
         all.push(Own {
             dir: super::super::real_dir(dir)?,
@@ -334,7 +338,7 @@ pub async fn fix(
     let revisions = copied(&dir, &all).await?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&dir.join(COMMITS), &runner);
-    let (mut changes, mut rules) = (Vec::new(), Vec::new());
+    let (mut changes, mut rules, mut accepted) = (Vec::new(), Vec::new(), BTreeMap::new());
     for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
         let (base, head) = (revision.base.as_str(), revision.head.as_str());
         let diff = copy.diff(base, head, &[], false).await?;
@@ -344,10 +348,19 @@ pub async fn fix(
         texts.push((format!("pr-{number}.md"), text));
         let listed = copy.diff(base, head, &[], true).await?;
         let paths = listed_paths(&listed)?;
-        let changed = (paths.iter())
+        let touched = (paths.iter())
             .map(|path| String::from_utf8_lossy(path).into_owned())
             .collect();
-        for (path, text) in rule_files(&copy, &revision, &changed)? {
+        // A change on another one goes where that one goes, by the rules there.
+        let below = accepted.get(&(own.project.as_str(), own.target.as_str()));
+        let stood = Revision {
+            base: below.unwrap_or(&revision.base).clone(),
+            ..revision.clone()
+        };
+        let own_rules = rule_files(&copy, &stood, &touched)?;
+        let its = (own.project.as_str(), own.branch.as_str());
+        accepted.insert(its, stood.base);
+        for (path, text) in own_rules {
             // The rules of several projects are told apart by the project.
             let path = if all.iter().any(|other| other.project != own.project) {
                 format!("{}/{path}", own.project)

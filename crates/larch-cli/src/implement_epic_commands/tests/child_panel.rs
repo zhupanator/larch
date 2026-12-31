@@ -166,7 +166,7 @@ mod child_panel_tests {
                 spent: Vec::new(),
                 clone: vec![self.own.clone()],
                 pr_text: vec![self.own.with_file_name("pr.md")],
-                target: None,
+                target: Vec::new(),
                 in_job: false,
             }
         }
@@ -255,6 +255,19 @@ mod child_panel_tests {
         "reviewer child-proposer empty",
     ];
 
+    /// The call `read` had the first issue, change and rules, at `head`.
+    fn read_what_was_fixed(read: &str, head: &str) {
+        let stage = Path::new(read.rsplit(' ').next().expect("a stage"));
+        let texts: String = files(stage).into_iter().map(|(_, text)| text).collect();
+        for there in ["The login is lost.", "keep()", "Lose nothing."] {
+            assert!(texts.contains(there), "{there}: {texts}");
+        }
+        assert!(!texts.contains("Another aim."), "{texts}");
+        let clone = stage.ancestors().find(|dir| dir.join(".git").is_dir());
+        let clone = clone.expect("the stage is in a clone");
+        assert_eq!(git(clone, &["rev-parse", "HEAD"]), head);
+    }
+
     /// Acceptance 1, 7, 9 and 11: the pair reads one snapshot of a commit that
     /// nobody pushed, whatever moves meanwhile and whatever CI says, and its
     /// answers count for the PR that then holds what was reviewed.
@@ -297,16 +310,7 @@ mod child_panel_tests {
         let reads = child.machine.panel.reads();
         assert_eq!(reads.len(), 2, "{reads:?}");
         for line in &reads {
-            let stage = Path::new(line.rsplit(' ').next().expect("a stage"));
-            let texts: String = files(stage).into_iter().map(|(_, text)| text).collect();
-            assert!(texts.contains("The login is lost."), "{texts}");
-            assert!(!texts.contains("Another aim."), "{texts}");
-            assert!(texts.contains("keep()"), "{texts}");
-            // The rules are the destination's, not the change's own.
-            assert!(texts.contains("Lose nothing."), "{texts}");
-            let clone = stage.ancestors().find(|dir| dir.join(".git").is_dir());
-            let clone = clone.expect("the stage is in a clone");
-            assert_eq!(git(clone, &["rev-parse", "HEAD"]), head);
+            read_what_was_fixed(line, &head);
         }
 
         // Without a PR the answers name none.
@@ -391,6 +395,41 @@ mod child_panel_tests {
         assert_eq!(child.machine.panel.reads().len(), 2);
     }
 
+    /// Each change of a stack is read against the one below, by the rules of the
+    /// branch that the whole stack goes to.
+    #[test]
+    fn a_stack_is_read_by_the_rules_of_its_destination() {
+        let child = Child::new();
+        let at = child.own.parent().expect("folder");
+        let served = at.join("served.git").display().to_string();
+        git(at, &["clone", "-q", &served, "upper"]);
+        let upper = at.join("upper");
+        let own = child.own.display().to_string();
+        git(&upper, &["remote", "add", "own", &own]);
+        git(&upper, &["fetch", "-q", "own"]);
+        git(&upper, &["checkout", "-q", "-b", "keep", "own/keep"]);
+        git(&upper, &["checkout", "-q", "-b", "more"]);
+        write(&upper, "src/more.rs", "fn more() {}\n");
+        commit(&upper, "More");
+        let args = ReviewFirstArgs {
+            clone: vec![child.own.clone(), upper.clone()],
+            pr_text: vec![at.join("pr.md"); 2],
+            target: vec!["main".to_owned(), "keep".to_owned()],
+            ..child.args()
+        };
+        child.first_by(&args, &[]).expect("fixed");
+        let changes = child.fixed().changes;
+        let read: Vec<_> = (changes.iter())
+            .map(|it| (it.target.as_str(), it.revision.head.to_string()))
+            .collect();
+        let head = git(&upper, &["rev-parse", "HEAD"]);
+        assert_eq!(read, [("main", child.head()), ("keep", head)]);
+        assert_eq!(changes[1].revision.base, changes[0].revision.head);
+        let rules = files(&child.step_dir().join("review-1/inputs/rules"));
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].1, "Lose nothing.\n");
+    }
+
     /// Acceptance 1: nobody adds a reviewer, and an input that was changed after
     /// it was fixed is read by nobody.
     #[test]
@@ -413,7 +452,7 @@ mod child_panel_tests {
         };
         let refused = child.first_by(&args, &[]);
         assert!(refused.is_err_and(|why| why.contains("issue.md")));
-        assert!(child.machine.panel.reads().is_empty());
+        assert_eq!(child.machine.panel.reads().len(), 0);
     }
 
     /// Acceptance 6: a stand-in's line, a failure and an uncertain call agree

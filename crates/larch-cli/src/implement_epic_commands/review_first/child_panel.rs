@@ -319,9 +319,14 @@ impl<'a> Round<'a> {
             let dir = keeper.conversation(finder, assignment);
             missed(&dir, &first_call(&self.place, finder, assignment)).transpose()
         };
-        let anyone = |one: &Reviewer| match given_up(one) {
-            Some(found) => Err(Out::Unavailable(found.map_or_else(|why| why, |it| it.why))),
-            None => Ok(runs_on(one, Billing::Subscription)),
+        let anyone = |one: &Reviewer| {
+            given_up(one).map_or_else(
+                || Ok(runs_on(one, Billing::Subscription)),
+                |found| {
+                    let why = found.map_or_else(|why| why, |it| it.why);
+                    Err(Out::Unavailable(why))
+                },
+            )
         };
         self.search(
             inputs,

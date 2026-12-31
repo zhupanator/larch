@@ -9,9 +9,9 @@
 //! A place whose launcher died is given back only when the call it was taken for
 //! is proven to have ended.
 
-use crate::ProcessBirthIdentity;
+use crate::{ProcessBirthIdentity, ProcessRow};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The places that serve positions, checks and judges first, of `places`. One
 /// is always left to the searches.
@@ -26,6 +26,24 @@ const fn kept(places: usize) -> usize {
 pub struct Process {
     pub pid: i32,
     pub birth: ProcessBirthIdentity,
+}
+
+/// A process group. It never changes its session, so the same number in another
+/// session is another group.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub pgid: i32,
+    pub sid: i32,
+}
+
+impl Group {
+    const fn of(row: &ProcessRow) -> Self {
+        Self {
+            pgid: row.pgid,
+            sid: row.sid,
+        }
+    }
 }
 
 /// How far the holder of a ticket is.
@@ -56,9 +74,58 @@ pub struct Ticket {
     /// The process that makes the call, `None` once it gave the call up.
     pub launcher: Option<Process>,
     pub stage: Stage,
+    /// The groups beside its program's own that the looks found a process of
+    /// the call in, for as long as one is left there.
+    pub groups: BTreeSet<Group>,
 }
 
 impl Ticket {
+    /// Whether a process of the call is left, as the last look found it.
+    fn is_left(&self, ends: &impl Ends) -> bool {
+        let program = match &self.stage {
+            Stage::Running(program) => !ends.group_ended(program),
+            Stage::Waiting | Stage::Placed | Stage::Starting => false,
+        };
+        program || !self.groups.is_empty()
+    }
+
+    /// Find the groups that the call has in `rows`, every process there is: those
+    /// known, and those of every process that comes from the program or from one
+    /// in them.
+    fn look(&mut self, rows: &[ProcessRow], ends: &impl Ends) {
+        let program = match &self.stage {
+            Stage::Running(program) => Some(program),
+            Stage::Waiting | Stage::Placed | Stage::Starting => None,
+        };
+        let root = program.filter(|it| !ends.ended(it)).map(|it| it.pid);
+        let own = program.filter(|it| !ends.group_ended(it)).map(|it| it.pid);
+        let mut found: BTreeSet<i32> = rows
+            .iter()
+            .filter(|row| {
+                root == Some(row.pid)
+                    || own == Some(row.pgid)
+                    || self.groups.contains(&Group::of(row))
+            })
+            .map(|row| row.pid)
+            .collect();
+        loop {
+            let before = found.len();
+            for row in rows {
+                // The parent may have ended, and its number be a later process's.
+                let parent = |it: &&ProcessRow| it.pid == row.ppid && it.started <= row.started;
+                if found.contains(&row.ppid) && rows.iter().any(|it| parent(&it)) {
+                    found.insert(row.pid);
+                }
+            }
+            if found.len() == before {
+                break;
+            }
+        }
+        self.groups = (rows.iter())
+            .filter(|row| found.contains(&row.pid) && own != Some(row.pgid))
+            .map(Group::of)
+            .collect();
+    }
     fn waits(&self) -> bool {
         self.stage == Stage::Waiting
     }
@@ -70,6 +137,8 @@ pub trait Ends {
     fn ended(&self, process: &Process) -> bool;
     /// Whether `process` and everything in its process group is.
     fn group_ended(&self, process: &Process) -> bool;
+    /// Every process there is, `None` when they can't be read.
+    fn table(&self) -> Option<Vec<ProcessRow>>;
 }
 
 /// The calls of one CLI.
@@ -96,6 +165,7 @@ impl Queue {
             first,
             launcher: Some(launcher),
             stage: Stage::Waiting,
+            groups: BTreeSet::new(),
         });
         self.newest
     }
@@ -152,19 +222,28 @@ impl Queue {
         Ok(())
     }
 
+    /// Look for what the running calls started. A child that leaves its program's
+    /// group is known as the call's only from a look while its parent runs.
+    pub fn look(&mut self, ends: &impl Ends) {
+        let runs =
+            |it: &&mut Ticket| matches!(it.stage, Stage::Running(_)) || !it.groups.is_empty();
+        let mut running = self.tickets.iter_mut().filter(runs).peekable();
+        if running.peek().is_some()
+            && let Some(rows) = ends.table()
+        {
+            running.for_each(|ticket| ticket.look(&rows, ends));
+        }
+    }
+
     /// Give ticket `number` back once its call returned or was given up. The
     /// place stays taken while a process of the call's program is left.
     pub fn give_back(&mut self, number: u64, ends: &impl Ends) {
-        let is_left = |ticket: &Ticket| match &ticket.stage {
-            Stage::Running(program) => !ends.group_ended(program),
-            Stage::Waiting | Stage::Placed | Stage::Starting => false,
-        };
         self.tickets.retain_mut(|ticket| {
             if ticket.number != number {
                 return true;
             }
             ticket.launcher = None;
-            is_left(ticket)
+            ticket.is_left(ends)
         });
     }
 
@@ -173,12 +252,7 @@ impl Queue {
     pub fn reclaim(&mut self, ends: &impl Ends) {
         self.tickets.retain(|ticket| {
             let is_alone = ticket.launcher.as_ref().is_none_or(|it| ends.ended(it));
-            !is_alone
-                || match &ticket.stage {
-                    Stage::Waiting | Stage::Placed => false,
-                    Stage::Starting => true,
-                    Stage::Running(program) => !ends.group_ended(program),
-                }
+            !is_alone || ticket.stage == Stage::Starting || ticket.is_left(ends)
         });
     }
 
@@ -205,7 +279,7 @@ impl Queue {
 #[cfg(test)]
 mod reviewer_admission_tests {
     use super::{Ends, Process, Queue, Stage};
-    use crate::ProcessBirthIdentity;
+    use crate::{ProcessBirthIdentity, ProcessRow};
     use std::collections::BTreeSet;
 
     fn process(pid: i32) -> Process {
@@ -228,6 +302,24 @@ mod reviewer_admission_tests {
         }
         fn group_ended(&self, process: &Process) -> bool {
             self.1.contains(&process.pid)
+        }
+        fn table(&self) -> Option<Vec<ProcessRow>> {
+            None
+        }
+    }
+
+    /// A machine that has these processes alone.
+    struct Table(Option<Vec<ProcessRow>>);
+
+    impl Ends for Table {
+        fn ended(&self, process: &Process) -> bool {
+            (self.0.iter().flatten()).all(|row| row.pid != process.pid)
+        }
+        fn group_ended(&self, process: &Process) -> bool {
+            (self.0.iter().flatten()).all(|row| row.pgid != process.pid)
+        }
+        fn table(&self) -> Option<Vec<ProcessRow>> {
+            self.0.clone()
         }
     }
 
@@ -371,6 +463,56 @@ mod reviewer_admission_tests {
         assert_eq!(placed(&queue), ["call"]);
         queue.reclaim(&Gone(BTreeSet::new(), BTreeSet::from([2])));
         assert_eq!(queue.tickets.len(), 0);
+    }
+
+    /// Whatever the program started in groups of their own keeps the place too,
+    /// once a look saw it, and nothing else does.
+    #[test]
+    fn a_child_in_another_group_keeps_the_place() {
+        let row = |pid, ppid, pgid, started| ProcessRow {
+            pid,
+            ppid,
+            pgid,
+            sid: 1,
+            started,
+        };
+        let launcher = row(1, 0, 1, 1);
+        // A stranger, and one whose parent had the program's number before.
+        let others = [launcher, row(7, 0, 7, 1), row(8, 2, 8, 1)];
+        let with = |more: &[ProcessRow]| Table(Some([&others[..], more].concat()));
+        let program = [row(2, 1, 2, 2), row(3, 2, 3, 3)];
+        for killed in [false, true] {
+            let mut queue = Queue::default();
+            let number = join(&mut queue, "a", "call", false);
+            queue.give(1);
+            (queue.at(number, Stage::Running(process(2)))).expect("placed");
+            queue.look(&with(&program));
+            // The program ended. Its child runs, and makes a group of its own.
+            let left = with(&[row(3, 0, 3, 3), row(4, 3, 4, 4)]);
+            queue.look(&left);
+            if killed {
+                queue.tickets[0].launcher = Some(process(9));
+            } else {
+                queue.give_back(number, &left);
+            }
+            for (table, there) in [
+                (left, 1),
+                (with(&[row(4, 0, 4, 4)]), 1),
+                (Table(None), 1),
+                // The same number in another session is no more the call's.
+                (
+                    with(&[ProcessRow {
+                        sid: 5,
+                        ..row(4, 0, 4, 5)
+                    }]),
+                    0,
+                ),
+            ] {
+                queue.look(&table);
+                queue.reclaim(&table);
+                assert_eq!(queue.tickets.len(), there, "{killed} {:?}", table.0);
+            }
+        }
     }
 
     #[test]

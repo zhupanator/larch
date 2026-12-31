@@ -7,12 +7,13 @@
 
 use super::{
     bindings::{env, process_host, state_dir},
+    programs::{handed_on, joined},
     round_files::write_durable,
 };
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
     ProcessBirthIdentityProbeOutput, ProcessEvent, ProcessEventKind, ProcessIdentityHost,
-    ProcessObserver, VendorProgram, collect_process_group_members_checked, hex_lower,
+    ProcessObserver, ProcessRow, VendorProgram, collect_process_group_members_checked, hex_lower,
     implement_epic::{
         reviewer_admission::{Ends, Process, Queue, Stage},
         settings::places_setting,
@@ -24,8 +25,11 @@ use std::{
     io::ErrorKind,
     os::unix::fs::DirBuilderExt as _,
     path::PathBuf,
-    sync::Arc,
-    thread,
+    sync::{
+        Arc,
+        mpsc::{RecvTimeoutError, Sender, channel},
+    },
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -33,6 +37,9 @@ use std::{
 const QUEUE: &str = "calls.json";
 /// Between two looks of a waiting call; shorter in the tests.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 500 });
+
+/// Between two looks of a launcher for what its programs started.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// The machine's processes.
 struct Machine(std::rc::Rc<dyn ProcessIdentityHost>);
@@ -54,6 +61,10 @@ impl Ends for Machine {
         self.ended(process)
             && collect_process_group_members_checked(&*self.0, process.pid)
                 .is_some_and(|members| members.is_empty())
+    }
+
+    fn table(&self) -> Option<Vec<ProcessRow>> {
+        self.0.process_table()
     }
 }
 
@@ -97,14 +108,15 @@ impl Places {
         }))
     }
 
-    /// Change the calls under their lock, once those whose launchers were killed
-    /// are out, and give the free places away.
+    /// Change the calls under their lock, once what runs was looked at and those
+    /// whose launchers were killed are out, and give the free places away.
     fn change<T>(
         &self,
         machine: &Machine,
         change: impl FnOnce(&mut Queue) -> T,
     ) -> Result<T, String> {
         self.held(|queue| {
+            queue.look(machine);
             queue.reclaim(machine);
             let changed = change(queue);
             queue.give(self.count);
@@ -153,9 +165,10 @@ impl Places {
         let launcher = self.launcher.clone();
         let number = self.change(&machine, |queue| queue.join(child, call, first, launcher))?;
         // It gives the ticket back on every way out.
-        let place = Place {
+        let mut place = Place {
             places: self.clone(),
             number,
+            looks: None,
         };
         loop {
             let stage = self.change(&machine, |queue| {
@@ -164,10 +177,27 @@ impl Places {
             match stage {
                 Some(Stage::Waiting) if goes_on() => thread::sleep(POLL),
                 Some(Stage::Waiting) => return Ok(None),
-                Some(_) => return Ok(Some(place)),
+                Some(_) => {
+                    place.looks = Some(self.clone().looking());
+                    return Ok(Some(place));
+                }
                 None => return Err(format!("{call} is no more among the waiting calls")),
             }
         }
+    }
+
+    /// Look at what runs again and again, until the sender is dropped.
+    fn looking(self) -> (Sender<()>, JoinHandle<()>) {
+        let (stop, stopped) = channel();
+        let look = move || {
+            let machine = Machine(process_host());
+            while stopped.recv_timeout(LOOK) == Err(RecvTimeoutError::Timeout) {
+                if let Err(why) = self.held(|queue| queue.look(&machine)) {
+                    eprintln!("the programs at the reviewers' places were not looked at: {why}");
+                }
+            }
+        };
+        (stop, thread::spawn(handed_on(look)))
     }
 
     /// The calls that keep a place because nobody knows whether they run: their
@@ -199,6 +229,8 @@ impl Places {
 pub struct Place {
     places: Places,
     number: u64,
+    /// The looks while it is held, and what ends them.
+    looks: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
 impl Place {
@@ -224,6 +256,12 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
+        if let Some((stop, looks)) = self.looks.take() {
+            drop(stop);
+            if looks.join().is_err() {
+                eprintln!("the looks at a reviewer's place panicked");
+            }
+        }
         let machine = Machine(process_host());
         let given = (self.places).change(&machine, |queue| queue.give_back(self.number, &machine));
         if let Err(why) = given {
@@ -252,16 +290,21 @@ impl ProcessObserver for Watch {
     }
 
     fn spawned(&self, pid: i32) {
-        // One that ended already is its launcher's to tell of.
-        if let Some(program) = process(pid) {
-            self.at(Stage::Running(program));
+        // It is called within an asynchronous runtime, where the host, which has
+        // one of its own, can't be dropped.
+        let asked = thread::scope(|scope| scope.spawn(handed_on(|| process(pid))).join());
+        match joined(asked, "the look at a started program") {
+            Ok(Some(program)) => self.at(Stage::Running(program)),
+            // One that ended already is its launcher's to tell of.
+            Ok(None) => {}
+            Err(why) => eprintln!("{why}"),
         }
     }
 }
 
 #[cfg(test)]
 mod admission_tests {
-    use super::{POLL, Place, Places, Process, process};
+    use super::{POLL, Place, Places, Process, Stage, process};
     use crate::implement_epic_commands::bindings::{set_test_env, set_test_processes};
     use larch_core::{ProcessEvent, ProcessEventKind, VendorProgram};
     use larch_test_support::{FakeProcesses, OnTerm};
@@ -405,6 +448,23 @@ mod admission_tests {
         }
         assert!(of("o/r#1", VendorProgram::Cursor).is_none());
         set_test_env(None);
+    }
+
+    /// The runner tells of a start within its runtime, where the machine's host
+    /// can't be dropped.
+    #[test]
+    fn a_program_is_recorded_from_within_a_runtime() {
+        let dir = tempfile::tempdir().expect("dir");
+        let place = now(&places(&dir, 1, own()), "first").expect("place");
+        let watch = place.watch();
+        let runtime = larch_adapters::runtime::LarchRuntime::new().expect("runtime");
+        // Asked for here: it asks the host too.
+        let program = own();
+        runtime.block_on(async { watch.spawned(program.pid) });
+        let stage = (place.places)
+            .held(|queue| queue.ticket(place.number).map(|it| it.stage.clone()))
+            .expect("read");
+        assert_eq!(stage, Some(Stage::Running(program)));
     }
 
     /// A file that can't be read is no empty queue.

@@ -352,7 +352,7 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     );
     let coverage = section(&workflow, "\n  rust-coverage:");
     let conditions: Vec<_> = coverage.split("        if: ").skip(1).collect();
-    assert_eq!(conditions.len(), 5);
+    assert_eq!(conditions.len(), 6);
     for condition in conditions {
         assert!(condition.contains("${{ !cancelled() && "), "{condition}");
         let condition = condition.split("}}").next().expect("condition");
@@ -2949,6 +2949,41 @@ fn a_red_shard_lists_its_failed_tests() {
     assert!(status.expect("bash").success());
     let listed = fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list");
     assert_eq!(listed, "");
+}
+
+/// The summary of a run adds up the processes of a test, and names the ten costliest.
+#[test]
+fn the_summary_names_the_costliest_unit_tests() {
+    let folder = tempfile::tempdir().expect("folder");
+    for shard in 1..=2 {
+        let results = format!("results/rust-coverage-profiles-shard-{shard}");
+        let results = folder.path().join(results);
+        fs::create_dir_all(&results).expect("results");
+        let counts: String = (1..=6)
+            .map(|test| format!("a::s{shard}_t{test}\t9\t9\t{}\n", shard * 1_000 + test * 100))
+            .chain([format!("a::s{shard}_t6\t9\t9\t5000\n")])
+            .collect();
+        fs::write(results.join("file-counts.tsv"), counts).expect("counts");
+    }
+    let script = step_script(
+        ".github/workflows/ci.yaml",
+        "List the costliest unit tests in the summary",
+    );
+    let output = isolated("bash", folder.path())
+        .args(["-c", &script])
+        .env("RUNNER_TEMP", folder.path())
+        .env("GITHUB_STEP_SUMMARY", folder.path().join("summary"))
+        .output()
+        .expect("bash");
+    assert!(output.status.success(), "{output:?}");
+    let summary = fs::read_to_string(folder.path().join("summary")).expect("summary");
+    assert!(
+        summary.contains("\n32 s of processor time in 12 tests."),
+        "{summary}"
+    );
+    let rows: Vec<_> = summary.lines().filter(|line| line.contains("::")).collect();
+    assert_eq!(rows.len(), 10, "{summary}");
+    assert_eq!(rows[..2], ["| 7.6 | `a::s2_t6` |", "| 6.6 | `a::s1_t6` |"]);
 }
 
 /// `Main from nothing` runs the harnesses and the checks of generated files and pins

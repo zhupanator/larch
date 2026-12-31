@@ -95,10 +95,10 @@ fn a_launch_past_the_ttl_leaves_the_lock_of_the_next_one() {
     for delayed in [true, false] {
         let slow = external_startup_lock_acquire(&root, &config).expect("slow lock");
         assert!(slow.is_acquired());
-        // What a launch does that finds the lock too old. The old directory stays
-        // beside it, so that the new one can't get its inode.
-        let old = directory.path().join(format!("old-{delayed}"));
-        fs::rename(&lock, &old).expect("take the old lock away");
+        // What a launch does that finds the lock too old, far later than here. Some
+        // file systems count the time in steps of a few milliseconds.
+        fs::remove_dir(&lock).expect("take the old lock away");
+        thread::sleep(Duration::from_millis(30));
         let next = external_startup_lock_acquire(&root, &config).expect("next lock");
         assert!(next.is_acquired());
         if delayed {

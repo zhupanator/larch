@@ -161,36 +161,25 @@ pub struct StartupLockState {
 }
 
 /// A lock directory that this launch made. A later launch takes over a lock past
-/// its TTL, and the directory at the path is then its own.
+/// its TTL. The directory at the path is then its own, and was made later.
 #[derive(Clone, Debug)]
 struct OwnedLock {
     path: crate::ConfinedPath,
-    made: Option<DirectoryId>,
-}
-
-/// The device and inode of a directory.
-type DirectoryId = (u64, u64);
-
-#[cfg(unix)]
-fn directory_id(path: &crate::ConfinedPath) -> Option<DirectoryId> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let found = fs::symlink_metadata(path.path()).ok()?;
-    Some((found.dev(), found.ino()))
-}
-
-#[cfg(not(unix))]
-const fn directory_id(_path: &crate::ConfinedPath) -> Option<DirectoryId> {
-    None
+    made: SystemTime,
 }
 
 impl OwnedLock {
     fn remove(&self) -> Result<(), StartupLockError> {
-        if self.made.is_some() && directory_id(&self.path) != self.made {
-            return Ok(());
+        match lock_time(&self.path) {
+            Ok(made) if made != self.made => Ok(()),
+            _ => remove_lock(&self.path),
         }
-        remove_lock(&self.path)
     }
+}
+
+/// When the lock directory was made: nothing is ever written into it.
+fn lock_time(path: &crate::ConfinedPath) -> io::Result<SystemTime> {
+    fs::symlink_metadata(path.path())?.modified()
 }
 
 impl StartupLockState {
@@ -234,19 +223,20 @@ pub fn external_startup_lock_acquire(
         }
         match builder.create(candidate.path()) {
             Ok(()) => {
-                let acquired = match temporary_root.confine(&lock_path, PathIntent::Cache) {
-                    Ok(acquired) => acquired,
+                let acquired = temporary_root
+                    .confine(&lock_path, PathIntent::Cache)
+                    .map_err(StartupLockError::from)
+                    .and_then(|path| {
+                        let made = lock_time(&path)?;
+                        Ok(OwnedLock { path, made })
+                    });
+                return match acquired {
+                    Ok(lock) => Ok(StartupLockState { lock: Some(lock) }),
                     Err(error) => {
                         let _removed = remove_lock(&candidate);
-                        return Err(error.into());
+                        Err(error)
                     }
                 };
-                return Ok(StartupLockState {
-                    lock: Some(OwnedLock {
-                        made: directory_id(&acquired),
-                        path: acquired,
-                    }),
-                });
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if lock_is_stale(&candidate, config.ttl) && remove_lock(&candidate).is_ok() {
@@ -264,9 +254,8 @@ pub fn external_startup_lock_acquire(
 
 fn lock_is_stale(path: &crate::ConfinedPath, ttl: Duration) -> bool {
     path.revalidate().is_ok()
-        && fs::symlink_metadata(path.path())
+        && lock_time(path)
             .ok()
-            .and_then(|metadata| metadata.modified().ok())
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age >= ttl)
 }

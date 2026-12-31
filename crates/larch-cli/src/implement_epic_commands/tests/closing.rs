@@ -1,0 +1,329 @@
+//! `finish` of an epic of protocol 3 on both fake forges (#9574): what keeps the
+//! epic open, and that a decision is kept before the close and read after it.
+#[cfg(test)]
+mod closing_tests {
+    use super::super::{
+        block_on,
+        loop_ledger::loop_ledger_tests::Loop,
+        names,
+        phases::phases_tests::{checkpoint, larch_runs, looped, session},
+    };
+    use crate::implement_epic_commands::{Outcome, Run, closing::finish, progress::advance};
+    use larch_core::{
+        implement_epic::{
+            closing::{Residual, Resolved, Review},
+            forge::{Failure, FailureKind, ForgeKind},
+            going_on::{Action, Course},
+            phases::{Phase, Position},
+            table::{StateTable, Step, StepKind, StepState},
+        },
+        review_engine::subject::{Place, Severity, Unit},
+    };
+    use std::fs;
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const WORDS: &str = "The settings have a page.";
+
+    fn at(phase: Phase) -> Position {
+        Position {
+            phase,
+            cycle: 1,
+            round: 1,
+        }
+    }
+
+    /// The records of a review that found nothing.
+    fn quiet(epic: &str) -> Review {
+        let place = Place {
+            subject: epic.to_owned(),
+            unit: Unit::Epic { cycle: 1 },
+            round: 1,
+        };
+        Review {
+            course: Course {
+                position: at(Phase::Closing),
+                due: vec![Action::Resolve(Vec::new())],
+                decided: vec![(place, "round 1: C0 B0 = 0, enough".to_owned())],
+            },
+            resolution: None,
+            open: Vec::new(),
+        }
+    }
+
+    /// An epic whose one child is done and whose review is over, at its closing.
+    struct Ended {
+        looped: Loop,
+        run: Run,
+    }
+
+    impl Ended {
+        fn new(kind: ForgeKind) -> Self {
+            let looped = looped(kind);
+            larch_runs(3);
+            let (run, _) = session(&looped, 1, 3);
+            let child = format!("{}#2", names(kind).app);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&child));
+            step.state = StepState::Done;
+            let table = StateTable {
+                protocol: 3,
+                ..StateTable::new(vec![step])
+            };
+            run.save_table(&table).expect("table");
+            looped
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(&child)
+                .expect("child")
+                .open = false;
+            checkpoint(&looped, &run).expect("first checkpoint");
+            for phase in [Phase::GrandReview, Phase::Resolution, Phase::Closing] {
+                advance(&run, at(phase)).expect("a legal move");
+                checkpoint(&looped, &run).expect("checkpoint");
+            }
+            Self { looped, run }
+        }
+
+        fn finish_with(&self, review: Result<Review, String>) -> Result<Outcome, String> {
+            block_on(finish(
+                self.looped.world.dyn_forge(),
+                &self.run,
+                WORDS,
+                &|| review.clone(),
+            ))
+        }
+
+        fn finish(&self) -> Result<Outcome, String> {
+            self.finish_with(Ok(quiet(self.looped.epic)))
+        }
+
+        /// `finish` is refused with these lines, and the epic stays open.
+        fn refused(&self, review: Result<Review, String>, want: &[&str]) {
+            let outcome = self.finish_with(review).expect("an answer");
+            assert_eq!((outcome.code, outcome.lines), (1, texts(want)));
+            assert!(self.is_open());
+            assert!(!self.run.exists("summary.md"));
+        }
+
+        fn is_open(&self) -> bool {
+            self.looped.world.forge.state().issues[self.looped.epic].open
+        }
+
+        fn closes(&self) -> usize {
+            let state = self.looped.world.forge.state();
+            let closes = state.calls.iter();
+            closes.filter(|it| it.starts_with("close-epic")).count()
+        }
+
+        /// The bodies of the epic's comments that keep a decision.
+        fn kept(&self) -> Vec<String> {
+            let state = self.looped.world.forge.state();
+            let all = state.issues[self.looped.epic].comments.iter();
+            all.map(|it| it.body.clone())
+                .filter(|it| it.starts_with("<!-- implement-epic:closing:"))
+                .collect()
+        }
+    }
+
+    fn texts(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|it| (*it).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_whole_epic_is_closed_once_and_its_figures_are_the_records() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let epic = ended.looped.epic;
+            let outcome = ended.finish().expect("finish");
+            assert_eq!(
+                (outcome.code, &*outcome.lines[0]),
+                (0, &*format!("closed {epic}"))
+            );
+            assert!(!ended.is_open());
+            let summary = ended.run.read("summary.md");
+            for part in [
+                WORDS,
+                "Child Issues: 1",
+                "The final review: 1 cycle, 1 round.",
+                "- cycle 1, round 1: C0 B0 = 0, enough",
+                "- the epic's own steps: 0 h 0 min, ",
+            ] {
+                assert!(summary.contains(part), "no `{part}` in {summary}");
+            }
+            let kept = ended.kept();
+            assert_eq!(kept.len(), 1);
+            assert!(!kept[0].contains(WORDS), "{}", kept[0]);
+            assert!(kept[0].contains("1 cycle, 1 round"), "{}", kept[0]);
+
+            // Asked again it reads the decision, whatever the evidence says now.
+            ended.run.write("summary.md", "").expect("lost");
+            let again = ended.finish_with(Err("unread".to_owned())).expect("again");
+            assert_eq!(again.lines[0], format!("already-closed {epic}"));
+            assert_eq!(ended.run.read("summary.md"), summary);
+            assert_eq!(ended.closes(), 1);
+        }
+    }
+
+    #[test]
+    fn a_lost_reply_is_read_from_the_epic() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let epic = ended.looped.epic;
+            let refusal = Failure::new(FailureKind::Timeout, "the close timed out");
+            let refusals = [("close_epic".to_owned(), [refusal].into())];
+            ended.looped.world.forge.state().refusals.extend(refusals);
+            let why = ended.finish().err().expect("it was not closed");
+            assert!(why.contains("was not closed: ") && why.contains("Run `finish` again"));
+            assert!(ended.is_open() && !ended.run.exists("summary.md"));
+            assert_eq!(ended.kept().len(), 1, "decided before the close");
+
+            let lost = "close_epic".to_owned();
+            ended.looped.world.forge.state().lost_answers.insert(lost);
+            let outcome = ended.finish().expect("finish");
+            assert_eq!(outcome.lines[0], format!("closed {epic}"));
+            assert_eq!((ended.closes(), ended.kept().len()), (1, 1));
+        }
+    }
+
+    #[test]
+    fn a_new_session_ends_with_the_summary_and_closes_nothing_again() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let looped = &ended.looped;
+            ended.finish().expect("finish");
+            let summary = ended.run.read("summary.md");
+            // The session broke off before it could tell anybody.
+            fs::remove_file(ended.run.dir.join("summary.md")).expect("lost");
+            let calls = looped.world.forge.state().calls.len();
+            let lines = looped.start_in_scratch().expect("the end");
+            assert_eq!(lines[0], "done");
+            assert_eq!(
+                lines.last().expect("a last"),
+                "terminal\tlifecycle-finalize"
+            );
+            assert_eq!(lines[1..lines.len() - 1].join("\n") + "\n", summary);
+
+            // Nothing of the run is left on this machine.
+            fs::remove_dir_all(looped.dir()).expect("loop directory");
+            let lines = looped.start_in_scratch().expect("the end").join("\n");
+            assert!(lines.contains("1 cycle, 1 round") && !lines.contains(WORDS));
+            assert!(lines.contains("only in the run's files"), "{lines}");
+            assert_eq!(looped.world.forge.state().calls.len(), calls);
+
+            // A comment that isn't the run's own proves nothing.
+            let mut state = looped.world.forge.state();
+            let issue = state.issues.get_mut(looped.epic).expect("epic");
+            for comment in &mut issue.comments {
+                comment.trusted = false;
+                comment.author = "stranger".to_owned();
+            }
+            drop(state);
+            let why = looped.start_in_scratch().expect_err("no decision");
+            assert!(why.contains("is closed: there is no run to start"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_decision_ends_no_epic_that_went_on() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let looped = &ended.looped;
+            ended.finish().expect("finish");
+            let mut state = looped.world.forge.state();
+            let body = &mut state.issues.get_mut(looped.epic).expect("epic").body;
+            *body = body.replace("Phase: closing", "Phase: resolution");
+            drop(state);
+            let why = looped.start_in_scratch().expect_err("not its end");
+            assert!(why.contains("is closed: there is no run to start"), "{why}");
+        }
+    }
+
+    #[test]
+    fn what_is_missing_keeps_the_epic_open_and_is_named() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let (epic, app) = (ended.looped.epic, names(kind).app);
+            let quiet = || quiet(epic);
+            ended.refused(
+                Err("no round is on record".to_owned()),
+                &["missing the final review's records: no round is on record"],
+            );
+            let mut review = quiet();
+            review.course.due = vec![Action::Verify { cycle: 1 }];
+            review.open = vec![format!("issue for {app} C1-R1-F1")];
+            ended.refused(
+                Ok(review),
+                &[
+                    "missing check of the repairs of cycle 1",
+                    &format!("missing issue for {app} C1-R1-F1"),
+                ],
+            );
+
+            // A defect that stays is told of in an issue that isn't there.
+            let mut review = quiet();
+            let told = format!("{app}#77");
+            review.resolution = Some(Resolved {
+                left: vec![Residual {
+                    name: "R1".to_owned(),
+                    project: app.to_owned(),
+                    severity: Severity::Blocking,
+                    regression: false,
+                    what: None,
+                    told: vec![told.clone(), "docs/limits.md".to_owned()],
+                    unmet: Vec::new(),
+                }],
+                ..Resolved::default()
+            });
+            let outcome = ended.finish_with(Ok(review.clone())).expect("an answer");
+            let want = format!("missing follow-up issue {told}: ");
+            assert!(outcome.lines[0].starts_with(&want), "{:?}", outcome.lines);
+            assert_eq!((outcome.code, outcome.lines.len()), (1, 1));
+
+            // The run is ahead of what the epic holds.
+            let mut table = ended.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            step.name = "s2".to_owned();
+            step.issue = None;
+            step.kind = StepKind::Skill;
+            step.state = StepState::Todo;
+            table.steps.push(step);
+            ended.run.save_table(&table).expect("table");
+            checkpoint(&ended.looped, &ended.run).expect("checkpoint");
+            ended.refused(Ok(quiet()), &["open step s2 todo"]);
+            table.steps[1].state = StepState::Done;
+            ended.run.save_table(&table).expect("table");
+            ended.refused(
+                Ok(quiet()),
+                &["missing checkpoint: the epic's description doesn't say yet that all is done"],
+            );
+            checkpoint(&ended.looped, &ended.run).expect("checkpoint");
+            assert_eq!(ended.finish().expect("finish").code, 0);
+        }
+    }
+
+    #[test]
+    fn an_epic_inside_the_epic_is_named_before_a_close_is_tried() {
+        let ended = Ended::new(ForgeKind::GitLab);
+        let forge = &ended.looped.world.forge;
+        forge.add_issue("g&3", "Later", "Plan.\n");
+        let set = |open: bool, parent: Option<&str>| {
+            let mut state = forge.state();
+            let nested = state.issues.get_mut("g&3").expect("nested");
+            nested.open = open;
+            nested.parent = parent.map(str::to_owned);
+        };
+        for open in [true, false] {
+            set(open, Some("g&1"));
+            let outcome = ended.finish().expect("an answer");
+            assert_eq!((outcome.code, outcome.lines.len()), (1, 1));
+            assert!(outcome.lines[0].starts_with("open epic g&3: "));
+            assert!(ended.is_open() && ended.closes() == 0);
+        }
+        // The operator closed it by hand.
+        forge.state().issues.get_mut("g&1").expect("epic").open = false;
+        let outcome = ended.finish().expect("finish");
+        assert_eq!(outcome.lines[0], "already-closed g&1");
+        assert!(ended.run.read("summary.md").contains(WORDS));
+    }
+}

@@ -331,18 +331,16 @@ pub fn start_loop(
         scratch: &scratch,
         ..*site
     };
-    let (open, body) = with_forge(site.epic, async |forge, _| {
-        forge
-            .read_epic(site.epic)
-            .await
-            .map(|view| (view.open, view.body))
-            .map_err(|error| error.to_string())
+    let view = with_forge(site.epic, async |forge, _| {
+        let view = forge.read_epic(site.epic).await;
+        view.map_err(|error| error.to_string())
     })?;
+    let (open, body) = (view.open, &view.body);
     let runs = super::bindings::runs();
     // An epic of another protocol is refused before anything of it is read
     // further; one that is closed needs no larch at all, as is said below.
     let recorded = if open {
-        blocks::check_protocol(&body, &runs)?
+        blocks::check_protocol(body, &runs)?
     } else {
         None
     };
@@ -355,7 +353,7 @@ pub fn start_loop(
         given,
         limit,
         asap: site.asap,
-        body: &body,
+        body,
     };
     let located = ledger::locate(site.scratch, &host, site.epic).map_err(|why| {
         let own = read(&two_dir, "epic").trim() == site.epic;
@@ -371,11 +369,14 @@ pub fn start_loop(
         pinned,
     } = located;
     if !open {
+        if let Some(lines) = super::closing::ended(site.epic, &view, &dir)? {
+            return Ok(lines);
+        }
         return Err(format!("{} is closed: there is no run to start", site.epic));
     }
     // Every reader of the state or plan block puts the parts back.
     let body = with_forge(site.epic, async |forge, _| {
-        blocks::parts::unfold(forge, site.epic, &body).await
+        blocks::parts::unfold(forge, site.epic, body).await
     })?;
     // A loop's pin holds though the epic has no state yet: its first session
     // may have stopped before the first checkpoint.

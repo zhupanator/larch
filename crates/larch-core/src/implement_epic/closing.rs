@@ -1,0 +1,336 @@
+//! The end of an epic of protocol 3 (contracts 16 and 22 of #10465, #9574): what is
+//! missing before it may close, and the summary that the operator reads.
+//!
+//! An epic closes by the evidence of each phase, never by a phase's name. All
+//! figures come from the records; nothing counts beside them.
+
+use super::{
+    cost::Amount,
+    cost_table::{Spent, dollars, short_reference},
+    going_on::{Action, Course},
+    phases::{Phase, Position},
+    timeline::Entry,
+};
+use crate::review_engine::subject::{ItemId, Severity, Unit};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
+/// The name of the comment, one for each session, that keeps the closing decision.
+pub const DECISION: &str = "closing";
+
+/// What stands for the text that is not made public.
+const KEPT_BACK: &str = "The epic is done. This copy was kept on the epic, which others may read: the session's own words and the titles of findings are only in the run's files.";
+
+/// What the records of the final review say at the end of the epic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Review {
+    pub course: Course,
+    /// How the harms were settled that the review left. `None` when nothing began it.
+    pub resolution: Option<Resolved>,
+    /// What else isn't finished, such as a finding that needs an issue.
+    pub open: Vec<String>,
+}
+
+/// The end of the resolution.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Resolved {
+    /// Every defect that it took up.
+    pub defects: BTreeSet<ItemId>,
+    /// Each part that isn't finished.
+    pub open: Vec<String>,
+    /// How each harm ended that no whole repair took away.
+    pub settled: Vec<String>,
+    /// What stays.
+    pub left: Vec<Residual>,
+}
+
+/// One defect that stays, in one project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Residual {
+    pub name: String,
+    pub project: String,
+    pub severity: Severity,
+    /// Whether a remedy brought it.
+    pub regression: bool,
+    /// Its title, unless it is private.
+    pub what: Option<String>,
+    /// Where people are told of it.
+    pub told: Vec<String>,
+    /// The exit criteria that stay unmet.
+    pub unmet: Vec<String>,
+}
+
+/// Each piece of evidence that the review of an epic at `position` still lacks, a
+/// line each. With none the epic may close, as far as its review goes.
+#[must_use]
+pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if position.phase != Phase::Closing {
+        lines.push(format!("missing phase closing: the epic is at {position}"));
+    }
+    let review = match review {
+        Ok(review) => review,
+        Err(why) => {
+            lines.push(format!("missing the final review's records: {why}"));
+            return lines;
+        }
+    };
+    let nothing = Resolved::default();
+    let resolved = review.resolution.as_ref().unwrap_or(&nothing);
+    for action in &review.course.due {
+        match action {
+            Action::Freeze { cycle } => {
+                lines.push(format!("missing review cycle {cycle}: its snapshot"));
+            }
+            Action::Search { cycle, round } => {
+                lines.push(format!("missing review cycle {cycle} round {round}"));
+            }
+            Action::Repair(place) => lines.push(format!(
+                "missing repairs of {place}: not each of its findings has a child"
+            )),
+            Action::Wait(steps) => {
+                lines.extend(steps.iter().map(|step| format!("missing repair {step}")));
+            }
+            Action::Verify { cycle } => {
+                lines.push(format!("missing check of the repairs of cycle {cycle}"));
+            }
+            Action::CheckLate(prs) => {
+                lines.extend(prs.iter().map(|pr| format!("missing check of late {pr}")));
+            }
+            Action::Resolve(harms) => {
+                let unsettled = harms
+                    .iter()
+                    .filter(|it| !resolved.defects.contains(&it.defect));
+                lines.extend(unsettled.map(|harm| {
+                    let names: Vec<String> =
+                        harm.findings.iter().map(ToString::to_string).collect();
+                    format!("missing resolution of {}", names.join(", "))
+                }));
+            }
+        }
+    }
+    let open = resolved.open.iter().chain(&review.open);
+    lines.extend(open.map(|what| format!("missing {what}")));
+    let untold = resolved.left.iter().filter(|it| it.told.is_empty());
+    lines.extend(untold.map(|it| {
+        let what = if it.regression {
+            "regression"
+        } else {
+            "defect"
+        };
+        format!(
+            "missing disclosure of the {what} {} that stays in {}",
+            it.name, it.project
+        )
+    }));
+    lines
+}
+
+/// The note of a move, in the run's log. It has no word `round`, which the log
+/// puts a step's round after.
+#[must_use]
+pub fn moved(
+    Position {
+        phase,
+        cycle,
+        round,
+    }: Position,
+) -> String {
+    format!("{MOVED}{} C{cycle}-R{round}", phase.as_str())
+}
+
+/// The position that a note tells of: [`moved`] read back.
+fn told(note: &str) -> Option<Position> {
+    let (phase, at) = note.strip_prefix(MOVED)?.split_once(" C")?;
+    let (cycle, round) = at.split_once("-R")?;
+    Some(Position {
+        phase: Phase::parse(phase)?,
+        cycle: cycle.parse().ok()?,
+        round: round.parse().ok()?,
+    })
+}
+
+const MOVED: &str = "the epic is now at ";
+
+/// The seconds of each phase, in the order of [`Phase::ALL`], over the logs
+/// of all sessions up to `now`. `None` when the logs don't tell the first move.
+#[must_use]
+pub fn times(entries: &[Entry], now: i64) -> Option<[i64; 5]> {
+    let mut moves: Vec<(i64, Position)> = entries
+        .iter()
+        .filter(|entry| entry.label == "run")
+        .filter_map(|entry| Some((entry.time, told(&entry.text)?)))
+        .collect();
+    moves.sort_by_key(|(time, _)| *time);
+    let (_, first) = moves.first()?;
+    Position::START.may_become(*first).ok()?;
+    let begun = entries.iter().map(|entry| entry.time).min()?;
+    let mut spent = [0; 5];
+    let mut at = (begun, Phase::Children);
+    for (time, to) in moves
+        .into_iter()
+        .map(|(time, to)| (time, to.phase))
+        .chain([(now, Phase::Closing)])
+    {
+        spent[at.1 as usize] += time - at.0;
+        at = (time, to);
+    }
+    Some(spent)
+}
+
+/// The figures of an epic's end.
+#[derive(Clone, Copy, Debug)]
+pub struct Figures<'a> {
+    pub times: Option<[i64; 5]>,
+    pub spent: Result<&'a Spent, &'a str>,
+}
+
+/// The summary's text: what the session `said`, then what the records say. Without
+/// `said` it is the copy that the epic keeps, for all who can read the epic.
+#[must_use]
+pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> String {
+    let mut text = said.unwrap_or(KEPT_BACK).trim_end().to_owned();
+    text.push_str("\n\n");
+    text += &rounds(&review.course);
+    if let Some(resolved) = &review.resolution {
+        text += &ended(resolved, said.is_some());
+    }
+    text += &spent(figures);
+    text.trim_end().to_owned()
+}
+
+/// The rounds and cycles with their counts.
+fn rounds(course: &Course) -> String {
+    let cycle = |unit: &Unit| match unit {
+        Unit::Epic { cycle } => Some(*cycle),
+        _ => None,
+    };
+    let own: Vec<u8> = (course.decided.iter())
+        .filter_map(|(place, _)| cycle(&place.unit))
+        .collect();
+    let cycles: BTreeSet<&u8> = own.iter().collect();
+    let mut text = format!(
+        "The final review: {}, {}.\n",
+        counted(cycles.len(), "cycle"),
+        counted(own.len(), "round")
+    );
+    for (place, line) in &course.decided {
+        let _ = match cycle(&place.unit) {
+            Some(cycle) => writeln!(text, "- cycle {cycle}, {line}"),
+            None => writeln!(text, "- {line}"),
+        };
+    }
+    text
+}
+
+fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+/// What was settled other than by a repair, and what stays. Titles are only for
+/// `ours`, the operator.
+fn ended(resolved: &Resolved, ours: bool) -> String {
+    let mut text = String::new();
+    if !resolved.settled.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nSettled other than by a whole repair ({}){}",
+            resolved.settled.len(),
+            if ours { ":" } else { "." }
+        );
+        for line in resolved.settled.iter().filter(|_| ours) {
+            let _ = writeln!(text, "- {line}");
+        }
+    }
+    if !resolved.left.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nStill there at the end, with the exit criteria not met:"
+        );
+    }
+    for one in &resolved.left {
+        let severity = match one.severity {
+            Severity::Critical => "critical",
+            Severity::Blocking => "blocking",
+        };
+        let _ = write!(text, "- {} in {}, {severity}", one.name, one.project);
+        if one.regression {
+            text += ", brought by a remedy";
+        }
+        if let Some(what) = one.what.as_ref().filter(|_| ours) {
+            let _ = write!(text, ": {what}");
+        }
+        if ours {
+            let _ = write!(text, "; told in {}", one.told.join(", "));
+            if !one.unmet.is_empty() {
+                let _ = write!(text, "; not met: {}", one.unmet.join("; "));
+            }
+        }
+        text.push('\n');
+    }
+    text
+}
+
+const fn title(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Children => "the epic's own steps",
+        Phase::GrandReview => "the final review's rounds",
+        Phase::Repairs => "its repairs and their checks",
+        Phase::Resolution => "its resolution",
+        Phase::Closing => "the closing",
+    }
+}
+
+fn spent(Figures { times, spent }: Figures<'_>) -> String {
+    let mut text = "\nTime and dollars by phase, up to the closing:\n".to_owned();
+    for (at, phase) in Phase::ALL.into_iter().enumerate() {
+        let time = times.map_or_else(
+            || "time unknown".to_owned(),
+            |times| format!("{} h {} min", times[at] / 3600, times[at] % 3600 / 60),
+        );
+        let cost = spent.map_or_else(|_| "?".to_owned(), |spent| spent.phases[at].show(dollars));
+        let _ = writeln!(text, "- {}: {time}, {cost}", title(phase));
+    }
+    let spent = match spent {
+        Ok(spent) => spent,
+        Err(why) => {
+            let _ = writeln!(text, "- the cost can't be read: {why}");
+            return text;
+        }
+    };
+    let _ = writeln!(
+        text,
+        "- the sessions, the loop and what no step owns: {}\n- in all: {}",
+        spent.shared.show(dollars),
+        spent.total().show(dollars)
+    );
+    let mut issues: BTreeMap<&str, Amount> = BTreeMap::new();
+    for (issue, amount) in &spent.issues {
+        let sum = issues.entry(issue).or_default();
+        *sum = sum.plus(*amount);
+    }
+    if issues.is_empty() {
+        return text;
+    }
+    let count = issues.len() as u128;
+    let each = |sum: Amount| {
+        let mean = sum.map(|sum| (2 * sum + count) / (2 * count));
+        mean.show(dollars)
+    };
+    let list: Vec<String> = (issues.iter())
+        .map(|(issue, sum)| format!("{} {}", short_reference(issue), sum.show(dollars)))
+        .collect();
+    let _ = writeln!(
+        text,
+        "\nDollars of each finished issue, repairs too: {}. On average {}, and {} with a share of all else.",
+        list.join(", "),
+        each(issues.values().copied().sum()),
+        each(spent.total())
+    );
+    text
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,10 +13,12 @@ use super::{
 use larch_core::implement_epic::{
     authority::session_comments,
     cost::{Pricing, render_agents},
-    cost_table::{Charged, Inputs, StepInput, none_line, render},
+    cost_table::{self, Charged, Inputs, Spent, StepInput, none_line, render},
     forge::RunForge,
     handback::recording::known_count,
-    parse_utc, protocol,
+    parse_utc,
+    phases::Phase,
+    protocol,
     records::{CostRow, Costs, gather, parse_costs},
     reviewed::reviewer_file,
     sorting::measure::rounds_of,
@@ -211,6 +213,28 @@ fn measure(run: &Run, state: &StateTable, inputs: &mut Inputs) {
 
 /// The table's lines for `run` over the sessions of `scope`.
 fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
+    with_forge(&run.epic(), async |forge, _| {
+        Ok(render(&inputs(forge, run, scope).await?))
+    })
+}
+
+/// What the epic of `run` came to by phase, over all its sessions; `phase_of`
+/// gives that of a step in `table`.
+///
+/// # Errors
+/// As [`table_lines`].
+pub(super) async fn spent(
+    forge: &dyn RunForge,
+    run: &Run,
+    table: &StateTable,
+    phase_of: &dyn Fn(&StateTable, &str) -> Phase,
+) -> Result<Spent, String> {
+    let inputs = inputs(forge, run, &Scope::All).await?;
+    Ok(cost_table::spent(&inputs, |step| phase_of(table, step)))
+}
+
+/// What the table of `run` over the sessions of `scope` is made from.
+async fn inputs(forge: &dyn RunForge, run: &Run, scope: &Scope) -> Result<Inputs, String> {
     let all = matches!(scope, Scope::All);
     let wide = !matches!(scope, Scope::Own);
     if run.read("state.tsv").trim().is_empty() {
@@ -222,92 +246,90 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
     let started = parse_list(&run.read("started"));
     let own_logs = parse_timeline(&step_logs(run)).0;
     let epic = run.epic();
-    with_forge(&epic, async |forge, _| {
-        let recorded = recorded(forge, &epic).await?;
-        let mut inputs = Inputs {
-            all,
-            own: own.clone(),
-            started: started.clone(),
-            ..Inputs::default()
-        };
-        if let Scope::Since { first, counted } = scope {
-            inputs.since = Some(first.clone());
-            inputs.counted.clone_from(counted);
-        }
-        let mut dates = Vec::new();
-        let mut keys: Vec<String> = match scope {
-            Scope::Own => Vec::new(),
-            Scope::All => recorded.keys().cloned().collect(),
-            Scope::Since { first, .. } => recorded
-                .keys()
-                .filter(|key| key.as_str() >= first.as_str())
-                .cloned()
-                .collect(),
-        };
-        if !keys.contains(&own) {
-            keys.push(own.clone());
-            keys.sort();
-        }
-        for key in &keys {
-            let comment = recorded.get(key).and_then(|session| session.costs.as_ref());
-            if *key == own {
-                if let Some((rows, date, missing)) = &now {
-                    dates.extend(date.clone());
-                    inputs.sessions.push(Charged {
-                        key: key.clone(),
-                        rows: rows.clone(),
-                        floor: None,
-                        whole_loop: false,
-                        missing: missing.clone(),
-                    });
-                    continue;
-                }
-                if comment.is_none() {
-                    inputs.own_unpriced = true;
-                    continue;
-                }
-            }
-            let Some(costs) = comment else {
+    let recorded = recorded(forge, &epic).await?;
+    let mut inputs = Inputs {
+        all,
+        own: own.clone(),
+        started: started.clone(),
+        ..Inputs::default()
+    };
+    if let Scope::Since { first, counted } = scope {
+        inputs.since = Some(first.clone());
+        inputs.counted.clone_from(counted);
+    }
+    let mut dates = Vec::new();
+    let mut keys: Vec<String> = match scope {
+        Scope::Own => Vec::new(),
+        Scope::All => recorded.keys().cloned().collect(),
+        Scope::Since { first, .. } => recorded
+            .keys()
+            .filter(|key| key.as_str() >= first.as_str())
+            .cloned()
+            .collect(),
+    };
+    if !keys.contains(&own) {
+        keys.push(own.clone());
+        keys.sort();
+    }
+    for key in &keys {
+        let comment = recorded.get(key).and_then(|session| session.costs.as_ref());
+        if *key == own {
+            if let Some((rows, date, missing)) = &now {
+                dates.extend(date.clone());
                 inputs.sessions.push(Charged {
                     key: key.clone(),
-                    missing: vec!["a costs comment".to_owned()],
-                    ..Charged::default()
+                    rows: rows.clone(),
+                    floor: None,
+                    whole_loop: false,
+                    missing: missing.clone(),
                 });
                 continue;
-            };
-            dates.extend(costs.prices_read.clone());
-            let timeline = recorded
-                .get(key)
-                .map_or(&[][..], |session| &session.timeline);
+            }
+            if comment.is_none() {
+                inputs.own_unpriced = true;
+                continue;
+            }
+        }
+        let Some(costs) = comment else {
             inputs.sessions.push(Charged {
                 key: key.clone(),
-                rows: costs.rows.clone(),
-                floor: wide.then(|| floor(costs, timeline)).flatten(),
-                whole_loop: costs.driver_interval.is_none(),
-                missing: costs
-                    .missing
-                    .iter()
-                    .filter(|(item, _)| item == "-")
-                    .map(|(_, what)| what.clone())
-                    .collect(),
+                missing: vec!["a costs comment".to_owned()],
+                ..Charged::default()
             });
-        }
-        inputs.prices_read = dates.into_iter().max();
-        if wide {
-            inputs.keys = keys;
-        }
-        let levels = risk_levels(
-            recorded
-                .values()
-                .flat_map(|session| &session.timeline)
-                .chain(&own_logs),
-        );
-        // Only a short hand-back calls a count unknown: any other note is words.
-        let unknown = protocol::names_requests(run.protocol()?);
-        inputs.steps = steps(forge, &state, &levels, unknown).await;
-        measure(run, &state, &mut inputs);
-        Ok(render(&inputs))
-    })
+            continue;
+        };
+        dates.extend(costs.prices_read.clone());
+        let timeline = recorded
+            .get(key)
+            .map_or(&[][..], |session| &session.timeline);
+        inputs.sessions.push(Charged {
+            key: key.clone(),
+            rows: costs.rows.clone(),
+            floor: wide.then(|| floor(costs, timeline)).flatten(),
+            whole_loop: costs.driver_interval.is_none(),
+            missing: costs
+                .missing
+                .iter()
+                .filter(|(item, _)| item == "-")
+                .map(|(_, what)| what.clone())
+                .collect(),
+        });
+    }
+    inputs.prices_read = dates.into_iter().max();
+    if wide {
+        inputs.keys = keys;
+    }
+    let levels = risk_levels(
+        recorded
+            .values()
+            .flat_map(|session| &session.timeline)
+            .chain(&own_logs),
+    );
+    // Only a short hand-back calls a count unknown: any other note is words.
+    let unknown = protocol::names_requests(run.protocol()?);
+    inputs.steps = steps(forge, &state, &levels, unknown).await;
+    measure(run, &state, &mut inputs);
+    Ok(inputs)
 }
 
 /// Each step of the state as the table shows it, with its PRs' sizes from

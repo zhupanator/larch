@@ -22,3 +22,13 @@ Some lines need no answer, but tell what happened:
 - `untold` names a private finding whose text is on another machine, and its step if it has one. It can't be repaired from here. Tell the operator.
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
+
+## The end of the epic
+
+`finish` takes the file with your words for the operator: what the epic delivered, in a few sentences. It adds the figures itself, so give none.
+
+- **`missing …` and `open …`**: the epic isn't finished, and each line names one thing. Don't close the epic or an issue by hand to get past a line. Do what `next` gives, then run `finish` again.
+- **`missing checkpoint`**: run `checkpoint`, then `finish`.
+- **`open epic <ref>`**: larch closes no epic that holds another. Ask the operator to move it out, or to close this epic by hand.
+- **A refusal that ends with ``Run `finish` again``**: do that. It asks the epic first, so nothing is closed twice.
+- **`closed` or `already-closed`**: the epic is finished, and `summary` names the file for your hand-back.

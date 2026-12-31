@@ -93,6 +93,7 @@ pub mod chore;
 pub mod ci;
 pub mod ci_absence;
 pub mod clone;
+pub mod closing;
 pub mod conflict_round;
 pub mod continuation;
 pub mod cost;

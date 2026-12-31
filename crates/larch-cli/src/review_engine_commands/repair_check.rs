@@ -2,7 +2,7 @@
 //! call by [`drive`].
 
 use super::{
-    driving::{Brought, Ended, Ledger, Out, Work, drive},
+    driving::{Ended, Launcher, Ledger, Out, Work, drive},
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -12,7 +12,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        conversation::{Launch, Launched, RunsOn},
+        conversation::{Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
         subject::{Commit, Revision},
@@ -52,10 +52,7 @@ struct Bound<'a> {
 ///
 /// # Errors
 /// As [`drive`], and a call that is no check.
-pub fn check(
-    asked: &Asked<'_>,
-    launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
-) -> Result<Ended<Checked>, String> {
+pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Checked>, String> {
     if asked.call.duty != Duty::Check {
         return Err(format!("{} is no check", asked.call));
     }

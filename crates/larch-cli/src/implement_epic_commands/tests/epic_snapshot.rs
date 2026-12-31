@@ -8,13 +8,14 @@ mod epic_snapshot_tests {
         implement_epic::{
             epic_snapshot::{
                 Role, Snapshot,
-                map::{Answer, Interface, Judged, Kind, Map, Match},
+                map::{Answer, Interface, Judged, Kind, Map},
                 place, renamed, tree_name,
             },
             forge::{Branch, ForgeKind},
             table::{Step, StepKind},
         },
         review_engine::{
+            ledger::{Covered, Excluded, Kind as Why, Status},
             left::{Left, Open},
             record,
             subject::{Digest, ItemId, Severity},
@@ -137,16 +138,34 @@ mod epic_snapshot_tests {
             let dir = self.dir(cycle);
             let text = fs::read_to_string(dir.join("to-judge.json")).expect("questions");
             let mut judged: Judged = serde_json::from_str(&text).expect("questions");
-            for one in judged.criteria.values_mut() {
-                let children = match std::mem::take(&mut one.children) {
-                    Answer::Open => none(),
-                    known => known,
+            let ledger = &mut judged.ledger;
+            for entry in &mut ledger.obligations {
+                entry.status = Status::NotApplicable;
+                entry.read_at = none();
+                "it is settled elsewhere".clone_into(&mut entry.reason);
+            }
+            let mut titles = ledger.obligations[0].clone();
+            "titles".clone_into(&mut titles.id);
+            ledger.obligations.push(titles);
+            // What the questions leave open is in the list of items.
+            let known: Vec<String> = ledger.coverage.iter().map(|it| it.items.clone()).collect();
+            let items = fs::read_to_string(dir.join("items.tsv")).expect("items");
+            for item in items.lines().filter_map(|it| it.split('\t').next()) {
+                let is_title = item.ends_with(":title");
+                let excluded = Excluded {
+                    kind: Why::Context,
+                    reason: "it explains".to_owned(),
                 };
-                *one = Match {
-                    children,
-                    paths: none(),
-                    tests: none(),
-                };
+                if !known.iter().any(|it| it == item) {
+                    ledger.coverage.push(Covered {
+                        items: item.to_owned(),
+                        obligations: is_title.then(|| "titles".to_owned()).into_iter().collect(),
+                        excluded: (!is_title).then_some(excluded),
+                    });
+                }
+            }
+            for item in &self.snapshot(cycle).gathered.carried {
+                judged.about.insert(item.id.to_string(), none());
             }
             if judged.interfaces == Answer::Open {
                 judged.interfaces = interfaces;
@@ -156,6 +175,11 @@ mod epic_snapshot_tests {
             fs::write(&file, text).expect("judged");
             let words = format!("epic-map --cycle {cycle} --judged {}", file.display());
             let lines = self.epic.verb(&words).expect("a map");
+            let count = judged.ledger.obligations.len();
+            assert_eq!(
+                value(&lines, "obligations "),
+                format!("{count} satisfied=0 gap=0 untested=0 not-applicable={count} blocked=0")
+            );
             assert!(lines.last().expect("a line").ends_with(" complete"));
             let text = fs::read_to_string(dir.join("map.json")).expect("map");
             let at = place(&self.epic.run.epic(), cycle);
@@ -190,6 +214,7 @@ mod epic_snapshot_tests {
                 .expect("one");
             let mut map = renamed(&map, &back).expect("the old names");
             map.snapshot = id.clone();
+            map.ledger.snapshot_sha256 = id.to_string();
             fs::write(dir.join("map.json"), record::write(&map).expect("a map")).expect("map");
             let grown = folder.join("grown.json");
             for file in [&grown, left] {
@@ -269,8 +294,29 @@ mod epic_snapshot_tests {
         let control = snapshot.gathered.sources.iter();
         let control = control.filter(|it| it.role == Role::Control).count();
         assert_eq!(control, usize::from(kind == ForgeKind::GitLab));
+        // Questions that nobody answered are refused by the first open line.
+        let words = "epic-map --cycle 1 --judged";
+        let file = review.dir(1).join("to-judge.json");
+        let words = format!("{words} {}", file.display());
+        let why = epic.verb(&words).expect_err("open questions");
+        let fault = "ledger-violation constraint=revision entry=";
+        assert!(why.contains(fault), "{why}");
+        // Whatever a judgment holds, its refusal is one short line.
+        let text = fs::read_to_string(review.dir(1).join("to-judge.json")).expect("questions");
+        let twice = format!("\\u001b[2J{}", "x".repeat(9_000));
+        let twice = format!(
+            "{{\"{twice}\":1,\"{twice}\":1,{}",
+            &text[text.find('{').expect("an object") + 1..]
+        );
+        let file = review.dir(1).join("twice.json");
+        fs::write(&file, twice).expect("a judgment");
+        let why = epic
+            .verb(&format!("epic-map --cycle 1 --judged {}", file.display()))
+            .expect_err("a key is there twice");
+        assert!(why.len() < 1_500 && !why.contains('\u{1b}'), "{why}");
         let map = review.judge(1, none());
         assert_eq!(map.areas.len(), 1);
+        assert_eq!(map.areas[0].obligations.len(), map.ledger.obligations.len());
 
         // The branches move on, and the clones are gone.
         epic.on_main(app, "other", &[("a.txt", "z\n")]);
@@ -468,6 +514,34 @@ mod epic_snapshot_tests {
             .verb("epic-snapshot --cycle 2")
             .expect_err("no rest");
         assert!(why.contains("give what cycle 1 left"), "{why}");
+        // What nobody could examine is not lost with an unchanged child.
+        let judged = review.dir(1).join("judged.json");
+        let whole = fs::read_to_string(&judged).expect("judged");
+        let blocked = whole.replacen("\"not_applicable\"", "\"blocked\"", 1);
+        let words = format!("epic-map --cycle 1 --judged {}", judged.display());
+        fs::write(&judged, blocked).expect("judged");
+        let lines = review.epic.verb(&words).expect("a map");
+        assert!(lines.last().expect("a line").ends_with(" incomplete"));
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("blocked");
+        assert!(why.contains("1 obligation(s) are blocked"), "{why}");
+        fs::write(&judged, whole).expect("judged");
+        review.epic.verb(&words).expect("a map");
+        // A damaged map can't hide it behind a second key.
+        let map = review.dir(1).join("map.json");
+        let sound = fs::read_to_string(&map).expect("map");
+        let status = "\"status\": \"not_applicable\"";
+        assert!(sound.contains(status), "{sound}");
+        let twice = format!("\"status\": \"blocked\", {status}");
+        fs::write(&map, sound.replacen(status, &twice, 1)).expect("map");
+        let why = review
+            .epic
+            .verb("epic-snapshot --cycle 2")
+            .expect_err("a key twice");
+        assert!(why.contains("status"), "{why}");
+        fs::write(&map, sound).expect("map");
         let main = first.revision(app, "main").expect("main").revision();
         let left = Left {
             place: place(&review.epic.run.epic(), 1),

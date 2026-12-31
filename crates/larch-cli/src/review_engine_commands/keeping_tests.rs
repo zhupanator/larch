@@ -36,8 +36,12 @@ pub(super) mod review_engine_keeping_tests {
     use std::{
         ffi::OsStr,
         fs,
+        panic::{AssertUnwindSafe, catch_unwind},
         path::Path,
-        sync::{Barrier, LazyLock, Mutex},
+        sync::{
+            Barrier, LazyLock, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread,
     };
 
@@ -73,6 +77,8 @@ pub(super) mod review_engine_keeping_tests {
             run,
             prices: &PRICES,
             now: &|| AT.to_owned(),
+            admit: &|_, _| Ok(()),
+            leave: &|_| (),
         }
     }
 
@@ -208,7 +214,27 @@ pub(super) mod review_engine_keeping_tests {
             holds: &|id| Ok(!id.starts_with("old-")),
             restored: &|of| restored(&dir, &of.call),
         };
-        keeper(root).answer(&work, &fits, launch)
+        keeper(root).answer(&work, &fits, &mut |_, chosen, stage| launch(chosen, stage))
+    }
+
+    /// Whatever ends a call that was let in, it leaves once.
+    #[test]
+    fn a_call_that_panics_leaves_too() {
+        let there = tempfile::tempdir().expect("root");
+        let left = AtomicUsize::new(0);
+        let counted = |_: &CallId| {
+            left.fetch_add(1, Ordering::SeqCst);
+        };
+        let call = call("correctness", "whole", 1);
+        let asked = catch_unwind(AssertUnwindSafe(|| {
+            let ledger = Ledger {
+                leave: &counted,
+                ..ledger()
+            };
+            ask_by(ledger, (there.path(), &call, "one"), None, &mut nobody)
+        }));
+        assert!(asked.is_err());
+        assert_eq!(left.load(Ordering::SeqCst), 1);
     }
 
     fn answered(ended: Result<Ended<Findings>, String>) -> Findings {

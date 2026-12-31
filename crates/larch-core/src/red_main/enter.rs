@@ -299,12 +299,14 @@ async fn enter_once(
         match write(forge, commit, next.as_ref(), &run.head_sha).await? {
             ClaimWrite::Written | ClaimWrite::Gone => {}
             ClaimWrite::Lost => return Ok(None),
-            ClaimWrite::Refused(_) => {
+            ClaimWrite::Refused(why) => {
                 let entry = match read {
                     Read::Red(_) => Entry::Refused,
                     _ => Entry::Green,
                 };
-                return Ok(Some(Entered::new(entry, by, before)));
+                let mut entered = Entered::new(entry, by, before);
+                entered.problem = Some(why);
+                return Ok(Some(entered));
             }
         }
     }

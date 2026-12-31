@@ -546,6 +546,21 @@ pub struct StoredClaim {
     pub text: String,
 }
 
+/// Where the record is. Gone while main is green and nobody repairs.
+pub const CLAIM_REF: &str = "refs/larch-repair/v1";
+
+/// The records of a forge whose API can't change a ref by compare-and-swap, by
+/// the address of the project's repository.
+#[derive(Clone, Copy, Debug)]
+pub struct ClaimStore {
+    pub read: fn(&str) -> Result<Option<StoredClaim>, Failure>,
+    /// Replace the record of commit `before` by `after`, or remove it.
+    pub write: WriteClaim,
+}
+
+pub type WriteClaim =
+    fn(url: &str, before: Option<&str>, after: Option<&str>) -> Result<ClaimWrite, Failure>;
+
 /// What became of a change of the record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClaimWrite {

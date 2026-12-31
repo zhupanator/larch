@@ -7,6 +7,7 @@
 use crate::{
     github_service::with_github_service_policy,
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
+    red_main_commands::claim_ref,
 };
 use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
 use larch_core::{
@@ -189,6 +190,7 @@ pub fn with_forge<T>(
         with_gitlab_client(&origin, async |client, cancellation| {
             let forge = GitLabRunForge::new(client, config, cancellation)
                 .with_lift_watch(watch)
+                .with_claims(claim_ref::STORE)
                 .with_trees(super::same::first_same);
             operation(&forge, &Pace::real()).await
         })

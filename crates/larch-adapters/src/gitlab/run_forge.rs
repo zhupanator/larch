@@ -95,6 +95,8 @@ pub struct GitLabRunForge<'a> {
     lift_watch: Option<LiftWatch>,
     /// Compares two heads on complete trees.
     trees: TreeJudge,
+    /// Where the claims on a red default branch are.
+    claims: Option<ClaimStore>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -825,6 +827,7 @@ impl<'a> GitLabRunForge<'a> {
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
             trees: no_judge,
+            claims: None,
             lift_watch: None,
         }
     }
@@ -841,6 +844,14 @@ impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn with_trees(mut self, trees: TreeJudge) -> Self {
         self.trees = trees;
+        self
+    }
+
+    /// The same forge, whose merges wait while a claim of `claims` shows that
+    /// somebody repairs the default branch.
+    #[must_use]
+    pub const fn with_claims(mut self, claims: ClaimStore) -> Self {
+        self.claims = Some(claims);
         self
     }
 
@@ -2832,6 +2843,8 @@ impl GitLabRunForge<'_> {
             url: self.pipeline_url(&project, &pipeline),
             checks,
             retries,
+            // A job says itself whether it may fail.
+            requires: Some(true),
             ..DefaultCi::default()
         }))
     }
@@ -3094,10 +3107,14 @@ impl GitLabRunForge<'_> {
         std::future::ready(Ok(true))
     }
 
-    /// No reading of a pipeline as one of `larch red-main` yet.
-    #[expect(clippy::unused_self, reason = "`RunForge` calls it on the forge")]
-    fn red_main(&self, _project: &str) -> impl Future<Output = Result<Option<String>, Failure>> {
-        std::future::ready(Ok(None))
+    /// What can't be read holds nothing: no merge waits for the claim's store.
+    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
+        let Some(claims) = self.claims else {
+            return Ok(None);
+        };
+        let repair = red_main::GitLabRepair::new(self, project, claims);
+        let red = red_run(&repair, jiff::Timestamp::now().as_second()).await;
+        Ok(red.unwrap_or_default())
     }
 
     async fn update_branch(
@@ -3688,6 +3705,7 @@ impl GitLabRunForge<'_> {
 larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
 
 mod lift;
+pub mod red_main;
 
 pub use lift::LiftWallClock;
 

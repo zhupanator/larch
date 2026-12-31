@@ -74,6 +74,25 @@ fn without_secret(address: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{user}@{host}{path}"))
 }
 
+/// The addresses of the clone's `origin` to fetch from and to push to, each with its line's end.
+fn origin(git: &Git<'_>, clone: &Path) -> Result<String, String> {
+    let mut origin = String::new();
+    for of in [
+        &["remote", "get-url", "origin"][..],
+        &["remote", "get-url", "--push", "origin"],
+    ] {
+        let address = without_secret(&git.git(of)?)?;
+        // A path can be one from the clone.
+        let address = if address.contains(':') {
+            address
+        } else {
+            clone.join(address).display().to_string()
+        };
+        origin = format!("{origin}{address}\n");
+    }
+    Ok(origin)
+}
+
 /// What a request takes with it of its clone.
 #[derive(Debug)]
 pub struct Asked {
@@ -88,20 +107,7 @@ impl Asked {
     pub fn take(host: &dyn Host, clone: &Path, commit: &str) -> Result<Self, String> {
         const MAIN: &str = "refs/remotes/origin/main";
         let git = Git::new(host, clone);
-        let mut origin = String::new();
-        for of in [
-            &["remote", "get-url", "origin"][..],
-            &["remote", "get-url", "--push", "origin"],
-        ] {
-            let address = without_secret(&git.git(of)?)?;
-            // A path can be one from the clone.
-            let address = if address.contains(':') {
-                address
-            } else {
-                clone.join(address).display().to_string()
-            };
-            origin = format!("{origin}{address}\n");
-        }
+        let origin = origin(&git, clone)?;
         let (code, _) = git.ask("git", &["merge-base", "--is-ancestor", commit, MAIN])?;
         if code == Some(0) {
             return Ok(Self {
@@ -273,8 +279,8 @@ impl Own<'_> {
         Git::new(self.host, &self.tree).git(&all)
     }
 
-    /// Have the repository, empty or as it was left.
-    fn begin(&self) -> Result<(), String> {
+    /// Have the repository, empty or as it was left, with these addresses of `origin`.
+    fn begin(&self, origin: &str) -> Result<(), String> {
         let repository = self.tree.join(".git");
         // Each of them would lead git to another repository.
         let leads = ["commondir", "objects/info/alternates"];
@@ -285,6 +291,9 @@ impl Own<'_> {
         // It also mends one whose first `init` was killed.
         self.git(&["init", "--quiet", "--template="])?;
         self.git(&["config", "gc.auto", "0"])?;
+        for (name, address) in ["url", "pushurl"].iter().zip(origin.lines()) {
+            self.git(&["config", &format!("remote.origin.{name}"), address])?;
+        }
         Ok(())
     }
 
@@ -296,12 +305,9 @@ impl Own<'_> {
 
     /// Have the repository, with the `commit` of `request` and the `origin/main` of `clone`.
     fn fetch(&self, clone: &Path, request: &Request, commit: &str) -> Result<(), String> {
-        self.begin()?;
         let origin = origin_of(request, commit);
         let origin = fs::read_to_string(&origin).map_err(|error| told(&origin, &error))?;
-        for (name, address) in ["url", "pushurl"].iter().zip(origin.lines()) {
-            self.git(&["config", &format!("remote.origin.{name}"), address])?;
-        }
+        self.begin(&origin)?;
         self.take(clone, MAIN)?;
         let bundle = bundle_of(request, commit);
         if bundle.exists() {
@@ -360,10 +366,12 @@ pub fn prepare_pushed(
         host,
         tree: pushed(&queue.root, clone),
     };
+    // Tests ask their checkout which repository it is.
+    let origin = origin(&Git::new(host, clone), clone)?;
     let bring = || {
         have_directory(&own.tree)?;
         own.unlock()?;
-        own.begin()?;
+        own.begin(&origin)?;
         own.take(clone, MAIN)?;
         own.take(clone, commit)?;
         own.moves(commit)
@@ -632,6 +640,8 @@ mod tests {
         };
         assert_eq!(prepare(&two), "2");
         let tree = pushed(&scene.queue.root, &scene.clone);
+        let origin = run(&tree, &["remote", "get-url", "origin"]);
+        assert_eq!(origin, "https://localhost/x", "without its login");
         let written = || fs::metadata(tree.join("a")).and_then(|a| a.modified());
         let first = written().expect("a time");
         fs::write(tree.join("left"), "").expect("file");

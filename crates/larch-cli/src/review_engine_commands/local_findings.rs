@@ -10,10 +10,11 @@ use super::{
 };
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
-    implement_epic::grand_review::{Findings, FindingsId, findings, projects},
+    implement_epic::grand_review::{Findings, FindingsId, earlier, findings, projects},
     review_engine::{
         asking::Request,
-        discussion::{Given, Sources},
+        claims::Inventory,
+        discussion::{Earlier, Given, Sources},
         localizing::{Locals, request, take},
         position::Positions,
         record::{Fault, RecordRef},
@@ -34,16 +35,18 @@ pub enum Told {
     Findings(Vec<Findings>),
 }
 
+fn named_in(given: &[Given], named: &RecordRef) -> Result<Positions, Fault> {
+    let own = given.iter().find(|it| it.record == *named);
+    own.map(|it| it.positions.clone())
+        .ok_or_else(|| Fault::Unreadable {
+            name: named.to_string(),
+            why: "it isn't there".to_owned(),
+        })
+}
+
 /// Ask `then` something that needs the texts of the positions `given`.
 fn with<T>(held: &Held<'_>, given: &[Given], then: impl FnOnce(&Sources<'_>) -> T) -> T {
-    let positions = |named: &RecordRef| -> Result<Positions, Fault> {
-        let own = given.iter().find(|it| it.record == *named);
-        own.map(|it| it.positions.clone())
-            .ok_or_else(|| Fault::Unreadable {
-                name: named.to_string(),
-                why: "it isn't there".to_owned(),
-            })
-    };
+    let positions = |named: &RecordRef| named_in(given, named);
     then(&Sources {
         inventory: held.inventory,
         positions: &positions,
@@ -51,7 +54,11 @@ fn with<T>(held: &Held<'_>, given: &[Given], then: impl FnOnce(&Sources<'_>) -> 
 }
 
 impl Held<'_> {
-    fn is_settled(&self) -> Result<Settlement, String> {
+    /// The settlement.
+    ///
+    /// # Errors
+    /// The round isn't settled.
+    pub(super) fn is_settled(&self) -> Result<Settlement, String> {
         match self.next()? {
             Step::Settled(settlement) => Ok(*settlement),
             Step::Ask { .. } | Step::Choose(_) => Err("the round isn't settled".to_owned()),
@@ -117,4 +124,36 @@ impl Held<'_> {
         }
         Ok(locals)
     }
+}
+
+/// What the settled `rounds` of an epic's review confirmed, for the next
+/// discussion. Each is the folder of its discussion, and its claims.
+///
+/// # Errors
+/// One isn't settled, or has findings that nobody worded.
+pub fn known(rounds: &[(PathBuf, Inventory)]) -> Result<Vec<Earlier>, String> {
+    let (mut settled, mut told) = (Vec::new(), Vec::new());
+    for (dir, inventory) in rounds {
+        let held = Held::again(dir, inventory)?;
+        let Told::Findings(findings) = held.told()? else {
+            return Err(format!("{}: not every finding is worded", inventory.place));
+        };
+        told.extend(findings);
+        settled.push((held.is_settled()?, held.given()?, inventory));
+    }
+    let positions: Vec<_> = (settled.iter())
+        .map(|(_, given, _)| |named: &RecordRef| named_in(given, named))
+        .collect();
+    let rounds: Vec<_> = (settled.iter().zip(&positions))
+        .map(|((settlement, _, inventory), positions)| {
+            (
+                settlement,
+                Sources {
+                    inventory,
+                    positions,
+                },
+            )
+        })
+        .collect();
+    earlier(&rounds, &told)
 }

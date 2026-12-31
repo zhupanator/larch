@@ -18,6 +18,7 @@ use super::{
     review_cli::ReviewClone,
     write_atomic,
 };
+use crate::review_engine_commands::grand::{MAP, TO_JUDGE, judged_map};
 use clap::Args;
 use larch_core::{
     OrderedJson,
@@ -83,10 +84,8 @@ pub struct EpicMapArgs {
 /// The files of a cycle's folder.
 const SNAPSHOT: &str = "snapshot.json";
 const SNAPSHOT_ID: &str = "snapshot.id";
-const TO_JUDGE: &str = "to-judge.json";
 /// The lines of the freeze.
 const SAID: &str = "said.txt";
-const MAP: &str = "map.json";
 const TREES: &str = "trees";
 /// Beside the cycles: what the landings brought so far.
 const GROWN: &str = "grown.json";
@@ -1071,18 +1070,6 @@ impl Freeze<'_> {
             }
         }
     }
-}
-
-/// The map of `snapshot`, whose id is `id` and whose frozen trees are in `trees`,
-/// as `text` judges it.
-fn judged_map(text: &str, snapshot: &Snapshot, id: &Digest, trees: &Path) -> Result<Map, String> {
-    OrderedJson::parse_unique(text).map_err(|error| error.to_string())?;
-    let judged: Judged = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let map = Map::of(snapshot, id, judged)?;
-    map.check_paths(snapshot, |path| {
-        fs::symlink_metadata(trees.join(path.as_str())).is_ok()
-    })?;
-    Ok(map)
 }
 
 /// `epic-map`: check the judgment on a cycle's snapshot, and write its map.

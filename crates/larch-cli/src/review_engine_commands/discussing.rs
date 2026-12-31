@@ -75,9 +75,10 @@ pub struct Negotiator<'a> {
     /// The directory of its conversation.
     pub conversation: &'a Path,
     pub assignment: &'a Assignment,
-    pub runs_on: &'a RunsOn,
-    /// What its stand-in runs on.
-    pub stand_in: Option<&'a RunsOn>,
+    /// What it runs on, or why it can't be called.
+    pub runs_on: Result<&'a RunsOn, &'a Out>,
+    /// The same of its stand-in.
+    pub stand_in: Option<Result<&'a RunsOn, &'a Out>>,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// As in [`Work::ledger`].
@@ -126,6 +127,17 @@ impl<'a> Held<'a> {
             inventory,
             discussion,
         })
+    }
+
+    /// Go on with the discussion of `inventory` that was begun in `dir`.
+    ///
+    /// # Errors
+    /// None was begun, and what [`Self::open`] refuses.
+    pub fn again(dir: &'a Path, inventory: &'a Inventory) -> Result<Self, String> {
+        let discussion = load::<Discussion>(dir, DISCUSSION, &inventory.place)?;
+        let begun =
+            discussion.ok_or_else(|| format!("nobody discusses {} yet", inventory.place))?;
+        Self::open(dir, begun, inventory)
     }
 
     /// The positions on disk, exchange by exchange, each role's own before its
@@ -365,7 +377,7 @@ impl<'a> Held<'a> {
                 let work = Work {
                     dir: with.conversation,
                     call: &call,
-                    runs_on: Ok(runs_on),
+                    runs_on,
                     bound: bound.as_str(),
                     files: &|launch, refused| files(&request, with.review, launch, refused),
                     read: &|reply| {

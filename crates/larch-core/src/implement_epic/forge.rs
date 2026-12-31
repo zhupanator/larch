@@ -1247,7 +1247,7 @@ pub async fn cached_account(
     Ok(cache.get_or_init(|| read).clone())
 }
 
-/// The body-only write of an epic whose description still equals `before`.
+/// The body-only write of an epic or an issue whose description still equals `before`.
 ///
 /// # Errors
 /// A conflict when the description changed since it was read.
@@ -1259,7 +1259,7 @@ pub fn body_write<P: Clone>(
     if snapshot.body != before {
         return Err(Failure::new(
             FailureKind::Conflict,
-            "the epic description changed since it was read",
+            "the description changed since it was read",
         ));
     }
     Ok(crate::IssueMutationRequest::replace_body(
@@ -1342,6 +1342,13 @@ pub trait RunForge: Send + Sync {
     fn write_epic_body<'a>(
         &'a self,
         epic: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()>;
+    /// Write an issue's body if it still equals `before`.
+    fn write_issue_body<'a>(
+        &'a self,
+        issue: &'a str,
         before: &'a str,
         after: &'a str,
     ) -> RunFuture<'a, ()>;
@@ -1754,6 +1761,9 @@ macro_rules! impl_run_forge {
 
             fn write_epic_body<'a>(&'a self, epic: &'a str, before: &'a str, after: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.write_epic_body(epic, before, after))
+            }
+            fn write_issue_body<'a>(&'a self, issue: &'a str, before: &'a str, after: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.write_issue_body(issue, before, after))
             }
 
             fn epic_children<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Issue>> {

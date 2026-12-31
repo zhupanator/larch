@@ -123,6 +123,8 @@ pub struct NewStep {
     pub name: Option<String>,
     pub blocked_by: Vec<String>,
     pub merge_after: Vec<String>,
+    /// What its note says from the start; empty for nothing.
+    pub note: String,
 }
 
 /// Refuse a value that would break a table cell or an output line: a tab,
@@ -201,6 +203,9 @@ pub fn new_step(kind: FoundKind, issue: Option<&str>, name: &str, new: &NewStep)
     let mut step = Step::new(name, step_kind, issue);
     step.blocked_by.clone_from(&new.blocked_by);
     step.merge_after.clone_from(&new.merge_after);
+    if !new.note.is_empty() {
+        step.note.clone_from(&new.note);
+    }
     step
 }
 
@@ -319,6 +324,7 @@ mod tests {
             name: name.map(str::to_owned),
             blocked_by: blocked.iter().map(|item| (*item).to_owned()).collect(),
             merge_after: after.iter().map(|item| (*item).to_owned()).collect(),
+            note: String::new(),
         };
         assert!(
             check_new_step(FoundKind::Bug, &new(None, &["s1"], &["s2:agreed"]), &table).is_ok()

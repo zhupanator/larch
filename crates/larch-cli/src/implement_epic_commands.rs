@@ -95,6 +95,14 @@ mod relocating;
 )]
 mod remainders;
 mod removing;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+mod repair_children;
 mod replying;
 mod reports;
 mod resolving;
@@ -1590,6 +1598,20 @@ pub struct WatchArgs {
     tripped: bool,
 }
 
+/// What `found` does otherwise for a child that repairs an epic's findings
+/// (#9566): a title tells no issue then, only `--issue` or the marker.
+#[derive(Clone)]
+struct Repairs {
+    /// The new step's note, which names the findings.
+    note: String,
+    /// Made right before the issue is, and removed by the caller once it has its
+    /// step: a creation whose reply was lost isn't made again at once.
+    pending: PathBuf,
+    /// The private texts that the new step's directory has before the step can
+    /// start, by file name.
+    kept: Vec<(String, String)>,
+}
+
 #[derive(Args, Clone, Default)]
 pub struct FoundArgs {
     #[arg(long)]
@@ -1633,6 +1655,9 @@ pub struct FoundArgs {
     /// The body's own line that tells a retry the filing is there already.
     #[arg(skip)]
     marker: Option<String>,
+    /// What the repair child of an epic's review is filed with.
+    #[arg(skip)]
+    repairs: Option<Repairs>,
     /// The landed commit of `--project` whose red default-branch CI the bug
     /// is: `post-merge` gave its result.
     #[arg(long)]

@@ -512,7 +512,7 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-pub(super) fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
+pub fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
     let text = text(&dir.join(name))?;
     read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
 }

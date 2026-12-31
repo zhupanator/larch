@@ -123,7 +123,11 @@ mod session_command_tests {
                 looped,
                 run,
                 jobs: Rc::default(),
-                settings: Settings::default(),
+                // Two looks a wait: each look reads every step's files.
+                settings: Settings {
+                    await_seconds: 10,
+                    ..Settings::default()
+                },
                 given: RefCell::default(),
             }
         }
@@ -380,15 +384,19 @@ mod session_command_tests {
     /// Acceptance 1 and 5.
     #[test]
     fn a_session_starts_what_is_ready_and_waits_once_for_all_of_it() {
-        for kind in KINDS {
-            whole_session(kind);
-        }
+        whole_session(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_session_starts_what_is_ready_and_waits_once_for_all_of_it_on_gitlab() {
+        whole_session(ForgeKind::GitLab);
     }
 
     /// Acceptance 1: a change that comes during the wait ends it at once.
     #[test]
     fn a_hand_back_during_the_wait_is_given_before_anything_else() {
-        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        host.settings = Settings::default();
         assert_eq!(host.next(), "start a.1");
         host.agent("id-a", "a own", Says::Working);
         let file = host.step_dir("a").join("handback.md");
@@ -446,9 +454,12 @@ mod session_command_tests {
     /// Acceptance 2: a failed launch and a lost acknowledgement.
     #[test]
     fn a_failed_and_an_unanswered_launch_are_told_apart() {
-        for kind in KINDS {
-            launches(kind);
-        }
+        launches(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_failed_and_an_unanswered_launch_are_told_apart_on_gitlab() {
+        launches(ForgeKind::GitLab);
     }
 
     /// The host that can start no agent ends the session, and nothing loops.
@@ -522,9 +533,12 @@ mod session_command_tests {
     /// without a result.
     #[test]
     fn two_owners_without_a_result_are_followed_without_another_wait() {
-        for kind in KINDS {
-            two_ends(kind);
-        }
+        two_ends(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn two_owners_without_a_result_are_followed_without_another_wait_on_gitlab() {
+        two_ends(ForgeKind::GitLab);
     }
 
     fn still_there(kind: ForgeKind, says: Says) {
@@ -554,11 +568,23 @@ mod session_command_tests {
     }
 
     #[test]
-    fn a_live_or_uncertain_owner_of_a_broken_session_stays_alone() {
-        for kind in KINDS {
-            still_there(kind, Says::Working);
-            still_there(kind, Says::Quiet);
-        }
+    fn a_live_owner_of_a_broken_session_stays_alone() {
+        still_there(ForgeKind::GitHub, Says::Working);
+    }
+
+    #[test]
+    fn a_live_owner_of_a_broken_session_stays_alone_on_gitlab() {
+        still_there(ForgeKind::GitLab, Says::Working);
+    }
+
+    #[test]
+    fn an_uncertain_owner_of_a_broken_session_stays_alone() {
+        still_there(ForgeKind::GitHub, Says::Quiet);
+    }
+
+    #[test]
+    fn an_uncertain_owner_of_a_broken_session_stays_alone_on_gitlab() {
+        still_there(ForgeKind::GitLab, Says::Quiet);
     }
 
     fn approval(kind: ForgeKind) {
@@ -612,9 +638,12 @@ mod session_command_tests {
     /// Acceptance 3, and an operation that ended and isn't recorded.
     #[test]
     fn a_question_holds_its_landing_and_dependents_alone() {
-        for kind in KINDS {
-            approval(kind);
-        }
+        approval(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_question_holds_its_landing_and_dependents_alone_on_gitlab() {
+        approval(ForgeKind::GitLab);
     }
 
     /// Acceptance 4: nothing begins once the run may start no more, and what

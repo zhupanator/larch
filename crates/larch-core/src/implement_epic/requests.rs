@@ -107,7 +107,8 @@ pub struct Due {
     pub evidence: Vec<String>,
 }
 
-/// The resolved arguments of the call that starts an agent, and its brief.
+/// The resolved arguments of the call that starts an agent, and its brief. The
+/// repair of a red default branch has neither a model of its own nor a brief.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {

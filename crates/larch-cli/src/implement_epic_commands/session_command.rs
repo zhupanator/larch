@@ -22,8 +22,8 @@ use super::{
     replying::{jobs_stopped, modified},
     review_first::dispatch::{job_files, start_step_job},
     session_requests::{
-        Evidence, FAILED_STARTS, SKILL, back, count, operation_of, requests_of, save,
-        save_operation, unused_briefs,
+        Evidence, FAILED_STARTS, RED, SKILL, back, count, of_any, operation_of, red_dir,
+        red_project, requests_of, save, save_operation, unused_briefs,
     },
     watching::{self, mtime, price_now},
 };
@@ -33,12 +33,12 @@ use larch_core::implement_epic::{
     handback::{Verdict, recording::last_record},
     is_token, protocol,
     requests::{
-        ACTION, Acknowledged, Back, Cause, Channel, How, Launch, OPERATION_FILE, Operation, Reason,
-        Request, Stands, failed_starts,
+        ACTION, Acknowledged, Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation,
+        Reason, Request, Stands, failed_starts,
     },
     scheduler,
     settings::Settings,
-    table::{Step, StepState, one_line, project_of},
+    table::{Step, StepState, one_line},
     watch::{Event, look},
 };
 use std::{
@@ -51,8 +51,6 @@ use std::{
 const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
-/// The name of the action that repairs a red default branch.
-const RED: &str = "red-main";
 /// The keys of the actions given and still open, a line each, so that one that
 /// can't be settled doesn't keep the others back.
 const TOLD: &str = "session-told";
@@ -151,9 +149,6 @@ struct View {
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
     broken: BTreeMap<String, String>,
-    /// The projects whose red default branch this session repairs, each with
-    /// whether its agent may still act.
-    red: Vec<(String, bool)>,
 }
 
 impl View {
@@ -271,6 +266,9 @@ impl Driver<'_> {
     }
 
     fn dir(&self, step: &str) -> PathBuf {
+        if step == RED {
+            return red_dir(self.run);
+        }
         self.run.dir.join("steps").join(step)
     }
 
@@ -301,7 +299,7 @@ impl Driver<'_> {
         };
         let missing = || format!("no request `{name}` was made: nothing was changed");
         let (step, number) = Request::named(name)
-            .filter(|(step, _)| is_token(step))
+            .filter(|(step, _)| is_token(step) || *step == RED)
             .ok_or_else(missing)?;
         let dir = self.dir(step);
         let mut request = requests_of(&dir)?
@@ -513,12 +511,8 @@ impl Driver<'_> {
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
         view.acts.extend(self.inbox());
-        // Its own line tells of records that can't be read.
-        view.red = evidence.red_repairs().unwrap_or_default();
-        for (project, acts) in view.red.clone() {
-            if acts {
-                view.hold(&format!("red-main:{project}"), "its repair is at work");
-            }
+        if let Err(why) = self.repairs(&evidence, &mut view) {
+            view.acts.push(Act::judge("red-main", &why));
         }
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -534,6 +528,52 @@ impl Driver<'_> {
             }
         }
         Ok(view)
+    }
+
+    /// Take the host's records for an acknowledgement of `request` that was
+    /// lost: the host made the call.
+    fn acknowledge(
+        &self,
+        dir: &Path,
+        request: &mut Request,
+        evidence: &Evidence,
+    ) -> Result<(), String> {
+        if request.given.is_some()
+            && request.agent_id().is_none()
+            && let Some(id) = evidence.launched(request)
+        {
+            request.acknowledged = Some(Acknowledged {
+                at: self.pace.now(),
+                agent: id,
+            });
+            save(dir, request)?;
+        }
+        Ok(())
+    }
+
+    /// Judge the repairs of a red default branch that the host was given: its
+    /// agent hands nothing back, so its end is all of its result.
+    fn repairs(&self, evidence: &Evidence, view: &mut View) -> Result<(), String> {
+        let dir = self.dir(RED);
+        for mut request in requests_of(&dir)? {
+            if !request.is_open() || request.given.is_none() {
+                continue;
+            }
+            self.acknowledge(&dir, &mut request, evidence)?;
+            let name = format!("red-main:{}", red_project(&request));
+            match request.stands(&evidence.seen(&request), Back::Read) {
+                Stands::Done => {
+                    request.end(self.pace.now(), How::Result, "-");
+                    save(&dir, &request)?;
+                }
+                Stands::Unconfirmed => {
+                    view.stop(&name, "its repair may have started");
+                    view.acts.push(self.confirm_act(&request));
+                }
+                _ => view.hold(&name, "its repair is at work"),
+            }
+        }
+        Ok(())
     }
 
     fn request(
@@ -554,17 +594,7 @@ impl Driver<'_> {
             return Ok(());
         };
         let seen = evidence.seen(request);
-        if request.given.is_some()
-            && request.agent_id().is_none()
-            && let Some(id) = evidence.launched(request)
-        {
-            // The host made the call, and its acknowledgement was lost.
-            request.acknowledged = Some(Acknowledged {
-                at: self.pace.now(),
-                agent: id,
-            });
-            save(dir, request)?;
-        }
+        self.acknowledge(dir, request, evidence)?;
         let name = request.name();
         let back = back(self.run, dir, request)?;
         let stands = request.stands(&seen, back);
@@ -883,10 +913,10 @@ impl Driver<'_> {
         let mut lines = vec![format!("why {}", causes.join(","))];
         lines.extend(self.whose(request));
         lines.extend(launched(request));
-        lines.push(format!(
-            "expects {}",
-            self.dir(&request.step).join(&request.expects).display()
-        ));
+        if request.step != RED {
+            let expects = self.dir(&request.step).join(&request.expects);
+            lines.push(format!("expects {}", expects.display()));
+        }
         lines.extend(self.answers(request));
         Act::new(Kind::Start, &request.name(), "-", lines)
     }
@@ -947,8 +977,12 @@ impl Driver<'_> {
             return None;
         }
         let key = lines.join(" ");
+        // Only its question's own answer settles an `unmatched`: the others go
+        // on meanwhile.
+        let open = lines.iter().all(|line| line.starts_with("unmatched\t"));
+        let name = if open { "unmatched" } else { "inbox" };
         let lines = lines.iter().map(|line| format!("line {}", one_line(line)));
-        Some(Act::new(Kind::Judge, "inbox", &key, lines.collect()))
+        Some(Act::new(Kind::Judge, name, &key, lines.collect()))
     }
 }
 
@@ -981,7 +1015,7 @@ impl Driver<'_> {
         pass.began |= self.unissued(view)?;
         let mut lines = self.verb(&["next", "--run", &self.run_dir()])?.lines;
         pass.verdict = lines.pop().unwrap_or_default();
-        let held = self.red_main(&lines, view);
+        let held = self.red_main(&lines, view)?;
         let table = self.run.table()?;
         // A project's repair comes before anything else of it starts or lands.
         let waits = |step: &str| table.get(step).is_some_and(|step| of_any(step, &held));
@@ -1112,27 +1146,72 @@ impl Driver<'_> {
     }
 
     /// The projects, in small letters, whose starts and landings wait for the
-    /// repair of their red default branch. Asks for one that isn't under way.
-    fn red_main(&self, lines: &[String], view: &mut View) -> Vec<String> {
-        let at_work = view.red.iter().filter(|(_, acts)| *acts);
-        let mut held: Vec<String> = at_work.map(|(project, _)| project.clone()).collect();
+    /// repair of their red default branch. Prepares one that isn't under way,
+    /// unless nothing new may begin.
+    fn red_main(&self, lines: &[String], view: &mut View) -> Result<Vec<String>, String> {
+        let mut red = Vec::new();
         for line in lines {
-            let words: Vec<&str> = line.split(' ').collect();
-            let ["red-main", project, "mine", issues] = words[..] else {
-                continue;
-            };
-            let key = project.to_ascii_lowercase();
+            if let ["red-main", project, "mine", issues] = line.split(' ').collect::<Vec<_>>()[..] {
+                red.push((project.to_ascii_lowercase(), project, issues));
+            }
+        }
+        let dir = self.dir(RED);
+        let Ok(mut requests) = requests_of(&dir) else {
+            // `look` has told of it. What it says may be at work.
+            return Ok(red.into_iter().map(|(key, ..)| key).collect());
+        };
+        let mut held = Vec::new();
+        for request in requests.iter_mut().filter(|request| request.is_open()) {
+            let key = red_project(request);
+            if request.given.is_none() {
+                if self.stopping() || red.iter().all(|(project, ..)| *project != key) {
+                    let why = "it was never given to the host";
+                    self.unlaunch(&dir, request, How::Withdrawn, why)?;
+                    continue;
+                }
+                view.acts.push(self.start_act(request));
+            }
+            held.push(key);
+        }
+        for (key, project, issues) in red {
             if held.contains(&key) {
                 continue;
             }
-            let made = view.red.iter().filter(|(name, _)| *name == key).count();
-            let mut act = red_act(self.ports.root, project, issues, made);
-            act.lines
-                .push(format!("then session --run {}", self.run_dir()));
-            view.acts.push(act);
+            let ended = requests
+                .iter()
+                .filter(|request| red_project(request) == key);
+            let ended = ended.filter_map(|request| request.ended.as_ref());
+            let made = ended.filter(|end| end.how != How::Withdrawn).count();
             held.push(key);
+            if self.stopping() {
+                continue;
+            }
+            if made >= FAILED_STARTS {
+                let mut act = red_given_up((project, issues), made);
+                act.lines
+                    .push(format!("then session --run {}", self.run_dir()));
+                view.acts.push(act);
+                continue;
+            }
+            let (session, own) = self.run.session();
+            let number = requests.last().map_or(1, |last| last.number + 1);
+            let mut request = Request::start(
+                (&self.run_dir(), session, &own),
+                (RED, number, "red-main agent"),
+                Cause::Red,
+                self.pace.now(),
+            );
+            request.due = vec![Due {
+                cause: Cause::Red,
+                evidence: vec![project.to_owned(), issues.to_owned()],
+            }];
+            request.launch = Some(red_launch(self.ports.root, project));
+            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            save(&dir, &request)?;
+            view.acts.push(self.start_act(&request));
+            requests.push(request);
         }
-        held
+        Ok(held)
     }
 
     fn checkpoint_act(&self, why: &str) -> Act {
@@ -1333,7 +1412,8 @@ impl Driver<'_> {
     fn choose(&self, view: &mut View) -> Result<Option<Act>, String> {
         view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
             (Kind::Confirm, _) => 0,
-            (_, "state" | "inbox" | "continuation" | RED) => 1,
+            (_, "state" | "inbox" | "continuation" | "red-main") => 1,
+            (Kind::Start, name) if name.starts_with(RED) => 1,
             (Kind::Start, _) => 2,
             (Kind::Stop, _) => 3,
             (Kind::Record, _) => 4,
@@ -1391,7 +1471,9 @@ impl Driver<'_> {
     /// The host gets the start `name`: its agent's time begins.
     fn given(&self, name: &str) -> Result<(), String> {
         let (dir, mut request) = self.named(name)?;
-        self.of_step("deadline", &request.step, &["--ci"])?;
+        if request.step != RED {
+            self.of_step("deadline", &request.step, &["--ci"])?;
+        }
         request.given = Some(self.pace.now());
         save(&dir, &request)?;
         count(
@@ -1466,7 +1548,9 @@ fn launched(request: &Request) -> Vec<String> {
             .iter()
             .map(|kind| format!("agent-type {kind}")),
     );
-    lines.push(format!("model {}", launch.model));
+    if !launch.model.is_empty() {
+        lines.push(format!("model {}", launch.model));
+    }
     lines.extend(
         launch
             .effort
@@ -1474,40 +1558,34 @@ fn launched(request: &Request) -> Vec<String> {
             .map(|effort| format!("effort {effort}")),
     );
     lines.push(format!("prompt {}", launch.prompt));
-    lines.push(format!("brief {}", launch.brief));
+    if !launch.brief.is_empty() {
+        lines.push(format!("brief {}", launch.brief));
+    }
     lines
 }
 
-/// Whether `step` is of one of `projects`, named in small letters.
-fn of_any(step: &Step, projects: &[String]) -> bool {
-    let mut references = step.issue.iter().chain(&step.mr);
-    references.any(|reference| {
-        let project = project_of(reference).map(str::to_ascii_lowercase);
-        project.is_some_and(|project| projects.contains(&project))
-    })
+/// The call that repairs the red default branch of `project`.
+fn red_launch(root: &str, project: &str) -> Launch {
+    Launch {
+        description: format!("red-main {project}"),
+        agent_type: Some("general-purpose".to_owned()),
+        prompt: format!(
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."
+        ),
+        ..Launch::default()
+    }
 }
 
-/// The call that repairs the red default branch of `project`, after `made`
-/// calls of this session.
-fn red_act(root: &str, project: &str, issues: &str, made: usize) -> Act {
-    let why = format!("why the default branch of {project} is red ({issues})");
-    let lines = if made < FAILED_STARTS {
-        vec![
-            format!("{why}: make this one Agent call, in the background"),
-            format!("description red-main {project}"),
-            "agent-type general-purpose".to_owned(),
-            format!(
-                "prompt Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."
-            ),
-        ]
-    } else {
-        vec![
-            format!("{why}, after {made} repairs: repair no more there in this session"),
-            format!("command red-main give-up --repo {project}"),
-            format!("then write {project} on a line of its own into the run's red-main-left"),
-        ]
-    };
-    Act::new(Kind::Judge, RED, &format!("{project} {made}"), lines)
+/// What the session does once `made` repairs left `project` red.
+fn red_given_up((project, issues): (&str, &str), made: usize) -> Act {
+    let lines = vec![
+        format!(
+            "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there in this session"
+        ),
+        format!("command red-main give-up --repo {project}"),
+        format!("then write {project} on a line of its own into the run's red-main-left"),
+    ];
+    Act::new(Kind::Judge, "red-main", &format!("{project} {made}"), lines)
 }
 
 /// The file with the ending `end` that the job of `operation` leaves.

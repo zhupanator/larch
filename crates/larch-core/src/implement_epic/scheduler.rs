@@ -38,6 +38,9 @@ pub struct Inputs<'a> {
     /// The steps that no agent could be started for in this session (#9739):
     /// each is held, takes no slot, and nothing waits for it.
     pub unstartable: &'a [String],
+    /// The steps of a project whose red default branch this session repairs
+    /// (#9739): each starts and lands later, and takes no slot until then.
+    pub repaired: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],
     /// Steps with an agent or a scripted command under way.
@@ -395,6 +398,9 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             lines.extend(line.map(|line| (index, line)));
             continue;
         }
+        if inputs.repaired.contains(&step.name) && begins(step) {
+            continue;
+        }
         let blockers_free = unfreed_blockers(table, step).is_empty();
         let mut context = StepContext {
             ready: blockers_free && !held.contains(name),
@@ -483,6 +489,19 @@ fn drained(step: &Step, context: StepContext) -> bool {
             step.state,
             StepState::Todo | StepState::Doing | StepState::Review
         )
+}
+
+/// Whether the next line of `step` would start or land something: a close
+/// begins nothing, and a person step is the person's.
+fn begins(step: &Step) -> bool {
+    match step.kind {
+        StepKind::Person => false,
+        StepKind::Skill if step.state == StepState::Doing => false,
+        _ => matches!(
+            step.state,
+            StepState::Todo | StepState::Doing | StepState::Review | StepState::Agreed
+        ),
+    }
 }
 
 /// The line of a step that goes on without an owner: a hand-back that waits is
@@ -687,6 +706,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table,
             waiting,
             running: &running,
@@ -808,6 +828,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &running,
@@ -831,6 +852,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -857,6 +879,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -964,6 +987,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table,
             waiting,
             running: &owned(running),
@@ -1328,6 +1352,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table,
             waiting: &[],
             running: &running,
@@ -1395,6 +1420,7 @@ mod tests {
             recovering: &[],
             unfinished: &[],
             unstartable: &[],
+            repaired: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -1577,6 +1603,7 @@ mod tests {
                 recovering: &[],
                 unfinished: &[],
                 unstartable: &[],
+                repaired: &[],
                 table: &table,
                 waiting: &[],
                 running,

@@ -189,6 +189,22 @@ pub(super) mod phases_tests {
         }
     }
 
+    /// An epic that was filed and planned long ago, with children and nothing of
+    /// a run in it, starts under what larch runs now (#9576).
+    #[test]
+    fn an_epic_filed_earlier_starts_under_the_active_protocol() {
+        for (kind, active) in KINDS.into_iter().flat_map(|kind| [(kind, 2), (kind, 3)]) {
+            let looped = looped(kind);
+            set_body(&looped, "Plan.\n\n## Order\n\n1. The base.\n");
+            larch_runs(active);
+            let started = looped.start();
+            assert_eq!(value(&started, "protocol"), active.to_string());
+            assert_eq!(value(&started, "steps"), "none");
+            let pin = fs::read_to_string(looped.dir().join("protocol")).expect("pin");
+            assert_eq!(pin, format!("{active}\n"));
+        }
+    }
+
     /// Acceptance 2 and 8: what this larch can't go on with, and records that
     /// contradict each other.
     #[test]

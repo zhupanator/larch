@@ -6,6 +6,7 @@ use super::{
     body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
+    lost_answers::{INTERRUPTED, writes_as_listed},
     merged_by_hand::merged_by_hand,
     migrated::resumed,
     plan_to_done::plan_to_done,
@@ -20,6 +21,7 @@ use super::{
     scenario_h::scenario_h,
     scenario_i::scenario_i,
     scenario_j::scenario_j,
+    scenario_k::scenario_k,
     transferred::transferred,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -79,6 +81,8 @@ scenarios! {
         "i. under the debugger", scenario_i;
     scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy:
         "j. a move to a patched copy", scenario_j;
+    scenario_k_finishes_a_run_with_its_own_release_after_an_upgrade:
+        "k. an upgrade", scenario_k;
     a_transferred_step_goes_to_a_new_owner_at_its_triage:
         "a transferred step", transferred;
     a_step_merged_by_hand_ends_on_the_operators_word:
@@ -189,7 +193,15 @@ fn passes(name: &str) {
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
     let [on_github, on_gitlab] = thread::scope(|scope| {
         kinds
-            .map(|kind| spawn_in_test(scope, move || line(name, &scenario(kind))))
+            .map(|kind| {
+                spawn_in_test(scope, move || {
+                    let harness = scenario(kind);
+                    if INTERRUPTED.contains(&name) {
+                        writes_as_listed(name, kind, &harness);
+                    }
+                    line(name, &harness)
+                })
+            })
             .map(ScopedJoinHandle::join)
     });
     assert!(on_gitlab.is_ok(), "{name} failed on GitLab");

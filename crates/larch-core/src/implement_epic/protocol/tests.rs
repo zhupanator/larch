@@ -42,11 +42,12 @@ mod protocol_tests {
         for (name, question) in brought_by_two {
             assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
         }
-        let brought_by_three: [(&str, Question); 7] = [
+        let brought_by_three: [(&str, Question); 8] = [
             ("keeps_owner", keeps_owner),
             ("drives_session", drives_session),
             ("keeps_phases", keeps_phases),
             ("keeps_landings", keeps_landings),
+            ("keeps_remainders", keeps_remainders),
             ("needs_first_checkpoint", needs_first_checkpoint),
             ("reads_every_fault", reads_every_fault),
             ("names_reviewers", names_reviewers),
@@ -60,6 +61,8 @@ mod protocol_tests {
         }
         assert_eq!(check_vote(2), Ok(()));
         assert!(check_vote(3).is_err_and(|why| why.contains("no vote")));
+        assert_eq!(check_end_path(2), Ok(()));
+        assert!(check_end_path(3).is_err_and(|why| why.contains("ends by itself")));
         assert_eq!([1, 2, 3].map(runs), [false, true, false]);
         assert_eq!([2, 3].map(briefs), ["v2", "v2"]);
         let source = include_str!("../protocol.rs");

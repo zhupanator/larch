@@ -2,12 +2,14 @@
 
 use super::{
     record::Record,
-    settled::Disagreement,
+    repairs::{Due, Fix},
+    settled::{Disagreement, Settled},
     subject::{
-        Assignment, Commit, Digest, Evidence, ItemId, Obligation, Party, Place, Severity,
-        check_evidence, distinct, filled,
+        Assignment, Commit, Digest, ItemId, Obligation, Party, Place, Revision, Severity, distinct,
+        filled,
     },
 };
+use crate::private_key_line;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -17,6 +19,8 @@ use std::fmt;
 pub struct Left {
     /// The last round.
     pub place: Place,
+    /// Where each PR stood when the review ended.
+    pub revisions: Vec<Revision>,
     pub repairs: Vec<LastRepair>,
     pub disagreements: Vec<Carried>,
     /// Serious items whose condition is not met.
@@ -28,10 +32,34 @@ pub struct Left {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LastRepair {
-    pub cause: Cause,
+    /// The defect and the condition it was to meet.
+    pub due: Due,
+    /// What its author did, and how it was tested.
+    pub fix: Fix,
+    /// The revisions that a reviewer read last.
+    pub reviewed: Vec<Revision>,
+    /// What its push changed since the push or the review before it.
+    pub changes: Vec<Touched>,
+}
+
+/// What a push changed in one PR.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Touched {
     pub change: Change,
-    /// How its author tested it.
-    pub evidence: Vec<Evidence>,
+    /// What the PR itself changed: nothing that came from the target alone.
+    pub paths: Vec<String>,
+    /// Whether the PR's own change is proven to be the same as before, on a
+    /// newer commit of the target.
+    pub equivalent: bool,
+}
+
+/// The assignments of a round that nobody took.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gaps {
+    pub place: Place,
+    pub gaps: Vec<Gap>,
 }
 
 /// What a change after a review answers.
@@ -43,6 +71,20 @@ pub enum Cause {
     Job(String),
     /// A conflict with the target's commit.
     Conflict(Commit),
+}
+
+impl Cause {
+    /// The job that a forge or a validation calls `name`. An answer, and every
+    /// text for people, has to name it, so one with a private key's BEGIN mark
+    /// goes by its digest.
+    #[must_use]
+    pub fn job(name: &str) -> Self {
+        Self::Job(if private_key_line(name).is_some() {
+            format!("with a key's mark in its name, {}", Digest::of(name))
+        } else {
+            name.to_owned()
+        })
+    }
 }
 
 /// The name an answer has it by: `7b-1`, `job CI/test`, `conflict <commit>`.
@@ -77,11 +119,14 @@ impl Change {
     }
 }
 
-/// A disagreement that goes on with its item.
+/// A disagreement that goes on with its item, every text in full.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
     pub item: ItemId,
+    /// The place and title of each claim in it.
+    pub about: Vec<String>,
+    pub outcome: Settled,
     pub disagreement: Disagreement,
 }
 
@@ -118,7 +163,7 @@ impl Left {
 
 impl Record for Left {
     const KIND: &'static str = "review-left";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -126,13 +171,33 @@ impl Record for Left {
     }
 
     fn check(&self) -> Result<(), String> {
+        distinct("a PR", self.revisions.iter().map(|it| &it.of))?;
         for repair in &self.repairs {
-            repair.change.check()?;
-            check_evidence("a last repair", &repair.evidence, true)?;
+            repair.due.check()?;
+            repair.fix.check(&repair.due)?;
+            if repair.changes.is_empty() {
+                return Err(format!(
+                    "{}: its last repair changed nothing",
+                    repair.due.cause
+                ));
+            }
+            for touched in &repair.changes {
+                touched.change.check()?;
+                let pr = &touched.change.pr;
+                if !repair.reviewed.iter().any(|it| it.of == *pr) {
+                    return Err(format!("{pr} was repaired and never reviewed"));
+                }
+                if !self.revisions.iter().any(|it| it.of == *pr) {
+                    return Err(format!("{pr} was repaired and is no PR of the review"));
+                }
+            }
+        }
+        if self.revisions.is_empty() {
+            return Err("it names no PR".to_owned());
         }
         distinct(
             "a last repair",
-            self.repairs.iter().map(|it| (&it.cause, &it.change)),
+            (self.repairs.iter()).map(|it| (&it.due.cause, &it.fix.commit)),
         )?;
         distinct(
             "a disagreement",
@@ -142,17 +207,33 @@ impl Record for Left {
         for open in &self.open {
             filled(&format!("item {}", open.item), "reason", &open.why)?;
         }
-        distinct(
-            "a gap",
-            self.gaps
-                .iter()
-                .map(|it| (&it.reviewer, &it.assignment, &it.what)),
-        )?;
-        self.gaps.iter().try_for_each(|gap| {
-            if let Some(what) = &gap.what {
-                what.check()?;
-            }
-            filled(&format!("{}'s gap", gap.reviewer), "reason", &gap.why)
-        })
+        check_gaps(&self.gaps)
+    }
+}
+
+fn check_gaps(gaps: &[Gap]) -> Result<(), String> {
+    distinct(
+        "a gap",
+        (gaps.iter()).map(|it| (&it.reviewer, &it.assignment, &it.what)),
+    )?;
+    gaps.iter().try_for_each(|gap| {
+        if let Some(what) = &gap.what {
+            what.check()?;
+        }
+        filled(&format!("{}'s gap", gap.reviewer), "reason", &gap.why)
+    })
+}
+
+impl Record for Gaps {
+    const KIND: &'static str = "review-gaps";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        check_gaps(&self.gaps)
     }
 }

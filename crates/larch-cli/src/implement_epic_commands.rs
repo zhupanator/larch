@@ -66,6 +66,14 @@ mod recovering;
 mod red_main;
 mod red_round;
 mod relocating;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
+mod remainders;
 mod removing;
 mod replying;
 mod reports;

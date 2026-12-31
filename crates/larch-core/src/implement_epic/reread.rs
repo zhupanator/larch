@@ -58,7 +58,8 @@ fn declared(path: &Path) -> bool {
                 | Kind::Decided(_)
                 | Kind::After(_)
                 | Kind::Exhausted(_)
-                | Kind::Usage(_),
+                | Kind::Usage(_)
+                | Kind::Remainder(_),
             )
             | None => false,
         }

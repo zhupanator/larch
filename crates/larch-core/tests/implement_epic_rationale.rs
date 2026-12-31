@@ -5,7 +5,7 @@
 const PAGE: &str = include_str!("../../../docs/implement-epic-rationale.md");
 
 /// The reasons rule 8 of #9212 lists, one section each.
-const REASONS: [&str; 14] = [
+const REASONS: [&str; 15] = [
     "Why the owner writes its own code",
     "Why a panel of other vendors",
     "Why one session a member a step",
@@ -19,6 +19,7 @@ const REASONS: [&str; 14] = [
     "Why the session agent never stops an owner",
     "Why round files are trusted from the run's account alone",
     "Why a lift needs the operator's recorded word",
+    "Why protocol 3 has two rounds and one last resort",
     "Why a protocol is pinned to the epic",
 ];
 

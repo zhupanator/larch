@@ -68,6 +68,7 @@ mod filing_tests {
                 record: Digest::of("the search"),
             }],
             older: Some("the base has it".to_owned()),
+            carried: std::collections::BTreeSet::new(),
         };
         let group = |(number, (.., decision)): (u32, &(&str, &str, Decision))| Group {
             claims: vec![id(number)],

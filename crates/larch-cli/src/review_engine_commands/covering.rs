@@ -24,7 +24,13 @@ pub struct Cover<'a> {
     /// Who wrote the change, or judges it beside this role. None of them
     /// stands in: one answer is never two judgments.
     pub takes_part: &'a [Party],
+    /// The attempts that are left for the reviewer and for its stand-in, of
+    /// [`ATTEMPTS`](larch_core::review_engine::conversation::ATTEMPTS) each. Neither is called without one.
+    pub attempts: [u32; 2],
 }
+
+/// Why one is out that may not be called again.
+const SPENT: &str = "it has no attempt left at this";
 
 /// What became of a role's work. Only the first is an answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,9 +76,13 @@ pub fn cover<T: AsRef<CallId>>(
     if first.role.may(Right::Sort) || call.stands_for.is_some() {
         return Err(format!("{call}: not a reviewer's own work"));
     }
-    let why = match attempt(call, first, with, drive)? {
-        Tried::Done(covered) => return Ok(covered),
-        Tried::Missed(why) => why,
+    let why = if with.attempts[0] == 0 {
+        SPENT.to_owned()
+    } else {
+        match attempt(call, first, with, drive)? {
+            Tried::Done(covered) => return Ok(covered),
+            Tried::Missed(why) => why,
+        }
     };
     let first = record(with, call, why)?;
     let Some(second) = with.panel.substitute(&call.reviewer) else {
@@ -95,6 +105,8 @@ pub fn cover<T: AsRef<CallId>>(
     with.panel.asked(&stand_in)?;
     let why = if with.takes_part.contains(&stand_in.reviewer) {
         "it takes part in this review already".to_owned()
+    } else if with.attempts[1] == 0 {
+        SPENT.to_owned()
     } else {
         match attempt(&stand_in, second, with, drive)? {
             Tried::Done(covered) => return Ok(covered),

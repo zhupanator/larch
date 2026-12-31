@@ -129,6 +129,7 @@ mod review_engine_sorting_tests {
                 at,
                 text: "Situation: a stop between two writes",
                 older: None,
+                carried: std::collections::BTreeSet::new(),
             });
             let revision = Revision {
                 of: "acme/widgets#12".to_owned(),

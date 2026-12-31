@@ -36,8 +36,14 @@ use std::{
 pub fn package(cache: &Path, version: &str) -> PathBuf {
     let root = cache.join(version);
     fs::create_dir_all(cache).expect("a folder");
+    install(&root, version);
+    root
+}
+
+/// [`package`] at `root`, in place of what is there.
+pub fn install(root: &Path, version: &str) {
     let source = RepositoryRoot::resolve(Some(&plugin_root())).expect("the repository");
-    generate_projection(&source, &root).expect("the package");
+    generate_projection(&source, root).expect("the package");
     fs::remove_dir_all(root.join("skills/implement")).expect("`/implement` is packaged");
     for (path, text) in [
         ("bin/larch", format!("larch {version}")),
@@ -52,7 +58,6 @@ pub fn package(cache: &Path, version: &str) -> PathBuf {
     }
     let mode = fs::Permissions::from_mode(0o755);
     fs::set_permissions(root.join("bin/larch"), mode).expect("mode");
-    root
 }
 
 /// A session of the loop, begun by the release that is running.

@@ -88,6 +88,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub run: Run,
         jobs: Rc<RefCell<Jobs>>,
         pub settings: Settings,
+        /// The installation that the session runs: the repository, or a package of it.
+        pub root: String,
         /// Does what a started job would, at once: its exit code. `None` leaves it live.
         pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
@@ -174,6 +176,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                     await_seconds: 10,
                     ..Settings::default()
                 },
+                root: root(),
                 given: RefCell::default(),
                 first: RefCell::default(),
                 no_move: RefCell::default(),
@@ -275,7 +278,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let ports = Ports {
                 verb: &acted,
                 start: &start,
-                root: &root(),
+                root: &self.root,
             };
             let done = session_at(&self.run, &args, &ports, pace, &self.settings);
             if let Ok(Outcome { lines, .. }) = &done {

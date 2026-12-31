@@ -39,6 +39,7 @@ use larch_core::{
         going_on::Harm,
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
+        split::bare_title,
         table::{StateTable, Step, StepKind, StepState, project_of},
     },
     is_controlling_epic_title, read_optional_text,
@@ -244,8 +245,10 @@ fn child(table: &StateTable, name: &str) -> Child {
 }
 
 fn source(role: Role, reference: &str, issue: &Issue) -> Source {
+    // The status that larch writes before it is no change of the text.
+    let title = bare_title(&issue.title);
     let body = issue.body.clone();
-    Source::new(role, reference, &issue.url, &issue.title, body)
+    Source::new(role, reference, &issue.url, title, body)
 }
 
 /// The epic `reference`, without the blocks that larch keeps in it.

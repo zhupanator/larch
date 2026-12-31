@@ -430,16 +430,21 @@ impl Driver<'_> {
         let (dir, key) = (epic_driver::dir(self.run, cycle), grand_driver::key(cycle));
         for of in epic_driver::works(&dir)? {
             let stand = standing(self.run, &dir, &of)?.unwrap_or_default();
-            // The scheduler starts what was added.
-            let lines = stand.lines.iter().filter(|it| !it.starts_with("added "));
+            // Its columns are apart by tabs.
+            let lines = stand.lines.iter().map(|line| one_line(line));
+            // The scheduler starts what was filed, and a wait is the job's own.
+            let lines = lines.filter(|line| {
+                let word = line.split(' ').next().unwrap_or_default();
+                !matches!(word, "added" | "filed" | "commented" | "already" | "wait")
+            });
             view.acts.extend(lines.map(|line| {
                 if line.starts_with("private ") {
                     // The epic is told the key of an act that is left, and no private file.
-                    let digest = Digest::of(line);
-                    let said = vec![format!("line {}", one_line(line))];
+                    let digest = Digest::of(&line);
+                    let said = vec![format!("line {line}")];
                     return Act::new(Kind::Judge, &key, digest.as_str(), said);
                 }
-                Act::judge(&key, line)
+                Act::judge(&key, &line)
             }));
         }
         Ok(())

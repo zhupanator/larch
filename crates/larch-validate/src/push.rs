@@ -347,6 +347,7 @@ mod tests {
         rule.and_then(|rule| rule.set_modified(later))
             .expect("its time");
         assert_eq!(chosen(), Some((true, true)));
+        rules(&root);
         file(
             &root.join("crates/larch-core/data/credential-names.mk"),
             "another",

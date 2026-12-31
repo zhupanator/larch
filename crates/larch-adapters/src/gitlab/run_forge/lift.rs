@@ -7,7 +7,9 @@
 use super::{
     GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of, public_comment,
 };
-use larch_core::gitlab::{GitLabIssue, GitLabNote, GitLabState, escape_quick_actions};
+use larch_core::gitlab::{
+    GitLabIssue, GitLabNote, GitLabReference, GitLabState, escape_quick_actions,
+};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
@@ -246,8 +248,12 @@ impl GitLabRunForge<'_> {
             .client
             .get_json(&[&issues[..], &[&iid]].concat(), &[], self.cancellation)
             .await;
+        let host = self.client.policy().host();
         let as_sent = |read: &GitLabIssue| {
-            (read.id, read.project_id, &read.state) == (filed.id, project, &GitLabState::Opened)
+            let url = GitLabReference::parse_web_url(&read.web_url, host);
+            matches!(url, Ok(GitLabReference::Issue { iid, .. }) if iid == filed.iid)
+                && (read.id, read.project_id, &read.state)
+                    == (filed.id, project, &GitLabState::Opened)
                 && read.title == title
                 && read.description.as_deref() == Some(body.as_str())
         };
@@ -643,15 +649,20 @@ mod tests {
             .unwrap_or((request.path.as_str(), ""));
         let projects = path.strip_prefix("/api/v4/projects/").unwrap_or(path);
         let rest = projects.strip_prefix("g%2Fp");
-        let rest = rest.or_else(|| projects.strip_prefix("42")).unwrap_or(path);
+        let by_number = |number| projects.strip_prefix(number);
+        let rest = rest.or_else(|| by_number("42")).or_else(|| by_number("43"));
+        let rest = rest.unwrap_or(path);
         let mr = |iid: u64, set: bool| {
             json!({"iid": iid, "state": "opened", "target_branch": "main", "sha": HEAD,
                 "title": format!("T{iid}"), "merge_when_pipeline_succeeds": set,
                 "merge_user": {"username": "bob"}, "squash": true,
                 "should_remove_source_branch": false, "force_remove_source_branch": false})
         };
+        // The open issues of project 43 can't be read.
+        let unlisted = projects.starts_with("43");
+        let project = if unlisted { 43 } else { 42 };
         let issue = |iid: u64, title: &str| {
-            json!({"id": iid, "iid": iid, "project_id": 42, "title": title, "state": "opened",
+            json!({"id": iid, "iid": iid, "project_id": project, "title": title, "state": "opened",
                 "description": "text\n\\/close <REDACTED-TOKEN>",
                 "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}")})
         };
@@ -714,7 +725,7 @@ mod tests {
                 201,
                 &json!({"id": 5, "body": "A note.", "author": {"id": 1, "username": "bot"}, "system": false, "created_at": "2027-01-15T08:00:05Z"}),
             ),
-            ("GET", "/issues") if query.contains("state=opened") => {
+            ("GET", "/issues") if !unlisted && query.contains("state=opened") => {
                 answer(200, &json!([issue(6, "Other"), issue(7, "Told")]))
             }
             ("GET", "/issues/7") => {
@@ -729,10 +740,21 @@ mod tests {
                 unlike["description"] = json!("");
                 answer(200, &unlike)
             }
+            // One whose URL is another host's.
+            ("GET", "/issues/10") => {
+                let mut abroad = issue(10, "Abroad");
+                abroad["web_url"] = json!("https://example.org/g/p/-/issues/10");
+                answer(200, &abroad)
+            }
             ("POST", "/issues") => {
                 let sent: Value = serde_json::from_slice(&request.body).expect("an issue");
                 let title = sent["title"].as_str().expect("title");
-                answer(201, &issue(if title == "New" { 8 } else { 9 }, title))
+                let iid = match title {
+                    "New" => 8,
+                    "Unlike" => 9,
+                    _ => 10,
+                };
+                answer(201, &issue(iid, title))
             }
             ("PUT" | "PATCH" | "POST", _) => answer(200, &json!({})),
             _ => answer(404, &json!({"message": "404 Not found"})),
@@ -963,8 +985,10 @@ mod tests {
                 let url = forge.file_left_behind(42, title, &body).await;
                 assert_eq!(url, Ok(format!("https://gitlab.example.com/{at}")));
             }
-            let unlike = forge.file_left_behind(42, "Unlike", &body).await;
-            assert!(unlike.is_err(), "{unlike:?}");
+            for title in ["Unlike", "Abroad"] {
+                let url = forge.file_left_behind(42, title, &body).await;
+                assert!(url.is_err(), "{url:?}");
+            }
         })
         .await;
         let by_number = |path: &str| path.starts_with("/api/v4/projects/42/issues");
@@ -978,6 +1002,7 @@ mod tests {
                 ("POST", "/issues/7/notes", json!({ "body": text })),
                 ("POST", "/issues", new("New")),
                 ("POST", "/issues", new("Unlike")),
+                ("POST", "/issues", new("Abroad")),
             ],
         );
     }
@@ -986,17 +1011,25 @@ mod tests {
     #[tokio::test]
     async fn a_failed_lookup_still_files_what_a_lift_left() {
         let requests = on_lift_stub(async |forge| {
-            forge
-                .file_left_behind(44, "New", "text")
-                .await
-                .expect_err("no such project");
+            let body = "text\n\\/close <REDACTED-TOKEN>";
+            let url = forge.file_left_behind(43, "New", body).await;
+            let filed = "https://gitlab.example.com/g/p/-/issues/8";
+            assert_eq!(url, Ok(filed.to_owned()));
         })
         .await;
         let sent: Vec<_> = requests
             .iter()
-            .map(|request| request.method.as_str())
+            .map(|request| {
+                let path = request.path.split('?').next().unwrap_or_default();
+                (request.method.as_str(), path)
+            })
             .collect();
-        assert_eq!(sent, ["GET", "POST"]);
+        let issues = "/api/v4/projects/43/issues"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
+        let created = format!("{issues}/8");
+        assert_eq!(
+            sent,
+            [("GET", issues), ("POST", issues), ("GET", created.as_str())]
+        );
     }
 
     #[tokio::test]

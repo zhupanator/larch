@@ -41,6 +41,8 @@ use larch_core::{
 use std::{
     collections::BTreeSet,
     fmt::Write as _,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -152,10 +154,39 @@ pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, S
     Ok(Review {
         open,
         unfiled: of_epic::withheld(run)?,
+        private: kept_private(run)?,
         taken: state.known(),
         resolution: account.frozen.then_some(account),
         course,
     })
+}
+
+/// The files that keep the private findings: those of the repairs, by their steps, and
+/// of what stays.
+pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
+    let mut dirs = Vec::new();
+    for step in &run.table()?.steps {
+        dirs.push((run.step_dir(&step.name)?, "private-"));
+    }
+    dirs.push((epic_resolution::folder(run), "left-x"));
+    let mut all = Vec::new();
+    for (dir, start) in dirs {
+        let mut own = Vec::new();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+            if entry.file_name().to_string_lossy().starts_with(start) {
+                own.push(entry.path().display().to_string());
+            }
+        }
+        own.sort();
+        all.extend(own);
+    }
+    Ok(all)
 }
 
 /// `finish`: what `said` tells is the session's part of the summary, and `review`

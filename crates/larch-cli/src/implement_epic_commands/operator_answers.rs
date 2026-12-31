@@ -10,7 +10,7 @@ use super::{
     check_pin, check_run_of,
     granting::{put_back, read_ledger, rewrite},
     issuing::{occurrence, occurrence_asked},
-    ledger::{self, questions, session_run},
+    ledger::{self, RUN_TSV, questions, session_run},
     lifting::loop_dir,
     locks::{started, try_lock, unlock},
     origins::take_input,
@@ -298,12 +298,14 @@ pub(super) fn published(run: &Run) -> Result<(), String> {
 /// Finish what a checkpoint of any of `runs` published but, cut short, left
 /// marked: its write is confirmed when `body`, the epic's description as it
 /// is read now, or the run's own confirmed `epic.md` is the one it wrote. A
-/// run without a sound pin is left as it is.
+/// run without a sound pin is left as it is, and so is one whose start broke off
+/// before its `run.tsv`: it published nothing.
 ///
 /// # Errors
 /// As [`published`], and refuses a run of another protocol than its loop's.
 pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
-    for path in runs.iter().filter(|run| check_pin(run).is_ok()) {
+    let is_whole = |run: &&PathBuf| run.join(RUN_TSV).exists() && check_pin(run).is_ok();
+    for path in runs.iter().filter(is_whole) {
         check_run_of(dir, path)?;
         finish_publishing(dir, &Run { dir: path.clone() }, body)?;
     }

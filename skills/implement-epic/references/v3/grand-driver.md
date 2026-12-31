@@ -170,7 +170,7 @@ Three negotiators answer this at the same time, and none sees another's answer. 
 - `disable`: the last remedy stays, and what of it does the harm is switched off.
 - `document`: the harm is left, and people are told.
 
-The program takes the first choice in this order that two of you call better, and never comes back to one that was passed over. So judge each by itself, and read the code before you do. Take the present code as it is, with what earlier attempts left in it.
+The program takes the first choice in this order that two of you call better, and never comes back to one that was passed over. So judge each by itself, and read the code before you do. Take the present code as it is, with what earlier attempts left in it: the request says where it is.
 
 Give one heading to each choice, such as `## repair`. Below it write:
 
@@ -184,6 +184,7 @@ A choice that you call better has a further heading for each project that change
 - `do`: what is changed, and what must stay as it is. For `off` and `disable`, how it is switched off and what a user sees then.
 - `changes`: a file that is changed, with the lines where you know them, one line for each.
 - `reverts`, for `revert` alone: a PR that is taken back, one line for each, the dependents too.
+- `needs`: another project whose change must land before this one, and why: `acme/web: it still calls the endpoint`. This line alone may name one. One line for each, and none when the order doesn't matter. In a revert, what was built on a change goes first.
 
 When `document` is listed, always answer it, also when another choice is better. Below `## document` write:
 

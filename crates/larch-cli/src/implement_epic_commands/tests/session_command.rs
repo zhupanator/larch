@@ -980,8 +980,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
             host.finish("a");
             let told = || {
-                let state = host.looped.world.forge.state();
-                let epic = &state.issues[host.looped.epic];
+                let epic = host.looped.world.forge.state().issues[host.looped.epic].clone();
                 epic.body.contains("Phase: grand-review")
             };
             *host.no_checkpoints.borrow_mut() = fails;

@@ -146,7 +146,8 @@ impl<'a> Records<'a> {
                 all.push(self.settled(&place, &then, Some(done))?);
             }
         }
-        if until.is_some_and(|it| matches!(it.unit, Unit::Resolution { .. })) {
+        let late = |it: &Place| matches!(it.unit, Unit::Resolution { .. } | Unit::Closing { .. });
+        if until.is_some_and(late) {
             let ledger = written::<Resolution>(&self.folder.join(RESOLUTION).join(LEDGER))?;
             for number in ledger.iter().flat_map(Resolution::checked) {
                 let place = operation(self.epic, number);
@@ -159,6 +160,17 @@ impl<'a> Records<'a> {
             }
         }
         Ok(all)
+    }
+
+    /// The check of the repairs of `cycle`, once it is done.
+    ///
+    /// # Errors
+    /// A record that can't be read or is another epic's.
+    pub fn verified(&self, cycle: u8) -> Result<Option<Verified>, String> {
+        let place = check_place(self.epic, cycle);
+        let done = written::<Verified>(&self.dir(&place).join(OUTCOME))?;
+        done.map(|it| renamed(&it, self.moved(&it.place, &place)?))
+            .transpose()
     }
 
     fn settled(

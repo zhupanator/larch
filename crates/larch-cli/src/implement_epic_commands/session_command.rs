@@ -1161,8 +1161,8 @@ struct Pass {
     /// Nothing starts, and the session doesn't end, before the act in the view
     /// that says so is settled.
     barred: bool,
-    /// A landed commit's check has no good end yet.
-    owes: bool,
+    /// The landed commits whose check has no good end yet, as printed.
+    owed: Vec<String>,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
 }
@@ -1216,7 +1216,7 @@ impl Driver<'_> {
                 ["post-merge", step, project, commit, state] => {
                     let waits = self.post_merge(step, (project, commit), state, view)?;
                     pass.began |= waits.began;
-                    pass.owes = true;
+                    pass.owed.push(line.clone());
                     // Its job runs beside everything else, so only an end that
                     // needs its result waits for it.
                     pass.waits |= waits.runs && pass.verdict == "done";

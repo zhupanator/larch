@@ -290,24 +290,17 @@ mod phase_order_tests {
         whole.halts_in(Phase::Resolution);
         let forge = &whole.host.looped.world.forge;
         let filed = || {
-            let state = forge.state();
-            let marked = state.issues.values();
-            marked
-                .filter(|it| it.body.contains("implement-epic:sorted:"))
-                .count()
+            let issues = forge.state().issues.clone();
+            let marked = |body: &str| body.contains("implement-epic:sorted:");
+            issues.values().filter(|it| marked(&it.body)).count()
         };
         assert_eq!(filed(), 1);
-        assert_eq!(
-            missing(&whole),
-            ["missing resolution: nothing says that all was looked at"]
-        );
+        let unfiled = "missing filing of @cycle-1 1 B001: run `file-older`";
+        assert!(!missing(&whole).contains(&unfiled.to_owned()));
         // The run forgets it: the epic can't be closed, and the marker finds it again.
         let rows = whole.host.run.dir.join("filed");
         fs::remove_dir_all(&rows).expect("rows");
-        assert_eq!(
-            missing(&whole)[1],
-            "missing filing of @cycle-1 1 B001: run `file-older`"
-        );
+        assert!(missing(&whole).contains(&unfiled.to_owned()));
         let job = whole.host.jobs().pop().expect("a job");
         (whole.plays)(&whole.halted.take());
         whole.host.end_job(&job, 0);

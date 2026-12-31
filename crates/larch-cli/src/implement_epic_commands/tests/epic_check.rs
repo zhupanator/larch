@@ -10,7 +10,7 @@ pub(super) mod epic_check_tests {
             GrandReviewArgs, Verb,
             binding::Pace,
             epic_check::{Work, check_at, course, freeze, works},
-            epic_driver::{dir, open, position, review_at, take},
+            epic_driver::{dir, open, position, review_at, stand_file, take},
             epic_snapshot::{folder, of_cycle},
             programs::set_test_programs,
             progress,
@@ -27,7 +27,10 @@ pub(super) mod epic_check_tests {
     };
     use larch_core::{
         implement_epic::{
-            epic_snapshot::{Pinned, map::Judged},
+            epic_snapshot::{
+                Pinned,
+                map::{Answer, Judged},
+            },
             forge::ForgeKind,
             going_on::{Action, check_place},
             grand_driver::asked_in,
@@ -37,6 +40,7 @@ pub(super) mod epic_check_tests {
         },
         review_engine::{
             call::Duty,
+            evidence::unit_name,
             ledger::Status,
             record::write,
             subject::{Digest, Revision, Unit},
@@ -202,7 +206,12 @@ pub(super) mod epic_check_tests {
                     "map" => {
                         let snapshot = of_cycle(run, cycle).expect("read");
                         let (snapshot, id) = snapshot.expect("a snapshot");
-                        judged(&snapshot, &id, Status::Satisfied)
+                        let map = judged(&snapshot, &id, Status::Satisfied);
+                        let mut map: Judged = serde_json::from_str(&map).expect("a map");
+                        if cycle > 1 && snapshot.touches.is_empty() {
+                            map.interfaces = Answer::None("it touches none".to_owned());
+                        }
+                        serde_json::to_string(&map).expect("text")
                     }
                     "repairs" => {
                         let finding = if is_round { "C1-R1-F1" } else { "C1-V-F1" };
@@ -306,7 +315,14 @@ pub(super) mod epic_check_tests {
         ] {
             assert!(line.contains(reason), "{line}");
         }
+        // A stop came between the record of the check and its posts.
+        let run = &epic.epic.run;
+        assert_eq!(works(run), Ok(Vec::new()));
+        let stand = stand_file(&unit_name(&check_place(&run.epic(), 1).unit));
+        fs::remove_file(dir(run, 1).join(stand)).expect("where it stands");
+        assert_eq!(works(run), Ok(vec![Work::Repairs]));
         assert_eq!(epic.checked(), ["done"]);
+        assert_eq!(works(run), Ok(Vec::new()));
         assert_eq!(epic.launched(), Vec::<String>::new());
     }
 
@@ -347,7 +363,16 @@ pub(super) mod epic_check_tests {
         epic.last(2);
         assert!(epic.review(false).contains(&"done".to_owned()));
         let again = epic.last(3);
-        assert_eq!(epic.due(), [Action::Wait(vec![again.name])]);
+        assert_eq!(epic.due(), [Action::Wait(vec![again.name.clone()])]);
+
+        // The first cycle's map alone has the interface that this repair changes.
+        epic.moved(Phase::Repairs, (2, 1));
+        epic.lands(&again.name, 14, "one\nfour\n");
+        epic.holds = true;
+        epic.to_the_end(2, || epic.checked());
+        let said = course(&run).expect("a course").decided;
+        let line = &said.last().expect("a line").1;
+        assert!(line.contains("boundaries changed by 1"), "{line}");
     }
 
     /// Acceptance 9 and 10: what lands once the last cycle is over gets its check by
@@ -369,9 +394,20 @@ pub(super) mod epic_check_tests {
         assert_eq!(works(&epic.epic.run), Ok(vec![work]));
         assert_eq!(position(&epic.epic.run), Ok(None));
         epic.launched();
-        epic.new = LOCK;
-        let lines = epic.checked();
-        assert!(lines.iter().all(|it| it.starts_with("asked ")), "{lines:?}");
+        // Nobody is asked about a change that the forge doesn't show.
+        let forge = &epic.epic.looped.world.forge;
+        let change = forge.state().changes.remove("a/app#13");
+        let lines = epic.checked().join("\n");
+        assert!(lines.contains("nobody can check a/app#13"), "{lines}");
+        assert_eq!(epic.launched(), Vec::<String>::new());
+        let mut state = forge.state();
+        state
+            .changes
+            .insert("a/app#13".to_owned(), change.expect("the PR"));
+        drop(state);
+
+        (epic.new, epic.holds) = (LOCK, false);
+        epic.checked();
         assert!(position(&epic.epic.run).expect("read").is_some());
         let asked = epic.to_the_end(1, || epic.checked());
         assert_eq!(position(&epic.epic.run), Ok(None));
@@ -386,7 +422,9 @@ pub(super) mod epic_check_tests {
         let [Action::Resolve(harms)] = due.as_slice() else {
             panic!("{due:?}");
         };
-        assert_eq!(harms.len(), 1);
+        // Nobody knows what the review of the late child left, and that isn't well.
+        let harms: Vec<&str> = harms.iter().map(|it| it.defect.as_str()).collect();
+        assert_eq!(harms, ["late.no-remainder", "closing-late-1-R1-B001"]);
         assert_eq!(epic.checked(), ["done"]);
     }
 

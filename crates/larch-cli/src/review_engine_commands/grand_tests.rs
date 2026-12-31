@@ -77,6 +77,9 @@ pub mod review_engine_grand_tests {
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
+    /// What the judge says of the one claim.
+    pub type Judge = fn() -> Brought;
+
     /// The judge keeps the one claim.
     /// The judge keeps the one claim.
     pub fn kept() -> Brought {
@@ -298,7 +301,7 @@ pub mod review_engine_grand_tests {
         review: &Review<'_>,
         (begin, lost): (&Begin<'_>, &[Launched]),
         tell: &dyn Fn(&[Question]) -> Result<(), String>,
-        (launched, judge): (&Mutex<Vec<String>>, Option<fn() -> Brought>),
+        (launched, judge): (&Mutex<Vec<String>>, Option<Judge>),
     ) -> Result<Stand, String> {
         let calls = Calls {
             runs_on: &runs_on,

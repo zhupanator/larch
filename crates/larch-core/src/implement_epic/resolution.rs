@@ -10,17 +10,14 @@
 
 pub mod carrying;
 
-use super::{epic_snapshot::map::Interface, grand_review::operation};
+use super::{epic_snapshot::map::Interface, grand_review::operation, table::reference_step};
 use crate::review_engine::{
     record::Record,
     remedies::{Choice, Landed, Open, Weighed, chosen, plans},
-    subject::{ItemId, Place, Severity, Unit, distinct, filled},
+    subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Related harms that one series of choices is for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -53,6 +50,8 @@ pub enum Event {
         weighed: Vec<Weighed>,
         /// What the operation's plans touch.
         touches: BTreeSet<String>,
+        /// The target branches as the three read them.
+        read: Vec<Revision>,
     },
     /// Operation `number` changed nothing, and can't any more.
     Unlanded { number: u16, why: String },
@@ -69,6 +68,9 @@ pub enum Event {
     /// The harm is left, and people are told as far as `writes` says. Once more
     /// while one of them is outstanding: those that are there stay.
     Documented { number: u16, writes: Vec<Write> },
+    /// The child that had to write the notes of operation `number` ended without them.
+    /// The operation goes on under the next number, so that another child writes them.
+    Again { number: u16 },
 }
 
 /// Whether a defect's condition holds in one project.
@@ -143,6 +145,8 @@ pub struct Operation {
     pub targets: Vec<Open>,
     pub weighed: Vec<Weighed>,
     pub touches: BTreeSet<String>,
+    /// The target branches before it, as the three read them.
+    pub read: Vec<Revision>,
     pub prs: Vec<String>,
     pub outcome: Option<Outcome>,
     /// The targets that its check found still open.
@@ -150,11 +154,30 @@ pub struct Operation {
     /// How many of the targets there were when it was chosen. Its check can have begun
     /// before the others came.
     chosen: usize,
+    /// How many children ended without the notes that they had to write.
+    replaced: u8,
+    /// The projects that had their note before the last of them.
+    noted: Vec<String>,
 }
 
 impl Operation {
     const fn is_open(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    /// Whether notes in the docs are all that is outstanding of what it had to write.
+    fn lacks_notes(&self) -> bool {
+        let Some(Outcome::Documented(all)) = &self.outcome else {
+            return false;
+        };
+        let mut open = all.iter().filter(|it| it.there.is_err()).peekable();
+        open.peek().is_some() && open.all(|it| it.means == Means::Docs)
+    }
+
+    /// Whether another child may write the notes that its own didn't.
+    #[must_use]
+    pub fn may_go_on(&self) -> bool {
+        self.lacks_notes() && self.replaced < REPLACED
     }
 
     /// Whether `pr` is one that it landed, its note in the docs included.
@@ -220,24 +243,37 @@ pub enum Due<'a> {
     },
 }
 
+/// So many further children may write the notes of one harm.
+const REPLACED: u8 = 2;
+
+/// The number of the operation after `all`.
+fn next(all: &[Series]) -> u16 {
+    let numbers = all.iter().flat_map(|it| &it.operations).map(|it| it.number);
+    numbers.max().unwrap_or(0) + 1
+}
+
 /// Whether two harms or operations can affect each other.
 fn meet(one: &BTreeSet<String>, other: &BTreeSet<String>) -> bool {
     one.is_empty() || other.is_empty() || !one.is_disjoint(other)
 }
 
 /// `paths` with each of the `interfaces` that they produce or consume, and each PR
-/// of `landed` that changed one of them or was built on such a PR. `landed` names
-/// the paths that each changed.
+/// of `landed` that changed one of them or was built on such a PR.
+///
+/// `landed` names the paths that each changed, `None` when nobody can tell: that one may connect
+/// any two places, so nobody can tell what these touch.
 #[must_use]
 pub fn touches<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     interfaces: &[Interface],
-    landed: &[(Landed, Vec<String>)],
+    landed: &[(Landed, Option<Vec<String>>)],
 ) -> BTreeSet<String> {
     let mut all: BTreeSet<String> = paths.into_iter().map(str::to_owned).collect();
-    let changed = landed
-        .iter()
-        .filter(|(_, its)| its.iter().any(|it| all.contains(it)));
+    if landed.iter().any(|(_, its)| its.is_none()) {
+        return BTreeSet::new();
+    }
+    let is_near = |its: &Option<Vec<String>>| its.iter().flatten().any(|it| all.contains(it));
+    let changed = landed.iter().filter(|(_, its)| is_near(its));
     let changed = changed.flat_map(|(it, _)| std::iter::once(&it.pr).chain(&it.below));
     let changed: Vec<String> = changed.map(|it| format!("change {it}")).collect();
     let touched = interfaces.iter().filter(|it| {
@@ -338,16 +374,37 @@ impl Series {
     fn again(&mut self, harm: &Harm) -> Result<(), String> {
         let told = self.operations.iter();
         let told = told.filter(|it| it.choice == Choice::Document);
-        let mut open = self.left.iter().chain(&self.did);
-        let open: BTreeSet<_> = open
-            .by_ref()
-            .chain(told.flat_map(|it| &it.targets))
-            .map(Open::key)
-            .collect();
-        if let Some(known) = harm.open.iter().find(|it| open.contains(&it.key())) {
+        let open = self.left.iter().chain(&self.did);
+        let open: Vec<&Open> = open.chain(told.flat_map(|it| &it.targets)).collect();
+        if let Some(known) = harm.open.iter().find(|it| !it.is_news(&open)) {
             let name = known.key().0;
             return Err(format!("{name} is a harm of {} already", self.name));
         }
+        let open: BTreeSet<_> = open.into_iter().map(Open::key).collect();
+        // It is still there, and private from now on.
+        let is_told = |it: &&Open| open.contains(&it.key());
+        let private: Vec<ItemId> = harm
+            .open
+            .iter()
+            .filter(is_told)
+            .map(|it| it.key().0.clone())
+            .collect();
+        let fresh = Harm {
+            open: harm
+                .open
+                .iter()
+                .filter(|it| !is_told(it))
+                .cloned()
+                .collect(),
+            touches: harm.touches.clone(),
+        };
+        for one in self.defects().filter(|it| private.contains(it.key().0)) {
+            one.finding.private = true;
+        }
+        if fresh.open.is_empty() {
+            return Ok(());
+        }
+        let harm = &fresh;
         let is_own = |it: &&Open| self.harm.open.iter().any(|one| one.key() == it.key());
         let (back, other): (Vec<&Open>, Vec<&Open>) = harm.open.iter().partition(is_own);
         let other = Harm {
@@ -421,34 +478,43 @@ impl Series {
     /// of the harm's disposition.
     #[must_use]
     pub fn history(&self) -> String {
-        let mut text = String::new();
+        let all = self.lines().into_iter().map(|(_, it)| format!("- {it}\n"));
+        all.collect()
+    }
+
+    /// Each line of its history, without the words of whoever judged and with them.
+    fn lines(&self) -> Vec<(String, String)> {
+        let mut all = Vec::new();
         for (choice, why) in &self.spent {
-            let _ = writeln!(text, "- `{choice}`: {why}");
+            let short = why.split(": ").next().unwrap_or_default();
+            all.push((format!("`{choice}`: {short}"), format!("`{choice}`: {why}")));
         }
         for one in &self.operations {
-            let told = match &one.outcome {
-                None => "under way".to_owned(),
-                Some(Outcome::Unlanded(why)) => format!("changed nothing: {why}"),
-                Some(Outcome::Done) => "did what it had to".to_owned(),
-                Some(Outcome::Failed(why)) => format!("landed and failed: {why}"),
+            let (told, why) = match &one.outcome {
+                None => ("under way", String::new()),
+                Some(Outcome::Unlanded(why)) => ("changed nothing", why.clone()),
+                Some(Outcome::Done) => ("did what it had to", String::new()),
+                Some(Outcome::Failed(why)) => ("landed and failed", why.clone()),
                 Some(Outcome::Harmful(what)) => {
                     let names: Vec<&str> = what.iter().map(|it| it.key().0.as_str()).collect();
-                    format!("landed and did serious harm: {}", names.join(", "))
+                    ("landed and did serious harm", names.join(", "))
                 }
-                Some(Outcome::Documented(_)) => "people are told".to_owned(),
+                Some(Outcome::Documented(_)) => ("people are told", String::new()),
             };
             let prs = if one.prs.is_empty() {
                 String::new()
             } else {
                 format!(", {}", one.prs.join(", "))
             };
-            let _ = writeln!(
-                text,
-                "- operation {}, `{}`{prs}: {told}",
-                one.number, one.choice
-            );
+            let why = if why.is_empty() {
+                why
+            } else {
+                format!(": {why}")
+            };
+            let of = format!("operation {}, `{}`", one.number, one.choice);
+            all.push((format!("{of}: {told}"), format!("{of}{prs}: {told}{why}")));
         }
-        text
+        all
     }
 }
 
@@ -465,7 +531,17 @@ fn passed(all: &[Weighed], choice: Choice) -> String {
         let own = it.opinions.iter().filter(|it| it.choice == choice);
         own.map(|one| format!("{} by {}: {}", one.judgment.word(), it.by, one.why))
     });
-    format!("passed over: {}", opinions.collect::<Vec<_>>().join("; "))
+    let judged = all
+        .iter()
+        .filter_map(|it| it.opinions.iter().find(|it| it.choice == choice));
+    let mut words: Vec<&str> = judged.map(|it| it.judgment.word()).collect();
+    words.sort_unstable();
+    words.dedup();
+    format!(
+        "passed over as {}: {}",
+        words.join(" or "),
+        opinions.collect::<Vec<_>>().join("; ")
+    )
 }
 
 impl State {
@@ -558,7 +634,8 @@ impl State {
                 series,
                 weighed,
                 touches,
-            } => self.choose(series, weighed, touches),
+                read,
+            } => self.choose(series, weighed, (touches, read)),
             Event::Unlanded { number, why } => {
                 filled(&format!("operation {number}"), "reason", why)?;
                 let (series, at) = self.at(*number)?;
@@ -578,7 +655,28 @@ impl State {
             }
             Event::Checked { .. } => self.checked(event),
             Event::Documented { number, writes } => self.told(*number, writes),
+            Event::Again { number } => self.again(*number),
         }
+    }
+
+    fn again(&mut self, number: u16) -> Result<(), String> {
+        let all = self.all()?;
+        let next = next(all);
+        let mut own = all.iter_mut().filter_map(|it| it.operations.last_mut());
+        let one = own.find(|it| it.number == number);
+        let one = one.ok_or_else(|| format!("operation {number} isn't under way"))?;
+        if !one.may_go_on() {
+            return Err(format!("operation {number} takes no other child"));
+        }
+        one.number = next;
+        if let Some(Outcome::Documented(all)) = &one.outcome {
+            let there = all
+                .iter()
+                .filter(|it| it.means == Means::Docs && it.there.is_ok());
+            one.noted = there.map(|it| it.project.clone()).collect();
+        }
+        one.replaced += 1;
+        Ok(())
     }
 
     fn told(&mut self, number: u16, writes: &[Write]) -> Result<(), String> {
@@ -703,11 +801,10 @@ impl State {
         &mut self,
         name: &str,
         weighed: &[Weighed],
-        touches: &BTreeSet<String>,
+        (touches, read): (&BTreeSet<String>, &[Revision]),
     ) -> Result<(), String> {
         let all = self.all()?;
-        let next = (1..).zip(all.iter().flat_map(|it| &it.operations));
-        let next = next.last().map_or(1, |(at, _)| at + 1);
+        let next = next(all);
         let series = all.iter_mut().find(|it| it.name == name);
         let series = series.ok_or_else(|| format!("`{name}` is no harm of the inventory"))?;
         let recovers = series.stage == Stage::Recover;
@@ -775,10 +872,13 @@ impl State {
             targets,
             weighed: weighed.to_vec(),
             touches: touches.clone(),
+            read: read.to_vec(),
             prs: Vec::new(),
             outcome: None,
             open: Vec::new(),
             chosen: 0,
+            replaced: 0,
+            noted: Vec::new(),
         });
         series.stage = Stage::Carry;
         // A change has one revert, whoever asked for it.
@@ -997,14 +1097,25 @@ impl State {
     /// Whether the defect of this first name is open, or people were told of it.
     #[must_use]
     pub fn is_open(&self, defect: &ItemId) -> bool {
-        let all = self.series.iter().flatten();
-        let mut open = all.flat_map(|it| {
+        self.open().any(|it| it.key().0 == defect)
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Open> {
+        self.series.iter().flatten().flat_map(|it| {
             let running = it.operations.iter();
             let running = running.filter(|it| it.choice == Choice::Document || it.is_open());
             let targets = running.flat_map(|it| &it.targets);
             it.left.iter().chain(&it.did).chain(targets)
-        });
-        open.any(|it| it.key().0 == defect)
+        })
+    }
+
+    /// What of `all` it doesn't know as open yet: a defect, another project of one, or
+    /// that one is private.
+    #[must_use]
+    pub fn news(&self, mut all: Vec<Open>) -> Vec<Open> {
+        let open: Vec<&Open> = self.open().collect();
+        all.retain(|it| it.is_news(&open));
+        all
     }
 
     /// All that may begin or go on now, at the same time.
@@ -1205,7 +1316,7 @@ pub fn built_on(
         let mut open = vec![step];
         while let Some(step) = open.pop() {
             for (other, blockers) in blocked_by {
-                if blockers.iter().any(|it| it == step) && all.insert(other) {
+                if blockers.iter().any(|it| reference_step(it).0 == step) && all.insert(other) {
                     open.push(other);
                 }
             }

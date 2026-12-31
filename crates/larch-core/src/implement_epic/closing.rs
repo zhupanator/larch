@@ -40,6 +40,8 @@ pub struct Review {
     /// The older defects that go to no tracker, each with why. Only the operator may
     /// read of them.
     pub unfiled: Vec<String>,
+    /// The files on this machine that hold the private findings.
+    pub private: Vec<String>,
 }
 
 /// Each piece of evidence that the review of an epic at `position` still lacks, a
@@ -214,6 +216,20 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
         for one in &review.unfiled {
             let _ = writeln!(text, "- {one}");
         }
+    }
+    if said.is_some() && !review.private.is_empty() {
+        text += "\nThe private records, on this machine:\n";
+        for file in &review.private {
+            let _ = writeln!(text, "- {file}");
+        }
+    }
+    let kept = review.private.len() + review.unfiled.len();
+    if said.is_none() && kept > 0 {
+        let _ = writeln!(
+            text,
+            "\nOnly the operator can read more: {}.",
+            counted(kept, "private record")
+        );
     }
     text += &spent(figures);
     text.trim_end().to_owned()

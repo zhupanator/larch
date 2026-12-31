@@ -2856,9 +2856,21 @@ pub fn stop_jobs_under(
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
+    stop_jobs_under_but(tmpdir, registry_root, grace, (caller, reason), &|_| false)
+}
+
+/// [`stop_jobs_under`], but for the jobs whose bgjob step `spares` names.
+#[must_use]
+pub fn stop_jobs_under_but(
+    tmpdir: &Path,
+    registry_root: &Path,
+    grace: Option<Duration>,
+    (caller, reason): (&str, &str),
+    spares: &dyn Fn(&str) -> bool,
+) -> Vec<(String, JobStop)> {
     let found = left_under(tmpdir, registry_root);
     let mut running = found.jobs;
-    running.retain(|(_, entry)| !is_own_job(entry));
+    running.retain(|(_, entry)| !is_own_job(entry) && !spares(&entry.step));
     let mut stopped: Vec<_> = thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()

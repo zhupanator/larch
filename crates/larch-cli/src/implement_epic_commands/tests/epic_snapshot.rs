@@ -3,7 +3,10 @@
 #[cfg(test)]
 pub(super) mod epic_snapshot_tests {
     use super::super::{landed::landed_tests::Epic, names};
-    use crate::implement_epic_commands::{epic_snapshot, programs::set_test_programs};
+    use crate::implement_epic_commands::{
+        epic_snapshot::{self, folder},
+        programs::set_test_programs,
+    };
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
@@ -12,13 +15,16 @@ pub(super) mod epic_snapshot_tests {
                 place, renamed, tree_name,
             },
             forge::{Branch, ForgeKind},
+            going_on::{Harm, Repaired, Verified, check_place},
+            grand_review::New,
             table::{Step, StepKind},
         },
         review_engine::{
+            evidence::unit_name,
             ledger::{Covered, Excluded, Kind as Why, Status},
             left::{Left, Open},
             record,
-            subject::{Digest, ItemId, Severity},
+            subject::{Digest, ItemId, Revision, Severity},
         },
     };
     use larch_test_support::{RecordedGit, git};
@@ -137,6 +143,35 @@ pub(super) mod epic_snapshot_tests {
             let at = place(&self.epic.run.epic(), cycle);
             let read = record::read("it", Some(&text), &at).expect("a record");
             read.expect("a snapshot")
+        }
+
+        /// The check of the first cycle's repair found out what is `wrong` in what its
+        /// review left.
+        fn found_wrong(&self, revisions: Vec<Revision>, wrong: &str) {
+            let run = &self.epic.run;
+            let checked = Verified {
+                place: check_place(&run.epic(), 1),
+                revisions,
+                repairs: vec![Repaired {
+                    step: "s3-15".to_owned(),
+                    prs: vec![self.epic.pr(self.projects().0, 15)],
+                    boundaries: Vec::new(),
+                }],
+                conditions: Vec::new(),
+                new: New::default(),
+                left: vec![Harm {
+                    defect: ItemId::new("s3-15.no-remainder").expect("an item"),
+                    severity: Severity::Critical,
+                    private: false,
+                    findings: Vec::new(),
+                    why: wrong.to_owned(),
+                    older: false,
+                }],
+            };
+            let dir = folder(run).join(unit_name(&checked.place.unit));
+            fs::create_dir_all(&dir).expect("folder");
+            let text = record::write(&checked).expect("a record");
+            fs::write(dir.join("outcome.json"), text).expect("checked");
         }
 
         /// Every question of the cycle answered with none, but for `interfaces`.
@@ -595,11 +630,14 @@ pub(super) mod epic_snapshot_tests {
         let file = review.dir(1).join("left.json");
         fs::write(&file, record::write(&left).expect("a record")).expect("left");
         review.made_before_a_move(&file);
+        let wrong = "the reader takes half of the file";
+        review.found_wrong(left.revisions, wrong);
         review.freeze(2, &format!(" --left {}", file.display()));
         let second = review.snapshot(2);
         let carried = second.gathered.carried.iter().map(|it| it.id.to_string());
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
+        assert_eq!(second.gathered.carried[0].what.facts(), [wrong]);
         // The others can still answer what the epic's end asks.
         let earlier: Vec<&str> = second.earlier.iter().map(|it| it.name.as_str()).collect();
         assert_eq!(earlier, [format!("{app}#2"), format!("{lib}#4")]);

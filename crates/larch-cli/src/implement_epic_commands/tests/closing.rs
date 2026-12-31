@@ -10,7 +10,7 @@ mod closing_tests {
     };
     use crate::implement_epic_commands::{
         Outcome, Run,
-        closing::finish,
+        closing::{finish, kept_private},
         epic_resolution::{folder, private_lost},
         progress::advance,
         urgent,
@@ -60,6 +60,7 @@ mod closing_tests {
             taken: BTreeSet::new(),
             open: Vec::new(),
             unfiled: Vec::new(),
+            private: Vec::new(),
         }
     }
 
@@ -407,6 +408,14 @@ mod closing_tests {
             let text = format!("# Left in {app}\nIt leaks.\n");
             fs::write(dir.join("left-x1-app.md"), text).expect("text");
             assert_eq!(private_lost(&ended.run, &account).expect("read"), [""; 0]);
+            // The summary names each, those of the repairs too.
+            let step = ended.run.step_dir("s1").expect("folder");
+            fs::create_dir_all(&step).expect("folder");
+            fs::write(step.join("private-C1-R1-F1.md"), "").expect("text");
+            let kept = kept_private(&ended.run).expect("read");
+            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
+            assert!(kept[1].ends_with("/left-x1-app.md"));
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");

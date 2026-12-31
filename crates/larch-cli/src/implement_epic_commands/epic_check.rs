@@ -7,13 +7,13 @@
 //! it, and moves the epic's phase.
 
 use super::{
-    GrandReviewArgs, Outcome, Run, Verb,
+    GrandReviewArgs, Run, RunArgs, Verb,
     binding::{Pace, with_forge},
     epic_driver::{
-        self, answered, answered_again, begins, count_lost, dir, filed, filing, keep, log, lost,
-        post, questions, shown, standing, unread, waiting, with_calls,
+        self, answered, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log,
+        lost, post, questions, standing, stands, unread, waiting, with_calls,
     },
-    epic_snapshot::{self, TREES, clones, tree},
+    epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
     programs::programs,
@@ -21,25 +21,22 @@ use super::{
     review_cli::ReviewClone,
     write_atomic,
 };
-use crate::{
-    review_engine_commands::{
-        driving::written,
-        grand::{Calls, MAP, Question, take_judgment},
-        keeping::REVIEWS,
-        local_findings::past,
-        records::{Read, Records},
-        repair_check::since,
-        sorting::{Begin, at_once},
-        verifying::{Merged, SUBJECT},
-    },
-    run_and_debug_commands::review::held_in_turn,
+use crate::review_engine_commands::{
+    driving::written,
+    grand::{Calls, Question, take_judgment},
+    keeping::REVIEWS,
+    local_findings::past,
+    records::{Read, Records},
+    repair_check::since,
+    sorting::{Begin, at_once},
+    verifying::{Merged, SUBJECT},
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     implement_epic::{
         epic_check::{Owed, Subject},
         epic_snapshot::{
-            Change, Pinned, Snapshot, TreePath,
+            Carried, Change, Pinned, Snapshot, TreePath, carried_by,
             map::{Interface, Map},
             renamed,
         },
@@ -51,7 +48,7 @@ use larch_core::{
         phases::{Phase, Position},
         repair_children::repaired_by,
         settings::Settings,
-        table::{StateTable, Step},
+        table::StateTable,
     },
     read_optional_text,
     review_engine::{
@@ -367,13 +364,15 @@ impl Known {
             all.filter(|(step, pr)| last.is_some() && !seen.contains(pr) && !is_remedy(step));
         let late = late.map(|(step, pr)| Late { pr, step }).collect();
         let at = progress::of_run(run)?.map(|it| it.position);
-        Ok(Self {
-            read: epic_snapshot::with_records(run, |records| records.read())?,
-            last,
-            moved: gone,
-            late,
-            ended: at.filter(|at| matches!(at.phase, Phase::Resolution | Phase::Closing)),
-            table,
+        epic_snapshot::with_records(run, |records| {
+            Ok(Self {
+                read: records.read()?,
+                last,
+                moved: gone,
+                late,
+                ended: at.filter(|at| matches!(at.phase, Phase::Resolution | Phase::Closing)),
+                table,
+            })
         })
     }
 
@@ -402,7 +401,7 @@ impl Known {
         // Its record is there before its findings are posted.
         if self.read.verified.iter().any(|it| it.place.unit == unit) {
             let stand = standing(run, &dir(run, cycle), &unit_name(&unit))?;
-            if stand.is_some_and(|it| !it.done) {
+            if stand.is_none_or(|it| !it.done) {
                 works.push(Work::Repairs);
             }
         }
@@ -440,16 +439,23 @@ impl Known {
             freeze(forge, run, &trees, &before).await
         })?;
         let mut moves = relocating::moves(run)?;
+        let maps = (1..=self.cycle()).map(|cycle| mapped(run, cycle, &moves));
+        let mut maps = maps.collect::<Result<Vec<_>, _>>()?;
         moves.truncate(frozen.moves);
-        let snapshot = epic_snapshot::of_cycle(run, self.cycle())?;
-        let (snapshot, _) = snapshot.ok_or("the cycle's snapshot is gone")?;
-        let map = epic_snapshot::cycle_dir(run, self.cycle()).join(MAP);
-        let map = written::<Map>(&map)?.ok_or("the cycle's map is gone")?;
-        let map = renamed(&map, &moves)?;
-        let subject = match begun {
-            Some(subject) => subject,
-            None => self.subject(run, (place, late), &frozen, map.interfaces.all())?,
+        let subject = if let Some(subject) = begun {
+            subject
+        } else {
+            // A cycle's map names only what its own snapshot touched. The last word
+            // on an interface counts.
+            let mut interfaces = BTreeMap::new();
+            for one in maps.iter().flat_map(|(_, map)| map.interfaces.all()) {
+                interfaces.insert(one.name.clone(), renamed(one, &moves)?);
+            }
+            let interfaces: Vec<Interface> = interfaces.into_values().collect();
+            self.subject(run, (place, late), &frozen, &interfaces)?
         };
+        let (snapshot, map) = maps.pop().ok_or("no cycle has a map")?;
+        let map = renamed(&map, &moves)?;
         Ok(Ready {
             subject,
             snapshot: renamed(&snapshot, &moves)?,
@@ -459,36 +465,45 @@ impl Known {
         })
     }
 
-    fn subject<'a>(
+    fn subject(
         &self,
         run: &Run,
         (place, late): (Place, &[String]),
         frozen: &Frozen,
-        interfaces: impl IntoIterator<Item = &'a Interface>,
+        interfaces: &[Interface],
     ) -> Result<Subject, String> {
         let mut subject = Subject {
             revisions: frozen.revisions.clone(),
             repairs: Vec::new(),
             owed: Vec::new(),
             prs: late.to_vec(),
+            left: Vec::new(),
             place,
         };
+        let landed = landings(run)?;
         let Unit::Repairs { cycle, .. } = subject.place.unit else {
+            let mut works = Vec::new();
+            for Late { pr, step } in self.late.iter().filter(|it| late.contains(&it.pr)) {
+                let read = in_git(|| touched(&landed, frozen, step, std::slice::from_ref(pr)));
+                read.map_err(|why| {
+                    format!("nobody can check {pr}, which landed late: {why}. Once the forge shows it, run this again")
+                })?;
+                works.push((step.as_str(), pr.as_str()));
+            }
+            subject.left = left(run, &self.table, &landed, &works)?;
             return Ok(subject);
         };
-        let interfaces: Vec<Interface> = interfaces.into_iter().cloned().collect();
-        let landed = landings(run)?;
         for step in self.review().repairs(cycle) {
             let prs: Vec<String> = merged_prs(step).cloned().collect();
             let changed = if prs.is_empty() {
                 Vec::new()
             } else {
-                let paths = in_git(|| touched(&landed, frozen, step, &prs));
+                let paths = in_git(|| touched(&landed, frozen, &step.name, &prs));
                 let paths = paths
                     .as_ref()
                     .map(|all| all.iter().map(|it| (it, 0)).collect());
                 let paths: Result<BTreeMap<&TreePath, usize>, &str> = paths.map_err(String::as_str);
-                boundaries(&interfaces, paths.as_ref().map_err(|why| *why), &[])
+                boundaries(interfaces, paths.as_ref().map_err(|why| *why), &[])
             };
             let owed = repaired_by(step).into_iter();
             let owed = owed.filter(|it| !self.moved.contains(it));
@@ -502,18 +517,53 @@ impl Known {
                 boundaries: changed,
             });
         }
+        let works = subject.repairs.iter();
+        let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
+        subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         Ok(subject)
     }
+
+    /// Whether the record of a late landing tells no commit of it.
+    fn is_unsure(&self, run: &Run) -> Result<bool, String> {
+        let landed = landings(run)?;
+        let mut late = self.late.iter().filter_map(|it| landed.get(&it.pr));
+        Ok(late.any(|it| it.within.is_none() && it.range().is_none()))
+    }
+}
+
+/// What the reviews left of the steps in `works`, each with its PRs.
+pub(super) fn left(
+    run: &Run,
+    table: &StateTable,
+    landed: &Landed,
+    works: &[(&str, &str)],
+) -> Result<Vec<Carried>, String> {
+    let mut all = Vec::new();
+    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
+        all.extend(carried_by(landing)?);
+    }
+    let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
+    all.extend(with_forge(&run.epic(), async |forge, _| {
+        let mut rest = Vec::new();
+        for step in steps.into_iter().filter_map(|it| table.get(it)) {
+            rest.extend(left_by(forge, run, step).await?);
+        }
+        Ok(rest)
+    })?);
+    // Two PRs of a step name the same.
+    let mut seen = BTreeSet::new();
+    all.retain(|it| seen.insert(it.id.clone()));
+    Ok(all)
 }
 
 /// The paths that `prs` of `step` changed, by the frozen trees.
 ///
 /// # Errors
 /// Why nobody can tell them.
-fn touched(
+pub(super) fn touched(
     landed: &Landed,
     frozen: &Frozen,
-    step: &Step,
+    step: &str,
     prs: &[String],
 ) -> Result<BTreeSet<TreePath>, String> {
     let mut all = BTreeSet::new();
@@ -537,7 +587,7 @@ fn touched(
         let made = Err("the tree is not as it was made");
         let bare = Bare::checked_out((made, project), &frozen.trees.join(&of), head)?;
         let git = BareGit::open(&bare)?;
-        let change = Change::of(&git, (landed, landing), &step.name, "", head)?;
+        let change = Change::of(&git, (landed, landing), step, "", head)?;
         all.extend(change.paths.into_iter().map(|it| it.path));
     }
     Ok(all)
@@ -595,10 +645,7 @@ pub(super) fn check_at(
 ) -> Verb {
     let run = Run::open(&args.run)?;
     let at = place_of(&run)?;
-    let dir = dir(&run, at.cycle);
-    fs::create_dir_all(&dir).map_err(|error| unread(&dir, &error))?;
-    // One job at a time, whichever session asks.
-    let _held = held_in_turn(&dir)?;
+    let (dir, _held) = in_turn(&run, at.cycle)?;
     if !args.lost.is_empty() {
         return count_lost(&run, &dir, CHECKS, &args.lost);
     }
@@ -612,11 +659,7 @@ pub(super) fn check_at(
     };
     let now = job.goes(with, settings);
     let now = now.unwrap_or_else(|why| Standing::held(&why, Vec::new()));
-    let lines = shown(&now);
-    let code = u8::from(now.held.is_some());
-    keep(&run, &dir, CHECKS, now)?;
-    log_decided(&run, at.cycle)?;
-    Ok(Outcome::with_code(lines, code))
+    stands(&run, (at.cycle, &dir), CHECKS, now)
 }
 
 struct Job<'a> {
@@ -630,7 +673,13 @@ impl Job<'_> {
     fn goes(&self, with: With<'_>, settings: &Settings) -> Result<Standing, String> {
         let run = self.run;
         self.recorded()?;
-        let known = Known::of(run)?;
+        let mut known = Known::of(run)?;
+        if known.is_unsure(run)? {
+            // The forge may show by now what it didn't then.
+            let run = run.dir.clone();
+            let _ = landed::landed(&RunArgs { run });
+            known = Known::of(self.run)?;
+        }
         if known.cycle() != self.cycle {
             let last = known.cycle();
             return Err(format!(

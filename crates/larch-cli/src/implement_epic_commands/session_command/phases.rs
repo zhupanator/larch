@@ -152,7 +152,7 @@ impl Driver<'_> {
         if self.run.exists(UNTOLD) && !self.tell_move(view) {
             return Ok(());
         }
-        let settled = pass.verdict == "done" && !pass.owes;
+        let settled = pass.verdict == "done" && pass.owed.is_empty();
         let held = match next(self.run, at, settled) {
             Ok(next) => self.goes_on(&next, settled, pass, view)?,
             Err(why) => {
@@ -225,7 +225,9 @@ impl Driver<'_> {
                 "an older defect that the review found has no issue yet",
             )),
             // Its job, if one runs, is waited for.
-            Next::Steps if pass.owes => Ok(held("the check of a landed commit is open")),
+            Next::Steps if !pass.owed.is_empty() => {
+                Ok(held("the check of a landed commit is open"))
+            }
             Next::Steps => goes,
         }
     }

@@ -1,7 +1,7 @@
 //! A child's review from its search to its agreement by one command (#9738), its
 //! owner and its reviewers scripted.
 #[cfg(test)]
-mod child_review_tests {
+pub mod child_review_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
@@ -24,15 +24,15 @@ mod child_review_tests {
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
-    const REPAIR: &str = "failure: the second login is dropped\nrequired: both logins are kept\nproof: log in twice\nevidence: code src/auth.rs:1: keep() takes one\n";
+    pub const REPAIR: &str = "failure: the second login is dropped\nrequired: both logins are kept\nproof: log in twice\nevidence: code src/auth.rs:1: keep() takes one\n";
 
     /// A request as the command printed it.
-    struct Request {
-        id: String,
-        evidence: PathBuf,
+    pub struct Request {
+        pub id: String,
+        pub evidence: PathBuf,
     }
 
-    fn request(outcome: &Outcome) -> Request {
+    pub fn request(outcome: &Outcome) -> Request {
         let of = |label: &str| {
             let line = outcome.lines.iter().find_map(|it| it.strip_prefix(label));
             line.unwrap_or_else(|| panic!("no {label}in {:?}", outcome.lines))
@@ -46,16 +46,16 @@ mod child_review_tests {
     }
 
     /// The name of the item that the one finding becomes.
-    const ITEM: &str = "R1-B001";
+    pub const ITEM: &str = "R1-B001";
 
     /// `items` as the owner's answer to `asks`.
-    fn ours(asks: &Request, items: &str) -> String {
+    pub fn ours(asks: &Request, items: &str) -> String {
         let text = fs::read_to_string(&asks.evidence).expect("the request");
         let binding = text.lines().next().expect("binding");
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
-    fn repaired(cause: &str, commit: &str) -> String {
+    pub fn repaired(cause: &str, commit: &str) -> String {
         format!(
             "## {cause}. fixed in {commit}\nchange: keep() keeps both\nfailed: run two logins: one was gone\ncase 1: test keeps_both: both are there\nnearby: code src/auth.rs:1: nothing else keeps\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n"
         )
@@ -70,21 +70,53 @@ mod child_review_tests {
         );
     }
 
+    /// A child of two PRs whose review was begun, and the head of its second.
+    pub fn second() -> (Child, [String; 2], String) {
+        let mut child = Child::new();
+        let pr = child.open(TEXT);
+        child.served();
+        let at = child.own.parent().expect("a folder").to_path_buf();
+        let served = at.join("served.git").display().to_string();
+        git(&at, &["clone", "-q", &served, "more"]);
+        let more = at.join("more");
+        git(&more, &["checkout", "-q", "-b", "more"]);
+        write(&more, "src/more.rs", "fn more() {}\n");
+        commit(&more, "One more");
+        for to in ["more", "more:refs/pull/11/head"] {
+            git(&more, &["push", "-q", "origin", to]);
+        }
+        let other = "a/app#11".to_owned();
+        let there = git(&more, &["rev-parse", "HEAD"]);
+        (child.looped.world.forge).add_change(&other, "more", &there);
+        child.stands(&more, &other);
+        child.others.push(more);
+        let args = ReviewFirstArgs {
+            prs: vec![pr.clone(), other.clone()],
+            ..child.args()
+        };
+        let first = child.first_by(&args, &[]).expect("begun");
+        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
+        (child, [pr, other], there)
+    }
+
     /// The CI of `head` ended with `job` failed.
     fn red(child: &Child, round: u32, head: &str, job: &str) {
         red_of(child, "a/app#10", round, head, job);
     }
 
     fn red_of(child: &Child, pr: &str, round: u32, head: &str, job: &str) {
+        let jobs = job.split(", ").map(|job| {
+            serde_json::json!({
+                "id": "1", "name": job, "url": "", "faults": [], "unread": [],
+                "read": true, "stopped": false, "before": null,
+                "steps": {"failed": [], "unrun": []},
+            })
+        });
         let record = serde_json::json!({
             "version": 1, "round": round, "subject": pr, "head": head,
             "url": "", "first_read": 0, "end": "all", "repeats": [], "running": [],
             "unchecked": [], "repair": null,
-            "jobs": [{
-                "id": "1", "name": job, "url": "", "faults": [], "unread": [],
-                "read": true, "stopped": false, "before": null,
-                "steps": {"failed": [], "unrun": []},
-            }],
+            "jobs": jobs.collect::<Vec<_>>(),
         });
         let file = child.step_dir().join(format!("red-{round}.json"));
         fs::write(file, record.to_string()).expect("red round");
@@ -92,7 +124,7 @@ mod child_review_tests {
 
     impl Child {
         /// A child whose PR is open and pushed, and whose review was begun.
-        fn begun() -> (Self, String) {
+        pub fn begun() -> (Self, String) {
             let child = Self::new();
             let pr = child.open(TEXT);
             child.served();
@@ -102,7 +134,7 @@ mod child_review_tests {
             (child, pr)
         }
 
-        fn answers(&self, id: &str, answer: &str) -> Verb {
+        pub fn answers(&self, id: &str, answer: &str) -> Verb {
             let file = self.own.with_file_name("answer.md");
             fs::write(&file, answer).expect("the answer");
             let args = ReviewFirstArgs {
@@ -113,12 +145,12 @@ mod child_review_tests {
             self.first_by(&args, &[])
         }
 
-        fn says(&self, program: &str, body: &str) {
+        pub fn says(&self, program: &str, body: &str) {
             self.machine.panel.script(program, &[Call::Says(body)]);
         }
 
         /// One finding, which the judge keeps, on the open PR `pr`.
-        fn found(&self) {
+        pub fn found(&self) {
             let head = self.head();
             self.says("codex", &format!("heads: {head}\n{FINDING}"));
             self.finds_nothing("sonnet", &head);
@@ -375,31 +407,8 @@ mod child_review_tests {
     /// neither PR yet.
     #[test]
     fn a_failure_on_one_pr_is_not_repaired_on_another() {
-        let mut child = Child::new();
-        let pr = child.open(TEXT);
-        child.served();
-        let at = child.own.parent().expect("a folder").to_path_buf();
-        let served = at.join("served.git").display().to_string();
-        git(&at, &["clone", "-q", &served, "more"]);
-        let more = at.join("more");
-        git(&more, &["checkout", "-q", "-b", "more"]);
-        write(&more, "src/more.rs", "fn more() {}\n");
-        commit(&more, "One more");
-        for to in ["more", "more:refs/pull/11/head"] {
-            git(&more, &["push", "-q", "origin", to]);
-        }
-        let other = "a/app#11".to_owned();
-        let there = git(&more, &["rev-parse", "HEAD"]);
-        (child.looped.world.forge).add_change(&other, "more", &there);
-        child.stands(&more, &other);
-        child.others.push(more);
-        let args = ReviewFirstArgs {
-            prs: vec![pr.clone(), other.clone()],
-            ..child.args()
-        };
-        let first = child.first_by(&args, &[]).expect("begun");
-        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
-
+        let (child, prs, there) = second();
+        let [pr, other] = prs;
         let here = child.head();
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &format!("{here},{there}"));
@@ -415,7 +424,7 @@ mod child_review_tests {
             assert!(text.contains(&format!("it failed at {head}: ")), "{text}");
         }
 
-        red_of(&child, &other, 3, &there, "docs");
+        red_of(&child, &other, 3, &there, "build, docs");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         let fixed = repaired("job build", &head);
         let stale = child.answers(&build.id, &fixed);

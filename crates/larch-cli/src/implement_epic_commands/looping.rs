@@ -24,6 +24,7 @@ use larch_adapters::runtime::{LarchRuntime, ShutdownOwner};
 use larch_core::implement_epic::{
     authority::session_comments,
     blocks, brief,
+    cost::prices::PriceTable,
     forge::ForgeKind,
     installation::INSTALLATION_FILE,
     ledger::loop_key,
@@ -35,6 +36,7 @@ use larch_core::implement_epic::{
     origins::{Input, answering},
     protocol,
     settings::{Settings, loop_pid_setting, probe_limits, protocol_setting, reviewers_setting},
+    start_texts,
     table::{WaitingKind, parse_waiting_for},
     version,
 };
@@ -508,10 +510,13 @@ fn start_two(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    let template = read_template(&session_template(site.root, two.protocol)?, site.root)?;
-    let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
-    let admitted = admit_panel(two, &settings, panel)?;
+    let (transcript, admitted) = if protocol::names_reviewers(two.protocol) {
+        admit_roles(site.root, two.new_loop, transcript, panel)?
+    } else {
+        (transcript()?, admit_panel(two, &settings, panel)?)
+    };
+    let template = read_template(&session_template(site.root, two.protocol)?, site.root)?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
     let locks = epic_locks(site.epic, lookup)?;
@@ -577,8 +582,8 @@ fn start_two(
     result
 }
 
-/// Probe the panel of the loop's protocol: the `panel` lines of the reviewers
-/// that are down, and the brief's `{{panel}}` value.
+/// Probe protocol 2's panel: the `panel` lines of the reviewers that are down,
+/// and the brief's `{{panel}}` value.
 ///
 /// # Errors
 /// Refuses a panel no review could come from, at a new loop, and one whose
@@ -589,17 +594,51 @@ fn admit_panel(
     panel: &dyn StartPanel,
 ) -> Result<(Vec<String>, String), String> {
     let prices = prices_of(two.protocol, settings)?;
-    if protocol::names_reviewers(two.protocol) {
-        let reviewers = Panel::shipped()?;
-        let probes = panel.probe_setups(&reviewers.setups())?;
-        let down = reviewers.admit(&probes, two.new_loop)?;
-        reviewers.check_priced(&probes, &prices)?;
-        return Ok(ledger::panel_down(&down));
-    }
     let probes = panel.probe()?;
     let admitted = ledger::admit(&probes, two.new_loop)?;
     ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
     Ok(admitted)
+}
+
+/// Check that a session of protocol 3 has all it needs: each role's brief,
+/// assignment and price in the installation at `root`, its reviewers, and the
+/// driver's transcript. Nothing of it is paid for.
+///
+/// # Errors
+/// Names all that is missing at once.
+fn admit_roles(
+    root: &Path,
+    new_loop: bool,
+    transcript: &dyn Fn() -> Result<PathBuf, String>,
+    panel: &dyn StartPanel,
+) -> Result<(PathBuf, (Vec<String>, String)), String> {
+    let mut missing = Vec::new();
+    let faults = start_texts::faults(|path| fs::read_to_string(root.join(path)));
+    if !faults.is_empty() {
+        missing.push(format!(
+            "the installation {} is not whole: {}. Install larch again, or build a local copy from its present files",
+            root.display(),
+            faults.join("; ")
+        ));
+    }
+    let reviewers = Panel::shipped()?;
+    let prices = PriceTable::shipped_panel()?;
+    let mut down = Vec::new();
+    match panel.probe_setups(&reviewers.setups()) {
+        Ok(probes) => {
+            match reviewers.admit(&probes, new_loop) {
+                Ok(out) => down = out,
+                Err(why) => missing.push(why),
+            }
+            missing.extend(reviewers.check_priced(&probes, &prices).err());
+        }
+        Err(why) => missing.push(why),
+    }
+    let transcript = transcript().map_err(|why| missing.push(why));
+    match transcript {
+        Ok(transcript) if missing.is_empty() => Ok((transcript, ledger::panel_down(&down))),
+        _ => Err(missing.join("; ")),
+    }
 }
 
 /// Refuse a `done` of a protocol-2 loop with no `sessions.tsv` whose run is

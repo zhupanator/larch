@@ -1576,7 +1576,13 @@ MR's project naming each setting still lifted and the call that restores it,
 so the project's maintainers learn of it even when the operator isn't
 watching. It does so before any log or file write that could fail, and reports
 such a failure beside the incident, never in its place. The issue names no
-operator words and no other project.
+operator words and no other project. The landing and the recovery of an
+earlier lift find, comment on, create and read it by the project's recorded
+number (#10378), outside the GitLab issue owner, which goes by paths: another
+project that has the path by then gets nothing. The text is redacted and its
+quick actions are escaped, the client's write lock is held, and a new issue
+counts as filed only when it reads back as it was sent. A failed lookup of
+the open issues files a new one.
 
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and

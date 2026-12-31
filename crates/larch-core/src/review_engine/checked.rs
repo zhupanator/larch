@@ -6,12 +6,12 @@
 
 use super::{
     call::{CallId, Duty},
-    claims::{Claim, Inventory, Sorting},
+    claims::{Inventory, Proposal, failure},
     conversation::review_of,
     left::Cause,
     record::{Record, RecordRef},
     repairs::{Answer, Due, Repairs, place_of},
-    subject::{ClaimId, FindingRef, Revision, distinct, filled},
+    subject::{FindingRef, Revision, distinct, filled},
 };
 use crate::{
     implement_epic::panel_answer::{CLOSE, Fault, OPEN, between_markers, check_heads, quoted},
@@ -121,39 +121,30 @@ impl Checked {
     }
 
     /// Its new claims as the judge gets them, undecided. The same check always
-    /// gives the same inventory, so they are judged once. Without a new claim
-    /// there is nothing to decide, and no judge is called.
+    /// gives the same inventory, so they are judged once. One that repeats a
+    /// claim of `before`, the review's earlier inventories, isn't judged again.
+    /// Without a new claim there is nothing to decide, and no judge is called.
     ///
     /// # Errors
     /// What [`Record::check`] refuses.
-    pub fn inventory(&self) -> Result<Inventory, String> {
+    pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
         self.check()?;
-        let claims = (1..).zip(&self.raised).map(|(number, raised)| {
-            Ok(Claim {
-                id: ClaimId::new(&format!("B{number:03}"))?,
-                title: raised.title.clone(),
-                at: raised.at.clone(),
-                texts: vec![raised.text.clone()],
-                from: vec![self.reference(number)?],
-                older: raised.older.clone(),
+        let proposals = (1..).zip(&self.raised).map(|(number, raised)| {
+            Ok(Proposal {
+                from: self.reference(number)?,
+                title: &raised.title,
+                at: &raised.at,
+                text: &raised.text,
+                older: raised.older.as_deref(),
             })
         });
-        Ok(Inventory {
-            place: self.call.place.clone(),
-            revisions: self.revisions.clone(),
-            answered: vec![self.call.clone()],
-            coverage: Vec::new(),
-            claims: claims.collect::<Result<_, String>>()?,
-            sorting: if self.raised.is_empty() {
-                Sorting::Ended {
-                    calls: Vec::new(),
-                    groups: Vec::new(),
-                    maybe_same: Vec::new(),
-                }
-            } else {
-                Sorting::Pending
-            },
-        })
+        Inventory::collect(
+            (&self.call.place, &self.revisions),
+            vec![self.call.clone()],
+            Vec::new(),
+            proposals.collect::<Result<_, String>>()?,
+            before,
+        )
     }
 }
 
@@ -292,6 +283,9 @@ pub fn read_answer(
 /// Refuse claims that are not `count`, and one without its last two parts.
 fn check_raised(raised: &[Raised], count: usize) -> Result<(), Fault> {
     for (number, claim) in (1..).zip(raised) {
+        if failure(&claim.text).is_empty() {
+            return Err(Fault::new(format!("new claim {number} names no failure")));
+        }
         for part in ["Assumption:", "Repair:"] {
             if !claim.text.lines().any(|line| line.starts_with(part)) {
                 return Err(Fault::new(format!(

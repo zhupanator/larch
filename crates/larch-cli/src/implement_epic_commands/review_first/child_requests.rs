@@ -15,6 +15,7 @@ use crate::{
         evidence_gate::{Fault, conflicts, failures},
         programs::programs,
         read_file,
+        red_round::{answered as answered_reds, open_at, save},
         review_cli::ReviewClone,
     },
     review_engine_commands::{
@@ -25,7 +26,9 @@ use crate::{
 };
 use larch_adapters::GixRepository;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision, redact_issue_text_outbound,
+    RepositoryRead as _, Revision as GitRevision,
+    implement_epic::red_round::RedRound,
+    redact_issue_text_outbound,
     review_engine::{
         claims::Inventory,
         discussion::{Discussion, Seat},
@@ -276,7 +279,7 @@ impl Round<'_> {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
             }
             asks.push_str("\n# The form of the answer\n\n");
-            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
+            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`.\n\n");
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -374,7 +377,8 @@ impl Round<'_> {
                     &|_| true,
                 );
                 return if again.as_ref() == Ok(known) {
-                    Ok(())
+                    // The first call may have been cut off before it.
+                    self.settle_reds(&answered_reds(&self.dir, &wanted.revisions, known)?)
                 } else {
                     Err(format!("{id} has already been answered otherwise"))
                 };
@@ -392,7 +396,28 @@ impl Round<'_> {
             ));
         }
         let revisions = with_forge(&self.run.epic(), async |forge, _| {
-            heads_of(forge, self.run, args, inputs, &wanted.revisions).await
+            let now = heads_of(forge, self.run, args, inputs, &wanted.revisions).await?;
+            // A push before the run has ended costs what it would still show.
+            for (before, now) in wanted.revisions.iter().zip(&now) {
+                if before.head == now.head {
+                    continue;
+                }
+                let Some(red) = open_at(&self.dir, &before.of, before.head.as_str())? else {
+                    continue;
+                };
+                let change = forge.read_change(&before.of).await;
+                let change =
+                    change.map_err(|error| format!("cannot read {}: {error}", before.of))?;
+                if change.head == before.head.as_str() {
+                    return Err(format!(
+                        "{} at {} has jobs still to end, {}: push nothing, and answer once `owner-turn` has read them",
+                        before.of,
+                        before.head,
+                        red.still_to_end()
+                    ));
+                }
+            }
+            Ok(now)
         })?;
         // What failed at a head that was pushed over is evidence of that head alone.
         let still: Vec<&str> = (wanted.revisions.iter().zip(&revisions))
@@ -419,11 +444,18 @@ impl Round<'_> {
         let place = (&wanted.place, revisions.as_slice());
         let repairs: Repairs =
             answered(place, &wanted.due, answer, &pushed).map_err(|faults| refusal(&faults))?;
+        let reds = answered_reds(&self.dir, &wanted.revisions, &repairs)?;
         let runtime = larch_adapters::runtime::LarchRuntime::current_thread()
             .map_err(|error| error.to_string())?;
         let runner = programs();
         let clone = ReviewClone::new(&inputs.commits, &runner);
-        runtime.block_on(keep_repairs(&self.dir, &clone, &repairs))
+        runtime.block_on(keep_repairs(&self.dir, &clone, &repairs))?;
+        self.settle_reds(&reds)
+    }
+
+    /// Keep the red rounds `reds` with their answers.
+    fn settle_reds(&self, reds: &[RedRound]) -> Result<(), String> {
+        reds.iter().try_for_each(|red| save(&self.dir, red))
     }
 }
 

@@ -608,6 +608,13 @@ fn ci_now(
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
     })?;
+    let known = red_round::read(dir, round)?.and_then(|red| red.repair);
+    if let Some(repair) = known.filter(|repair| repair.head != head) {
+        return Ok(Some(format!(
+            "ci {pr} {head}: {failed} failed, and round {round} is answered: push its repair, {}",
+            repair.head
+        )));
+    }
     let first = outcome.lines.first().map_or("", String::as_str);
     Ok(Some(format!("ci {pr} {head}: {failed} failed: {first}")))
 }

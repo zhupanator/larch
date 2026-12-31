@@ -129,6 +129,39 @@ pub mod child_review_tests {
         fs::write(file, record.to_string()).expect("red round");
     }
 
+    /// The red round 1 of the PR `pr` at `head`: the jobs unit and docs share one fault,
+    /// docs has another, and the jobs `running` have yet to end.
+    fn two_groups(child: &Child, pr: &str, head: &str, running: &[&str]) {
+        let job = |name: &str, faults: &[&str]| {
+            let fault = |message: &&str| {
+                serde_json::json!({
+                    "kind": "test", "step": "", "name": message, "place": "",
+                    "message": message, "before": null,
+                })
+            };
+            serde_json::json!({
+                "id": name, "name": name, "url": "", "unread": [], "read": true,
+                "faults": faults.iter().map(fault).collect::<Vec<_>>(),
+                "stopped": false, "before": null, "steps": {"failed": [], "unrun": []},
+            })
+        };
+        let late = |name: &&str| {
+            serde_json::json!({
+                "name": name, "url": "", "why": "still running", "failed": false,
+                "unread": false,
+            })
+        };
+        let record = serde_json::json!({
+            "version": 1, "round": 1, "subject": pr, "head": head, "url": "",
+            "first_read": 0, "end": if running.is_empty() { "all" } else { "open" },
+            "repeats": [], "unchecked": [], "repair": null,
+            "running": running.iter().map(late).collect::<Vec<_>>(),
+            "jobs": [job("unit", &["both"]), job("docs", &["both", "own"])],
+        });
+        let file = child.step_dir().join("red-1.json");
+        fs::write(file, record.to_string()).expect("red round");
+    }
+
     impl Child {
         /// A child whose PR is open and pushed, and whose review was begun.
         pub fn begun() -> (Self, String) {
@@ -322,6 +355,77 @@ pub mod child_review_tests {
         let left = "## job docs. left: target: main has the same failure\n";
         let after = child.answers(&last.id, left).expect("taken");
         agreed(&after, 2);
+    }
+
+    /// Point 15 of #10605: one answer ends the request and the red round behind it, each
+    /// job with its own faults alone. What was cut off before the round had its answer is
+    /// made up for.
+    #[test]
+    fn one_answer_ends_a_red_round_too() {
+        for kind in KINDS {
+            let (child, pr) = Child::begun_on(kind);
+            let reviewed = child.head();
+            for program in ["codex", "sonnet"] {
+                child.finds_nothing(program, &reviewed);
+            }
+            two_groups(&child, &pr, &reviewed, &[]);
+            assert_eq!(child.job().code, 0);
+            let asks = request(&child.first());
+            let text = fs::read_to_string(&asks.evidence).expect("the request");
+            assert!(text.contains("left: r<n>-g<k> f<l>"), "{text}");
+            write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+            commit(&child.own, "Repair it");
+            let head = child.head();
+            let part = |left: &str| {
+                let docs = repaired("job docs", &head) + left;
+                format!("## job unit. left: target: main has it\n{docs}")
+            };
+            let record = || {
+                let file = child.step_dir().join("red-1.json");
+                fs::read_to_string(file).expect("the round")
+            };
+            let repair = || {
+                let record: serde_json::Value = serde_json::from_str(&record()).expect("a record");
+                record["repair"].clone()
+            };
+
+            let strange = child.answers(&asks.id, &part("left: r1-g1 f1: needs #12\n"));
+            let strange = strange.map(|it| it.lines).expect_err("a fault of unit");
+            assert!(strange.contains("no fault `r1-g1 f1`"), "{strange}");
+            assert!(repair().is_null());
+
+            let answer = part("left: r1-g2 f1: needs #12\n");
+            child.answers(&asks.id, &answer).expect("taken");
+            let left = serde_json::json!({
+                "head": head, "left": {"r1-g1": [1], "r1-g2": [1]},
+            });
+            assert_eq!(repair(), left);
+            // As if the first call had been cut off before it.
+            two_groups(&child, &pr, &reviewed, &[]);
+            child.answers(&asks.id, &answer).expect("the same again");
+            assert_eq!(repair(), left);
+        }
+    }
+
+    /// No push is taken while a job of the run may still fail. After the push the run of
+    /// the head before says nothing more to wait for.
+    #[test]
+    fn a_push_waits_for_the_red_run_to_end() {
+        for kind in KINDS {
+            let (child, pr) = Child::begun_on(kind);
+            let (_, first) = child.asked();
+            let repair = child.settled(&first);
+            let reviewed = child.head();
+            two_groups(&child, &pr, &reviewed, &["late"]);
+            write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
+            commit(&child.own, "Repair it");
+            let early = child.answers(&repair.id, &repaired(ITEM, &child.head()));
+            let early = early.map(|it| it.lines).expect_err("a job still runs");
+            assert!(early.contains("jobs still to end, late"), "{early}");
+            let head = child.pushes(&pr, "fn login() { keep_two() }\n");
+            let answer = repaired(ITEM, &head);
+            child.answers(&repair.id, &answer).expect("taken");
+        }
     }
 
     /// Acceptance 6 of #9830: the step's log has the figures of its repairs. By hand:

@@ -538,10 +538,11 @@ fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, Str
     Some((format!("private-{}.md", reference.name()), text))
 }
 
-/// What became of each finding of `all`, a line each: the step that repairs it in
-/// `table`, with its issue, PRs and state, and what the last of the `checks` on it
-/// said. A private one is named without its words and the checker's, so the line of
-/// it tells no more than its number.
+/// What became of each finding of `all`, a line each.
+///
+/// A line has the step that repairs it in `table`, with its issue, PRs and state, and what
+/// the last of the `checks` on it said. A private one is named without its words and the
+/// checker's, so its line tells no more than its number.
 #[must_use]
 pub fn traced(all: &[Findings], table: &StateTable, checks: &[Verified]) -> Vec<String> {
     let mut lines = Vec::new();
@@ -569,8 +570,8 @@ pub fn traced(all: &[Findings], table: &StateTable, checks: &[Verified]) -> Vec<
                 let _ = write!(line, ", {one}");
             }
             let _ = write!(line, ", {}", step.state);
-            let conditions = checks.iter().flat_map(|it| &it.conditions);
-            match conditions.filter(|it| it.finding == name).last() {
+            let mut conditions = checks.iter().flat_map(|it| &it.conditions);
+            match conditions.rfind(|it| it.finding == name) {
                 None => line += "; not checked",
                 Some(it) if it.done => line += "; checked: it holds",
                 Some(_) if finding.private => line += "; checked: it doesn't hold",

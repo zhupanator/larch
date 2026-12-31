@@ -8,7 +8,7 @@ use super::{
     CheckWorkerArgs, Outcome, Verb, all_file_names,
     binding::with_forge,
     file_names, locks, read_file,
-    red_round::{RepairArgs, TargetArgs, red as whole_red, repair},
+    red_round::{TargetArgs, red as whole_red},
     same::{SameArgs, same},
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
@@ -57,8 +57,6 @@ enum ChecksCommand {
     /// all-infrastructure red. Protocol 3 reads the run at `--head` itself,
     /// every fault of every failed job, and exits 3 while a job has yet to end.
     Red(RedArgs),
-    /// Take one commit as the push that repairs a red round (protocol 3).
-    Repair(RepairArgs),
     /// Print `same <before> <head>` when the new head leaves the agreed
     /// change as it was, else `changed <before> <head>`.
     Same(SameArgs),
@@ -140,7 +138,6 @@ pub fn checks(args: &ChecksArgs) -> Verb {
         ChecksCommand::After(args) => after(args),
         ChecksCommand::Exhausted(args) => exhausted(args),
         ChecksCommand::Red(args) => red(args),
-        ChecksCommand::Repair(args) => repair(args),
         ChecksCommand::Same(args) => same(args),
     }
 }
@@ -159,8 +156,7 @@ pub fn step_dir_of(args: &ChecksArgs) -> Option<&Path> {
         | ChecksCommand::Merge(MergeArgs { dir, .. })
         | ChecksCommand::After(MergeArgs { dir, .. })
         | ChecksCommand::Exhausted(ExhaustedArgs { dir, .. })
-        | ChecksCommand::Red(RedArgs { dir, .. })
-        | ChecksCommand::Repair(RepairArgs { dir, .. }) => Some(dir),
+        | ChecksCommand::Red(RedArgs { dir, .. }) => Some(dir),
         ChecksCommand::Substitute(_) | ChecksCommand::Same(_) => None,
     }
 }

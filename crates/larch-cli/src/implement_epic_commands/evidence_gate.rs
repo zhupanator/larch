@@ -1067,7 +1067,8 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
                 name: job.name,
                 head: round.head.clone(),
                 told: format!(
-                    "its faults are in `findings-{number}.md`, and all that was read of its log in `red-{number}.md`"
+                    "its faults are in `findings-{number}.md`, and all that was read of its log in `{}`",
+                    red_round::full_file(number)
                 ),
                 url: job.url,
             });

@@ -13,6 +13,7 @@ mod beside_ci_tests {
     use crate::implement_epic_commands::{
         AdvanceArgs, Outcome,
         advancing::{Ports, advance_at, beside},
+        red_round,
         review_first::dispatch::{Effects, LiveJob, NO_JOB},
     };
     use larch_core::implement_epic::{
@@ -385,6 +386,17 @@ mod beside_ci_tests {
         assert!(!child.step_dir().join("red-1.json").exists());
         let line = seen(vec![failed(), of("docs", CheckState::Missing)]);
         assert!(line.contains("ci/test failed: "), "{line}");
+        // The answer came before the push.
+        let file = child.step_dir().join("red-1.json");
+        let mut red = red_round::read(&child.step_dir(), 1).expect("read");
+        let red = red.as_mut().expect("a round");
+        red.repair_at("later");
+        fs::write(file, red.write().expect("text")).expect("answered");
+        let line = seen(vec![failed()]);
+        assert!(
+            line.ends_with("round 1 is answered: push its repair, later"),
+            "{line}"
+        );
 
         let slow = Check {
             completed: Some(4000),

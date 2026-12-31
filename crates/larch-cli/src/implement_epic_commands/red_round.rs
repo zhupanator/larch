@@ -1,12 +1,12 @@
-//! `checks red` and `checks repair` under protocol 3 (#10500): a red CI run is
-//! read job by job, and one push repairs it.
+//! `checks red` under protocol 3 (#10500): a red CI run is read job by job, and the
+//! answer to the review's request says what one push repairs.
 
 use super::{
-    Outcome, Run, Verb, all_file_names,
-    binding::{Pace, with_forge},
-    checks::{protocol_two, read_optional, whole},
+    Outcome, Verb, all_file_names,
+    binding::Pace,
+    checks::read_optional,
     landing::{fetch_changed, patient},
-    read_file, write_atomic,
+    write_atomic,
 };
 use clap::Args;
 use larch_core::{
@@ -15,15 +15,15 @@ use larch_core::{
         ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Producer},
         conflict_round::Record,
         forge::{ChangeState, Gate, RunForge},
-        protocol,
-        red_round::{Answers, End, Found, Log, Look, RedRound, Whole, wanted},
+        red_round::{End, Found, Log, Look, RedRound, Whole, wanted},
         table::project_of,
     },
     read_job_faults,
+    review_engine::{left::Cause, repairs::Repairs, subject::Revision},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 /// How long one call asks again for what a forge doesn't give.
@@ -45,24 +45,6 @@ pub(super) struct TargetArgs {
     /// Protocol 3: the commit that is red.
     #[arg(long)]
     head: Option<String>,
-}
-
-#[derive(Args)]
-pub(super) struct RepairArgs {
-    /// The step directory, inside a run's `steps`.
-    #[arg(long)]
-    pub dir: PathBuf,
-    /// The red round `n`.
-    #[arg(long)]
-    round: String,
-    /// The commit to push, or just pushed.
-    #[arg(long)]
-    head: String,
-    /// The answer to each group: `## job <group>. fixed in <commit>`, or
-    /// `## job <group>. left: <why>`. Under the first, `left: f<k>, f<l>: <why>`
-    /// names the faults that are left.
-    #[arg(long)]
-    answers: PathBuf,
 }
 
 enum Target<'a> {
@@ -317,6 +299,11 @@ async fn logs(
     logs
 }
 
+/// The file with all that `round` read.
+pub(super) fn full_file(round: u32) -> String {
+    format!("red-{round}.md")
+}
+
 fn record(round: u32) -> String {
     format!("red-{round}.json")
 }
@@ -327,12 +314,12 @@ pub(super) fn read(dir: &Path, round: u32) -> Result<Option<RedRound>, String> {
     text.map(|text| RedRound::parse(&name, &text)).transpose()
 }
 
-fn save(dir: &Path, round: &RedRound) -> Result<(), String> {
+pub(super) fn save(dir: &Path, round: &RedRound) -> Result<(), String> {
     write_atomic(&dir.join(record(round.round)), &round.write()?)
 }
 
-/// The red rounds before `round` that tell of `subject` at `head`, the oldest first.
-fn earlier(dir: &Path, round: u32, subject: &str, head: &str) -> Result<Vec<RedRound>, String> {
+/// Every red round in `dir`, the oldest first.
+fn all(dir: &Path) -> Result<Vec<RedRound>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut rounds: Vec<u32> = names
         .iter()
@@ -342,14 +329,35 @@ fn earlier(dir: &Path, round: u32, subject: &str, head: &str) -> Result<Vec<RedR
                 .parse()
                 .ok()
         })
-        .filter(|other| *other < round)
         .collect();
     rounds.sort_unstable();
     let mut found = Vec::new();
     for other in rounds {
         found.extend(read(dir, other)?);
     }
+    Ok(found)
+}
+
+/// The red rounds before `round` that tell of `subject` at `head`, the oldest first.
+fn earlier(dir: &Path, round: u32, subject: &str, head: &str) -> Result<Vec<RedRound>, String> {
+    let mut found = all(dir)?;
+    found.retain(|other| other.round < round);
     Ok(RedRound::history(found, subject, head))
+}
+
+/// Take the red `head` of `subject` as the repair of each round before `round` that no
+/// answer named one for: a red before the review asked anything has none, and neither
+/// has that of the default branch, which `subject` repairs.
+fn went_on(dir: &Path, round: u32, subject: &str, head: &str) -> Result<(), String> {
+    let branch = project_of(subject).map(|project| format!("{project}@"));
+    for mut red in all(dir)? {
+        let own = red.subject == subject
+            || (branch.as_ref()).is_some_and(|branch| red.subject.starts_with(branch));
+        if own && red.round < round && red.went_on(head) {
+            save(dir, &red)?;
+        }
+    }
+    Ok(())
 }
 
 /// Write the round's findings, in place of the ones that a landing's record made of
@@ -464,13 +472,14 @@ pub(super) async fn red(
                 waited_out: red.waited_out,
                 now: pace.now(),
             };
+            went_on(dir, round, &subject, red.head)?;
             let earlier = earlier(dir, round, &subject, red.head)?;
             let now = RedRound::read(&look, &logs, last.as_ref(), &earlier)?;
             save(dir, &now)?;
             now
         }
     };
-    let file = format!("red-{round}.md");
+    let file = full_file(round);
     write_atomic(&dir.join(&file), &now.full())?;
     let short = now.short(&file);
     if now.end == End::Open {
@@ -513,38 +522,49 @@ fn incomplete(round: &RedRound) -> Option<String> {
     (unread > 0).then(|| format!("not complete: {unread} not read in full"))
 }
 
-/// `checks repair`: take a commit as the one push that repairs a red round, or say
-/// why it can't be.
-pub(super) fn repair(args: &RepairArgs) -> Verb {
-    let round = whole(&args.round, "--round")?;
-    let (run, _) = protocol_two(&args.dir)?;
-    if !protocol::reads_every_fault(run.protocol()?) {
-        return Err("`checks repair` is protocol 3's".to_owned());
+/// The red rounds that the requests behind `repairs` told of, each with the answer to
+/// its jobs. The PRs stood at `before`, and the repairs are pushed from there.
+///
+/// # Errors
+/// A part that is left and names no fault of its job, and a record that can't be read.
+pub(super) fn answered(
+    dir: &Path,
+    before: &[Revision],
+    repairs: &Repairs,
+) -> Result<Vec<RedRound>, String> {
+    let mut rounds = Vec::new();
+    for (was, now) in before.iter().zip(&repairs.revisions) {
+        for mut red in all(dir)? {
+            if red.end != End::Open && red.is_of(was.of.as_str(), was.head.as_str()).is_ok() {
+                red.repair_at(now.head.as_str());
+                rounds.push((red, false));
+            }
+        }
     }
-    ci::full_sha(&args.head)?;
-    let answers = Answers::parse(&read_file(&args.answers)?)?;
-    let mut red =
-        read(&args.dir, round)?.ok_or_else(|| format!("round {round} has no {}", record(round)))?;
-    let pushed = is_repaired_by_another(&red, &args.head) && moved(&run, &red)?;
-    red.take_repair(&args.head, &answers, pushed)?;
-    save(&args.dir, &red)?;
-    Ok(Outcome::ok(vec![format!("repair {round} {}", args.head)]))
+    for (due, answer) in repairs.due.iter().zip(&repairs.answers) {
+        if !matches!(due.cause, Cause::Job(_)) {
+            continue;
+        }
+        let mut told: Vec<&mut RedRound> = Vec::new();
+        for (red, asked) in &mut rounds {
+            if due.failure.contains(&format!("`{}`", full_file(red.round))) {
+                *asked = true;
+                told.push(red);
+            }
+        }
+        RedRound::answer(&mut told, &due.cause, answer)?;
+    }
+    Ok(rounds
+        .into_iter()
+        .filter_map(|(red, asked)| asked.then_some(red))
+        .collect())
 }
 
-fn is_repaired_by_another(red: &RedRound, head: &str) -> bool {
-    let known = red.repair.as_ref();
-    known.is_some_and(|known| !known.head.eq_ignore_ascii_case(head))
-}
-
-/// Whether the PR of `red` has left the head that was red. The repair of a default
-/// branch is pushed to a PR of its own, which the round doesn't know.
-fn moved(run: &Run, red: &RedRound) -> Result<bool, String> {
-    if red.subject.contains('@') {
-        return Ok(false);
-    }
-    with_forge(&run.epic(), async |forge, _| {
-        let change = forge.read_change(&red.subject).await;
-        let change = change.map_err(|error| error.to_string())?;
-        Ok(!change.head.eq_ignore_ascii_case(&red.head))
-    })
+/// The red round of `subject` at `head` that has jobs still to end, if there is one.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn open_at(dir: &Path, subject: &str, head: &str) -> Result<Option<RedRound>, String> {
+    let is = |red: &RedRound| red.end == End::Open && red.is_of(subject, head).is_ok();
+    Ok(all(dir)?.into_iter().rev().find(is))
 }

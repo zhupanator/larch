@@ -102,8 +102,11 @@ There is room for Clippy and the tests if
   number there is room for Clippy alone.
 
 Without room both are left out, and the command says why. Each run adds a line with its room,
-times and faults to `~/.cache/larch-validate/push-checks.tsv`. State of the compiler beyond 10 GB
-in each of its two folders below `target/push` is removed after a run, the oldest first.
+times and faults to `~/.cache/larch-validate/push-checks.tsv`. After
+a run it removes old builds, the oldest first: state of the compiler beyond 10 GB in each of its
+two folders below `target/push` and in `target/debug`, and there larch's own programs and
+libraries beyond 15 GB, but for those of the last hour. It does nothing in a folder in which
+Cargo builds.
 
 ## What a quick run leaves out
 

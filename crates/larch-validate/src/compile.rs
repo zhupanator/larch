@@ -98,8 +98,8 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
     parts: &Parts<'_, H, W>,
     plan: &Plan,
 ) -> Vec<String> {
-    let (host, root) = (parts.host, parts.root);
-    let faults = std::thread::scope(|scope| {
+    let root = parts.root;
+    std::thread::scope(|scope| {
         let clippy = scope.spawn(|| {
             let command = ["clippy", "--keep-going", "--all-targets"];
             let step = cargo(root, "clippy", &command, &plan.affected, &[]);
@@ -124,18 +124,52 @@ pub fn faults<H: Host + Sync, W: Fn() -> bool + Sync>(
         let clippy = clippy.join();
         let clippy = clippy.unwrap_or_else(|_| vec!["clippy broke off".to_owned()]);
         [clippy, faults].concat()
-    });
-    for folder in [CLIPPY_BUILD, TEST_BUILD] {
+    })
+}
+
+/// Remove old builds of this clone: the state of the compiler in the folders of this check and
+/// in the `target/debug` of the developer, and there the oldest of larch's own programs and
+/// libraries too, which are most of it. Nobody else removes them.
+pub fn tidy<H: Host, W: Fn() -> bool>(parts: &Parts<'_, H, W>) {
+    let state = |build| old_compiler_state(parts.root, build, COMPILER_STATE_MIB);
+    for (folder, old) in [
+        (CLIPPY_BUILD, state(CLIPPY_BUILD)),
+        (TEST_BUILD, state(TEST_BUILD)),
+        ("target", state("target")),
+        ("target", old_programs(parts.root, PROGRAMS_MIB)),
+    ] {
         // Cargo holds this while it builds. What stays is tried again at the next push.
-        if let Ok(Some(_idle)) = try_lock(&root.join(folder).join("debug/.cargo-lock"))
+        if let Ok(Some(_idle)) = try_lock(&parts.root.join(folder).join("debug/.cargo-lock"))
             && parts.may_go_on()
         {
-            let mut old = old_compiler_state(root, folder, COMPILER_STATE_MIB);
-            old.within = Some(Duration::from_secs(20));
-            let _ = host.capture(&old);
+            let old = Step {
+                within: Some(Duration::from_secs(20)),
+                ..old
+            };
+            let _ = parts.host.capture(&old);
         }
     }
-    faults
+}
+
+/// How much of larch's own programs and libraries `target/debug` keeps.
+const PROGRAMS_MIB: u64 = 15_000;
+
+/// Remove those built longest ago beyond `mebibytes`. Each set of features and dependencies
+/// has its own. One of the last hour stays, since a test can run it still.
+fn old_programs(root: &Path, mebibytes: u64) -> Step {
+    let script = "cd ./target/debug/build || exit 0
+        ls -t larch-*/*/fingerprint/invoked.timestamp | { kept=0; while IFS= read -r built; do
+            one=\"${built%/fingerprint/*}\"
+            size=\"$(du -sk \"./$one\")\"
+            kept=$((kept + ${size%%[!0-9]*}))
+            [ \"$kept\" -le \"$1\" ] || [ -n \"$(find \"./$built\" -mmin -60)\" ] || rm -rf \"./$one\"
+        done; }";
+    let kibibytes = (mebibytes * 1024).to_string();
+    Step::new(
+        "old-programs",
+        root,
+        &["sh", "-ec", script, "old", &kibibytes],
+    )
 }
 
 /// When what builds in this folder has to end.
@@ -439,6 +473,8 @@ impl Free {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::starts;
+    use crate::host::{CALL, Machine};
 
     fn paths(all: &[&str]) -> Vec<String> {
         all.iter().map(|&one| one.to_owned()).collect()
@@ -507,6 +543,47 @@ mod tests {
         assert!(fault(
             "error: cannot update the lock file because --locked was passed\n"
         ));
+    }
+
+    #[test]
+    fn the_programs_built_longest_ago_go_beyond_the_limit() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let build = home.path().join("target/debug/build");
+        for (name, minutes) in [
+            ("larch-a/1", 90),
+            ("larch-a/2", 300),
+            ("larch-b/3", 5),
+            ("other/4", 900),
+        ] {
+            let fingerprint = build.join(name).join("fingerprint");
+            fs::create_dir_all(&fingerprint).expect("directory");
+            fs::write(build.join(name).join("program"), vec![1; 900 << 10]).expect("program");
+            let stamp = File::create(fingerprint.join("invoked.timestamp")).expect("time");
+            let at = SystemTime::now() - Duration::from_secs(minutes * 60);
+            stamp.set_modified(at).expect("time");
+        }
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let left = |mebibytes| {
+            let ended = host
+                .capture(&old_programs(home.path(), mebibytes))
+                .expect("ended");
+            assert_eq!(ended.0, Some(0), "{}", ended.1);
+            let names = ["larch-a/1", "larch-a/2", "larch-b/3", "other/4"];
+            names.map(|name| build.join(name).exists())
+        };
+        assert_eq!(left(3), [true; 4]);
+        assert_eq!(left(2), [true, false, true, true]);
+        assert_eq!(
+            left(0),
+            [false, false, true, true],
+            "a test can run the last"
+        );
+        fs::remove_dir_all(&build).expect("gone");
+        assert_eq!(left(0), [false; 4], "no build yet");
     }
 
     #[test]

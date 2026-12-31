@@ -236,7 +236,7 @@ impl Table<'_> {
         for one in &position.evidence {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
-        if let Some(it) = &position.refutation {
+        for it in &position.refutations {
             let _ = writeln!(text, "refuted: {}", shown(&it.evidence));
             let _ = writeln!(text, "judgment: {}", it.judgment);
         }
@@ -275,7 +275,8 @@ impl Table<'_> {
                 Some((heading, fields)) => {
                     if !fields.line(line, plain) {
                         faults.push(format!(
-                            "below {}: {} begins with no label of the form, and a further line of a text is set in by two spaces",
+                            "line {} of the answer, below {}, begins with no label of the form, and a further line of a text is set in by two spaces: {}",
+                            at + 2,
                             quoted(heading),
                             quoted(line)
                         ));
@@ -384,10 +385,7 @@ impl Table<'_> {
             }
             read
         };
-        let refutation = evidence("refuted", faults).map(|evidence| Refutation {
-            evidence,
-            judgment: fields.needed("judgment", &what, faults),
-        });
+        let refutations = fields.refutations(&what, faults);
         let same = self.same(&what, fields, faults);
         let position = Position {
             item,
@@ -404,7 +402,7 @@ impl Table<'_> {
                     read
                 })
                 .collect(),
-            refutation,
+            refutations,
             against: evidence("against", faults),
             changed: evidence("changed by", faults),
             same,
@@ -755,6 +753,45 @@ impl Fields {
         blank || !plain || line.starts_with("  ")
     }
 
+    /// Each `refuted:` line with the `judgment:` line that follows it.
+    fn refutations(&self, what: &str, faults: &mut Vec<String>) -> Vec<Refutation> {
+        let mut all: Vec<Refutation> = Vec::new();
+        let mut open = false;
+        for (label, text) in &self.0 {
+            match label.as_str() {
+                "refuted" if open => faults.push(format!(
+                    "{what} needs a `judgment:` line for each `refuted:` line, below it"
+                )),
+                "refuted" => match piece(text.trim()) {
+                    Some(evidence) => {
+                        open = true;
+                        all.push(Refutation {
+                            evidence,
+                            judgment: String::new(),
+                        });
+                    }
+                    None => faults.push(no_piece(what, "refuted")),
+                },
+                "judgment" => match all.last_mut().filter(|_| open) {
+                    Some(last) => {
+                        open = false;
+                        text.trim().clone_into(&mut last.judgment);
+                    }
+                    None => faults.push(format!(
+                        "{what} has a `judgment:` line with no `refuted:` line before it"
+                    )),
+                },
+                _ => {}
+            }
+        }
+        if open {
+            faults.push(format!(
+                "{what} needs a `judgment:` line for each `refuted:` line, below it"
+            ));
+        }
+        all
+    }
+
     /// Fault each line that the position doesn't take as it stands.
     fn fit(
         &self,
@@ -772,17 +809,14 @@ impl Fields {
                     repair && !has("condition")
                 }
                 "condition" => repair,
-                "judgment" => has("refuted"),
                 "against" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,
                 _ => true,
             };
             if !applies {
-                faults.push(format!(
-                    "{what} takes no {} line as it stands",
-                    quoted(&format!("{label}:"))
-                ));
+                // One of [`LABELS`], and so no text of the answer's own.
+                faults.push(format!("{what} takes no `{label}:` line as it stands"));
             }
         }
     }

@@ -77,8 +77,9 @@ pub struct Position {
     /// 18). None in a child's review, whose owner chooses.
     pub repairs: Vec<Adequate>,
     pub evidence: Vec<Evidence>,
-    /// What refutes the claimed failure, or a higher severity (contract 10).
-    pub refutation: Option<Refutation>,
+    /// What refutes the claimed failure, or a higher severity (contract 10):
+    /// several where one item holds several failures.
+    pub refutations: Vec<Refutation>,
     /// In exchange 2, what the other's refutation leaves open.
     pub against: Option<Evidence>,
     /// In exchange 2, the evidence that changed this negotiator's mind.
@@ -232,7 +233,7 @@ impl Position {
             &format!("a claim beside {what}"),
             self.same.iter().map(|it| &it.claim),
         )?;
-        if let Some(refutation) = &self.refutation {
+        for refutation in &self.refutations {
             let what = format!("{what}'s refutation");
             check_evidence(&what, std::slice::from_ref(&refutation.evidence), true)?;
             filled(&what, "judgment", &refutation.judgment)?;
@@ -250,19 +251,7 @@ impl Position {
         for one in [&self.against, &self.changed].into_iter().flatten() {
             check_evidence(&what, std::slice::from_ref(one), true)?;
         }
-        check_evidence(&what, &self.evidence, self.refutation.is_none())
-    }
-}
-
-impl Positions {
-    /// What a repair of `item` must achieve, in this negotiator's words.
-    #[must_use]
-    pub fn condition(&self, item: &ItemId) -> Option<&str> {
-        let position = self.items.iter().find(|it| it.item == *item)?;
-        match &position.view {
-            View::Repair { condition, .. } => Some(condition),
-            View::Older { .. } | View::NotNeeded { .. } | View::NoDefect => None,
-        }
+        check_evidence(&what, &self.evidence, self.refutations.is_empty())
     }
 }
 

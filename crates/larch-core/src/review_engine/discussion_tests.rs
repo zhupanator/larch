@@ -365,7 +365,7 @@ mod review_engine_discussion_tests {
     #[test]
     fn a_dispute_ends_in_one_outcome() {
         let high = |severity: &str| repair(ONE, severity, "refuse it");
-        let cases: [(&str, String, Option<Severity>); 8] = [
+        let cases: [(&str, String, Option<Severity>); 9] = [
             // `unlikely` and a mere reading dismiss nothing.
             (
                 "blocking",
@@ -390,6 +390,12 @@ mod review_engine_discussion_tests {
             ("critical", simple(ONE, "older critical"), Some(Critical)),
             ("blocking", simple(ONE, "older critical"), Some(Critical)),
             ("blocking", simple(ONE, "older minor"), Some(Blocking)),
+            // That it is older says nothing of its grade.
+            (
+                "critical",
+                format!("{}{TEST}\n", simple(ONE, "older blocking")),
+                None,
+            ),
         ];
         for (grade, low, end) in cases {
             for (upper, lower) in [("owner", ASTRA), (ASTRA, "owner")] {
@@ -403,6 +409,9 @@ mod review_engine_discussion_tests {
                 talk.say(lower, 2, &low);
                 let settled = talk.settle();
                 assert_eq!(severity(&settled.items[0].outcome), end, "{grade} {low}");
+                if let Settled::File { severity } = &settled.items[0].outcome {
+                    assert_eq!(*severity, Some(Critical));
+                }
                 let apart = settled.items[0].disagreement.as_ref().expect("on record");
                 assert_eq!(apart.views.len(), 2);
                 assert!(!apart.decided_by.contains("majority"));
@@ -413,7 +422,7 @@ mod review_engine_discussion_tests {
                     apart
                         .views
                         .iter()
-                        .filter(|it| it.refutation.is_some())
+                        .filter(|it| !it.refutations.is_empty())
                         .count(),
                     usize::from(refuted)
                 );
@@ -500,6 +509,10 @@ mod review_engine_discussion_tests {
             assert_eq!(settled.evidence.iter().any(tests), end.is_none());
             let answers = apart.views.iter().filter(|it| it.against.is_some());
             assert_eq!(answers.count(), usize::from(!answer.is_empty()));
+            // What was answered stays on record, also when it isn't repeated.
+            let refuted = apart.views.iter().flat_map(|it| &it.refutations);
+            let shown = refuted.filter(|it| tests(&it.evidence)).count();
+            assert_eq!(shown, usize::from([one, two].contains(&&first)));
         }
         let mut talk = Talk::kept(1);
         talk.say("owner", 1, &first);
@@ -552,7 +565,7 @@ mod review_engine_discussion_tests {
         let mut altered = talk.given[0].positions.clone();
         let mut other = Talk::kept(1);
         other.say("owner", 1, &format!("## {ONE}. no defect\n{TEST}\n"));
-        altered.items[0].refutation = other.given[0].positions.items[0].refutation.clone();
+        altered.items[0].refutations = other.given[0].positions.items[0].refutations.clone();
         let text = write(&altered).expect("well formed");
         talk.given[0] = Given {
             record: RecordRef::of(&altered, &text),
@@ -582,6 +595,48 @@ mod review_engine_discussion_tests {
         let changed = plain + "changed by: code src/a.rs:9: both are one path\n";
         talk.say(ASTRA, 2, &changed);
         assert_eq!(severity(&outcome(&talk)), Some(Blocking));
+
+        // A test that was answered doesn't decide because it is said again of
+        // more.
+        let other = refuted("R1-B002").replace("cut:", "other:");
+        for (answer, end) in [
+            ("", None),
+            (
+                "against: code src/a.rs:9: it misses a case\n",
+                Some(Blocking),
+            ),
+        ] {
+            let mut talk = Talk::kept(2);
+            talk.say("owner", 1, &joined);
+            talk.say(ASTRA, 1, &(refuted(ONE) + &other));
+            talk.say("owner", 2, &(repair(ONE, "blocking", "both") + answer));
+            talk.say(ASTRA, 2, &refuted(ONE));
+            assert_eq!(severity(&outcome(&talk)), end, "{answer}");
+        }
+
+        // Each failure can have its own evidence, and each has to hold.
+        let code = |item: &str, line: u32| {
+            format!(
+                "## {item}. no defect\nrefuted: code src/b.rs:{line}: the loss\njudgment: it can't get there\n"
+            )
+        };
+        let more = |line: u32| code("", line).split_once('\n').expect("lines").1.to_owned();
+        let firsts = refuted(ONE) + &code("R1-B002", 7);
+        for (last, end) in [
+            (refuted(ONE) + &more(7), None),
+            (refuted(ONE) + &more(8), Some(Blocking)),
+            (code(ONE, 7), Some(Blocking)),
+        ] {
+            let mut talk = Talk::kept(2);
+            talk.say("owner", 1, &joined);
+            talk.say(ASTRA, 1, &firsts);
+            talk.say("owner", 2, &repair(ONE, "blocking", "both"));
+            talk.say(ASTRA, 2, &last);
+            let settled = &talk.settle().items[0];
+            assert_eq!(severity(&settled.outcome), end, "{last}");
+            let apart = settled.disagreement.as_ref().expect("on record");
+            assert_eq!(apart.refuted_by.len(), if end.is_none() { 2 } else { 0 });
+        }
 
         let mut talk = Talk::new(sorted(&[(&[1, 2], KEEP)], &[]));
         let part = |name: &str, claims: &str| {
@@ -637,6 +692,24 @@ mod review_engine_discussion_tests {
         ] {
             talk.refused(ASTRA, 1, &format!("{item}{good}"), why);
         }
+        // A retry is told where the fault is, and nothing that the answer says.
+        let table = talk.table();
+        let request = &table.requests(&party(ASTRA), 1).expect("asked")[0];
+        let binding = request.text.lines().next().expect("binding");
+        let faulty = simple(ONE, "no defect") + "case: x\nMisspelled: secret\n" + &good;
+        let answer =
+            format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{faulty}IMPLEMENT-EPIC-ANSWER>>>");
+        let told = table
+            .read(request, &answer)
+            .expect_err("faulty")
+            .correction();
+        assert!(told.contains("line 5 of the answer"), "{told}");
+        assert!(told.contains("R1-B001 takes no `case:` line"), "{told}");
+        assert!(
+            !told.contains("Misspelled") && !told.contains("secret"),
+            "{told}"
+        );
+        drop(table);
         let split = simple("R1-B001a", "no defect") + &simple("R1-B001b", "no defect") + &good;
         talk.refused(ASTRA, 1, &split, "no item asked about");
     }

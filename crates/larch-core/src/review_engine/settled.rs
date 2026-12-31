@@ -154,10 +154,14 @@ pub struct Stand {
     pub by: Party,
     pub view: View,
     pub evidence: Vec<Evidence>,
-    /// What it refutes, with its judgment.
-    pub refutation: Option<Refutation>,
+    /// What it refuted in either exchange, with its judgment.
+    pub refutations: Vec<Refutation>,
     /// What it holds against the other's refutation.
     pub against: Option<Evidence>,
+    /// What changed its mind.
+    pub changed: Option<Evidence>,
+    /// Whether it takes each claim beside the item for the same defect.
+    pub same: Vec<Same>,
 }
 
 impl Item {

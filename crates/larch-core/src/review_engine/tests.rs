@@ -214,7 +214,7 @@ mod review_engine_tests {
                 view: repair_view(),
                 repairs: vec![adequate("refuse it", true), adequate("ask again", false)],
                 evidence: evidence(),
-                refutation: None,
+                refutations: Vec::new(),
                 against: None,
                 changed: None,
                 same: Vec::new(),
@@ -253,8 +253,10 @@ mod review_engine_tests {
             by: party(by),
             view,
             evidence: evidence(),
-            refutation: None,
+            refutations: Vec::new(),
             against: None,
+            changed: None,
+            same: Vec::new(),
         }
     }
 

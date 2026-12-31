@@ -274,7 +274,7 @@ elsewhere: every caller of `read`: none other took a short read
                     reference: "src/a.rs:3".to_owned(),
                     shows: "it drops the tail".to_owned(),
                 }],
-                refutation: None,
+                refutations: Vec::new(),
                 against: None,
                 changed: None,
                 same: Vec::new(),

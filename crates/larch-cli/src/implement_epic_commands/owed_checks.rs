@@ -87,6 +87,8 @@ pub(super) struct Progress {
     pub since: Option<i64>,
     /// A wait reached the limit without a result.
     spent: bool,
+    /// The calls past the limit that could not read the forge.
+    pub missed: u32,
     /// The forge showed CI of the commit once.
     pub seen: bool,
     /// The check's own retries, by label.
@@ -219,7 +221,7 @@ pub(super) async fn check(
     };
     let mut progress = owed.read()?;
     if let Some(by) = &args.reported {
-        return reported(run, &owed, &mut progress, by);
+        return reported(forge, run, &owed, &mut progress, by).await;
     }
     if progress.settled.is_none() {
         let keep = |progress: &Progress| owed.keep(progress);
@@ -332,29 +334,67 @@ fn note_anomaly(
     Ok(format!("anomaly A{number} {project} {commit}"))
 }
 
-/// `post-merge --reported <by>`: the red's report is there, the issue `by` or
-/// the anomaly `A<n>` of this run.
-fn reported(run: &Run, place: &Place<'_>, progress: &mut Progress, by: &str) -> Verb {
+/// `post-merge --reported <by>`: the red's report is there, the issue `by`,
+/// which the forge shows, or the anomaly `A<n>` of this run, which names the
+/// commit.
+async fn reported(
+    forge: &dyn RunForge,
+    run: &Run,
+    place: &Place<'_>,
+    progress: &mut Progress,
+    by: &str,
+) -> Verb {
     judged(progress, place.at)?;
-    let is_anomaly = by
-        .strip_prefix('A')
-        .is_some_and(|number| number.parse::<u32>().is_ok());
-    if is_anomaly {
-        let text = run.read_kept("anomalies.md")?;
-        let entry = format!("{by}. ");
-        if !text.lines().any(|line| line.starts_with(&entry)) {
-            return Err(format!("the run has no anomaly {by}"));
-        }
-    } else if project_of(by).is_none() || !by.contains('#') || by.contains([' ', ';']) {
-        return Err(format!(
-            "--reported `{by}` is neither an issue `<project>#<n>` nor an anomaly `A<n>`"
-        ));
-    }
     if progress.reported.is_none() {
+        let issue = by
+            .split_once('#')
+            .is_some_and(|(project, number)| !project.is_empty() && number.parse::<u64>().is_ok());
+        if anomaly_number(by).is_some() {
+            tells_of(&run.read_kept("anomalies.md")?, by, place.at.1)?;
+        } else if issue {
+            forge
+                .read_issue(by)
+                .await
+                .map_err(|error| format!("--reported {by}: {error}"))?;
+        } else {
+            return Err(format!(
+                "--reported `{by}` is neither an issue `<project>#<n>` nor an anomaly `A<n>`"
+            ));
+        }
         progress.reported = Some(by.to_owned());
         place.keep(progress)?;
     }
     conclude(run, place, progress)
+}
+
+/// The number of `A<n>`.
+fn anomaly_number(name: &str) -> Option<u32> {
+    name.strip_prefix('A')?.parse().ok()
+}
+
+/// # Errors
+/// Refuses an anomaly `by` that `text`, the run's, does not have, or that does
+/// not name `commit`, if by its first 7 digits alone.
+fn tells_of(text: &str, by: &str, commit: &str) -> Result<(), String> {
+    let starts = |line: &str| {
+        let (name, _) = line.split_once(". ")?;
+        anomaly_number(name).map(|_| name == by)
+    };
+    let mut entry = text
+        .lines()
+        .skip_while(|line| starts(line) != Some(true))
+        .peekable();
+    if entry.peek().is_none() {
+        return Err(format!("the run has no anomaly {by}"));
+    }
+    let short = commit.get(..7).unwrap_or(commit);
+    let mut own = entry
+        .enumerate()
+        .take_while(|(at, line)| *at == 0 || starts(line).is_none());
+    if own.any(|(_, line)| line.contains(short)) {
+        return Ok(());
+    }
+    Err(format!("the anomaly {by} does not name {commit}"))
 }
 
 /// # Errors
@@ -390,6 +430,8 @@ pub(super) fn found(run: &Run, args: &FoundArgs, commit: &str, body: &str) -> Ve
             return conclude(run, &place, &mut progress);
         }
         if progress.title.is_none() {
+            // A refused title is not kept: the next call gives another.
+            finding::checked(forge, run, args, FoundKind::Bug).await?;
             progress.title = Some(args.title.clone());
             place.keep(&progress)?;
         }
@@ -544,8 +586,9 @@ impl Older {
             let number = name.strip_prefix("post-merge-");
             checks.extend(number.and_then(|rest| rest.split('.').next()?.parse::<u32>().ok()));
         }
+        let ends = ["merged", "already-merged"].map(|word| format!("{word} {step}"));
         for output in &landings {
-            if ["merged", "already-merged"].contains(&last_line(output).trim()) {
+            if ends.iter().any(|end| last_line(output).trim() == end) {
                 let commits = super::landing::landed_commits(output);
                 self.landed.extend(
                     commits.map(|(project, commit)| (project.to_owned(), commit.to_owned())),

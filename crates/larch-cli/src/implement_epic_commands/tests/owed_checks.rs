@@ -85,7 +85,7 @@ mod owed_checks_tests {
         fn lands(&self) -> Vec<String> {
             let n = names(self.kind);
             let output = format!(
-                "head {}{}7 {} {}\nhead {}{}8 {} {}\nmerged",
+                "head {}{}7 {} {}\nhead {}{}8 {} {}\nmerged s1",
                 n.app,
                 n.change,
                 sha('1'),
@@ -124,6 +124,18 @@ mod owed_checks_tests {
 
         fn wait(&self, commit: char) -> Outcome {
             self.wait_on(&self.pace, self.app(), commit)
+        }
+
+        /// Why a call for the app's `commit` failed.
+        fn fails(&self, commit: char) -> String {
+            block_on(post_merge(
+                self.looped.world.dyn_forge(),
+                &self.pace,
+                &self.run,
+                &self.args(self.app(), commit, None),
+                &mut |_| {},
+            ))
+            .expect_err("no result")
         }
 
         fn args(&self, project: &str, commit: char, reported: Option<&str>) -> PostMergeArgs {
@@ -450,8 +462,11 @@ mod owed_checks_tests {
             fixture.lands();
             fixture.lib_is_green();
             let forge = &fixture.looped.world.forge;
-            forge.script_refusal("default_ci", FailureKind::NotFound, "no such commit");
+            for _ in 0..=LIMIT / 300 {
+                forge.script_refusal("default_ci", FailureKind::NotFound, "no such commit");
+            }
             let outcome = fixture.wait('a');
+            assert_eq!(fixture.pace.now(), 1_000_000 + LIMIT, "it was asked again");
             assert_eq!(
                 outcome.lines[0],
                 "pipeline unknown the forge does not show it"
@@ -460,6 +475,39 @@ mod owed_checks_tests {
             let finished = fixture.finishes();
             assert_eq!(finished.code, 0);
             assert!(fixture.run.read("summary.md").contains(&sha('a')));
+        }
+    }
+
+    /// What the forge refuses, as with a lost right, or fails to give stays
+    /// owed: a refusal is asked again, and a call past the limit that fails is
+    /// no result until the third.
+    #[test]
+    fn a_failed_read_leaves_the_check_owed() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.lands();
+            fixture.lib_is_green();
+            let forge = &fixture.looped.world.forge;
+            fixture.shows(fixture.app(), 'a', vec![Some(read(vec![done("build")]))]);
+            for _ in 0..limits::CI_READ_TRIES {
+                forge.script_refusal("default_ci", FailureKind::Denied, "401");
+            }
+            assert!(fixture.wait('a').lines[0].starts_with("pipeline green "));
+
+            let fixture = Fixture::new(kind);
+            fixture.lands();
+            fixture.lib_is_green();
+            fixture.shows(fixture.app(), 'a', vec![Some(read(vec![running()]))]);
+            assert_eq!(fixture.wait('a').code, 3);
+            let forge = &fixture.looped.world.forge;
+            forge.state().failing.insert("default_ci".to_owned());
+            for _ in 0..2 {
+                assert!(fixture.fails('a').contains("502"));
+                assert_eq!(fixture.standings(), [Standing::Owed]);
+            }
+            let outcome = fixture.wait('a');
+            assert!(outcome.lines[0].starts_with("pipeline unknown "));
+            assert_eq!(fixture.anomalies(), 1);
         }
     }
 
@@ -493,6 +541,7 @@ mod owed_checks_tests {
             fixture.shows(fixture.app(), 'a', vec![Some(read(vec![red()]))]);
             assert!(fixture.bug("Early").is_err(), "no red is known yet");
             let said = fixture.wait('a').lines;
+            assert!(fixture.bug("a | b").is_err(), "a refused title is not kept");
             let unreported = format!("unreported {} {}", fixture.app(), sha('a'));
             assert!(said[1].starts_with("failed build-1 "), "{said:?}");
             assert_eq!(said.last(), Some(&unreported));
@@ -556,9 +605,16 @@ mod owed_checks_tests {
             let issue = format!("{}#9", fixture.app());
             assert!(fixture.reported(&issue).is_err(), "it was not checked yet");
             fixture.wait('a');
-            for wrong in ["9", "A7", "it is fine"] {
+            let other = steps::log_anomaly(&fixture.run, "another", "s1", "-", "-");
+            assert_eq!(other, Ok(1));
+            for wrong in ["9", "A7", "A1", "it is fine", "a/b#x", &issue] {
                 assert!(fixture.reported(wrong).is_err(), "{wrong}");
             }
+            fixture
+                .looped
+                .world
+                .forge
+                .add_issue(&issue, "Main is red", "It is.\n");
             fixture.reported(&issue).expect("reported");
             assert_eq!(fixture.standings(), [Standing::Bug(issue)]);
             fixture.checkpoint();

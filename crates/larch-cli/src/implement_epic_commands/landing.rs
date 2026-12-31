@@ -3476,6 +3476,12 @@ pub async fn post_merge_v2(
     ))
 }
 
+/// Between two looks at what the forge refuses to show: a lost right, or an
+/// item it does not show yet.
+const REFUSED_POLL_SECONDS: u64 = 300;
+/// The calls past the limit that may fail to read before the result is unknown.
+const LATE_LOOKS: u32 = 3;
+
 /// Protocol 2's wait for the default branch's own CI on a merge commit
 /// (section 6, Post-merge, issue #9196). Every read is patient. A failed job is retried
 /// only when the default-branch rule lets every failed job be, at most
@@ -3489,7 +3495,9 @@ pub async fn post_merge_v2(
 /// `progress` is what earlier waits for the commit left, and `keep` saves it as
 /// this one goes on (#9792). The limit is the first wait's. A wait that begins
 /// past it looks once and retries nothing: what is not settled then stays
-/// unknown, as does what the forge refuses to show for good.
+/// unknown, as does what the forge still refuses to show. Before the limit a
+/// refusal is asked again. A read that fails otherwise leaves the check owed,
+/// past the limit [`LATE_LOOKS`] times in all.
 ///
 /// # Errors
 /// A read that fails past its patient tries, and a failed `keep`.
@@ -3501,27 +3509,40 @@ pub(super) async fn post_merge_wait(
     keep: Keep<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Option<Settled>, String> {
-    let now = pace.now();
-    let start = *progress.since.get_or_insert(now);
+    let start = *progress.since.get_or_insert(pace.now());
     keep(progress)?;
     let limit = i64::try_from(limits::POST_MERGE_SECONDS).unwrap_or(i64::MAX);
-    let late = now - start >= limit;
-    let limit_at = if late {
-        // Only the tries of a read that fails.
-        let tries = u64::from(limits::CI_READ_TRIES) * limits::CI_POLL_SECONDS;
-        now + i64::try_from(tries).unwrap_or(0)
-    } else {
-        start + limit
-    };
-    let times = (start, limit_at, late);
-    match post_merge_look(forge, pace, at, times, progress, keep, emit).await {
-        Ok(settled) => Ok(settled),
-        Err(PostMergeStop::Unkept(why)) => Err(why),
-        Err(PostMergeStop::Unread(failure)) if late || lasts(failure.kind) => {
+    loop {
+        let now = pace.now();
+        let late = now - start >= limit;
+        let limit_at = if late {
+            // Only the tries of a read that fails.
+            let tries = u64::from(limits::CI_READ_TRIES) * limits::CI_POLL_SECONDS;
+            now + i64::try_from(tries).unwrap_or(0)
+        } else {
+            start + limit
+        };
+        let last = late && progress.missed + 1 >= LATE_LOOKS;
+        let times = (start, limit_at, late, last);
+        let failure = match post_merge_look(forge, pace, at, times, progress, keep, emit).await {
+            Ok(settled) => return Ok(settled),
+            Err(PostMergeStop::Unkept(why)) => return Err(why),
+            Err(PostMergeStop::Unread(failure)) => failure,
+        };
+        if last || (late && lasts(failure.kind)) {
             eprintln!("post-merge on {}: {failure}", at.1);
-            Ok(Some(Settled::unknown("the forge does not show it")))
+            return Ok(Some(Settled::unknown("the forge does not show it")));
         }
-        Err(PostMergeStop::Unread(failure)) => Err(failure.to_string()),
+        if late {
+            progress.missed += 1;
+            keep(progress)?;
+        }
+        if !lasts(failure.kind) {
+            return Err(failure.to_string());
+        }
+        eprintln!("post-merge on {}: {failure}: looks again", at.1);
+        let left = u64::try_from(limit_at - pace.now()).unwrap_or(0);
+        pace.sleep(REFUSED_POLL_SECONDS.min(left)).await;
     }
 }
 
@@ -3536,7 +3557,7 @@ async fn post_merge_look(
     forge: &dyn RunForge,
     pace: &Pace,
     (project, commit): (&str, &str),
-    (start, limit_at, late): (i64, i64, bool),
+    (start, limit_at, late, last): (i64, i64, bool, bool),
     progress: &mut Progress,
     keep: Keep<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
@@ -3619,7 +3640,7 @@ async fn post_merge_look(
     .await;
     let diagnosed = match diagnosed {
         // The red is known: what caused it is not.
-        Err(failure) if late || lasts(failure.kind) => fetches
+        Err(failure) if last || lasts(failure.kind) => fetches
             .iter()
             .map(|check| (check.job.clone(), format!("{failure}: undetermined")))
             .collect(),

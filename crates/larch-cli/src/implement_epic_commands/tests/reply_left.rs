@@ -436,7 +436,7 @@ mod reply_left_tests {
             Some("remainder linked s4-p2,s4-p3")
         );
         assert_eq!(
-            row(&world, "s4").note,
+            unowed(&row(&world, "s4").note),
             format!("{split} ; left: parts 2 and 3, in step s4-p2,s4-p3")
         );
     }

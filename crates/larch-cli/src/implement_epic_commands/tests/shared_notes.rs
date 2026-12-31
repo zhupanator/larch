@@ -187,11 +187,10 @@ mod shared_notes_tests {
                 assert_ne!(bad, good);
                 fs::write(&state, &bad).expect("state");
                 let printed = lines(steps::next(&world.run));
-                let held: Vec<&String> = printed
+                let held = printed
                     .iter()
-                    .filter(|line| line.starts_with("held `s1` is held, since its note"))
-                    .collect();
-                assert_eq!(held.len(), 1, "{printed:?}");
+                    .filter(|line| line.starts_with("held `s1` is held, since its note"));
+                assert_eq!(held.count(), 1, "{printed:?}");
                 assert!(
                     printed.iter().any(|line| line.starts_with("start s2")),
                     "{printed:?}"

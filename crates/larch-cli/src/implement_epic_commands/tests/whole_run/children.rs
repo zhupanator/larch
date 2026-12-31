@@ -102,6 +102,20 @@ fn split_part(session: &Session, lib: &str) -> String {
     part
 }
 
+/// The operator's rule for every open step is stored once (#10051).
+fn share_rule(session: &Session) {
+    let rule = session.harness.world.scratch().join("rule.md");
+    std::fs::write(&rule, "\"no new dependency\" (2026-01-02)").expect("rule");
+    let rule = rule.display().to_string();
+    assert_eq!(
+        session.verb(
+            "shared-note",
+            &["--name", "rule", "--file", &rule, "--open"]
+        ),
+        ["stored rule -", "named |rule| c1,c2,c5,c4"]
+    );
+}
+
 /// The scenario on one forge; the harness, for the coverage gate.
 pub fn children(kind: ForgeKind) -> Harness {
     let harness = Harness::new(kind);
@@ -146,17 +160,7 @@ pub fn children(kind: ForgeKind) -> Harness {
         ["added c4"]
     );
     issues.insert("c4", stray);
-    // The operator's rule for every open step is stored once (#10051).
-    let rule = harness.world.scratch().join("rule.md");
-    std::fs::write(&rule, "\"no new dependency\" (2026-01-02)").expect("rule");
-    let rule = rule.display().to_string();
-    assert_eq!(
-        session.verb(
-            "shared-note",
-            &["--name", "rule", "--file", &rule, "--open"]
-        ),
-        ["stored rule -", "named |rule| c1,c2,c5,c4"]
-    );
+    share_rule(&session);
     // A person closes c2's issue: a question row holds c2 until the
     // operator's word reopens it.
     harness

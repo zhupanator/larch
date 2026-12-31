@@ -187,7 +187,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-clean validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy quick
+.PHONY: validate validate-clean validate-watch-worker validate-wait validate-quick validate-tools validate-linters push-check heavy quick
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
@@ -235,6 +235,11 @@ validate-clean: $(VALIDATE_DRIVER)
 validate-quick: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) quick $(VALIDATE_TESTS) $(VALIDATE_CLASS)
 
+# Before every push: the linters on the changed files, and larch's own rules with a larch
+# that is built already, and Clippy and fast tests while the Mac has room. It takes no turn.
+push-check: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) push-check
+
 # THE way to start a whole test binary, a suite or a loop of runs on a Mac
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to
 # stop it. CLEAN=1 is for deletions: they go first, for 60 s. Only macOS has the service that this spares, so Linux just runs it.
@@ -268,10 +273,10 @@ VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$files,--all-files)
 VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
 	unset SKIP $$(env | sed -n 's/^\(PRE_COMMIT[A-Za-z0-9_]*\)=.*/\1/p'); \
 	if ! test -x "$(VALIDATE_TOOLS)/bin/pre-commit"; then echo "FAIL $@: pinned tools are missing. Run 'make validate-tools' once."; exit 127; fi; \
-	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else code=$$?; printf 'FAIL %s\n%s\n' "$@" "$$out"; exit "$$code"; fi
+	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else code=$$?; said=FAIL; [ "$$code" -lt 128 ] || said='no result of'; printf '%s %s\n%s\n' "$$said" "$@" "$$out"; exit "$$code"; fi
 
 $(VALIDATE_HOOK_TARGETS): validate-hook-%:
-	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))
+	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),set -f; IFS="$$(printf '\n_')"; IFS="$${IFS%_}"; files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))
 
 validate-lint-rust-fmt:
 	$(call VALIDATE_LINT,cargo fmt --all -- --check)

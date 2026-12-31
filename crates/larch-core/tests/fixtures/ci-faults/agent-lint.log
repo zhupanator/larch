@@ -1,0 +1,12 @@
+2026-12-30T07:24:21.9154676Z ##[group]Run agent-lint --pedantic .
+2026-12-30T07:24:21.9155224Z [36;1magent-lint --pedantic .[0m
+2026-12-30T07:24:21.9186817Z shell: /usr/bin/bash -e {0}
+2026-12-30T07:24:21.9192615Z ##[endgroup]
+2026-12-30T07:24:27.3578953Z error[S062/skill-closure-large]: prompt-source group 'implement': always root estimated_tokens is 35189 (configured maximum 35176)
+2026-12-30T07:24:27.3580093Z error[S062/skill-closure-large]: prompt-source group 'implement': always root content_tokens is 35106 (configured maximum 35093)
+2026-12-30T07:24:27.3580776Z error[S062/skill-closure-large]: prompt-source group 'implement': always closure estimated_tokens is 35189 (configured maximum 35176)
+2026-12-30T07:24:27.3581974Z error[S062/skill-closure-large]: prompt-source group 'implement': always closure content_tokens is 35106 (configured maximum 35093)
+2026-12-30T07:24:27.3582717Z Lint: 4 error(s), 0 warning(s)
+2026-12-30T07:24:27.3583063Z (446 suppressed)
+2026-12-30T07:24:27.3600414Z ##[error]Process completed with exit code 1.
+2026-12-30T07:24:27.5550598Z Cleaning up orphan processes

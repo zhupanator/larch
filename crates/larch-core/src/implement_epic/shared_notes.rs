@@ -111,7 +111,7 @@ impl Line {
 }
 
 /// `text`, of a state table or any other, with `change` made in it. A shared
-/// note's line gets the digest of its changed text; a broken one stays broken.
+/// note's line gets the digest of its changed text; a broken one stays as it is.
 #[must_use]
 pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
     if !text.lines().any(is_shared_line) {
@@ -124,7 +124,8 @@ pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
                 let text = change(&text);
                 Line::Whole { name, text }.render() + &line[own.len()..]
             }
-            _ => change(line),
+            Some(Line::Broken { .. }) => line.to_owned(),
+            None => change(line),
         }
     });
     lines.collect()

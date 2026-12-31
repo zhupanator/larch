@@ -87,6 +87,15 @@ fn a_change_in_a_state_renews_the_digests_and_mends_nothing() {
     assert_eq!(now.held_notes(), cut.held_notes());
     assert_eq!(now.held_notes().len(), 1);
     assert_eq!(rewritten("of acme/app#8\n", moved), "of new/r#8\n");
+
+    // The change would give a cut text the end it lost.
+    let mut other = self::table(&["own"]);
+    define(&mut other, "rules", "Read acme/app2").expect("defined");
+    join(&mut other, "rules", &names(&["s1"])).expect("joined");
+    let cut = damaged(&other, "acme/app2\n", "acme/app\n");
+    let now = rewritten(&cut.render(), |text| text.replace("acme/app", "acme/app2"));
+    let now = StateTable::parse_for(&now, 2).expect("a table");
+    assert_eq!(now.held_notes().len(), 1);
 }
 
 #[test]

@@ -309,14 +309,11 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
         let counts = if ends {
             left.is_some()
         } else {
-            !held.contains(step.as_str())
+            !held.contains(step.as_str()) && named_step(&table, step).is_ok()
         };
         if woken && quiet && counts {
-            let fault = named_step(&table, step).err();
-            let not_begun = fault.as_deref();
-            let not_begun = not_begun.unwrap_or("nothing took its operation on yet");
             idle.push(left.map_or_else(
-                || idle_line(step, "-", not_begun),
+                || idle_line(step, "-", "nothing took its operation on yet"),
                 |left| idle_line(step, &left.job, &left.why),
             ));
         }

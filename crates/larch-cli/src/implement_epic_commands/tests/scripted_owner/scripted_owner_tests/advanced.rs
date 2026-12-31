@@ -828,7 +828,8 @@ fn a_held_operation_hides_no_late_owner(kind: ForgeKind) {
     }
 }
 
-/// A step held for its note is told and hides no late owner.
+/// A step held for its note hides no late owner, however often the session
+/// looks; `next` says why it is held.
 fn a_faulty_note_hides_no_late_owner(kind: ForgeKind) {
     let owner = clean_panel(kind);
     transferred(&owner);
@@ -844,13 +845,9 @@ fn a_faulty_note_hides_no_late_owner(kind: ForgeKind) {
     let running = run.read("running");
     run.write("running", &format!("{running}s2\n"))
         .expect("running");
-    let idle = watch(&owner, 700);
-    assert!(
-        idle[0].starts_with("idle s1 -: `s1` is held, since its note"),
-        "{idle:?}"
-    );
     assert_eq!(watch(&owner, 700), ["late s2 -"]);
     assert_eq!(watch(&owner, 710), ["watch: waiting"]);
+    assert_eq!(watch(&owner, 1400), ["late s2 -"]);
     let why = "`s1` is held, since its note can't be made whole";
     assert!(next(&owner).iter().any(|line| line.contains(why)));
 }

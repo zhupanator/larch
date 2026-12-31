@@ -315,7 +315,7 @@ mod broken_session_tests {
             let mut kept = vec![old.clone(), other.clone()];
             let mut calls = [new.clone(), row(call, end, Amount::Known(5))];
             record_session::give_way(&mut kept, &mut calls);
-            assert_eq!(kept, [other.clone()], "another call");
+            assert_eq!(kept, std::slice::from_ref(&other), "another call");
             assert_eq!(calls[0], ended);
         }
     }

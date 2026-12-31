@@ -107,12 +107,7 @@ pub async fn probe_setups<R: ExternalProcessRunner>(
     let mut asked: Vec<(VendorProgram, Result<Vec<String>, String>)> = Vec::new();
     let mut probes = Vec::new();
     for setup in setups {
-        // The three Claude names of protocol 2 are one CLI.
-        let cli = match setup.cli {
-            VendorProgram::Codex => Cli::Codex,
-            VendorProgram::Cursor => Cli::Cursor,
-            VendorProgram::Claude => Cli::Opus,
-        };
+        let cli = Cli::from(setup.cli);
         if asked.iter().all(|(program, _)| *program != setup.cli) {
             asked.push((setup.cli, clis.ask(cli, &[]).await));
         }

@@ -427,7 +427,12 @@ impl Ungrouped<'_> {
         if order(groups, self.children).is_none() {
             faults.push("the groups need each other in a circle".to_owned());
         } else if self.full {
-            faults.extend(self.combinable(groups));
+            let all: Vec<&Group> = groups.iter().collect();
+            for (one, other) in combinable(&all, |it| self.is_critical(it)) {
+                faults.push(format!(
+                    "groups {one} and {other} change the same lines, and the epic takes no more children: make them one"
+                ));
+            }
         }
         faults
     }
@@ -476,32 +481,30 @@ impl Ungrouped<'_> {
         }
         faults
     }
+}
 
-    /// The pairs that have to be one group while the epic takes no more children.
-    fn combinable(&self, groups: &[Group]) -> Vec<String> {
-        let mut faults = Vec::new();
-        for (at, one) in groups.iter().enumerate() {
-            for other in &groups[at + 1..] {
-                let few = one.findings.len() + other.findings.len() <= MOST;
-                let free =
-                    |it: &Group| it.joins.is_none() && it.same.is_none() && it.needs.is_empty();
-                if one.project == other.project
-                    && one.meets(&other.changes)
-                    && few
-                    && free(one)
-                    && free(other)
-                    && !self.is_critical(one)
-                    && !self.is_critical(other)
-                {
-                    faults.push(format!(
-                        "groups {} and {} change the same lines, and the epic takes no more children: make them one",
-                        one.number, other.number
-                    ));
-                }
+/// The pairs of `groups` that have to be one while the epic takes no more
+/// children: they change the same lines and wait for the same.
+#[must_use]
+pub fn combinable(groups: &[&Group], is_critical: impl Fn(&Group) -> bool) -> Vec<(u32, u32)> {
+    let mut pairs = Vec::new();
+    let needs =
+        |it: &Group| -> BTreeSet<On> { it.needs.iter().map(|need| need.on.clone()).collect() };
+    let free = |it: &Group| it.joins.is_none() && it.same.is_none() && !is_critical(it);
+    for (at, one) in groups.iter().enumerate() {
+        for other in &groups[at + 1..] {
+            if one.project == other.project
+                && one.meets(&other.changes)
+                && one.findings.len() + other.findings.len() <= MOST
+                && needs(one) == needs(other)
+                && free(one)
+                && free(other)
+            {
+                pairs.push((one.number, other.number));
             }
         }
-        faults
     }
+    pairs
 }
 
 /// A group in the order of the filings, and what it waits for.

@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
     waiting::note_holding,
 };
 
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 
 /// What the checks before filing settled.
 struct Checked {
@@ -83,6 +83,9 @@ pub async fn file_found(
             step.note = note_holding(&step.note, &held_steps(args));
         }
         add_step(&mut table, step, true)?;
+        for (file, text) in args.repairs.iter().flat_map(|it| &it.kept) {
+            write_atomic(&run.step_dir(&name)?.join(file), text)?;
+        }
         run.save_table(&table)?;
         if kind == FoundKind::Person {
             hold(run, &lock, &name, args)?;
@@ -193,14 +196,12 @@ async fn check(
         target = Some(retried);
     }
     if target.is_none()
+        && args.repairs.is_none()
         && let Some(marker) = &args.marker
     {
         // Its title may have been changed since. Where the list can't be read
         // whole, the title below still tells it.
-        let open = match forge.open_issues(&args.project).await {
-            Err(why) if args.repairs.is_some() => return Err(why.to_string()),
-            open => open.unwrap_or_default(),
-        };
+        let open = forge.open_issues(&args.project).await.unwrap_or_default();
         target = marked_issue(forge, &open, marker).await?;
     }
     if target.is_none() && args.repairs.is_none() {
@@ -300,23 +301,13 @@ async fn file(
         return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
     }
     let labels = labels_for(kind, &list(args.labels.as_deref().unwrap_or("-")));
-    let pending = args.repairs.as_ref().map(|it| it.pending.as_path());
-    if let Some(pending) = pending {
-        write_atomic(pending, &args.title)?;
+    if let Some(repairs) = &args.repairs {
+        write_atomic(&repairs.pending, &args.title)?;
     }
-    let created = forge
+    let issue = forge
         .create_issue(&args.project, &args.title, body, &labels)
-        .await;
-    let issue = match (created, pending) {
-        (Ok(issue), _) => issue,
-        (Err(why), Some(pending))
-            if !matches!(why.kind, FailureKind::Timeout | FailureKind::Other) =>
-        {
-            fs::remove_file(pending).map_err(|error| error.to_string())?;
-            return Err(why.to_string());
-        }
-        (Err(why), _) => return Err(why.to_string()),
-    };
+        .await
+        .map_err(|error| error.to_string())?;
     let url = issue_url(forge, &issue).await;
     Ok((format!("filed\t{issue}\t{url}"), issue))
 }

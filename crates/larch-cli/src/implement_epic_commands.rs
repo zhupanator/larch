@@ -16,7 +16,7 @@ mod addressing;
         reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
     )
 )]
-mod admission;
+pub mod admission;
 mod advancing;
 mod allowance;
 mod answering;
@@ -1598,9 +1598,12 @@ pub struct WatchArgs {
 struct Repairs {
     /// The new step's note, which names the findings.
     note: String,
-    /// Made right before the issue is, and removed when the forge refused it: a
-    /// creation whose reply was lost isn't made again at once.
+    /// Made right before the issue is, and removed by the caller once it has its
+    /// step: a creation whose reply was lost isn't made again at once.
     pending: PathBuf,
+    /// The private texts that the new step's directory has before the step can
+    /// start, by file name.
+    kept: Vec<(String, String)>,
 }
 
 #[derive(Args, Clone, Default)]

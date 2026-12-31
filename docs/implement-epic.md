@@ -1970,11 +1970,12 @@ A confirmed finding of protocol 3's final review is repaired by a child of the e
 - **Order.** A repair that builds on another is `blocked_by` it. When two change the same lines and don't wait for each other already, the later one gets `merge_after`. The same holds for repairs of earlier rounds that aren't merged. If such a repair doesn't say which lines it changes, it counts as the same lines. Every other repair starts at once.
 - **The issue** names each finding, what was seen, the condition, the evidence, the repair, the places and what shows the repair.
 - **Which step repairs what** stands in the step's note, `repairs C1-R1-F1 C1-R1-F3`. It is part of the epic's posted state, so every machine knows it. `traced` gives each finding its step, issue, PRs, state and the last verdict on its repair.
-- **Using an issue that is there.** The driver may name one that it has read and that asks for this very repair. It is used when it is open, is a child of this epic or of none, and was filed by an account that can write to the project. It gets a comment with the findings. Else the repair gets an issue of its own, which names the other one and why it isn't used. A title alone never decides.
+- **Using an issue that is there.** The driver may name one that it has read and that asks for this very repair. It is used when it is open, is a child of this epic or of none, and was filed by an account that can write to the project. It gets a comment with the findings. If it has a step already, the findings join that one, with all that they wait for. Else the repair gets an issue of its own, which names the other one and why it isn't used. A title alone never decides.
 - **A later finding** joins a repair when nobody has begun it, it has no critical finding, and it has room for one more. The issue's text and count are changed before the step's note, both under the lock of the run's state, so an owner that begins afterwards has all of it. Else it gets a child of its own that is `merge_after` that repair, or `blocked_by` it when it builds on it. A defect that comes back in the same cycle belongs to the repair it has: the issue is told what the new round saw.
-- **The limit of children.** When the forge takes no more, two groups of one project that change the same lines have to become one, as far as the limits above allow it. Every other group is filed too, and is a step with the mark `no: child limit`.
+- **The limit of children.** When the forge takes no more, two groups of one project that change the same lines and wait for the same have to become one, as far as the limits above allow it. If the limit is met while a round is filed, the driver groups the rest anew. Every other group is filed too, and is a step with the mark `no: child limit`.
 - **Room.** Whether the epic's description has room for all new steps is found out before the first issue is filed. If not, nothing is filed.
-- **A stop.** The checked groups are kept before the first filing, and the same command goes on where it stopped. If the reply to a creation is lost, the issue is looked for by its marker. Another one is made only when ten minutes have passed and the list of open issues still lacks it. A machine that lacks the groups first looks for issues with such a marker that no step records, and lets each wait for all repairs that aren't merged. Then it has the rest grouped anew.
+- **A stop.** The checked groups are kept before the first filing, and the same command goes on where it stopped. If the reply to a creation is lost, the issue is looked for by its marker. Another one is made only when ten minutes have passed and the list of open issues still lacks it. Until then no other answer is taken. A machine that lacks the groups first looks for findings that were added to a repair's issue and for issues with such a marker that no step records. The issue names what it waits for by digests, so the order is kept. An issue that belongs to another epic by now is left alone. Then the rest is grouped anew.
+- **A child that was moved** out of the epic isn't taken back, and its findings get no other child. A line names them.
 - **Private findings** reach no forge: see [Repair children of a final review](security/artifacts-redaction-and-publication.md#repair-children-of-a-final-review).
 
 ### Protocol 3's repairs and their check
@@ -2098,6 +2099,8 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2's calls take no place (
 - **Who is next.** The children are served in rotation: the child that had a place longest ago, and of its calls the oldest. A child that waits doesn't hold up another.
 - **Places for positions, checks and judges.** Two of a CLI's places serve these first, of fewer than three places one less than there are. A search may have such a place while none of them waits. When all places are taken, the next one that is given back goes to the call that waits for a kept one.
 - **Giving back.** A place is free once the call has returned and no process of its CLI is left. When the command that made a call is killed, the place stays taken while the CLI or one of its children runs. larch looks at them about every second and keeps each process it finds, also when that one goes to another process group later. A process that has lost its parent and left the call's groups before any look saw it can't be found again and keeps no place. That is told by the time the kernel says the process was started, so a process that has the same number later doesn't count as the call. When larch can't tell, the place stays taken.
+- **How a call runs.** The code is `launching` in `crates/larch-cli/src/implement_epic_commands/review_cli/`. After the wait larch asks once more whether the login is the epic's, and makes the reviewer's clone. Only then is the launch on record and its time counted. When one of them fails, or the command is stopped before, the call isn't launched: it gives its place back, names the reason and keeps its attempt. The files of the call are put into the clone's `.git/scratch`, and what the CLI prints is kept beside them.
+- **One line a reviewer.** `reviewer <id>` and then `answered <n>` with the number of findings, `empty` for an answer without one, or `failed` with the reason. For a stand-in's answer, ` by <id>: ` and why the reviewer was out follow.
 - **An uncertain start.** A command that was killed just as it started a CLI leaves no word on whether that runs. Its place stays taken until the call's owner counts the launch as lost.
 
 ### Protocol 3's reviewers
@@ -2687,6 +2690,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 | `trees/<project>@<branch>/` | A whole clone at the frozen commit, with `~` for each `/` of the names. A path in the records begins with this folder's name |
 | `changes/<PR>.patch`, `changes/later-<commit>.patch` | What each PR landed, and later commits of others on the same files |
 | `sources/<issue>.md`, `criteria.md` | The texts read, and the criteria with their ids |
+| `items.tsv` | Each title and each line of the texts that isn't blank, with its id: what the [ledger](#the-ledger-of-obligations) accounts for |
 | `to-judge.json` | The questions of the map, with a proposal for the areas |
 | `said.txt` | The lines of the freeze, which the command prints again |
 
@@ -2696,7 +2700,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 - **Carried items.** What the landing records name, and what each child's review left, read from the [file that its row names](#protocol-3s-rounds-and-what-they-leave): last repairs that nobody checked, disagreements, open defects and missing coverage. A file that can't be read is missing evidence. A reviewed step whose row names no file gives the item `<step>.no-remainder`. A later cycle also needs the `review-left` record of the one before, as `--left <file>`.
 - **What can't be read** gives a line `missing <name>: <why>`, and the snapshot is `incomplete`. Run it again: the branches keep the commits they had, and a PR that landed since is left out with a line `later <PR>`. An issue on another forge than the epic's can't be read either, and is named by its page. An issue that no longer exists, or that has nothing to do with the epic, is left out by `--without <issue> '<why>'`, and the record keeps the reason. A target branch, a child or the epic can't be left out.
 - **A complete snapshot is never made again.** The same command, in any later session, makes the trees and files that are gone at the same commits, and gives the same id. If evidence is gone from the forge, it names it and says `incomplete`. A record that doesn't match its id is refused. After `loop-relocate` a record stays as it was written, with its id, and is compared under the present names.
-- **A later cycle** needs the complete snapshot and the map of each earlier one. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.
+- **A later cycle** needs the complete snapshot and the complete map of each earlier one: an obligation that was blocked there would not be asked for again. It holds the PRs that no earlier cycle read, the interfaces of the earlier maps that they touch, the new carried items, the epic's exit criteria, and the criteria of children that are new or whose text changed. `earlier` names the other children: they can answer a criterion, and nothing of theirs is read anew.
 
 The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `folder <path>` stands before it.
 
@@ -2704,11 +2708,56 @@ The last line is `snapshot <id> complete` or `snapshot <id> incomplete`, and `fo
 
 **`epic-map --run <run> --cycle <n> --judged <file>`** checks the judgment and writes `map.json`. The file is `to-judge.json` with every question answered:
 
-- `criteria`: for each one the `children` that answer it, the `paths` and the `tests`. Each answer is `{"found": [...]}` or `{"none": "<why>"}`. `"open"` is refused.
+- `ledger`: the [ledger of obligations](#the-ledger-of-obligations). The proposal has one obligation for each listed criterion, with all of its text, or with none when it doesn't fit into a line, and excludes the lines that are only form. What it leaves out has to be added. An obligation is refused until somebody says where it applies and how it stands. A piece of evidence is `<tree>/<path>`, with `:<line>` or `:<line>-<line>` and `: <what it shows>` after it as needed.
+- `children`: by an obligation's id, the children that answer it besides those that the program finds, as `{"found": [...]}` or `{"none": "<why>"}`. It is demanded for a satisfied obligation or a gap for which the program finds none.
+- `about`: by a carried item's id, the obligations that it is about besides those that the program finds, in the same form. It is demanded for an item for which the program finds none.
 - `interfaces`: each changed command, file format, schema, API, message or stored state, with its `producers` and `consumers` in every project, and in `said` the ids of the PRs' words that tell of it. Words that tell of none go to `no_interface` with the reason.
 - `areas`: one to six, each with a name, a title and the folders or files in it. A changed path belongs to the area that names the longest beginning of it, and to the last of two that name the same. The proposal is one area for a small epic, else the largest folders.
 
-The program adds the rest: each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. It refuses a map that leaves out or doubles a criterion, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. The last line is `map <digest>` with whether its snapshot is complete.
+The program adds the rest: what belongs to each obligation, each child with its PRs, the PRs whose landing isn't sure, the changed paths of each area, an interface in the area of each of its producers and consumers, changed or not, and each carried item in the area that its step changed most. An item that the epic's own review left is in the first area of its obligation, first of all of the one that it names. It refuses a ledger that doesn't hold, and a map that leaves out or doubles an obligation, a changed path, a carried item, an interface or a child, and a path that is neither in the frozen trees nor changed by the epic. The map marks each relation as the program's or as judgment. What belongs to an obligation is judgment, since it goes by the ledger. A refusal is one short line, and a long text in it loses its middle. A line `obligations <n> satisfied=<n> gap=<n> untested=<n> not-applicable=<n> blocked=<n>` counts them. The last line is `map <digest> complete`, or `incomplete` when the snapshot is or an obligation is blocked.
+
+For each obligation the map has:
+
+- the lines that it comes from, and the exit and acceptance criteria that these belong to. Each criterion has at least one obligation;
+- the children whose own texts demand it or whose PRs changed a path of its evidence, and apart from them the children that the judgment names;
+- the changed paths and the interfaces that belong to it;
+- the carried items. A link is the program's when a gap names the obligation, or when the item comes from the review of a child that the program found. It is judgment when it goes by a child or an obligation that somebody named;
+- its areas: those of its evidence, else the one where its children changed the most. Whoever is assigned an area has to examine its obligations. A reviewer gets these with the references to their lines, and doesn't sort the lines again.
+
+#### The ledger of obligations
+
+It accounts for every line of the sources, not only for the numbered criteria: a demand can stand in any sentence (#9710). The final review of an epic and `/audit-epic` have the same form and the same check, `Ledger::check` in `crates/larch-core/src/review_engine/ledger.rs`.
+
+```json
+{
+  "version": 2,
+  "snapshot_sha256": "<the snapshot's id>",
+  "coverage": [
+    {"items": "<source>:title", "excluded": {"kind": "context", "reason": "<why>"}},
+    {"items": "<source>:body:4-9", "obligations": ["<id>", "<id>"]}
+  ],
+  "obligations": [
+    {
+      "id": "<id>",
+      "requirement": "<what is demanded, in one line>",
+      "status": "gap",
+      "read_at": {"found": [{"project": "<project>", "revision": "<full commit>"}]},
+      "code_evidence": {"found": ["<path>:<line>: <what it shows>"]},
+      "test_evidence": {"none": "<where you looked, and what no test shows>"},
+      "reason": "<what is missing>"
+    }
+  ]
+}
+```
+
+- **Items.** The program derives them from the frozen texts: `<source>:title`, and `<source>:body:<n>` for each line that isn't blank, counted from 1 with the blank ones. `<source>:body:<n>-<m>` names all of them from `<n>` to `<m>`, neither of which is blank. An earlier cycle's child is not asked again.
+- **Coverage.** Each item has one record. It names the obligations that the item gives, or excludes it with a reason as `formatting` or `context`. Several lines can give one obligation, and one line several. Only a rule, a bare tag, or a line that opens or closes a fence passes as `formatting`. A heading can demand something, and so can a comment, a link and every line within a fence: somebody judges them. Each exit and acceptance criterion gives at least one obligation. What couldn't be read can't be excluded: a missing source leaves the snapshot incomplete, and a section that nobody can make out is a `blocked` obligation.
+- **Obligations.** Each has an id that stays as long as it means the same: at most 128 letters, digits, `.`, `_` and `-`. `read_at` names the projects that it is about, at the snapshot's commits, or says as `none` why none can be named.
+  - `satisfied`: `read_at`, code and a test are all found, and `reason` is empty.
+  - `gap`: `read_at` is found. Code and test are each found, or `none` with the reason. `reason` says what is missing. A gap is a finding, and the examination is complete with it.
+  - `not_applicable` and `blocked`: no evidence, and a `reason`. A blocked one makes the examination incomplete.
+- **A missing test** is always written down as `none`. The count `untested` has those.
+- **A refusal** is one line, `ledger-violation constraint=<name>`, with `entry=<the obligation or the items>`, `uncovered=<n> unknown=<n>` `first=<up to ten names>` and `detail=<what the reader of the form says>` where they apply. A ledger of a wrong form is refused as `json`, `version` or `shape`, the last with the record that has it. A correction keeps the snapshot's id.
 
 ### Post-merge
 

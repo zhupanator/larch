@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod repair_children_tests {
     use super::super::{
-        Beside, Left, Repaired, left, marked, marker, noted, repaired_by, traced, unmerged,
+        Beside, Left, Repaired, Waits, left, marked, marker, markers, noted, plan_titles,
+        repaired_by, traced, unmerged, waited,
     };
     use crate::{
         implement_epic::{
@@ -116,6 +117,7 @@ mod repair_children_tests {
         let first = group(vec![all[0].clone()]);
         let repaired = |group, it, own| Repaired {
             epic: EPIC,
+            waits: Waits::default(),
             group,
             findings: vec![(it, own)],
         };
@@ -148,12 +150,12 @@ mod repair_children_tests {
             body: added,
             ..Issue::default()
         };
-        let read = unmerged(&table, &[issue]);
+        let read = unmerged(EPIC, &table, &[issue]);
         assert_eq!(
             read[0].changes,
             Some([first.changes, second.changes].concat())
         );
-        assert_eq!(unmerged(&table, &[])[0].changes, None);
+        assert_eq!(unmerged(EPIC, &table, &[])[0].changes, None);
     }
 
     #[test]
@@ -164,11 +166,17 @@ mod repair_children_tests {
         let own = group(names(&["C1-R1-F1"]));
         let of = |group, finding| Repaired {
             epic: EPIC,
+            waits: Waits::default(),
             group,
             findings: vec![(names(&["C1-R1-F1"]).remove(0), finding)],
         };
         let repaired = of(&own, &secret);
-        let (title, body) = repaired.issue(&Beside::default()).expect("issue");
+        let beside = Beside {
+            related: Some(("acme/app#5".to_owned(), "closed".to_owned())),
+            ..Beside::default()
+        };
+        let (title, body) = repaired.issue(&beside).expect("issue");
+        assert!(!body.contains("acme/app#5"), "{body}");
         assert_eq!(title, "Repair C1-R1-F1");
         for word in [
             "pages",
@@ -180,10 +188,15 @@ mod repair_children_tests {
         ] {
             assert!(!body.contains(word), "{word}: {body}");
         }
-        let kept = repaired.kept_back().expect("text");
+        let files = repaired.kept_back();
+        assert_eq!(files[0].0, "private-C1-R1-F1.md");
+        let kept = &files[0].1;
+        for word in ["count them", "src/a.rs:4-9", "one loop"] {
+            assert!(kept.contains(word), "{word}: {kept}");
+        }
         assert!(kept.contains("page 1 is lost") && kept.contains("read on"));
         let plain = finding(&at, 1);
-        assert_eq!(of(&own, &plain).kept_back(), None);
+        assert_eq!(of(&own, &plain).kept_back(), []);
         let mut told = own.clone();
         "It lets anyone exploit the token check".clone_into(&mut told.why);
         assert!(
@@ -202,6 +215,7 @@ mod repair_children_tests {
         let own = group(names(&["C1-R1-F1"]));
         let repaired = Repaired {
             epic: EPIC,
+            waits: Waits::default(),
             group: &own,
             findings: vec![(own.findings[0].clone(), &long)],
         };
@@ -235,10 +249,15 @@ mod repair_children_tests {
             findings(&two, vec![back(&two), open, untold, finding(&two, 4)]),
             findings(&other, vec![back(&other)]),
         ];
+        let none = std::collections::BTreeSet::new();
         let table = StateTable::new(vec![step("b3", &noted("", &names(&["C1-R1-F1"])))]);
-        assert_eq!(left(&all, &one, &table), []);
+        assert_eq!(left(&all, &one, &table, &none), []);
         let name = |it: &str| names(&[it]).remove(0);
-        let second = left(&all, &two, &table);
+        let gone = names(&["C1-R1-F1"]).into_iter().collect();
+        let empty = StateTable::new(Vec::new());
+        let moved = left(&all, &two, &empty, &gone);
+        assert_eq!(moved[0], Left::Moved(name("C1-R2-F1")), "the same defect");
+        let second = left(&all, &two, &table, &none);
         assert_eq!(
             second,
             [
@@ -253,13 +272,49 @@ mod repair_children_tests {
             done,
             why: "a test".to_owned(),
         };
-        let verdicts = [verdict(false), verdict(true)];
+        let of = |step: &str, done| (step.to_owned(), verdict(done));
+        let verdicts = [of("b3", false), of("b3", true), of("b4", false)];
         let traced = traced(&all[..2], &table, &verdicts);
         assert_eq!(traced[0].step.map(|it| it.name.as_str()), Some("b3"));
-        assert_eq!(traced[0].verdict, Some(&verdicts[1]));
+        assert_eq!(traced[0].verdict, Some(&verdicts[1].1));
         assert_eq!((traced[1].step, traced[1].verdict), (None, None));
         // A new cycle reads what the repair made of the code.
-        let third = left(&all, &other, &table);
+        let third = left(&all, &other, &table, &none);
         assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);
+    }
+
+    #[test]
+    fn an_issue_tells_the_order_by_digests_alone() {
+        let at = place(1, 1);
+        let one = finding(&at, 1);
+        let own = group(names(&["C1-R1-F1"]));
+        let repaired = Repaired {
+            epic: EPIC,
+            group: &own,
+            findings: vec![(own.findings[0].clone(), &one)],
+            waits: Waits {
+                blocked_by: vec!["acme/hidden#4".to_owned()],
+                merge_after: vec!["acme/app#5".to_owned()],
+            },
+        };
+        let (_, body) = repaired.issue(&Beside::default()).expect("issue");
+        assert!(!body.contains("hidden"), "{body}");
+        let read = Waits::read(&body);
+        assert_eq!(read.blocked_by, [waited(EPIC, "acme/hidden#4")]);
+        assert_eq!(read.merge_after, [waited(EPIC, "acme/app#5")]);
+        assert_eq!(markers(&body, EPIC, APP), [own.findings]);
+    }
+
+    #[test]
+    fn a_plan_read_elsewhere_names_no_repair() {
+        let mut repair = step("b3", &noted("", &names(&["C1-R1-F1"])));
+        let table = StateTable::new(vec![repair.clone(), step("s1", "-")]);
+        assert_eq!(plan_titles(EPIC, &table).len(), 0);
+        assert_eq!(plan_titles("acme&7", &table).len(), 0, "one project");
+        let titles = plan_titles("acme/web#7", &table);
+        assert_eq!(titles.values().collect::<Vec<_>>(), ["Repair C1-R1-F1"]);
+        repair.issue = Some("acme/web#3".to_owned());
+        let table = StateTable::new(vec![repair, step("s1", "-")]);
+        assert_eq!(plan_titles("acme&7", &table).len(), 1);
     }
 }

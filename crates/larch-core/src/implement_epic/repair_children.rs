@@ -19,13 +19,17 @@ use crate::{
         checked::Verdict,
         grouping::{Child, Group, Lines},
         left::Cause,
-        subject::{ItemId, Place},
+        subject::{Digest, ItemId, Place},
     },
 };
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 const ENTRY: &str = "repairs ";
 const MARK: &str = "<!-- implement-epic:repairs ";
+const WAITS: &str = "<!-- implement-epic:repair-waits ";
 const COUNT: &str = "Findings to repair: ";
 const WHERE: &str = "## Where";
 /// The bytes of findings that an issue has room for beside its other text.
@@ -65,6 +69,26 @@ pub fn repaired_by(step: &Step) -> Vec<Reference> {
     all
 }
 
+/// What the plan of `epic` calls each repair in `table` whose project others
+/// read than the epic, by issue. The issue's title tells of the project's code.
+#[must_use]
+pub fn plan_titles(epic: &str, table: &StateTable) -> BTreeMap<String, String> {
+    let issues = || table.steps.iter().filter_map(|it| it.issue.as_deref());
+    let projects: BTreeSet<&str> = issues().filter_map(project_of).collect();
+    let mut titles = BTreeMap::new();
+    for step in &table.steps {
+        let findings = repaired_by(step);
+        let (Some(first), Some(issue)) = (findings.first(), &step.issue) else {
+            continue;
+        };
+        let elsewhere = project_of(epic).map_or(projects.len() > 1, |own| own != first.project);
+        if elsewhere {
+            titles.insert(issue.clone(), format!("Repair {}", names(&findings)));
+        }
+    }
+    titles
+}
+
 /// The line by which the issue that repairs `findings` is known.
 #[must_use]
 pub fn marker(epic: &str, findings: &[Reference]) -> String {
@@ -83,6 +107,63 @@ pub fn marked(body: &str, epic: &str, project: &str) -> Vec<Reference> {
     all.flatten().collect()
 }
 
+/// The findings of each marker line of `body` by itself.
+#[must_use]
+pub fn markers(body: &str, epic: &str, project: &str) -> Vec<Vec<Reference>> {
+    let each = body.lines().map(|line| marked(line, epic, project));
+    each.filter(|it| !it.is_empty()).collect()
+}
+
+/// The issues that a repair waits for.
+///
+/// Its own issue names them by a digest alone, since they may be of another
+/// project. So a machine that lacks the groups still finds the order.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Waits {
+    pub blocked_by: Vec<String>,
+    pub merge_after: Vec<String>,
+}
+
+/// How [`Waits`] names `issue`.
+#[must_use]
+pub fn waited(epic: &str, issue: &str) -> String {
+    Digest::of(&format!("{epic} {issue}")).as_str()[..16].to_owned()
+}
+
+impl Waits {
+    fn line(&self, epic: &str) -> String {
+        let all = |of: &[String]| -> String {
+            let each: Vec<String> = of.iter().map(|it| waited(epic, it)).collect();
+            each.join(",")
+        };
+        let (blocked_by, merge_after) = (all(&self.blocked_by), all(&self.merge_after));
+        format!("{WAITS}{blocked_by};{merge_after} -->")
+    }
+
+    /// What the texts of a repair's issue say, each issue still by its digest.
+    #[must_use]
+    pub fn read(body: &str) -> Self {
+        let mut all = Self::default();
+        for line in body.lines() {
+            let inner = line
+                .strip_prefix(WAITS)
+                .and_then(|it| it.strip_suffix(" -->"));
+            let Some((blocked_by, merge_after)) = inner.and_then(|it| it.split_once(';')) else {
+                continue;
+            };
+            let named = |of: &str| -> Vec<String> {
+                of.split(',')
+                    .filter(|it| !it.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            all.blocked_by.extend(named(blocked_by));
+            all.merge_after.extend(named(merge_after));
+        }
+        all
+    }
+}
+
 /// A finding of the round that has no child yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Left<'a> {
@@ -94,12 +175,19 @@ pub enum Left<'a> {
     Open(Reference),
     /// Its text is private and on another machine.
     Untold(Reference),
+    /// The operator moved the child that repairs it out of the epic.
+    Moved(Reference),
 }
 
 /// What of the findings at `place` no step of `table` repairs yet. `all` are the
-/// findings of every round, whole.
+/// findings of every round, whole, and `moved` those of children that left the epic.
 #[must_use]
-pub fn left<'a>(all: &'a [Findings], place: &Place, table: &StateTable) -> Vec<Left<'a>> {
+pub fn left<'a>(
+    all: &'a [Findings],
+    place: &Place,
+    table: &StateTable,
+    moved: &BTreeSet<Reference>,
+) -> Vec<Left<'a>> {
     let mut held: BTreeMap<Reference, &str> = BTreeMap::new();
     for step in &table.steps {
         held.extend(
@@ -119,6 +207,17 @@ pub fn left<'a>(all: &'a [Findings], place: &Place, table: &StateTable) -> Vec<L
             }
         }
     }
+    let mut gone: BTreeSet<(&str, &ItemId)> = BTreeSet::new();
+    for record in all.iter().filter(cycle) {
+        for finding in &record.findings {
+            if moved.contains(&record.reference(finding.number)) {
+                gone.insert((
+                    &record.project,
+                    finding.first.as_ref().unwrap_or(&finding.defect),
+                ));
+            }
+        }
+    }
     let mut found = Vec::new();
     for record in all.iter().filter(|it| it.place == *place) {
         for finding in &record.findings {
@@ -129,23 +228,29 @@ pub fn left<'a>(all: &'a [Findings], place: &Place, table: &StateTable) -> Vec<L
             if held.contains_key(&reference) {
                 continue;
             }
-            found.push(if open {
-                Left::Open(reference)
-            } else if let Some(step) = before.get(&(&record.project, first)) {
-                Left::Again(reference, finding, (*step).to_owned())
-            } else if finding.told.is_none() {
-                Left::Untold(reference)
-            } else {
-                Left::Group(reference, finding)
-            });
+            found.push(
+                if moved.contains(&reference) || gone.contains(&(&record.project, first)) {
+                    Left::Moved(reference)
+                } else if open {
+                    Left::Open(reference)
+                } else if let Some(step) = before.get(&(&record.project, first)) {
+                    Left::Again(reference, finding, (*step).to_owned())
+                } else if finding.told.is_none() {
+                    Left::Untold(reference)
+                } else {
+                    Left::Group(reference, finding)
+                },
+            );
         }
     }
     found
 }
 
-/// The repairs in `table` that aren't merged, `issues` being their issues.
+/// The repairs in `table` that aren't merged, `issues` being their issues, each
+/// with the run's comments in its text. What `epic` marked there tells whether the
+/// text names the places of all findings.
 #[must_use]
-pub fn unmerged(table: &StateTable, issues: &[Issue]) -> Vec<Child> {
+pub fn unmerged(epic: &str, table: &StateTable, issues: &[Issue]) -> Vec<Child> {
     let mut all = Vec::new();
     for step in table.steps.iter().filter(|it| !it.state.is_finished()) {
         let findings = repaired_by(step);
@@ -153,12 +258,18 @@ pub fn unmerged(table: &StateTable, issues: &[Issue]) -> Vec<Child> {
             continue;
         };
         let read = issues.iter().find(|it| it.reference == *issue);
+        let whole = |it: &Issue| {
+            let told = marked(&it.body, epic, &first.project);
+            findings.iter().all(|one| told.contains(one))
+        };
         all.push(Child {
             step: step.name.clone(),
             project: first.project.clone(),
             title: read.map_or_default(|it| it.title.clone()),
+            changes: read
+                .filter(|it| whole(it))
+                .and_then(|it| changes_in(&it.body)),
             findings,
-            changes: read.and_then(|it| changes_in(&it.body)),
             started: step.state != StepState::Todo,
         });
     }
@@ -194,6 +305,7 @@ pub struct Repaired<'a> {
     pub epic: &'a str,
     pub group: &'a Group,
     pub findings: Vec<(Reference, &'a Finding)>,
+    pub waits: Waits,
 }
 
 impl Repaired<'_> {
@@ -211,20 +323,32 @@ impl Repaired<'_> {
         marker(self.epic, &self.group.findings)
     }
 
-    /// The texts of its private findings, for the step's owner alone.
+    /// A file for each finding whose text, or whose group's, the issue withholds:
+    /// its name and what the step's owner reads in it.
     #[must_use]
-    pub fn kept_back(&self) -> Option<String> {
+    pub fn kept_back(&self) -> Vec<(String, String)> {
         if !self.is_private() {
-            return None;
+            return Vec::new();
         }
-        let mut text = format!(
-            "# Private: this goes into no issue, PR, commit or comment\n\n{}\n",
-            self.group.why
+        let mut group = format!(
+            "\nWhy one repair:\n\n{}\nWhere:\n\n",
+            cited(&self.group.why)
         );
-        for (reference, finding) in &self.findings {
-            let _ = write!(text, "\n{}", block(reference, finding, false));
+        for lines in &self.group.changes {
+            let _ = writeln!(group, "- `{lines}`");
         }
-        Some(text)
+        for need in &self.group.needs {
+            let _ = write!(
+                group,
+                "\nIt builds on another repair:\n\n{}",
+                cited(&need.what)
+            );
+        }
+        let each = self.findings.iter().map(|(reference, finding)| {
+            let (name, text) = kept_alone(reference, finding);
+            (name, text + &group)
+        });
+        each.collect()
     }
 
     /// The title and the text of its issue.
@@ -250,7 +374,7 @@ impl Repaired<'_> {
                 let _ = write!(text, "{heading}{issue}:\n\n{}", cited(what));
             }
         }
-        if let Some((issue, why)) = &beside.related {
+        if !private && let Some((issue, why)) = &beside.related {
             let _ = write!(text, "\n## Related\n\n- {issue}, not used here: {why}\n");
         }
         let told = self.told(ROOM)?;
@@ -274,6 +398,9 @@ impl Repaired<'_> {
             return Ok(None);
         }
         let mut text = String::new();
+        if !body.lines().any(|line| line.starts_with(COUNT)) {
+            let _ = writeln!(text, "{COUNT}{count}\n");
+        }
         for line in body.trim_end().lines() {
             if line.starts_with(COUNT) {
                 let _ = writeln!(text, "{COUNT}{count}");
@@ -333,8 +460,9 @@ impl Repaired<'_> {
         }
         let _ = write!(
             text,
-            "\n## Acceptance\n\nA test for each finding fails without its repair. What shows a real repair:\n\n{}\n{}\n",
+            "\n## Acceptance\n\nA test for each finding fails without its repair. What shows a real repair:\n\n{}\n{}\n{}\n",
             proofs.join("\n"),
+            self.waits.line(self.epic),
             self.marker()
         );
         Ok(text)
@@ -375,6 +503,23 @@ fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
     text
 }
 
+/// The private file of one finding, without what is known of its group.
+#[must_use]
+pub fn kept_alone(reference: &Reference, finding: &Finding) -> (String, String) {
+    let mut text = format!(
+        "# Private: this goes into no issue, PR, commit or comment\n\n{}",
+        block(reference, finding, false)
+    );
+    if let Some(told) = &finding.told {
+        let _ = write!(
+            text,
+            "\nWhat shows a real repair:\n\n{}",
+            cited(&told.due.proof)
+        );
+    }
+    (format!("private-{}.md", reference.name()), text)
+}
+
 /// What became of one finding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Traced<'a> {
@@ -386,22 +531,27 @@ pub struct Traced<'a> {
 }
 
 /// Each finding of `all` with its repair in `table` and the last of the `verdicts`
-/// on it, which stand from first to last.
+/// on it. They stand from first to last, each with the step whose repair it judged.
 #[must_use]
 pub fn traced<'a>(
     all: &[Findings],
     table: &'a StateTable,
-    verdicts: &'a [Verdict],
+    verdicts: &'a [(String, Verdict)],
 ) -> Vec<Traced<'a>> {
     let mut found = Vec::new();
     for record in all {
         for finding in &record.findings {
             let reference = record.reference(finding.number);
             let holds = |step: &&Step| repaired_by(step).contains(&reference);
+            let step = table.steps.iter().find(holds);
+            // A check of what an earlier round saw says nothing of this one.
             let cause = Cause::Item(finding.defect.clone());
+            let last = verdicts.iter().rfind(|(of, verdict)| {
+                step.is_some_and(|it| it.name == *of) && verdict.cause == cause
+            });
             found.push(Traced {
-                step: table.steps.iter().find(holds),
-                verdict: verdicts.iter().rfind(|it| it.cause == cause),
+                step,
+                verdict: last.map(|(_, verdict)| verdict),
                 finding: reference,
             });
         }

@@ -866,8 +866,8 @@ that others can read.
   else. No command posts, uploads or carries any of it. The epic's description
   holds the records of [what landed](../implement-epic.md#what-landed) and nothing
   of the snapshot.
-- **What is printed.** References of issues and PRs, ids of criteria, titles of
-  areas and the reasons why something couldn't be read, to the operator's session.
+- **What is printed.** References of issues and PRs, ids of criteria, lines and
+  obligations, titles of areas and the reasons why something couldn't be read, to the operator's session.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.
@@ -936,14 +936,18 @@ are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
 
 An issue, or the comment on an issue that is used, holds the texts of its own
 project alone. The driver's words are checked for names of the epic's other
-projects. If a repair waits for one in another project, its issue doesn't say so.
+projects. If a repair waits for one in another project, its issue has only a
+digest of that issue's reference. The plan of an epic that others read than the
+repair's project calls it `Repair C1-R1-F1`, never by its issue's title.
 
 If one finding of a group is private, or the driver's words read like a security
 matter, the issue has only the names and severities of the findings. The title,
-the reason, the files and the reasons for the order are withheld too. Other
+the reason, the files, the reasons for the order and any related issue are
+withheld too. Other
 findings of that group that aren't private keep their text. The private text goes
 to `private-<finding>.md` in the step's directory on the machine of the run, for
-the step's owner alone.
+the step's owner alone, before the step can start. If it is missing there and
+the text is on another machine, a line says so.
 
 An issue counts as filed by the run only when the run's own account wrote it and
 it has the marker. An issue that the driver names is used only when its author

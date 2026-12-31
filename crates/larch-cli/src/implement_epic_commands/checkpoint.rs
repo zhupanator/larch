@@ -42,6 +42,7 @@ use larch_core::implement_epic::{
     limit::{RunLimit, StateLimit, state_line},
     ops::shared_status,
     owed_check,
+    repair_children::plan_titles,
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
     },
@@ -750,6 +751,7 @@ pub(super) async fn composed(
             titles.insert(issue.clone(), item.title);
         }
     }
+    titles.extend(plan_titles(&run.epic(), &state.table));
     let rendered = blocks::render_blocks(
         &state,
         protocol,

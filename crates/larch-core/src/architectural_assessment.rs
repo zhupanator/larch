@@ -29,7 +29,7 @@ use crate::{
     compose_execution_issue, execution_issue_body_keys, execution_issue_chunks,
     execution_issue_sections, existing_execution_issue_keys, implement::write_bytes_atomic,
     logging_util::sanitize_diagnostic_line, private_atomic_write, read_architectural_knowledge,
-    redact_batch_payload, redaction::redact, validate_ship_outcome_record,
+    read_optional_text, redact_batch_payload, redaction::redact, validate_ship_outcome_record,
 };
 
 /// Kind order preserved by [`normalize_kinds`].
@@ -2355,7 +2355,10 @@ pub fn append_deviation_note(implement_tmpdir: &Path, note: &str) -> &'static st
     let batch_text = execution_issue_batch_path(implement_tmpdir)
         .and_then(|path| fs::read_to_string(path).ok())
         .unwrap_or_default();
-    let existing = fs::read_to_string(&issue_log).unwrap_or_default();
+    let Ok(existing) = read_optional_text(&issue_log) else {
+        return "failed";
+    };
+    let existing = existing.unwrap_or_default();
     let mut known = existing_execution_issue_keys(&batch_text);
     for (category, section) in execution_issue_sections(&existing) {
         for chunk in execution_issue_chunks(&section) {
@@ -3177,6 +3180,11 @@ mod tests {
     fn append_deviation_note_ok_duplicate_and_failed() {
         let tmp = tempfile::tempdir().expect("tmpdir");
         assert_eq!(append_deviation_note(tmp.path(), "   \n"), "failed");
+        let log = tmp.path().join("execution-issues.md");
+        std::fs::write(&log, b"### Warnings\n- \xff\n").expect("no text");
+        assert_eq!(append_deviation_note(tmp.path(), "A note."), "failed");
+        assert_eq!(std::fs::read(&log).expect("log"), b"### Warnings\n- \xff\n");
+        std::fs::remove_file(&log).expect("removed");
         assert_eq!(
             append_deviation_note(tmp.path(), "G-Py-4 bent for tests."),
             "ok"

@@ -923,8 +923,7 @@ fn materialize_oos(state: &DispatchState, oos_nonempty: bool) -> Option<String> 
 }
 
 fn append_log(path: &Path, text: &str) {
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    let _written = fs::write(path, format!("{existing}{text}").as_bytes());
+    let _written = append_in_place(path, text.as_bytes());
 }
 
 // ---------------------------------------------------------------------------

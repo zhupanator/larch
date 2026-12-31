@@ -4,7 +4,7 @@
 //! `validate-rating`, `extract-plan-metadata`, `write-record`, `render-rubric`,
 //! `render-line`, `resolve-panel`, and `sync-labels`.
 
-use crate::{ensure_ascii_json, glob_matches, private_atomic_write};
+use crate::{ensure_ascii_json, glob_matches, private_atomic_write, read_optional_lossy};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::{fs, path::Path, sync::LazyLock};
@@ -771,19 +771,18 @@ pub const fn blank_merge_explicit<'a>() -> MergeExplicit<'a> {
 }
 
 /// Load a record object, or an empty map when missing or invalid.
-#[must_use]
-pub fn load_record_data(path: &Path) -> Map<String, Value> {
+///
+/// # Errors
+/// Returns, with its name, when the record is there and can't be read.
+pub fn load_record_data(path: &Path) -> Result<Map<String, Value>, String> {
     if !is_regular_file(path) {
-        return Map::new();
+        return Ok(Map::new());
     }
-    let Ok(bytes) = fs::read(path) else {
-        return Map::new();
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    match serde_json::from_str::<Value>(&text) {
+    let text = read_optional_lossy(path)?.unwrap_or_default();
+    Ok(match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(data)) => data,
         _ => Map::new(),
-    }
+    })
 }
 
 /// Atomically write one JSON record.
@@ -832,7 +831,7 @@ pub fn resolve_panel_tier(
     audit_enabled: bool,
     round_num: Option<i64>,
 ) -> Result<TierResolution, String> {
-    let mut data = load_record_data(record_path);
+    let mut data = load_record_data(record_path)?;
     let override_tier = normalize_tier(override_tier, "");
     if let Some(existing) = resolution_from_data(&data, round_num) {
         let resolved_once = data
@@ -1091,7 +1090,7 @@ pub fn refresh_existing_record(
     changed_paths: &[String],
     floors: &[DifficultyFloor],
 ) -> Result<Map<String, Value>, String> {
-    let existing = load_record_data(path);
+    let existing = load_record_data(path)?;
     let rating = validate_rating_object(&Value::Object(existing.clone()))?;
     let rater = nonempty(&json_string(existing.get("rater")), "unknown");
     let rater_tool = nonempty(&json_string(existing.get("rater_tool")), "unknown");
@@ -1699,7 +1698,7 @@ mod tests {
         ))
         .expect("record");
         write_record_map(&path, &record).expect("write");
-        let data = load_record_data(&path);
+        let data = load_record_data(&path).expect("record");
         assert_eq!(data["design_tier"], json!(MODERATE));
         assert_eq!(data["applied_tier"], json!(MODERATE));
         assert!(dump_record(&data).contains("MODERATE"));
@@ -1728,7 +1727,29 @@ mod tests {
             refresh_existing_record(&path, &["hooks/pre-tool-use.sh".to_owned()], &floors)
                 .expect("refresh");
         assert_eq!(refreshed["override_source"], json!("floor"));
-        assert!(load_record_data(&dir.path().join("missing.json")).is_empty());
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |mode| {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                    .expect("mode");
+            };
+            let before = std::fs::read(&path).expect("record");
+            mode(0o200);
+            let refused = [
+                refresh_existing_record(&path, &[], &floors).map(drop),
+                resolve_panel_tier(&path, "HARD", None, false, None).map(drop),
+            ];
+            mode(0o600);
+            for refused in refused {
+                let refused = refused.expect_err("unreadable");
+                assert!(refused.contains(&path.display().to_string()), "{refused}");
+            }
+            assert_eq!(std::fs::read(&path).expect("record"), before);
+        }
+        assert_eq!(
+            load_record_data(&dir.path().join("missing.json")),
+            Ok(serde_json::Map::new())
+        );
         assert_eq!(read_changed_paths(None), [] as [std::string::String; 0]);
         let list = dir.path().join("paths.txt");
         std::fs::write(&list, "hooks/a.sh\n\nskills/x.md\n").expect("paths");
@@ -1788,7 +1809,7 @@ mod tests {
         .expect("record");
         write_record_map(&path, &record).expect("write");
         let resolved = resolve_panel_tier(&path, "TRIVIAL", Some(1), true, None).expect("resolve");
-        let data = load_record_data(&path);
+        let data = load_record_data(&path).expect("record");
         assert_eq!(resolved.panel_tier, HARD);
         assert!(resolved.audit_upgrade);
         assert_eq!(data["override_source"], json!("operator"));

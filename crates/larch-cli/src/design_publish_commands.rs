@@ -26,10 +26,10 @@ use larch_core::{
     check_invariant_assessment_completeness, count_missing_script_defects, has_designed_prefix,
     hash_blocker_rows, hash_owner_rows, hash_plan_block, is_publish_attempt_id, is_repo_slug,
     parse_named_block, parse_native_blocker_refs, parse_owner_block, parse_receipt,
-    persisted_note_publishable, private_atomic_write, redact_run_log_payload, redact_secrets_only,
-    remove_regular_file_if_present, review_provenance, rewrite_plan_difficulty,
-    sanitizer_reason_token, splice_plan_provenance, upsert_receipt, validate_plan_contract,
-    write_bounded_diagram_failure_log,
+    persisted_note_publishable, private_atomic_write, read_optional_lossy, redact_run_log_payload,
+    redact_secrets_only, remove_regular_file_if_present, review_provenance,
+    rewrite_plan_difficulty, sanitizer_reason_token, splice_plan_provenance, upsert_receipt,
+    validate_plan_contract, write_bounded_diagram_failure_log,
 };
 
 use crate::blocker_commands::resolve_repo_for;
@@ -1501,15 +1501,22 @@ fn publish_refusal_reason(
 
 /// Splice review provenance into the composed plan and return its text.
 fn stage_plan_text(paths: &PublishPaths, provenance: &ReviewProvenance) -> Result<String, i32> {
-    if !provenance.status.is_empty() || provenance.rounds_completed != 0 {
-        let original = read_lossy(&paths.composed_plan);
-        let spliced =
-            splice_plan_provenance(&original, &provenance.status, provenance.rounds_completed);
-        if fs::write(&paths.composed_plan, &spliced).is_err() {
+    let original = match read_optional_lossy(&paths.composed_plan) {
+        Ok(text) => text.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("design publish: the composed plan can't be read: {error}");
             return Err(RC_FAILED);
         }
+    };
+    if provenance.status.is_empty() && provenance.rounds_completed == 0 {
+        return Ok(original);
     }
-    Ok(read_lossy(&paths.composed_plan))
+    let spliced =
+        splice_plan_provenance(&original, &provenance.status, provenance.rounds_completed);
+    if fs::write(&paths.composed_plan, &spliced).is_err() {
+        return Err(RC_FAILED);
+    }
+    Ok(spliced)
 }
 
 /// Run `plan validate` and record its rows; `Some(code)` ends publish.

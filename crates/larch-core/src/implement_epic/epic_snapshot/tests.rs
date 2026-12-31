@@ -1038,7 +1038,7 @@ After the list.
         assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
         // What the landing left is another thing now, and what an earlier cycle left
         // never grew.
-        assert!(!now.carried.is_empty());
+        assert_ne!(now.carried, []);
         grown.carried.clone_from(&now.carried);
         assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
         grown.carried[0].what = Handed::Named("unread:q4".to_owned());

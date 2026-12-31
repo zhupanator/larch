@@ -392,7 +392,7 @@ pub(super) mod epic_check_tests {
         fs::remove_file(own.join("snapshot.id")).expect("its id");
         fs::remove_file(&file).expect("the snapshot");
         refused();
-        assert!(epic.launched().is_empty());
+        assert_eq!(epic.launched(), [""; 0]);
     }
 
     /// #10608: an obligation that its reviewers answered for and left out is no outage,

@@ -131,7 +131,10 @@ pub fn filed(run: &Run, step: &str, looked: &[Looked]) -> Result<Vec<String>, St
         }
         lines.extend(own);
     }
-    let text: String = open.iter().map(|line| format!("{line}\n")).collect();
+    let mut text = open.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
     write_durable(&run.step_dir(step)?, OLDER, text.as_bytes(), None)?;
     Ok(lines)
 }

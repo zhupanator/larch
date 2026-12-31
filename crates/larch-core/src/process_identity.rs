@@ -704,8 +704,16 @@ fn validate_recorded_identity(
             current: Some(current),
         };
     }
-    if normalize_command_signature(&current.start_time)
-        != normalize_command_signature(&recorded.start_time)
+    // The kernel's birth identity says which process this is. The start that
+    // `ps` prints depends on the time zone it was printed in, so it is asked
+    // only where the birth doesn't settle it.
+    let same_birth = recorded
+        .birth_identity
+        .as_ref()
+        .is_some_and(|birth| birth.is_valid() && current.birth_identity.as_ref() == Some(birth));
+    if !same_birth
+        && normalize_command_signature(&current.start_time)
+            != normalize_command_signature(&recorded.start_time)
     {
         return ValidationResult {
             ok: false,
@@ -779,9 +787,14 @@ fn validate_recorded_command(
 /// it is, when the table can't be read.
 #[must_use]
 pub fn collect_descendants(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
-    let Some(rows) = host.process_table() else {
-        return descendants_by_program(host, pid);
-    };
+    host.process_table().map_or_else(
+        || descendants_by_program(host, pid),
+        |rows| descendants_in(host, &rows, pid),
+    )
+}
+
+/// [`collect_descendants`] in the process table `rows`.
+fn descendants_in(host: &dyn ProcessIdentityHost, rows: &[ProcessRow], pid: i32) -> Vec<i32> {
     let row_of = |pid: i32| rows.iter().find(|row| row.pid == pid);
     let mut own = vec![host.current_pid()];
     while let Some(parent) = own.last().and_then(|pid| row_of(*pid)).map(|row| row.ppid)
@@ -2117,12 +2130,12 @@ mod tests {
             expect(true, "start-time-mismatch")
         );
 
-        // The same process, read under another time zone.
+        // The same process, read under another time zone (#9944).
         let mut shifted = recorded();
         shifted.start_time.clone_from(&other.start_time);
         assert_eq!(
             check(Some(ps_stdout(command)), &shifted),
-            expect(false, "start-time-mismatch")
+            expect(false, "ok")
         );
         // A record from before birth identities cannot tell the two apart.
         shifted.birth_identity = None;
@@ -2143,7 +2156,9 @@ mod tests {
                 "/usr/bin/python3 /repo/python/cli.py plan-review run",
             )],
         );
+        // With no birth identity on record the start is what is left to compare.
         let mut bad_start = recorded();
+        bad_start.birth_identity = None;
         bad_start.start_time = "Fri Jul 3 17:01:01 2026".to_owned();
         assert_eq!(
             validate_process_identity(&host, &bad_start).reason,
@@ -2269,6 +2284,7 @@ mod tests {
         );
 
         let mut stale = recorded.clone();
+        stale.birth_identity = None;
         stale.start_time = "Fri Jul 3 17:01:01 2026".to_owned();
         assert_eq!(
             validate_process_identity_with_policy(

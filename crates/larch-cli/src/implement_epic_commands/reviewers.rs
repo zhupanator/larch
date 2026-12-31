@@ -1,5 +1,6 @@
 //! `reviewers`: probe the review panel's CLIs against the pins in
-//! `reviewers.tsv` (#9176). A new command, read by protocol 2 only.
+//! `reviewers.tsv` (#9176), or, for a run whose protocol names its reviewers,
+//! what each of them runs on (#9549).
 
 use super::{
     Outcome, Run, Verb,
@@ -8,11 +9,19 @@ use super::{
 };
 use crate::agent_commands::with_reviewer_probe;
 use crate::child_process::ShutdownScope;
-use larch_adapters::{PanelProbeContext, account_health::AccountAdmission, probe_panel};
-use larch_core::implement_epic::{
-    panel_pins::{PanelPins, ReviewerProbe, report_lines},
-    settings::{ProbeLimits, probe_limits, reviewers_setting},
-    utc_now,
+use larch_adapters::{
+    PanelProbeContext, account_health::AccountAdmission, probe_panel, probe_setups,
+    runtime::LarchRuntime,
+};
+use larch_core::{
+    ProcessCancellation,
+    implement_epic::{
+        panel_pins::{PanelPins, ReviewerProbe, report_lines},
+        protocol,
+        settings::{ProbeLimits, probe_limits, reviewers_setting},
+        utc_now,
+    },
+    review_engine::panel::{Panel, Setup, SetupProbe},
 };
 use std::{
     cell::RefCell,
@@ -35,17 +44,28 @@ pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
     let run = run.map(Run::open).transpose()?;
     let lookup = |name: &str| super::bindings::env(name);
     let limits = probe_limits(lookup)?;
-    let pins = read_pins(reviewers_setting(lookup))?;
+    let protocol = run.as_ref().map(Run::protocol).transpose()?;
+    let pins = if protocol.is_some_and(protocol::names_reviewers) {
+        None
+    } else {
+        Some(read_pins(reviewers_setting(lookup))?)
+    };
     let account = run.as_ref().map(EpicAccount::of).transpose()?;
     if let Some(account) = account.as_ref().filter(|_| replace_account) {
         account.replace(&super::review_cli::call_environment().accounts)?;
     }
-    let (probes, admission) = probe_bound(account.as_ref(), &pins, &limits)?;
+    let (lines, admission) = if let Some(pins) = &pins {
+        let (probes, admission) = probe_bound(account.as_ref(), pins, &limits)?;
+        (report_lines(&probes), admission)
+    } else {
+        let panel = Panel::shipped()?;
+        let (probes, admission) = setups_bound(account.as_ref(), &panel.setups(), &limits)?;
+        (panel.report(&probes), admission)
+    };
     if let Some(account) = &account {
         account.bind(&super::review_cli::call_environment().accounts)?;
         account.bind_identities(&admission)?;
     }
-    let lines = report_lines(&probes);
     if let Some(run) = run {
         append_log(&run.dir.join(LOG), &utc_now(), &lines)?;
     }
@@ -63,15 +83,43 @@ pub fn probe_bound(
     pins: &PanelPins,
     limits: &ProbeLimits,
 ) -> Result<(Vec<ReviewerProbe>, AccountAdmission), String> {
+    bound(account, |admit| probe(pins, limits, admit))
+}
+
+/// [`probe_bound`] of the distinct `setups` of protocol 3's panel (#9549).
+///
+/// # Errors
+/// As [`probe_bound`].
+fn setups_bound(
+    account: Option<&EpicAccount>,
+    setups: &[Setup],
+    limits: &ProbeLimits,
+) -> Result<(Vec<SetupProbe>, AccountAdmission), String> {
+    bound(account, |admit| {
+        probing(limits, admit, |runtime, context, cancellation| {
+            let runner = super::programs::programs();
+            runtime.block_on(probe_setups(&runner, setups, context, cancellation))
+        })
+    })
+}
+
+/// Why the logins that a probe is about to ask may not be used.
+type Admit<'a> = &'a mut dyn FnMut(&AccountAdmission) -> Result<(), String>;
+
+/// What `ask` finds once the account and its logins are shown to be `account`'s.
+fn bound<T>(
+    account: Option<&EpicAccount>,
+    ask: impl FnOnce(Admit<'_>) -> Result<T, String>,
+) -> Result<(T, AccountAdmission), String> {
     if let Some(account) = account {
         account.check(&super::review_cli::call_environment().accounts)?;
     }
     let mut admitted = AccountAdmission::default();
-    let probes = probe(pins, limits, |admission| {
+    let found = ask(&mut |admission| {
         admitted = admission.clone();
         account.map_or(Ok(()), |account| account.check_identities(admission))
     })?;
-    Ok((probes, admitted))
+    Ok((found, admitted))
 }
 
 /// The panel `loop-start` asks, and what it does with the account it was asked
@@ -80,6 +128,12 @@ pub trait StartPanel {
     /// # Errors
     /// Says why no session may start.
     fn probe(&self) -> Result<Vec<ReviewerProbe>, String>;
+
+    /// The same for the distinct `setups` of protocol 3's panel.
+    ///
+    /// # Errors
+    /// As [`Self::probe`].
+    fn probe_setups(&self, setups: &[Setup]) -> Result<Vec<SetupProbe>, String>;
 
     /// Hold the epic to the account, before a session is given its work.
     /// `lock` is what the epic's loop holds while it runs.
@@ -99,9 +153,32 @@ pub trait StartPanel {
     }
 }
 
+/// A panel by its answers alone. A setup is out while the CLI of protocol 2
+/// that pins its model is.
+#[cfg(test)]
 impl<F: Fn() -> Result<Vec<ReviewerProbe>, String>> StartPanel for F {
     fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
         self()
+    }
+
+    fn probe_setups(&self, setups: &[Setup]) -> Result<Vec<SetupProbe>, String> {
+        let probes = self()?;
+        let answer = |setup: &Setup| {
+            probes.iter().find(|probe| {
+                probe.cli.program() == setup.cli && probe.models.contains(&setup.model)
+            })
+        };
+        Ok(setups
+            .iter()
+            .filter_map(|setup| {
+                let probe = answer(setup)?;
+                Some(SetupProbe {
+                    setup: setup.clone(),
+                    unavailable: probe.unavailable.clone(),
+                    billing: probe.billing,
+                })
+            })
+            .collect())
     }
 }
 
@@ -125,15 +202,27 @@ impl<'a> EpicPanel<'a> {
             changes: RefCell::default(),
         }
     }
+
+    /// The session is paid for by the host's login.
+    fn admit(&self, admission: AccountAdmission) -> Result<(), String> {
+        require_host(&super::review_cli::call_environment().accounts, &admission)?;
+        self.admitted.replace(admission);
+        Ok(())
+    }
 }
 
 impl StartPanel for EpicPanel<'_> {
     fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
         let (pins, limits) = (self.settings)()?;
         let (probes, admission) = probe_bound(Some(self.account), &pins, &limits)?;
-        // The session is paid for by the host's login.
-        require_host(&super::review_cli::call_environment().accounts, &admission)?;
-        self.admitted.replace(admission);
+        self.admit(admission)?;
+        Ok(probes)
+    }
+
+    fn probe_setups(&self, setups: &[Setup]) -> Result<Vec<SetupProbe>, String> {
+        let limits = probe_limits(super::bindings::env)?;
+        let (probes, admission) = setups_bound(Some(self.account), setups, &limits)?;
+        self.admit(admission)?;
         Ok(probes)
     }
 
@@ -178,6 +267,18 @@ pub fn probe(
     limits: &ProbeLimits,
     admit: impl FnOnce(&AccountAdmission) -> Result<(), String>,
 ) -> Result<Vec<ReviewerProbe>, String> {
+    probing(limits, admit, |runtime, context, cancellation| {
+        let runner = super::programs::programs();
+        runtime.block_on(probe_panel(&runner, pins, context, cancellation))
+    })
+}
+
+/// `ask` in the environment of a probe, once `admit` took the logins' answers.
+fn probing<T>(
+    limits: &ProbeLimits,
+    admit: impl FnOnce(&AccountAdmission) -> Result<(), String>,
+    ask: impl FnOnce(&LarchRuntime, PanelProbeContext<'_>, &dyn ProcessCancellation) -> T,
+) -> Result<T, String> {
     with_reviewer_probe(
         "implement-epic reviewers",
         false,
@@ -193,13 +294,12 @@ pub fn probe(
                 environment: &given.variables,
                 refused: &admission.refused,
             };
-            let runner = super::programs::programs();
             let scope = ShutdownScope::enter();
             for line in &admission.warnings {
                 eprintln!("{line}");
             }
             admit(admission)?;
-            Ok(runtime.block_on(probe_panel(&runner, pins, context, scope.cancellation())))
+            Ok(ask(runtime, context, scope.cancellation()))
         },
     )?
 }

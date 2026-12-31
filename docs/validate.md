@@ -98,7 +98,8 @@ There is room for Clippy and the tests if
 - macOS is not short of memory, and the disk has 40 GB free;
 - the load average of the last minute is at most twice the number of processors, where each
   run that began in the last 30 s counts for 4 more. Other work counts by that too. Up to
-  the number of processors the tests get 8 threads, else 4.
+  the number of processors the tests get 8 threads, else 4. Up to three times the
+  number there is room for Clippy alone.
 
 Without room both are left out, and the command says why. Each run adds a line with its room,
 times and faults to `~/.cache/larch-validate/push-checks.tsv`. State of the compiler beyond 10 GB

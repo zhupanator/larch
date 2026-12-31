@@ -8,7 +8,7 @@ use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     IdentityProbeOutput, PROCESS_IDENTITY_PS_TIMEOUT, ProcessBirthIdentity,
     ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost, ProcessOutput,
-    ProcessRequest, ProcessRow, TerminateSignal,
+    ProcessRequest, ProcessRequestError, ProcessRow, TerminateSignal,
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
@@ -20,7 +20,8 @@ use nix::{
 };
 use std::{
     cell::Cell,
-    env, fs,
+    ffi::OsString,
+    fs,
     io::{self, Write as _},
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -49,18 +50,83 @@ use libproc::{
     processes::{ProcFilter, pids_by_type},
 };
 
+/// The launch of one process utility, `ps` or `pgrep`. Every one is made here.
+///
+/// It runs in a directory that no caller can remove: a daemon outlives the
+/// worktree it was started in, and has to stop its worker all the same. `ps`
+/// prints a start time in one fixed zone, since the text is kept and compared
+/// later, when the system may be in another one. It is found only through the
+/// platform's system directories: session setup and parity isolation both scrub
+/// `PATH`, and a partial one must not weaken the protection from reused PIDs.
+///
+/// # Errors
+/// A time limit of zero.
+pub fn process_utility_request<I, A>(
+    program: HostUtilityProgram,
+    arguments: I,
+    timeout: Duration,
+    shutdown_grace: Duration,
+    output_limit: NonZeroUsize,
+) -> Result<ProcessRequest, ProcessRequestError>
+where
+    I: IntoIterator<Item = A>,
+    A: Into<OsString>,
+{
+    let request =
+        zoneless_utility_request(program, arguments, timeout, shutdown_grace, output_limit)?;
+    Ok(if program == HostUtilityProgram::Ps {
+        request.with_environment(ChildEnvironment::TimeZone, "UTC")
+    } else {
+        request
+    })
+}
+
+/// [`process_utility_request`], but for the time zone, which is the system's.
+fn zoneless_utility_request<I, A>(
+    program: HostUtilityProgram,
+    arguments: I,
+    timeout: Duration,
+    shutdown_grace: Duration,
+    output_limit: NonZeroUsize,
+) -> Result<ProcessRequest, ProcessRequestError>
+where
+    I: IntoIterator<Item = A>,
+    A: Into<OsString>,
+{
+    let request = ProcessRequest::new(
+        ExternalProgram::HostUtility(program),
+        arguments,
+        PathBuf::from("/"),
+        timeout,
+        shutdown_grace,
+        output_limit,
+    )?;
+    Ok(if program == HostUtilityProgram::Ps {
+        request
+            .with_environment(ChildEnvironment::LcAll, "C")
+            .with_environment(ChildEnvironment::Path, SYSTEM_HOST_UTILITY_PATH)
+    } else {
+        request
+    })
+}
+
+/// Ask `ps` for the start and the command of `process_id`.
+fn ps_identity_arguments(process_id: i32) -> [String; 6] {
+    let process_id = process_id.to_string();
+    ["-p", &process_id, "-o", "lstart=", "-o", "command="].map(str::to_owned)
+}
+
 /// Production host for process-identity capture and validated termination.
 pub struct SystemProcessIdentityHost {
     runtime: LarchRuntime,
     runner: TokioProcessRunner,
-    working_directory: PathBuf,
     started: Instant,
     /// When every probe ends, on the clock of `started`.
     probes_until: Cell<Option<Duration>>,
 }
 
 impl SystemProcessIdentityHost {
-    /// Build a host bound to the current working directory.
+    /// Build a host. Its probes don't depend on the current directory.
     ///
     /// # Panics
     ///
@@ -70,7 +136,6 @@ impl SystemProcessIdentityHost {
         Self {
             runtime: LarchRuntime::new().expect("tokio runtime"),
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
-            working_directory: env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             started: Instant::now(),
             probes_until: Cell::new(None),
         }
@@ -141,6 +206,15 @@ impl SystemProcessIdentityHost {
         timeout: Duration,
         limit: NonZeroUsize,
     ) -> Result<ProcessOutput, ProcessErrorKind> {
+        let timeout = self.time_left(timeout)?;
+        let request =
+            process_utility_request(program, arguments, timeout, Duration::from_secs(1), limit)
+                .map_err(|_| ProcessErrorKind::Input)?;
+        self.answer(request)
+    }
+
+    /// `timeout`, or what the bound of the probes leaves of it.
+    fn time_left(&self, timeout: Duration) -> Result<Duration, ProcessErrorKind> {
         let left = self
             .probes_until
             .get()
@@ -148,29 +222,32 @@ impl SystemProcessIdentityHost {
         if left.is_zero() {
             return Err(ProcessErrorKind::TimedOut);
         }
-        let timeout = timeout.min(left);
-        let request = ProcessRequest::new(
-            ExternalProgram::HostUtility(program),
-            arguments.iter().map(|argument| (*argument).to_owned()),
-            self.working_directory.clone(),
-            timeout,
-            Duration::from_secs(1),
-            limit,
-        )
-        .map_err(|_| ProcessErrorKind::Input)?;
-        // `lstart` is persisted in session-setup markers and must remain
-        // parseable when reconciling legacy PID-only markers.
-        // Session setup and parity isolation both scrub `PATH`. Process
-        // identity is a closed host-utility operation, so resolve `ps` only
-        // through the platform system directories rather than weakening
-        // PID-reuse protection when the caller supplies a partial path.
-        let request = if program == HostUtilityProgram::Ps {
-            request
-                .with_environment(ChildEnvironment::LcAll, "C")
-                .with_environment(ChildEnvironment::Path, SYSTEM_HOST_UTILITY_PATH)
-        } else {
-            request
-        };
+        Ok(timeout.min(left))
+    }
+
+    /// What `ps` prints of `process_id`, its start in the system's time zone. A
+    /// lock of `/implement-epic` holds that text alone, so larch's versions
+    /// that run side by side must print the same.
+    #[must_use]
+    pub fn probe_ps_identity_in_system_zone(&self, process_id: i32) -> IdentityProbeOutput {
+        let answer = self
+            .time_left(PROCESS_IDENTITY_PS_TIMEOUT)
+            .and_then(|timeout| {
+                zoneless_utility_request(
+                    HostUtilityProgram::Ps,
+                    ps_identity_arguments(process_id),
+                    timeout,
+                    Duration::from_secs(1),
+                    ANSWER_LIMIT,
+                )
+                .map_err(|_| ProcessErrorKind::Input)
+            })
+            .and_then(|request| self.answer(request))
+            .and_then(|output| exit_code_and_stdout(&output));
+        ps_probe_output(answer, || probe_system_process_birth_identity(process_id))
+    }
+
+    fn answer(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessErrorKind> {
         let cancellation = Cancellation::new();
         self.runtime
             .block_on(self.runner.run(request, &cancellation))
@@ -195,10 +272,10 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn probe_ps_identity(&self, process_id: i32) -> IdentityProbeOutput {
-        let process_id_text = process_id.to_string();
+        let arguments = ps_identity_arguments(process_id);
         let answer = self.run_host_utility(
             HostUtilityProgram::Ps,
-            &["-p", &process_id_text, "-o", "lstart=", "-o", "command="],
+            &arguments.each_ref().map(String::as_str),
             PROCESS_IDENTITY_PS_TIMEOUT,
         );
         ps_probe_output(answer, || probe_system_process_birth_identity(process_id))
@@ -1438,12 +1515,38 @@ mod group_member_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reading, SystemProcessIdentityHost, exit_code_and_stdout, ps_probe_output};
+    use super::{
+        Reading, SystemProcessIdentityHost, exit_code_and_stdout, process_utility_request,
+        ps_probe_output,
+    };
     use larch_core::{
-        IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
-        ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
+        ChildEnvironment, HostUtilityProgram, IdentityProbeOutput, ProcessBirthIdentity,
+        ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput,
+        ProcessStatus,
     };
     use std::{cell::Cell, time::Duration};
+
+    /// Whatever directory and time zone larch runs in (#9944).
+    #[test]
+    fn process_utilities_run_in_the_root_and_ps_in_one_time_zone() {
+        for (program, zone) in [
+            (HostUtilityProgram::Ps, Some("UTC")),
+            (HostUtilityProgram::Pgrep, None),
+        ] {
+            let second = std::time::Duration::from_secs(1);
+            let request =
+                process_utility_request(program, ["-x"], second, second, super::ANSWER_LIMIT)
+                    .expect("request");
+            assert_eq!(request.working_directory(), std::path::Path::new("/"));
+            let given = request
+                .environment()
+                .iter()
+                .find(|(key, _)| *key == ChildEnvironment::TimeZone)
+                .and_then(|(_, value)| value.to_str());
+            assert_eq!(given, zone);
+        }
+        assert!(ChildEnvironment::production().all(|key| key != ChildEnvironment::TimeZone));
+    }
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {

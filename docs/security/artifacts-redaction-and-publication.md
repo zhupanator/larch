@@ -937,8 +937,9 @@ are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
 An issue, or the comment on an issue that is used, holds the texts of its own
 project alone. The driver's words are checked for names of the epic's other
 projects. If a repair waits for one in another project, its issue has only a
-digest of that issue's reference. The plan of an epic that others read than the
-repair's project calls it `Repair C1-R1-F1`, never by its issue's title.
+digest of that issue's reference. The plan of an epic that isn't in the repair's
+project, so of every group's epic on GitLab, calls it `Repair C1-R1-F1`, never by
+its issue's title.
 
 If one finding of a group is private, or the driver's words read like a security
 matter, the issue has only the names and severities of the findings. The title,

@@ -306,11 +306,9 @@ impl<'a> Work<'a> {
                 else {
                     continue;
                 };
-                let file = kept_alone(&reference, finding);
-                if finding.told.is_some() {
-                    self.keep_back(&step.name, &[file])?;
-                } else if !self.run.step_dir(&step.name)?.join(&file.0).exists() {
-                    (self.lines).push(format!("untold\t{reference}\t{}", step.name));
+                match kept_alone(&reference, finding) {
+                    Some(file) => self.keep_back(&step.name, &[file])?,
+                    None => (self.lines).push(format!("untold\t{reference}\t{}", step.name)),
                 }
             }
         }
@@ -392,14 +390,14 @@ impl<'a> Work<'a> {
     /// issue was made.
     async fn file(&mut self, grouping: &Grouping) -> Result<bool, String> {
         let mut names = BTreeMap::new();
-        let was_full = self.is_full()?;
         let ordered = self.ordered(grouping).await?;
         for (at, one) in ordered.iter().enumerate() {
             let group = one.group;
             if group.findings.iter().any(|it| self.moved.contains(it)) {
                 continue;
             }
-            if !was_full && self.is_full()? {
+            // One that may have been made already is found first.
+            if !grouping.full && self.is_full()? && !self.is_pending()? {
                 let left: Vec<&Group> = ordered[at..].iter().map(|it| it.group).collect();
                 let critical = |it: &Group| it.findings.iter().any(|one| self.is_critical(one));
                 if !combinable(&left, critical).is_empty() {
@@ -447,6 +445,7 @@ impl<'a> Work<'a> {
                 let (new, beside) = (NewStep::default(), Beside::default());
                 self.found(&repaired, Some(there), &new, &beside).await?;
             }
+            self.settled(group)?;
             return Ok(Some(name));
         }
         if let Some(step) = &group.joins
@@ -501,6 +500,15 @@ impl<'a> Work<'a> {
 
     fn pending(&self, group: &Group) -> PathBuf {
         self.dir.join(format!("{PENDING}{}", group.number))
+    }
+
+    /// The issue of `group` has its step, so nothing is to be found out of it.
+    fn settled(&self, group: &Group) -> Result<(), String> {
+        let pending = self.pending(group);
+        if pending.exists() {
+            fs::remove_file(&pending).map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     /// The issue that this run made for `repaired`, if it is listed and may still
@@ -605,7 +613,6 @@ impl<'a> Work<'a> {
             None => None,
         };
         let steps = |all: &[String]| (!all.is_empty()).then(|| all.join(","));
-        let pending = self.pending(group);
         let args = FoundArgs {
             run: self.run.dir.clone(),
             kind: "bug".to_owned(),
@@ -619,7 +626,7 @@ impl<'a> Work<'a> {
             marker: Some(there.map_or_else(|| repaired.marker(), |it| it.marker)),
             repairs: Some(Repairs {
                 note: new.note.clone(),
-                pending: pending.clone(),
+                pending: self.pending(group),
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()
@@ -630,9 +637,7 @@ impl<'a> Work<'a> {
             .ok_or("found named no issue")?
             .to_owned();
         self.lines.extend(done.lines);
-        if pending.exists() {
-            fs::remove_file(&pending).map_err(|error| error.to_string())?;
-        }
+        self.settled(group)?;
         let table = self.run.table()?;
         let name = (table.sharing(&issue).first())
             .map(|it| it.name.clone())
@@ -798,7 +803,7 @@ impl<'a> Work<'a> {
             let text = self.issue(issue).await?.body;
             for names in markers(&text, &epic, &first.project) {
                 if names.iter().any(|it| unheld.contains(it)) && names.iter().all(known) {
-                    added.push((step.name.clone(), Waits::read(&text), names));
+                    added.push((step.name.clone(), issue.clone(), Waits::read(&text), names));
                 }
             }
         }
@@ -820,7 +825,8 @@ impl<'a> Work<'a> {
             let missing: BTreeSet<String> = (orphans.iter())
                 .map(|(it, _)| waited(&epic, &it.reference))
                 .collect();
-            // One that waits for no other orphan. Only a changed text has none.
+            // One that waits for no other orphan. Only a changed text has none, and
+            // then `waiting` refuses the first.
             let free = |(it, _): &(Box<Issue>, Vec<Reference>)| {
                 let waits = Waits::read(&it.body);
                 let mut all = waits.blocked_by.iter().chain(&waits.merge_after);
@@ -836,7 +842,7 @@ impl<'a> Work<'a> {
             let table = self.run.table()?;
             let new = NewStep {
                 note: noted("", &findings),
-                ..self.waiting(&Waits::read(&issue.body), &table)
+                ..self.waiting(&issue.reference, &Waits::read(&issue.body), &table)?
             };
             let marker = markers(&issue.body, &epic, &findings[0].project);
             let there = There {
@@ -850,8 +856,8 @@ impl<'a> Work<'a> {
             let repaired = self.repaired(&epic, &group, waits(&new, &table))?;
             (self.found(&repaired, Some(there), &new, &Beside::default())).await?;
         }
-        for (step, waits, names) in added {
-            let new = self.waiting(&waits, &self.run.table()?);
+        for (step, issue, waits, names) in added {
+            let new = self.waiting(&issue, &waits, &self.run.table()?)?;
             let group = alone("", names, "Another session added it.");
             let repaired = self.repaired(&epic, &group, waits)?;
             self.join(&step, &repaired, &new, true).await?;
@@ -859,9 +865,20 @@ impl<'a> Work<'a> {
         Ok(true)
     }
 
-    /// The steps of `table` that `waits`, read from an issue, names.
-    fn waiting(&self, waits: &Waits, table: &StateTable) -> NewStep {
+    /// The steps of `table` that `waits`, read from `issue`, names. One that was
+    /// moved out of the epic is left out. Any other that has no step may only be
+    /// missing from the forge's list yet, so `issue` can't have its own.
+    fn waiting(&self, issue: &str, waits: &Waits, table: &StateTable) -> Result<NewStep, String> {
         let epic = self.run.epic();
+        let steps = table.steps.iter().filter_map(|it| it.issue.clone());
+        let moved = self.run.moved()?.into_iter().map(|it| it.issue);
+        let known: BTreeSet<String> = steps.chain(moved).map(|it| waited(&epic, &it)).collect();
+        let mut all = waits.blocked_by.iter().chain(&waits.merge_after);
+        if let Some(lost) = all.find(|it| !known.contains(*it)) {
+            return Err(format!(
+                "{issue} waits for a repair that has no step and isn't found, `{lost}` in its line `repair-waits`: do the same again in some minutes. If that repair is gone for good, take it out of the line first"
+            ));
+        }
         let steps = |digests: &[String]| -> Vec<String> {
             let named = |step: &&Step| {
                 let issue = step.issue.as_ref();
@@ -871,11 +888,11 @@ impl<'a> Work<'a> {
                 .map(|it| it.name.clone())
                 .collect()
         };
-        NewStep {
+        Ok(NewStep {
             blocked_by: steps(&waits.blocked_by),
             merge_after: steps(&waits.merge_after),
             ..NewStep::default()
-        }
+        })
     }
 }
 

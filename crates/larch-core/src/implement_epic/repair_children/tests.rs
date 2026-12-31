@@ -195,6 +195,13 @@ mod repair_children_tests {
             assert!(kept.contains(word), "{word}: {kept}");
         }
         assert!(kept.contains("page 1 is lost") && kept.contains("read on"));
+        let mut bare = own.clone();
+        bare.changes.clear();
+        let kept = &of(&bare, &secret).kept_back()[0].1;
+        assert!(kept.contains("aren't on this machine"), "{kept}");
+        let mut elsewhere = secret.clone();
+        elsewhere.told = None;
+        assert_eq!(of(&own, &elsewhere).kept_back(), []);
         let plain = finding(&at, 1);
         assert_eq!(of(&own, &plain).kept_back(), []);
         let mut told = own.clone();
@@ -310,7 +317,7 @@ mod repair_children_tests {
         let mut repair = step("b3", &noted("", &names(&["C1-R1-F1"])));
         let table = StateTable::new(vec![repair.clone(), step("s1", "-")]);
         assert_eq!(plan_titles(EPIC, &table).len(), 0);
-        assert_eq!(plan_titles("acme&7", &table).len(), 0, "one project");
+        assert_eq!(plan_titles("acme&7", &table).len(), 1, "a group's epic");
         let titles = plan_titles("acme/web#7", &table);
         assert_eq!(titles.values().collect::<Vec<_>>(), ["Repair C1-R1-F1"]);
         repair.issue = Some("acme/web#3".to_owned());

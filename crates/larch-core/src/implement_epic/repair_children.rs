@@ -38,6 +38,8 @@ const ROOM: usize = 50_000;
 const LEAST: usize = 2_000;
 /// The most characters of a title.
 const TITLE: usize = 200;
+/// What a private file says when the driver's group isn't on this machine.
+const UNGROUPED: &str = "The driver's places, and what it builds on, aren't on this machine. The evidence above names what was seen, and the plan names the steps that this one waits for.\n";
 
 fn names<'a>(findings: impl IntoIterator<Item = &'a Reference>) -> String {
     let all: Vec<String> = findings.into_iter().map(Reference::name).collect();
@@ -69,19 +71,18 @@ pub fn repaired_by(step: &Step) -> Vec<Reference> {
     all
 }
 
-/// What the plan of `epic` calls each repair in `table` whose project others
-/// read than the epic, by issue. The issue's title tells of the project's code.
+/// What the plan of `epic` calls each repair in `table` that isn't in the epic's
+/// own project, by issue. Others may read the plan than that project, and the
+/// issue's title tells of its code.
 #[must_use]
 pub fn plan_titles(epic: &str, table: &StateTable) -> BTreeMap<String, String> {
-    let issues = || table.steps.iter().filter_map(|it| it.issue.as_deref());
-    let projects: BTreeSet<&str> = issues().filter_map(project_of).collect();
     let mut titles = BTreeMap::new();
     for step in &table.steps {
         let findings = repaired_by(step);
         let (Some(first), Some(issue)) = (findings.first(), &step.issue) else {
             continue;
         };
-        let elsewhere = project_of(epic).map_or(projects.len() > 1, |own| own != first.project);
+        let elsewhere = project_of(epic).is_none_or(|own| own != first.project);
         if elsewhere {
             titles.insert(issue.clone(), format!("Repair {}", names(&findings)));
         }
@@ -324,7 +325,8 @@ impl Repaired<'_> {
     }
 
     /// A file for each finding whose text, or whose group's, the issue withholds:
-    /// its name and what the step's owner reads in it.
+    /// its name and what the step's owner reads in it. None for a finding whose
+    /// text isn't here.
     #[must_use]
     pub fn kept_back(&self) -> Vec<(String, String)> {
         if !self.is_private() {
@@ -337,6 +339,9 @@ impl Repaired<'_> {
         for lines in &self.group.changes {
             let _ = writeln!(group, "- `{lines}`");
         }
+        if self.group.changes.is_empty() {
+            group.push_str(UNGROUPED);
+        }
         for need in &self.group.needs {
             let _ = write!(
                 group,
@@ -344,9 +349,9 @@ impl Repaired<'_> {
                 cited(&need.what)
             );
         }
-        let each = self.findings.iter().map(|(reference, finding)| {
-            let (name, text) = kept_alone(reference, finding);
-            (name, text + &group)
+        let each = self.findings.iter().filter_map(|(reference, finding)| {
+            let (name, text) = private_text(reference, finding)?;
+            Some((name, text + &group))
         });
         each.collect()
     }
@@ -503,21 +508,22 @@ fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
     text
 }
 
-/// The private file of one finding, without what is known of its group.
+/// The private file of one finding whose group isn't known here, `None` when its
+/// text isn't either.
 #[must_use]
-pub fn kept_alone(reference: &Reference, finding: &Finding) -> (String, String) {
-    let mut text = format!(
-        "# Private: this goes into no issue, PR, commit or comment\n\n{}",
-        block(reference, finding, false)
+pub fn kept_alone(reference: &Reference, finding: &Finding) -> Option<(String, String)> {
+    let (name, text) = private_text(reference, finding)?;
+    Some((name, format!("{text}\nWhere:\n\n{UNGROUPED}")))
+}
+
+fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, String)> {
+    let told = finding.told.as_ref()?;
+    let text = format!(
+        "# Private: this goes into no issue, PR, commit or comment\n\n{}\nWhat shows a real repair:\n\n{}",
+        block(reference, finding, false),
+        cited(&told.due.proof)
     );
-    if let Some(told) = &finding.told {
-        let _ = write!(
-            text,
-            "\nWhat shows a real repair:\n\n{}",
-            cited(&told.due.proof)
-        );
-    }
-    (format!("private-{}.md", reference.name()), text)
+    Some((format!("private-{}.md", reference.name()), text))
 }
 
 /// What became of one finding.

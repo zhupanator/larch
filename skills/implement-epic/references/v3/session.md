@@ -12,6 +12,7 @@ The command turns the confirmed findings of a settled round into children of the
 
 - **`group`** names a request file for the final review's driver. Give the file to the driver as it is, and the driver's answer to the command. If the answer is refused, give the driver the refusal.
 - **`wait`** gives the seconds until it can be known whether the forge made an issue. File nothing by hand. Go on with what else is due, and run the command again then.
+- **A refusal that names a line `repair-waits`**: a repair that the issue waits for isn't listed yet. Run the command again in some minutes. Take the digest out of that line only when that repair is gone for good.
 - **`filed`**: every finding that can be repaired has its step. `next` starts them like any other.
 
 Some lines need no answer, but tell what happened:

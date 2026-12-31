@@ -142,6 +142,8 @@ pub struct Group {
 pub struct Grouping {
     pub place: Place,
     pub by: Party,
+    /// Whether the epic was known to take no more children.
+    pub full: bool,
     pub groups: Vec<Group>,
 }
 
@@ -400,6 +402,7 @@ impl Ungrouped<'_> {
         let grouping = Grouping {
             place: self.place.clone(),
             by: request.role.clone(),
+            full: self.full,
             groups,
         };
         grouping.check().map_err(Fault::new)?;

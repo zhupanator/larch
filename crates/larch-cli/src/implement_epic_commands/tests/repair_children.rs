@@ -574,6 +574,9 @@ mod repair_children_tests {
             rounds.answer(&groups).expect("filed");
             let (first, last) = (rounds.step(1, 1), rounds.step(1, 3));
             assert_eq!(first.blocked_by.len(), 1);
+            let blocking = rounds.table().get(&first.blocked_by[0]).cloned();
+            let first_blocker = blocking.and_then(|it| it.issue).expect("issue");
+            let waiting = first.issue.clone().expect("issue");
             let elsewhere = last.issue.expect("issue");
             rounds.epic.world.run.save_table(&before).expect("table");
             rounds.epic.world.run.save_found(&[]).expect("found");
@@ -581,6 +584,15 @@ mod repair_children_tests {
             (rounds.epic.world.forge.state().issues.get_mut(&elsewhere))
                 .expect("issue")
                 .parent = Some(format!("{}#99", n.lib));
+            // The forge's list is behind: what waits for an unlisted one has no step.
+            let blocker = first_blocker.as_str();
+            let hidden = (rounds.epic.world.forge.state().issues)
+                .remove(blocker)
+                .expect("issue");
+            let refused = rounds.next().expect_err("behind");
+            assert!(refused.contains("isn't found"), "{refused}");
+            assert_eq!(rounds.table().sharing(&waiting).len(), 0);
+            (rounds.epic.world.forge.state().issues).insert(blocker.to_owned(), hidden);
             let next = rounds.next().expect("next").0;
             assert!(matches!(next, Next::Group(_)), "one is another epic's now");
             assert_eq!(rounds.step(1, 1).blocked_by, first.blocked_by);
@@ -631,7 +643,6 @@ mod repair_children_tests {
         for kind in KINDS {
             let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
             let n = names(kind);
-            rounds.epic.world.forge.state().child_limit = Some(0);
             let own = |number: u32, file: &str| {
                 group(&format!("{number} in {}", n.app), 1, &[number], &[file])
             };
@@ -640,10 +651,35 @@ mod repair_children_tests {
                 own(2, "changes: c.rs"),
                 own(3, "changes: c.rs"),
             ];
-            let (next, _) = rounds.answer(&all).expect("filed");
+            // A stop once the first has its step: what was noted for it is still
+            // there, and the limit is known.
+            rounds.epic.world.forge.state().child_limit = None;
+            rounds
+                .epic
+                .world
+                .forge
+                .state()
+                .pass_first
+                .insert("create_issue".to_owned(), 1);
+            rounds
+                .epic
+                .world
+                .forge
+                .state()
+                .fail_times
+                .insert("create_issue".to_owned(), 1);
+            rounds.answer(&all).expect_err("a stop");
+            let run = &rounds.epic.world.run;
+            let mut found = run.found().expect("found");
+            found[0].child_limit = true;
+            run.save_found(&found).expect("found");
+            fs::remove_file(run.path("repairs/C1-R1/pending-2")).expect("never made");
+            fs::write(run.path("repairs/C1-R1/pending-1"), "made").expect("pending");
+            let (next, _) = rounds.next().expect("next");
             let Next::Group(file) = next else {
                 panic!("the rest is asked anew")
             };
+            rounds.epic.world.forge.state().child_limit = Some(0);
             assert!(
                 fs::read_to_string(file)
                     .expect("request")

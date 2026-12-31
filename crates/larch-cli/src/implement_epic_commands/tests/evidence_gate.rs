@@ -13,7 +13,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
-            evidence_gate::{Commits, TEST_COMMITS, fetched},
+            evidence_gate::{Commits, TEST_COMMITS, TEST_DEMANDS, fetched},
             landing::{land, land_given, record_landing},
             landing_left::reconciled,
             programs::{programs, set_test_programs},
@@ -24,6 +24,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
         review_engine_commands::{
             child_rounds::{self, Child, folder, keep_checked, keep_claims},
+            confirming::keep_confirmed,
             driving::save,
         },
     };
@@ -41,6 +42,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             call::{CallId, Duty},
             checked::{Checked, Verdict},
             claims::{Inventory, Sorting},
+            confirmed::{Confirmed, Demands, Opinion},
             landing::{Accounted, Landing},
             left::{Cause, Change, Touched},
             record::{RecordRef, read, write},
@@ -985,6 +987,50 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             held.trees.remove(&sha('a'));
             drop(held);
             step.blocks('b', &[&sha('a'), "can't be read"]);
+        }
+    }
+
+    /// Acceptance 10: a check that is missing or can't be read blocks the agreement
+    /// and the landing, and nothing of the owner's counts before the reviewer
+    /// confirmed it for these heads.
+    #[test]
+    fn demanded_checks_block_until_they_passed_and_are_confirmed() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let found = Arc::new(Mutex::new(Err("make lint has no run".to_owned())));
+            let own = found.clone();
+            TEST_DEMANDS.set(Some(Arc::new(move |_, _| own.lock().expect("held").clone())));
+            step.blocks('a', &["make lint has no run"]);
+            step.state(StepState::Agreed);
+            assert!(step.land().contains("make lint has no run"));
+
+            // With an empty list there is nothing to run, and the word is due.
+            let demands = Demands {
+                lists: vec![("demanded.json".to_owned(), Some("none".to_owned()))],
+                words: Vec::new(),
+                revisions: step.at('a'),
+            };
+            *found.lock().expect("held") = Ok(demands.clone());
+            step.blocks('a', &["that call is due"]);
+            assert!(step.land().contains("that call is due"));
+            let mut word = Confirmed {
+                call: call(step.place(1), Duty::Confirm, "child-generic"),
+                demands: demands.digest().expect("digest"),
+                revisions: step.at('b'),
+                lists: Opinion {
+                    holds: true,
+                    why: "AGENTS.md demands nothing".to_owned(),
+                },
+                words: Vec::new(),
+            };
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            step.blocks('a', &["due again"]);
+            word.revisions = step.at('a');
+            keep_confirmed(&step.dir(), &word).expect("kept");
+            step.passes('a');
+            assert_eq!(step.land(), "merged s1");
+            TEST_DEMANDS.set(None);
         }
     }
 

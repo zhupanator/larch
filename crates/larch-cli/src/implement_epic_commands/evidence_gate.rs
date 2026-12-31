@@ -213,7 +213,7 @@ pub(super) async fn judge(
 /// What is missing, or can't be read.
 fn demanded(dir: &Path, agreed: &Agreed) -> Result<(), String> {
     #[cfg(test)]
-    let Some(found) = TEST_DEMANDS.with_borrow(Clone::clone) else {
+    let Some(found) = TEST_DEMANDS.with_borrow(std::clone::Clone::clone) else {
         return Ok(());
     };
     #[cfg(not(test))]

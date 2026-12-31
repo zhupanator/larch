@@ -15,19 +15,19 @@ Here the negotiators choose the repair too. First settle for yourself what it mu
 - `repair: <what is changed, and where>`: the one you want, at most one. Prefer the smallest that meets the condition whole.
 - `adequate: <what is changed, and where>`: another one that would do as well, one line for each.
 
-Write `as B001.1` for the repair that this proposal gives. In the second exchange the repairs named so far stand numbered below the item: write `as 2` for the second one, and name again each one that you still call adequate. A repair that you don't name counts as inadequate to you. Leave both lines out when you know none that meets the condition.
+Write `as B001.1` for the repair that this proposal gives. In the second exchange the repairs named so far stand numbered below the item: write `as 2` for the second one, and name again each one that you still call adequate. A repair that you don't name counts as inadequate to you. There the conditions that the others gave stand too, and what is settled joins those that somebody still holds. So name only repairs that meet each of them that you can't refute. Take one of them over with `condition: as <role>` where you can: demand something new there, and what the others name no longer counts, since they couldn't judge it against that. Leave both lines out when you know none that meets the condition.
 
 A repair that two of you want is chosen. A dispute about the way never removes the defect.
 
 ## The earlier defects
 
-Earlier rounds of this review confirmed the defects listed here, and their repair is under way or done. When an item is one of them, however it is worded, add a line `known: C1-R1-B002` below it, with that defect's name. It is the same defect when the same cause leads to the same failure, so that the repair required there would remove it whole. The same mistake in another place is a defect of its own, and gets no such line. Judge the item itself as every other one.
+Earlier rounds of this review confirmed the defects listed here, and their repair is under way or done. When an item is one of them, however it is worded, add a line `known: C1-R1-B002` below it, with that defect's name. It is the same defect when the same cause leads to the same failure, so that the repair required there would remove it whole. The same mistake in another place is a defect of its own, and gets no such line. Judge the item itself as every other one. In the second exchange give the line again, or name with `changed by` why not.
 
 What two of you take for a known defect is that defect come back. It isn't counted again.
 
 ## The driver's choice
 
-No repair of the items below is wanted by two negotiators. The discussion is over, and the driver decides alone. What a repair must achieve is settled and stands below each item. The repair is checked against it afterwards.
+No repair of the items below is wanted by two negotiators who knew all that it must achieve. The discussion is over, and the driver decides alone. What a repair must achieve is settled and stands below each item. The repair is checked against it afterwards.
 
 Give each item one heading and nothing that doesn't apply:
 

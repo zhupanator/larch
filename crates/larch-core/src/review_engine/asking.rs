@@ -302,9 +302,14 @@ impl Table<'_> {
                 faults.push(format!("{id} takes no `{label}:` line as it stands"));
             }
             let chosen = if written {
-                Some(Chosen::Written {
-                    repair: fields.needed("repair", id.as_str(), &mut faults),
-                })
+                let repair = fields.needed("repair", id.as_str(), &mut faults);
+                if refers(&repair) {
+                    faults.push(format!(
+                        "{id}: write the repair out, and not as {}",
+                        quoted(&repair)
+                    ));
+                }
+                Some(Chosen::Written { repair })
             } else if let Some(why) = verdict.strip_prefix("infeasible:") {
                 Some(Chosen::Infeasible {
                     why: why.trim().to_owned(),
@@ -349,8 +354,12 @@ impl Table<'_> {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
         for it in &position.refutations {
-            let _ = writeln!(text, "refuted: {}", shown(&it.evidence));
+            let label = if it.grade { "refuted grade" } else { "refuted" };
+            let _ = writeln!(text, "{label}: {}", shown(&it.evidence));
             let _ = writeln!(text, "judgment: {}", it.judgment);
+        }
+        if let Some(known) = &position.known {
+            let _ = writeln!(text, "known: {known}");
         }
         for one in &position.same {
             let answer = if one.one_defect { "yes" } else { "no" };
@@ -520,7 +529,7 @@ impl Table<'_> {
             let repair = match (number(text), proposal) {
                 (Some(number), _) => shown().and_then(|all| Some(all.get(number)?.repair.clone())),
                 (None, Some(proposal)) => self.proposed(proposal),
-                (None, None) => Some(text.to_owned()),
+                (None, None) => Some(text.to_owned()).filter(|it| !refers(it)),
             };
             match repair {
                 Some(repair) => repairs.push(Adequate { repair, supported }),
@@ -779,6 +788,18 @@ fn sections<'a>(
     Ok((sections, faults))
 }
 
+/// Whether `text` means a repair by its number or its proposal, well formed or
+/// not.
+fn refers(text: &str) -> bool {
+    let name = text
+        .trim()
+        .strip_prefix("as ")
+        .unwrap_or_default()
+        .trim_start();
+    (name.strip_prefix(['B', 'b']).unwrap_or(name))
+        .starts_with(|first: char| first.is_ascii_digit())
+}
+
 /// The place in a list, from 0, that `as 2` names.
 fn number(text: &str) -> Option<usize> {
     let digits = text.trim().strip_prefix("as ")?;
@@ -936,7 +957,7 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
 
-pub(super) const LABELS: [&str; 14] = [
+pub(super) const LABELS: [&str; 15] = [
     "failure",
     "required",
     "case",
@@ -945,6 +966,7 @@ pub(super) const LABELS: [&str; 14] = [
     "condition",
     "evidence",
     "refuted",
+    "refuted grade",
     "judgment",
     "against",
     "changed by",
@@ -995,14 +1017,15 @@ impl Fields {
         let mut open = false;
         for (label, text) in &self.0 {
             match label.as_str() {
-                "refuted" if open => faults.push(format!(
+                "refuted" | "refuted grade" if open => faults.push(format!(
                     "{what} needs a `judgment:` line for each `refuted:` line, below it"
                 )),
-                "refuted" => match piece(text.trim()) {
+                "refuted" | "refuted grade" => match piece(text.trim()) {
                     Some(evidence) => {
                         open = true;
                         all.push(Refutation {
                             evidence,
+                            grade: label == "refuted grade",
                             judgment: String::new(),
                         });
                     }

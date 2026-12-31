@@ -102,6 +102,8 @@ pub struct Position {
 #[serde(deny_unknown_fields)]
 pub struct Refutation {
     pub evidence: Evidence,
+    /// It refutes only how grave the defect is said to be.
+    pub grade: bool,
     /// The negotiator's judgment: why that rules the failure out.
     pub judgment: String,
 }

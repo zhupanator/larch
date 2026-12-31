@@ -465,7 +465,9 @@ impl<'a> Table<'a> {
             let before = self.firsts(role, joint);
             let asks = |it: &Position| (Asks::of(&it.view), changes_contract(self, it));
             // Of a joined item it may have said different things before.
-            let kept = before.iter().all(|(_, it)| asks(it) == asks(one))
+            let kept = before
+                .iter()
+                .all(|(_, it)| asks(it) == asks(one) && it.known == one.known)
                 && one.same.iter().all(|own| {
                     let earlier = before.iter().flat_map(|(_, it)| &it.same);
                     let mut earlier = earlier.filter(|it| it.claim == own.claim).peekable();
@@ -724,7 +726,8 @@ impl<'a> Table<'a> {
     ///
     /// Two that no longer ask for the same differ, in severity too, and so do
     /// two that don't both change a documented contract. Where the negotiators
-    /// choose the repair, one that no two of them want differs. The others
+    /// choose the repair, one that no two of them want differs, and so does what
+    /// it has to achieve: that is settled before the way. The others
     /// haven't seen a split or a join, so what that asks for is shown to them.
     ///
     /// # Errors
@@ -740,8 +743,10 @@ impl<'a> Table<'a> {
                 .collect();
             let asked: BTreeSet<Asks> = all.iter().flatten().map(|it| Asks::of(&it.view)).collect();
             let unchosen = || {
+                let sides = self.sides(joint, false);
                 asked.iter().any(|it| it.scope == Scope::Repair)
-                    && Choice::wanted(&candidates(&self.sides(joint, false))).is_none()
+                    && (Choice::wanted(&candidates(&sides)).is_none()
+                        || !alike(sides.iter().filter_map(|it| self.demanded(it))))
             };
             let nothing = asked.iter().all(|asks| *asks == Asks::NOTHING);
             asked.len() > 1
@@ -815,7 +820,30 @@ impl<'a> Table<'a> {
         let joints = self.joints()?;
         let joint = joints.iter().find(|it| it.id == *item);
         let joint = joint.ok_or_else(|| format!("{item} is no item of this discussion"))?;
-        Ok(candidates(&self.sides(joint, discussed)))
+        Ok(self.judged(joint, &self.sides(joint, discussed)))
+    }
+
+    /// What `side` demands of a repair, its texts in full. `None` when it wants no
+    /// repair.
+    fn demanded(&self, side: &Side<'_>) -> Option<Demanded> {
+        let condition = self.resolved(&wording(side.given, side.position)?).ok()?;
+        Some((condition.required, condition.cases, condition.contract))
+    }
+
+    /// The repairs that `sides` name for the whole of what is settled.
+    ///
+    /// Who first demands something in exchange 2 was heard by nobody, so what the
+    /// others call adequate was not judged against that and doesn't count.
+    fn judged(&self, joint: &Joint<'_>, sides: &[Side<'a>]) -> Vec<Candidate> {
+        let firsts = self.sides(joint, false);
+        let shown: Vec<Demanded> = firsts.iter().filter_map(|it| self.demanded(it)).collect();
+        let late = |it: &Side<'_>| self.demanded(it).filter(|own| !shown.contains(own));
+        let new: Vec<Demanded> = sides.iter().filter_map(late).collect();
+        let knew = |it: &&Side<'a>| {
+            new.iter()
+                .all(|one| self.demanded(it).as_ref() == Some(one))
+        };
+        candidates(sides.iter().filter(knew))
     }
 
     /// Each role's word on `joint`: the last, or that of exchange 1.
@@ -897,7 +925,7 @@ impl<'a> Table<'a> {
                 Settled::Repair {
                     severity,
                     condition,
-                    choice: self.choice(&joint.id, &sides),
+                    choice: self.choice(joint, &sides),
                 }
             }
             (Scope::File, severity @ Some(_)) => Settled::File { severity },
@@ -948,13 +976,13 @@ impl<'a> Table<'a> {
 
     /// The repair of `item` where negotiators choose one, `None` until the lead
     /// has chosen what was left to it.
-    fn choice(&self, item: &ItemId, sides: &[Side<'a>]) -> Option<Choice> {
-        let candidates = self.discussion.chooses().then(|| candidates(sides))?;
+    fn choice(&self, joint: &Joint<'_>, sides: &[Side<'a>]) -> Option<Choice> {
+        let candidates = (self.discussion.chooses()).then(|| self.judged(joint, sides))?;
         let chosen = if let Some(candidate) = Choice::wanted(&candidates) {
             Chosen::Supported { candidate }
         } else {
             let (_, choices) = self.choices.as_ref()?;
-            let own = choices.items.iter().find(|it| it.item == *item)?;
+            let own = choices.items.iter().find(|it| it.item == joint.id)?;
             own.chosen.clone()
         };
         Some(Choice { candidates, chosen })
@@ -990,14 +1018,19 @@ impl<'a> Table<'a> {
             refuted_by: Vec::new(),
         };
         let scopes: Vec<_> = sides.iter().map(|side| (side.asks.scope, side)).collect();
-        if let Some(scope) = self.stands(joint, &scopes, &mut decided) {
+        if let Some(scope) = self.stands(joint, &scopes, |_, one| !one.grade, &mut decided) {
             decided.asks.scope = scope;
         }
         if decided.asks.scope != Scope::Nothing {
             let grades: Vec<_> = (sides.iter())
                 .filter_map(|side| Some((side.asks.grade?, side)))
                 .collect();
-            decided.asks.grade = self.stands(joint, &grades, &mut decided);
+            // Who wants less than a repair refuted that with its evidence, which
+            // says nothing of how grave the defect is unless it says so.
+            let top = sides.iter().map(|side| side.asks.scope).max();
+            let counts =
+                |side: &Side<'_>, one: &Refutation| one.grade || Some(side.asks.scope) == top;
+            decided.asks.grade = self.stands(joint, &grades, counts, &mut decided);
         }
         decided
     }
@@ -1008,15 +1041,15 @@ impl<'a> Table<'a> {
     /// holders saw what was brought in exchange 1, so it falls to that only when
     /// none of them answered it with evidence of its own. What came last they
     /// couldn't answer: of that a test or a contract's text decides, and a
-    /// reading of the code does not.
+    /// reading of the code does not. Only refutations that are `about` this level
+    /// count.
     fn stands<T: Copy + Ord>(
         &self,
         joint: &Joint<'_>,
         sides: &[(T, &Side<'a>)],
+        about: impl Fn(&Side<'_>, &Refutation) -> bool,
         decided: &mut Decided<'a>,
     ) -> Option<T> {
-        // What decided what becomes of the defect says nothing of how grave it is.
-        let spent = decided.refuted_by.clone();
         let mut levels: Vec<T> = sides.iter().map(|(level, _)| *level).collect();
         levels.sort_unstable();
         levels.dedup();
@@ -1026,9 +1059,16 @@ impl<'a> Table<'a> {
             }
             let holders = sides.iter().filter(|(own, _)| *own >= level);
             let answers = distinct_places(holders.flat_map(|(_, side)| &side.position.against));
-            let mut lower = sides.iter().filter(|(own, _)| *own < level);
-            let refuting = lower.find_map(|(_, side)| {
-                Some((side.role, self.refuting(joint, side, answers, &spent)?))
+            let lower: Vec<_> = (sides.iter().filter(|(own, _)| *own < level))
+                .map(|(_, side)| (side.role, self.given_by(joint, side, &about)))
+                .collect();
+            // One answer is to one piece of evidence, whoever brought that.
+            let to_answer = (lower.iter().flat_map(|(_, given)| given.iter().flatten()))
+                .filter(|one| self.was_shown(joint, one));
+            let to_answer = distinct_places(to_answer.map(|one| &one.evidence));
+            let answered = answers > 0 && (joint.of.len() > 1 || answers >= to_answer);
+            let refuting = lower.into_iter().find_map(|(role, given)| {
+                Some((role, self.refuting(joint, role, given, answered)?))
             });
             let Some((role, refutations)) = refuting else {
                 let stands = "the graver view stands, since no evidence refutes it".to_owned();
@@ -1056,41 +1096,28 @@ impl<'a> Table<'a> {
         None
     }
 
-    /// The refutations of `side` that decide against a graver view, none of them
-    /// `spent`. Holders of that view gave `answers` to those they were shown,
-    /// each to one, so more than that leave one unanswered.
+    /// Those of the refutations `given` by `role` that decide against a graver
+    /// view. `answered` says whether holders of that view answered all that they
+    /// were shown.
     ///
     /// Any one decides, but on a joined item, which holds several failures, all
-    /// that were given together have to. What `side` said of an item before the
+    /// that were given together have to. What `role` said of an item before the
     /// lead split or joined that one was said of another item, so it counts only
     /// as far as it is said again.
     fn refuting(
         &self,
         joint: &Joint<'_>,
-        side: &Side<'a>,
-        answers: usize,
-        spent: &[&'a Refutation],
+        role: &Party,
+        given: Vec<Vec<&'a Refutation>>,
+        answered: bool,
     ) -> Option<Vec<&'a Refutation>> {
-        let firsts: Vec<&Position> = (self.firsts(side.role, joint).iter())
+        let firsts: Vec<&Position> = (self.firsts(role, joint).iter())
             .map(|(_, it)| *it)
             .collect();
-        // However its judgment is worded.
-        let same =
-            |one: &Refutation, other: &Refutation| place(&one.evidence) == place(&other.evidence);
         let had = |it: &Position, one: &Refutation| it.refutations.iter().any(|own| same(own, one));
-        let shown = |one: &Refutation| firsts.iter().any(|it| had(it, one));
-        let own = joint.regrouped.is_none() || *side.role == self.discussion.lead;
-        let before = (firsts.iter().filter(|_| own))
-            .filter(|it| Asks::of(&it.view) == side.asks)
-            .map(|it| &it.refutations);
-        let all: Vec<&'a Vec<Refutation>> = std::iter::once(&side.position.refutations)
-            .chain(before)
-            .collect();
+        let shown = |one: &Refutation| self.was_shown(joint, one);
         let joined = joint.of.len() > 1;
-        let to_answer = all.iter().copied().flatten().filter(|one| shown(one));
-        let to_answer = distinct_places(to_answer.map(|one| &one.evidence));
-        let answered = answers > 0 && (joined || answers >= to_answer);
-        let decides = |given: &'a Vec<Refutation>| {
+        let decides = |given: Vec<&'a Refutation>| {
             let decisive = |one: &Refutation| {
                 matches!(
                     one.evidence.kind,
@@ -1103,18 +1130,43 @@ impl<'a> Table<'a> {
             let left = (firsts.iter()).filter(|it| !given.iter().any(|one| had(it, one)));
             let of_all = left.count() <= new.count();
             let counts = |one: &&Refutation| {
-                !spent.iter().any(|it| same(it, one))
-                    && if shown(one) {
-                        !answered && (of_all || decisive(one))
-                    } else {
-                        decisive(one)
-                    }
+                if shown(one) {
+                    !answered && (of_all || decisive(one))
+                } else {
+                    decisive(one)
+                }
             };
-            let counting: Vec<&Refutation> = given.iter().filter(counts).collect();
+            let counting: Vec<&Refutation> = given.iter().copied().filter(counts).collect();
             let enough = !joined || counting.len() == given.len();
             (enough && !counting.is_empty()).then_some(counting)
         };
-        all.into_iter().find_map(decides)
+        given.into_iter().find_map(decides)
+    }
+
+    /// The refutations of `side` that speak for its last view and that `about`
+    /// lets count, those of one position together.
+    fn given_by(
+        &self,
+        joint: &Joint<'_>,
+        side: &Side<'a>,
+        about: &impl Fn(&Side<'_>, &Refutation) -> bool,
+    ) -> Vec<Vec<&'a Refutation>> {
+        let own = joint.regrouped.is_none() || *side.role == self.discussion.lead;
+        let before = (self.firsts(side.role, joint).into_iter().filter(|_| own))
+            .filter(|(_, it)| Asks::of(&it.view) == side.asks)
+            .map(|(_, it)| &it.refutations);
+        std::iter::once(&side.position.refutations)
+            .chain(before)
+            .map(|all| all.iter().filter(|one| about(side, one)).collect())
+            .collect()
+    }
+
+    /// Whether anybody brought the evidence of `one` in exchange 1, so that all
+    /// could answer it.
+    fn was_shown(&self, joint: &Joint<'_>, one: &Refutation) -> bool {
+        let firsts = self.sides(joint, false);
+        let mut all = firsts.iter().flat_map(|it| &it.position.refutations);
+        all.any(|it| same(it, one))
     }
 
     /// The condition that a repair has to meet: the one they agree on, or a text
@@ -1201,11 +1253,18 @@ impl<'a> Table<'a> {
     }
 }
 
+/// Whether both bring one piece of evidence, however its judgment is worded.
+fn same(one: &Refutation, other: &Refutation) -> bool {
+    place(&one.evidence) == place(&other.evidence)
+}
+
 /// The repairs that `sides` name, each once, in the order of the roles.
-pub(super) fn candidates(sides: &[Side<'_>]) -> Vec<Candidate> {
+pub(super) fn candidates<'s, 'a: 's>(
+    sides: impl IntoIterator<Item = &'s Side<'a>>,
+) -> Vec<Candidate> {
     let mut all: Vec<Candidate> = Vec::new();
     for (role, one) in
-        (sides.iter()).flat_map(|it| it.position.repairs.iter().map(|one| (it.role, one)))
+        (sides.into_iter()).flat_map(|it| it.position.repairs.iter().map(|one| (it.role, one)))
     {
         let at = all
             .iter()
@@ -1230,6 +1289,10 @@ pub(super) fn candidates(sides: &[Side<'_>]) -> Vec<Candidate> {
     }
     all
 }
+
+/// The result that a repair has to have, the cases it covers and the contract it
+/// changes.
+type Demanded = (Required, Vec<String>, Option<String>);
 
 /// One role's last word on an item.
 pub(super) struct Side<'a> {

@@ -21,7 +21,7 @@ Give each item one of these views:
 
 For a repair, say what it must achieve and not how. The owner chooses the way. Name the failure, the result required in its place, each case it has to cover, and what tells a real repair from a superficial one. Prefer a result that keeps the documented contracts. Where the repair has to change one, say which and why.
 
-How likely a failure is refutes nothing. To dismiss a serious defect or to lower its severity takes evidence that refutes it: a test of the disputed case that passes, a contract's text, or code that makes the case impossible. Give it as `refuted`, with the failure it refutes, and your judgment why it does.
+How likely a failure is refutes nothing. To dismiss a serious defect or to lower its severity takes evidence that refutes it: a test of the disputed case that passes, a contract's text, or code that makes the case impossible. Give it as `refuted`, with the failure it refutes, and your judgment why it does. Evidence that shows only that the defect is less grave is `refuted grade`. When you call a defect older, your `refuted` shows its age and lowers no severity.
 
 ## The first exchange
 
@@ -63,6 +63,11 @@ evidence: code src/a.rs:12: <what it shows>
 ## R1-B002. no defect
 refuted: test tests/a.rs::cut_file: <the failure it refutes>
 judgment: <why that rules the failure out>
+## R1-B003. older blocking
+refuted: test tests/c.rs::on_base: <the failure it refutes: that this change brought it>
+judgment: <why that shows its age>
+refuted grade: contract docs/b.md:2: <the graver harm it rules out>
+judgment: <why that harm can't come>
 ## R1-B004. not needed: <why>
 evidence: contract docs/a.md:7: <what it shows>
 same as B007: <yes or no, where a claim beside the item asks for it>
@@ -71,4 +76,4 @@ changed by: test tests/b.rs::two: <second exchange: what changed your mind>
 {{close}}
 ```
 
-Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.
+Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. The same holds for `refuted grade`. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.

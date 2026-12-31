@@ -8,6 +8,7 @@ mod record_once_tests {
     use super::super::{World, block_on, lines, names, no_receipt};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs,
+        bindings::set_test_var,
         carrying::{left_handback, own_waits, was_read},
         checkpoint::checkpoint_with,
         cleaning::clean_step,
@@ -1451,6 +1452,16 @@ mod record_once_tests {
             let world = world(kind);
             let locked = world.run.dir.join("state.lock");
             world.forge.state().forbidden_lock = Some(locked);
+            world.forge.add_project(names(kind).lib);
+            set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", names(kind).lib);
+            // Each command has to come to a call of its own, or it shows nothing.
+            let calls = |operation: &str, command: &dyn Fn() -> Vec<String>| {
+                let hook = CallHook(Box::new(|| ()));
+                (world.forge.state().before).insert(operation.to_owned(), hook);
+                command();
+                let left = world.forge.state().before.remove(operation);
+                assert!(left.is_none(), "no {operation}");
+            };
             let run = world.run.dir.display().to_string();
             let verb = |argv: &[&str]| {
                 let line = [&["implement-epic", argv[0], "--run", &run], &argv[1..]].concat();
@@ -1475,14 +1486,18 @@ mod record_once_tests {
             let ImplementEpicCommand::Brief(args) = verb(&brief) else {
                 panic!("no brief");
             };
-            lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
+            calls("read_issue", &|| {
+                lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")))
+            });
             let met = ["anomaly", "--what", "a", "--where", "b", "--instead", "c"];
             let ImplementEpicCommand::Anomaly(args) = verb(&met) else {
                 panic!("no anomaly");
             };
-            lines(steps::anomaly(&args));
+            calls("create_issue", &|| lines(steps::anomaly(&args)));
+            // Again, it finds the issue and reads it.
+            calls("read_issue", &|| lines(steps::anomaly(&args)));
             write(&world, "s2", &already_done(kind, "nothing to change"));
-            lines(record(&world, "s2"));
+            calls("set_status", &|| lines(record(&world, "s2")));
             world.add_merged(&pr(kind, 51), "4-leaf", HEAD, COMMIT);
             let mr = pr(kind, 51);
             let merged = [
@@ -1492,7 +1507,7 @@ mod record_once_tests {
                 ("left", "the docs"),
             ];
             write(&world, "s4", &form(kind, "s4", "merged", &merged));
-            lines(record(&world, "s4"));
+            calls("read_change", &|| lines(record(&world, "s4")));
 
             // The fake does refuse a call under it.
             let _lock = StateLock::take(&world.run, "a test").expect("lock");

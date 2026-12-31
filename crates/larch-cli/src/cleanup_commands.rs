@@ -728,31 +728,32 @@ enum Look {
     Unsure(String),
 }
 
-/// Look into `path` for what is newer than `cutoff`, five levels deep. With
-/// `whole` it is looked through at every depth, and a git repository makes it
-/// unsure: a clone with a name of larch's may be a person's, and hold work. So
-/// does, below `path`, a lock that is held, and a directory whose session setup is
-/// `unfinished`: `TMPDIR` or the cache of a session may lie in `path`.
+/// Look through `path` for what is newer than `cutoff`. Below it a lock that is
+/// held makes it unsure, and so does a directory whose session setup is
+/// `unfinished`: `TMPDIR` or the cache of a session may lie in `path`. With
+/// `spare_git` a git repository does too: a clone with a name of larch's may be a
+/// person's, and hold work.
 fn look_into(
     path: &Path,
     cutoff: Option<SystemTime>,
-    whole: bool,
+    spare_git: bool,
     unfinished: &dyn Fn(&Path) -> bool,
 ) -> Look {
-    look_through(path, cutoff, whole, unfinished)
+    look_through(path, cutoff, spare_git, unfinished)
         .unwrap_or_else(|error| Look::Unsure(format!("it can't be read: {error}")))
 }
 
 fn look_through(
     path: &Path,
     cutoff: Option<SystemTime>,
-    whole: bool,
+    spare_git: bool,
     unfinished: &dyn Fn(&Path) -> bool,
 ) -> Result<Look, io::Error> {
     let mut unsure = None;
-    let mut pending = vec![(path.to_path_buf(), 0_usize)];
+    let mut pending = vec![path.to_path_buf()];
     let mut scanned = 0;
-    while let Some((current, depth)) = pending.pop() {
+    while let Some(current) = pending.pop() {
+        let below = current != path;
         scanned += 1;
         if scanned > MAX_ACTIVITY_ENTRIES {
             return Ok(Look::Unsure(format!(
@@ -766,24 +767,24 @@ fn look_through(
         if cutoff.is_some_and(|cutoff| !older_than(&metadata, cutoff)) {
             return Ok(Look::Fresh);
         }
-        if depth > 0 && may_be_held(&current, &metadata)? {
+        if below && may_be_held(&current, &metadata)? {
             unsure = Some("a lock that may be held is in it");
         }
-        if !metadata.is_dir() || (depth == 5 && !whole) {
+        if !metadata.is_dir() {
             continue;
         }
         let mut names = BTreeSet::new();
         for child in fs::read_dir(&current)? {
             let child = child?;
             names.insert(child.file_name());
-            pending.push((child.path(), depth + 1));
+            pending.push(child.path());
         }
         let has = |name: &str| names.contains(std::ffi::OsStr::new(name));
         // A bare one has its parts side by side.
-        if whole && (has(".git") || ["HEAD", "objects", "refs"].into_iter().all(has)) {
+        if spare_git && (has(".git") || ["HEAD", "objects", "refs"].into_iter().all(has)) {
             unsure = Some("a git repository is in it");
         }
-        if depth > 0 && has(UNCOMMITTED_SESSION_SETUP_MARKER) && unfinished(&current) {
+        if below && has(UNCOMMITTED_SESSION_SETUP_MARKER) && unfinished(&current) {
             unsure = Some("a session's setup below it isn't finished");
         }
     }
@@ -1353,11 +1354,14 @@ mod tests {
                 "Warning: kept 'larch-setup': a session's setup below it isn't finished.",
             ]
         );
+        // The sessions' cache is looked through as deep.
+        let cached = fixture.registry.with_file_name("cache");
+        fs::rename(&fixture.temporary, &cached).expect("folder");
+        let cleaned = cleaning(&fixture.pointers, false).clean(&cached);
+        assert_eq!((cleaned.removed.len(), cleaned.kept.len()), (0, 4));
         drop(held);
-        assert_eq!(
-            fixture.clean()[..2],
-            ["Removed 'larch-held'.", "Removed 'larch-held-too'."]
-        );
+        let cleaned = cleaning(&fixture.pointers, false).clean(&cached);
+        assert_eq!((cleaned.removed.len(), cleaned.kept.len()), (2, 2));
     }
 
     /// #10403: a path that can't be looked up may be a living session's.

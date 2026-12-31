@@ -1243,8 +1243,6 @@ impl Driver<'_> {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
-                // Others repair it, or nobody can tell now: it is looked at again.
-                ["red-main", ..] => pass.rows.push(line.clone()),
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -1269,7 +1267,9 @@ impl Driver<'_> {
                     // needs its result waits for it.
                     pass.waits |= waits.runs && pass.verdict == "done";
                 }
-                ["waiting", ..] => pass.rows.push(line.clone()),
+                // Of `red-main` one that others repair, or that nobody can tell now: it is
+                // looked at again.
+                ["waiting" | "red-main", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
                     if line.contains(" unrecorded ") {

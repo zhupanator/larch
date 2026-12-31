@@ -56,6 +56,16 @@ mod repair_check_tests;
         reason = "protocol 3's one command, #9738, is its first caller"
     )
 )]
+pub mod searching;
+#[cfg(test)]
+mod searching_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "protocol 3's one command, #9738, is its first caller"
+    )
+)]
 pub mod sorting;
 #[cfg(test)]
 mod sorting_tests;

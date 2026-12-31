@@ -5,11 +5,14 @@
 //! claims before anyone is told of them. So the same command again goes on where
 //! a stopped one ended, and no decision on record is asked for again.
 
-use super::driving::{Brought, Ended, Out, Work, attempted, drive, keep, load, miss, missed, save};
+use super::driving::{
+    Brought, CONVERSATION, Ended, Out, Work, attempted, counting, drive, keep, load, miss, missed,
+    save,
+};
 use crate::run_and_debug_commands::review::held;
 use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath, ObjectId, RepositoryRead as _, Revision as GitRevision,
+    GitPath, HeldFile, ObjectId, RepositoryRead as _, Revision as GitRevision,
     implement_epic::panel_answer::Fault,
     redact_issue_text_outbound,
     review_engine::{
@@ -17,7 +20,7 @@ use larch_core::{
         claims::{Inventory, Outcome, Sorting},
         conversation::{Launch, Launched, Ran, RunsOn},
         panel::{Level, Panel, Reviewer, Right},
-        record::{RecordRef, write},
+        record::{Record, RecordRef, write},
         sorting::{
             Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
             read_part,
@@ -59,6 +62,18 @@ pub struct Asked<'a> {
     /// The launches to count as failed attempts, whose end nobody knows. Each is
     /// one that [`Sorted::Uncertain`] named.
     pub lost: &'a [Launched],
+    /// What came back from the review's comments, on a machine that has none of
+    /// the judges' answers.
+    pub restored: Option<Restored<'a>>,
+}
+
+/// A round's sorting as its comments hold it.
+#[derive(Clone, Copy)]
+pub struct Restored<'a> {
+    /// What [`begin`] gave.
+    pub plan: &'a Plan,
+    /// The result, if there was one.
+    pub sorted: Option<&'a Inventory>,
 }
 
 /// How the sorting ended. Only the first is a result, and the others spend no
@@ -79,6 +94,17 @@ pub enum Sorted {
 /// the same time.
 pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, String> + Sync + 'a;
 
+/// Freeze how the round's new claims are to be decided, for the caller to post
+/// before it has them sorted: only with that does another machine know which
+/// claims a judge's call was about. `None` without a claim.
+///
+/// # Errors
+/// As [`sort`].
+pub fn begin(asked: &Asked<'_>) -> Result<Option<Plan>, String> {
+    let _held = taken(asked)?;
+    Ok(frozen(asked)?.map(|(_, plan)| plan))
+}
+
 /// Have the round's new claims sorted to the end. Without a claim it calls
 /// nobody. One command at a time sorts a round.
 ///
@@ -87,19 +113,13 @@ pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, Strin
 /// material, and what [`drive`] refuses.
 pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> {
     let inventory = asked.inventory;
-    let begun = inventory.claims.is_empty() || inventory.sorting == Sorting::Pending;
-    if !begun {
-        return Err(format!("the claims of {} were sorted", inventory.place));
-    }
-    let dir = asked.dir;
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let _held = held(dir)?;
-    hold_claims(asked)?;
-    if inventory.claims.is_empty() {
+    let _held = taken(asked)?;
+    let Some((judge, plan)) = frozen(asked)? else {
         return Ok(Sorted::Done(Box::new(inventory.clone())));
+    };
+    if let Some(sorted) = asked.restored.and_then(|it| it.sorted) {
+        return brought(asked, sorted);
     }
-    let judge = judge(asked)?;
-    let plan = freeze(asked, judge)?;
     // A result that is there is held to the answers it was made of.
     let before = load::<Inventory>(asked.dir, SORTED, &inventory.place)?;
     let launch = before.is_none().then_some(launch);
@@ -197,6 +217,55 @@ fn bound(plan: &Plan, about: &impl serde::Serialize) -> Result<String, String> {
     Ok(format!("{}\n{about}\n", Digest::of(&write(plan)?)))
 }
 
+/// The round's directory, for this command alone.
+fn taken(asked: &Asked<'_>) -> Result<HeldFile, String> {
+    let dir = asked.dir;
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    held(dir)
+}
+
+/// The judge and the plan of the round's claims, both kept. `None` without a
+/// claim.
+fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String> {
+    let inventory = asked.inventory;
+    let place = &inventory.place;
+    if !inventory.claims.is_empty() && inventory.sorting != Sorting::Pending {
+        return Err(format!("the claims of {place} were sorted"));
+    }
+    // Before anything of it is kept here.
+    if let Some(restored) = &asked.restored {
+        let of_these = |sorted: &Inventory| {
+            let undecided = Inventory {
+                sorting: Sorting::Pending,
+                ..sorted.clone()
+            };
+            undecided == *inventory && sorted.sorting != Sorting::Pending
+        };
+        if restored.plan.claims != RecordRef::of(inventory, &write(inventory)?)
+            || !restored.sorted.is_none_or(of_these)
+        {
+            return Err(format!(
+                "the sorting that came back is of other claims than those of {place}"
+            ));
+        }
+        restored.sorted.map_or(Ok(()), Record::check)?;
+    }
+    hold_claims(asked)?;
+    if inventory.claims.is_empty() {
+        return Ok(None);
+    }
+    let judge = judge(asked)?;
+    Ok(Some((judge, freeze(asked, judge)?)))
+}
+
+/// The sorted claims that came back, held to a result that is here.
+fn brought(asked: &Asked<'_>, restored: &Inventory) -> Result<Sorted, String> {
+    match load::<Inventory>(asked.dir, SORTED, &restored.place)? {
+        Some(here) if here != *restored => Err(altered(asked)),
+        _ => Ok(Sorted::Done(Box::new(restored.clone()))),
+    }
+}
+
 fn altered(asked: &Asked<'_>) -> String {
     let path = asked.dir.join(SORTED);
     format!("{} isn't what the judges' answers give", path.display())
@@ -220,8 +289,8 @@ fn hold_claims(asked: &Asked<'_>) -> Result<(), String> {
     }
 }
 
-/// Keep how the claims are to be decided, or go on with what was kept. The
-/// parts stay what they were at the start.
+/// Keep how the claims are to be decided, or go on with what was kept here or
+/// came back. The parts stay what they were at the start.
 fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
     let (dir, inventory) = (asked.dir, asked.inventory);
     let claims = write(inventory)?;
@@ -234,15 +303,32 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
         (&judge.setup, &substitute.setup),
         asked.limit,
     );
-    if let Some(before) = load::<Plan>(dir, PLAN, &inventory.place)? {
+    let here = load::<Plan>(dir, PLAN, &inventory.place)?;
+    let there = asked.restored.map(|it| it.plan);
+    if let Some(before) = here.as_ref().or(there) {
         now.parts.clone_from(&before.parts);
-        if before != now {
+        if *before != now || there.is_some_and(|there| *there != now) {
             return Err(format!(
                 "{}: the sorting was begun with another judge, brief or material",
                 dir.join(PLAN).display()
             ));
         }
-        return Ok(before);
+        if here.is_some() {
+            return Ok(now);
+        }
+    } else {
+        // Its parts may have been cut otherwise, but never more than one a claim.
+        let sorts = (1..).zip(&inventory.claims);
+        let mut calls: Vec<_> = sorts.map(|(number, _)| (Duty::Sort, number)).collect();
+        calls.push((Duty::Join, 1));
+        for (duty, number) in calls {
+            let of = call(&inventory.place, &party, duty, number)?.assignment;
+            if (asked.conversation)(&of).join(CONVERSATION).exists() {
+                return Err(format!(
+                    "a judge was asked about {of}, and nothing here says about which claims"
+                ));
+            }
+        }
     }
     save(dir, PLAN, &now)?;
     Ok(now)
@@ -344,8 +430,7 @@ fn ask<T>(
             Some(_) => (asked.runs_on)(reviewer),
             None => Err(Out::Unavailable("nobody is called again".to_owned())),
         };
-        let mut lost = None;
-        let ended = loop {
+        let ended = counting(asked.lost, |lost| {
             let work = Work {
                 dir: &dir,
                 call: &call,
@@ -353,33 +438,28 @@ fn ask<T>(
                 bound,
                 files: &|_, refused| files(refused),
                 read: &|reply| match reply.ran {
-                    Ran::Answered => read(&reply.answer),
+                    Ran::Answered => read(&reply.answer).map(Some),
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,
+                // No judge's answer is posted by itself. On another machine
+                // one from before the round's result is lost, and nobody is
+                // asked again for it.
+                restored: &|_| Ok(Some(None)),
                 holds: asked.holds,
-                // Its decisions come back with the round's claims.
-                restored: &|_| Ok(None),
             };
-            let ended = drive(&work, &mut |chosen, stage| {
+            drive(&work, &mut |chosen, stage| {
                 launch.map_or_else(
                     || Err("nobody is called again".to_owned()),
                     |launch| launch(&call, chosen, stage),
                 )
-            })?;
-            // The open launch may be the other judge's.
-            let counted = match &ended {
-                Ended::Uncertain(open) => asked.lost.iter().find(|it| **it == **open),
-                _ => None,
-            };
-            if counted.is_none() || counted == lost {
-                break ended;
-            }
-            lost = counted;
-        };
+            })
+        })?;
         match ended {
             Ended::Out(_) if launch.is_none() => return Err(altered(asked)),
-            Ended::Answered(answer) => return Ok(End::Answered(answer)),
+            Ended::Answered(answer) => {
+                return Ok(answer.map_or(End::Failed, End::Answered));
+            }
             // Each failed call is on record.
             Ended::Failed(_) => {}
             Ended::Out(Out::Unavailable(why)) => miss(&dir, &call, &why)?,

@@ -11,6 +11,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Owner],
         "owner-turn --run <run> --step <step> [--account <file>]",
     ),
+    (&[Skill], "owner-turn --run <run> --step <step>"),
     (
         &[Owner],
         "clone --run <run> --step <step> [--prs <PRs>] [--branch <branch>]",
@@ -42,7 +43,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "check-worker --kind answers --run <run> --step <step> --file <answers> --findings <findings-file> --fixed <n> --disputed <n> --later <n> [--decisions <file>] [--prs <PRs>]",
     ),
     (
-        &[Owner],
+        &[],
         "check-worker --kind compiled --dir <step-dir> --round <n>",
     ),
     (
@@ -72,11 +73,11 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Owner, Session],
-        "review-first --run <run> --step <step> [--prs <PRs>] [--clone <clone>]... [--pr-text <file>]... [--target <branch>]... [--add <reviewer>]... [--context-file <file>] [--spent <reviewer>]...",
+        "review-first --run <run> --step <step> [--prs <PRs>] [--clone <clone>]... [--pr-text <file>]... [--target <branch>]... [--spent <reviewer>]...",
     ),
     (
         &[Session],
-        "start-run --scratch <dir> --epic <epic> --session <n> --protocol <n> --session-id <id> --loop <dir> [--transcript <file>] [--limit <n>/<since>]",
+        "start-run --scratch <dir> --epic <epic> --session <n> --protocol <n> [--session-id <id>] [--loop <dir>] [--transcript <file>] [--limit <n>/<since>]",
     ),
     (&[Session], "session --run <run>"),
     (
@@ -153,7 +154,8 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "stop-jobs --run <run> [--step <step>]"),
     (&[Session], "agent-id --run <run> --step <step>"),
     (&[Session], "agent-id --loop <dir>"),
-    (&[Session], "reviewers [--run <run>] [--replace-account]"),
+    (&[Session], "reviewers"),
+    (&[Session], "reviewers --run <run> [--replace-account]"),
     (&[Session], "continuation --run <run> --file <file>"),
     (&[Session], "continuation-read --run <run> [--file <file>]"),
     (
@@ -171,7 +173,11 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Session],
-        "waiting-add --run <run> --kind approval|decision|person|author --reference <PR-issue-or-step> --why <why> [--holds <steps>]",
+        "waiting-add --run <run> --kind approval|decision|person --reference <PR-issue-or-step> --why <why> [--holds <steps>]",
+    ),
+    (
+        &[Session],
+        "waiting-add --run <run> --kind author --reference <PR> --why <why> --holds <steps>",
     ),
     (&[Session], "waiting-check --run <run>"),
     (&[Session], "waiting-show --run <run>"),
@@ -183,10 +189,18 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Session],
         "waiting-settle --run <run> --reference <reference> --withdrawn <why>",
     ),
+    (
+        &[Owner, Session],
+        "clean --run <run> --step <step> [--prs <PRs>]",
+    ),
     (&[Session], "settle-merged --run <run> --step <step>"),
     (
         &[Session],
-        "found --run <run> --kind bug|work --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>] [--commit <commit>]",
+        "found --run <run> --kind bug --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>] [--commit <commit>]",
+    ),
+    (
+        &[Session],
+        "found --run <run> --kind work --step <step> --project <project> --title <title> --body-file <file> --against <step-or-none> [--issue <n>] [--name <step>] [--labels <labels>] [--blocked-by <steps>] [--merge-after <steps>]",
     ),
     (
         &[Session],

@@ -22,7 +22,7 @@ pub(super) mod review_engine_keeping_tests {
         },
         review_engine::{
             call::{CallId, Duty},
-            conversation::{Began, Launch, Launched, Ran, Reply, RunsOn, Spent},
+            conversation::{ATTEMPTS, Began, Launch, Launched, Ran, Reply, RunsOn, Spent},
             evidence::{AnswerFile, Finding, Findings, Texts},
             material::earlier_file,
             panel::Setup,
@@ -194,6 +194,7 @@ pub(super) mod review_engine_keeping_tests {
             read: &|reply: &Reply| {
                 no_key_mark(&reply.answer)?;
                 public(&Findings {
+                    examined: Vec::new(),
                     call: reply.of.call.clone(),
                     setup: runs_on.setup.clone(),
                     brief: "1".to_owned(),
@@ -212,6 +213,7 @@ pub(super) mod review_engine_keeping_tests {
             ledger,
             // Those of an account that was replaced are named `old-`.
             holds: &|id| Ok(!id.starts_with("old-")),
+            most: ATTEMPTS,
             restored: &|of| restored(&dir, &of.call),
         };
         keeper(root).answer(&work, &fits, &mut |_, chosen, stage| launch(chosen, stage))

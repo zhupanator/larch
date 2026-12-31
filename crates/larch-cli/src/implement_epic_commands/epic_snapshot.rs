@@ -28,7 +28,7 @@ use larch_core::{
         blocks::without_blocks,
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
-            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
+            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria, file_name,
             is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
@@ -159,11 +159,6 @@ fn save(dir: &Path, snapshot: &Snapshot) -> Result<Digest, String> {
     write_atomic(&dir.join(SNAPSHOT), &text)?;
     write_atomic(&path, &format!("{id}\n"))?;
     Ok(id)
-}
-
-/// A reference as the name of a file.
-fn file_name(reference: &str) -> String {
-    reference.replace('/', "~").replace(['#', '!', '&'], "-")
 }
 
 /// The name in the snapshot of the child that `step` builds.
@@ -514,8 +509,7 @@ fn patches(
     let changes = snapshot.gathered.changes.iter();
     for change in changes.filter(|it| it.tree == name && !it.paths.is_empty()) {
         if let (Some(before), Some(last)) = (&change.before, &change.last) {
-            let file = format!("{}.patch", file_name(&change.pr));
-            write(file, &change.pr, before.as_str(), last.as_str())?;
+            write(change.patch(), &change.pr, before.as_str(), last.as_str())?;
         }
     }
     for edit in snapshot.later.iter().filter(|it| it.tree == name) {

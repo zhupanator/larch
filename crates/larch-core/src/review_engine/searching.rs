@@ -10,10 +10,11 @@ use super::{
     claims::{Coverage, Inventory, Proposal},
     conversation::{ConversationId, Launch},
     evidence::{Finding, Findings},
+    examined,
     material::{Read, session},
     panel::{Level, ROLES, Setup, Specialty},
     posted::public,
-    subject::{Digest, Place, Revision},
+    subject::{Digest, ItemId, Obligation, Place, Revision},
 };
 use crate::{
     implement_epic::{
@@ -123,7 +124,15 @@ pub struct Material<'a> {
     pub rule_lists: &'a str,
     /// What is reviewed.
     pub revisions: &'a [Revision],
+    /// What the working directory holds, in one sentence.
+    pub holds: &'a str,
+    /// What the finder has to examine one by one, numbered from 1 in the files.
+    /// Nothing in a child's review.
+    pub owes: &'a [Obligation],
 }
+
+/// [`Material::holds`] of a child.
+pub const A_CLONE: &str = "Your working directory is a clone after the change.";
 
 /// Where a rule file stands beside the brief.
 fn staged(path: &str) -> String {
@@ -153,7 +162,7 @@ impl Texts {
     /// Their version, whatever the round is about.
     #[must_use]
     pub fn version(&self) -> String {
-        let all = [&self.task, &self.rules, &self.answer, &form(&[])];
+        let all = [&self.task, &self.rules, &self.answer, &form(&[], true)];
         Digest::of(&all.map(String::as_str).join("\n")).as_str()[..16].to_owned()
     }
 
@@ -187,9 +196,7 @@ impl Texts {
                 one.of, one.base, one.head
             );
         }
-        text.push_str(
-            "\nYour working directory is a clone after the change. Beside this brief:\n\n",
-        );
+        let _ = write!(text, "\n{} Beside this brief:\n\n", material.holds);
         for (name, _) in material.files {
             let _ = writeln!(text, "- `{name}`");
         }
@@ -216,7 +223,7 @@ impl Texts {
             text,
             "\n## Your answer\n\n{}\n\n```text\n{}```\n",
             self.answer,
-            form(material.revisions)
+            form(material.revisions, !material.owes.is_empty())
         );
         text
     }
@@ -236,27 +243,35 @@ const OLDER: &str = "older:";
 const READ: &str = "read:";
 const NONE: &str = "result: none";
 
-/// The form of a search's answer about `revisions`.
+/// The form of a search's answer about `revisions`, with the part on what the
+/// finder `examines` one by one.
 #[must_use]
-pub fn form(revisions: &[Revision]) -> String {
+pub fn form(revisions: &[Revision], examines: bool) -> String {
     let heads: Vec<&str> = revisions.iter().map(|it| it.head.as_str()).collect();
+    let part = if examines {
+        examined::form()
+    } else {
+        String::new()
+    };
     format!(
-        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{READ} <each file you read completely, comma-separated>\nfindings: 1\n{CLOSE}\n",
+        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{part}{READ} <each file you read completely, comma-separated>\nfindings: 1\n{CLOSE}\n",
         heads.join(",")
     )
 }
 
-/// Read a finder's `answer` to `call`, in its public form. `brief` is the version
-/// of its brief. `before` counts the
-/// findings that the role raised in this assignment in earlier rounds: numbers
-/// go on from there.
+/// Read a finder's `answer` to `call`, in its public form.
+///
+/// `brief` is the version of its brief. `before` counts the findings that the role
+/// raised in this assignment in earlier rounds: numbers go on from there. What the
+/// answer says of each of `owes` is part of it, and one that it leaves out is no
+/// fault: see [`examined::read`].
 ///
 /// # Errors
 /// Its fault, in words that can be told to the finder. A finding without a
 /// place or a failure is named by its number.
 pub fn read_answer(
     (call, setup, brief): (&CallId, &Setup, &str),
-    revisions: &[Revision],
+    (revisions, owes): (&[Revision], &[Obligation]),
     before: u32,
     answer: &str,
 ) -> Result<Findings, Fault> {
@@ -278,6 +293,11 @@ pub fn read_answer(
     if read.is_empty() {
         return Err(fault("the `read:` line names nothing"));
     }
+    let part = (0..body.len())
+        .rev()
+        .filter(|_| !owes.is_empty())
+        .find(|at| body[*at].trim_end() == examined::HEADING && !fenced.contains(at));
+    let (body, looked) = body.split_at(part.unwrap_or(body.len()));
     let mut raised: Vec<Raised> = Vec::new();
     let mut clean = false;
     for (index, line) in body.iter().enumerate() {
@@ -333,6 +353,7 @@ pub fn read_answer(
             .zip(raised)
             .map(|(number, one)| one.finding(number))
             .collect(),
+        examined: examined::read(looked, owes, count),
     };
     public(&findings)
 }
@@ -456,9 +477,32 @@ impl Raised {
 /// An answer of another round or about other revisions, and what
 /// [`Inventory::collect`] refuses.
 pub fn collect(
-    (place, revisions): (&Place, &[Revision]),
+    of: (&Place, &[Revision]),
     answers: &[Findings],
     coverage: Vec<Coverage>,
+    before: &[Inventory],
+) -> Result<Inventory, String> {
+    collect_with(of, answers, (coverage, &[]), before)
+}
+
+/// A finding that says that an item still fails, though an earlier review settled
+/// what has to hold of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StillFails {
+    pub call: CallId,
+    /// The place of the finding in its answer, from 1.
+    pub finding: u32,
+    pub item: ItemId,
+}
+
+/// [`collect`] with the findings on `carried` items, which go to no judge.
+///
+/// # Errors
+/// As [`collect`].
+pub fn collect_with(
+    (place, revisions): (&Place, &[Revision]),
+    answers: &[Findings],
+    (coverage, carried): (Vec<Coverage>, &[StillFails]),
     before: &[Inventory],
 ) -> Result<Inventory, String> {
     let mut proposals = Vec::new();
@@ -469,13 +513,18 @@ pub fn collect(
                 answer.call
             ));
         }
-        for one in &answer.findings {
+        // An answer names its findings by their places in it.
+        for (at, one) in (1..).zip(&answer.findings) {
             proposals.push(Proposal {
                 from: answer.reference(one.number)?,
                 title: &one.title,
                 at: &one.at,
                 text: &one.text,
                 older: one.older.as_deref(),
+                carried: (carried.iter())
+                    .filter(|it| it.call == answer.call && it.finding == at)
+                    .map(|it| it.item.clone())
+                    .collect(),
             });
         }
     }

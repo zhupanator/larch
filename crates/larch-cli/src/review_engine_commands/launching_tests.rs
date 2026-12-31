@@ -29,7 +29,11 @@ mod review_engine_launching_tests {
         collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -42,6 +46,8 @@ mod review_engine_launching_tests {
     struct Codex {
         /// The clones of the calls that run, and of all in the order they began.
         runs: Mutex<(usize, usize, Vec<PathBuf>)>,
+        /// The answers that still come out empty.
+        silent: AtomicUsize,
     }
 
     impl ExternalProcessRunner for Codex {
@@ -63,10 +69,17 @@ mod review_engine_launching_tests {
                 let out = (arguments.iter())
                     .find(|it| Path::new(it).ends_with("last-message.txt"))
                     .expect("the answer's file");
-                let answer = format!(
+                let one_less = |left: usize| left.checked_sub(1);
+                let silent = (self.silent)
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
+                    .is_ok();
+                let mut answer = format!(
                     "<<<IMPLEMENT-EPIC-ANSWER\nheads: {}\nresult: none\nread: src/a.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>",
                     "b".repeat(40)
                 );
+                if silent {
+                    answer.clear();
+                }
                 fs::write(out, answer).expect("the answer");
                 self.runs.lock().expect("runs").0 -= 1;
                 Ok(ProcessOutputBuilder::success()
@@ -158,6 +171,7 @@ mod review_engine_launching_tests {
             holds: &|_| Ok(true),
             ledger: Ledger {
                 admit: &|call, launch| launching.admit(call, launch),
+                leave: &|call| launching.leave(call),
                 ..ledger()
             },
             lost: &[],
@@ -285,6 +299,58 @@ mod review_engine_launching_tests {
             "{searched:?}"
         );
         assert_eq!(codex.runs.lock().expect("runs").2.len(), 2);
+    }
+
+    /// A second attempt gets a place of its own and gives it back.
+    #[test]
+    fn a_call_that_failed_is_made_again() {
+        let root = RunFolder::new();
+        let (run, codex) = run(root.path());
+        codex.silent.store(1, Ordering::SeqCst);
+        let (_stop, stopped) = watch::channel(false);
+        let clone = root.path().join("clone");
+        fs::create_dir_all(clone.join(".git")).expect("clone");
+        let (lines, _) = review(&run, "a", &|_| Ok(clone.clone()), stopped);
+        let empty = ["child-generic", "child-proposer"].map(|it| format!("reviewer {it} empty"));
+        assert_eq!(lines, empty);
+        assert_eq!((codex.runs.lock().expect("runs").2.len(), calls()), (3, 0));
+    }
+
+    /// A call that can't be put on record after it got its place frees it for
+    /// the next one of the same command, which would wait for good.
+    #[test]
+    fn a_call_that_is_never_launched_frees_its_place() {
+        let root = RunFolder::new();
+        let (run, codex) = run(root.path());
+        let places = (Places::of(EPIC, VendorProgram::Codex).expect("places")).expect("limit");
+        let held = places.wait(("other", "x"), false, &|| true);
+        let held = held.expect("wait").expect("place");
+        let reviews = run.dir.join("reviews");
+        let clone = |call: &CallId| {
+            let keeper = Keeper {
+                root: &reviews,
+                subject: EPIC,
+                unit: &call.place.unit,
+            };
+            let dir = keeper.conversation(&call.reviewer, &call.assignment);
+            fs::create_dir_all(dir.join("conversation.json")).expect("in the way");
+            Ok(root.path().to_path_buf())
+        };
+        let (stop, stopped) = watch::channel(false);
+        let (done, ended) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                // Without the repair nothing else ends the wait.
+                let _ = ended.recv_timeout(Duration::from_secs(20));
+                let _ = stop.send(true);
+            });
+            let (lines, _) = review(&run, "a", &clone, stopped);
+            drop(done);
+            let never = |line: &String| line.contains("failed") && !line.contains("stopped");
+            assert!(lines.len() == 2 && lines.iter().all(never), "{lines:?}");
+        });
+        assert_eq!((codex.runs.lock().expect("runs").2.len(), calls()), (0, 1));
+        drop(held);
     }
 
     /// A command that is stopped starts none of the calls that still wait.

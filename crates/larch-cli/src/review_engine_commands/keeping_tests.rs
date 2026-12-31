@@ -74,6 +74,7 @@ pub(super) mod review_engine_keeping_tests {
             prices: &PRICES,
             now: &|| AT.to_owned(),
             admit: &|_, _| Ok(()),
+            leave: &|_| (),
         }
     }
 
@@ -209,7 +210,7 @@ pub(super) mod review_engine_keeping_tests {
             holds: &|id| Ok(!id.starts_with("old-")),
             restored: &|of| restored(&dir, &of.call),
         };
-        keeper(root).answer(&work, &fits, launch)
+        keeper(root).answer(&work, &fits, &mut |_, chosen, stage| launch(chosen, stage))
     }
 
     fn answered(ended: Result<Ended<Findings>, String>) -> Findings {

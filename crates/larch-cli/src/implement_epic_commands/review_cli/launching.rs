@@ -160,6 +160,12 @@ impl<'a> Launching<'a> {
         Ok(called.result.into())
     }
 
+    /// Free the place of `call` if [`Self::launch`] didn't come to it.
+    pub fn leave(&self, call: &CallId) {
+        let left = self.ready().remove(call);
+        drop(left);
+    }
+
     fn ready(&self) -> std::sync::MutexGuard<'_, BTreeMap<CallId, Ready>> {
         self.ready.lock().unwrap_or_else(PoisonError::into_inner)
     }

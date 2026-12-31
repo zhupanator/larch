@@ -81,6 +81,9 @@ pub struct Ledger<'a> {
     /// Waits until the call may start, before anything of its launch is on
     /// record. Its error means that nothing was launched.
     pub admit: &'a Admit<'a>,
+    /// The call that `admit` let in is over, or was never launched. Called once
+    /// for each, whatever became of it.
+    pub leave: &'a (dyn Fn(&CallId) + Sync),
 }
 
 /// As [`Ledger::admit`]. Several calls ask at the same time.
@@ -152,16 +155,16 @@ impl From<PanelCallResult> for Brought {
     }
 }
 
-/// Have `work` answered, in at most [`attempts`] calls. `launch` runs one in
-/// the directory of its files. Its error means that nothing was launched.
+/// Runs one call, by the attempt that it is, in the directory of its files. Its
+/// error means that nothing was launched.
+pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
+
+/// Have `work` answered, in at most [`attempts`] calls of `launch`.
 ///
 /// # Errors
 /// Another call runs in the conversation, a record can't be read or written,
 /// or the call was begun for something else.
-pub fn drive<T>(
-    work: &Work<'_, T>,
-    launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
-) -> Result<Ended<T>, String> {
+pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T>, String> {
     if work.call.attempt != 1 {
         return Err(format!("{} is no first attempt", work.call));
     }
@@ -185,7 +188,9 @@ pub fn drive<T>(
                 if let Err(why) = (work.ledger.admit)(&id, &chosen) {
                     return Ok(Ended::NotLaunched(why));
                 }
-                kept.launch(work, (&id, &chosen), launch)?;
+                let launched = kept.launch(work, (&id, &chosen), launch);
+                (work.ledger.leave)(&id);
+                launched?;
             }
             Next::Uncertain(open) => {
                 let Some(reply) = reply(work.dir, &open)? else {
@@ -317,7 +322,7 @@ impl<'a> Kept<'a> {
         &mut self,
         work: &Work<'_, T>,
         (id, chosen): (&CallId, &Launch),
-        launch: &mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>,
+        launch: &mut Launcher<'_>,
     ) -> Result<(), String> {
         if !is_bound(work)? {
             keep(self.dir, &asked(work.call), work.bound.as_bytes())?;
@@ -344,7 +349,7 @@ impl<'a> Kept<'a> {
         };
         let of = self.conversation.start(id, terms)?;
         self.save()?;
-        let brought = launch(chosen, &stage).unwrap_or_else(|why| Brought {
+        let brought = launch(id, chosen, &stage).unwrap_or_else(|why| Brought {
             ran: Ran::NotLaunched { why },
             answer: String::new(),
             session: None,

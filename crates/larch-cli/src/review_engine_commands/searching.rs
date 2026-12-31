@@ -212,7 +212,7 @@ fn one(
                     Ok(answer)
                 },
             };
-            (asked.keeper).answer(&work, &fits, &mut |chosen, stage| {
+            (asked.keeper).answer(&work, &fits, &mut |call, chosen, stage| {
                 launch(call, chosen, stage)
             })
         })

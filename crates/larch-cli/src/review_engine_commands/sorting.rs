@@ -451,10 +451,10 @@ fn ask<T>(
                 holds: asked.holds,
                 ledger: asked.ledger,
             };
-            drive(&work, &mut |chosen, stage| {
+            drive(&work, &mut |call, chosen, stage| {
                 launch.map_or_else(
                     || Err("nobody is called again".to_owned()),
-                    |launch| launch(&call, chosen, stage),
+                    |launch| launch(call, chosen, stage),
                 )
             })
         })?;

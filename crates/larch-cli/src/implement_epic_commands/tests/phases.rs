@@ -15,6 +15,7 @@ pub(super) mod phases_tests {
         carrying,
         checkpoint::{checkpoint_with, start_run},
         dispatch,
+        ledger::v2_loop_dir,
         steps::continuation as continuation_verb,
     };
     use clap::Parser as _;
@@ -23,6 +24,7 @@ pub(super) mod phases_tests {
         forge::{Branch, Comment, ForgeKind},
         phases::{Phase, Position, Progress},
         settings::protocol_setting,
+        start_texts,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
@@ -47,6 +49,11 @@ pub(super) mod phases_tests {
         let plugin = r#"{"name":"larch","version":"99.1.0"}"#;
         fs::write(root.join(".claude-plugin/plugin.json"), plugin).expect("plugin.json");
         fs::write(root.join("owner.md"), "Owner.\n").expect("template");
+        for (path, text) in start_texts::shipped() {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            fs::write(path, text).expect("shipped text");
+        }
         set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
         let n = names(kind);
         looped.world.forge.add_project(n.app);
@@ -187,6 +194,70 @@ pub(super) mod phases_tests {
             looped.start();
             assert_eq!(pin(), "2\n");
         }
+    }
+
+    /// #9577: a start of protocol 3 names all that is missing at once, and makes
+    /// nothing.
+    #[test]
+    fn a_start_names_every_missing_piece_at_once() {
+        for kind in KINDS {
+            let looped = looped(kind);
+            larch_runs(3);
+            let root = looped.root();
+            fs::remove_file(root.join("skills/shared/review/sort.md")).expect("the judge's brief");
+            let table = root.join("skills/implement-epic/panel.tsv");
+            let rows = fs::read_to_string(&table).expect("table");
+            let other = |row: &&str| !row.starts_with("child-judge\t");
+            let rows: Vec<_> = rows.lines().filter(other).collect();
+            fs::write(&table, rows.join("\n")).expect("table");
+            let all = [
+                "sort.md is missing",
+                "no row assigns child-judge",
+                "no independent reviewer can be called: child-generic",
+            ];
+            refused(&looped, &all, || {
+                looped.start_limited(&looped.scratch(), None, &["codex", "opus"], None, None)
+            });
+            assert!(!looped.dir().exists());
+            // An epic of protocol 2 needs none of it.
+            larch_runs(2);
+            looped.start();
+            larch_runs(3);
+            looped.start();
+        }
+    }
+
+    /// #9577: an epic with the same reference on another host shares the scratch
+    /// directory, and may be of another protocol.
+    #[test]
+    fn a_run_of_another_host_holds_no_start() {
+        let looped = looped(ForgeKind::GitLab);
+        looped.start();
+        let beside = |name: &str, host: Option<&str>| {
+            let run = looped.dir().with_file_name(name);
+            fs::create_dir_all(&run).expect("run");
+            let mut files = vec![
+                ("epic", format!("{}\n", looped.epic)),
+                ("session", "1 20260101T000000Z-ab12\n".to_owned()),
+                ("protocol", "3\n".to_owned()),
+            ];
+            files.extend(host.map(|host| {
+                let its = v2_loop_dir(&looped.scratch(), host, looped.epic);
+                ("run.tsv", format!("loop\t{}\n", its.display()))
+            }));
+            for (name, text) in files {
+                fs::write(run.join(name), text).expect("file");
+            }
+        };
+        larch_runs(3);
+        beside("theirs", Some("other.test"));
+        beside("broken-off", None);
+        session(&looped, 2, 2);
+        beside("own", Some("forge.test"));
+        let id = value(&looped.start(), "id").to_owned();
+        refused(&looped, &["of protocol 3", "of protocol 2"], || {
+            start_run_of(&looped, 3, &id, 2)
+        });
     }
 
     /// Acceptance 2 and 8: what this larch can't go on with, and records that

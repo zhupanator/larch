@@ -823,6 +823,17 @@ pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
     Ok(left)
 }
 
+/// The agents of this run's own session, as the host's records have them.
+///
+/// # Errors
+/// Names a run of no loop, or a file that can't be read.
+pub(super) fn own_agents(run: &Run) -> Result<Vec<SessionAgent>, String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let rows = rows_to_own(run, &dir)?;
+    let own = rows.last().ok_or("the loop's ledger is empty")?;
+    Broken::read(run, &dir, own)?.agents()
+}
+
 /// The directory of `step` in each run of the loop made before this one, of an
 /// earlier session or of its own; none for a run of no loop. A later run may
 /// have a newer owner of the step at work.

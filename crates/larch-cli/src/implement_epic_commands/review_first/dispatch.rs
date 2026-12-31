@@ -121,8 +121,22 @@ pub const NO_JOB: Effects<'static> = Effects {
 };
 
 fn start_job(dir: &Path, name: &str, command: &[String]) -> Result<String, String> {
+    start_step_job(dir, name, command, BUDGET_SECONDS)
+}
+
+/// Start the job `name` of the step directory `dir` with the command's words,
+/// for `budget` seconds at most: its `STARTED` line.
+///
+/// # Errors
+/// The job could not be started.
+pub(in crate::implement_epic_commands) fn start_step_job(
+    dir: &Path,
+    name: &str,
+    command: &[String],
+    budget: u32,
+) -> Result<String, String> {
     let dir = dir.display().to_string();
-    let budget = BUDGET_SECONDS.to_string();
+    let budget = budget.to_string();
     let words = [
         "--step",
         name,

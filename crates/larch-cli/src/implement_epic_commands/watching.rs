@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     origins::text_of,
     protocol,
     records::{CostRow, parse_costs},
+    requests::Request,
     settings::{Settings, TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars},
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
@@ -1537,7 +1538,10 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
 pub(super) fn newest_progress(dir: &Path) -> Option<i64> {
     let mut newest = None;
     for entry in fs::read_dir(dir).ok()?.flatten() {
-        if matches!(entry.file_name().to_str(), Some("deadline" | "handback.md")) {
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        // A request is the session's file, and no progress of the owner's.
+        if matches!(name, "deadline" | "handback.md") || Request::number_of(name).is_some() {
             continue;
         }
         let path = entry.path();
@@ -1627,6 +1631,16 @@ pub(super) fn renew(run: &Run, renewals: &[(String, Deadline)]) -> Result<(), St
         super::write_atomic(&path, &deadline.text())?;
     }
     Ok(())
+}
+
+/// Price the session of `run` and keep its trip, if it has one.
+///
+/// # Errors
+/// Fails on a file error.
+pub(super) fn price_now(run: &Run, settings: &Settings, pace: &Pace) -> Result<(), String> {
+    let priced = pricing(run, settings)
+        .and_then(|pricing| price_session(run, None, settings, &pricing, pace.now_millis()));
+    keep_priced(run, &priced)
 }
 
 /// One watcher wait of at most `AWAIT_SECONDS`.

@@ -294,7 +294,10 @@ final recursive-removal decision share a confined advisory activity lock. At
 that final decision cleanup re-reads the current pointers and revalidates the
 root, target shape, age, and nested activity while holding the lease; an
 unreadable pointer or unavailable lease skips age-based removal rather than
-risking a concurrent activation or resume. A prior crash can also leave a
+risking a concurrent activation or resume. In the temporary directory and
+`/tmp` it also keeps, and names on stderr, what may be somebody else's or still
+in use; see
+[Workflow trust and mutations](workflow-trust-and-mutations.md). A prior crash can also leave a
 private, uncommitted setup marker: cleanup immediately recovers only a direct,
 confined non-symlinked directory below an approved session root whose recorded
 setup owner is proven stale. Malformed markers, uncertain owner liveness, live

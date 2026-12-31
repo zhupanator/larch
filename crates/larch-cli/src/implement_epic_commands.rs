@@ -9,6 +9,14 @@
 
 pub mod account;
 mod addressing;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that launches protocol 3's reviewers, the next part of #9552, is its first caller"
+    )
+)]
+mod admission;
 mod advancing;
 mod allowance;
 mod answering;

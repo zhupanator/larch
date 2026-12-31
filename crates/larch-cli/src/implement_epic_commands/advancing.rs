@@ -639,11 +639,11 @@ fn go_on(
     let rounds = round_files::review_rounds(context)?.len();
     let transfer = &operation.kept.transfer;
     let rest = if protocol::keeps_owner(run.protocol()?) {
-        super::one_owner::rest(dir)?.unwrap_or_else(|| "none".to_owned())
+        super::one_owner::rest(dir)?
     } else {
-        transfer.left()
+        Some(transfer.left())
     };
-    let mut text = handback(transfer, &ending, rounds, &rest)?;
+    let mut text = handback(transfer, &ending, rounds, rest.as_deref())?;
     if protocol::names_requests(run.protocol()?) {
         text = short::of(&format!("{step}:{}", operation.kept.id), &text)?;
     }

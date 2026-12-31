@@ -332,6 +332,48 @@ mod settling_merged_tests {
         }
     }
 
+    /// #10625: what the owner left of the issue keeps it open and is given to a step,
+    /// once, and what they took back does not.
+    #[test]
+    fn what_its_owner_left_keeps_the_issue_open() {
+        for (kind, rest) in [
+            (ForgeKind::GitHub, "the docs"),
+            (ForgeKind::GitLab, "the docs"),
+            (ForgeKind::GitHub, "none"),
+        ] {
+            let fixture = Fixture::new(kind);
+            fixture.file("rest.md", &format!("{rest}\n"));
+            lines(fixture.settle());
+            fixture.answer("q1", YES);
+            let settled = lines(fixture.settle());
+            let is_left = rest != "none";
+            let asked = |lines: &[String]| {
+                let add = format!("remainder add s1-rest {}#2 s1 ", fixture.app);
+                let adds = lines.iter().filter(|line| line.starts_with(&add));
+                adds.count()
+            };
+            assert_eq!(asked(&settled), usize::from(is_left), "{settled:?}");
+            assert_eq!(fixture.all().2, is_left, "{rest}");
+            let state = if is_left {
+                StepState::Merged
+            } else {
+                StepState::Done
+            };
+            assert_eq!(fixture.row("s1").state, state);
+            assert_eq!(
+                fixture
+                    .row("s1")
+                    .note
+                    .contains("left: the docs, in step s1-rest"),
+                is_left
+            );
+            // Asked for again until the step is there, and noted once.
+            let before = fixture.all();
+            assert_eq!(asked(&lines(fixture.settle())), usize::from(is_left));
+            assert_eq!(fixture.all(), before);
+        }
+    }
+
     /// A question whose words this machine lacks is asked in full again under
     /// its own number, and an answer to the old ones doesn't count.
     #[test]

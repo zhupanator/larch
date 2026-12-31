@@ -11,16 +11,19 @@ use super::{
     binding::{Pace, with_forge},
     cleaning::still_owned,
     lifting::loop_dir,
-    named_step,
+    named_step, one_owner,
     operator_answers::{settle_question, withdrawn},
+    read_optional_file,
     recording::StateLock,
     recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
     waitlist::{ask_once_locked, finish_ask, log_missing},
+    write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, RunForge},
+    handback::remainder::{self, LEFT_TSV},
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
     reviewed::{LastReading, Verdict},
@@ -312,6 +315,16 @@ fn answered(
             {
                 return Err(changed());
             }
+            // Work that its owner left keeps the issue open, as after an agreement.
+            if let Some(rest) = one_owner::rest(&run.step_dir(name)?)? {
+                let path = run.step_dir(name)?.join(LEFT_TSV);
+                let tsv = read_optional_file(&path)?;
+                let (_, chosen) = remainder::link(&mut table, name, &rest, &tsv)?;
+                write_atomic(
+                    &path,
+                    &remainder::keep(&tsv, &rest, &remainder::names(&chosen)),
+                )?;
+            }
             let op = Op::SettleMerged(read.facts.accepted(reference));
             apply(&mut table, &mut lists, name, &op)?;
         } else {
@@ -360,6 +373,11 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     same_issue(step)?;
     let mut lines = vec![format!("step {name} {}", step.state)];
     lines.extend(unreviewed::lines(step));
+    let dir = run.step_dir(name)?;
+    if let Some(rest) = one_owner::rest(&dir)? {
+        let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
+        lines.extend(remainder::replay(&table, name, &rest, &tsv)?.map(|(line, _)| line));
+    }
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {
         let text = format!("{} (/implement-epic)", unreviewed::lines(step).join("\n"));

@@ -9,7 +9,11 @@ use super::super::{
     table::{StateTable, Step, StepState, is_change_ref},
     timeline::{Form as _, Risk, is_full_sha},
 };
-use super::{OwnerHandback, Verdict, check_landing, refs, short, split_keys, step_verdict};
+use super::{
+    OwnerHandback, Verdict, check_landing, refs,
+    remainder::{Left, NOTHING},
+    short, split_keys, step_verdict,
+};
 use std::collections::BTreeSet;
 
 /// The escalation kinds a protocol-2 owner may raise: no review item leaves
@@ -72,9 +76,7 @@ pub struct OwnerHandbackV2 {
     pub settled: Option<Settled>,
     pub decided_alone: u32,
     pub next: Option<NextPhase>,
-    pub left: Option<String>,
-    /// Whether it says itself what is left, `none` too: a short one may leave it out.
-    pub gives_left: bool,
+    pub left: Left,
     /// The request that a short hand-back answers (#9740).
     pub request: Option<String>,
     /// The counts that a short hand-back calls unknown.
@@ -209,19 +211,19 @@ fn next(value: &str, verdict: Verdict) -> Result<Option<NextPhase>, String> {
 }
 
 /// `left`: what of the issue the PRs leave undone; `none` or `-` for nothing.
-fn left(value: &str, verdict: Verdict) -> Result<Option<String>, String> {
+fn left(value: &str, verdict: Verdict) -> Result<Left, String> {
     match value {
         "" => return Err("left is blank: give it, or none".to_owned()),
-        "none" | "-" => return Ok(None),
+        NOTHING | "-" => return Ok(Left::Nothing),
         _ => {}
     }
     if matches!(verdict, Verdict::Escalate | Verdict::AlreadyDone) {
         return Err(format!(
-            "left is for merged, review-required and agreed: give `left: none` on {}",
+            "left is for more, merged, review-required and agreed: give `left: none` on {}",
             verdict.as_str()
         ));
     }
-    Ok(Some(value.to_owned()))
+    Ok(Left::Rest(value.to_owned()))
 }
 
 fn optional_text(key: &str, value: &str) -> Result<Option<String>, String> {
@@ -287,12 +289,14 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
         settled: settled(get("settled"))?,
         reviewers: optional_text("reviewers", get("reviewers"))?,
         next: next(get("next"), verdict)?,
-        left: left(get("left"), verdict)?,
+        left: match &short {
+            Some(short) if !short.gives_left => Left::Unsaid,
+            _ => left(get("left"), verdict)?,
+        },
         approvals: repeated.remove("approvals").unwrap_or_default(),
         risk,
         done_why,
         request: short.as_ref().map(|short| short.request.clone()),
-        gives_left: short.as_ref().is_none_or(|short| short.gives_left),
         unknown: short.map_or_default(|short| short.unknown),
         owner,
     };
@@ -361,7 +365,10 @@ pub fn prepare(table: &StateTable, handback: &OwnerHandbackV2) -> Result<OwnerHa
             step.state
         ));
     }
-    if handback.left.is_some() && step.issue.is_none() && handback.owner.verdict != Verdict::More {
+    if handback.left.rest().is_some()
+        && step.issue.is_none()
+        && handback.owner.verdict != Verdict::More
+    {
         return Err(format!("`{name}` has no issue: give `left: none`"));
     }
     let mut prepared = handback.clone();

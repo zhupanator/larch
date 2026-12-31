@@ -17,9 +17,37 @@ use std::fmt::Write as _;
 /// A step's record of who holds the rest of its issue: `<text>\t<steps>`.
 pub const LEFT_TSV: &str = "left.tsv";
 
-/// What the owner of a step under protocol 3 named last as the `left` of a `more`:
-/// that of the agreement which larch writes. Its account never says it.
+/// What the owner of a step under protocol 3 named last as its `left`.
+///
+/// It becomes that of the agreement which larch writes. The account never says it. It
+/// holds [`NOTHING`] once taken back, so that no older copy comes in its place.
 pub const REST: &str = "rest.md";
+
+/// How a hand-back says that nothing is left.
+pub const NOTHING: &str = "none";
+
+/// What a hand-back says of the rest of the step's issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Left {
+    /// Nothing: a short hand-back left the field out, and what an earlier one said
+    /// stands.
+    Unsaid,
+    /// That the pull requests do the whole issue.
+    Nothing,
+    /// This text, of what they don't do.
+    Rest(String),
+}
+
+impl Left {
+    /// What is left, if it names something.
+    #[must_use]
+    pub fn rest(&self) -> Option<&str> {
+        match self {
+            Self::Rest(text) => Some(text),
+            Self::Unsaid | Self::Nothing => None,
+        }
+    }
+}
 
 /// Who holds the rest of a step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,13 +248,13 @@ pub fn holders(table: &StateTable, name: &str, text: &str, tsv: &str) -> Result<
 
 /// The line for the session: `remainder linked <steps>`, or
 /// `remainder add <new step> <issue> <step> the rest of <issue> after step
-/// <step>: <text>`.
+/// <step>: <text>`, the text as the state's notes hold it.
 fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
     match holders {
         Holders::Linked(steps) => format!("remainder linked {}", steps.join(",")),
         Holders::Add(new) => format!(
             "remainder add {new} {issue} {name} the rest of {issue} after step {name}: {}",
-            flat(text)
+            flat(text).replace('|', "/")
         ),
     }
 }

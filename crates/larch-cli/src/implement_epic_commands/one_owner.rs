@@ -31,7 +31,7 @@ use larch_core::{
         brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
-        handback::{remainder::REST, v2::OwnerHandbackV2},
+        handback::remainder::{Left, NOTHING, REST},
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
@@ -307,19 +307,18 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     last.map_or(Ok(()), |request| accounted(dir, &request))
 }
 
-/// Keep in `dir` what the hand-back `given` of the step's owner says of the rest of
-/// the issue: another text replaces it, `none` takes it back, and one that says
-/// nothing of it leaves it.
+/// Keep in `dir` what a hand-back of the step's owner says is `left` of the issue,
+/// where it says something: that nothing is, too.
 ///
 /// # Errors
-/// Names the file that can't be written or removed.
-pub(super) fn keep_rest(dir: &Path, given: &OwnerHandbackV2) -> Result<(), String> {
-    let path = dir.join(REST);
-    match &given.left {
-        Some(left) => write_atomic(&path, &format!("{left}\n")),
-        None if given.gives_left => remove_file_if_present(&path),
-        None => Ok(()),
-    }
+/// Names the file that can't be written.
+pub(super) fn keep_rest(dir: &Path, left: &Left) -> Result<(), String> {
+    let text = match left {
+        Left::Unsaid => return Ok(()),
+        Left::Nothing => NOTHING,
+        Left::Rest(text) => text,
+    };
+    write_atomic(&dir.join(REST), &format!("{text}\n"))
 }
 
 /// What of the step's issue its pull requests don't do, as its owner named it last.
@@ -328,7 +327,23 @@ pub(super) fn keep_rest(dir: &Path, given: &OwnerHandbackV2) -> Result<(), Strin
 /// Names the file that can't be read.
 pub(super) fn rest(dir: &Path) -> Result<Option<String>, String> {
     let kept = read_optional_text(&dir.join(REST))?;
-    Ok(kept.map(|text| one_line(&text)))
+    Ok(kept
+        .map(|text| one_line(&text))
+        .filter(|text| text != NOTHING))
+}
+
+/// Hold a hand-back that ends the step to what stands of the issue: it says itself
+/// that nothing is left.
+///
+/// # Errors
+/// Names what still stands.
+pub(super) fn hold_to_rest(dir: &Path, left: &Left) -> Result<(), String> {
+    match rest(dir)? {
+        Some(rest) if *left == Left::Unsaid => Err(format!(
+            "what you left of the issue still stands: {rest}: give `left: none` with `already-done` if that is done too, else do it and hand back `more`"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the account of the owner of request `request` is there, in form and

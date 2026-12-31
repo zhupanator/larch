@@ -17,6 +17,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         advancing::{Ports, advance_at},
         binding::{Pace, set_test_pace},
         bindings::{set_test_processes, test_processes},
+        carrying::carry_step,
         evidence_gate::TEST_DEMANDS,
         outage::Waiting,
         remainders::place,
@@ -33,7 +34,11 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         keeping::{REVIEWS, untaken},
     };
     use larch_core::implement_epic::{
-        advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
+        advance::HEADINGS,
+        ci::{CheckState, Conclusion},
+        forge::ForgeKind,
+        requests::How,
+        table::StepState,
     };
     use larch_core::review_engine::{remainder::read_remainder, subject::Party};
     use larch_test_support::{CallHook, FakePipeline, git};
@@ -668,6 +673,19 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
         // Without a rest, whether the issue is done is the session's to say.
         assert_eq!(next, ["judge s1", "start s1-rest.1"][added]);
+        let issue = whole.host.run.table().expect("table").steps[0]
+            .issue
+            .clone();
+        let issue = issue.expect("an issue");
+        let is_open = || whole.child.looped.world.forge.state().issues[&issue].open;
+        if added == 0 {
+            let run = whole.host.dir();
+            verb(&["step", "--run", &run, "close", "s1"]).expect("closed");
+            assert!(!is_open());
+            // It stays closed, and nothing is asked for it any more.
+            assert_eq!(whole.host.next(), "wait -");
+        }
+        assert_eq!(is_open(), added > 0);
         let dir = whole.host.step_dir("s1");
         let text = fs::read_to_string(dir.join("handback.md")).expect("the hand-back");
         assert!(text.contains("verdict: agreed\n"), "{text}");
@@ -679,57 +697,91 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         (added, holds)
     }
 
-    /// #10625: a check that its account says still runs is no rest of the issue. One
-    /// that its hand-back names is, and gets its step once.
-    #[test]
-    fn only_a_rest_that_the_hand_back_names_gets_a_step() {
-        for kind in KINDS {
-            for (left, rest) in [
-                ("", (0, String::new())),
-                ("left: the docs\n", (1, "the docs\ts1-rest\n".to_owned())),
-            ] {
-                let whole = Whole::new(kind);
-                whole
-                    .noted
-                    .set("- The check of the repair (job first-1-3) runs, not awaited.");
-                whole.left.set(left);
-                let head = whole.child.head();
-                for program in ["codex", "sonnet"] {
-                    whole.child.finds_nothing(program, &head);
-                }
-                whole.confirms();
-                whole.opened();
-                let next = whole.on();
-                assert_eq!(landed_with(&whole, next), rest);
+    /// Both forges' step whose account says that a check still runs, and whose hand-back
+    /// has the line `left`.
+    fn noted_with(left: &'static str) -> [(usize, String); 2] {
+        KINDS.map(|kind| {
+            let whole = Whole::new(kind);
+            whole
+                .noted
+                .set("- The check of the repair (job first-1-3) runs, not awaited.");
+            whole.left.set(left);
+            let head = whole.child.head();
+            for program in ["codex", "sonnet"] {
+                whole.child.finds_nothing(program, &head);
             }
-        }
+            whole.confirms();
+            whole.opened();
+            // It runs still at the first look at the head, and has passed at the next.
+            let mut runs = check("test", Conclusion::Success);
+            (runs.state, runs.completed) = (CheckState::Running, None);
+            let polls = vec![vec![runs], vec![check("test", Conclusion::Success)]];
+            let app = names(kind).app;
+            let forge = &whole.child.looped.world.forge;
+            forge.script_checks(app, &head, polls);
+            let next = whole.on();
+            landed_with(&whole, next)
+        })
     }
 
-    /// #10625: a rest stands over the turns that say nothing of it, each of which shows
-    /// it, until its owner takes it back.
+    /// #10625: a check that its account says still runs is no rest of the issue.
     #[test]
-    fn a_rest_stands_until_its_owner_takes_it_back() {
-        for (last, rest) in [
-            ("", (1, "the docs\ts1-rest\n".to_owned())),
-            ("left: none\n", (0, String::new())),
-        ] {
-            let whole = Whole::new(ForgeKind::GitHub);
-            disputed(&whole.child);
-            whole.left.set("left: the docs\n");
-            let pr = whole.opened();
-            whole.left.set("");
-            let mut next = whole.on();
-            let mut turns = 0;
-            while next.starts_with("wake ") {
-                turns += 1;
-                whole.left.set(if turns == 3 { last } else { "" });
-                let turn = whole.owner_answers(&next, &pr);
-                assert_eq!(said(&turn, "left "), "the docs");
-                next = whole.on();
+    fn what_an_account_notes_is_no_rest_of_the_issue() {
+        assert_eq!(noted_with(""), [(); 2].map(|()| (0, String::new())));
+    }
+
+    /// #10625: a rest that its hand-back names gets its step once.
+    #[test]
+    fn a_rest_that_the_hand_back_names_gets_its_step() {
+        let once = [(); 2].map(|()| (1, "the docs\ts1-rest\n".to_owned()));
+        assert_eq!(noted_with("left: the docs\n"), once);
+    }
+
+    /// A step whose first hand-back names a rest, and whose last has the line `last`.
+    /// Each turn between shows the rest. After `last` the session breaks off twice, and
+    /// the third one also gets what the first one's files hold.
+    fn rest_over_turns(last: &'static str) -> (usize, String) {
+        let mut whole = Whole::new(ForgeKind::GitHub);
+        disputed(&whole.child);
+        whole.left.set("left: the docs\n");
+        let pr = whole.opened();
+        let mut next = whole.on();
+        let mut turns = 0;
+        let mut first = None;
+        while next.starts_with("wake ") {
+            turns += 1;
+            whole.left.set(if turns == 3 { last } else { "" });
+            let turn = whole.owner_answers(&next, &pr);
+            assert_eq!(said(&turn, "left "), "the docs");
+            if turns == 2 {
+                first = Some(Run {
+                    dir: whole.host.run.dir.clone(),
+                });
+                whole.breaks(2);
             }
-            assert_eq!(turns, 3);
-            assert_eq!(landed_with(&whole, next), rest);
+            if turns == 3 {
+                // What it says is recorded, and the review goes on.
+                assert!(whole.host.next().starts_with("wait"));
+                whole.breaks(3);
+                let first = first.take().expect("the first session");
+                carry_step(&whole.host.run, &first, "s1", false).expect("carried");
+            }
+            next = whole.on();
         }
+        assert_eq!(turns, 3);
+        landed_with(&whole, next)
+    }
+
+    /// #10625: a rest stands over the turns that say nothing of it.
+    #[test]
+    fn a_rest_stands_over_turns_that_do_not_name_it() {
+        assert_eq!(rest_over_turns(""), (1, "the docs\ts1-rest\n".to_owned()));
+    }
+
+    /// #10625: one that its owner takes back gets no step.
+    #[test]
+    fn a_rest_that_is_taken_back_gets_no_step() {
+        assert_eq!(rest_over_turns("left: none\n"), (0, String::new()));
     }
 
     /// Astra and its stand-in are out for the next `looks`.

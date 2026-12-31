@@ -41,8 +41,8 @@ const DEMANDED_LIST: &str = "demanded.json";
 const DEMANDED_MERGE_LIST: &str = "demanded-merge.json";
 /// What they demand before a push and larch can't start, which the main agent runs.
 const BY_HAND: &str = "demanded-by-hand.txt";
-/// The commit on which all of that passed.
-const BY_HAND_PASSED: &str = "demanded-by-hand.passed";
+/// The same for what is due only before the merge.
+const MERGE_BY_HAND: &str = "demanded-merge-by-hand.txt";
 /// What the last failed demanded check said, for the fixer.
 const DEMANDED_FAILURE: &str = "demanded-check-failure.md";
 const BESIDE_SITE: &str = "step8-beside";
@@ -262,24 +262,43 @@ pub fn holds_a_push(tmpdir: &Path) -> bool {
         || list_in(&tmpdir.join(DEMANDED_LIST)).is_ok_and(|list| !list.checks.is_empty())
 }
 
-/// Whether what is run by hand, if anything is, passed on the commit now checked out.
-fn by_hand(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
-    let (checks, passed) = (tmpdir.join(BY_HAND), tmpdir.join(BY_HAND_PASSED));
-    if !checks.exists() {
-        return Ok(());
-    }
+/// Whether what `list` names, if anything, passed by hand on the commit now
+/// checked out. The file beside it says so: the commit's id, then each check that
+/// passed there. So a new commit and a check that is added later are asked for.
+fn by_hand(tmpdir: &Path, repo_root: &Path, list: &str) -> Result<(), String> {
+    let list = tmpdir.join(list);
+    let named = match fs::read_to_string(&list) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        text => text.map_err(|error| format!("{}: {error}", list.display()))?,
+    };
     let head = GixRepository::open(repo_root)
         .and_then(|repository| repository.resolve_revision(&Revision::new(b"HEAD")))
         .map_err(|error| error.to_string())?
         .to_hex();
-    if fs::read_to_string(&passed).is_ok_and(|commit| commit.trim() == head) {
+    let told = fs::read_to_string(list.with_extension("passed")).unwrap_or_default();
+    let mut told = lines(&told);
+    let there: Vec<&str> = if told.next() == Some(head.as_str()) {
+        told.collect()
+    } else {
+        Vec::new()
+    };
+    let due: Vec<String> = lines(&named)
+        .filter(|check| !there.contains(check))
+        .map(|check| format!("`{check}`"))
+        .collect();
+    if due.is_empty() {
         return Ok(());
     }
+    // What is due comes last, since a long detail is cut.
     Err(format!(
-        "run the checks in {} by hand on {head}, then write that id to {}",
-        checks.display(),
-        passed.display()
+        "run by hand on {head} what {} names and is still due, then write that id and, below it, each check that passed there to the `.passed` file beside it. Due: {}",
+        list.display(),
+        due.join(", ")
     ))
+}
+
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 
 /// Run what the repository's instructions demand before a push, on the commit
@@ -289,7 +308,7 @@ fn by_hand(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
 /// Why the push has to wait.
 pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
     demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
-    by_hand(tmpdir, repo_root).map_err(Hold::List)?;
+    by_hand(tmpdir, repo_root, BY_HAND).map_err(Hold::List)?;
     run_list(tmpdir, repo_root, &tmpdir.join(DEMANDED_LIST))
 }
 
@@ -299,10 +318,14 @@ pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
 /// Why the merge has to wait.
 pub fn demanded_merge_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
     let list = tmpdir.join(DEMANDED_MERGE_LIST);
-    if !list.exists() {
+    let is_listed = list.exists();
+    if is_listed {
+        startable(tmpdir, repo_root, &list).map_err(Hold::List)?;
+    }
+    by_hand(tmpdir, repo_root, MERGE_BY_HAND).map_err(Hold::List)?;
+    if !is_listed {
         return Ok(());
     }
-    startable(tmpdir, repo_root, &list).map_err(Hold::List)?;
     run_list(tmpdir, repo_root, &list)
 }
 
@@ -575,17 +598,32 @@ pub mod tests {
 
     #[test]
     fn a_check_by_hand_holds_every_commit_that_it_has_not_passed_on() {
-        let (_root, repo, tmpdir) = places(None);
-        assert!(!holds_a_push(&tmpdir));
-        fs::write(tmpdir.join(BY_HAND), "cd api && make test\n").expect("the check");
-        assert!(holds_a_push(&tmpdir));
-        for change in ["three\n", "a repair\n"] {
-            commit(&repo, change);
-            let head = git(&repo, &["rev-parse", "HEAD"]);
-            let hold = demanded_checks(&tmpdir, &repo).expect_err("not run on it");
-            assert!(matches!(hold, Hold::List(why) if why.contains(&head)));
-            fs::write(tmpdir.join(BY_HAND_PASSED), format!("{head}\n")).expect("passed");
-            demanded_checks(&tmpdir, &repo).expect("nothing holds the push");
+        type Checks = fn(&Path, &Path) -> Result<(), Hold>;
+        let moments: [(&str, Checks); 2] = [
+            (BY_HAND, demanded_checks),
+            (MERGE_BY_HAND, demanded_merge_checks),
+        ];
+        for (name, checks) in moments {
+            let (_root, repo, tmpdir) = places(None);
+            assert!(!holds_a_push(&tmpdir));
+            let list = tmpdir.join(name);
+            let passed = list.with_extension("passed");
+            fs::write(&list, "cd api && make test\n").expect("the check");
+            assert_eq!(holds_a_push(&tmpdir), name == BY_HAND);
+            for change in ["three\n", "a repair\n"] {
+                commit(&repo, change);
+                let head = git(&repo, &["rev-parse", "HEAD"]);
+                let hold = checks(&tmpdir, &repo).expect_err("not run on it");
+                assert!(matches!(hold, Hold::List(why) if why.contains(&head)));
+                fs::write(&passed, format!("{head}\ncd api && make test\n")).expect("passed");
+                checks(&tmpdir, &repo).expect("nothing holds it");
+            }
+            // One that is added on the same commit is asked for alone.
+            fs::write(&list, "cd api && make test\nmake lint | tee log\n").expect("one more");
+            let hold = checks(&tmpdir, &repo).expect_err("the new one is due");
+            assert!(
+                matches!(hold, Hold::List(why) if why.ends_with(" Due: `make lint | tee log`"))
+            );
         }
     }
 

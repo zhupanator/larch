@@ -33,6 +33,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
         settings::Settings,
+        start_texts,
         table::StepState,
     };
     use sha2::{Digest, Sha256};
@@ -81,6 +82,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let world = World::new(kind, epic);
             world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
             let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root per test
+            // What a loop of protocol 3 needs of its installation.
+            for (path, text) in start_texts::shipped() {
+                let path = root.path().join(path);
+                fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+                fs::write(path, text).expect("shipped text");
+            }
             let references = root.path().join("skills/implement-epic/references");
             for briefs in ["v2", "v3"] {
                 fs::create_dir_all(references.join(briefs)).expect("references");

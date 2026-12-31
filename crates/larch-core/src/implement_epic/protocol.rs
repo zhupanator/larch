@@ -52,8 +52,17 @@ impl Runs {
     /// file `found` something that pins no protocol.
     #[must_use]
     pub fn pin_refused(&self, what: &str, found: &str) -> String {
+        // With several to choose from, a guess could change the epic's protocol.
+        let unnamed = if self.newest == OLDEST {
+            format!(", or `{OLDEST}` if no record names one")
+        } else {
+            format!(
+                ". If no record names one, don't guess between {OLDEST} and {}: put back a copy of that directory",
+                self.newest
+            )
+        };
         format!(
-            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names; where it names none, the one in the `protocol` file of its run or loop, or `{OLDEST}` if no record names one",
+            "{what}: its `protocol` file {found}: nothing was changed by this larch, {}. Put the file back with one line, the number of the protocol that the epic's state names; where it names none, the one in the `protocol` file of its run or loop{unnamed}",
             self.version
         )
     }

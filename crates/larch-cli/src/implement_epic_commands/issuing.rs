@@ -5,7 +5,7 @@
 use super::{
     Run,
     granting::read_ledger,
-    ledger::{RUN_TSV, run_root_dirs, run_slug},
+    ledger::{RUN_TSV, read_pairs, run_root_dirs, run_slug},
     lifting::loop_dir,
     operator_answers::{lift_marked, pending, reconcile},
     recording::RecordLock,
@@ -44,7 +44,8 @@ pub(super) fn read_issued(dir: &Path) -> Result<Vec<Issued>, String> {
 }
 
 /// Every run directory of the epic of the loop directory `dir`, the oldest
-/// first: a run is named by its session's start.
+/// first: a run is named by its session's start. One whose `run.tsv` names
+/// another loop is of an epic with the same reference on another host.
 ///
 /// # Errors
 /// Names a run root, or a run whose name is the epic's, that can't be read:
@@ -62,7 +63,13 @@ fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
             }
             there => there.unwrap_or(false),
         };
-        if path != dir && started && read_ledger(&path.join("epic"))?.trim() == epic.trim() {
+        let looped = read_pairs(&path.join(RUN_TSV)).remove("loop");
+        let is_own = looped.is_none_or(|own| Path::new(&own).file_name() == dir.file_name());
+        if path != dir
+            && started
+            && is_own
+            && read_ledger(&path.join("epic"))?.trim() == epic.trim()
+        {
             runs.push(path);
         }
     }

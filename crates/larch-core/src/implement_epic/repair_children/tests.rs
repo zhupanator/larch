@@ -13,6 +13,7 @@ mod repair_children_tests {
         },
         review_engine::{
             grouping::{Group, Lines},
+            left::Cause,
             repairs::Due,
             subject::{ItemId, Place, Severity, Unit},
         },
@@ -290,7 +291,10 @@ mod repair_children_tests {
             traced(&all[..1], &table, checks).swap_remove(0)
         };
         let failed = first(&all, &[check("b3", true), check("b3", false)]);
-        assert!(failed.ends_with("; checked: it doesn't hold: a test"), "{failed}");
+        assert!(
+            failed.ends_with("; checked: it doesn't hold: a test"),
+            "{failed}"
+        );
         assert!(first(&all, &[]).ends_with("; not checked"));
         let mut hidden = all.to_vec();
         hidden[0].findings[0].private = true;

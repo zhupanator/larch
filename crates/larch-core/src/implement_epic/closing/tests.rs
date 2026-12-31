@@ -269,7 +269,7 @@ The final review: 1 cycle, 1 round.
 - cycle 1: repairs 0, critical 0 = the last cycle
 
 What became of each finding, for you alone:
-- acme/app C1-R1-F1 "a slow page": no repair
+- acme/app C1-R1-F1 \"a slow page\": no repair
 
 The next lines are for you alone: they tell of findings, which other readers may not see.
 

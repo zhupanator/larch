@@ -556,7 +556,10 @@ pub fn traced(all: &[Findings], table: &StateTable, checks: &[Verified]) -> Vec<
             if let Some(told) = told {
                 let _ = write!(line, " \"{}\"", told.title);
             }
-            let step = table.steps.iter().find(|it| repaired_by(it).contains(&name));
+            let step = table
+                .steps
+                .iter()
+                .find(|it| repaired_by(it).contains(&name));
             let Some(step) = step else {
                 lines.push(format!("{line}: no repair"));
                 continue;

@@ -152,7 +152,7 @@ fn word_in(directory: &Path) -> io::Result<Option<String>> {
 }
 
 fn vouched(arguments: &VouchArguments) -> Result<String, String> {
-    let text = told(&without_secret(arguments.text.trim())?);
+    let text = told(arguments.text.trim());
     if text.is_empty() || text.chars().count() > WORD_CHARS {
         return Err(format!("--text takes 1 to {WORD_CHARS} characters"));
     }

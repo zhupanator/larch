@@ -10,7 +10,7 @@ use larch_test_support::{git, write_program};
 use std::{
     fs,
     io::Read as _,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread::sleep,
@@ -1151,10 +1151,12 @@ fn a_changed_tool_or_setting_ends_a_pass() {
     let sandbox = Sandbox::committed(PASS);
     let home = sandbox.path("home");
     let toolchain = home.join(".rustup/toolchains/own/bin");
-    let library = home.join(".rustup/toolchains/own/lib/rustlib/target/lib/libstd.rlib");
-    for directory in [&toolchain, library.parent().expect("lib")] {
+    let (library, own) = (sandbox.path("shared/target/lib/libstd.rlib"), home.join(".rustup/toolchains/own"));
+    for directory in [&toolchain, &own.join("lib"), library.parent().expect("lib")] {
         fs::create_dir_all(directory).expect("toolchain");
     }
+    symlink(sandbox.path("shared"), own.join("lib/rustlib")).expect("a shared library");
+    symlink(&own, sandbox.path("shared/loop")).expect("a loop");
     fs::write(&library, "std").expect("library");
     write_program(&toolchain.join("rustc"), "#!/bin/sh\nexit 0\n");
     let run = |more: &[(&str, &str)]| {
@@ -1190,6 +1192,12 @@ fn a_changed_tool_or_setting_ends_a_pass() {
     assert!(!run(&[]));
     assert!(!run(&[]));
     fs::remove_dir(sandbox.path("rust-toolchain")).expect("no file");
+    // So do settings in the checkout that Git ignores.
+    fs::write(sandbox.path("repo/.git/info/exclude"), ".cargo\n").expect("exclude");
+    fs::create_dir(sandbox.path("repo/.cargo")).expect("ignored");
+    fs::write(sandbox.path("repo/.cargo/config.toml"), "[net]\n").expect("config");
+    assert!(!run(&[]), "ignored settings");
+    assert!(run(&[]));
     // The same text at another place may name another program.
     fs::rename(sandbox.path(".cargo/config.toml"), sandbox.path(".cargo/config")).expect("config");
     assert!(!run(&[]));
@@ -1296,5 +1304,10 @@ fn no_secret_of_the_owner_is_kept_or_shown() {
         assert_eq!(code, Some(0), "{answer}");
         let kept = fs::read_to_string(sandbox.path("step/checks/1/vouched.json")).expect("word");
         assert!(!kept.contains(&secret), "{kept}");
+        let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [{"rule": word, "words": []}]});
+        fs::write(sandbox.path("bad.json"), list.to_string()).expect("list");
+        let (code, answer) = sandbox.other("owed", &["--demanded", &sandbox.path("bad.json").display().to_string()]);
+        assert_eq!(code, Some(1), "{answer}");
+        assert!(!answer.contains(&secret), "{answer}");
     }
 }

@@ -472,7 +472,7 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     if merged.len() == all.len() {
         return Ok(());
     }
-    let words = note_words(dir, row)?;
+    let words = note_words(dir, &table, row)?;
     let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &words, text)?;
     made.merged = merged;
     keep_transfer(dir, &made)

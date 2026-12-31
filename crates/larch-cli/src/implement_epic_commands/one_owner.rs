@@ -217,6 +217,17 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
         .then(|| Due::new(Cause::Unblocked, vec![own.display().to_string()])))
 }
 
+/// The phase that the last hand-back `more` in the step directory `dir` named.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn next_phase(dir: &Path) -> Result<Option<NextPhase>, String> {
+    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
+    (!next.is_empty())
+        .then(|| NextPhase::parse_file(&next))
+        .transpose()
+}
+
 /// What the step's records say is due where nothing else does: the round its
 /// owner left, by its findings. A red or a conflict of a head that the step's
 /// PRs, at `heads`, have left is none.
@@ -224,10 +235,7 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, String> {
-    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
-    let next = (!next.is_empty())
-        .then(|| NextPhase::parse_file(&next))
-        .transpose()?;
+    let next = next_phase(dir)?;
     let (round, work) = match next.as_ref().map(|next| &next.phase) {
         // What the review asks for was owed, and is asked anew at each turn.
         Some(Phase::Round(..)) if next.as_ref().is_some_and(is_of_review) => return Ok(None),

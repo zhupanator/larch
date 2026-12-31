@@ -37,7 +37,7 @@ use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
-        brief::{NEXT_PHASE, NextPhase, Phase, Role},
+        brief::{NextPhase, Phase, Role},
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -1723,7 +1723,7 @@ impl Driver<'_> {
             self.pace.now(),
         );
         if cause == Cause::More {
-            let what = next_phase(dir)?.map_or_else(
+            let what = one_owner::next_phase(dir)?.map_or_else(
                 || dir.join(&made.expects).display().to_string(),
                 |next| more(&next),
             );
@@ -2344,7 +2344,7 @@ fn due(
     due.extend(left);
     // Why the last operation ended at the owner is due beside all else, as words that
     // somebody put into the step's note meanwhile. Else it would never hear of them.
-    let next = next_phase(dir)?;
+    let next = one_owner::next_phase(dir)?;
     let ended = next.filter(|next| next.phase == Phase::FirstReview && next.advice.is_some());
     if let Some(next) = ended {
         one_owner::join(&mut due, vec![Due::new(Cause::More, vec![more(&next)])]);
@@ -2398,14 +2398,6 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })
-}
-
-/// The phase that the last hand-back `more` in the step directory `dir` named.
-fn next_phase(dir: &Path) -> Result<Option<NextPhase>, String> {
-    let next = super::read_optional_file(&dir.join(NEXT_PHASE))?;
-    (!next.is_empty())
-        .then(|| NextPhase::parse_file(&next))
-        .transpose()
 }
 
 /// `next` as the evidence of what is more, with its why.

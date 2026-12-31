@@ -11,8 +11,9 @@ mod review_engine_discussing_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             claims::{Claim, Group, Inventory, Outcome, Sorting},
-            conversation::{Launch, Ran, RunsOn, Setup, Spent},
+            conversation::{Launch, Ran, RunsOn, Spent},
             discussion::{Discussion, Seat},
+            panel::Setup,
             record::{RecordRef, write},
             settled::{Settled, Settlement},
             subject::{
@@ -103,7 +104,7 @@ mod review_engine_discussing_tests {
     fn runs_on(model: &str) -> RunsOn {
         RunsOn {
             setup: Setup {
-                program: VendorProgram::Codex,
+                cli: VendorProgram::Codex,
                 model: model.to_owned(),
                 effort: None,
             },

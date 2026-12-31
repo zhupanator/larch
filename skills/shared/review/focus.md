@@ -2,7 +2,7 @@
 
 **Consumer**: Every panel reviewer, Codex included.
 
-**Contract**: The five focuses each reviewer goes through once its own search is done.
+**Contract**: The five focuses each reviewer goes through once its own search is done. Under protocol 3 a specialist of the final review gets one of them instead.
 
 **When to load**: Put into a reviewer's brief by `brief --role review`, after the search.
 

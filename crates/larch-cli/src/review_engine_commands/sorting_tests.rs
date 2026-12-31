@@ -166,11 +166,7 @@ mod review_engine_sorting_tests {
                     return Err(out.clone());
                 }
                 Ok(RunsOn {
-                    setup: larch_core::review_engine::conversation::Setup {
-                        program: one.setup.cli,
-                        model: one.setup.model.clone(),
-                        effort: one.setup.effort.clone(),
-                    },
+                    setup: one.setup.clone(),
                     account: "own".to_owned(),
                 })
             };

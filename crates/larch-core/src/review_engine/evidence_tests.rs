@@ -6,13 +6,11 @@ mod by_reviewer_tests {
         implement_epic::{publishing::Kind, rounds::IdComment},
         review_engine::{
             call::{CallId, Duty},
-            evidence::{
-                AnswerFile, Finding, Findings, Restored, ShortId, Texts, WHOLE, marker,
-                parse_marker, parse_unit, restore, unit_name,
-            },
+            evidence::{AnswerFile, Finding, Findings, ShortId, Texts, parse_unit, unit_name},
             panel::{ROLES, Setup},
+            posted::{Restored, answer_comment, marker, parse_marker, public, restore},
             record::{read, write},
-            subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit},
+            subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit, WHOLE},
         },
     };
 
@@ -42,6 +40,8 @@ mod by_reviewer_tests {
             .map(|(number, text)| Finding {
                 number,
                 title: format!("Finding {number}"),
+                at: format!("src/a.rs:{number}"),
+                older: None,
                 text: (*text).to_owned(),
             })
             .collect();
@@ -54,6 +54,7 @@ mod by_reviewer_tests {
             },
             brief: "1".to_owned(),
             revisions: Vec::new(),
+            read: Vec::new(),
             findings,
         }
     }
@@ -154,8 +155,9 @@ mod by_reviewer_tests {
         ] {
             assert_eq!(unit_name(&unit), name);
             let file = AnswerFile::of(&call("epic-data", "wire-forms"));
-            let line = marker(&unit, &file);
-            assert_eq!(parse_marker(&line), Some((unit, file)), "{line}");
+            let name = file.to_string();
+            let line = marker(&unit, &name);
+            assert_eq!(parse_marker(&line), Some((unit, name.as_str())), "{line}");
         }
         for name in [
             "",
@@ -242,13 +244,13 @@ mod by_reviewer_tests {
         let restored = |records: &[&Findings]| {
             let comments: Vec<IdComment> = (1..)
                 .zip(records)
-                .map(|(id, record)| comment(id, "me", &record.comment().expect("comment")))
+                .map(|(id, record)| comment(id, "me", &answer_comment(*record).expect("comment")))
                 .collect();
             restore("a/app#1", &unit, &comments, &["me"])
         };
 
         let whole = restored(&[&record, &reworded]);
-        let texts = Texts::of(whole.answers.values(), []).expect("texts");
+        let texts = Texts::of(whole.findings.values(), []).expect("texts");
         let source = texts.resolve(&name).expect("the original");
         assert_eq!(
             (source.text, source.revisions),
@@ -257,7 +259,7 @@ mod by_reviewer_tests {
 
         for left in [&[][..], &[&reworded], &[&elsewhere]] {
             let left = restored(left);
-            let texts = Texts::of(left.answers.values(), []).expect("texts");
+            let texts = Texts::of(left.findings.values(), []).expect("texts");
             let why = texts.resolve(&name).expect_err("the original is gone");
             assert!(
                 why.contains("epic-data-1 of assignment logs") && why.contains("missing"),
@@ -301,7 +303,7 @@ mod by_reviewer_tests {
         records.push(found(stand_in, &[]));
         let comments: Vec<IdComment> = (1..)
             .zip(&records)
-            .map(|(id, record)| comment(id, "me", &record.comment().expect("comment")))
+            .map(|(id, record)| comment(id, "me", &answer_comment(record).expect("comment")))
             .collect();
         let last = &comments.last().expect("the stand-in's").body;
         assert!(
@@ -312,10 +314,10 @@ mod by_reviewer_tests {
         let unit = Unit::Epic { cycle: 2 };
         let restored = restore("a/app#1", &unit, &comments, &["me"]);
         assert_eq!(restored.skipped, [""; 0]);
-        assert_eq!(restored.answers.len(), records.len());
+        assert_eq!(restored.findings.len(), records.len());
         for record in &records {
             assert_eq!(
-                restored.answers.get(&AnswerFile::of(&record.call)),
+                restored.findings.get(&AnswerFile::of(&record.call)),
                 Some(record)
             );
         }
@@ -329,11 +331,11 @@ mod by_reviewer_tests {
         let record = found(call("epic-data", WHOLE), &["first"]);
         let mut later = record.clone();
         later.findings[0].text = "second".to_owned();
-        let body = record.comment().expect("comment");
+        let body = answer_comment(&record).expect("comment");
         let cut = &body[..body.len() - 5];
         let foreign = body.replace("a/app#1", "a/app#2");
         let comments = [
-            comment(1, "someone", &later.comment().expect("comment")),
+            comment(1, "someone", &answer_comment(&later).expect("comment")),
             comment(2, "me", cut),
             comment(3, "me", &foreign),
             comment(
@@ -341,13 +343,13 @@ mod by_reviewer_tests {
                 "me",
                 "<!-- implement-epic:@cycle-2:findings-1-codex.md -->\n",
             ),
-            comment(6, "me", &later.comment().expect("comment")),
+            comment(6, "me", &answer_comment(&later).expect("comment")),
             comment(5, "me", &body),
         ];
         let unit = Unit::Epic { cycle: 2 };
         let restored = restore("a/app#1", &unit, &comments, &["me"]);
         let file = AnswerFile::of(&record.call);
-        assert_eq!(restored.answers.get(&file), Some(&record));
+        assert_eq!(restored.findings.get(&file), Some(&record));
         let said = [
             "by someone",
             "is cut",
@@ -389,18 +391,18 @@ mod by_reviewer_tests {
             record.findings[1].title = title;
             record.findings[1].text = text;
             let whys = [
-                record.clone().public().expect_err("refused"),
-                record.comment().expect_err("not posted"),
+                public(&record).expect_err("refused").to_string(),
+                answer_comment(&record).expect_err("not posted"),
                 write(&record).expect_err("not kept"),
             ];
             for why in whys {
                 assert!(why.contains(says) && !why.contains(body), "{why}");
             }
             // One that got there another way doesn't count.
-            let posted = (clean.comment().expect("comment")).replace("second", &mark);
+            let posted = (answer_comment(&clean).expect("comment")).replace("second", &mark);
             let unit = Unit::Epic { cycle: 2 };
             let restored = restore("a/app#1", &unit, &[comment(1, "me", &posted)], &["me"]);
-            assert!(restored.answers.is_empty() && restored.skipped.len() == 1);
+            assert!(restored.findings.is_empty() && restored.skipped.len() == 1);
         }
     }
 
@@ -408,17 +410,17 @@ mod by_reviewer_tests {
     fn an_answer_is_kept_and_posted_in_one_public_form() {
         let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
         let record = found(call("epic-security", WHOLE), &[&format!("it logs {token}")]);
-        let why = record.comment().expect_err("a secret");
+        let why = answer_comment(&record).expect_err("a secret");
         assert!(
             why.contains("public form") && !why.contains(&token),
             "{why}"
         );
-        let public = record.public().expect("public");
+        let public = public(&record).expect("public");
         assert!(!public.findings[0].text.contains(&token));
-        let body = public.comment().expect("comment");
+        let body = answer_comment(&public).expect("comment");
         let unit = Unit::Epic { cycle: 2 };
         let restored = restore("a/app#1", &unit, &[comment(1, "me", &body)], &["me"]);
-        let texts = Texts::of(restored.answers.values(), []).expect("texts");
+        let texts = Texts::of(restored.findings.values(), []).expect("texts");
         let name = public.reference(1).expect("reference");
         let source = texts.resolve(&name).expect("there");
         assert_eq!(source.text, public.findings[0].text);

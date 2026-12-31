@@ -1,0 +1,318 @@
+#[cfg(test)]
+mod review_engine_searching_tests {
+    use super::super::{
+        call::{CallId, Duty},
+        conversation::{Began, Launch, RunsOn},
+        evidence::Findings,
+        panel::{Panel, ROLES, Right, Setup, Specialty},
+        searching::{Material, Search, Task, Texts, collect, form, read_answer},
+        subject::{Assignment, Commit, Party, Place, Revision, Unit},
+    };
+
+    use crate::implement_epic::brief::child_scope;
+
+    const CHANGE: &str = "Judge against:";
+    const BUGS: &str = "Find as many real bugs as you can";
+    const ALONE: &str = "Leave unrelated bugs to others unless you've already found one";
+    const ALL_RULES: &str = "You answer for all of the repository's rules.";
+
+    fn call(reviewer: &str) -> CallId {
+        let role = ROLES.iter().find(|role| role.id == reviewer);
+        let stands_for = role.and_then(|role| role.covers);
+        CallId {
+            place: Place {
+                subject: "acme/widgets#7".to_owned(),
+                unit: if reviewer.starts_with("epic") {
+                    Unit::Epic { cycle: 1 }
+                } else {
+                    Unit::Child {
+                        step: "7b".to_owned(),
+                    }
+                },
+                round: 1,
+            },
+            reviewer: Party::new(reviewer).expect("party"),
+            stands_for: stands_for.map(|role| Party::new(role).expect("party")),
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty: Duty::Search,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    fn revisions() -> Vec<Revision> {
+        vec![Revision {
+            of: "acme/widgets#12".to_owned(),
+            base: Commit::new(&"a".repeat(40)).expect("commit"),
+            head: Commit::new(&"b".repeat(40)).expect("commit"),
+        }]
+    }
+
+    fn brief(call: &CallId, rules: &[(String, String)], scope: &str) -> String {
+        let files = [("issue.md".to_owned(), "the issue".to_owned())];
+        let material = Material {
+            scope,
+            files: &files,
+            rules,
+            rule_lists: "",
+            revisions: &revisions(),
+        };
+        let launch = Launch {
+            runs_on: RunsOn {
+                setup: setup(),
+                account: "own".to_owned(),
+            },
+            resume: None,
+            began: Began::First,
+            unseen: Vec::new(),
+        };
+        let staged = Texts::of(call)
+            .expect("texts")
+            .files(&material, &launch, None);
+        assert_eq!(staged.len(), 2 + rules.len());
+        staged[0].1.clone()
+    }
+
+    fn rules() -> Vec<(String, String)> {
+        vec![("AGENTS.md".to_owned(), "Write no global.".to_owned())]
+    }
+
+    /// Acceptance 1: every role's search, focus and duty for the rules, by the
+    /// role alone.
+    #[test]
+    fn a_roles_brief_holds_its_whole_task() {
+        for role in ROLES.iter().filter(|role| role.may(Right::Propose)) {
+            let call = call(role.id);
+            let brief = brief(&call, &rules(), "What the epic landed.");
+            let own = role.id.starts_with("child-generic");
+            assert_eq!(brief.contains(CHANGE), own, "{}", role.id);
+            assert_eq!(brief.contains(BUGS), !own, "{}", role.id);
+            assert_eq!(brief.contains(ALL_RULES), role.answers_for_rules());
+            assert!(brief.contains("What the epic landed."), "the scope's slot");
+            let focuses = [
+                (
+                    Specialty::Requirements,
+                    "Focus on behavior.",
+                    "a rename reaches prose",
+                ),
+                (
+                    Specialty::Data,
+                    "Focus on interfaces",
+                    "multibyte text included",
+                ),
+                (Specialty::State, "Focus on state", "refusals come before"),
+                (
+                    Specialty::Security,
+                    "Focus on security.",
+                    "untrusted text is escaped",
+                ),
+                (Specialty::Tests, "Focus on tests", "each test can fail"),
+            ];
+            for (focus, text, reminder) in focuses {
+                let has = role.specialty.is_none_or(|own| own == focus);
+                assert_eq!(brief.contains(text), has, "{} {text}", role.id);
+                assert_eq!(brief.contains(reminder), has, "{} {reminder}", role.id);
+            }
+            assert_eq!(brief.contains(ALONE), role.specialty.is_some());
+            let generic = role.specialty.is_none();
+            assert_eq!(brief.contains("a second implementation"), generic);
+            // The search comes before the sweep.
+            let search = brief.find(if own { CHANGE } else { BUGS });
+            assert!(search < brief.find("Focus on"), "{}", role.id);
+            assert!(brief.contains("Give no severity"));
+            assert!(!form(&revisions()).contains("severity"));
+        }
+        let peer = Task::of(&call("epic-peer")).expect_err("it proposes nothing");
+        assert!(peer.contains("epic-peer makes no search"), "{peer}");
+    }
+
+    /// Acceptance 1: the leaf's search text is the one that is sent.
+    #[test]
+    fn the_original_search_stays_with_the_childs_first_reviewer() {
+        let of = |id: &str| Task::of(&call(id)).expect("task").search;
+        assert_eq!(of("child-generic"), Search::Change);
+        assert_eq!(of("child-generic-substitute"), Search::Change);
+        assert_eq!(of("child-proposer"), Search::Bugs);
+        assert_eq!(of("epic-generic"), Search::Bugs);
+        let texts = |id: &str| Texts::of(&call(id)).expect("texts").version();
+        assert_eq!(texts("child-generic"), texts("child-generic-substitute"));
+        assert_ne!(texts("child-generic"), texts("child-proposer"));
+    }
+
+    /// Acceptance 1: the scope of a child, filled whole, in both finders' briefs.
+    #[test]
+    fn a_childs_scope_names_its_requirements() {
+        let scope = child_scope("7b", "acme/widgets#1", "acme/widgets#7");
+        assert!(scope.contains("step 7b of epic acme/widgets#1"));
+        assert!(!scope.contains("{{") && !scope.contains("**Consumer**"));
+        for id in ["child-generic", "child-proposer"] {
+            let brief = brief(&call(id), &rules(), &scope);
+            for part in [
+                "implements issue acme/widgets#7",
+                "the acceptance criteria of the issue",
+                "the decisions that apply to it",
+                "the behavior that the change itself promises",
+                "- `issue.md`",
+            ] {
+                assert!(brief.contains(part), "{id}: {part}");
+            }
+        }
+    }
+
+    /// Acceptance 5.
+    #[test]
+    fn the_rule_files_are_named_and_missing_ones_leave_no_part() {
+        for id in ["child-generic", "child-proposer", "epic-data"] {
+            let with = brief(&call(id), &rules(), "x");
+            assert!(with.contains("## The rules\n") && with.contains("- `rules/AGENTS.md`"));
+            let without = brief(&call(id), &[], "x");
+            assert!(!without.contains("## The rules\n") && !without.contains("rules/"));
+        }
+    }
+
+    fn setup() -> Setup {
+        let panel = Panel::shipped().expect("panel");
+        let id = Party::new("child-proposer").expect("party");
+        panel.reviewer(&id).expect("reviewer").setup.clone()
+    }
+
+    fn read(call: &CallId, before: u32, body: &str) -> Result<Findings, String> {
+        let head = "b".repeat(40);
+        let answer = format!(
+            "Done.\n<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{body}\nIMPLEMENT-EPIC-ANSWER>>>\n"
+        );
+        read_answer((call, &setup(), "v"), &revisions(), before, &answer)
+            .map_err(|fault| fault.to_string())
+    }
+
+    fn finding(number: usize) -> String {
+        format!(
+            "### {number}. defect {number}\nat: src/a.rs:{number}\nSituation: a cut file\nExpected: a refusal\nActual: it reads as empty\nRules: none\nAssumption: no guard above\nRepair: refuse it\n"
+        )
+    }
+
+    fn many(count: usize) -> String {
+        let all: String = (1..=count).map(finding).collect();
+        format!("{all}read: src/a.rs, src/b.rs\nfindings: {count}")
+    }
+
+    /// Acceptance 2: any number, from every finder, whatever model it runs on.
+    #[test]
+    fn every_finder_may_report_any_number() {
+        for role in ROLES.iter().filter(|role| role.may(Right::Propose)) {
+            for count in [6, 12] {
+                let found = read(&call(role.id), 3, &many(count)).expect(role.id);
+                assert_eq!(found.findings.len(), count);
+                // The numbers go on from the rounds before.
+                assert_eq!(found.findings[0].number, 4);
+                assert_eq!(found.read, ["src/a.rs", "src/b.rs"]);
+                assert!(
+                    found.findings[0]
+                        .text
+                        .contains("Assumption: no guard above")
+                );
+            }
+        }
+    }
+
+    /// Acceptance 2: only an explicit clean answer is one.
+    #[test]
+    fn a_clean_answer_says_so() {
+        let call = call("child-proposer");
+        let clean = read(&call, 0, "result: none\nread: src/a.rs\nfindings: 0").expect("clean");
+        assert_eq!(clean.findings.len(), 0);
+        for (body, why) in [
+            ("read: src/a.rs\nfindings: 0", "no `result: none`"),
+            ("result: none\nfindings: 0", "no `read:` line"),
+            ("result: none\nread:\nfindings: 0", "names nothing"),
+            ("result: none\nread: a", "`findings: <count>`"),
+            ("result: none\nread: a\nfindings: 1", "differs from the 0"),
+            (
+                "None found.\nread: a\nfindings: 0",
+                "before the first finding",
+            ),
+        ] {
+            let told = read(&call, 0, body).expect_err(body);
+            assert!(told.contains(why), "{body}: {told}");
+        }
+        let beside = format!("result: none\n{}", many(1));
+        assert!(read(&call, 0, &beside).is_err_and(|why| why.contains("beside")));
+        assert!(read(&call, 0, "").is_err());
+        let gone = read_answer((&call, &setup(), "v"), &revisions(), 0, "I found nothing.");
+        assert!(gone.is_err_and(|why| why.to_string().contains("no markers")));
+    }
+
+    /// Acceptance 3: what a finding lacks is said by its number.
+    #[test]
+    fn a_finding_without_a_place_or_a_failure_is_refused_by_name() {
+        let call = call("child-proposer");
+        let two = many(2);
+        for (from, to, why) in [
+            ("at: src/a.rs:2\n", "", "finding 2 names no place"),
+            ("at: src/a.rs:2\n", "at:\n", "finding 2 names no place"),
+            (
+                "2\nSituation: a cut file\n",
+                "2\nSituation:\n",
+                "finding 2 has no `Situation:`",
+            ),
+            ("### 2.", "### 3.", "`### 2. <title>`"),
+            ("### 2. defect 2", "### 2. ", "`### 2. <title>`"),
+        ] {
+            let told = read(&call, 0, &two.replace(from, to)).expect_err(to);
+            assert!(told.contains(why), "{to}: {told}");
+        }
+        let bare = "### 1. it is bad\nat: src/a.rs:1\nI don't like it.\nread: a\nfindings: 1";
+        let told = read(&call, 0, bare).expect_err("no failure");
+        assert!(told.contains("finding 1 has no `Situation:`, `Expected:`, `Actual:`"));
+    }
+
+    /// What models make of the form, and still say what is asked.
+    #[test]
+    fn stressed_labels_and_parts_of_several_lines_are_read() {
+        let body = "### 1. a leak\n**at:** `src/a.rs:3`\n- older: the base has it\n**Situation:** x\n```text\n### 9. no heading\nread: nothing\n```\nExpected:\n- a refusal\nActual: y\nAssumption: none\nRepair: z\n\nread:\n- `src/a.rs`\n- src/b.rs\nfindings: 1";
+        let found = read(&call("epic-data"), 0, body).expect("read");
+        let one = &found.findings[0];
+        assert_eq!(
+            (one.at.as_str(), one.title.as_str()),
+            ("src/a.rs:3", "a leak")
+        );
+        assert_eq!(one.older.as_deref(), Some("the base has it"));
+        assert!(
+            one.text
+                .starts_with("Situation: x\n```text\n### 9. no heading")
+        );
+        assert_eq!(found.read, ["src/a.rs", "src/b.rs"]);
+    }
+
+    /// Acceptance 6: the form that a brief shows is one that its reader takes.
+    #[test]
+    fn the_form_shown_is_the_form_read() {
+        let call = call("child-proposer");
+        let shown = form(&revisions());
+        let read = read_answer((&call, &setup(), "v"), &revisions(), 0, &shown).expect("read");
+        assert_eq!(read.findings.len(), 1);
+        assert!(brief(&call, &[], "x").contains(&shown));
+    }
+
+    /// Acceptance 4: the same words from two finders are one claim with both,
+    /// and an older defect keeps its mark.
+    #[test]
+    fn answers_become_one_inventory() {
+        let marked = many(2).replace(
+            "at: src/a.rs:1\n",
+            "at: src/a.rs:1\nolder: the base has it\n",
+        );
+        let one = read(&call("child-generic"), 0, &many(1)).expect("one");
+        let two = read(&call("child-proposer"), 0, &marked).expect("two");
+        let place = one.call.place.clone();
+        let both = [one, two];
+        let claims = collect((&place, &revisions()), &both, Vec::new()).expect("claims");
+        assert_eq!(claims.claims.len(), 2);
+        assert_eq!(claims.claims[0].from.len(), 2);
+        assert_eq!(claims.claims[0].older.as_deref(), Some("the base has it"));
+        let mut later = place;
+        later.round = 2;
+        assert!(collect((&later, &revisions()), &both, Vec::new()).is_err());
+        assert!(collect((&later, &[]), &both, Vec::new()).is_err());
+    }
+}

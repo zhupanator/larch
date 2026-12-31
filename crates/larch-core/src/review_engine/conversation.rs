@@ -8,10 +8,11 @@
 
 use super::{
     call::{CallId, Duty},
+    panel::Setup,
     record::Record,
     subject::{Assignment, Party, Place, Unit, distinct, filled},
 };
-use crate::{VendorProgram, reviewer_panel::PanelUsage};
+use crate::{implement_epic::is_token, reviewer_panel::PanelUsage};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -65,14 +66,20 @@ pub(super) fn role(call: &CallId) -> &Party {
 }
 
 impl ConversationId {
+    /// That of `role` on `assignment` in the review that `place` belongs to.
+    #[must_use]
+    pub fn new(place: &Place, role: &Party, assignment: &Assignment) -> Self {
+        Self {
+            review: review_of(place),
+            reviewer: role.clone(),
+            assignment: assignment.clone(),
+        }
+    }
+
     /// The conversation that `call` belongs to.
     #[must_use]
     pub fn of(call: &CallId) -> Self {
-        Self {
-            review: review_of(&call.place),
-            reviewer: role(call).clone(),
-            assignment: call.assignment.clone(),
-        }
+        Self::new(&call.place, role(call), &call.assignment)
     }
 }
 
@@ -97,17 +104,9 @@ impl fmt::Display for ConversationId {
 #[serde(deny_unknown_fields)]
 pub struct RunsOn {
     pub setup: Setup,
-    /// The caller's own name for the login, never an address or a key.
+    /// The caller's own name for the login, never an address or a key: it is
+    /// posted. Only a token is taken.
     pub account: String,
-}
-
-/// A reviewer's program, model and effort.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Setup {
-    pub program: VendorProgram,
-    pub model: String,
-    pub effort: Option<String>,
 }
 
 /// The conversation's record.
@@ -675,7 +674,73 @@ impl Conversation {
     /// Whether the role has an answer to the work of `id`, by whomever.
     #[must_use]
     pub fn is_answered(&self, id: &CallId) -> bool {
-        (self.calls.iter()).any(|call| same_work(&call.id, id) && call.answered())
+        self.answered_by(id).is_some()
+    }
+
+    /// The call that answered the work of `id`, by whomever.
+    #[must_use]
+    pub fn answered_by(&self, id: &CallId) -> Option<&CallId> {
+        (self.calls.iter())
+            .find(|call| same_work(&call.id, id) && call.answered())
+            .map(|call| &call.id)
+    }
+
+    /// It as others may read it: why a call failed or a session was lost can
+    /// quote what the program printed, which stays on its machine.
+    #[must_use]
+    pub fn without_output(&self) -> Self {
+        const LOCAL: &str = "why is on the machine that it ran on";
+        let mut shown = self.clone();
+        for call in &mut shown.calls {
+            if let State::Ended {
+                end: End::Failed { why } | End::SessionLost { why },
+                ..
+            } = &mut call.state
+            {
+                LOCAL.clone_into(why);
+            }
+        }
+        for lost in shown
+            .generations
+            .iter_mut()
+            .filter_map(|it| it.lost.as_mut())
+        {
+            LOCAL.clone_into(lost);
+        }
+        shown
+    }
+
+    /// Count every answered call whose answer `is_here` denies as a failed
+    /// attempt, its charge kept: it was lost with the machine it was given on.
+    pub fn lose_answers(&mut self, is_here: impl Fn(&CallId) -> bool) {
+        for call in &mut self.calls {
+            if let State::Ended {
+                end: end @ End::Answered,
+                ..
+            } = &mut call.state
+                && !is_here(&call.id)
+            {
+                *end = End::Failed {
+                    why: "its answer was lost before it was posted".to_owned(),
+                };
+            }
+        }
+    }
+
+    /// Whether another attempt began before the end of `id` was known, so that
+    /// an answer of it is never taken.
+    #[must_use]
+    pub fn is_superseded(&self, id: &CallId) -> bool {
+        let superseded = |state: &State| {
+            matches!(
+                state,
+                State::Ended {
+                    end: End::Superseded,
+                    ..
+                }
+            )
+        };
+        (self.calls.iter()).any(|call| call.id == *id && superseded(&call.state))
     }
 }
 
@@ -723,7 +788,9 @@ impl Record for Conversation {
         for one in &self.generations {
             let what = format!("a session of {}", one.by);
             filled(&what, "model", &one.runs_on.setup.model)?;
-            filled(&what, "account", &one.runs_on.account)?;
+            if !is_token(&one.runs_on.account) {
+                return Err(format!("{what}: its account is no plain name"));
+            }
             if let Some(session) = &one.session {
                 filled(&what, "id", session)?;
             }

@@ -4,11 +4,13 @@ mod review_engine_checked_tests {
         call::{CallId, Duty},
         checked::{Checked, form, read_answer},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        conversation::{Began, Launch, Launched, RunsOn, Setup},
+        conversation::{Began, Launch, Launched, RunsOn},
         evidence::Texts,
         figures::{Checks, figures},
         left::Cause,
         material::{Material, Origin, PrChange, Push, files},
+        panel::Setup,
+        posted::{answer_comment, restore},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
         subject::{
@@ -16,7 +18,10 @@ mod review_engine_checked_tests {
             Severity, Unit,
         },
     };
-    use crate::{VendorProgram, implement_epic::sorting::Decision};
+    use crate::{
+        VendorProgram,
+        implement_epic::{rounds::IdComment, sorting::Decision},
+    };
     use std::slice::from_ref;
 
     fn commit(digit: char) -> Commit {
@@ -150,6 +155,28 @@ new: 1";
         assert_eq!(read("check", Some(&text), &call()), Ok(Some(checked)));
     }
 
+    /// It is redacted as it is read, and comes back from its comment whole.
+    #[test]
+    fn a_check_comes_back_from_its_comment() {
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let split = SPLIT.replace("the lock stays", &format!("it logs {token}"));
+        let checked = check(&split).expect("read");
+        assert!(!write(&checked).expect("written").contains(&token));
+        let body = answer_comment(&checked).expect("comment");
+        let comment = IdComment {
+            id: "1".to_owned(),
+            author: "me".to_owned(),
+            body,
+        };
+        let place = &checked.call.place;
+        let restored = restore(&place.subject, &place.unit, &[comment], &["me"]);
+        assert_eq!(restored.skipped, [""; 0]);
+        assert_eq!(restored.checks.values().collect::<Vec<_>>(), [&checked]);
+        let mark = format!("-----BEGIN {} KEY-----", "PRIVATE");
+        let refused = check(&SPLIT.replace("the lock stays", &mark));
+        assert!(refused.expect_err("a key").contains("private key"));
+    }
+
     /// A claim's reference leads to the check that raised it, and to no other.
     #[test]
     fn a_claim_of_a_check_resolves_to_the_checkers_own_text() {
@@ -279,7 +306,7 @@ new: 1";
         let launch = Launch {
             runs_on: RunsOn {
                 setup: Setup {
-                    program: VendorProgram::Codex,
+                    cli: VendorProgram::Codex,
                     model: "m".to_owned(),
                     effort: None,
                 },

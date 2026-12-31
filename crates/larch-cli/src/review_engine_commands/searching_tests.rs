@@ -1,0 +1,309 @@
+#[cfg(test)]
+mod review_engine_searching_tests {
+    use super::super::{
+        driving::{Brought, Out},
+        keeping::Keeper,
+        searching::{Asked, Searched, rule_files, search},
+        sorting::{self, Sorted, sort},
+    };
+    use crate::implement_epic_commands::review_cli::ReviewClone;
+    use larch_core::review_engine::{
+        call::{CallId, Duty},
+        conversation::{Launch, Ran, RunsOn, Spent},
+        evidence::Findings,
+        panel::{Level, Panel, Reviewer},
+        searching::{Material, collect},
+        sorting as judging,
+        subject::{Assignment, Commit, Party, Place, Revision, Unit},
+    };
+    use larch_test_support::{FakeProcessRunner, RunFolder, git};
+    use std::{
+        collections::BTreeSet,
+        fs,
+        path::Path,
+        sync::{Condvar, Mutex},
+        time::Duration,
+    };
+
+    const SUBJECT: &str = "a/app#1";
+
+    fn child() -> Unit {
+        Unit::Child {
+            step: "s1".to_owned(),
+        }
+    }
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn revisions() -> Vec<Revision> {
+        let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+        vec![Revision {
+            of: "a/app#2".to_owned(),
+            base: commit("a"),
+            head: commit("b"),
+        }]
+    }
+
+    fn brought(ran: Ran, answer: &str) -> Brought {
+        Brought {
+            ran,
+            answer: answer.to_owned(),
+            session: Some("s".to_owned()),
+            spent: Spent {
+                whole: true,
+                ..Spent::default()
+            },
+        }
+    }
+
+    /// A finding at each of `lines` of one file, or a clean answer.
+    fn finds(lines: &[usize]) -> Brought {
+        let mut body: String = (1..)
+            .zip(lines)
+            .map(|(number, line): (usize, _)| format!("### {number}. it is lost\nat: src/a.rs:{line}\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n"))
+            .collect();
+        if lines.is_empty() {
+            body = "result: none\n".to_owned();
+        }
+        let answer = format!(
+            "<<<IMPLEMENT-EPIC-ANSWER\nheads: {}\n{body}read: src/a.rs\nfindings: {}\nIMPLEMENT-EPIC-ANSWER>>>",
+            "b".repeat(40),
+            lines.len()
+        );
+        brought(Ran::Answered, &answer)
+    }
+
+    fn fails() -> Brought {
+        let why = "rate".to_owned();
+        brought(Ran::Failed { why }, "")
+    }
+
+    fn runs_on(one: &Reviewer) -> Result<RunsOn, Out> {
+        Ok(RunsOn {
+            setup: one.setup.clone(),
+            account: "own".to_owned(),
+        })
+    }
+
+    type Says<'a> = dyn Fn(&CallId, &str) -> Brought + Sync + 'a;
+
+    /// Have the finders of `unit` search in `round`.
+    fn searched(root: &Path, unit: &Unit, round: u8, says: &Says<'_>) -> Searched {
+        let panel = Panel::shipped().expect("panel");
+        let level = if matches!(unit, Unit::Child { .. }) {
+            Level::Child
+        } else {
+            Level::Epic
+        };
+        let whole = Assignment::new("whole").expect("assignment");
+        let finders: Vec<(Party, Assignment)> = (panel.finders(level))
+            .map(|one| (party(one.role.id), whole.clone()))
+            .collect();
+        let asked = Asked {
+            keeper: &Keeper {
+                root,
+                subject: SUBJECT,
+                unit,
+            },
+            place: &Place {
+                subject: SUBJECT.to_owned(),
+                unit: unit.clone(),
+                round,
+            },
+            finders: &finders,
+            material: &Material {
+                scope: "`issue.md` is the issue.",
+                files: &[("issue.md".to_owned(), "It must keep it.".to_owned())],
+                rules: &[("AGENTS.md".to_owned(), "Lose nothing.".to_owned())],
+                rule_lists: "",
+                revisions: &revisions(),
+            },
+            panel: &panel,
+            runs_on: &runs_on,
+            takes_part: &[],
+            lost: &[],
+        };
+        let launch = |call: &CallId, _: &Launch, stage: &Path| {
+            assert!(stage.join("issue.md").is_file() && stage.join("rules/AGENTS.md").is_file());
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            Ok(says(call, &brief))
+        };
+        search(&asked, &launch).expect("searched")
+    }
+
+    fn answers(searched: Searched) -> (Vec<Findings>, usize) {
+        match searched {
+            Searched::Done { answers, gaps, .. } => (answers, gaps.len()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Acceptance 4 and 8, at both levels: every finder searches at the same
+    /// time, what two of them say alike is one claim, and the judge decides all
+    /// of it in one call of its own.
+    #[test]
+    fn a_rounds_findings_reach_the_judge() {
+        for (unit, finders, judge) in [
+            (child(), 2, "child-judge"),
+            (Unit::Epic { cycle: 1 }, 6, "epic-judge"),
+        ] {
+            let folder = RunFolder::new();
+            let root = folder.path();
+            let (begun, more) = (Mutex::new(0), Condvar::new());
+            let found = searched(root, &unit, 1, &|call, _| {
+                *begun.lock().expect("begun") += 1;
+                more.notify_all();
+                let limit = Duration::from_secs(30);
+                let all = more
+                    .wait_timeout_while(begun.lock().expect("begun"), limit, |it| *it < finders);
+                assert!(all.is_ok_and(|(all, _)| *all == finders), "not at once");
+                match call.reviewer.as_str() {
+                    "child-generic" | "epic-generic" => finds(&[1, 2]),
+                    "child-proposer" | "epic-data" => finds(&[1]),
+                    _ => finds(&[]),
+                }
+            });
+            let (found, gaps) = answers(found);
+            assert_eq!((found.len(), gaps), (finders, 0));
+            let place = found[0].call.place.clone();
+            let inventory = collect((&place, &revisions()), &found, Vec::new()).expect("claims");
+            assert_eq!(inventory.claims.len(), 2);
+            assert_eq!(inventory.claims[0].from.len(), 2);
+
+            let calls = Mutex::new(Vec::new());
+            let keeper = Keeper {
+                root,
+                subject: SUBJECT,
+                unit: &unit,
+            };
+            let asked = sorting::Asked {
+                dir: &root.join("sorting"),
+                conversation: &|assignment| keeper.conversation(&party(judge), assignment),
+                inventory: &inventory,
+                panel: &Panel::shipped().expect("panel"),
+                runs_on: &runs_on,
+                material: &judging::Material {
+                    scope: "`issue.md` is the issue.",
+                    files: &[],
+                    spec: &[],
+                },
+                lines: &|_| Ok(9),
+                limit: judging::PART_TOKENS,
+                lost: &[],
+            };
+            let sorted = sort(&asked, &|call: &CallId, chosen: &Launch, _: &Path| {
+                assert!(chosen.resume.is_none() && call.duty == Duty::Sort);
+                calls.lock().expect("calls").push(call.reviewer.clone());
+                Ok(brought(
+                    Ran::Answered,
+                    "B001 | KEEP | harm | src/a.rs:1 loses it\nB002 | DISCARD | minor | a rerun",
+                ))
+            });
+            let Ok(Sorted::Done(sorted)) = sorted else {
+                panic!("not sorted");
+            };
+            assert_eq!(*calls.lock().expect("calls"), [party(judge)]);
+            assert_eq!(sorted.needs_discussion(), Ok(true));
+        }
+    }
+
+    /// Acceptance 2: a malformed answer and a failure of another kind use up
+    /// the same two attempts. A proposer that is out leaves a gap, and the first
+    /// reviewer's stand-in makes its search.
+    #[test]
+    fn a_finder_has_two_attempts_whatever_fails() {
+        let folder = RunFolder::new();
+        let calls = Mutex::new(Vec::new());
+        let found = searched(folder.path(), &child(), 1, &|call, brief| {
+            let mut calls = calls.lock().expect("calls");
+            calls.push(call.reviewer.clone());
+            let own = calls.iter().filter(|it| **it == call.reviewer).count();
+            if call.stands_for.is_some() {
+                assert!(
+                    brief.contains("Judge against:"),
+                    "the covered role's search"
+                );
+                finds(&[])
+            } else if own == 1 {
+                brought(Ran::Answered, "I found nothing.")
+            } else {
+                assert!(brief.contains("no markers"), "it is told why");
+                fails()
+            }
+        });
+        let (found, gaps) = answers(found);
+        assert_eq!((found.len(), gaps), (1, 1));
+        assert_eq!(found[0].call.reviewer, party("child-generic-substitute"));
+        assert_eq!(calls.lock().expect("calls").len(), 5);
+    }
+
+    /// A second round's findings go on in number, and an answered search isn't
+    /// made again.
+    #[test]
+    fn numbers_go_on_over_the_rounds() {
+        let folder = RunFolder::new();
+        let root = folder.path();
+        let first = searched(root, &child(), 1, &|_, _| finds(&[1, 2]));
+        let again = searched(root, &child(), 1, &|_, _| panic!("a call"));
+        assert_eq!(first, again);
+        let (second, _) = answers(searched(root, &child(), 2, &|_, _| finds(&[3])));
+        assert_eq!(second[0].findings[0].number, 3);
+    }
+
+    /// Acceptance 5: the rule files are the base's, those of the changed
+    /// directories and the imported ones included.
+    #[test]
+    fn the_rule_files_are_those_of_the_base() {
+        let folder = RunFolder::new();
+        let dir = folder.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        let commit = |files: &[(&str, &str)]| {
+            for (name, text) in files {
+                let path = dir.join(name);
+                fs::create_dir_all(path.parent().expect("directory")).expect("directory");
+                fs::write(path, text).expect("written");
+            }
+            git(dir, &["add", "-A"]);
+            git(dir, &["commit", "-q", "-m", "x"]);
+            Commit::new(&git(dir, &["rev-parse", "HEAD"])).expect("commit")
+        };
+        let bare = commit(&[("src/a.rs", "1")]);
+        let base = commit(&[
+            (
+                "CLAUDE.md",
+                "@AGENTS.md\n@docs/style.md\n@../out.md\n@gone.md\n",
+            ),
+            ("AGENTS.md", "old"),
+            ("docs/style.md", "@../CLAUDE.md"),
+            ("api/v1/AGENTS.md", "api"),
+            ("web/AGENTS.md", "web"),
+        ]);
+        let head = commit(&[("AGENTS.md", "new")]);
+        let runner = FakeProcessRunner::default();
+        let clone = ReviewClone::new(dir, &runner);
+        let changed = BTreeSet::from(["api/v1/x/y.rs".to_owned()]);
+        let rules = |base: &Commit| {
+            let revision = Revision {
+                of: "a/app#2".to_owned(),
+                base: base.clone(),
+                head: head.clone(),
+            };
+            rule_files(&clone, &revision, &changed).expect("rules")
+        };
+        let found = rules(&base);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "AGENTS.md",
+                "CLAUDE.md",
+                "api/v1/AGENTS.md",
+                "docs/style.md"
+            ]
+        );
+        assert_eq!(found[0].1, "old");
+        assert_eq!(rules(&bare), []);
+    }
+}

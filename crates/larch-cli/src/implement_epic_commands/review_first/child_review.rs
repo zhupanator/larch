@@ -1,0 +1,636 @@
+//! A child's review from its search to its agreement (#9738).
+//!
+//! Its records alone say what comes next, so whoever calls again, after a restart
+//! or a lost owner, goes on where they end and pays for no answer twice. One
+//! operation follows the other here: nobody is woken to collect or to sort.
+
+use super::{
+    child_inputs::Inputs,
+    child_panel::{Calls, Round, WHOLE},
+    child_requests::{Request, stands},
+};
+use crate::{
+    implement_epic_commands::{
+        account::EpicAccount, binding::with_forge, evidence_gate::unconfirmed, named_step,
+        programs::programs, review_cli::ReviewClone,
+    },
+    review_engine_commands::{
+        child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps},
+        confirming::{self, keep_confirmed},
+        covering::{Cover, Covered, cover},
+        discussing::{Held, Negotiated, Negotiator, SETTLEMENT, Step},
+        driving::{Ledger, Out, counting, keep, text},
+        repair_check::{self, since},
+        searching::{Searched, lines as ended, together},
+        sorting::{self, Sorted, Trees},
+    },
+};
+use larch_adapters::runtime::LarchRuntime;
+use larch_core::{
+    implement_epic::{cost::prices::PriceTable, utc_now},
+    review_engine::{
+        call::{CallId, Duty},
+        claims::Inventory,
+        conversation::{Launched, RunsOn},
+        left::Gaps,
+        material::{Material as CheckMaterial, PrChange},
+        panel::{Level, Reviewer, Right},
+        record::{RecordRef, write},
+        repairs::{Repairs, asked},
+        rounds::Next,
+        searching::collect,
+        sorting::{Material as SortMaterial, PART_TOKENS},
+        subject::{Assignment, Commit, Party, Place, Revision},
+    },
+};
+use std::fs;
+
+/// With what the review goes on.
+pub(super) struct Hands<'a> {
+    /// What a reviewer runs on, or why it can't be called.
+    pub runs_on: &'a (dyn Fn(&Reviewer) -> Result<RunsOn, Out> + Sync),
+    pub calls: Calls<'a>,
+    /// The launches to count as failed attempts.
+    pub lost: &'a [Launched],
+    /// Whether the PRs are as they were reviewed, so that the answers count.
+    pub counts: bool,
+    /// Whether this makes calls, and doesn't only read what is on record.
+    pub works: bool,
+}
+
+/// Where the review stands when it can't go on by itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Stand {
+    /// A call is due, and why it wasn't made.
+    Due(String),
+    Stopped,
+    SignedOut(Party),
+    /// These launches may have run and been paid for, and left no reply.
+    Uncertain(Vec<Launched>),
+    /// No independent reviewer answered, and why.
+    NoReviewer(String),
+    /// A change of the review has no PR yet, or its PR isn't what was reviewed.
+    Unopened,
+    /// The owner's answer alone is missing.
+    Asks,
+    /// The review ended, and this holds the agreement.
+    Blocked(String),
+    Agreed(u8),
+}
+
+/// [`Stand`], and what the owner is asked meanwhile.
+pub(super) struct Stood {
+    pub request: Option<Request>,
+    pub stand: Stand,
+}
+
+impl From<Stand> for Stood {
+    fn from(stand: Stand) -> Self {
+        Self {
+            request: None,
+            stand,
+        }
+    }
+}
+
+/// What one operation came to: `None` when the next one follows.
+type Went = Result<Option<Stand>, String>;
+
+/// Who runs the calls, and at what prices.
+pub(super) struct Books {
+    pub account: EpicAccount,
+    key: String,
+    run: String,
+    prices: PriceTable,
+}
+
+impl Books {
+    pub(super) fn of(round: &Round<'_>) -> Result<Self, String> {
+        let run = (round.run.dir.file_name()).map(|it| it.to_string_lossy().into_owned());
+        Ok(Self {
+            account: EpicAccount::of(round.run)?,
+            key: round.run.session().1,
+            run: run.unwrap_or_default(),
+            prices: PriceTable::shipped_panel()?,
+        })
+    }
+
+    pub(super) fn ledger<'b>(&'b self, (admit, leave, _): Calls<'b>) -> Ledger<'b> {
+        Ledger {
+            session: &self.key,
+            run: &self.run,
+            prices: &self.prices,
+            now: &utc_now,
+            admit,
+            leave,
+        }
+    }
+}
+
+impl Round<'_> {
+    pub(super) fn at(&self, round: u8) -> Place {
+        Place {
+            round,
+            ..self.place.clone()
+        }
+    }
+
+    /// Go on from the records until a call, the owner or the end stops it. `said`
+    /// gets a line for each finder.
+    ///
+    /// # Errors
+    /// A record that can't be read or written, or doesn't follow from the others.
+    pub(super) fn go(
+        &self,
+        inputs: &Inputs,
+        hands: &Hands<'_>,
+        said: &mut Vec<String>,
+    ) -> Result<Stood, String> {
+        let mut worked = false;
+        loop {
+            let child = Child::load(&self.dir, &self.place)?;
+            let outside = self.outside(&child)?;
+            let went = match child.history(|it| it.next(&outside))? {
+                Next::Search => self.searched(inputs, hands, said)?,
+                Next::Check { round } => self.checked(&child, inputs, round, hands)?,
+                Next::Sort { round } => self.sorted(&child, inputs, round, hands)?,
+                Next::Settle { round } => {
+                    let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
+                    let claims = claims.ok_or("nothing is to be settled")?;
+                    let review = Self::texts(&child, inputs, round)?;
+                    let stood = self.settled(claims, &review, hands, worked)?;
+                    if stood.is_some() {
+                        return Ok(stood.unwrap_or_else(|| Stand::Asks.into()));
+                    }
+                    None
+                }
+                Next::Repair { round, due } => {
+                    return Ok(Stood {
+                        request: Some(self.wanted(&child, round, due)?),
+                        stand: Stand::Asks,
+                    });
+                }
+                Next::Agree { round } => Some(self.agreed(round, hands)?),
+            };
+            if let Some(stand) = went {
+                return Ok(stand.into());
+            }
+            worked = hands.works;
+        }
+    }
+
+    /// What the owner is asked while a job of the review works, by the records.
+    ///
+    /// # Errors
+    /// As [`Self::go`].
+    pub(super) fn asks_meanwhile(&self) -> Result<Option<Request>, String> {
+        let child = Child::load(&self.dir, &self.place)?;
+        let Next::Settle { round } = child.history(|it| it.next(&[]))? else {
+            return Ok(None);
+        };
+        let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
+        let claims = claims.ok_or("nothing is to be settled")?;
+        match self.discussed(claims, next_step)? {
+            Step::Ask {
+                exchange,
+                lead: Some(file),
+                ..
+            } => Request::of_discussion(round, Some(exchange), file).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
+        let ends = self.search(inputs, hands)?;
+        let lines = ended(&self.finders, &ends);
+        let found = match together(ends) {
+            Ok(found) => found,
+            // The line of its reviewer has the reason.
+            Err(why) => {
+                said.extend(lines);
+                return Ok(Some(Stand::NoReviewer(why)));
+            }
+        };
+        let done = matches!(found, Searched::Done { .. } | Searched::NoReviewer(_));
+        if done || hands.works {
+            said.extend(lines);
+        }
+        let (answers, gaps) = match found {
+            Searched::Done { answers, gaps, .. } => (answers, gaps),
+            Searched::NoReviewer(_) => {
+                return Ok(Some(Stand::NoReviewer(
+                    "no independent reviewer answered".to_owned(),
+                )));
+            }
+            Searched::NotLaunched(why) => return Ok(Some(Stand::Due(why))),
+            Searched::Stopped => return Ok(Some(Stand::Stopped)),
+            Searched::SignedOut(who) => return Ok(Some(Stand::SignedOut(who))),
+            Searched::Uncertain(open) => return Ok(Some(Stand::Uncertain(open))),
+        };
+        let place = self.place.clone();
+        if !gaps.is_empty() {
+            keep_gaps(&self.dir, &Gaps { place, gaps })?;
+        }
+        // The claims name each PR.
+        if !hands.counts || inputs.fixed.changes.iter().any(|it| it.pr.is_none()) {
+            return Ok(Some(Stand::Unopened));
+        }
+        let revisions = inputs.fixed.revisions();
+        let claims = collect((&self.place, &revisions), &answers, Vec::new(), &[])?;
+        keep_claims(&self.dir, &claims)?;
+        Ok(None)
+    }
+
+    /// The whole material of round `round`, by the paths beside a brief: what the
+    /// first round read, and of each later one what was asked and what changed.
+    fn texts(child: &Child, inputs: &Inputs, round: u8) -> Result<Vec<(String, String)>, String> {
+        let [mut files, rules] = inputs.texts()?;
+        files.extend((rules.into_iter()).map(|(path, text)| (format!("rules/{path}"), text)));
+        for of in 2..=round {
+            let repairs = repairs_before(child, of)?;
+            files.push((format!("round-{of}/asked.md"), asked(&repairs.due)));
+            files.push((format!("round-{of}/answers.md"), repairs.text()));
+            for (number, change) in (1..).zip(Self::changed(child, inputs, of)?) {
+                files.push((format!("round-{of}/own-{number}.patch"), change.own));
+            }
+        }
+        Ok(files)
+    }
+
+    /// What changed of each PR for the check of round `round`.
+    fn changed(child: &Child, inputs: &Inputs, round: u8) -> Result<Vec<PrChange>, String> {
+        let before = &child.rounds()[usize::from(round) - 2];
+        let read = stands(before, 0).ok_or("nobody reviewed anything")?;
+        let runner = programs();
+        let clone = ReviewClone::new(&inputs.commits, &runner);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            let mut all = Vec::new();
+            for now in &repairs_before(child, round)?.revisions {
+                let of = |it: &&Revision| it.of == now.of;
+                let read = read.iter().find(of);
+                let read = read.ok_or_else(|| format!("nobody reviewed {}", now.of))?;
+                let mut pushes: Vec<Commit> = Vec::new();
+                for push in &before.repairs {
+                    let head = push.repairs.revisions.iter().find(of).map(|it| &it.head);
+                    if let Some(head) = head
+                        && pushes.last().unwrap_or(&read.head) != head
+                    {
+                        pushes.push(head.clone());
+                    }
+                }
+                all.push(since(&clone, (read, now), &pushes).await?);
+            }
+            Ok(all)
+        })
+    }
+
+    /// The frontier reviewer that has the right to `duty`.
+    fn frontier(&self, right: Right) -> Result<Party, String> {
+        let own = (self.panel.reviewers().iter()).find(|one| {
+            let role = &one.role;
+            role.level == Level::Child && role.may(right) && role.covers.is_none()
+        });
+        let own = own.ok_or_else(|| format!("the panel has nobody to {}", right.as_str()))?;
+        Party::new(own.role.id)
+    }
+
+    /// The first attempt of the frontier reviewer at `duty` in round `round`.
+    fn call(&self, round: u8, duty: Duty) -> Result<CallId, String> {
+        Ok(CallId {
+            place: self.at(round),
+            reviewer: self.frontier(Right::Check)?,
+            stands_for: None,
+            assignment: whole()?,
+            duty,
+            part: 1,
+            attempt: 1,
+        })
+    }
+
+    fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
+        let repairs = repairs_before(child, round)?;
+        let changes = Self::changed(child, inputs, round)?;
+        let review = Self::texts(child, inputs, round - 1)?;
+        let before: Vec<Inventory> = (child.rounds().iter())
+            .filter_map(|it| it.claims.clone())
+            .collect();
+        let descriptions = (review.iter()).filter(|(name, _)| is_description(name));
+        let note: String = descriptions.map(|(_, text)| text.as_str()).collect();
+        let call = self.call(round, Duty::Check)?;
+        let root = self.root();
+        let dir = self
+            .keeper(&root)
+            .conversation(&call.reviewer, &call.assignment);
+        let books = Books::of(self)?;
+        let holds = |id: &str| books.account.holds(id);
+        let (_, _, launch) = hands.calls;
+        let with = Cover {
+            dir: &dir,
+            panel: &self.panel,
+            runs_on: hands.runs_on,
+            takes_part: &[],
+        };
+        let covered = cover(&call, &with, &mut |call, runs_on| {
+            counting(hands.lost, |lost| {
+                repair_check::check(
+                    &repair_check::Asked {
+                        dir: &dir,
+                        call,
+                        runs_on,
+                        material: &CheckMaterial {
+                            note: &note,
+                            repairs,
+                            changes: &changes,
+                            review: &review,
+                            before: &before,
+                        },
+                        repairs: &RecordRef::of(repairs, &write(repairs)?),
+                        holds: &holds,
+                        ledger: books.ledger(hands.calls),
+                        lost,
+                    },
+                    &mut |call, chosen, stage| launch(call, chosen, stage),
+                )
+            })
+        })?;
+        match over(covered) {
+            Ok(checked) => {
+                keep_checked(&self.dir, &checked)?;
+                Ok(None)
+            }
+            Err(stand) => Ok(Some(stand)),
+        }
+    }
+
+    fn sorted(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
+        let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
+        let claims = claims.ok_or("nothing is to be sorted")?;
+        let files = Self::texts(child, inputs, round)?;
+        let spec: Vec<&str> = (files.iter())
+            .map(|(name, _)| name.as_str())
+            .filter(|name| is_requirement(name))
+            .collect();
+        let trees: Vec<_> = (claims.revisions.iter())
+            .map(|it| (inputs.commits.as_path(), it))
+            .collect();
+        let trees = Trees::new(&trees)?;
+        let judge = self.frontier(Right::Sort)?;
+        let root = self.root();
+        let keeper = self.keeper(&root);
+        let books = Books::of(self)?;
+        let (_, _, launch) = hands.calls;
+        let sorted = sorting::sort(
+            &sorting::Asked {
+                dir: &folder(&self.dir, round),
+                conversation: &|assignment| keeper.conversation(&judge, assignment),
+                inventory: claims,
+                panel: &self.panel,
+                runs_on: hands.runs_on,
+                holds: &|id| books.account.holds(id),
+                ledger: books.ledger(hands.calls),
+                material: &SortMaterial {
+                    scope: SCOPE,
+                    files: &files,
+                    spec: &spec,
+                },
+                lines: &|name| trees.lines(name),
+                limit: PART_TOKENS,
+                lost: hands.lost,
+                restored: None,
+            },
+            launch,
+        )?;
+        Ok(Some(match sorted {
+            Sorted::Done(_) => return Ok(None),
+            Sorted::Stopped => Stand::Stopped,
+            Sorted::SignedOut(who) => Stand::SignedOut(who),
+            Sorted::NotLaunched(why) => Stand::Due(why),
+            Sorted::Uncertain(open) => Stand::Uncertain(open),
+        }))
+    }
+
+    /// Settle `claims`, `None` once they are. The owner is asked at the same time
+    /// as the independent negotiator, so a job that `worked` ends before that call:
+    /// the next one makes it once the owner was told.
+    fn settled(
+        &self,
+        claims: &Inventory,
+        review: &[(String, String)],
+        hands: &Hands<'_>,
+        mut worked: bool,
+    ) -> Result<Option<Stood>, String> {
+        let round = claims.place.round;
+        loop {
+            let (exchange, lead, others) = match self.discussed(claims, next_step)? {
+                Step::Settled(_) => {
+                    self.keep_settled(round)?;
+                    return Ok(None);
+                }
+                Step::Choose(file) => {
+                    return Ok(Some(Stood {
+                        request: Some(Request::of_discussion(round, None, file)?),
+                        stand: Stand::Asks,
+                    }));
+                }
+                Step::Ask {
+                    exchange,
+                    lead,
+                    others,
+                } => (exchange, lead, others),
+            };
+            let request = lead
+                .map(|file| Request::of_discussion(round, Some(exchange), file))
+                .transpose()?;
+            if request.is_some() && (worked || others.is_empty()) {
+                return Ok(Some(Stood {
+                    request,
+                    stand: Stand::Asks,
+                }));
+            }
+            for role in &others {
+                if let Some(stand) = self.negotiated(claims, role, review, hands)? {
+                    return Ok(Some(Stood { request, stand }));
+                }
+            }
+            worked = hands.works;
+        }
+    }
+
+    fn negotiated(
+        &self,
+        claims: &Inventory,
+        role: &Party,
+        review: &[(String, String)],
+        hands: &Hands<'_>,
+    ) -> Went {
+        let assignment = whole()?;
+        let root = self.root();
+        let conversation = self.keeper(&root).conversation(role, &assignment);
+        let own = (hands.runs_on)(self.panel.reviewer(role)?);
+        let other = self.panel.substitute(role).map(hands.runs_on);
+        let books = Books::of(self)?;
+        let (_, _, launch) = hands.calls;
+        let holds = |id: &str| books.account.holds(id);
+        let mut lost = None;
+        loop {
+            let ended = self.discussed(claims, |held| {
+                held.negotiate(
+                    &Negotiator {
+                        role,
+                        conversation: &conversation,
+                        assignment: &assignment,
+                        runs_on: own.as_ref(),
+                        stand_in: other.as_ref().map(Result::as_ref),
+                        holds: &holds,
+                        ledger: books.ledger(hands.calls),
+                        review,
+                        lost,
+                    },
+                    &mut |call, chosen, stage| launch(call, chosen, stage),
+                )
+            })?;
+            return Ok(Some(match ended {
+                Negotiated::Answered => return Ok(None),
+                Negotiated::Nobody(why) => Stand::NoReviewer(why),
+                Negotiated::Stopped => Stand::Stopped,
+                Negotiated::SignedOut(who) => Stand::SignedOut(who),
+                Negotiated::NotLaunched(why) => Stand::Due(why),
+                Negotiated::Uncertain(open) => {
+                    let counted = hands.lost.iter().find(|it| **it == *open);
+                    if counted.is_some() && counted != lost {
+                        lost = counted;
+                        continue;
+                    }
+                    Stand::Uncertain(vec![*open])
+                }
+            }));
+        }
+    }
+
+    /// Put the positions and the settlement among the round's records, the
+    /// settlement last: with it the round is settled.
+    fn keep_settled(&self, round: u8) -> Result<(), String> {
+        let root = self.root();
+        let from = self.keeper(&root).discussion(round);
+        let to = folder(&self.dir, round);
+        let failed = |error: std::io::Error| format!("{}: {error}", from.display());
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&from).map_err(failed)? {
+            let name = entry.map_err(failed)?.file_name();
+            names.extend(
+                (name.into_string().ok()).filter(|it| {
+                    it.starts_with("positions-") && it.strip_suffix(".json").is_some()
+                }),
+            );
+        }
+        names.push(SETTLEMENT.to_owned());
+        for name in names {
+            let kept = text(&from.join(&name))?;
+            let kept = kept.ok_or_else(|| format!("{}: it is gone", from.join(&name).display()))?;
+            keep(&to, &name, kept.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// The review ended in round `round`: have the reviewer confirm the demanded
+    /// checks, where that is still open.
+    fn agreed(&self, round: u8, hands: &Hands<'_>) -> Result<Stand, String> {
+        let table = self.run.table()?;
+        let step = named_step(&table, self.step)?;
+        let open = with_forge(&self.run.epic(), async |forge, _| {
+            unconfirmed(forge, self.run, step).await
+        })?;
+        let demands = match open {
+            Ok(Some(demands)) => demands,
+            Ok(None) => return Ok(Stand::Agreed(round)),
+            Err(why) => return Ok(Stand::Blocked(why)),
+        };
+        let call = self.call(round, Duty::Confirm)?;
+        let root = self.root();
+        let dir = self
+            .keeper(&root)
+            .conversation(&call.reviewer, &call.assignment);
+        let books = Books::of(self)?;
+        let holds = |id: &str| books.account.holds(id);
+        let (_, _, launch) = hands.calls;
+        let with = Cover {
+            dir: &dir,
+            panel: &self.panel,
+            runs_on: hands.runs_on,
+            takes_part: &[],
+        };
+        let covered = cover(&call, &with, &mut |call, runs_on| {
+            counting(hands.lost, |lost| {
+                confirming::confirm(
+                    &confirming::Asked {
+                        dir: &dir,
+                        call,
+                        runs_on,
+                        lost,
+                        demands: &demands,
+                        ledger: books.ledger(hands.calls),
+                        holds: &holds,
+                    },
+                    &mut |call, chosen, stage| launch(call, chosen, stage),
+                )
+            })
+        })?;
+        Ok(match over(covered) {
+            Ok(confirmed) => {
+                keep_confirmed(&self.dir, &confirmed)?;
+                let opens = confirming::confirmed(&self.dir, &self.at(round), &demands);
+                opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round))
+            }
+            Err(stand) => stand,
+        })
+    }
+}
+
+fn whole() -> Result<Assignment, String> {
+    Assignment::new(WHOLE)
+}
+
+fn next_step(held: &Held<'_>) -> Result<Step, String> {
+    held.next()
+}
+
+/// The answer, or where its lack leaves the review.
+fn over<T>(covered: Covered<T>) -> Result<T, Stand> {
+    Err(match covered {
+        Covered::Answered { answer, .. } => return Ok(answer),
+        Covered::Gap(gap) => Stand::NoReviewer(format!("{}: {}", gap.reviewer, gap.why)),
+        Covered::NoReviewer(missed) => Stand::NoReviewer(
+            (missed.iter())
+                .map(|it| format!("{}: {}", it.call.reviewer, it.why))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        Covered::SignedOut(who) => Stand::SignedOut(who),
+        Covered::Stopped => Stand::Stopped,
+        Covered::NotLaunched(why) => Stand::Due(why),
+        Covered::Uncertain(open) => Stand::Uncertain(vec![*open]),
+    })
+}
+
+/// The repairs that opened round `round`.
+pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, String> {
+    let before = usize::from(round).checked_sub(2);
+    let before = before.and_then(|it| child.rounds().get(it)?.repairs.last());
+    (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
+}
+
+/// Whether `name` is the description of a change, in its owner's words.
+fn is_description(name: &str) -> bool {
+    name.starts_with("pr-")
+}
+
+/// Whether the sentences of the file `name` say what is required.
+fn is_requirement(name: &str) -> bool {
+    ["issue", "epic.md", "rules/"]
+        .iter()
+        .any(|it| name.starts_with(it))
+}
+
+/// What a judge is told of the texts beside its brief.
+const SCOPE: &str = "The change carries out the issue in `issue.md`, by the rules below `rules/`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, and what the repairs changed.";

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 const DISCUSSION: &str = "discussion.json";
 const CHOICES: &str = "choices.json";
 const CHOICE_REQUEST: &str = "request-choice-lead.md";
-pub(super) const SETTLEMENT: &str = "settlement.json";
+pub const SETTLEMENT: &str = "settlement.json";
 
 /// The discussion that `dir` holds.
 pub struct Held<'a> {
@@ -63,7 +63,8 @@ pub enum Negotiated {
     Nobody(String),
     /// The next three spend no attempt: the same call again goes on.
     Stopped,
-    SignedOut,
+    /// This one, it or its stand-in, has no login.
+    SignedOut(Party),
     NotLaunched(String),
     /// This launch may have run and been paid for, and left no reply.
     Uncertain(Box<Launched>),
@@ -75,9 +76,10 @@ pub struct Negotiator<'a> {
     /// The directory of its conversation.
     pub conversation: &'a Path,
     pub assignment: &'a Assignment,
-    pub runs_on: &'a RunsOn,
-    /// What its stand-in runs on.
-    pub stand_in: Option<&'a RunsOn>,
+    /// What it runs on, or why it can't be called.
+    pub runs_on: Result<&'a RunsOn, &'a Out>,
+    /// The same of its stand-in.
+    pub stand_in: Option<Result<&'a RunsOn, &'a Out>>,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// As in [`Work::ledger`].
@@ -230,6 +232,12 @@ impl<'a> Held<'a> {
         })
     }
 
+    /// Where the lead's request in `exchange` is, or that for its choice.
+    #[must_use]
+    pub fn request(&self, exchange: Option<u8>) -> PathBuf {
+        (self.dir).join(exchange.map_or_else(|| CHOICE_REQUEST.to_owned(), request_file))
+    }
+
     /// Write `request` to the lead as `name`, unless it is there.
     pub(super) fn requested(&self, name: &str, request: &Request) -> Result<PathBuf, String> {
         let file = self.dir.join(name);
@@ -348,24 +356,13 @@ impl<'a> Held<'a> {
                         return Ok(Negotiated::Nobody(why.unwrap_or_else(|| out.why.clone())));
                     }
                 };
-                let call = CallId {
-                    place: self.discussion.place.clone(),
-                    reviewer: by.clone(),
-                    stands_for: out.as_ref().map(|it| it.role.clone()),
-                    assignment: with.assignment.clone(),
-                    duty: if exchange == 1 {
-                        Duty::Position
-                    } else {
-                        Duty::Discuss
-                    },
-                    part: request.part,
-                    attempt: 1,
-                };
+                let stands_for = out.as_ref().map(|it| &it.role);
+                let call = self.call(exchange, (by, stands_for), with.assignment, &request);
                 let bound = Digest::of(&request.text);
                 let work = Work {
                     dir: with.conversation,
                     call: &call,
-                    runs_on: Ok(runs_on),
+                    runs_on,
                     bound: bound.as_str(),
                     files: &|launch, refused| files(&request, with.review, launch, refused),
                     read: &|reply| {
@@ -398,7 +395,10 @@ impl<'a> Held<'a> {
                         taken.push(positions);
                         break;
                     }
-                    Ended::Failed(gone) | Ended::Out(Out::Unavailable(gone)) if out.is_none() => {
+                    // Without a stand-in nobody takes over: the role may be back.
+                    Ended::Failed(gone) | Ended::Out(Out::Unavailable(gone))
+                        if out.is_none() && stand_in.is_some() =>
+                    {
                         keep(self.dir, &left, gone.as_bytes())?;
                         why = Some(gone);
                         out = Some(taken_over());
@@ -408,7 +408,7 @@ impl<'a> Held<'a> {
                     }
                     Ended::Stopped => return Ok(Negotiated::Stopped),
                     Ended::SignedOut | Ended::Out(Out::SignedOut) => {
-                        return Ok(Negotiated::SignedOut);
+                        return Ok(Negotiated::SignedOut(by.clone()));
                     }
                     Ended::NotLaunched(why) => return Ok(Negotiated::NotLaunched(why)),
                     Ended::Uncertain(open) => return Ok(Negotiated::Uncertain(open)),
@@ -417,6 +417,29 @@ impl<'a> Held<'a> {
         }
         self.keep_parts(exchange, taken)?;
         Ok(Negotiated::Answered)
+    }
+
+    /// The first attempt of `by`, itself or for another, at `request`.
+    fn call(
+        &self,
+        exchange: u8,
+        (by, stands_for): (&Party, Option<&Party>),
+        assignment: &Assignment,
+        request: &Request,
+    ) -> CallId {
+        CallId {
+            place: self.discussion.place.clone(),
+            reviewer: by.clone(),
+            stands_for: stands_for.cloned(),
+            assignment: assignment.clone(),
+            duty: if exchange == 1 {
+                Duty::Position
+            } else {
+                Duty::Discuss
+            },
+            part: request.part,
+            attempt: 1,
+        }
     }
 
     /// What `call` answered to `request`, out of the positions that came back

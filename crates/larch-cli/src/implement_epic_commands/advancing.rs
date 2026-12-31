@@ -1009,6 +1009,8 @@ impl Operation<'_> {
                     clone: Vec::new(),
                     pr_text: Vec::new(),
                     target: Vec::new(),
+                    request: None,
+                    answer: None,
                     in_job,
                 },
                 self.ports.root,

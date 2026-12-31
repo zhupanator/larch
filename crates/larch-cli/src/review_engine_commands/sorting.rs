@@ -102,6 +102,13 @@ pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, Strin
 ///
 /// # Errors
 /// As [`sort`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the posting of a child's records, #9738, is its first caller"
+    )
+)]
 pub fn begin(asked: &Asked<'_>) -> Result<Option<Plan>, String> {
     let _held = taken(asked)?;
     Ok(frozen(asked)?.map(|(_, plan)| plan))

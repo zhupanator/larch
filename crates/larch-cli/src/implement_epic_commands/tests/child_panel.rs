@@ -1,7 +1,7 @@
 //! `review-first` under protocol 3 (#9552): the first round of a child's review,
 //! from the owner's clone to its reviewers' answers.
 #[cfg(test)]
-mod child_panel_tests {
+pub mod child_panel_tests {
     use super::super::{
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
@@ -32,17 +32,18 @@ mod child_panel_tests {
         path::{Path, PathBuf},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicUsize, Ordering},
         },
     };
 
-    const TEXT: &str = "Keep the login\n\nIt was lost.\n";
+    pub const TEXT: &str = "Keep the login\n\nIt was lost.\n";
 
     /// Git in this process, and the scripted Codex and Claude.
-    struct Machine {
-        panel: FakePanel,
-        /// The next reviewer's call ends its command as if it had been killed.
-        killed: AtomicBool,
+    pub struct Machine {
+        pub panel: FakePanel,
+        /// Which of the next reviewers' calls, from 1, ends its command as if it had
+        /// been killed; 0 for none.
+        pub killed: AtomicUsize,
     }
 
     impl ExternalProcessRunner for Machine {
@@ -60,32 +61,33 @@ mod child_panel_tests {
             let asks = arguments
                 .first()
                 .is_some_and(|it| it == "exec" || it == "-p");
-            assert!(
-                !(asks && self.killed.swap(false, Ordering::SeqCst)),
-                "the command is killed"
-            );
+            if asks {
+                let less = |left: usize| left.checked_sub(1);
+                let left = (self.killed).try_update(Ordering::SeqCst, Ordering::SeqCst, less);
+                assert_ne!(left, Ok(1), "the command is killed");
+            }
             Box::pin(async move { self.panel.programs().run(request, stop).await })
         }
     }
 
     /// The step `s1`, whose change is in the owner's clone on the branch `keep`,
     /// and is on no forge yet.
-    struct Child {
-        looped: Loop,
-        run: Run,
-        machine: Arc<Machine>,
-        own: PathBuf,
+    pub struct Child {
+        pub looped: Loop,
+        pub run: Run,
+        pub machine: Arc<Machine>,
+        pub own: PathBuf,
         /// The words of each job that was started.
-        jobs: RefCell<Vec<Vec<String>>>,
+        pub jobs: RefCell<Vec<Vec<String>>>,
     }
 
-    fn write(dir: &Path, name: &str, text: &str) {
+    pub fn write(dir: &Path, name: &str, text: &str) {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
         fs::write(path, text).expect("file");
     }
 
-    fn commit(dir: &Path, message: &str) {
+    pub fn commit(dir: &Path, message: &str) {
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-q", "-m", message]);
     }
@@ -103,7 +105,7 @@ mod child_panel_tests {
     }
 
     impl Child {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let n = names(ForgeKind::GitHub);
             let looped = Loop::new(ForgeKind::GitHub);
             let run = session(&looped, 1);
@@ -152,7 +154,7 @@ mod child_panel_tests {
 
             let machine = Arc::new(Machine {
                 panel: FakePanel::new(&world.scratch().join("panel")),
-                killed: AtomicBool::new(false),
+                killed: AtomicUsize::new(0),
             });
             set_test_programs(machine.clone());
             set_test_var("PATH", &machine.panel.path());
@@ -167,7 +169,7 @@ mod child_panel_tests {
         }
 
         /// The session breaks off, and the next one goes on with the state.
-        fn next_session(&mut self) {
+        pub fn next_session(&mut self) {
             let table = self.run.table().expect("table");
             // The loop itself is of protocol 2.
             fs::write(self.run.path("protocol"), "2\n").expect("protocol");
@@ -178,11 +180,11 @@ mod child_panel_tests {
             self.run.save_table(&table).expect("table");
         }
 
-        fn head(&self) -> String {
+        pub fn head(&self) -> String {
             git(&self.own, &["rev-parse", "HEAD"])
         }
 
-        fn args(&self) -> ReviewFirstArgs {
+        pub fn args(&self) -> ReviewFirstArgs {
             ReviewFirstArgs {
                 run: self.run.dir.clone(),
                 step: "s1".to_owned(),
@@ -193,11 +195,13 @@ mod child_panel_tests {
                 clone: vec![self.own.clone()],
                 pr_text: vec![self.own.with_file_name("pr.md")],
                 target: Vec::new(),
+                request: None,
+                answer: None,
                 in_job: false,
             }
         }
 
-        fn first_by(&self, args: &ReviewFirstArgs, live: &[LiveJob]) -> Verb {
+        pub fn first_by(&self, args: &ReviewFirstArgs, live: &[LiveJob]) -> Verb {
             let start = |_: &Path, job: &str, words: &[String], _: u32| {
                 self.jobs.borrow_mut().push(words.to_vec());
                 Ok(format!("STARTED {job}"))
@@ -210,12 +214,12 @@ mod child_panel_tests {
             review_first_at(args, Some("/larch"), &effects)
         }
 
-        fn first(&self) -> Outcome {
+        pub fn first(&self) -> Outcome {
             self.first_by(&self.args(), &[]).expect("review-first")
         }
 
         /// What the job that `first` starts does.
-        fn job(&self) -> Outcome {
+        pub fn job(&self) -> Outcome {
             let args = ReviewFirstArgs {
                 clone: Vec::new(),
                 pr_text: Vec::new(),
@@ -226,7 +230,7 @@ mod child_panel_tests {
         }
 
         /// Count the call that `open` names as uncertain as a failed attempt.
-        fn spent(&self, open: &Outcome) -> Outcome {
+        pub fn spent(&self, open: &Outcome) -> Outcome {
             let uncertain = (open.lines.iter()).find(|line| line.starts_with("uncertain "));
             let who = uncertain.and_then(|line| line.split([' ', ':']).nth(1));
             let args = ReviewFirstArgs {
@@ -237,16 +241,16 @@ mod child_panel_tests {
         }
 
         /// `program`'s next answer finds nothing in `head`.
-        fn finds_nothing(&self, program: &str, head: &str) {
+        pub fn finds_nothing(&self, program: &str, head: &str) {
             let body = format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0");
             self.machine.panel.script(program, &[Call::Says(&body)]);
         }
 
-        fn step_dir(&self) -> PathBuf {
+        pub fn step_dir(&self) -> PathBuf {
             self.run.step_dir("s1").expect("step dir")
         }
 
-        fn fixed(&self) -> Fixed {
+        pub fn fixed(&self) -> Fixed {
             let text = fs::read_to_string(self.step_dir().join("review-1/inputs.json"));
             serde_json::from_str::<serde_json::Value>(&text.expect("inputs"))
                 .map(|value| serde_json::from_value(value["body"].clone()).expect("the record"))
@@ -254,7 +258,7 @@ mod child_panel_tests {
         }
 
         /// The findings on record: the change, base and head of each.
-        fn findings(&self) -> Vec<(String, String, String)> {
+        pub fn findings(&self) -> Vec<(String, String, String)> {
             let mut found = Vec::new();
             for (_, text) in files(&self.run.dir.join("reviews")) {
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -269,24 +273,70 @@ mod child_panel_tests {
         }
 
         /// Open the PR of the change, with `text`.
-        fn open(&self, text: &str) -> String {
+        pub fn open(&self, text: &str) -> String {
             let app = names(ForgeKind::GitHub).app;
             let pr = format!("{app}#10");
             self.looped
                 .world
                 .forge
                 .add_change(&pr, "keep", &self.head());
+            self.reword(&pr, text);
+            self.stands(&pr);
+            pr
+        }
+
+        /// The PR's title and description are `text` now.
+        fn reword(&self, pr: &str, text: &str) {
             let (title, description) = text.split_once("\n\n").expect("a text");
             let mut state = self.looped.world.forge.state();
-            let change = state.changes.get_mut(&pr).expect("pr");
+            let change = state.changes.get_mut(pr).expect("pr");
             title.clone_into(&mut change.title);
             description.trim().clone_into(&mut change.description);
-            drop(state);
-            pr
+        }
+
+        /// The forge has the PR at the head of the owner's clone, which left `main`
+        /// where that clone has it.
+        fn stands(&self, pr: &str) {
+            let base = git(&self.own, &["rev-parse", "origin/main"]);
+            let head = self.head();
+            let mut state = self.looped.world.forge.state();
+            let change = state.changes.get_mut(pr).expect("pr");
+            change.head.clone_from(&head);
+            change.merge_base = Some(base.clone());
+            change.merge_base_head = Some(head.clone());
+            let project = change.project.clone();
+            for target in [change.base.clone(), base.clone()] {
+                let pair = format!("{project}:{target}:{head}");
+                state.merge_bases.insert(pair, base.clone());
+            }
+        }
+
+        /// Push the branch, and have the forge's repository show it as the PR's.
+        pub fn served(&self) {
+            for to in ["keep", "keep:refs/pull/10/head"] {
+                git(&self.own, &["push", "-q", "origin", to]);
+            }
+        }
+
+        /// The state names the PR as the step's.
+        pub fn listed(&self, pr: &str) {
+            let mut table = self.run.table().expect("table");
+            table.steps[0].mr = vec![pr.to_owned()];
+            table.steps[0].head = vec![self.head()];
+            self.run.save_table(&table).expect("saved");
+        }
+
+        /// Commit `text` as the change's source, and push it to its PR.
+        pub fn pushes(&self, pr: &str, text: &str) -> String {
+            write(&self.own, "src/auth.rs", text);
+            commit(&self.own, "Repair it");
+            self.served();
+            self.stands(pr);
+            self.head()
         }
     }
 
-    fn has(outcome: &Outcome, start: &str) -> bool {
+    pub fn has(outcome: &Outcome, start: &str) -> bool {
         outcome.lines.iter().any(|line| line.starts_with(start))
     }
 
@@ -377,7 +427,12 @@ mod child_panel_tests {
             ..child.args()
         };
         let after = child.first_by(&args, &[]).expect("after");
-        assert_eq!(after.code, 0, "{:?}", after.lines);
+        // Nobody read what is there now.
+        assert!(
+            after.code != 0 && has(&after, "blocked "),
+            "{:?}",
+            after.lines
+        );
         assert!(
             EMPTY.iter().all(|line| has(&after, line)),
             "{:?}",
@@ -435,11 +490,12 @@ mod child_panel_tests {
         );
         // Put right, it gets them without a call.
         child.open(TEXT);
+        child.listed(&pr);
         assert_eq!(child.first_by(&args, &[]).expect("joined").code, 0);
         assert_eq!(of(&child), [pr.clone(), pr.clone()]);
         assert_eq!(child.machine.panel.reads().len(), 2);
         // From then on its owner may write another text, and send it nowhere else.
-        child.open("Keep it\n\nAs the review said.\n");
+        child.reword(&pr, "Keep it\n\nAs the review said.\n");
         let changed = child.first_by(&args, &[]).expect("changed");
         assert!(
             changed.code == 0 && has(&changed, "changed "),
@@ -472,7 +528,7 @@ mod child_panel_tests {
         let head = child.head();
         child.first();
         let oldest = child.step_dir();
-        child.machine.killed.store(true, Ordering::SeqCst);
+        child.machine.killed.store(1, Ordering::SeqCst);
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &head);
         }
@@ -734,7 +790,7 @@ mod child_panel_tests {
         let child = Child::new();
         let head = child.head();
         child.first();
-        child.machine.killed.store(true, Ordering::SeqCst);
+        child.machine.killed.store(1, Ordering::SeqCst);
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &head);
         }
@@ -790,7 +846,7 @@ mod child_panel_tests {
     }
 
     /// Every file below `dir`, by its name.
-    fn files(dir: &Path) -> Vec<(String, String)> {
+    pub fn files(dir: &Path) -> Vec<(String, String)> {
         let mut found = Vec::new();
         let mut below = vec![dir.to_path_buf()];
         while let Some(dir) = below.pop() {

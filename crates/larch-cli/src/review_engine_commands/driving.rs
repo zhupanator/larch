@@ -445,6 +445,13 @@ fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
 ///
 /// # Errors
 /// It can't be read.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the posting of a child's records, #9738, is its first caller"
+    )
+)]
 pub(super) fn replied(dir: &Path, of: &Launched) -> Result<bool, String> {
     Ok(reply(dir, of)?.is_some())
 }
@@ -521,6 +528,6 @@ pub fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String>
     keep(dir, name, write(record)?.as_bytes())
 }
 
-pub(super) fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     write_durable(dir, name, bytes, None)
 }

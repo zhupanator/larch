@@ -11,17 +11,18 @@ use super::{
     call::{CallId, Duty},
     panel::{ROLES, Setup},
     record::{Record, read, write},
-    subject::{Assignment, FindingRef, Party, Place, Revision, Unit, distinct, filled},
+    subject::{Assignment, Digest, FindingRef, Party, Place, Revision, Unit, distinct, filled},
 };
 use crate::{
     implement_epic::{
         is_token,
+        panel_answer::key_mark,
         rounds::{IdComment, frame, order_key, unframe},
     },
-    redact_issue_text_outbound,
+    private_key_line, redact_issue_text_outbound,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, path::PathBuf};
+use std::{collections::BTreeMap, fmt};
 
 /// The assignment of a reviewer that has the whole of its round's work. Names
 /// leave it out.
@@ -133,7 +134,7 @@ fn worker(id: &str) -> Option<Party> {
     Party::new(id).ok().filter(|_| known)
 }
 
-/// The name of a review in a marker or a directory.
+/// The name of a review in a marker.
 ///
 /// A child's is its step. Those of an epic begin with `@`, which no step's
 /// name does.
@@ -172,15 +173,6 @@ pub fn parse_unit(name: &str) -> Option<Unit> {
             check,
         }),
     }
-}
-
-/// The directory of one reviewer's conversation on one assignment, below that
-/// of the run. A stand-in works in the directory of `role`, whom it stands for.
-#[must_use]
-pub fn conversation_dir(unit: &Unit, role: &Party, assignment: &Assignment) -> PathBuf {
-    [&unit_name(unit), role.as_str(), assignment.as_str()]
-        .iter()
-        .collect()
 }
 
 /// The marker line of the comment that holds `file` of the review `unit`.
@@ -225,14 +217,17 @@ pub struct Finding {
 
 impl Findings {
     /// The full reference of its finding `number`.
-    #[must_use]
-    pub fn reference(&self, number: u32) -> FindingRef {
-        FindingRef {
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses: such an answer is not referred to.
+    pub fn reference(&self, number: u32) -> Result<FindingRef, String> {
+        Ok(FindingRef {
             place: self.call.place.clone(),
             finder: self.call.reviewer.clone(),
             assignment: self.call.assignment.clone(),
             number,
-        }
+            record: Digest::of(&write(self)?),
+        })
     }
 
     /// It with each text in its public form.
@@ -241,8 +236,10 @@ impl Findings {
     /// then hold the same text, and a reference resolves alike in both.
     ///
     /// # Errors
-    /// A text whose secrets can't be taken out.
+    /// A text whose secrets can't be taken out, such as one with the BEGIN mark
+    /// of a private key: redacting would cut the finding there.
     pub fn public(mut self) -> Result<Self, String> {
+        self.no_key_mark()?;
         let public =
             |text: &str| redact_issue_text_outbound(text).map_err(|error| error.to_string());
         for one in &mut self.findings {
@@ -250,6 +247,20 @@ impl Findings {
             one.text = public(&one.text)?;
         }
         Ok(self)
+    }
+
+    /// Refuse the BEGIN mark of a private key in any finding, naming where it is
+    /// and quoting nothing.
+    fn no_key_mark(&self) -> Result<(), String> {
+        for one in &self.findings {
+            for (part, text) in [("title", &one.title), ("text", &one.text)] {
+                if let Some(line) = private_key_line(text) {
+                    let number = one.number;
+                    return Err(format!("finding {number}: its {part}'s {}", key_mark(line)));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The comment that holds it.
@@ -305,6 +316,7 @@ impl Record for Findings {
             filled(&what, "title", &one.title)?;
             filled(&what, "text", &one.text)?;
         }
+        self.no_key_mark()?;
         distinct("a finding", self.findings.iter().map(|one| one.number))
     }
 }
@@ -424,54 +436,55 @@ impl fmt::Display for ShortId {
 /// A full reference in words, for a message.
 fn told(one: &FindingRef) -> String {
     format!(
-        "{}-{} of assignment {}, {}",
-        one.finder, one.number, one.assignment, one.place
+        "{}-{} of assignment {}, {}, record {:.12}",
+        one.finder,
+        one.number,
+        one.assignment,
+        one.place,
+        one.record.as_str()
     )
 }
 
 /// The findings that are at hand, each under its full reference.
 ///
-/// A record that names a finding holds this reference and no copy of the text.
-/// One that is not here is a fault of its own, never "no finding".
+/// A later record names a finding by this reference, whatever text it holds
+/// itself. A finding that is not here is a fault of its own, never "no
+/// finding", also when another answer has taken its place.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Texts {
-    found: BTreeMap<FindingRef, Finding>,
+pub struct Texts<'a> {
+    found: BTreeMap<FindingRef, (&'a Findings, &'a Finding)>,
 }
 
-impl Texts {
+impl<'a> Texts<'a> {
     /// Those of `records`.
     ///
     /// # Errors
-    /// Refuses two different findings of one reference, such as those of two
-    /// attempts: only one attempt of an assignment decides.
-    pub fn of<'a>(records: impl IntoIterator<Item = &'a Findings>) -> Result<Self, String> {
+    /// What [`Record::check`] refuses.
+    pub fn of(records: impl IntoIterator<Item = &'a Findings>) -> Result<Self, String> {
         let mut found = BTreeMap::new();
         for record in records {
             for one in &record.findings {
-                let name = record.reference(one.number);
-                let before = found.insert(name.clone(), one.clone());
-                if before.is_some_and(|before| before != *one) {
-                    return Err(format!("{} has two different texts", told(&name)));
-                }
+                found.insert(record.reference(one.number)?, (record, one));
             }
         }
         Ok(Self { found })
     }
 
-    /// The finding that `name` refers to.
+    /// The finding that `name` refers to, and the record that holds it with the
+    /// revisions read.
     ///
     /// # Errors
     /// Names a reference whose finding is not here.
-    pub fn resolve(&self, name: &FindingRef) -> Result<&Finding, String> {
-        self.found
-            .get(name)
+    pub fn resolve(&self, name: &FindingRef) -> Result<(&'a Findings, &'a Finding), String> {
+        (self.found.get(name).copied())
             .ok_or_else(|| format!("{} is referred to and missing", told(name)))
     }
 
     /// The full reference of `short` in the round `place`.
     ///
     /// # Errors
-    /// Refuses one that no finding has, and one that several assignments have,
+    /// Refuses one that no finding has, and one that several assignments or
+    /// answers have,
     /// naming each.
     pub fn select(&self, place: &Place, short: &ShortId) -> Result<&FindingRef, String> {
         let of: Vec<&FindingRef> = self

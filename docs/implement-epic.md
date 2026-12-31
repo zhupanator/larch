@@ -1833,10 +1833,9 @@ Under protocol 3 everything a reviewer writes goes by its id, never by its CLI (
   - A substitute's file names both: `findings-1-child-generic-substitute.for.child-generic.md`.
   - The attempt isn't in the name, since one answer decides. The record inside tells which attempt gave it.
 - **A comment's marker** is `<!-- implement-epic:<review>:<file> -->`. The review is a child's step, or `@cycle-<n>`, `@repairs-<n>.<check>`, `@resolution.<check>` or `@closing.<check>` for an epic. No step's name begins with `@`.
-- **A conversation's directory** is `<review>/<role>/<assignment>`. A substitute works in that of the role it stands for.
-- **A finding's short id** is `<reviewer>-<number>`. The number follows the last hyphen, so `child-requirements-12` is finding 12 of `child-requirements`. Its full reference adds the subject, the round and the assignment.
-- **References.** A record names an unchanged finding by its full reference and holds no copy. A reference without its finding is refused by name. So is a short id that several assignments share.
-- **The public form.** Secrets are taken out once, before an answer is kept. The file and the comment then hold the same text, and an answer in another form isn't posted.
+- **A finding's short id** is `<reviewer>-<number>`. The number follows the last hyphen, so `child-requirements-12` is finding 12 of `child-requirements`. Its full reference adds the subject, the round, the assignment and the digest of the record that raised it, which also holds the revisions read.
+- **References.** A later record names a finding by its full reference. `review-claims` also holds the wording that the judge and the negotiators were shown, frozen with the round; the reference still leads to the finder's own text. A reference whose very answer is gone is refused by name, also when another answer has taken its place. So is a short id that several assignments share.
+- **The public form.** Secrets are taken out once, before an answer is kept. The file and the comment then hold the same text, and an answer in another form isn't posted. One with the BEGIN mark of a private key is refused whole, naming the finding and the line, since taking the key out would cut the finding there.
 - **Restoring.** The findings of a review come back from its comments. As under protocol 2, only comments of the run's own accounts count, and of several for one file the first that can be read. Each other one is named with the reason it doesn't count, so an unreadable answer never passes for one without findings.
 
 ### Protocol 3's reviewers

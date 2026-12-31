@@ -638,13 +638,13 @@ fn untouched_since_cloned(clone: &Path) -> io::Result<bool> {
     Ok(!written_since(&clone.join(".git/objects"), cloned)?)
 }
 
-/// Whether the clone holds a change not committed. Git itself compares the
-/// tracked files with the index (#9973): the typed read refuses to where an
-/// attribute converts line endings, an encoding or a keyword, or a filter
-/// applies. No such conversion touches the staged and the untracked files,
-/// which that read tells. A change that it alone sees keeps the clone too: git
-/// compares whole seconds, and misses one of the same length and second after
-/// another program wrote the index (#10218). Both look at this clone alone, whatever the caller's
+/// Whether the clone holds a change not committed. The tracked files are compared
+/// with the index twice, and a change that either sees keeps the clone. Git itself
+/// does it (#9973), and the typed read, which converts as git does where an
+/// attribute asks for line endings, an encoding, a keyword or a filter. Git alone
+/// compares whole seconds, and misses a change of the same length and second after
+/// another program wrote the index (#10218). The typed read also tells the staged
+/// and the untracked files. Both look at this clone alone, whatever the caller's
 /// `GIT_*` variables name. A file git ignores is one as well, unless it is in a
 /// `target` that is build output through and through.
 ///

@@ -297,6 +297,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tes
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_stop_in_each_phase_is_gone_on_with	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_target_that_moves_and_a_full_epic_hold_nothing_up	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_trip_in_the_last_phases_leaves_them_to_the_next_session	github	a whole epic that is interrupted
+larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::an_epic_with_gaps_in_its_evidence_closes_on_github	github	a whole epic that is interrupted
+larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::an_epic_with_gaps_in_its_evidence_closes_on_gitlab	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::of_two_sessions_only_the_second_goes_on	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::reviewers_that_are_away_for_a_while_are_waited_for	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::sessions_that_break_off_in_each_phase_repeat_nothing_on_github	github	a whole epic that is interrupted

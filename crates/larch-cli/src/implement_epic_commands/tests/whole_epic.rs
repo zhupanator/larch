@@ -44,7 +44,7 @@ pub mod whole_epic_tests {
         implement_epic::{
             ci::Conclusion,
             epic_snapshot::{
-                Snapshot,
+                Change as Landing, Snapshot,
                 map::{Judged, inventory},
             },
             forge::{Branch, DefaultCi, ForgeKind},
@@ -985,12 +985,23 @@ pub mod whole_epic_tests {
             (read_at, Answer::Found(vec![format!("{path}:1")]))
         };
         let changes = &snapshot.gathered.changes;
+        // Of a landing that no commit is known for, any file of the tree.
+        let any = format!("{}/lib/shop.ex", snapshot.revisions[0].tree());
+        let path = |of: &Landing| {
+            let path = of.paths.first();
+            path.map_or_else(|| any.clone(), |it| it.path.as_str().to_owned())
+        };
         let ledger = &mut judged.ledger;
         for entry in &mut ledger.obligations {
             entry.status = Status::Satisfied;
-            (entry.read_at, entry.code_evidence) = shown(changes[0].paths[0].path.as_str());
+            (entry.read_at, entry.code_evidence) = shown(&path(&changes[0]));
             entry.test_evidence = entry.code_evidence.clone();
             entry.reason = String::new();
+            // Such a landing leads from no criterion to its child.
+            if changes[0].paths.is_empty() {
+                let child = Answer::Found(vec![changes[0].child.clone()]);
+                judged.children.insert(entry.id.clone(), child);
+            }
         }
         for item in inventory(snapshot, id.as_str()).items() {
             if ledger.coverage.iter().any(|it| it.items == item.id) {
@@ -1005,7 +1016,7 @@ pub mod whole_epic_tests {
                 let mut entry = ledger.obligations[0].clone();
                 entry.id = format!("whole-{}", ledger.obligations.len());
                 entry.requirement = item.text.trim().to_owned();
-                (entry.read_at, entry.code_evidence) = shown(change.paths[0].path.as_str());
+                (entry.read_at, entry.code_evidence) = shown(&path(change));
                 entry.test_evidence = entry.code_evidence.clone();
                 ledger.coverage.push(Covered {
                     items: item.id.clone(),
@@ -1501,6 +1512,18 @@ pub mod whole_epic_tests {
             ..Plot::default()
         };
         let calls = closed(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
+        // The second round searches while the defect of the first is repaired.
+        let at = |what: &str| calls.iter().position(|it| it.starts_with(what));
+        let order = [
+            at("search 1-1 "),
+            at("search b"),
+            at("search 1-2 "),
+            at("land b"),
+        ];
+        assert!(
+            order.is_sorted() && order[0].is_some(),
+            "{order:?} of {calls:#?}"
+        );
         // The critical defect brings a second round, and each cycle the next, but for
         // the third.
         for (what, times) in [

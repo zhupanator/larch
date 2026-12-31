@@ -1,0 +1,580 @@
+//! One reviewer's conversation in one review, over all its rounds (#9830).
+//!
+//! Every call of the reviewer goes on in it. A new session begins only where
+//! the open one can't go on, as a new generation of the same conversation, so
+//! that it renews no assignment, round, decision or attempt. The choice is kept
+//! before a call is launched. A stop at any point then leaves on record what
+//! was chosen, what may have been paid for, and what was counted.
+
+use super::{
+    call::{CallId, Duty},
+    record::Record,
+    subject::{Assignment, Party, Place, Unit, distinct, filled},
+};
+use crate::{VendorProgram, reviewer_panel::PanelUsage};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The attempts one reviewer has at one duty and part of a round.
+pub const ATTEMPTS: u32 = 2;
+
+/// Whose conversation, and of which review. No round is in it: a review has
+/// one over all its rounds, and the checks of a cycle's repairs go on in the
+/// one that searched the cycle.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationId {
+    /// The review, as [`review_of`] gives it.
+    review: Place,
+    /// The role whose work it is, whoever does it.
+    pub reviewer: Party,
+    pub assignment: Assignment,
+}
+
+/// The review that `place` belongs to: its first round, and for a check of a
+/// cycle's repairs that of the cycle.
+#[must_use]
+pub fn review_of(place: &Place) -> Place {
+    Place {
+        subject: place.subject.clone(),
+        unit: match &place.unit {
+            Unit::Repairs { cycle, .. } => Unit::Epic { cycle: *cycle },
+            unit @ (Unit::Child { .. }
+            | Unit::Epic { .. }
+            | Unit::Resolution { .. }
+            | Unit::Closing { .. }) => unit.clone(),
+        },
+        round: 1,
+    }
+}
+
+/// The role a call works for.
+pub(super) fn role(call: &CallId) -> &Party {
+    call.stands_for.as_ref().unwrap_or(&call.reviewer)
+}
+
+impl ConversationId {
+    /// The conversation that `call` belongs to.
+    #[must_use]
+    pub fn of(call: &CallId) -> Self {
+        Self {
+            review: review_of(&call.place),
+            reviewer: role(call).clone(),
+            assignment: call.assignment.clone(),
+        }
+    }
+}
+
+impl AsRef<Place> for ConversationId {
+    fn as_ref(&self) -> &Place {
+        &self.review
+    }
+}
+
+impl fmt::Display for ConversationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the conversation of {} on {}, from {}",
+            self.reviewer, self.assignment, self.review
+        )
+    }
+}
+
+/// What a session runs on. It can't be continued on anything else.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunsOn {
+    pub setup: Setup,
+    /// The caller's own name for the login, never an address or a key.
+    pub account: String,
+}
+
+/// A reviewer's program, model and effort.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub program: VendorProgram,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+/// The conversation's record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Conversation {
+    pub id: ConversationId,
+    /// The first and every new one, in order.
+    pub generations: Vec<Generation>,
+    pub calls: Vec<Call>,
+    /// The highest running total seen of each thread that reports one.
+    pub totals: Vec<ThreadTotal>,
+}
+
+/// One session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generation {
+    /// The role itself, or its stand-in.
+    pub by: Party,
+    pub runs_on: RunsOn,
+    pub began: Began,
+    /// The program's id of it, once a call has told it.
+    pub session: Option<String>,
+    /// Why it can't go on.
+    pub lost: Option<String>,
+}
+
+/// Why a session was begun.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Began {
+    /// The reviewer had none.
+    First,
+    /// The one before it is lost or can't be used.
+    Lost,
+    /// The one before it belongs to another account.
+    OtherAccount,
+    /// The one before it runs on another program, model or effort.
+    OtherSetup,
+    /// A stand-in took over.
+    StandIn,
+}
+
+/// One call, from the choice to its end.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    pub id: CallId,
+    /// Its place in [`Conversation::generations`], from 0.
+    pub generation: usize,
+    /// The session it continues, none for one that begins the generation's.
+    pub resumes: Option<String>,
+    pub state: State,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum State {
+    /// Chosen. Nothing was launched.
+    Planned,
+    /// Its launch began. Until its end is known it may have run.
+    Started,
+    Ended {
+        end: End,
+        charge: Charge,
+    },
+}
+
+/// How a call ended.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum End {
+    /// Its answer was taken.
+    Answered,
+    /// It gave no answer.
+    Failed { why: String },
+    /// It answered in a form that can't be read. The next attempt is told why.
+    Refused { why: String },
+    /// Its session is gone or can't be used.
+    SessionLost { why: String },
+    /// Another attempt began first. An answer of it is never taken.
+    Superseded,
+}
+
+/// What a call used.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Charge {
+    Known(PanelUsage),
+    /// Of a call whose report is cut: it used this, and perhaps more.
+    AtLeast(PanelUsage),
+    /// The next whole total of its thread holds it, if one comes.
+    Unknown,
+}
+
+/// The highest running total seen of one thread, field by field.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadTotal {
+    pub thread: String,
+    pub total: PanelUsage,
+}
+
+/// What a call's output says it used.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spent {
+    /// The call's own tokens, as the program reports them.
+    pub usage: PanelUsage,
+    /// Whether they are all of them.
+    pub whole: bool,
+    /// The thread they count against, for a program that reports running
+    /// totals.
+    pub thread: Option<String>,
+    /// A resumed thread's running total.
+    pub total: Option<PanelUsage>,
+}
+
+/// What one launched call brought, as it is kept before anything is made of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    pub call: CallId,
+    pub ran: Ran,
+    /// Its text, whatever became of the call.
+    pub answer: String,
+    pub session: Option<String>,
+    pub spent: Spent,
+}
+
+/// How the program ended.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Ran {
+    Answered,
+    SessionLost {
+        why: String,
+    },
+    Failed {
+        why: String,
+    },
+    /// Someone stopped it. No further attempt follows by itself.
+    Stopped,
+}
+
+impl Record for Reply {
+    const KIND: &'static str = "review-reply";
+    const VERSION: u32 = 1;
+    type Id = CallId;
+
+    fn id(&self) -> CallId {
+        self.call.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.call.check()
+    }
+}
+
+/// What is to be done about a call that was asked for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Next {
+    /// Launch it. The conversation is to be saved before.
+    Launch(Launch),
+    /// It may have run: first its end has to be settled.
+    Uncertain,
+    /// It has ended.
+    Ended(End),
+}
+
+/// How a call is launched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Launch {
+    pub runs_on: RunsOn,
+    /// The session to continue. None starts one, with the complete material.
+    pub resume: Option<String>,
+    /// Why the call's session was begun.
+    pub began: Began,
+}
+
+impl Conversation {
+    /// The conversation of `call`, with nothing in it.
+    #[must_use]
+    pub fn new(call: &CallId) -> Self {
+        Self {
+            id: ConversationId::of(call),
+            generations: Vec::new(),
+            calls: Vec::new(),
+            totals: Vec::new(),
+        }
+    }
+
+    /// Choose how `id` is called on `on`, or give the choice made before,
+    /// whatever `on` is now.
+    ///
+    /// An open earlier attempt at the same work ends as superseded, so its
+    /// caller first settles it where its answer may have been saved.
+    ///
+    /// # Errors
+    /// A call of another conversation, one whose work was answered, and an
+    /// attempt that is not the next or is past [`ATTEMPTS`].
+    pub fn plan(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
+        id.check()?;
+        if ConversationId::of(id) != self.id {
+            return Err(format!("{id} is no call of {}", self.id));
+        }
+        if let Some(call) = self.calls.iter().find(|call| call.id == *id) {
+            return Ok(match &call.state {
+                State::Planned => Next::Launch(self.launch(call)),
+                State::Started => Next::Uncertain,
+                State::Ended { end, .. } => Next::Ended(end.clone()),
+            });
+        }
+        if id.attempt > ATTEMPTS {
+            return Err(format!("{id} is past the {ATTEMPTS} attempts"));
+        }
+        let made = (self.calls.iter())
+            .filter(|call| same_work(&call.id, id) && call.id.reviewer == id.reviewer)
+            .count();
+        if usize::try_from(id.attempt) != Ok(made + 1) {
+            return Err(format!("{id} is not the next attempt: {made} were made"));
+        }
+        let before = || self.calls.iter().filter(|call| same_work(&call.id, id));
+        if let Some(call) = before().find(|call| call.answered()) {
+            return Err(format!("{} was answered", call.id));
+        }
+        if let Some(call) = before().find(|call| call.state == State::Planned) {
+            return Err(format!("{} was planned and never launched", call.id));
+        }
+        for call in &mut self.calls {
+            if same_work(&call.id, id) && call.state == State::Started {
+                call.state = State::Ended {
+                    end: End::Superseded,
+                    charge: Charge::Unknown,
+                };
+            }
+        }
+        let generation = self.generation(id, on);
+        let call = Call {
+            id: id.clone(),
+            generation,
+            resumes: self.generations[generation].session.clone(),
+            state: State::Planned,
+        };
+        let launch = self.launch(&call);
+        self.calls.push(call);
+        Ok(Next::Launch(launch))
+    }
+
+    fn launch(&self, call: &Call) -> Launch {
+        let generation = &self.generations[call.generation];
+        Launch {
+            runs_on: generation.runs_on.clone(),
+            resume: call.resumes.clone(),
+            began: generation.began,
+        }
+    }
+
+    /// The generation `id` goes on in: the caller's last one that runs on `on`
+    /// and can go on, else a new one.
+    fn generation(&mut self, id: &CallId, on: &RunsOn) -> usize {
+        let own = |it: &&Generation| it.by == id.reviewer;
+        let open = |it: &Generation| own(&it) && it.runs_on == *on && it.lost.is_none();
+        if let Some(at) = self.generations.iter().rposition(open) {
+            return at;
+        }
+        let began = match self.generations.iter().rev().find(own) {
+            None if id.stands_for.is_some() => Began::StandIn,
+            None => Began::First,
+            Some(last) if last.lost.is_some() => Began::Lost,
+            Some(last) if last.runs_on.account != on.account => Began::OtherAccount,
+            Some(_) => Began::OtherSetup,
+        };
+        self.generations.push(Generation {
+            by: id.reviewer.clone(),
+            runs_on: on.clone(),
+            began,
+            session: None,
+            lost: None,
+        });
+        self.generations.len() - 1
+    }
+
+    /// Record that the launch of `id` begins, to be saved before it does.
+    ///
+    /// # Errors
+    /// Refuses a call that is not planned.
+    pub fn start(&mut self, id: &CallId) -> Result<(), String> {
+        let call = self.call(id)?;
+        if call.state != State::Planned {
+            return Err(format!("{id} was launched before"));
+        }
+        call.state = State::Started;
+        Ok(())
+    }
+
+    fn call(&mut self, id: &CallId) -> Result<&mut Call, String> {
+        (self.calls.iter_mut().find(|call| call.id == *id))
+            .ok_or_else(|| format!("{id} was never planned"))
+    }
+
+    /// Record how `id` ended, the `session` it ran in and what it `spent`,
+    /// None where nothing says. An end on record stays: the same call is
+    /// counted once, and one that was superseded can only have its charge told.
+    ///
+    /// # Errors
+    /// Refuses a call that was never launched.
+    pub fn end(
+        &mut self,
+        id: &CallId,
+        end: End,
+        session: Option<&str>,
+        spent: Option<&Spent>,
+    ) -> Result<(), String> {
+        let call = self.call(id)?;
+        let generation = call.generation;
+        let end = match &call.state {
+            State::Planned => return Err(format!("{id} was never launched")),
+            State::Started => end,
+            State::Ended {
+                end: kept @ End::Superseded,
+                charge: Charge::Unknown,
+            } => kept.clone(),
+            State::Ended { .. } => return Ok(()),
+        };
+        let charge = spent.map_or(Charge::Unknown, |spent| self.charge(spent));
+        let generation = &mut self.generations[generation];
+        if generation.session.is_none() && end != End::Superseded {
+            generation.session = session.map(str::to_owned);
+        }
+        if let End::SessionLost { why } = &end {
+            generation.lost = Some(why.clone());
+        }
+        self.call(id)?.state = State::Ended { end, charge };
+        Ok(())
+    }
+
+    /// Count a call's own tokens and keep its thread's total (#9783). A report
+    /// that is cut, or a total below the thread's own, is no baseline: the
+    /// thread's next whole total then counts those tokens once (#9794).
+    fn charge(&mut self, spent: &Spent) -> Charge {
+        let Some(thread) = &spent.thread else {
+            return if spent.whole {
+                Charge::Known(spent.usage)
+            } else if spent.usage.is_zero() {
+                Charge::Unknown
+            } else {
+                Charge::AtLeast(spent.usage)
+            };
+        };
+        let at = (self.totals.iter()).position(|kept| kept.thread == *thread);
+        let baseline = at.map_or_else(PanelUsage::default, |at| self.totals[at].total);
+        if !spent.whole || spent.total.is_some_and(|total| total.fell_below(&baseline)) {
+            return Charge::Unknown;
+        }
+        let usage = (spent.total).map_or(spent.usage, |total| total.less_baseline(&baseline));
+        let total = spent.total.unwrap_or(spent.usage);
+        if !total.is_zero() {
+            let total = total.highest(&baseline);
+            match at {
+                Some(at) => self.totals[at].total = total,
+                None => self.totals.push(ThreadTotal {
+                    thread: thread.clone(),
+                    total,
+                }),
+            }
+        }
+        Charge::Known(usage)
+    }
+
+    /// What all its calls used, and how many of them have used more, or an
+    /// unknown amount.
+    #[must_use]
+    pub fn used(&self) -> (PanelUsage, usize) {
+        let mut used = PanelUsage::default();
+        let mut open = 0;
+        for call in &self.calls {
+            match &call.state {
+                State::Planned => {}
+                State::Ended {
+                    charge: Charge::Known(usage),
+                    ..
+                } => used.add(*usage),
+                State::Ended {
+                    charge: Charge::AtLeast(usage),
+                    ..
+                } => {
+                    used.add(*usage);
+                    open += 1;
+                }
+                State::Started | State::Ended { .. } => open += 1,
+            }
+        }
+        (used, open)
+    }
+
+    /// Why the answer of the attempt before `id` could not be read, if that is
+    /// what ended it.
+    #[must_use]
+    pub fn refused_before(&self, id: &CallId) -> Option<&str> {
+        let before = (self.calls.iter())
+            .rfind(|call| same_work(&call.id, id) && call.id.attempt + 1 == id.attempt)?;
+        match &before.state {
+            State::Ended {
+                end: End::Refused { why },
+                ..
+            } => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Whether the role has an answer to the work of `id`, by whomever.
+    #[must_use]
+    pub fn is_answered(&self, id: &CallId) -> bool {
+        (self.calls.iter()).any(|call| same_work(&call.id, id) && call.answered())
+    }
+}
+
+impl Call {
+    const fn answered(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ended {
+                end: End::Answered,
+                ..
+            }
+        )
+    }
+}
+
+/// Whether two calls of one conversation are at the same duty and part of the
+/// same round.
+fn same_work(one: &CallId, other: &CallId) -> bool {
+    let work = |call: &CallId| -> (Place, Duty, u32) { (call.place.clone(), call.duty, call.part) };
+    work(one) == work(other)
+}
+
+impl Record for Conversation {
+    const KIND: &'static str = "review-conversation";
+    const VERSION: u32 = 1;
+    type Id = ConversationId;
+
+    fn id(&self) -> ConversationId {
+        self.id.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if review_of(&self.id.review) != self.id.review {
+            return Err("it is named by a round or a check, not by its review".to_owned());
+        }
+        for one in &self.generations {
+            let what = format!("a session of {}", one.by);
+            filled(&what, "model", &one.runs_on.setup.model)?;
+            filled(&what, "account", &one.runs_on.account)?;
+            if let Some(session) = &one.session {
+                filled(&what, "id", session)?;
+            }
+        }
+        distinct("a call", self.calls.iter().map(|call| &call.id))?;
+        for call in &self.calls {
+            call.id.check()?;
+            if ConversationId::of(&call.id) != self.id {
+                return Err(format!("{} is no call of it", call.id));
+            }
+            let Some(generation) = self.generations.get(call.generation) else {
+                return Err(format!("{} is of no session", call.id));
+            };
+            if generation.by != call.id.reviewer {
+                return Err(format!(
+                    "{} is in the session of {}",
+                    call.id, generation.by
+                ));
+            }
+            if call.resumes.is_some() && call.resumes != generation.session {
+                return Err(format!("{} continues another session", call.id));
+            }
+        }
+        distinct("a thread's total", self.totals.iter().map(|it| &it.thread))
+    }
+}

@@ -2,6 +2,7 @@
 
 use crate::checked_run::CheckProgram;
 use crate::{SafeText, env};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     error::Error,
@@ -15,7 +16,8 @@ use std::{
 };
 
 /// A true external vendor product that larch may invoke.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum VendorProgram {
     /// Anthropic's Claude Code executable.
     Claude,

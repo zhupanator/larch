@@ -1,0 +1,163 @@
+//! What a checker of repairs gets (#9830), as the files beside its brief.
+
+use super::{
+    checked::form,
+    conversation::{Began, Launch},
+    repairs::{Repairs, asked},
+    subject::{Commit, Revision},
+};
+use crate::implement_epic::brief::shared_text;
+use std::fmt::Write as _;
+
+const CHECK: &str = include_str!("../../../../skills/shared/review/check.md");
+
+/// Everything a check is about.
+pub struct Material<'a> {
+    /// The step's note.
+    pub note: &'a str,
+    pub repairs: &'a Repairs,
+    /// One for each PR, in the order of the repairs' revisions.
+    pub changes: &'a [PrChange],
+    /// The full material of the review: paths and texts.
+    pub review: &'a [(String, String)],
+}
+
+/// One PR since the commit reviewed last.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrChange {
+    pub reviewed: Revision,
+    pub now: Revision,
+    /// Whether the reviewed commit is still in the PR's history.
+    pub goes_on: bool,
+    pub pushes: Vec<Push>,
+    pub files: Vec<(Origin, String)>,
+    pub own: String,
+    pub target: String,
+    pub resolutions: String,
+}
+
+/// One push, by its head.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Push {
+    pub head: Commit,
+    /// The commits it added, the oldest first, with their subjects.
+    pub commits: Vec<(Origin, Commit, String)>,
+}
+
+/// Where a change comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin {
+    Own,
+    /// The target branch alone.
+    Target,
+    Both,
+}
+
+impl Origin {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Target => "target",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// The commits that the material binds the check to.
+#[must_use]
+pub fn revisions(changes: &[PrChange]) -> Vec<Revision> {
+    changes.iter().map(|change| change.now.clone()).collect()
+}
+
+/// The files of a check launched as `launch`. `refused` says why the last
+/// attempt's answer could not be read. A session that begins gets the same
+/// files, and is told to read all of them and the repository's rules first.
+#[must_use]
+pub fn files(
+    material: &Material<'_>,
+    launch: &Launch,
+    refused: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut files = vec![
+        ("brief.md".to_owned(), brief(material, launch, refused)),
+        ("note.md".to_owned(), material.note.to_owned()),
+        ("settled.md".to_owned(), asked(&material.repairs.due)),
+        ("answers.md".to_owned(), material.repairs.text()),
+        ("revisions.md".to_owned(), since(material.changes)),
+    ];
+    for (number, change) in (1..).zip(material.changes) {
+        files.push((format!("own-{number}.patch"), change.own.clone()));
+        for (name, text) in [
+            ("target", &change.target),
+            ("resolution", &change.resolutions),
+        ] {
+            if !text.is_empty() {
+                files.push((format!("{name}-{number}.patch"), text.clone()));
+            }
+        }
+    }
+    let review = material.review.iter();
+    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
+    files
+}
+
+fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> String {
+    let mut text = format!("{}\n\n## Your session\n\n", shared_text(CHECK));
+    if launch.resume.is_some() {
+        text.push_str("You reviewed this change before, in this conversation. Read what changed since. The first review's material is in `review/` where you need it again.\n");
+    } else {
+        text.push_str(match launch.began {
+            Began::First => "This is your first call in this review.",
+            Began::Lost => {
+                "An earlier session of yours reviewed this change. It can't be continued, and you know nothing of it."
+            }
+            Began::OtherAccount | Began::OtherSetup => {
+                "Another session reviewed this change before. You can't continue it, and you know nothing of it."
+            }
+            Began::StandIn => {
+                "You stand in for a reviewer that can't be called. You know nothing of its session."
+            }
+        });
+        text.push_str(" Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.\n");
+    }
+    if let Some(why) = refused {
+        let _ = writeln!(
+            text,
+            "\nYour last answer could not be read: {why}. Give the whole answer again."
+        );
+    }
+    text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
+    text.push_str(&form(material.repairs, &revisions(material.changes)));
+    text.push_str("```\n");
+    text
+}
+
+/// `revisions.md`.
+fn since(changes: &[PrChange]) -> String {
+    let mut text = String::new();
+    for (number, change) in (1..).zip(changes) {
+        let _ = writeln!(text, "# {number}. {}\n", change.now.of);
+        for (when, revision) in [("reviewed", &change.reviewed), ("now", &change.now)] {
+            let _ = writeln!(
+                text,
+                "{when}: {}, its change starts at {}",
+                revision.head, revision.base
+            );
+        }
+        if !change.goes_on {
+            text.push_str("The history was rewritten: the reviewed commit is no longer in it.\n");
+        }
+        for (push, one) in (1..).zip(&change.pushes) {
+            let _ = writeln!(text, "\n## Push {push}: {}\n", one.head);
+            for (origin, commit, subject) in &one.commits {
+                let _ = writeln!(text, "- {} {commit} {subject}", origin.word());
+            }
+        }
+        text.push_str("\n## Files changed since the reviewed commit\n\n");
+        for (origin, path) in &change.files {
+            let _ = writeln!(text, "- {} {path}", origin.word());
+        }
+        text.push('\n');
+    }
+    text
+}

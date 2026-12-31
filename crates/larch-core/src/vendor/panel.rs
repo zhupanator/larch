@@ -14,6 +14,7 @@ use crate::{
     redaction::REDACTED_TOKEN,
 };
 use regex::{NoExpand, Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{ffi::OsString, fmt::Write as _, sync::LazyLock};
 
@@ -269,7 +270,8 @@ impl PanelEnvironment {
 
 /// Tokens one call used. Reasoning is a part of output, never added to it;
 /// `cache_write_1h` is a part of `cache_write`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PanelUsage {
     pub input: u64,
     pub cache_read: u64,
@@ -291,7 +293,7 @@ impl PanelUsage {
             && self.reasoning == 0
     }
 
-    const fn add(&mut self, other: Self) {
+    pub(crate) const fn add(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
         self.cache_write = self.cache_write.saturating_add(other.cache_write);
@@ -311,6 +313,19 @@ impl PanelUsage {
             cache_write_1h: self.cache_write_1h.saturating_sub(baseline.cache_write_1h),
             output: self.output.saturating_sub(baseline.output),
             reasoning: self.reasoning.saturating_sub(baseline.reasoning),
+        }
+    }
+
+    /// The higher of both, field by field.
+    #[must_use]
+    pub fn highest(&self, other: &Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+            cache_write_1h: self.cache_write_1h.max(other.cache_write_1h),
+            output: self.output.max(other.output),
+            reasoning: self.reasoning.max(other.reasoning),
         }
     }
 

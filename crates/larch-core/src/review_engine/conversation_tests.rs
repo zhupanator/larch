@@ -1,0 +1,340 @@
+#[cfg(test)]
+mod review_engine_conversation_tests {
+    use super::super::{
+        call::{CallId, Duty},
+        conversation::{
+            Began, Charge, Conversation, ConversationId, End, Launch, Next, RunsOn, Setup, Spent,
+        },
+        record::{read, write},
+        subject::{Assignment, Party, Place, Unit},
+    };
+    use crate::{VendorProgram, reviewer_panel::PanelUsage};
+
+    fn call(round: u8, duty: Duty, attempt: u32) -> CallId {
+        CallId {
+            place: Place {
+                subject: "acme/widgets#7".to_owned(),
+                unit: Unit::Child {
+                    step: "7b".to_owned(),
+                },
+                round,
+            },
+            reviewer: party("child-generic"),
+            stands_for: None,
+            assignment: Assignment::new("whole").expect("assignment"),
+            duty,
+            part: 1,
+            attempt,
+        }
+    }
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn stand_in(call: &CallId) -> CallId {
+        CallId {
+            reviewer: party("child-proposer"),
+            stands_for: Some(call.reviewer.clone()),
+            ..call.clone()
+        }
+    }
+
+    fn on(account: &str, model: &str) -> RunsOn {
+        RunsOn {
+            setup: Setup {
+                program: VendorProgram::Codex,
+                model: model.to_owned(),
+                effort: Some("high".to_owned()),
+            },
+            account: account.to_owned(),
+        }
+    }
+
+    fn usage(input: u64) -> PanelUsage {
+        PanelUsage {
+            input,
+            ..PanelUsage::default()
+        }
+    }
+
+    /// A whole report of a thread's first call, or of a resumed one's total.
+    fn spent(thread: &str, tokens: u64, resumed: bool) -> Spent {
+        Spent {
+            usage: usage(tokens),
+            whole: true,
+            thread: Some(thread.to_owned()),
+            total: resumed.then(|| usage(tokens)),
+        }
+    }
+
+    fn launch(conversation: &mut Conversation, id: &CallId, on: &RunsOn) -> Launch {
+        let next = conversation.plan(id, on).expect("a plan");
+        let Next::Launch(launch) = next else {
+            panic!("{next:?}");
+        };
+        launch
+    }
+
+    /// Plan, launch and end one call.
+    fn made(conversation: &mut Conversation, id: &CallId, end: End, session: &str, spent: &Spent) {
+        launch(conversation, id, &on("a", "m"));
+        conversation.start(id).expect("started");
+        conversation
+            .end(id, end, Some(session), Some(spent))
+            .expect("ended");
+    }
+
+    /// A conversation whose search answered in session `s1` for 100 tokens.
+    fn searched() -> Conversation {
+        let search = call(1, Duty::Search, 1);
+        let mut conversation = Conversation::new(&search);
+        let first = spent("s1", 100, false);
+        made(&mut conversation, &search, End::Answered, "s1", &first);
+        conversation
+    }
+
+    fn failed() -> End {
+        End::Failed {
+            why: "it timed out".to_owned(),
+        }
+    }
+
+    fn charge(conversation: &Conversation, id: &CallId) -> Charge {
+        use super::super::conversation::State;
+        let call = conversation.calls.iter().find(|call| call.id == *id);
+        match call.map(|call| &call.state) {
+            Some(State::Ended { charge, .. }) => *charge,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_check_goes_on_in_the_conversation_of_the_search() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        let chosen = launch(&mut conversation, &check, &on("a", "m"));
+        assert_eq!(chosen.resume.as_deref(), Some("s1"));
+        assert_eq!(chosen.began, Began::First);
+        assert_eq!(conversation.generations.len(), 1);
+    }
+
+    /// Each reason for a new session, on record.
+    #[test]
+    fn a_new_session_has_its_reason() {
+        let check = call(2, Duty::Check, 1);
+        for (id, on, began) in [
+            (check.clone(), on("b", "m"), Began::OtherAccount),
+            (check.clone(), on("a", "n"), Began::OtherSetup),
+            (stand_in(&check), on("a", "m"), Began::StandIn),
+        ] {
+            let mut conversation = searched();
+            let chosen = launch(&mut conversation, &id, &on);
+            assert_eq!((chosen.resume, chosen.began), (None, began));
+            let text = write(&conversation).expect("written");
+            let read = read("conversation", Some(&text), &ConversationId::of(&check));
+            assert_eq!(read, Ok(Some(conversation)));
+        }
+        let mut conversation = searched();
+        let lost = End::SessionLost {
+            why: "no such session".to_owned(),
+        };
+        let nothing = Spent {
+            whole: true,
+            ..Spent::default()
+        };
+        made(&mut conversation, &check, lost, "s1", &nothing);
+        let again = launch(&mut conversation, &call(2, Duty::Check, 2), &on("a", "m"));
+        assert_eq!((again.resume, again.began), (None, Began::Lost));
+        assert_eq!(
+            conversation.generations[0].lost.as_deref(),
+            Some("no such session")
+        );
+    }
+
+    /// The reviewer goes on where it was once its stand-in is no more needed.
+    #[test]
+    fn a_reviewer_that_returns_continues_its_own_session() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        let other = spent("s2", 10, false);
+        made(
+            &mut conversation,
+            &stand_in(&check),
+            End::Answered,
+            "s2",
+            &other,
+        );
+        let next = launch(&mut conversation, &call(3, Duty::Check, 1), &on("a", "m"));
+        assert_eq!(next.resume.as_deref(), Some("s1"));
+    }
+
+    /// A stop at each point: the choice stays, and nothing that was answered
+    /// or may have run is launched again.
+    #[test]
+    fn a_successor_uses_the_choice_on_record() {
+        let mut conversation = searched();
+        let check = call(2, Duty::Check, 1);
+        let chosen = launch(&mut conversation, &check, &on("a", "m"));
+        assert_eq!(
+            launch(&mut conversation, &check, &on("b", "n")),
+            chosen,
+            "planned before the stop"
+        );
+        assert_eq!(conversation.calls.len(), 2);
+        conversation.start(&check).expect("started");
+        assert_eq!(
+            conversation.plan(&check, &on("a", "m")),
+            Ok(Next::Uncertain)
+        );
+        assert!(conversation.start(&check).is_err());
+        let total = spent("s1", 130, true);
+        for _ in 0..2 {
+            conversation
+                .end(&check, End::Answered, Some("s1"), Some(&total))
+                .expect("counted once");
+        }
+        assert_eq!(charge(&conversation, &check), Charge::Known(usage(30)));
+        assert_eq!(conversation.used(), (usage(130), 0));
+        assert_eq!(
+            conversation.plan(&check, &on("a", "m")),
+            Ok(Next::Ended(End::Answered))
+        );
+        let again = conversation.plan(&call(2, Duty::Check, 2), &on("a", "m"));
+        assert!(again.expect_err("answered").contains("was answered"));
+        let other = conversation.plan(&stand_in(&check), &on("a", "m"));
+        assert!(other.expect_err("answered").contains("was answered"));
+    }
+
+    /// A new session renews no attempt.
+    #[test]
+    fn attempts_are_the_reviewers_and_not_the_sessions() {
+        let mut conversation = searched();
+        let first = call(2, Duty::Check, 1);
+        assert!(
+            conversation
+                .plan(&call(2, Duty::Check, 2), &on("a", "m"))
+                .is_err()
+        );
+        made(
+            &mut conversation,
+            &first,
+            failed(),
+            "s1",
+            &spent("s1", 110, true),
+        );
+        launch(&mut conversation, &call(2, Duty::Check, 2), &on("b", "m"));
+        assert!(
+            conversation
+                .plan(&stand_in(&first), &on("a", "m"))
+                .expect_err("an attempt is planned")
+                .contains("never launched")
+        );
+        let id = call(2, Duty::Check, 2);
+        conversation.start(&id).expect("started");
+        conversation.end(&id, failed(), None, None).expect("ended");
+        let third = conversation.plan(&call(2, Duty::Check, 3), &on("c", "m"));
+        assert!(third.expect_err("spent").contains("past the 2 attempts"));
+        launch(&mut conversation, &stand_in(&first), &on("a", "m"));
+    }
+
+    /// A late call's answer isn't taken, and what it used can still come.
+    #[test]
+    fn a_new_attempt_supersedes_an_open_one() {
+        let mut conversation = searched();
+        let (late, next) = (call(2, Duty::Check, 1), call(2, Duty::Check, 2));
+        launch(&mut conversation, &late, &on("a", "m"));
+        conversation.start(&late).expect("started");
+        launch(&mut conversation, &next, &on("a", "m"));
+        assert_eq!(charge(&conversation, &late), Charge::Unknown);
+        assert_eq!(conversation.used(), (usage(100), 1));
+        let total = spent("s1", 120, true);
+        conversation
+            .end(&late, End::Answered, Some("s1"), Some(&total))
+            .expect("its charge");
+        assert_eq!(charge(&conversation, &late), Charge::Known(usage(20)));
+        assert_eq!(
+            conversation.plan(&late, &on("a", "m")),
+            Ok(Next::Ended(End::Superseded))
+        );
+        assert!(!conversation.is_answered(&late));
+    }
+
+    /// #9794: what a cut report hides is counted once, by the next whole one.
+    #[test]
+    fn a_cut_or_fallen_total_is_no_baseline() {
+        let mut conversation = searched();
+        let cut = Spent {
+            whole: false,
+            ..spent("s1", 0, false)
+        };
+        let first = call(2, Duty::Check, 1);
+        made(&mut conversation, &first, failed(), "s1", &cut);
+        assert_eq!(conversation.used(), (usage(100), 1));
+        let second = call(2, Duty::Check, 2);
+        made(
+            &mut conversation,
+            &second,
+            End::Answered,
+            "s1",
+            &spent("s1", 160, true),
+        );
+        assert_eq!(charge(&conversation, &second), Charge::Known(usage(60)));
+        let third = call(3, Duty::Check, 1);
+        made(
+            &mut conversation,
+            &third,
+            failed(),
+            "s1",
+            &spent("s1", 90, true),
+        );
+        assert_eq!(charge(&conversation, &third), Charge::Unknown);
+        let fourth = call(3, Duty::Check, 2);
+        made(
+            &mut conversation,
+            &fourth,
+            End::Answered,
+            "s1",
+            &spent("s1", 200, true),
+        );
+        assert_eq!(conversation.used(), (usage(200), 2));
+    }
+
+    #[test]
+    fn a_cycles_repairs_are_checked_where_the_cycle_was_searched() {
+        let at = |unit, round| CallId {
+            place: Place {
+                subject: "acme/widgets#7".to_owned(),
+                unit,
+                round,
+            },
+            ..call(1, Duty::Search, 1)
+        };
+        let search = at(Unit::Epic { cycle: 2 }, 3);
+        let check = "remedy".to_owned();
+        let repairs = Unit::Repairs { cycle: 2, check };
+        let own = Unit::Closing {
+            check: "late".to_owned(),
+        };
+        let of = |unit| ConversationId::of(&at(unit, 1));
+        assert_eq!(of(repairs), ConversationId::of(&search));
+        assert_ne!(of(own), ConversationId::of(&search));
+        assert_ne!(of(Unit::Epic { cycle: 1 }), ConversationId::of(&search));
+        let mut conversation = Conversation::new(&search);
+        assert!(
+            conversation
+                .plan(&call(1, Duty::Search, 1), &on("a", "m"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_call_in_anothers_session_is_refused() {
+        let mut conversation = searched();
+        conversation.generations[0].by = party("child-proposer");
+        assert!(write(&conversation).is_err());
+        let mut conversation = searched();
+        conversation.calls[0].generation = 1;
+        assert!(write(&conversation).is_err());
+    }
+}

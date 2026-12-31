@@ -7,6 +7,7 @@
 use super::{
     call::{CallId, Duty},
     claims::{Claim, Inventory, Sorting},
+    conversation::review_of,
     left::Cause,
     record::{Record, RecordRef},
     repairs::{Answer, Due, Repairs, place_of},
@@ -68,8 +69,10 @@ impl Record for Checked {
         if self.call.duty != Duty::Check {
             return Err(format!("{} checks no repairs", self.call));
         }
-        if !self.repairs.names::<Repairs>() || !self.repairs.place.same_unit(&self.call.place) {
-            return Err("it names no repairs of its unit".to_owned());
+        if !self.repairs.names::<Repairs>()
+            || review_of(&self.repairs.place) != review_of(&self.call.place)
+        {
+            return Err("it names no repairs of its review".to_owned());
         }
         if self.revisions.is_empty() {
             return Err("the check is bound to no revision".to_owned());

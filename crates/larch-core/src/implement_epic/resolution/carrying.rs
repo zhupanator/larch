@@ -373,10 +373,9 @@ impl Record for Owing {
     }
 
     fn check(&self) -> Result<(), String> {
-        self.place.check()?;
         let is_empty = self.prs.is_empty() || self.targets.is_empty() || self.revisions.is_empty();
         match self.place.unit {
-            Unit::Resolution { .. } if !is_empty => Ok(()),
+            Unit::Resolution { .. } if !is_empty => self.place.check(),
             _ => Err(format!("{} has nothing of its own to check", self.place)),
         }
     }

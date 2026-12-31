@@ -3,6 +3,8 @@ mod closing_tests {
     use super::super::{
         super::{
             going_on::{Action, Course, Harm, check_place},
+            resolution::{Account, LeftHarm},
+            table::StepKind,
             timeline::parse_timeline,
         },
         *,
@@ -36,8 +38,8 @@ mod closing_tests {
         }
     }
 
-    fn residual() -> Residual {
-        Residual {
+    fn stays() -> LeftHarm {
+        LeftHarm {
             name: "R1".to_owned(),
             project: "acme/app".to_owned(),
             severity: Severity::Blocking,
@@ -63,11 +65,12 @@ mod closing_tests {
                     ),
                 ],
             },
-            resolution: Some(Resolved {
-                defects: BTreeSet::from([item("C1-R1-B001")]),
+            taken: BTreeSet::from([item("C1-R1-B001")]),
+            resolution: Some(Account {
+                frozen: true,
                 settled: vec!["the page of settings is behind a flag".to_owned()],
-                left: vec![residual()],
-                ..Resolved::default()
+                left: vec![stays()],
+                ..Account::default()
             }),
             open: Vec::new(),
         }
@@ -119,7 +122,7 @@ mod closing_tests {
             &["missing resolution of acme/app C1-R1-F1"],
         );
         case(
-            &|review| review.resolution = None,
+            &|review| review.taken.clear(),
             &["missing resolution of acme/app C1-R1-F1"],
         );
         // The remedies are used up, and the last one's recovery has no outcome.
@@ -162,6 +165,18 @@ mod closing_tests {
                 "missing the final review's records: no such file",
             ]
         );
+    }
+
+    #[test]
+    fn a_step_belongs_to_the_phase_that_made_it() {
+        let of = |note: &str| {
+            let mut step = Step::new("s1", StepKind::Issue, Some("acme/app#2"));
+            step.note = note.to_owned();
+            phase_of(&step)
+        };
+        assert_eq!(of(""), Phase::Children);
+        assert_eq!(of("repairs C1-R1-F1"), Phase::Repairs);
+        assert_eq!(of("repairs X2-F1"), Phase::Resolution);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     authority::session_comments,
+    closing::phase_of,
     cost::{Pricing, render_agents},
     cost_table::{self, Charged, Inputs, Spent, StepInput, none_line, render},
     forge::RunForge,
@@ -218,8 +219,8 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
     })
 }
 
-/// What the epic of `run` came to by phase, over all its sessions; `phase_of`
-/// gives that of a step in `table`.
+/// What the epic of `run`, with the steps of `table`, came to by phase, over all
+/// its sessions.
 ///
 /// # Errors
 /// As [`table_lines`].
@@ -227,10 +228,11 @@ pub(super) async fn spent(
     forge: &dyn RunForge,
     run: &Run,
     table: &StateTable,
-    phase_of: fn(&StateTable, &str) -> Phase,
 ) -> Result<Spent, String> {
     let inputs = inputs(forge, run, &Scope::All).await?;
-    Ok(cost_table::spent(&inputs, |step| phase_of(table, step)))
+    Ok(cost_table::spent(&inputs, |step| {
+        table.get(step).map_or(Phase::Children, phase_of)
+    }))
 }
 
 /// What the table of `run` over the sessions of `scope` is made from.

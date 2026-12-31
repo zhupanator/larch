@@ -13,15 +13,16 @@ mod closing_tests {
     };
     use larch_core::{
         implement_epic::{
-            closing::{Residual, Resolved, Review},
+            closing::Review,
             forge::{Failure, FailureKind, ForgeKind},
             going_on::{Action, Course},
             phases::{Phase, Position},
+            resolution::{Account, LeftHarm},
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::subject::{Place, Severity, Unit},
     };
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const WORDS: &str = "The settings have a page.";
@@ -48,6 +49,7 @@ mod closing_tests {
                 decided: vec![(place, "round 1: C0 B0 = 0, enough".to_owned())],
             },
             resolution: None,
+            taken: BTreeSet::new(),
             open: Vec::new(),
         }
     }
@@ -292,8 +294,8 @@ mod closing_tests {
             // A defect that stays is told of in an issue that isn't there.
             let mut review = quiet();
             let told = format!("{app}#77");
-            review.resolution = Some(Resolved {
-                left: vec![Residual {
+            review.resolution = Some(Account {
+                left: vec![LeftHarm {
                     name: "R1".to_owned(),
                     project: app.to_owned(),
                     severity: Severity::Blocking,
@@ -303,7 +305,7 @@ mod closing_tests {
                     told: vec![told.clone(), "docs/limits.md".to_owned()],
                     unmet: Vec::new(),
                 }],
-                ..Resolved::default()
+                ..Account::default()
             });
             let outcome = ended.finish_with(&Ok(review)).expect("an answer");
             let want = format!("missing follow-up issue {told}: ");

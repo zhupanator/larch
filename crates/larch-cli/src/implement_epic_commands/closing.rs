@@ -19,7 +19,7 @@ use larch_core::{
         authority::session_comments,
         blocks::{self, is_done_summary, parts},
         capped,
-        closing::{self, DECISION, Figures, Resolved, Review},
+        closing::{self, DECISION, Figures, Review},
         forge::{EpicView, FailureKind, Issue, RunForge},
         handback::recording::digest,
         landed::owed,
@@ -28,7 +28,7 @@ use larch_core::{
         phases::{Phase, Progress},
         protocol,
         records::gather,
-        repair_children::repaired_by,
+        resolution::Account,
         table::{StateTable, WaitingRow, project_of},
         timeline::Entry,
         unreviewed, utc_now,
@@ -179,7 +179,7 @@ pub(super) async fn finish(
 
     let affected = affected(forge, run, &view, &children).await?;
     let (sessions, whole) = timelines(forge, run).await?;
-    let spent = cost_table::spent(forge, run, &table, phase_of).await;
+    let spent = cost_table::spent(forge, run, &table).await;
     let now = parse_utc(&utc_now()).unwrap_or_default();
     let entries: Vec<Entry> = sessions.iter().flatten().cloned().collect();
     let figures = Figures {
@@ -231,18 +231,6 @@ async fn close(forge: &dyn RunForge, epic: &str) -> Result<(), String> {
     }
 }
 
-/// The phase that the step `name` of `table` belongs to.
-fn phase_of(table: &StateTable, name: &str) -> Phase {
-    let repairs = table
-        .get(name)
-        .is_some_and(|step| !repaired_by(step).is_empty());
-    if repairs {
-        Phase::Repairs
-    } else {
-        Phase::Children
-    }
-}
-
 /// All that keeps the epic from closing, a line each.
 async fn open(
     forge: &dyn RunForge,
@@ -281,7 +269,7 @@ async fn open(
 }
 
 /// The follow-up issues that are said to tell of a defect, and aren't there.
-async fn unread(forge: &dyn RunForge, resolved: &Resolved) -> Result<Vec<String>, String> {
+async fn unread(forge: &dyn RunForge, resolved: &Account) -> Result<Vec<String>, String> {
     let told = resolved.left.iter().flat_map(|it| &it.told);
     let issues: BTreeSet<&String> = told
         .filter(|it| it.contains('#') && project_of(it).is_some())

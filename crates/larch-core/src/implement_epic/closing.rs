@@ -8,7 +8,11 @@ use super::{
     cost::Amount,
     cost_table::{DOLLAR, Spent, dollars, ratio, short_reference},
     going_on::{Action, Course},
+    grand_review::Reference,
     phases::{Phase, Position},
+    repair_children::repaired_by,
+    resolution::Account,
+    table::Step,
     timeline::Entry,
 };
 use crate::review_engine::subject::{ItemId, Severity, Unit};
@@ -28,39 +32,11 @@ const KEPT_BACK: &str = "The epic is done. This copy was kept on the epic, which
 pub struct Review {
     pub course: Course,
     /// How the harms were settled that the review left. `None` when nothing began it.
-    pub resolution: Option<Resolved>,
+    pub resolution: Option<Account>,
+    /// Every defect that the resolution took up.
+    pub taken: BTreeSet<ItemId>,
     /// What else isn't finished, such as a finding that needs an issue.
     pub open: Vec<String>,
-}
-
-/// The end of the resolution.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Resolved {
-    /// Every defect that it took up.
-    pub defects: BTreeSet<ItemId>,
-    /// Each part that isn't finished.
-    pub open: Vec<String>,
-    /// How each harm ended that no whole repair took away.
-    pub settled: Vec<String>,
-    /// What stays.
-    pub left: Vec<Residual>,
-}
-
-/// One defect that stays, in one project.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Residual {
-    pub name: String,
-    pub project: String,
-    pub severity: Severity,
-    pub private: bool,
-    /// Whether a remedy brought it.
-    pub regression: bool,
-    /// Its title, unless it is private.
-    pub what: Option<String>,
-    /// Where people are told of it.
-    pub told: Vec<String>,
-    /// The exit criteria that stay unmet.
-    pub unmet: Vec<String>,
 }
 
 /// Each piece of evidence that the review of an epic at `position` still lacks, a
@@ -88,7 +64,7 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
             "missing review cycle {cycle} round {round}: it isn't the last on record"
         ));
     }
-    let nothing = Resolved::default();
+    let nothing = Account::default();
     let resolved = review.resolution.as_ref().unwrap_or(&nothing);
     for action in &review.course.due {
         match action {
@@ -111,9 +87,7 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
                 lines.extend(prs.iter().map(|pr| format!("missing check of late {pr}")));
             }
             Action::Resolve(harms) => {
-                let unsettled = harms
-                    .iter()
-                    .filter(|it| !resolved.defects.contains(&it.defect));
+                let unsettled = harms.iter().filter(|it| !review.taken.contains(&it.defect));
                 lines.extend(unsettled.map(|harm| {
                     let names: Vec<String> =
                         harm.findings.iter().map(ToString::to_string).collect();
@@ -137,6 +111,19 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
         )
     }));
     lines
+}
+
+/// The phase that `step` was made in.
+#[must_use]
+pub fn phase_of(step: &Step) -> Phase {
+    let findings = repaired_by(step);
+    if findings.iter().any(Reference::is_remedied) {
+        Phase::Resolution
+    } else if findings.is_empty() {
+        Phase::Children
+    } else {
+        Phase::Repairs
+    }
 }
 
 /// The note of a move, in the run's log. It has no word `round`, which the log
@@ -244,7 +231,7 @@ fn counted(count: usize, what: &str) -> String {
 
 /// What was settled other than by a repair, and what stays. Titles are only for
 /// `ours`, the operator.
-fn ended(resolved: &Resolved, ours: bool) -> String {
+fn ended(resolved: &Account, ours: bool) -> String {
     let mut text = String::new();
     if ours && !(resolved.settled.is_empty() && resolved.left.is_empty()) {
         text += "\nThe next lines are for you alone: they tell of findings, which other readers may not see.\n";

@@ -149,6 +149,12 @@ impl Reference {
         (self.cycle, round)
     }
 
+    /// Whether it is what an operation of the resolution has to change.
+    #[must_use]
+    pub const fn is_remedied(&self) -> bool {
+        self.cycle == RESOLUTION
+    }
+
     /// The cycle whose repairs are for it.
     pub(super) const fn repaired_in(&self) -> u8 {
         match self.round {

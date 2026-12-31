@@ -428,6 +428,9 @@ pub struct FakeState {
     pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
+    /// Each issue as it was created, with its reference, title and body. Its text in
+    /// `issues` can change later.
+    pub created: Vec<[String; 3]>,
     pub next_number: u64,
     /// The head a created change gets on a branch not in `branches`, in place
     /// of the short `c0ffee1`.
@@ -1679,13 +1682,26 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let state = self.state();
-        boxed(
-            state
-                .issues
-                .get(issue)
-                .map(|item| Self::issue_view(issue, item))
-                .ok_or_else(|| not_found(issue)),
-        )
+        // GitHub shows a pull request as an issue of its number too.
+        let change = || {
+            let change = state.changes.get(issue)?;
+            (self.kind == ForgeKind::GitHub).then(|| Issue {
+                reference: issue.to_owned(),
+                title: change.title.clone(),
+                body: change.description.clone(),
+                open: change.state == ChangeState::Open,
+                status: None,
+                labels: Vec::new(),
+                url: String::new(),
+                author: None,
+                resolution: None,
+            })
+        };
+        let item = state.issues.get(issue);
+        let item = item.map(|item| Self::issue_view(issue, item));
+        let found = item.or_else(change);
+        drop(state);
+        boxed(found.ok_or_else(|| not_found(issue)))
     }
 
     fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()> {
@@ -1745,6 +1761,9 @@ impl RunForge for FakeRunForge {
             state
                 .calls
                 .push(format!("create-issue {reference} {title}"));
+            state
+                .created
+                .push([reference.clone(), title.to_owned(), body.to_owned()]);
             drop(state);
             self.answered_to("create_issue", format!("create-issue {project} {title}"))?;
             Ok(reference)

@@ -72,8 +72,14 @@ mod review_engine_confirmed_tests {
         assert_eq!(confirmed.opens(&demands()), Ok(()));
         let refused = |it: &Confirmed, demands: &Demands| it.opens(demands).expect_err("refused");
         for (body, why) in [
-            (HOLDS.replace("lists. holds", "lists. fails"), "lists: AGENTS.md"),
-            (HOLDS.replace("word 1. holds", "word 1. fails"), "word 1: 12 files"),
+            (
+                HOLDS.replace("lists. holds", "lists. fails"),
+                "lists: AGENTS.md",
+            ),
+            (
+                HOLDS.replace("word 1. holds", "word 1. fails"),
+                "word 1: 12 files",
+            ),
         ] {
             let refused = refused(&said("child-generic", &body), &demands());
             assert!(refused.contains(why), "{refused}");
@@ -103,14 +109,21 @@ mod review_engine_confirmed_tests {
             ("## lists. holds: x\n## word 2. holds: x", "no heading"),
             ("## lists. holds: x\n## lists. holds: x", "twice"),
             ("## lists. holds:  \n## word 1. holds: x", "blank"),
-            ("fine\n## lists. holds: x\n## word 1. holds: x", "before the first"),
+            (
+                "fine\n## lists. holds: x\n## word 1. holds: x",
+                "before the first",
+            ),
         ] {
             let fault = demands().read_answer(&call("child-generic"), &answer(body));
             let fault = fault.expect_err("a fault").to_string();
             assert!(fault.contains(why), "{body}: {fault}");
         }
         let other = answer(HOLDS).replace("heads: ccccccc", "heads: ddddddd");
-        assert!(demands().read_answer(&call("child-generic"), &other).is_err());
+        assert!(
+            demands()
+                .read_answer(&call("child-generic"), &other)
+                .is_err()
+        );
     }
 
     /// The reviewer gets the lists as they are, the words with what was seen, and no

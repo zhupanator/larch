@@ -228,7 +228,12 @@ target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
 said on the PR. It judges no commit within a push either, so what an author adds
-to the repair of a real failure is shown there by its paths. CI, approvals and
+to the repair of a real failure is shown there by its paths. The checks that the
+repository demands must have passed on what the review left. The owner writes the
+list of them, and the word for an output that larch can't judge, so the reviewer
+confirms both, for exactly those heads and runs, before they count. The records
+of the runs are files that an agent of the step could write itself: they are no
+proof against one that forges them, and CI doesn't rest on them. CI, approvals and
 the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
 [Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).

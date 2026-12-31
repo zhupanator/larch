@@ -132,6 +132,8 @@ Protocol 3 can't be chosen yet. In it nobody votes on a contested finding. The c
 
 Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, by the brief `skills/shared/review/check.md`. It judges each repair against its agreed condition, and raises what the change since its last review broke as new claims. An independent judge decides those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
 
+Once the review of a step has ended, the same reviewer confirms the owner's lists of the checks that the repository demands, and the owner's word for each check whose output larch can't judge, by the brief `skills/shared/review/confirm.md`. Neither opens the landing gate before that. The rules are in [Protocol 3's landing gate](implement-epic.md#protocol-3s-landing-gate).
+
 ## Migration from legacy agent slugs
 
 The previous two archetypes `general-reviewer` and `deep-analysis-reviewer` have been replaced by the single unified `code-reviewer`. Consumers that invoked those older agent slugs directly (via `--agents` or subagent_type references in downstream docs/scripts) must switch to `larch:code-reviewer`.

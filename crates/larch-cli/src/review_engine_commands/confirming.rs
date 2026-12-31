@@ -21,7 +21,7 @@ use larch_core::{
         subject::{Place, Revision},
     },
 };
-use std::{fs, path::Path};
+use std::{cell::Cell, fs, path::Path};
 
 /// The owner's list of what is due before a push.
 const DEMANDED: &str = "demanded.json";
@@ -139,27 +139,36 @@ pub fn confirm(
     }
     let digest = asked.demands.digest()?;
     let mut call = asked.call.clone();
-    while begun_for(asked.dir, &call, digest.as_str())? == Some(false) {
+    loop {
+        // An answer that came back from a comment has no question beside it, and
+        // tells itself what it is about.
+        let other = Cell::new(begun_for(asked.dir, &call, digest.as_str())? == Some(false));
+        if !other.get() {
+            let ended = drive(
+                &Work {
+                    dir: asked.dir,
+                    call: &call,
+                    runs_on: asked.runs_on,
+                    bound: digest.as_str(),
+                    files: &|launch, refused| asked.demands.files(launch, refused),
+                    read: &|reply| asked.demands.read_answer(&reply.of.call, &reply.answer),
+                    lost: asked.lost,
+                    holds: asked.holds,
+                    ledger: asked.ledger,
+                    restored: &|of| {
+                        let found = restored::<Confirmed>(asked.dir, &of.call)?;
+                        other.set(found.as_ref().is_some_and(|it| it.demands != digest));
+                        Ok(found)
+                    },
+                },
+                launch,
+            );
+            if !other.get() {
+                return ended;
+            }
+        }
         call.part += 1;
     }
-    drive(
-        &Work {
-            dir: asked.dir,
-            call: &call,
-            runs_on: asked.runs_on,
-            bound: digest.as_str(),
-            files: &|launch, refused| asked.demands.files(launch, refused),
-            read: &|reply| asked.demands.read_answer(&reply.of.call, &reply.answer),
-            lost: asked.lost,
-            holds: asked.holds,
-            ledger: asked.ledger,
-            restored: &|of| match restored::<Confirmed>(asked.dir, &of.call)? {
-                Some(it) if it.demands != digest => Err(format!("{of} confirmed other demands")),
-                found => Ok(found),
-            },
-        },
-        launch,
-    )
 }
 
 /// Keep the newest confirmation of the round it is of.

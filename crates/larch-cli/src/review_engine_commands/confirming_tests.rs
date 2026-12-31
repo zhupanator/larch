@@ -5,7 +5,10 @@ mod review_engine_confirming_tests {
         driving::{Brought, Ended},
         keeping_tests::review_engine_keeping_tests::ledger,
     };
-    use crate::checks_run_commands::records::{RESULT_FILE, asked_place, reserve, write_json};
+    use crate::{
+        checks_run_commands::records::{RESULT_FILE, asked_place, reserve, write_json},
+        implement_epic_commands::evidence_gate::hold_to_failure,
+    };
     use larch_core::{
         VendorProgram,
         checked_run::{CheckEnd, CheckRecord, Subject, Verdict},
@@ -14,7 +17,9 @@ mod review_engine_confirming_tests {
             call::{CallId, Duty},
             confirmed::{Confirmed, Demands},
             conversation::{Ran, RunsOn, Spent},
+            left::Cause,
             panel::Setup,
+            record::write,
             subject::{Assignment, Commit, Party, Place, Revision, Unit},
         },
     };
@@ -72,6 +77,7 @@ mod review_engine_confirming_tests {
                 seconds: 1,
                 end: match verdict {
                     Verdict::Signal => CheckEnd::Signal,
+                    Verdict::Failed => CheckEnd::Exited(1),
                     _ => CheckEnd::Exited(0),
                 },
                 verdict,
@@ -167,6 +173,28 @@ mod review_engine_confirming_tests {
         assert!(missing.contains(gone.as_str()), "{missing}");
     }
 
+    /// Only a demanded check's failure is a cause of a last repair.
+    #[test]
+    fn a_check_of_the_owners_choice_accounts_for_no_repair() {
+        let step = Step::new();
+        step.ran(&LINT, Verdict::Failed, None, None);
+        let clone = step.checkout();
+        let before = step.revisions();
+        fs::write(clone.join("a.rs"), "repaired").expect("repair");
+        git(&clone, &["add", "a.rs"]);
+        git(&clone, &["commit", "-q", "-m", "repair"]);
+        let mut now = before.clone();
+        now[0].head = Commit::new(&git(&clone, &["rev-parse", "HEAD"])).expect("head");
+        let hold = || {
+            let causes = [Cause::job("make lint")];
+            hold_to_failure(step.folder.path(), &clone, &causes, (&before, &now))
+        };
+        let refused = hold().expect_err("nobody demands it");
+        assert!(refused.contains("no record of job make lint"), "{refused}");
+        step.list("demanded.json", &[&LINT]);
+        assert_eq!(hold(), Ok(()));
+    }
+
     fn call() -> CallId {
         CallId {
             place: Place {
@@ -186,7 +214,12 @@ mod review_engine_confirming_tests {
     }
 
     /// Ask the reviewer about `demands`, who answers `word` on the owner's.
-    fn ask(step: &Step, launches: &Cell<u32>, demands: &Demands, word: &str) -> Confirmed {
+    fn ask(
+        (step, dir): (&Step, &str),
+        launches: &Cell<u32>,
+        demands: &Demands,
+        word: &str,
+    ) -> Confirmed {
         let runs_on = RunsOn {
             setup: Setup {
                 cli: VendorProgram::Codex,
@@ -198,7 +231,7 @@ mod review_engine_confirming_tests {
         };
         let ended = confirm(
             &Asked {
-                dir: &step.folder.path().join("reviewer"),
+                dir: &step.folder.path().join(dir),
                 call: &call(),
                 runs_on: Ok(&runs_on),
                 demands,
@@ -248,11 +281,13 @@ mod review_engine_confirming_tests {
 
         let launches = Cell::new(0);
         let fails = "fails: it says only that it is fine";
-        keep_confirmed(dir, &ask(&step, &launches, &first, fails)).expect("kept");
+        let own = (&step, "reviewer");
+        let answer = ask(own, &launches, &first, fails);
+        keep_confirmed(dir, &answer).expect("kept");
         let refused = confirmed(dir, &place, &first).expect_err("refused");
         assert!(refused.contains("only that it is fine"), "{refused}");
         // The same question calls nobody again.
-        ask(&step, &launches, &first, "holds: never asked");
+        ask(own, &launches, &first, "holds: never asked");
         assert_eq!(launches.get(), 1);
 
         let word = Some("it says 12 files, all fine");
@@ -260,7 +295,19 @@ mod review_engine_confirming_tests {
         let second = step.demands().expect("vouched");
         let due = confirmed(dir, &place, &second).expect_err("due");
         assert!(due.contains("due again"), "{due}");
-        let answer = ask(&step, &launches, &second, "holds: 12 files");
+        // So it is where the first answer came back from its comment.
+        let kept = dir.join("restored/confirm-1-1/child-generic-1");
+        fs::create_dir_all(&kept).expect("restored");
+        fs::write(kept.join("restored.json"), write(&answer).expect("written")).expect("answer");
+        let conversation = dir.join("reviewer/conversation.json");
+        fs::copy(conversation, dir.join("restored/conversation.json")).expect("conversation");
+        let restored = (&step, "restored");
+        let again = ask(restored, &Cell::new(0), &first, "holds: never asked");
+        assert_eq!(again, answer);
+        let next = ask(restored, &Cell::new(0), &second, "holds: 12 files");
+        assert_eq!(next.call.part, 2);
+
+        let answer = ask(own, &launches, &second, "holds: 12 files");
         assert_eq!((answer.call.part, launches.get()), (2, 2));
         keep_confirmed(dir, &answer).expect("kept");
         assert_eq!(confirmed(dir, &place, &second), Ok(()));

@@ -1000,7 +1000,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.publish();
             let found = Arc::new(Mutex::new(Err("make lint has no run".to_owned())));
             let own = found.clone();
-            TEST_DEMANDS.set(Some(Arc::new(move |_, _| own.lock().expect("held").clone())));
+            TEST_DEMANDS.set(Some(Arc::new(move |_, _| {
+                own.lock().expect("held").clone()
+            })));
             step.blocks('a', &["make lint has no run"]);
             step.state(StepState::Agreed);
             assert!(step.land().contains("make lint has no run"));

@@ -1791,6 +1791,10 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, who examined which requirement, interface and carried item of an epic, and the judge's groups, each with one decision or marked unfiltered |
 | `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, with its evidence and, for an epic, the repairs it supports or calls adequate |
 | `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
+| `review-repairs` | `repairs::Repairs` | What a round asked to repair, settled items, failed jobs and conflicts alike, and the author's answer to each with its commit and evidence |
+| `review-checked` | `checked::Checked` | One checker's verdict on each repair, and the new claims it raised |
+| `review-conversation` | `conversation::Conversation` | One reviewer's sessions in one review, why each began, its calls from the choice to the end, and what they used |
+| `review-reply` | `conversation::Reply` | What one launched call brought, kept before anything is made of it |
 | `review-left` | `left::Left` | What is left after the last round: repairs nobody checked, disagreements, serious items still open, missing coverage |
 | `review-landing` | `landing::Landing` | For each PR the head reviewed, the head that lands, and why each change between them needs no further review |
 
@@ -1799,6 +1803,19 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 - **References.** One record names another by its kind, place and digest, so a changed one no longer answers to the reference.
 - **What is not in them.** `review-landing` is evidence and no verdict. CI, approvals and the state of the PRs can change until the merge, so the gate reads them from the forge at the landing.
 - **A change of the form** that an older reader would misread or refuse, a new word included, raises the record's version.
+
+### Protocol 3's repairs and their check
+
+Inactive, like the records above: no command reaches it before protocol 3 can be chosen (#9830). The code is `repairs`, `checked`, `material`, `conversation` and `figures` in `crates/larch-core/src/review_engine/`, with `driving` and `repair_check` in `crates/larch-cli/src/review_engine_commands/`. `driving` runs one call at any duty of a review.
+
+- **What is asked.** A settled item, a failed job of CI and a conflict with the target become one form: the failure, the required result, the cases, and the proof that tells a real repair from a superficial one. An unchanged condition is read from the position that worded it. The author can't change any of it.
+- **The evidence of a repair.** The author answers each entry under `## <name>. fixed in <commit>`, with labelled lines for the change, the failure without it, every case, the paths nearby, the recovery and the search elsewhere. The form is in `skills/implement-epic/references/v3/owner.md`. A repair that no test shows says why. The command refuses an answer that lacks a part, names a commit that isn't new since the reviewed head, or answers nothing that was asked. It names each entry and says how many faults it leaves out. Only a job may be left, for the infrastructure, the target branch or a later push.
+- **A checker's material.** Beside its brief, `skills/shared/review/check.md`, it gets the step's note, the settled entries, the answers, the reviewed commit and the current one, every push in between with its commits, and the full material of the review in `review/`. The change since the reviewed commit comes in two patches for each PR. `own-<i>.patch` has the files that the change touches. `target-<i>.patch` has those that only the target branch changed. A file changed by both is in the first and marked `both`. `resolution-<i>.patch` shows what a merge made by hand.
+- **Its answer** judges every repair `done` or `not done`, and lists new claims apart. A repair that isn't done stays due under its own condition. New claims go to the judge as claims of that round. The same check always gives the same claims, so they are judged once.
+- **Its conversation.** A check goes on in the session of the reviewer's search. A new session begins only when the old one is lost or unusable (`lost`), belongs to another account (`other-account`), runs on another program, model or effort (`other-setup`), or a stand-in takes over (`stand-in`). The reason is on record, and the brief then sends the reviewer through the repository's rules and the full material first. A new session renews nothing: a reviewer has two attempts at one duty and part of a round, whatever they run in. A reviewer that returns after its stand-in goes on in its own session.
+- **A stop.** The choice is saved before the launch, the launch before the call, the reply before it is read, and the end of the call together with what it used. The same check then goes on from there. A call that has a reply is never launched again. One that may have run and left no reply is `uncertain`: it is reported, and becomes a failed attempt only when its caller counts it as lost. Its late answer is never taken.
+- **Usage.** A resumed Codex thread reports a running total, so a call's own tokens are that total less the highest one kept for the thread. A cut report, or a total below that one, counts as unknown and is no baseline, so the next whole total holds those tokens once. Failed, superseded and late calls stay in the record with what is known of them.
+- **Figures**, counted from the records by the role that checked: settled items found repaired at last, items found not done at least once, new claims that the judge kept or could not judge and that aren't older than the change, and the rounds of checks after the first. Conflicts and jobs that fail on the target branch too are counted apart, and so are failures of the infrastructure.
 
 ## 5. The panel and review
 

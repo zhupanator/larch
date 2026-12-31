@@ -306,4 +306,17 @@ elsewhere: every caller of `read`: none other took a short read
         };
         assert_eq!(Due::of(&refuted, &known), Ok(None));
     }
+
+    /// The owner's brief shows a form that is taken as it stands.
+    #[test]
+    fn the_form_in_the_owners_brief_is_complete() {
+        let brief = include_str!("../../../../skills/implement-epic/references/v3/owner.md");
+        let (_, part) = brief.split_once("\n## Repairs\n").expect("the part");
+        let (_, form) = part.split_once("```text\n").expect("a fence");
+        let (form, _) = form.split_once("```").expect("its end");
+        let form = form.replace("<full commit id>", commit('c').as_str());
+        let due = [item(&["cut", "empty"]), job("<name>")];
+        let repairs = read_all(&due, &form).expect("complete");
+        assert!(matches!(repairs.answers[1], Answer::Left { .. }));
+    }
 }

@@ -1,12 +1,16 @@
 #[cfg(test)]
 mod review_engine_repair_check_tests {
-    use super::super::repair_check::{Asked, Brought, CONVERSATION, Ended, check, since};
+    use super::super::{
+        driving::{Brought, CONVERSATION, Ended},
+        repair_check::{Asked, check, since},
+    };
     use crate::implement_epic_commands::review_cli::ReviewClone;
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         VendorProgram,
         review_engine::{
             call::{CallId, Duty},
+            checked::Checked,
             claims::Sorting,
             conversation::{
                 Began, Conversation, ConversationId, End, Launch, Ran, RunsOn, Setup, Spent,
@@ -184,7 +188,7 @@ mod review_engine_repair_check_tests {
             (round, id, account): (&Round, &CallId, &str),
             lost_counts: bool,
             reply: &dyn Fn(&Launch, &Path) -> Result<Brought, String>,
-        ) -> Result<Ended, String> {
+        ) -> Result<Ended<Checked>, String> {
             let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
             let material = Material {
                 note: "the note",
@@ -392,7 +396,11 @@ mod review_engine_repair_check_tests {
         // Begun for one head, it is no check of another.
         let other = round(1, 'd', "none: it writes nothing");
         let refused = reviewer.check((&other, &id, "a"), false, &never);
-        assert!(refused.expect_err("other commits").contains("begun for"));
+        assert!(
+            refused
+                .expect_err("other commits")
+                .contains("begun for something else")
+        );
     }
 
     #[test]

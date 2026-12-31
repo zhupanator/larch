@@ -96,8 +96,9 @@ There is room for Clippy and the tests if
 - fewer runs than `LARCH_PUSH_RUNS` compile, over all clones. The default is one for every
   10 GB of memory above 24 GB, and 5 at most;
 - macOS is not short of memory, and the disk has 40 GB free;
-- 4 processors were idle during the last 2 s, and 4 more for each run that began in the
-  last 10 s. Other work counts by that too. With 8 idle ones the tests get 8 threads, else 4.
+- the load average of the last minute is at most twice the number of processors, where each
+  run that began in the last 30 s counts for 4 more. Other work counts by that too. Up to
+  the number of processors the tests get 8 threads, else 4.
 
 Without room both are left out, and the command says why. Each run adds a line with its room,
 times and faults to `~/.cache/larch-validate/push-checks.tsv`. State of the compiler beyond 10 GB

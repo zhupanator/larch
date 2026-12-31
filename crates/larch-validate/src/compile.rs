@@ -10,7 +10,7 @@ use crate::checks::{COMPILER_STATE_MIB, old_compiler_state};
 use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::push::Parts;
-use crate::queue::try_lock;
+use crate::queue::{lock, try_lock};
 use crate::quick::packages;
 use crate::run::tell;
 use crate::sets::{Tests, left_out};
@@ -26,26 +26,25 @@ const MORE_S: u64 = 20;
 const LONG: &str = "implement_epic_commands::";
 
 /// Processors that one run needs, and the memory in GB, by the measurements of #10056.
-const PROCESSORS: u32 = 4;
-/// So many processors have to be idle. macOS shares them fairly, so a build among others
-/// gets its part.
-const IDLE: u32 = 4;
+const PROCESSORS: u64 = 4;
 const MEMORY_GB: u64 = 10;
+/// The load average up to which there is room, for each processor. macOS shares them fairly:
+/// Clippy took 28 s and the build 26 s at a load of 30 on 18 processors, with none idle, and
+/// 23 s and 21 s at a load of 17.
+const LOAD: u64 = 2;
 /// What the system and everything else has.
 const OTHERS_GB: u64 = 24;
 const FREE_DISK_GB: u64 = 40;
 /// How many run at once at most. `LARCH_PUSH_RUNS` sets another number.
 const RUNS: u64 = 5;
-/// So long a run doesn't show yet in what is idle.
-const NEW: Duration = Duration::from_secs(10);
+/// So long a run doesn't show yet in the load average.
+const NEW: Duration = Duration::from_secs(30);
 
 /// The pressure on the memory (1 is none), the memory, the processors, the free disk in KiB
-/// and what the processors had idle in the last 2 s, in percent. The first sample of
-/// `top` is the time since the start of the Mac.
+/// and the load average of the last minute.
 const LOOK: &str = "sysctl -n kern.memorystatus_vm_pressure_level hw.memsize hw.logicalcpu
-    disk=\"$(df -k .)\"; top=\"$(top -l 2 -n 0 -s 2)\"
-    echo \"$disk\" | awk 'NR == 2 { print $4 }'
-    echo \"$top\" | awk '/^CPU usage/ { seen++; idle = $7 } END { if (seen == 2) print int(idle) }'";
+    df -k . | awk 'NR == 2 { print $4 }'
+    sysctl -n vm.loadavg | awk '{ print int($2) }'";
 
 /// What a run compiles and tests, and its place on the Mac.
 pub struct Plan {
@@ -67,7 +66,7 @@ pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String>
         return Err("no crate has changed".to_owned());
     }
     let marks = left_out(Tests::Mac)?;
-    let (place, idle, threads) = room(host, root, state)?;
+    let (place, load, threads) = room(host, root, state)?;
     let mut with = vec!["--", "--test-threads", threads];
     for mark in marks {
         let program = mark.program.replace('-', "_");
@@ -83,7 +82,7 @@ pub fn plan(host: &impl Host, root: &Path, state: &Path) -> Result<Plan, String>
         affected,
         own: own_filters(&changed),
         with: with.into_iter().map(ToOwned::to_owned).collect(),
-        seen: format!("{idle} idle processors"),
+        seen: format!("load {load}"),
         _place: place,
     })
 }
@@ -332,21 +331,10 @@ fn own_filters(changed: &[String]) -> BTreeSet<String> {
 /// A place among the runs of all clones, until the file is closed, and how many test
 /// threads there is room for. Who looks at the Mac holds a lock, so that no two take the
 /// same room.
-fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u32, &'static str), String> {
+fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u64, &'static str), String> {
     let places = state.join("push");
     fs::create_dir_all(&places).map_err(|error| error.to_string())?;
-    let looks = places.join("look");
-    // A look takes 2 to 3 s.
-    let until = Instant::now() + Duration::from_secs(5);
-    let _looks = loop {
-        if let Some(looks) = try_lock(&looks)? {
-            break looks;
-        }
-        if Instant::now() > until {
-            return Err("too many others ask for room now".to_owned());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let _looks = lock(&places.join("look"))?;
     let mut look = Step::new("look", root, &["sh", "-ec", LOOK]);
     look.within = Some(Duration::from_secs(15));
     let (code, said) = host.capture(&look)?;
@@ -364,14 +352,14 @@ fn room(host: &impl Host, root: &Path, state: &Path) -> Result<(File, u32, &'sta
         } else {
             let began = fs::metadata(&path).and_then(|file| file.modified());
             let shows = began.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= NEW));
-            new += u32::from(!shows);
+            new += u64::from(!shows);
         }
     }
     let mine = mine.ok_or_else(|| format!("{runs} others compile already"))?;
     let threads = free.threads(new)?;
     mine.set_modified(SystemTime::now())
         .map_err(|error| error.to_string())?;
-    Ok((mine, free.idle, threads))
+    Ok((mine, free.load, threads))
 }
 
 /// What `LOOK` says.
@@ -380,8 +368,8 @@ struct Free {
     pressure: u32,
     memory_gb: u64,
     disk_gb: u64,
-    /// Processors without work.
-    idle: u32,
+    processors: u64,
+    load: u64,
 }
 
 impl Free {
@@ -390,29 +378,28 @@ impl Free {
             .lines()
             .map_while(|line| line.trim().parse().ok())
             .collect();
-        let [pressure, memory, processors, disk, idle] = numbers[..] else {
+        let [pressure, memory, processors, disk, load] = numbers[..] else {
             return None;
         };
         Some(Self {
             pressure: pressure.try_into().ok()?,
             memory_gb: memory >> 30,
             disk_gb: disk >> 20,
-            idle: (processors * idle / 100).try_into().ok()?,
+            processors,
+            load,
         })
     }
 
     /// How many test threads there is room for, beside `new` runs that don't show yet.
-    fn threads(&self, new: u32) -> Result<&'static str, String> {
-        let idle = self.idle.saturating_sub(new * PROCESSORS);
+    fn threads(&self, new: u64) -> Result<&'static str, String> {
+        let load = self.load + new * PROCESSORS;
         if self.pressure != 1 {
             Err("the Mac is short of memory".to_owned())
         } else if self.disk_gb < FREE_DISK_GB {
             Err(format!("the disk has less than {FREE_DISK_GB} GB free"))
-        } else if idle < IDLE {
-            Err(format!(
-                "the Mac is busy, {idle} of its processors are idle"
-            ))
-        } else if idle < 2 * PROCESSORS {
+        } else if load > LOAD * self.processors {
+            Err(format!("the Mac is busy, its load is {load}"))
+        } else if load > self.processors {
             Ok("4")
         } else {
             Ok("8")
@@ -495,17 +482,17 @@ mod tests {
 
     #[test]
     fn a_busy_mac_has_no_room() {
-        let said = |pressure, disk: u64, idle| {
+        let said = |pressure, disk: u64, load| {
             let memory = 64_u64 << 30;
             let disk = disk << 20;
-            Free::of(&format!("{pressure}\n{memory}\n18\n{disk}\n{idle}\n")).expect("numbers")
+            Free::of(&format!("{pressure}\n{memory}\n18\n{disk}\n{load}\n")).expect("numbers")
         };
-        assert_eq!(said(1, 700, 50).threads(0), Ok("8"));
-        assert_eq!(said(1, 700, 50).threads(1), Ok("4"));
-        assert!(said(1, 700, 50).threads(2).is_err());
-        assert!(said(1, 700, 20).threads(0).is_err());
-        assert!(said(2, 700, 90).threads(0).is_err());
-        assert!(said(1, 30, 90).threads(0).is_err());
+        assert_eq!(said(1, 700, 14).threads(0), Ok("8"));
+        assert_eq!(said(1, 700, 14).threads(2), Ok("4"));
+        assert_eq!(said(1, 700, 36).threads(0), Ok("4"));
+        assert!(said(1, 700, 36).threads(1).is_err());
+        assert!(said(2, 700, 1).threads(0).is_err());
+        assert!(said(1, 30, 1).threads(0).is_err());
         assert_eq!(Free::of("1\n64\nno number\n"), None);
     }
 }
